@@ -3,9 +3,9 @@
 
 //! The values a session whose shape the build fixes owns in its state and its tasks reach by
 //! handles that count nothing, laid out as fields of the session's region
-//! (`crate::region::StateRegion`) instead of placed in its arena: the round of deliveries and the
-//! rows of its tables, the planes of its gets, its queryables and the watchers of its faces, and the
-//! program's declaration watches. Each
+//! (`crate::region::StateRegion`) instead of placed in its arena: the planes of its queryables and
+//! of its faces' watchers, the program's declaration watches, the places of its faces' waits for
+//! room and the rows of its plain tables. Each
 //! lies in a `MaybeUninit` field, which the region's drop does not drop: the
 //! `Placed` owner written there does, wherever the session holds it, so each value is let go in
 //! the order the session lets its owner go, as one the arena held was.
@@ -14,9 +14,8 @@
 //! in a state of the session's own (`OwnState`), beside the budget its keys are counted against:
 //! the state of the session's image, the one block the open takes from the memory it is handed,
 //! which reserves no arena, held by `crate::image::ImageState`, which drops it after every owner
-//! written in it. The rows of the plain tables
-//! and of the round are not among those places: each of those tables takes its own at its first row
-//! (`PlacedTables::counted`, `RoundRows::counted`).
+//! written in it. The rows of the plain tables are not among those places: each of those tables
+//! takes its own at its first row (`PlacedTables::counted`).
 
 #[cfg(wz_on_use)]
 use core::alloc::Layout;
@@ -101,8 +100,7 @@ impl PlacedTables {
 }
 
 /// The places of a session's region its state's own values are written in: see the module
-/// documentation. `Rec` is the engine's record of each face, which the registry lent to a link
-/// that runs as a task holds in its table of faces.
+/// documentation. `Rec` is the engine's record of each face.
 #[cfg(any(not(wz_on_use), wz_state_planes))]
 pub(crate) struct StatePlaces<Rec: 'static, Abi: EngineCallbacks> {
     /// A form that lends no link the registry keeps nothing of the record.
@@ -131,8 +129,7 @@ pub(crate) struct StatePlaces<Rec: 'static, Abi: EngineCallbacks> {
     kept_answers: [MaybeUninit<KeptRow>; caps::MAX_PENDING_FINALS],
 }
 
-// SAFETY: every field is a `MaybeUninit` or an array of them, which holds no value at any bytes, or
-// the round's rows, which are `ZeroEmpty`.
+// SAFETY: every field is a `MaybeUninit` or an array of them, which holds no value at any bytes.
 #[cfg(any(not(wz_on_use), wz_state_planes))]
 unsafe impl<Rec: 'static, Abi: EngineCallbacks> ZeroEmpty for StatePlaces<Rec, Abi> {}
 

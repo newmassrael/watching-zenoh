@@ -155,6 +155,7 @@ wz-capi-pico:config_policy::tests::an_open_without_the_program_transport_its_doc
 wz-capi-pico:config_policy::tests::the_document_door_refuses_key_ids_without_the_capability:f5c1be69 0  # wz-capi-pico --features <1> config_policy::tests::the_document_door_refuses_key_ids_without_the_capability
 wz-capi-pico:connectivity::history_tests:::50997a15 3  # wz-capi-pico --features <1> connectivity::history_tests::
 wz-capi-pico:door_links:::e56bee03 0  # wz-capi-pico --features <1> door_links::
+wz-capi-pico:files::coop_sends_overlap:::77c630eb 29  # wz-capi-pico --features <2> files::coop_sends_overlap::
 wz-capi-pico:files::decl_watch_doors:::1100c850 29  # wz-capi-pico --features <19> files::decl_watch_doors::
 wz-capi-pico:files::decl_watch_doors:::a8c88466 25  # wz-capi-pico --features <18> files::decl_watch_doors::
 wz-capi-pico:files::ext_handles_across_threads:::eb7302ab 25  # wz-capi-pico --features <6> files::ext_handles_across_threads::

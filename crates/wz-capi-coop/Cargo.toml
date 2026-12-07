@@ -292,8 +292,9 @@ advanced-cache = []
 # the ring their caches keep their samples in, and the listener rows the session holds for the
 # subscribers' sample-miss listeners (`wz-capi-port`'s `ext-listeners`), in the engine's place and
 # fixed in number; and an advanced subscriber's machine, held as a column of its row
-# (`wz_capi_port::SessionApi::attach_column`), walked under the session's lock, what it hands on held in the
-# round beside the samples. A build with no advanced plane has no row for them.
+# (`wz_capi_port::SessionApi::attach_column`), walked under the session's lock, what it hands on
+# handed as the lock is let go of, in the order of its walks. A build with no advanced plane has no
+# row for them.
 advanced = ["advanced-cache", "wz-capi-port/ext-listeners", "wz-capi-port/column-sides"]
 # Active multicast scouting (`Z_FEATURE_SCOUTING`): one Scout asked of the group, the Hellos that
 # answer collected for a budget, on the host's sockets and the session's own window rules
@@ -571,8 +572,8 @@ interest-future = ["wz-session-core/interest-future", "wz-session-core/carries-i
 #
 # `tx-expiry-run`: the run of expiries that closes a session the expiry policy keeps.
 tx-expiry-run = ["wz-session-core/tx-expiry-run"]
-# `tx-fragment-credit`: the session's fragment budget and the stop fragment of a chain cut short,
-# under the policy of the same name.
+# `tx-fragment-credit`: the session's fragment budget, under the policy of the same name, and the
+# stop fragment of every chain cut short.
 tx-fragment-credit = [
     "wz-session-core/tx-fragment-credit",
     "wz-session-core/carries-tx-fragment-credit",
@@ -964,9 +965,9 @@ declarations-synced-event = []
 # A hold of the links' transmit admission kept across the program's calls
 # (`SessionDrive::hold_transmit`), for a test that makes another thread's sends find every link
 # held. Kept where each link's send place is a lock of its own beside a read task (`threads` with
-# the host's value locks): a build of one thread has no other thread to hold the place against,
-# and the round's sends hold the session's lock, which no hold of the program may keep. Elsewhere
-# the drive answers the port's refusal.
+# the host's value locks): a build of one thread has no other thread to hold the place against, and
+# the one-lock form's sends hold the session's lock, which no hold of the program may keep.
+# Elsewhere the drive answers the port's refusal.
 transmit-hold = []
 # The lend-only send (`wz-session-core`'s `tx-lend-only`): every frame is encoded into a slot the
 # link lends from the session's arena, and a send that finds every slot out is refused and counted
@@ -977,9 +978,10 @@ transmit-hold = []
 tx-lend-only = ["wz-session-core/tx-lend-only"]
 # The session's routing namespace (`CoopConfig::namespace`, zenoh's `namespace`): each link's
 # actions put what the session originates under it and drop what the peer sends outside it
-# (`wz-session-core`'s `routing-namespace`). Off, the config's field holds no value and the
-# image carries none of the decoration.
-routing-namespace = ["wz-session-core/routing-namespace"]
+# (`wz-session-core`'s `routing-namespace`), and on a node its router's face for the session
+# does in their stead (`wz-router-core`'s, beside `router`). Off, the config's field holds no
+# value and the image carries none of the decoration.
+routing-namespace = ["wz-session-core/routing-namespace", "wz-router-core?/routing-namespace"]
 # The waits between an open's tries, and between the rounds of a session that dials its endpoints
 # again, grow by the rule its config states (`OpenPersistence::connect_pace`, `listen_pace`):
 # zenoh's `connect/retry` and `listen/retry` (`wz-session-core`'s `retry-schedule`). Off, the
@@ -1108,8 +1110,17 @@ transport-shm = [
 # config it opens a session from (`open_plan::PlannedOpen`), as the tokio engine's is
 # (`wz-capi-core`'s `open_plan`). For an ABI whose program hands it zenoh's document; the
 # reader needs the host's `std`. A document's links offer the QoS transport unless it turns it
-# off (zenoh's `transport/unicast/qos/enabled`, on by default), so the factory carries it.
-open-plan = ["std", "dep:wz-open-plan", "retry-schedule", "transport-qos"]
+# off (zenoh's `transport/unicast/qos/enabled`, on by default), so the factory carries it. A
+# document's `aggregation/*` declares the session's subscribers and publishers under their aggregates
+# (`CoopEngine::set_declaration_aggregation`), the subscribers' as a row of the tables of its own
+# (`wz-session-core`'s `declaration-aggregation`).
+open-plan = [
+    "std",
+    "dep:wz-open-plan",
+    "retry-schedule",
+    "transport-qos",
+    "wz-session-core/declaration-aggregation",
+]
 # The plan of a session's arena laid out at the open from the config it is handed
 # (`arena::PlanFrom::Config`, `CoopEngine::open` and the opens beside it), and kept row by row
 # (`ArenaPlan::rows`). Off, every open is by a region the build laid out when it was compiled
@@ -1127,8 +1138,8 @@ runtime-plan = []
 # its making, rather than at the open (`wz_session_core::bounded::OnUse`,
 # docs/c-abi-migration/heap-native.md section 11): the registry is made by value, each table counted
 # from the limits the open resolved and holding no row, and the session's keys are counted against a
-# budget of its `KEY_ARENA_BYTES`. The budget and the places of the state's own values (its round,
-# its planes, the cells it lends for a step, the rows of its plain tables) lie in a state of the
+# budget of its `KEY_ARENA_BYTES`. The budget and the places of the state's own values (its planes,
+# the cells it lends for a step, the rows of its plain tables) lie in a state of the
 # session's own, one allocation the open takes from the allocator apart from its arena, and no
 # region is laid out; the engine lies in an allocation of its own the open claims first, which keeps
 # the arena's memory while it is held. The arena is still the open's for the rest. Beside
