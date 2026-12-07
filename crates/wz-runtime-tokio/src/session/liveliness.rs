@@ -505,12 +505,13 @@ fn send_token_retraction<R: SessionRuntime, T: TimeSource>(
     // Id-only unless the declaring ABI asked for the key too — see
     // `LivelinessOptions::with_retraction_naming_the_key` for why
     // the two reference libraries differ here.
+    let form = session.actions().declare_form();
     let declare = if names_the_key {
         let (mapping_id, suffix) = declared_on;
-        wz_session_core::declare_build::build_undeclare_token_on_wire(id, *mapping_id, suffix)
+        wz_session_core::declare_build::build_undeclare_token_on_wire(form, id, *mapping_id, suffix)
             .expect("the ext body rides the alloc carrier, which is unbounded")
     } else {
-        wz_session_core::declare_build::build_undeclare_token(id)
+        wz_session_core::declare_build::build_undeclare_token(form, id)
     };
     // R2544b — through the UPGRADED handle, not the holder's weak one. Upgrading once in the
     // teardown and reusing it here is what keeps the emit and the prune on the SAME session:

@@ -10,14 +10,15 @@ comment "Each limit sizes a table of every session of the image; a build states 
 
 config WZ_LIMITS_ZENOH_PICO
 	bool "The limits zenoh-pico bounds itself, at its own bound"
+	default y
 	help
 	  Each limit zenoh-pico bounds by a constant or a structure of its own build that
 	  no value switch sets (the peers a listener holds, the links accepted at once,
 	  its one receive and one write buffer) defaults to that bound instead of the
 	  value that sizes a host's session; each preset's reason cites the bound in
 	  zenoh-pico's source. A limit zenoh-pico bounds by no count, a list on its heap,
-	  keeps the build's value. zenoh-pico's defconfig turns it on; an MCU image states
-	  its own sizes in its own Kconfig. A limit the image states is its own either way.
+	  keeps the build's value. On by default, as zenoh-pico's own build is; the zenoh
+	  and zenoh-c defconfigs turn it off. A limit an image states is its own either way.
 
 config WZ_LIMIT_MAX_KEYEXPR_BYTES
 	int "MAX_KEYEXPR_BYTES"

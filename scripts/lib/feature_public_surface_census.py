@@ -470,6 +470,17 @@ TEST_ONLY_REACH: dict[str, frozenset[str]] = {
     "wz-runtime-tokio-test-support": frozenset(
         {"wz-e2e-harness", "wz-integration-tests", "wz-host-interop-tests"}
     ),
+    # The port pickers and TLS fixtures that left `wz-runtime-tokio-test-support` for a crate
+    # naming no engine; that crate re-exports them through a normal edge, so its closure is
+    # this one's too, and it is a test-only crate the predicate above holds.
+    "wz-host-test-support": frozenset(
+        {
+            "wz-runtime-tokio-test-support",
+            "wz-e2e-harness",
+            "wz-integration-tests",
+            "wz-host-interop-tests",
+        }
+    ),
 }
 
 
@@ -496,6 +507,7 @@ TEST_ONLY_REACH: dict[str, frozenset[str]] = {
 #     is worse than prose that admits what it is.
 #: package -> the features of its `OFF_AXIS` row that are test-only
 TEST_ONLY_FEATURE: dict[str, frozenset[str]] = {
+    "wz-quic": frozenset({"conformance"}),
     "wz-tls-record": frozenset({"fixtures"}),
 }
 
@@ -742,6 +754,7 @@ FAMILY_GRADED: dict[str, frozenset[str]] = {
     "zenoh-shm": frozenset({"test"}),
     "zenoh-util": frozenset({"test"}),
     "zenoh": frozenset({"internal", "plugins", "shared-memory", "unstable"}),
+    "zenoh-ext": frozenset({"internal", "unstable"}),
 }
 
 # The features of a family member that are wz's OWN additions, the other half of such a row.
@@ -756,7 +769,11 @@ FAMILY_GRADED: dict[str, frozenset[str]] = {
 # not only compiled. Each is a default-off switch of the policy catalogue, stated through
 # the Rust API of the crate; the policy decides what a build does with a statement. One is the
 # door of the open's own layer of policies (`open-policies`), whose statements the build's
-# domains decide in the same way.
+# domains decide in the same way. `advanced-host` is no policy's door: it is what the ecosystem
+# crate `zenoh-ext` hosts its advanced entities through (`internal::advanced_host`), the engine a
+# session runs on and its node clock, which upstream's `zenoh-ext` reaches by paths of its own.
+# Nor is `program-driver`, the open that hands its session to a driver of the program's, which
+# the cooperative engine alone carries and a build that runs the tokio engine refuses by name.
 #
 # A row covered half by `FAMILY_GRADED` and half by this table is covered ENTIRELY: the row is
 # exactly the union, so neither predicate leaves a feature excused by prose.
@@ -764,9 +781,11 @@ WZ_EXTENSION: dict[str, frozenset[str]] = {
     "zenoh": frozenset(
         {
             "admission-retry",
+            "advanced-host",
             "atomic-publish",
             "link-restriction",
             "open-policies",
+            "program-driver",
             "targeted-query",
         }
     ),

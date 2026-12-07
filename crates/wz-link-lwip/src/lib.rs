@@ -1587,6 +1587,30 @@ pub fn route_source(dst: u32) -> Option<u32> {
     (src != 0).then_some(src)
 }
 
+/// The names lwIP gives the netifs that hold `addr` (a lwIP-native word), each handed to `each`
+/// in the list's order, or of every netif for 0, the unspecified address, which a socket bound to
+/// it is on every interface by. A netif is named as `netif_index_to_name` names it: its two
+/// letters and its number (`lo0`, `en0`). `false` when a name is not text, which leaves the
+/// answer undetermined rather than short of that netif.
+///
+/// No link witness, as [`route_source`]: before `lwip_init` there are no netifs and none is
+/// named, which is true.
+pub fn netif_names_of(addr: u32, each: &mut dyn FnMut(&str)) -> bool {
+    let mut name = [0u8; lwip_sys::NETIF_NAMESIZE as usize];
+    for nth in 0..=u8::MAX {
+        // SAFETY: a read of lwIP's netif list under the NO_SYS single-thread contract every caller
+        // of this crate is already bound by; `name` holds the NETIF_NAMESIZE bytes it writes.
+        if unsafe { lwip_sys::wz_lwip_netif_name_of(addr, nth, name.as_mut_ptr()) } == 0 {
+            return true;
+        }
+        match core::ffi::CStr::from_bytes_until_nul(&name).map(core::ffi::CStr::to_str) {
+            Ok(Ok(text)) => each(text),
+            _ => return false,
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod smoke {
     //! R311az-2 host smoke: bind a UDP socket to a port, send a
@@ -1599,6 +1623,26 @@ mod smoke {
     //! bridge with overflow drop, D5 cooperative poll-driven recv.
 
     use super::*;
+
+    /// The loop netif holds 127.0.0.1 and is named as lwIP names it, `lo0`; an address no netif
+    /// holds names none, which is an answer; the unspecified address names every netif, the loop
+    /// netif among them. Turned red by a walk that names a netif of an address it does not hold,
+    /// or names none of the unspecified address.
+    #[test]
+    fn a_netif_is_named_by_the_address_it_holds() {
+        let (_serial, _link) = crate::lwip_test_link();
+        let names = |octets: [u8; 4]| {
+            let mut named = std::vec::Vec::new();
+            std::assert!(netif_names_of(
+                ipv4_addr_from_octets(octets),
+                &mut |name: &str| named.push(std::string::String::from(name)),
+            ));
+            named
+        };
+        std::assert_eq!(names([127, 0, 0, 1]), ["lo0"]);
+        std::assert!(names([192, 0, 2, 1]).is_empty());
+        std::assert!(names([0, 0, 0, 0]).iter().any(|name| name == "lo0"));
+    }
 
     #[test]
     fn loopback_echo_one_packet() {

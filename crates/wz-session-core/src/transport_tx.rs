@@ -4446,6 +4446,60 @@ impl<R: SessionRuntime> TxConduits<R> {
         conduit_row(&self.sending, priority)
     }
 
+    /// Whether a conduit's place keeps a chain for `sender` (`SendPlace::keeps_chain_for`). A
+    /// conduit another holds now is not waited for: the one who asks holds its face's place, which
+    /// a sender takes before any conduit, and asks again on its next pass, so a conduit held now
+    /// answers for no chain.
+    // Asked only by the session's actions (`SessionLinkActions::keeps_chain_for`), which a build
+    // has under its storage profile with unicast sessions.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "storage-profile",
+        feature = "session-unicast"
+    ))]
+    pub(crate) fn keeps_chain_for(&self, sender: u64) -> bool {
+        #[cfg(all(
+            feature = "transport-fragmentation",
+            any(
+                feature = "codec-push",
+                feature = "codec-request",
+                feature = "codec-response",
+                feature = "codec-response-final",
+                feature = "declare-keyexpr",
+                feature = "declare-subscriber",
+                feature = "declare-queryable",
+                feature = "declare-token",
+                feature = "declare-interest",
+                feature = "liveliness-token",
+            )
+        ))]
+        {
+            self.conduits.iter().any(|conduit| {
+                R::try_with_own_lock(conduit, |batch| batch.place.keeps_chain_for(sender))
+                    .unwrap_or(false)
+            })
+        }
+        #[cfg(not(all(
+            feature = "transport-fragmentation",
+            any(
+                feature = "codec-push",
+                feature = "codec-request",
+                feature = "codec-response",
+                feature = "codec-response-final",
+                feature = "declare-keyexpr",
+                feature = "declare-subscriber",
+                feature = "declare-queryable",
+                feature = "declare-token",
+                feature = "declare-interest",
+                feature = "liveliness-token",
+            )
+        )))]
+        {
+            let _ = sender;
+            false
+        }
+    }
+
     /// Run `f` on the conduit `priority` rides, under its lock, waiting for a holder: one of the
     /// two takes of a conduit, so whatever a conduit's lock becomes (a lock, or the send place of
     /// the face that holds the session, `docs/design/u1-one-session-core.md` TL4) is chosen here

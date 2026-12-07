@@ -42,6 +42,11 @@ pub mod session_auth;
 #[cfg(feature = "gossip")]
 pub mod gossip;
 
+// The allocator of the unit-test binary, which refuses a thread's allocations while a test asks it
+// to: what the gossip rows are held to taking nothing of the heap by.
+#[cfg(all(test, feature = "gossip"))]
+mod test_heap;
+
 // The hashers of the tables, by who chooses the keys they hash.
 #[cfg(feature = "routing-peer")]
 pub mod hash;

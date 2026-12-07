@@ -564,6 +564,15 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for EitherWaits<V, W> {
         }
     }
 
+    fn makes_ready_sets(&self) -> bool {
+        match self {
+            EitherWaits::Left(waits) => waits.makes_ready_sets(),
+            EitherWaits::Right(waits) => waits.makes_ready_sets(),
+            #[cfg(feature = "link-settings")]
+            EitherWaits::Both(_) => false,
+        }
+    }
+
     type Wake = EitherWake<V::Wake, W::Wake>;
 
     fn wake(&self) -> Option<Self::Wake> {
@@ -932,6 +941,26 @@ where
         }
     }
 
+    fn open_listener_for(
+        &self,
+        at: Locator,
+        endpoint: &str,
+    ) -> Result<Self::Listener, LinkOpenError> {
+        match self {
+            Self::Left(links) => links
+                .open_listener_for(at, endpoint)
+                .map(EitherListener::Left),
+            Self::Right(links) => links
+                .open_listener_for(at, endpoint)
+                .map(EitherListener::Right),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => both
+                .program
+                .open_listener_for(at, endpoint)
+                .map(EitherListener::Right),
+        }
+    }
+
     fn open_group(
         &self,
         endpoint: &str,
@@ -972,14 +1001,19 @@ where
     fn open_listener_on(
         &self,
         at: Locator,
+        endpoint: &str,
         carrier: LinkCarrier,
     ) -> Result<Self::Listener, LinkOpenError> {
         match self {
-            Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => {
-                both.program.open_listener(at).map(EitherListener::Right)
-            }
-            Self::Both(both) => both.system.open_listener(at).map(EitherListener::Left),
-            _ => self.open_listener(at),
+            Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => both
+                .program
+                .open_listener_for(at, endpoint)
+                .map(EitherListener::Right),
+            Self::Both(both) => both
+                .system
+                .open_listener_for(at, endpoint)
+                .map(EitherListener::Left),
+            _ => self.open_listener_for(at, endpoint),
         }
     }
 
@@ -1132,6 +1166,42 @@ mod tests {
             5,
             "the program's link the program's"
         );
+    }
+
+    /// Waits that tell they make ready sets without making one, as a host's that registers a
+    /// socket once tells it.
+    #[derive(Clone, Copy, Default)]
+    struct MakesSets;
+    impl LinkWaits for MakesSets {
+        type Wake = crate::session_drive::StackWake;
+
+        fn wait(&self, _on: &[LinkWait], _timeout_ms: u32) {}
+        fn wait_room(&self, _on: WaitOn, _timeout_us: u64) -> bool {
+            true
+        }
+        fn makes_ready_sets(&self) -> bool {
+            true
+        }
+    }
+
+    /// Either stack tells whether it makes ready sets as its chosen side tells it, and both stacks
+    /// side by side make none, since a set waits on the links of one stack. CONTROL: a stack that
+    /// makes no set tells none. Turned red by an either that leaves the question to the provided
+    /// form, which asks `ready_set` and finds none here, or by both stacks telling a set.
+    #[test]
+    fn either_stack_makes_ready_sets_as_its_side_and_both_make_none() {
+        let none: EitherWaits<Room<true>, Room<true>> = EitherWaits::Left(Room);
+        assert!(!none.makes_ready_sets(), "CONTROL: a stack of no set");
+        let left: EitherWaits<MakesSets, Room<true>> = EitherWaits::Left(MakesSets);
+        assert!(left.makes_ready_sets(), "the left side's");
+        let right: EitherWaits<Room<true>, MakesSets> = EitherWaits::Right(MakesSets);
+        assert!(right.makes_ready_sets(), "the right side's");
+        #[cfg(feature = "link-settings")]
+        {
+            let both: EitherWaits<MakesSets, MakesSets> =
+                EitherWaits::Both(BothWaits::new(MakesSets, MakesSets));
+            assert!(!both.makes_ready_sets(), "both stacks make none");
+        }
     }
 
     /// Waits that find room exactly when `ROOM`.
@@ -1755,15 +1825,15 @@ mod tests {
             let links = both();
             let at = Locator::tcp(AT);
             assert!(matches!(
-                links.open_listener_on(at, LinkCarrier::Program),
+                links.open_listener_on(at, "", LinkCarrier::Program),
                 Ok(EitherListener::Right(_))
             ));
             assert!(matches!(
-                links.open_listener_on(at, LinkCarrier::Config),
+                links.open_listener_on(at, "", LinkCarrier::Config),
                 Ok(EitherListener::Right(_))
             ));
             assert!(matches!(
-                links.open_listener_on(at, LinkCarrier::System),
+                links.open_listener_on(at, "", LinkCarrier::System),
                 Err(LinkOpenError::Unsupported)
             ));
             assert!(matches!(

@@ -33,7 +33,11 @@ states the class and derives the members.
    by each value the job's matrix lists: a cell that also reads another cell's
    cache (the `selector_term` fuzz target reads the `pcap` corpus) is paired by
    the save that cell runs, and stops being paired the day that cell leaves
-   the matrix.
+   the matrix. An axis a run deals itself (`${{ fromJSON(needs.<job>.outputs.<x>) }}`,
+   the fuzz targets a night takes) has no list to read: the save's key is then read
+   with that axis standing for any one value, so a restore pairs when its key has
+   the save's shape. The limit, stated: whether the run still deals the value the
+   restore names is the dealing job's at run time, and is not seen here.
 
 It does NOT require the save to carry `always()`. Measured: two correct saves
 (the Zephyr workspace and the rocksdb-engine composite) gate on `success()` or on
@@ -143,7 +147,41 @@ def _matrices_by_job(doc: dict) -> dict[str, dict[str, list[str]]]:
     return out
 
 
+def _dealt_axes_by_job(doc: dict) -> dict[str, frozenset[str]]:
+    """Each job's matrix axes whose values the run computes (an expression), so no list of
+    them is in the file."""
+    out: dict[str, frozenset[str]] = {}
+    jobs = doc.get("jobs")
+    if not isinstance(jobs, dict):
+        return out
+    for name, job in jobs.items():
+        matrix = ((job or {}).get("strategy") or {}).get("matrix") if isinstance(job, dict) else None
+        if isinstance(matrix, dict):
+            out[name] = frozenset(
+                axis for axis, values in matrix.items()
+                if isinstance(values, str) and "${{" in values
+            )
+    return out
+
+
 _MATRIX_REF = re.compile(r"\$\{\{\s*matrix\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}")
+
+
+def _shape(written_key: str, dealt: frozenset[str]) -> re.Pattern[str] | None:
+    """The keys a written key stands for when it names an axis the run deals: each such
+    reference read as any one non-empty value, the rest of the text as it is. None when it
+    names no dealt axis."""
+    refs = list(_MATRIX_REF.finditer(written_key))
+    if not any(m.group(1) in dealt for m in refs):
+        return None
+    out = []
+    at = 0
+    for m in refs:
+        out.append(re.escape(written_key[at:m.start()]))
+        out.append(r"\S+" if m.group(1) in dealt else re.escape(m.group(0)))
+        at = m.end()
+    out.append(re.escape(written_key[at:]))
+    return re.compile("".join(out))
 
 
 def _written_keys(save_key: str, axes: dict[str, list[str]]) -> set[str]:
@@ -173,6 +211,7 @@ def check(docs: dict[str, dict]) -> tuple[list[str], int]:
     seen = 0
     for path, doc in sorted(docs.items()):
         matrices = _matrices_by_job(doc)
+        dealt = _dealt_axes_by_job(doc)
         for job, steps in _steps_by_job(doc).items():
             restores = []
             saves = []
@@ -197,11 +236,12 @@ def check(docs: dict[str, dict]) -> tuple[list[str], int]:
             save_keys = [str((s.get("with") or {}).get("key") or "") for s in saves]
             axes = matrices.get(job, {})
             written = set().union(*(_written_keys(sk, axes) for sk in save_keys)) if save_keys else set()
+            shapes = [s for s in (_shape(w, dealt.get(job, frozenset())) for w in written) if s]
             for step in restores:
                 rid = step.get("id")
                 key = str((step.get("with") or {}).get("key") or "")
                 paired = any(rid and f"steps.{rid}." in sk for sk in save_keys) or (
-                    bool(key) and key in written
+                    bool(key) and (key in written or any(s.fullmatch(key) for s in shapes))
                 )
                 if not paired:
                     failures.append(
@@ -586,7 +626,7 @@ def selftest() -> int:
     }
     save_literal = {"uses": "actions/cache/save@v4", "with": {"path": "p", "key": "k-1"}}
 
-    def matrix_wf(targets: list[str], reads: str) -> dict:
+    def matrix_wf(targets: list[str] | str, reads: str) -> dict:
         """A matrix job whose cells each save `c-<target>-1`, and one restore
         of `reads` beside its own."""
         own = {
@@ -621,6 +661,21 @@ def selftest() -> int:
         (
             "a restore of a cell the matrix does not run does not pair",
             {"a.yml": matrix_wf(["live", "term"], "c-pcap-1")},
+            "never warms",
+        ),
+        (
+            "a restore of another cell's cache pairs by a save whose axis the run deals",
+            {"a.yml": matrix_wf("${{ fromJSON(needs.t.outputs.targets) }}", "c-pcap-1")},
+            None,
+        ),
+        (
+            "a dealt axis pairs only a key of the save's shape",
+            {"a.yml": matrix_wf("${{ fromJSON(needs.t.outputs.targets) }}", "d-pcap-1")},
+            "never warms",
+        ),
+        (
+            "a dealt axis stands for one value, not for the text around it",
+            {"a.yml": matrix_wf("${{ fromJSON(needs.t.outputs.targets) }}", "c-pcap-2")},
             "never warms",
         ),
         (

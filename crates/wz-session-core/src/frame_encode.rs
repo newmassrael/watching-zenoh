@@ -1985,7 +1985,8 @@ mod tests {
         }
         #[cfg(feature = "codec-declare")]
         {
-            let declare = build_declare_kexpr(7, "demo/test").unwrap();
+            let declare =
+                build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 7, "demo/test").unwrap();
             assert_eq!(
                 encoded_len(&|sink: &mut TxSink<'_>| declare.encode(sink)),
                 wz_codecs::declare::DeclareWire::measure(&declare).len()
@@ -2288,11 +2289,15 @@ mod tests {
     #[cfg(feature = "codec-declare")]
     #[test]
     fn encode_frame_with_declare_wraps_declare_in_frame_envelope() {
-        let declare = build_declare_kexpr(7, "demo/test").unwrap();
+        let declare =
+            build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 7, "demo/test").unwrap();
         let declare_bytes = declare.wire();
 
-        let wire_reliable =
-            encode_frame_with_declare(0, build_declare_kexpr(7, "demo/test").unwrap(), true);
+        let wire_reliable = encode_frame_with_declare(
+            0,
+            build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 7, "demo/test").unwrap(),
+            true,
+        );
         assert_eq!(
             wire_reliable[0],
             wire_const::FLAG_T_FRAME_R | wire_const::T_MID_FRAME,
@@ -2305,8 +2310,11 @@ mod tests {
             "Frame body tail must be Declare.wire() bytes verbatim",
         );
 
-        let wire_best_effort =
-            encode_frame_with_declare(0, build_declare_kexpr(7, "demo/test").unwrap(), false);
+        let wire_best_effort = encode_frame_with_declare(
+            0,
+            build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 7, "demo/test").unwrap(),
+            false,
+        );
         assert_eq!(
             wire_best_effort[0],
             wire_const::T_MID_FRAME,

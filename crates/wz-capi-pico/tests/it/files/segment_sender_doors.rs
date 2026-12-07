@@ -353,9 +353,10 @@ fn a_callback_that_stops_the_split_has_used_the_number() {
                 ..zext_segment_result_t::default()
             }
         );
-        assert!(
-            refusal.contains("piece 2 of 4 of transfer 7"),
-            "the refusal names the piece that did not go: {refusal}"
+        assert_eq!(
+            refusal,
+            "piece 2 of 4 of transfer 7 was not sent (code 100); the transfer number is used",
+            "the refusal names the piece that did not go"
         );
         assert_eq!(
             next_of(&sender),
@@ -401,9 +402,10 @@ fn a_callback_that_refuses_the_only_piece_has_used_the_number() {
                 ..zext_segment_result_t::default()
             }
         );
-        assert!(
-            refusal.contains("piece 1 of 1 of transfer 1"),
-            "the refusal names the piece that did not go: {refusal}"
+        assert_eq!(
+            refusal,
+            "piece 1 of 1 of transfer 1 was not sent (code 100); the transfer number is used",
+            "the refusal names the piece that did not go"
         );
         assert_eq!(next_of(&sender), Some(2), "the number is used");
         release(&mut sender);
@@ -609,7 +611,7 @@ mod over_loopback {
         z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
         zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY,
     };
-    use wz_runtime_tokio_test_support::free_port;
+    use wz_host_test_support::free_port;
 
     use super::{demo, expected_piece, message, next_of, release};
 

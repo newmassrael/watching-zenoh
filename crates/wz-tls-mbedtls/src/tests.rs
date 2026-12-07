@@ -405,3 +405,160 @@ mod es256 {
         assert_ne!(first, second);
     }
 }
+
+/// QUIC's packet protection by the library's PSA Crypto: held to RFC 9001 appendix A, a payload
+/// changed after its seal opened as forged, a call the C side does not carry refused, and the key
+/// store given back by every dropped key.
+#[cfg(feature = "quic")]
+mod quic {
+    use std::vec::Vec;
+
+    use super::library;
+    use crate::quic::PsaQuic;
+    use wz_quic::crypto::{Crypto, Refused, Tag, IV_LEN, KEY_LEN, SAMPLE_LEN, TAG_LEN};
+
+    const KEY: [u8; KEY_LEN] = [0x11; KEY_LEN];
+    const NONCE: [u8; IV_LEN] = [0x22; IV_LEN];
+    const HEADER: &[u8] = b"a packet's header";
+    const PLAINTEXT: &[u8] = b"the frames of a packet";
+
+    /// `PLAINTEXT` sealed under `KEY`, `NONCE` and `HEADER`, its tag behind it.
+    fn sealed(key: &<PsaQuic as Crypto>::PacketKey) -> Vec<u8> {
+        let mut payload = PLAINTEXT.to_vec();
+        payload.resize(PLAINTEXT.len() + TAG_LEN, 0);
+        PsaQuic
+            .seal(key, &NONCE, HEADER, &mut payload)
+            .expect("sealed");
+        payload
+    }
+
+    #[test]
+    fn the_samples_of_rfc_9001_seal_open_and_derive_as_the_appendix_prints() {
+        let _library = library();
+        wz_quic::conformance::rfc9001(&PsaQuic);
+    }
+
+    /// Red if the opening answered `Verified` for a payload, a header or a nonce other than the
+    /// sealed ones, or read a forged tag as the library's refusal.
+    #[test]
+    fn a_payload_changed_after_its_seal_opens_as_forged() {
+        let _library = library();
+        let key = PsaQuic.packet_key(&KEY).expect("a packet key");
+        let payload = sealed(&key);
+        assert_ne!(
+            &payload[..PLAINTEXT.len()],
+            PLAINTEXT,
+            "sealed is not plaintext"
+        );
+        // CONTROL: the payload as sealed opens to the plaintext.
+        let mut opened = payload.clone();
+        assert_eq!(
+            PsaQuic.open(&key, &NONCE, HEADER, &mut opened),
+            Ok(Tag::Verified)
+        );
+        assert_eq!(&opened[..PLAINTEXT.len()], PLAINTEXT);
+
+        for at in [0, PLAINTEXT.len() - 1, PLAINTEXT.len(), payload.len() - 1] {
+            let mut changed = payload.clone();
+            changed[at] ^= 0x01;
+            assert_eq!(
+                PsaQuic.open(&key, &NONCE, HEADER, &mut changed),
+                Ok(Tag::Forged),
+                "byte {at}"
+            );
+        }
+        let mut other_header = payload.clone();
+        assert_eq!(
+            PsaQuic.open(&key, &NONCE, b"another header", &mut other_header),
+            Ok(Tag::Forged)
+        );
+        let mut other_nonce = payload.clone();
+        assert_eq!(
+            PsaQuic.open(&key, &[0x23; IV_LEN], HEADER, &mut other_nonce),
+            Ok(Tag::Forged)
+        );
+        let other_key = PsaQuic.packet_key(&[0x12; KEY_LEN]).expect("a packet key");
+        let mut under_other_key = payload;
+        assert_eq!(
+            PsaQuic.open(&other_key, &NONCE, HEADER, &mut under_other_key),
+            Ok(Tag::Forged)
+        );
+    }
+
+    /// A payload with no room for its tag is no call the C side carries: refused, never read as a
+    /// forged tag. Red if the length test went, the C side then reading before the buffer.
+    #[test]
+    fn a_payload_shorter_than_its_tag_is_refused() {
+        let _library = library();
+        let key = PsaQuic.packet_key(&KEY).expect("a packet key");
+        // CONTROL: a payload of the tag alone, an empty plaintext, seals and opens.
+        let mut tag_only = [0u8; TAG_LEN];
+        assert_eq!(PsaQuic.seal(&key, &NONCE, HEADER, &mut tag_only), Ok(()));
+        assert_eq!(
+            PsaQuic.open(&key, &NONCE, HEADER, &mut tag_only),
+            Ok(Tag::Verified)
+        );
+
+        let mut short = [0u8; TAG_LEN - 1];
+        assert_eq!(PsaQuic.seal(&key, &NONCE, HEADER, &mut short), Err(Refused));
+        assert_eq!(PsaQuic.open(&key, &NONCE, HEADER, &mut short), Err(Refused));
+    }
+
+    /// HKDF-Expand gives at most 255 hashes (RFC 5869, 2.3): one byte more is refused.
+    #[test]
+    fn an_expansion_past_255_hashes_is_refused() {
+        let _library = library();
+        let secret = PsaQuic.extract(b"salt", b"input").expect("a secret");
+        // CONTROL: 255 hashes are given.
+        let mut most = std::vec![0u8; 255 * 32];
+        assert_eq!(PsaQuic.expand(&secret, b"info", &mut most), Ok(()));
+        let mut past = std::vec![0u8; 255 * 32 + 1];
+        assert_eq!(PsaQuic.expand(&secret, b"info", &mut past), Err(Refused));
+    }
+
+    /// Every key held takes a slot of the PSA key store, and a dropped key gives its slot back: the
+    /// store fills, the next key is refused, and after every key is dropped as many fit again. Red
+    /// if a dropped key kept its slot (the second count falls short) or a key took none (the store
+    /// never fills).
+    #[test]
+    fn the_key_store_takes_one_slot_a_key_and_a_dropped_key_gives_it_back() {
+        let _library = library();
+        let fill = || {
+            let mut packet = Vec::new();
+            let mut header = Vec::new();
+            loop {
+                assert!(
+                    packet.len() + header.len() < 4096,
+                    "the key store never filled"
+                );
+                // The two kinds alternate, so each is held to the same slot.
+                if packet.len() <= header.len() {
+                    match PsaQuic.packet_key(&KEY) {
+                        Ok(key) => packet.push(key),
+                        Err(Refused) => return (packet, header),
+                    }
+                } else {
+                    match PsaQuic.header_key(&KEY) {
+                        Ok(key) => header.push(key),
+                        Err(Refused) => return (packet, header),
+                    }
+                }
+            }
+        };
+        let (packet, header) = fill();
+        let first = packet.len() + header.len();
+        assert!(first > 0, "no key was held at all");
+        // The store is full: a seal still runs, as it takes no slot.
+        let mut tag_only = [0u8; TAG_LEN];
+        assert_eq!(
+            PsaQuic.seal(&packet[0], &NONCE, HEADER, &mut tag_only),
+            Ok(())
+        );
+        let mask = PsaQuic.header_mask(&header[0], &[0x33; SAMPLE_LEN]);
+        assert!(mask.is_ok(), "a mask under a full store");
+        drop((packet, header));
+
+        let (packet, header) = fill();
+        assert_eq!(packet.len() + header.len(), first, "every slot came back");
+    }
+}
