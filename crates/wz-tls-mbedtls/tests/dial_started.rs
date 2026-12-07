@@ -41,7 +41,7 @@ fn chain_dial(authority: &Authority) -> TlsDial<PosixTcpDial> {
         Trust::roots(&authority.root_pem(), Some(now_unix())).expect("the roots"),
     ));
     TlsDial::chain(
-        PosixTcpDial,
+        PosixTcpDial::DEFAULT,
         ChainTrust {
             identity: None,
             roots: Some(roots),

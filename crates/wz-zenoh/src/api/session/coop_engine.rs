@@ -99,12 +99,15 @@ mod posix_host {
     pub(super) type Multicast = wz_runtime_posix::net::PosixUdpSocket;
 
     /// Links bound on every IPv4 interface of the host, joining the session's groups under
-    /// `policy`; a dial to an IPv6 locator binds the unspecified IPv6 address, so both families
-    /// are reached.
-    pub(super) fn links(policy: &wz_session_core::policy::SessionPolicy) -> Links {
+    /// `policy`, each `tcp/` socket given `layer` where its endpoint states no buffer; a dial to
+    /// an IPv6 locator binds the unspecified IPv6 address, so both families are reached.
+    pub(super) fn links(
+        policy: &wz_session_core::policy::SessionPolicy,
+        layer: wz_session_core::locator_grammar::StreamBuffers,
+    ) -> Links {
         let counted = Made::new(
             core::net::Ipv4Addr::UNSPECIFIED,
-            wz_runtime_posix::stream::PosixTcpDial,
+            wz_runtime_posix::stream::PosixTcpDial::of_layer(layer),
         )
         .counted_by::<wz_capi_coop::LinkCount>();
         super::group::joined(counted, policy)
@@ -143,10 +146,13 @@ mod windows_host {
     pub(super) type Multicast = wz_runtime_posix::windows::net::WindowsUdpSocket;
 
     /// See the POSIX host's.
-    pub(super) fn links(policy: &wz_session_core::policy::SessionPolicy) -> Links {
+    pub(super) fn links(
+        policy: &wz_session_core::policy::SessionPolicy,
+        layer: wz_session_core::locator_grammar::StreamBuffers,
+    ) -> Links {
         let counted = Made::new(
             core::net::Ipv4Addr::UNSPECIFIED,
-            wz_runtime_posix::windows::stream::WindowsTcpDial,
+            wz_runtime_posix::windows::stream::WindowsTcpDial::of_layer(layer),
         )
         .counted_by::<wz_capi_coop::LinkCount>();
         super::group::joined(counted, policy)
@@ -1782,27 +1788,76 @@ mod tests {
         assert_eq!(resolved.policy, *session.0.engine.session_policy());
     }
 
-    /// A document that states a link kind's key this engine does not act on is refused by the key,
-    /// where the same peer without it opens (the CONTROL). Turned red by an open that reads the key
-    /// and leaves it undone (`refuse_unmapped` handed another engine's carriage, or `resolve`
-    /// leaving the key out of `ignored`).
+    /// A document that states a key this engine does not act on is refused by the key, where the
+    /// same peer without it opens (the CONTROL); a `tcp/` link's socket buffers, which the engine
+    /// gives the sockets of its dials and its listeners, open as the peer without them does. Turned
+    /// red by an open that reads a key and leaves it undone (`refuse_unmapped` handed another
+    /// engine's carriage, or `resolve` leaving the key out of `ignored`), or by the engine refusing
+    /// the buffers it gives.
     #[test]
-    fn a_link_kinds_key_the_engine_does_not_act_on_refuses_the_open() {
+    fn a_key_the_engine_does_not_act_on_refuses_the_open_and_a_socket_buffer_opens() {
         let opened = crate::open(peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), ""))
             .wait()
             .expect("CONTROL: the peer opens");
         drop(opened);
+        let mut buffered = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
+        buffered
+            .insert_json5("transport/link/tcp/so_rcvbuf", "65536")
+            .expect("a key zenoh reads");
+        let opened = crate::open(buffered)
+            .wait()
+            .expect("a socket buffer the engine gives opens");
+        drop(opened);
+        // A key upstream acts on and no engine of wz does (`UNHONOURED_UPSTREAM_CONFIG_KEYS`), stated
+        // away from its default.
+        const NOT_ACTED_ON: &str = "transport/link/tx/threads";
         let mut config = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
         config
-            .insert_json5("transport/link/tcp/so_rcvbuf", "4096")
+            .insert_json5(NOT_ACTED_ON, "2")
             .expect("a key zenoh reads");
         let refused = crate::open(config)
             .wait()
             .err()
             .expect("a key the engine does not act on refuses the open");
-        assert!(
-            refused.to_string().contains("transport/link/tcp/so_rcvbuf"),
-            "{refused}"
+        assert!(refused.to_string().contains(NOT_ACTED_ON), "{refused}");
+    }
+
+    /// A listener's socket is given the buffers the document states for `tcp/` links, and an
+    /// endpoint's own `#config` is laid over them key by key, each read back from the kernel
+    /// against a socket set to the same size directly; a peer that states none keeps the kernel's
+    /// own (the CONTROL). Turned red by the host's dial made without the plan's layer
+    /// (`PosixTcpDial::DEFAULT` in `posix_host::links`), or by the layer laid over the endpoint.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_listeners_socket_takes_the_documents_buffers_under_its_endpoints() {
+        use wz_runtime_tokio_test_support::socket_buffers::{asked, of_listener};
+
+        let listened = |endpoint: &str, document: &[(&str, &str)]| {
+            let port = free_port();
+            let mut config = peer(&format!(r#""tcp/127.0.0.1:{port}{endpoint}""#), "");
+            for (key, value) in document {
+                config.insert_json5(key, value).expect("a key zenoh reads");
+            }
+            let session = crate::open(config).wait().expect("the peer opens");
+            let buffers = of_listener(port);
+            drop(session);
+            buffers
+        };
+        let stated = asked(8192, 16384);
+        assert_ne!(
+            listened("", &[]).receive,
+            stated.receive,
+            "CONTROL: the kernel's own buffer differs"
+        );
+        const DOCUMENT: &[(&str, &str)] = &[
+            ("transport/link/tcp/so_sndbuf", "8192"),
+            ("transport/link/tcp/so_rcvbuf", "16384"),
+        ];
+        assert_eq!(listened("", DOCUMENT), stated);
+        assert_eq!(
+            listened("#so_rcvbuf=32768", DOCUMENT),
+            asked(8192, 32768),
+            "the endpoint's own over the document's"
         );
     }
 

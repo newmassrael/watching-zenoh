@@ -815,6 +815,14 @@ tls-mbedtls = ["host-sys", "dep:wz-tls-mbedtls", "wz-tls-mbedtls/vendored", "wz-
 # `std`: rustls runs through its unbuffered API, and its lock and wall clock are `wz-host-sync`'s.
 # Beside `tls-mbedtls` the two are built and Mbed TLS is the one `tls::HostTls` names unless told.
 tls-rustls = ["host-sys", "dep:wz-tls-rustls"]
+# The socket buffers of a `tcp/` and a `tls/` link's stream (`wz-runtime-coop`'s and
+# `wz-runtime-posix`'s `stream-socket-buffers`): an endpoint's `#config` read and applied, and the
+# plan's buffers of each kind acted on (`CoopBuild::CARRIES`), which an ABI that opens from a plan
+# makes its host dials of.
+stream-socket-buffers = [
+    "wz-runtime-coop/stream-socket-buffers",
+    "wz-runtime-posix?/stream-socket-buffers",
+]
 # The `quic/` link on a host (`quic`): the host's QUIC connections (`wz-link-quic`, quinn-proto
 # over its UDP sockets) under the TLS a C ABI's config states for its `tls/` links, made by rustls
 # as `tls-rustls`'s channel is. The connections link `std`, so a library built with it is a
