@@ -94,6 +94,25 @@ impl LentSet {
         }
     }
 
+    /// The places of the rows lent, from the first.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        rows_of(&self.words)
+            .iter()
+            .enumerate()
+            .flat_map(|(index, &word)| {
+                let base = index.saturating_mul(u64::BITS as usize);
+                let mut left = word;
+                core::iter::from_fn(move || {
+                    if left == 0 {
+                        return None;
+                    }
+                    let bit = left.trailing_zeros() as usize;
+                    left &= left.wrapping_sub(1);
+                    Some(base.saturating_add(bit))
+                })
+            })
+    }
+
     /// The rows lent, as a wait over the session's links passes them over.
     pub(crate) fn rows(&self) -> LentRows<'_> {
         LentRows::of(rows_of(&self.words))
@@ -280,6 +299,29 @@ mod tests {
         LentSet::new().fold(&returned);
         returned.end_wait();
         assert!(!returned.begin_wait(9), "folded in: nothing given back");
+    }
+
+    /// The rows lent are named from the first, once each, across the words they lie in, and none
+    /// that is not lent. CONTROL: a set with nothing lent names none. Turned red by a walk that
+    /// skips the bit it clears, or that counts a word's rows from the wrong place.
+    #[test]
+    fn the_rows_lent_are_named_in_their_order() {
+        assert_eq!(LentSet::new().iter().count(), 0, "CONTROL: nothing lent");
+        let last = MAX_FACE_SETS - 1;
+        let mut lent = LentSet::new();
+        let mut rows: Vec<usize> = [last, 0, 63, 1]
+            .into_iter()
+            .filter(|&at| at <= last)
+            .collect();
+        if last >= 64 {
+            rows.push(64);
+        }
+        for &at in &rows {
+            lent.lend(at);
+        }
+        rows.sort_unstable();
+        rows.dedup();
+        assert_eq!(lent.iter().collect::<Vec<_>>(), rows);
     }
 
     /// A row past the table is never lent: a lend of it marks nothing.

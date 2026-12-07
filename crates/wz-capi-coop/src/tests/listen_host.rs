@@ -2780,6 +2780,27 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
     );
 }
 
+/// A face a read claims lies in its row's place of the session's room of claims, which holds the
+/// face's read slot from the claim until the claims are cleared or dropped (`direct::ClaimRoom`),
+/// so a read's own value holds no claim. CONTROL: the dial role's slot is free as the test
+/// begins, the read task stopped. Turned red by a claim kept anywhere but its row's place, or by
+/// claims that let go of no slot as they are cleared or dropped, which leaves the face to no read
+/// again.
+#[cfg(wz_leaders)]
+#[test]
+fn a_claim_lies_in_its_rows_place_and_holds_the_slot_until_let_go() {
+    let (listener, _endpoint) = listening(|_| {});
+    SessionDrive::stop_read_task(&*listener).expect("the read task stops");
+    let [claimed, in_room, held, cleared, dropped] = listener
+        .claim_in_room()
+        .expect("CONTROL: the dial role's slot is free with no read");
+    assert!(claimed, "the claim is taken");
+    assert!(in_room, "the claim lies in its row's place of the room");
+    assert!(held, "the claim holds the face's read slot");
+    assert!(cleared, "a clear lets the slot go");
+    assert!(dropped, "a drop of the claims lets the slot go");
+}
+
 /// With `read-team` the puts of each peer are handed out once each and in the order the peer
 /// made them, while the faces of three peers are stepped by the team's threads, each face given
 /// by the seat to the thread that owns it as its link is up. CONTROL: the seat gave faces to the
