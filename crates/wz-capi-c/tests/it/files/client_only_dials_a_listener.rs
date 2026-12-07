@@ -245,6 +245,12 @@ fn a_client_only_build_publishes_to_a_listener_and_hears_from_it() {
 
 /// A listener, a router or a peer is a role the build does not have: the open is refused before
 /// any thread or socket exists, and is not run as a client it was not asked to be.
+///
+/// The tokio engine's alone: a test build of the cooperative engine listens whatever the library's
+/// features (the `wz-capi-coop` dev-dependency, which the doors' tests dial), so there the refusal
+/// is read where the engine's carriage is a parameter
+/// (`wz-open-plan`'s `an_engine_without_the_peer_role_is_a_client_and_refuses_the_others`).
+#[cfg(feature = "engine-tokio")]
 #[test]
 fn a_listener_or_another_role_is_refused() {
     // SAFETY: fresh configs; a refused open leaves a gravestone to drop.
