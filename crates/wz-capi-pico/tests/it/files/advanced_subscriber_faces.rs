@@ -72,7 +72,7 @@ use wz_capi_pico::{
     Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
 
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 const PREFIX: &str = "demo/forms";
 const PLAIN: &str = "demo/forms/plain";

@@ -532,10 +532,7 @@ mod sessions {
     /// stores nothing.
     #[test]
     fn a_publisher_is_heard_with_the_settings_it_was_changed_to() {
-        let locator = format!(
-            "tcp/127.0.0.1:{}",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let locator = format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port());
         let heard = Mutex::new(Vec::<(String, c_int)>::new());
         let ctx = core::ptr::from_ref(&heard).cast_mut().cast::<c_void>();
         let heard_with = |priority: c_int| {

@@ -38,7 +38,7 @@ use wz_capi_pico::{
     z_view_string_loan, z_view_string_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
     Z_CONFIG_LISTEN_KEY, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// One reply as the C side read it: key, payload, encoding.
 type Reply = (String, String, String);

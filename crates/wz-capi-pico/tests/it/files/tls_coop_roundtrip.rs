@@ -47,7 +47,7 @@ use wz_capi_pico::{
     Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_KEY, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY,
     Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY, Z_OK,
 };
-use wz_runtime_tokio_test_support::{
+use wz_host_test_support::{
     free_port, localhost_cert_key_pem, loopback_cert_key_pem_expiring_at, named_cert_key_pem,
 };
 

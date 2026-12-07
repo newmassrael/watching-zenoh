@@ -37,7 +37,7 @@ use wz_capi_pico::{
     zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_SESSION_ZID_KEY,
     Z_EINVAL, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// A session that listens on `listen` and, when `connect` names a port, dials it.
 /// A session that listens on `listen`, dials `connect` when given, and opens on `zid`: the id

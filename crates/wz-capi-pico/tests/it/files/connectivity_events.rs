@@ -63,7 +63,7 @@ use wz_capi_pico::{
     Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK, Z_SAMPLE_KIND_DELETE, Z_SAMPLE_KIND_PUT,
 };
 
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// pico's `Z_WHATAMI_CLIENT`.
 const WHATAMI_CLIENT: u32 = 4;

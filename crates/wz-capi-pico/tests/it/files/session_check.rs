@@ -41,7 +41,7 @@ use wz_capi_pico::{
     z_view_keyexpr_t, zp_batch_flush, zp_batch_start, zp_batch_stop, zp_config_insert,
     Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// pico `_Z_ERR_SESSION_CLOSED` (`utils/result.h`).
 const SESSION_CLOSED: i8 = -73;

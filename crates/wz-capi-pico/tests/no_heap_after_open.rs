@@ -4520,7 +4520,7 @@ fn nothing_given(_config: &mut wz_capi_pico::z_owned_config_t) {}
 fn loopback(scheme: &str) -> std::ffi::CString {
     std::ffi::CString::new(format!(
         "{scheme}/127.0.0.1:{}",
-        wz_runtime_tokio_test_support::free_port()
+        wz_host_test_support::free_port()
     ))
     .expect("no NUL in an endpoint")
 }
@@ -4541,7 +4541,7 @@ unsafe fn open_tls() -> SocketPair {
         Z_CONFIG_TLS_LISTEN_PRIVATE_KEY_BASE64_KEY, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_BASE64_KEY,
         Z_CONFIG_TLS_VERIFY_NAME_ON_CONNECT_KEY,
     };
-    let (cert, key) = wz_runtime_tokio_test_support::localhost_cert_key_pem();
+    let (cert, key) = wz_host_test_support::localhost_cert_key_pem();
     let base64 = |pem: &str| {
         std::ffi::CString::new(base64::engine::general_purpose::STANDARD.encode(pem))
             .expect("no NUL in base64")
@@ -5272,7 +5272,7 @@ unsafe fn region_bytes() -> usize {
     let short = leaked_region(short_len);
     let endpoint = std::ffi::CString::new(format!(
         "tcp/127.0.0.1:{}",
-        wz_runtime_tokio_test_support::free_port()
+        wz_host_test_support::free_port()
     ))
     .expect("no NUL in an endpoint");
     let mut config: z_owned_config_t = std::mem::zeroed();

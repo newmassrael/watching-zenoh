@@ -1703,12 +1703,9 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # keys inline, as the stock examples do: the test encodes the PEM of the fixture's certificate.
 base64 = "0.22"
 # The port pickers (`free_port`) and the self-signed `localhost` certificate of the TLS and QUIC
-# tests, without the default `sessions`: those fixtures build on the tokio runtime, which a test
-# build of this crate must not link (`wz-runtime-tokio` refuses to be built beside the lent-only
-# selectors `os-host` names).
-wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support", default-features = false, features = [
-    "tls-fixtures",
-] }
+# tests, from the crate that names no engine: a test build of this crate must not link the tokio
+# runtime (`wz-runtime-tokio` refuses to be built beside the lent-only selectors `os-host` names).
+wz-host-test-support = { path = "../wz-host-test-support", features = ["tls-fixtures"] }
 # The synthetic segment profile and its hand-laid piece builder (`segment_profile::synthetic`,
 # behind `fixtures`): the oracle the segment sender's door tests hold every piece to, which lays
 # each field by hand and computes the CRC from the model's parameters, not from a parsed profile.

@@ -25,7 +25,7 @@ use wz_capi_pico::{
     z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, zp_start_read_task, zp_stop_read_task,
     Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// The C subscriber callback: count the sample.
 unsafe extern "C" fn on_sample(_sample: *const z_loaned_sample_t, ctx: *mut c_void) {

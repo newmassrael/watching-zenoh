@@ -19,7 +19,7 @@
 #![cfg(feature = "peer")]
 
 use crate::link_roundtrip::{payloads_across, PAYLOAD};
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 #[test]
 fn a_sample_crosses_a_ws_link_between_two_pico_sessions() {

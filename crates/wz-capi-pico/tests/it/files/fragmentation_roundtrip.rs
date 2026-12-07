@@ -113,7 +113,7 @@ unsafe extern "C" fn on_drop(ctx: *mut c_void) {
     drop(Box::from_raw(ctx as *const Ctx as *mut Ctx));
 }
 
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// One `z_put` of `payload` on `key`, asserting it returns `Z_OK`.
 unsafe fn put(session: &z_owned_session_t, key: &std::ffi::CStr, payload: &[u8]) {

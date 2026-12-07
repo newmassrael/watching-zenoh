@@ -2400,10 +2400,7 @@ mod sessions {
     /// addressed to no one.
     #[test]
     fn a_write_is_sent_as_its_statements_say() {
-        let locator = format!(
-            "tcp/127.0.0.1:{}",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let locator = format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port());
         let heard = Mutex::new(Vec::<Heard>::new());
         let ctx = core::ptr::from_ref(&heard).cast_mut().cast::<c_void>();
         // SAFETY: every pointer is to a live value of this frame; each owned block starts null
@@ -2681,10 +2678,7 @@ mod sessions {
     /// a door that sends a write with two attachments, or writes a report short of its size.
     #[test]
     fn a_write_refused_spends_what_it_moved_in() {
-        let locator = format!(
-            "tcp/127.0.0.1:{}",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let locator = format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port());
         // SAFETY: as above.
         unsafe {
             let session = open(Z_CONFIG_LISTEN_KEY, &locator, c"off");
@@ -2820,10 +2814,7 @@ mod sessions {
     /// status that counts every face (`declares_at`).
     #[test]
     fn a_publisher_declared_for_one_node_writes_to_it_alone() {
-        let locator = format!(
-            "tcp/127.0.0.1:{}",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let locator = format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port());
         let (to_x, to_y) = (
             Mutex::new(Vec::<Heard>::new()),
             Mutex::new(Vec::<Heard>::new()),

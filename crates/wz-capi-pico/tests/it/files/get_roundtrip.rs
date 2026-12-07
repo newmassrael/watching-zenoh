@@ -265,7 +265,7 @@ const Z_ERR_SESSION_CLOSED: i8 = -73;
 
 // --- the far end ----------------------------------------------------------
 
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// The far end's queryable: it answers `answer` until it is told to go silent, and from then on
 /// keeps every query it is asked without answering it. A kept query holds its `ResponseFinal`

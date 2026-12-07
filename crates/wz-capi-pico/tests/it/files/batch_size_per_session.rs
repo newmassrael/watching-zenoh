@@ -53,7 +53,7 @@ use wz_capi_pico::{
     zp_batch_start, zp_batch_stop, zp_config_insert, ZResult, Z_CONFIG_CONNECT_KEY,
     Z_CONFIG_LISTEN_KEY, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 use wz_session_core::caps::PICO_UNICAST_BATCH_BYTES;
 use wz_session_core::json5;
 use wz_session_core::limit_binding::LimitSpec;

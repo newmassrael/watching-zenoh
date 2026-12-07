@@ -96,7 +96,7 @@ unsafe extern "C" fn on_flag_drop(ctx: *mut c_void) {
 
 use crate::relay::Relay;
 use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// Open a session of `role` on `port`, its config stating `limits` when the session holds
 /// more than it opens with (`ZEXT_CONFIG_LIMITS_KEY`).

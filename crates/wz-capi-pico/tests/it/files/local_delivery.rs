@@ -56,7 +56,7 @@ use wz_capi_pico::{
     z_subscriber_move, z_view_keyexpr_from_str, z_view_keyexpr_loan, z_view_keyexpr_t,
     zp_config_insert, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// A session that listens and has no peer: what it delivers, it delivers to itself.
 unsafe fn open_alone() -> z_owned_session_t {

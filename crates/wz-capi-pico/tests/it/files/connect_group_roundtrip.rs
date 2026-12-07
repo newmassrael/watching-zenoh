@@ -34,7 +34,7 @@ use wz_capi_pico::{
     z_view_keyexpr_loan, z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY,
     Z_CONFIG_MODE_KEY, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// How long the members are given to hear each other: a member's puts reach another once that
 /// one has taken its JOIN, which pico's preset sends every 2.5 s, so several intervals with room.
