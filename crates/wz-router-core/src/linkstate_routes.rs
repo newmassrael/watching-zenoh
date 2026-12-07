@@ -83,7 +83,7 @@ pub fn resolve_source_zid_in(
             // message is dropped. Surface it (E2) so a non-forwarding route is
             // diagnosable.
             None => {
-                log::debug!(
+                wz_session_core::diag_debug!(
                     "dropping a sourced message: unresolvable source psid {nid} \
                      on the inbound link"
                 );
@@ -317,7 +317,9 @@ pub fn client_query_route<L: RwLockFamily>(
 /// the message in the log.
 pub fn stamped(stamp: Result<(), CodecError>, what: &str) -> Result<(), CodecError> {
     if let Err(err) = &stamp {
-        log::debug!("forward: DROP {what}, its extension chain has no room: {err:?}");
+        wz_session_core::diag_debug!(
+            "forward: DROP {what}, its extension chain has no room: {err:?}"
+        );
     }
     stamp
 }
@@ -849,8 +851,8 @@ pub fn peer_acl_username<F: FaceIo>(face: &F) -> Option<String> {
 /// into one silent default):
 /// - role ABSENT (`None`): a face registered before the INIT exchange populated
 ///   the slot — silently the peer-mesh default [`WhatAmI::Peer`] (legitimate).
-/// - role NON-CONFORMING (the reserved wire pattern): `log::warn!` then default
-///   to [`WhatAmI::Peer`], matching the ingest path's warn-on-invalid-whatami
+/// - role NON-CONFORMING (the reserved wire pattern): a warning (`diag_warn!`), then the default
+///   [`WhatAmI::Peer`], matching the ingest path's warn-on-invalid-whatami
 ///   (`wz-routing-graph` `process_linkstates`) so a protocol violation is logged
 ///   on both paths, not swallowed silently here.
 ///
@@ -860,7 +862,9 @@ pub fn peer_whatami_routing<F: FaceIo>(face: &F) -> WhatAmI {
     match face.peer_whatami_wire() {
         None => WhatAmI::Peer,
         Some(wire) => WhatAmI::from_wire(wire).unwrap_or_else(|| {
-            log::warn!("face handshake whatami wire={wire} non-conforming; recording as peer");
+            wz_session_core::diag_warn!(
+                "face handshake whatami wire={wire} non-conforming; recording as peer"
+            );
             WhatAmI::Peer
         }),
     }

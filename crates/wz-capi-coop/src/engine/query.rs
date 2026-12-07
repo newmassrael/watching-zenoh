@@ -7,11 +7,10 @@
 //!
 //! A C callback never runs under the session's lock (decision D8), and the observer asks a
 //! queryable from inside its dispatch, which runs under it. So a query that reaches a queryable's
-//! row ([`QueryableRow`]) only begins a call on the row, is held in the session's round of
-//! deliveries where its parts lie (`crate::round`) and HOLDS its `ResponseFinal` in the session
-//! core's query plane ([`wz_session_core::query_plane`]); the C callback runs when the deliveries
-//! are handed out, writes its replies into a responder built as the dispatch's would have been,
-//! and the replies go out on the query's link before the hold is let go. The dispatch's own Final for that request id waits for the last
+//! row ([`QueryableRow`]) only begins a call on the row and HOLDS its `ResponseFinal` in the
+//! session core's query plane ([`wz_session_core::query_plane`]); the C callback runs once the
+//! session is let go of, writes its replies into a responder built as the dispatch's would have
+//! been, and the replies go out on the query's link before the hold is let go. The dispatch's own Final for that request id waits for the last
 //! hold, so it never overtakes a reply. That is the order zenoh-pico keeps by answering in its read
 //! task before the Final (`vendor/zenoh-pico/src/session/queryable.c` @
 //! `z_result_t _z_trigger_queryables(`), and zenoh keeps by sending the Final when the last `Query` is
@@ -28,7 +27,7 @@
 //! the frame lies: the read hands it to each queryable it reaches, one call at a time with the
 //! session let go of, before the next record (`queries`).
 //!
-//! The session's own get is the exception to the round (`local-queryable`): the queryables it
+//! The session's own get is the exception (`local-queryable`): the queryables it
 //! matched are noted by the plane and the get hands each of them its own view (`OwnQuery`) once
 //! the session's lock is let go, inside the call. Nothing of the query is copied: a queryable
 //! whose callback the asking thread is inside of is called there too, as zenoh-pico calls it.

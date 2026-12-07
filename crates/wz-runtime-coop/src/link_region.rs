@@ -13,9 +13,9 @@
 //! of the memory and not once for each, and the book and the slot's bytes are bodies that name no
 //! type ([`SlotBook`], [`prefixed_bytes`], [`held_bytes`]).
 
+use core::cell::Cell;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use core::cell::UnsafeCell;
-use core::cell::{Cell, RefCell};
 
 // The heap profile's form exists only in the heap profile: under `session-slot` the crate does
 // not link `alloc` at all, which `lib.rs` keeps so a use creeping back into the slot profile is
@@ -161,7 +161,9 @@ pub struct PoolClaim<F: CellFlag = Cell<bool>> {
     pool: LentByteCells<F>,
     /// The most links the session holds at once, to tell whether the pool has a slot for each.
     links: usize,
-    held: RefCell<Option<ByteBuf<F>>>,
+    /// The slot held, moved out for each look or change and back after it: nothing between the
+    /// two reaches it again, so no look can find it held.
+    held: Cell<Option<ByteBuf<F>>>,
 }
 
 impl<F: CellFlag> PoolClaim<F> {
@@ -170,36 +172,40 @@ impl<F: CellFlag> PoolClaim<F> {
         Self {
             pool,
             links,
-            held: RefCell::new(None),
+            held: Cell::new(None),
         }
     }
 
     /// Whether the link holds a slot of the pool now.
     pub fn holds(&self) -> bool {
-        self.held.borrow().is_some()
+        let held = self.held.take();
+        let holds = held.is_some();
+        self.held.set(held);
+        holds
     }
 
     /// The first byte of the slot held, null where none is.
     #[cfg(feature = "session-unicast-accept")]
     fn held_base(&self) -> *mut u8 {
-        self.held
-            .borrow()
+        let held = self.held.take();
+        let base = held
             .as_ref()
-            .map_or(core::ptr::null_mut(), |buf| buf.raw().0)
+            .map_or(core::ptr::null_mut(), |buf| buf.raw().0);
+        self.held.set(held);
+        base
     }
 
     /// Take a slot of the pool where the link holds none; whether it holds one now.
     fn claim(&self) -> bool {
-        let mut held = self.held.borrow_mut();
-        if held.is_none() {
-            *held = self.pool.claim();
-        }
-        held.is_some()
+        let held = self.held.take().or_else(|| self.pool.claim());
+        let holds = held.is_some();
+        self.held.set(held);
+        holds
     }
 
     /// Give the slot held back to the pool.
     fn give_back(&self) {
-        *self.held.borrow_mut() = None;
+        self.held.set(None);
     }
 
     /// Whether a grant would find a slot now.
@@ -1120,6 +1126,36 @@ mod tests {
         assert_eq!(pool.in_use(), 0);
         drop(region);
         assert_eq!(places.in_use(), 0, "the place is back with the region");
+    }
+
+    /// A claim's looks leave its slot held, a claim that holds one takes no second, and the
+    /// give-back returns the one to the pool. Turned red by a look (`holds`, `held_base`) that
+    /// moves the slot out and does not put it back, which gives it back to the pool under a
+    /// grant, or a `claim` that takes a slot where one is held.
+    #[test]
+    fn a_pool_claims_looks_leave_its_slot_and_it_holds_one_at_most() {
+        let pool = table(8, 2);
+        let claim = PoolClaim::over(pool, 2);
+        assert!(!claim.holds(), "CONTROL: none held before a claim");
+        assert!(claim.claim());
+        assert!(claim.holds());
+        assert!(claim.holds(), "a look leaves the slot");
+        assert_eq!(pool.in_use(), 1);
+        #[cfg(feature = "session-unicast-accept")]
+        {
+            let base = claim.held_base();
+            assert!(!base.is_null());
+            assert_eq!(
+                claim.held_base(),
+                base,
+                "a look at the base leaves the slot"
+            );
+        }
+        assert!(claim.claim(), "a claim that holds one holds it still");
+        assert_eq!(pool.in_use(), 1, "and takes no second");
+        claim.give_back();
+        assert!(!claim.holds());
+        assert_eq!(pool.in_use(), 0, "the slot is back with the pool");
     }
 
     /// A pooled region whose place is a slot long keeps the link's reserved slot there, behind the

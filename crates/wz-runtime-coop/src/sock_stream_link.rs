@@ -231,6 +231,12 @@ where
     fn input_wait(&self) -> Option<WaitOn> {
         self.listener.input_wait()
     }
+
+    // A connection is the family's listener's queue's alone, and its accept does no work of its
+    // own past naming the ends: asked once a wait finds the queue ready.
+    fn asked_when_ready(&self) -> bool {
+        true
+    }
 }
 
 /// The links of the stack `S` and the links of the family `F` beside them: a locator of the
@@ -396,6 +402,11 @@ where
 
     fn lend_groups(&mut self, groups: N::Groups) {
         self.links.lend_groups(groups);
+    }
+
+    #[cfg(feature = "quic")]
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        self.links.wake_on_progress(waker);
     }
 
     fn begin_initiator(&self, to: Locator) -> Result<Self::Dial, LinkOpenError> {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `job-budget-binding`: every ci.yml job that runs `job-budget-margin.sh` declares an integer
+//! `job-budget-binding`: every hosted workflow's job that runs `job-budget-margin.sh` declares an integer
 //! `timeout-minutes`, hands the margin script exactly `timeout-minutes * 60` seconds, and writes
 //! the start stamp the margin step reads; a population of zero gated jobs fails.
 //!
@@ -12,7 +12,7 @@
 //!
 //! Deliberate differences:
 //!
-//! 1. `.github/workflows/ci.yml` is read from the corpus, not the disk; a tree the corpus cannot
+//! 1. The hosted workflows are read from the corpus, not the disk; a tree the corpus cannot
 //!    read is `  job-budget-binding FAIL: cannot read <path>: <error>`, on stderr, exit 1.
 //! 2. An exception the script does not catch is printed as the last line of its traceback, on
 //!    stderr, exit 1: a document or a `jobs` value that is not a mapping is the `AttributeError`
@@ -28,10 +28,8 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{self, Y};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Report, HOSTED_WORKFLOWS};
 use crate::text::py_str;
-
-const CI_YML: &str = ".github/workflows/ci.yml";
 
 /// `bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 30`
 static MARGIN: LazyLock<Re> =
@@ -97,28 +95,43 @@ fn timeout_of(job: &Y) -> Option<(i128, String)> {
     }
 }
 
-/// The gate over ci.yml's text.
-fn check_text(text: &str) -> Report {
-    let doc = match yaml::safe_load(text) {
-        Ok(doc) => doc,
-        Err(e) => return Report::refused(format!("yaml.YAMLError: {e}")),
-    };
-    let jobs = match &doc {
-        Y::Map(_) => doc.get("jobs"),
-        falsy if !falsy.truthy() => None,
-        other => return attribute_error(other, "get"),
-    };
-    let jobs = match jobs {
-        Some(jobs) if jobs.truthy() => jobs,
-        _ => return Report::refused("  job-budget-binding FAIL: ci.yml declares no jobs"),
-    };
-    let Y::Map(jobs) = jobs else {
-        return attribute_error(jobs, "items");
-    };
+/// The gate over the hosted workflows' texts, each named by its file name; a job is named
+/// `<workflow>:<job>`.
+fn check_texts(texts: &[(&str, String)]) -> Report {
+    let mut jobs: Vec<(String, Y)> = Vec::new();
+    for (base, text) in texts {
+        let doc = match yaml::safe_load(text) {
+            Ok(doc) => doc,
+            Err(e) => return Report::refused(format!("yaml.YAMLError: {e}")),
+        };
+        let found = match &doc {
+            Y::Map(_) => doc.get("jobs"),
+            falsy if !falsy.truthy() => None,
+            other => return attribute_error(other, "get"),
+        };
+        let found = match found {
+            Some(found) if found.truthy() => found,
+            _ => {
+                return Report::refused(format!(
+                    "  job-budget-binding FAIL: {base} declares no jobs"
+                ))
+            }
+        };
+        let Y::Map(found) = found else {
+            return attribute_error(found, "items");
+        };
+        for (name, job) in found {
+            let name = match name {
+                Y::Str(s) => s.clone(),
+                other => other.py_str(),
+            };
+            jobs.push((key_repr(&Y::Str(format!("{base}:{name}"))), job.clone()));
+        }
+    }
 
     let mut failures = Vec::new();
     let mut gated = 0;
-    for (name, job) in jobs {
+    for (name, job) in &jobs {
         if !matches!(job, Y::Map(_)) {
             continue;
         }
@@ -128,7 +141,6 @@ fn check_text(text: &str) -> Report {
             continue;
         }
         gated += 1;
-        let name = key_repr(name);
 
         let Some((timeout, shown)) = timeout_of(job) else {
             failures.push(format!(
@@ -193,18 +205,27 @@ fn check_text(text: &str) -> Report {
 
 /// The gate over a tree.
 fn check(corpus: &Corpus, root: &Path) -> Report {
-    let path = root.join(CI_YML);
-    match corpus.text(CI_YML) {
-        Ok(Some(text)) => check_text(&py::universal_newlines(text)),
-        Ok(None) => Report::refused(format!(
-            "  job-budget-binding FAIL: cannot read {}",
-            path.display()
-        )),
-        Err(e) => Report::refused(format!(
-            "  job-budget-binding FAIL: cannot read {}: {e}",
-            path.display()
-        )),
+    let mut texts: Vec<(&str, String)> = Vec::new();
+    for rel in HOSTED_WORKFLOWS {
+        let path = root.join(rel);
+        let base = rel.rsplit('/').next().unwrap_or(rel);
+        match corpus.text(rel) {
+            Ok(Some(text)) => texts.push((base, py::universal_newlines(text))),
+            Ok(None) => {
+                return Report::refused(format!(
+                    "  job-budget-binding FAIL: cannot read {}",
+                    path.display()
+                ))
+            }
+            Err(e) => {
+                return Report::refused(format!(
+                    "  job-budget-binding FAIL: cannot read {}: {e}",
+                    path.display()
+                ))
+            }
+        }
     }
+    check_texts(&texts)
 }
 
 /// The gate.
@@ -227,7 +248,7 @@ impl Gate for JobBudgetBinding {
             Ok(corpus) => check(corpus, cx.root()),
             Err(e) => Report::refused(format!(
                 "  job-budget-binding FAIL: cannot read {}: {e}",
-                cx.root().join(CI_YML).display()
+                cx.root().join(HOSTED_WORKFLOWS[0]).display()
             )),
         }
     }
@@ -245,6 +266,11 @@ impl Gate for JobBudgetBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The gate over one workflow, ci.yml.
+    fn check_text(text: &str) -> Report {
+        check_texts(&[("ci.yml", text.to_string())])
+    }
 
     const CLEAN: &str = r#"name: CI
 on: push
@@ -293,7 +319,7 @@ jobs:
             stderr_of(&moved),
             (
                 1,
-                "  job-budget-binding FAIL:\n    job 'build' budgets 1800s but \
+                "  job-budget-binding FAIL:\n    job 'ci.yml:build' budgets 1800s but \
                  `timeout-minutes: 20` is 1200s -- one fact, two places, and only one moved\n"
                     .to_string()
             )
@@ -318,7 +344,7 @@ jobs:
                 stderr_of(&text),
                 (
                     1,
-                    "  job-budget-binding FAIL:\n    job 'build' runs job-budget-margin.sh but \
+                    "  job-budget-binding FAIL:\n    job 'ci.yml:build' runs job-budget-margin.sh but \
                      declares no integer `timeout-minutes` -- the gate would be measuring against \
                      a ceiling nothing sets\n"
                         .to_string()
@@ -332,7 +358,7 @@ jobs:
         let unstamped = CLEAN.replace("date +%s > \"$RUNNER_TEMP/wz_job_start\"", "true");
         assert_eq!(
             stderr_of(&unstamped).1,
-            "  job-budget-binding FAIL:\n    job 'build' reads its start stamp from \
+            "  job-budget-binding FAIL:\n    job 'ci.yml:build' reads its start stamp from \
              \"$RUNNER_TEMP/wz_job_start\" and no step in that job writes it -- the margin gate \
              can only ever fail\n"
         );
@@ -373,8 +399,19 @@ jobs:
     #[test]
     fn the_tree_is_read_from_the_corpus() {
         let root = Path::new("/r");
-        let corpus = Corpus::in_memory([(CI_YML, CLEAN)]);
-        assert_eq!(check(&corpus, root).code, 0);
+        let corpus = Corpus::in_memory([
+            (HOSTED_WORKFLOWS[0], CLEAN),
+            (HOSTED_WORKFLOWS[1], CLEAN),
+            (HOSTED_WORKFLOWS[2], CLEAN),
+        ]);
+        let report = check(&corpus, root);
+        assert_eq!(report.code, 0, "{}", report.stderr);
+        assert!(report.stdout.contains("3 of 9 job(s)"), "{}", report.stdout);
+        let alone = check(&Corpus::in_memory([(HOSTED_WORKFLOWS[0], CLEAN)]), root);
+        assert_eq!(
+            alone.stderr,
+            "  job-budget-binding FAIL: cannot read /r/.github/workflows/nightly.yml\n"
+        );
         let missing = check(&Corpus::in_memory(Vec::<(&str, &str)>::new()), root);
         assert_eq!(
             (missing.code, missing.stderr.as_str()),

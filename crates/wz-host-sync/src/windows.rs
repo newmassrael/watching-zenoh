@@ -13,10 +13,15 @@ use windows_sys::Win32::System::Memory::{
     VirtualAlloc, VirtualFree, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE,
 };
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-use windows_sys::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
+use windows_sys::Win32::System::ProcessStatus::{
+    K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION,
+};
+use windows_sys::Win32::System::SystemInformation::{
+    GetSystemInfo, GetSystemTimePreciseAsFileTime, SYSTEM_INFO,
+};
 use windows_sys::Win32::System::Threading::{
-    CreateThread, GetCurrentThreadId, Sleep, WaitForSingleObject, WaitOnAddress, WakeByAddressAll,
-    WakeByAddressSingle, INFINITE,
+    CreateThread, GetCurrentProcess, GetCurrentThreadId, Sleep, WaitForSingleObject, WaitOnAddress,
+    WakeByAddressAll, WakeByAddressSingle, INFINITE,
 };
 
 /// Sleep while `word` reads `expected`, until a wake on it or, with a deadline, until the
@@ -205,7 +210,11 @@ pub(crate) fn sleep_us(us: u64) {
 }
 
 /// `bytes` bytes reserved and committed in one call, which the system hands zero and makes
-/// resident a page at a time as each is first touched; `None` when it has none to give.
+/// resident a page at a time as each is first touched; `None` when it has none to give. The
+/// commit charges the whole block to the system's commit limit at this call, so a first touch
+/// never finds the memory gone, while the working set grows only by the pages touched. The pages
+/// are the system's small ones: a large page is mapped only when asked for (`MEM_LARGE_PAGES`,
+/// which needs a privilege), never by the system on its own, so nothing here keeps one out.
 pub(crate) fn map_pages(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
     // SAFETY: a fresh reservation names no address, so it overlays nothing this process holds.
     let at = unsafe {
@@ -227,6 +236,64 @@ pub(crate) fn map_pages(bytes: usize) -> Option<core::ptr::NonNull<u8>> {
 pub(crate) unsafe fn unmap_pages(base: core::ptr::NonNull<u8>, _bytes: usize) {
     // A whole reservation of this process is never refused, so the call's answer says nothing.
     unsafe { VirtualFree(base.as_ptr().cast::<c_void>(), 0, MEM_RELEASE) };
+}
+
+/// The bytes of the host's page, as the system states it.
+pub(crate) fn page_bytes() -> usize {
+    // SAFETY: the call writes the record it is handed, a live local; every bit pattern is one.
+    let info = unsafe {
+        let mut info: SYSTEM_INFO = core::mem::zeroed();
+        GetSystemInfo(&mut info);
+        info
+    };
+    usize::try_from(info.dwPageSize)
+        .ok()
+        .filter(|bytes| *bytes > 0)
+        .unwrap_or(4096)
+}
+
+/// The bytes of the `bytes` at `base` resident now, in whole pages: the pages of the process's
+/// working set among them (`QueryWorkingSetEx`, a page's `Valid` bit), read a batch of pages at
+/// a time into a table of the caller's frame. A committed page no one touched is not in the
+/// working set. `None` when the system refuses the reading.
+pub(crate) fn resident_bytes(base: core::ptr::NonNull<u8>, bytes: usize) -> Option<usize> {
+    const BATCH: usize = 64;
+    let page = page_bytes();
+    let pages = bytes.div_ceil(page);
+    let (mut read, mut resident) = (0_usize, 0_usize);
+    while read < pages {
+        let now = (pages - read).min(BATCH);
+        // SAFETY: an all-zero record is one: a null address and no attribute.
+        let mut asked: [PSAPI_WORKING_SET_EX_INFORMATION; BATCH] = unsafe { core::mem::zeroed() };
+        for (at, entry) in asked.iter_mut().take(now).enumerate() {
+            entry.VirtualAddress = base
+                .as_ptr()
+                .wrapping_add(read.wrapping_add(at).wrapping_mul(page))
+                .cast::<c_void>();
+        }
+        let asked_bytes =
+            u32::try_from(now * core::mem::size_of::<PSAPI_WORKING_SET_EX_INFORMATION>()).ok()?;
+        // SAFETY: the call reads the address of each of the first `now` records, which
+        // `asked_bytes` covers, and writes its attributes; the table is a live local.
+        let answered = unsafe {
+            K32QueryWorkingSetEx(
+                GetCurrentProcess(),
+                asked.as_mut_ptr().cast::<c_void>(),
+                asked_bytes,
+            )
+        };
+        if answered == 0 {
+            return None;
+        }
+        resident += asked[..now]
+            .iter()
+            // SAFETY: the call wrote each record's attributes, one word whose every bit pattern
+            // is a `usize`; its lowest bit says the page is in the working set.
+            .filter(|entry| unsafe { entry.VirtualAttributes.Flags } & 1 == 1)
+            .count();
+        read += now;
+    }
+    Some(resident.saturating_mul(page))
 }
 
 #[cfg(test)]

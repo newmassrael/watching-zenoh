@@ -1140,6 +1140,18 @@ impl<T: Copy> Fifo<T> {
         }
     }
 
+    /// The place `steps` past `from` round the queue's places. Every caller hands two numbers
+    /// below the places, so one subtraction takes the sum round: a remainder would divide, and
+    /// keep a check of a divisor of zero and its panic in every image.
+    fn around(&self, from: usize, steps: usize) -> usize {
+        let at = from + steps;
+        if at >= self.places {
+            at - self.places
+        } else {
+            at
+        }
+    }
+
     /// The entry at `at`, below the queue's places.
     fn get(&self, at: usize) -> Option<T> {
         debug_assert!(at < self.places);
@@ -1159,7 +1171,8 @@ impl<T: Copy> Fifo<T> {
         if self.len == self.places {
             return false;
         }
-        *self.get_mut((self.first + self.len) % self.places) = Some(value);
+        let at = self.around(self.first, self.len);
+        *self.get_mut(at) = Some(value);
         self.len += 1;
         true
     }
@@ -1176,7 +1189,7 @@ impl<T: Copy> Fifo<T> {
     fn pop(&mut self) -> Option<T> {
         let value = self.front()?;
         *self.get_mut(self.first) = None;
-        self.first = (self.first + 1) % self.places;
+        self.first = self.around(self.first, 1);
         self.len -= 1;
         Some(value)
     }
@@ -1186,7 +1199,7 @@ impl<T: Copy> Fifo<T> {
         if i >= self.len {
             return None;
         }
-        let at = (self.first + i) % self.places;
+        let at = self.around(self.first, i);
         self.get_mut(at).as_mut()
     }
 }

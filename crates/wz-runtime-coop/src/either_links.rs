@@ -553,6 +553,17 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for EitherWaits<V, W> {
         on_waits!(self, waits => waits.any_ready(on))
     }
 
+    // The chosen stack's set; where both stacks' links lie side by side no set holds both, and
+    // the session's reader waits on them as it gathers its waits.
+    fn ready_set(&self) -> Option<alloc::boxed::Box<dyn crate::session_drive::ReadySet>> {
+        match self {
+            EitherWaits::Left(waits) => waits.ready_set(),
+            EitherWaits::Right(waits) => waits.ready_set(),
+            #[cfg(feature = "link-settings")]
+            EitherWaits::Both(_) => None,
+        }
+    }
+
     type Wake = EitherWake<V::Wake, W::Wake>;
 
     fn wake(&self) -> Option<Self::Wake> {
@@ -628,6 +639,19 @@ where
 
     fn asked_when_ready(&self) -> bool {
         on_side!(EitherListener, self, listener => listener.asked_when_ready())
+    }
+
+    fn accept_may_start_work(&self) -> bool {
+        on_side!(EitherListener, self, listener => listener.accept_may_start_work())
+    }
+
+    #[cfg(feature = "secure-stream")]
+    fn waits_for_room(&self) -> bool {
+        on_side!(EitherListener, self, listener => listener.waits_for_room())
+    }
+
+    fn wake_on_progress(&self, waker: &core::task::Waker) {
+        on_side!(EitherListener, self, listener => listener.wake_on_progress(waker));
     }
 
     #[cfg(all(feature = "quic", not(feature = "session-slot")))]
@@ -833,6 +857,19 @@ where
             Self::Both(both) => {
                 both.system.lend_groups(groups);
                 both.program.lend_groups(groups);
+            }
+        }
+    }
+
+    #[cfg(feature = "quic")]
+    fn wake_on_progress(&mut self, waker: &core::task::Waker) {
+        match self {
+            Self::Left(links) => links.wake_on_progress(waker),
+            Self::Right(links) => links.wake_on_progress(waker),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => {
+                both.system.wake_on_progress(waker);
+                both.program.wake_on_progress(waker);
             }
         }
     }

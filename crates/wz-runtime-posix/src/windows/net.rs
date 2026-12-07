@@ -460,7 +460,7 @@ impl WindowsUdpSocket {
                 .receive(buf)?
                 .map(|(len, from)| Arrival::untold(len, from)));
         };
-        self.event.before_read();
+        self.event.before_read(self.socket);
         receiver
             .recv(self.socket, buf, wait)
             .map_err(WindowsNetError::Recv)

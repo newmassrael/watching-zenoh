@@ -18,6 +18,12 @@
 # script: read the store's last round, file the descriptor as the next one, delete
 # the descriptor. A candidate with no descriptor changes nothing.
 #
+# A gate written before its landing cannot know that number either, so its header cites
+# `R<landing> (<item>)` (`scripts/lib/gate_provenance_lint.py`, its last section). Once the
+# rounds are filed this writes the first of them in each such placeholder of the gate headers,
+# so the derived commit that carries the round carries its number in the gates that came with it,
+# and gate 1d of the pre-push hook, which judges that commit for main, finds none left.
+#
 # The number is a function of the candidate's tree, which is what lets the
 # integrator run this again on a rebased candidate and get the number that is right
 # for the new base. Nothing outside the tree (an environment variable, a lock, a
@@ -101,6 +107,9 @@ trap 'rm -rf "$work"' EXIT
 
 mapfile -t files < <(printf '%s\n' "${files[@]}" | LC_ALL=C sort)
 
+# The round the gate headers of this landing cite: the first one it files.
+first_round=""
+
 for descriptor in "${files[@]}"; do
     if [[ ! -f "$descriptor" ]]; then
         echo "file-round: FAIL $descriptor is not a file" >&2
@@ -120,4 +129,9 @@ for descriptor in "${files[@]}"; do
     echo "file-round: filing $descriptor as ledger round $round"
     bash scripts/append-round.sh --entry-id "Round $round" "${prose[@]}" --impact "$impact"
     rm -- "$descriptor"
+    [[ -n "$first_round" ]] || first_round="$round"
 done
+
+if [[ $check_only -eq 0 ]]; then
+    python3 -I "$repo_root/scripts/lib/gate_provenance_lint.py" --fill "$first_round" || exit 1
+fi

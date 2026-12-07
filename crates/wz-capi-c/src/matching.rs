@@ -319,7 +319,7 @@ impl MatchingHold {
 
 /// The ids the interests of a node's publishers and queriers are held under on its data plane:
 /// one counter for the process, since an id only has to differ from the others of its node.
-#[cfg(feature = "router-node")]
+#[cfg(wz_tokio_node)]
 pub(crate) fn next_interest_id() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -621,7 +621,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_declare_matching_listener(
                 target
             }
             // A node's own face is told whether anything of the subscribers matches the key.
-            #[cfg(feature = "router-node")]
+            #[cfg(wz_tokio_node)]
             crate::advanced::AdvMatchHost::Node { node, keyexpr } => {
                 let subject = MatchSubject {
                     engine: node.as_engine(),
@@ -705,7 +705,7 @@ pub unsafe extern "C" fn ze_advanced_publisher_get_matching_status(
                 filter,
             }
             .status(),
-            #[cfg(feature = "router-node")]
+            #[cfg(wz_tokio_node)]
             crate::advanced::AdvMatchHost::Node { node, keyexpr } => node.matching_status(
                 wz_runtime_tokio::router_forward::MatchPlane::Subscribers,
                 &keyexpr,

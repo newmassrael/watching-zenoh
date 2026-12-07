@@ -77,6 +77,7 @@ struct Heard {
 struct Relay {
     port: u16,
     sent: Arc<Mutex<Vec<usize>>>,
+    returned: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -89,9 +90,11 @@ impl Relay {
             .set_read_timeout(Some(Duration::from_millis(10)))
             .expect("a relay that can stop");
         let sent = Arc::new(Mutex::new(Vec::new()));
+        let returned = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         let thread = {
             let sent = sent.clone();
+            let returned = returned.clone();
             let stop = stop.clone();
             std::thread::spawn(move || {
                 let mut buf = vec![0u8; 65_536];
@@ -102,6 +105,7 @@ impl Relay {
                     };
                     if from == listener {
                         if let Some(dialler) = dialler {
+                            returned.fetch_add(1, Ordering::SeqCst);
                             let _ = socket.send_to(&buf[..len], dialler);
                         }
                     } else {
@@ -115,6 +119,7 @@ impl Relay {
         Self {
             port,
             sent,
+            returned,
             stop,
             thread: Some(thread),
         }
@@ -123,6 +128,11 @@ impl Relay {
     /// The length of every datagram the dialling session sent, in order.
     fn sent(&self) -> Vec<usize> {
         self.sent.lock().unwrap().clone()
+    }
+
+    /// How many datagrams of the listening session it passed back to the dialling one.
+    fn returned(&self) -> usize {
+        self.returned.load(Ordering::SeqCst)
     }
 }
 
@@ -148,9 +158,9 @@ unsafe extern "C" fn release_counter(ctx: *mut c_void) {
     drop(Arc::from_raw(ctx as *const Heard));
 }
 
-/// A session whose config states `endpoint` under `key` and nothing else, or `None` when it
-/// does not open.
-unsafe fn open(key: u8, endpoint: &str) -> Option<z_owned_session_t> {
+/// A session whose config states `endpoint` under `key` and nothing else, or the code
+/// `z_open` refused it with.
+unsafe fn open(key: u8, endpoint: &str) -> Result<z_owned_session_t, ZResult> {
     let mut config: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut config), Z_OK);
     let endpoint = CString::new(endpoint).expect("no NUL in an endpoint");
@@ -159,7 +169,10 @@ unsafe fn open(key: u8, endpoint: &str) -> Option<z_owned_session_t> {
         Z_OK
     );
     let mut session: z_owned_session_t = std::mem::zeroed();
-    (z_open(&mut session, z_config_move(&mut config), std::ptr::null()) == Z_OK).then_some(session)
+    match z_open(&mut session, z_config_move(&mut config), std::ptr::null()) {
+        Z_OK => Ok(session),
+        code => Err(code),
+    }
 }
 
 unsafe fn close(session: &mut z_owned_session_t) {
@@ -237,13 +250,21 @@ fn a_batching_session_sends_datagrams_of_the_udp_mtu_and_keeps_its_link() {
         let relay = Relay::start(SocketAddr::from(([127, 0, 0, 1], port)));
         let through = format!("udp/127.0.0.1:{}", relay.port);
         let deadline = Instant::now() + BOUND;
+        // Each refused dial, its code and how long it took, so a dial that never opens says
+        // whether the listener answered at all and how each attempt ended.
+        let mut refused: Vec<(ZResult, Duration)> = Vec::new();
         let mut dialler = loop {
-            if let Some(session) = open(Z_CONFIG_CONNECT_KEY, &through) {
-                break session;
+            let began = Instant::now();
+            match open(Z_CONFIG_CONNECT_KEY, &through) {
+                Ok(session) => break session,
+                Err(code) => refused.push((code, began.elapsed())),
             }
             assert!(
                 Instant::now() < deadline,
-                "the dialling session never opened"
+                "the dialling session never opened within {BOUND:?}: refused {refused:?}; the \
+                 relay passed {} datagrams to the listener and {} back",
+                relay.sent().len(),
+                relay.returned()
             );
             std::thread::sleep(Duration::from_millis(100));
         };

@@ -28,7 +28,7 @@ use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::sample::QosLevel;
 
 use crate::accept_loop::{FaceForwarder, FaceId};
-use crate::router_forward::RouterForwarder;
+use crate::router_forward::TokioRouter;
 use crate::session_glue::SessionLinkActions;
 use crate::stream_link::{stream_outbound_channel, writer_task, StreamWriteDriver};
 use crate::writer_queue::{InlineWrite, OutboundRx, WriterHandle};
@@ -207,7 +207,7 @@ fn writer_of(
 
 /// Route `messages` as one reliable frame `face` received, lent through the face's read as the
 /// accept loop lends a frame's records.
-fn forward_frame(fwd: &RouterForwarder, face: FaceId, messages: Vec<NetworkMessage>) {
+fn forward_frame(fwd: &TokioRouter, face: FaceId, messages: Vec<NetworkMessage>) {
     let batch: Vec<u8> = messages
         .iter()
         .flat_map(|message| {
@@ -261,7 +261,7 @@ fn a_router_fan_out_is_written_by_the_faces_writers_and_not_by_the_routing_threa
     let routing_thread = std::thread::current().id();
     let gate = Arc::new(Gate::default());
     let sender = Arc::new(SenderWrite::default());
-    let fwd = RouterForwarder::new(zid(0x01));
+    let fwd = TokioRouter::new(zid(0x01));
 
     // Every session and writer stays alive to the end: a writer's handle dropped seals its queue.
     let mut held = Vec::new();
@@ -344,7 +344,7 @@ fn only_a_router_takes_the_senders_own_write_from_the_faces_it_holds() {
     ] {
         let sender = Arc::new(SenderWrite::default());
         let (actions, mut rx) = face_over(&sender, zid(0xB0));
-        let fwd = RouterForwarder::for_node(
+        let fwd = TokioRouter::for_node(
             mode,
             zid(0x01),
             wz_node_time::node_clock::TimestampingEnabled::default(),

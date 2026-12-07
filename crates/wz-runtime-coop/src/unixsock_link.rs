@@ -293,14 +293,19 @@ mod tests {
     /// A dial and a listener on one path make a link each over the one connection, named as
     /// upstream names them: the dial's own end by a UUID and the peer's by the path, the
     /// listener's own end by the path and the peer's by a UUID; and the bytes one end sends the
-    /// other reads. Turned red by ends named the wrong way round, or a dial that waits for a
-    /// handshake the link does not have.
+    /// other reads. The listener is asked for a connection once a wait finds its queue ready.
+    /// Turned red by ends named the wrong way round, a dial that waits for a handshake the link
+    /// does not have, or a listener asked at every step (`SockStreamListener::asked_when_ready`).
     #[test]
     fn a_dial_and_a_listener_make_a_link_named_as_upstream_names_it() {
         let open = TestOpen::default();
         let links = links(&open);
         let listener = links.open_listener(sock("/tmp/s")).expect("a listener");
         assert_eq!(listener.local(), sock("/tmp/s"));
+        assert!(
+            listener.asked_when_ready(),
+            "asked once its queue is found ready"
+        );
         assert!(listener.accept().expect("a sound listener").is_none());
         let mut dial = links.begin_initiator(sock("/tmp/s")).expect("a dial");
         let dialled = match dial.poll() {

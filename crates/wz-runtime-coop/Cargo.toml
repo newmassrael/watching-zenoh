@@ -288,6 +288,16 @@ unixsock-stream = ["alloc", "session-unicast"]
 # not carry.
 vsock = ["alloc", "session-unicast"]
 
+# Streams of a secure channel (TLS's, QUIC's), which hold work and input of their own: a stream
+# link its owner waits on asks its stream for input the stream holds where no wait on its socket
+# finds it (`stream_link::StreamSocket::holds_unread`, records it opened and its session has not
+# read), and a stream listener tells whether a handshake of its own is under way, which its port
+# is asked for at every step (`stream_link::StreamListen::asked_when_ready`), and wakes its
+# owner for work of its own (`StreamListen::wake_on_progress`). A crate that makes such a stream
+# turns it on; a build that links none asks none of it, and its listeners and links carry no part
+# of the questions.
+secure-stream = []
+
 # QUIC links (`quic/` locators): the locator of one, read at the socket address a TCP link is
 # reached at with the `multistream` and `mixed_rel` keys the session core reads, and written under
 # its own scheme. The connection is a host's (std): a QUIC stack over this engine's sockets is the
@@ -295,7 +305,7 @@ vsock = ["alloc", "session-unicast"]
 # `quic/` endpoint is a scheme the build does not carry. A connection that agreed on the datagram
 # companion carries its best-effort frames apart, which the peer leases on its own, so the session
 # keeps that carriage alive by its last word (`wz-session-core`'s `link-wire-reports`).
-quic = ["alloc", "session-unicast", "wz-session-core/link-wire-reports"]
+quic = ["alloc", "session-unicast", "secure-stream", "wz-session-core/link-wire-reports"]
 
 # The link of a QUIC connection's datagrams alone (`quic/...?rel=0`, and wz's own
 # `quic-datagram/`): the connection opens no stream and every frame of either class leaves whole on

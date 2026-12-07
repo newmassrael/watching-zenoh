@@ -61,14 +61,14 @@
 //!   pool for the session of its `REASSEMBLY_CHAINS` (under the build's), whatever its faces:
 //!   chains are as many as the messages rejoined at once, which the face bound does not set. By
 //!   default one for each reliability a peer has a chain open in and one for the rejoined
-//!   message the round reads where its chain lay (`SESSION_CHAIN_BUFFERS` of
+//!   message the read hands out where its chain lay (`SESSION_CHAIN_BUFFERS` of
 //!   `wz_runtime_coop::reassembly_rx`). Each face's Router claims from the pool and holds at most
 //!   `face_chains` open at once, so one face never takes the whole of it. A reliable first
 //!   fragment that finds none free is left unread where its link keeps it until a buffer is
 //!   given back (`wz_session_core::drive`, `DatagramPath::FragmentHeld`); a best-effort one is
 //!   refused and counted (`LentStaging::refused` of `wz_session_core::chain_staging`) and its
 //!   message dropped, the link kept either way. Each buffer is claimed when a chain's first
-//!   fragment arrives and given back when the chain ends, times out or the round lets its message
+//!   fragment arrives and given back when the chain ends, times out or the read lets its message
 //!   go, and when its face's link is lost; each as long as the
 //!   largest message the session rejoins (`PICO_FRAG_MAX_BYTES`, under the build's, which a
 //!   chain past it is ended at, as pico ends one), with the flags that say which are lent
@@ -1704,9 +1704,9 @@ impl TransportRows {
     }
 }
 
-/// The rows of a session's state ([`ArenaPlan::session`]): its round of deliveries, the
-/// engine's record of its own declarations, the application's tables, its pending gets and what
-/// its faces' peers write and are owed, and the key arena every keyed row keeps its key in.
+/// The rows of a session's state ([`ArenaPlan::session`]): the engine's record of its own
+/// declarations, the application's tables, its pending gets and what its faces' peers write and
+/// are owed, and the key arena every keyed row keeps its key in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SessionRows {
     /// The rows of the engine's record of the session's declarations.
@@ -3856,6 +3856,38 @@ impl ArenaMemory for AllocatorMemory {
     }
 }
 
+/// The system's fresh pages (`wz_host_sync::pages`), one block for each arena, said zero
+/// (`ArenaMemory::reserves_zeroed`): the memory a host ABI reserves its sessions' arenas from. The
+/// open lays its rows over the block as it lies (`Arena::over_zeroed`), so it writes no row it does
+/// not use and a page no row uses is never resident; the close gives the pages back to the system
+/// at once. The whole arena is still reserved at the open, its address space and, on Windows, its
+/// commit charge, so a session takes no memory after it: only the pages it writes become
+/// resident, as it writes them.
+#[cfg(any(unix, windows))]
+pub struct HostPages;
+
+#[cfg(any(unix, windows))]
+impl ArenaMemory for HostPages {
+    /// A block of fresh pages; refused for an alignment past a page's, which no arena asks (its
+    /// spans are aligned far below a page).
+    fn reserve(&self, layout: Layout) -> Option<NonNull<u8>> {
+        if layout.align() > wz_host_sync::pages::ALIGN {
+            return None;
+        }
+        wz_host_sync::pages::reserve(layout.size())
+    }
+
+    fn reserves_zeroed(&self) -> bool {
+        true
+    }
+
+    unsafe fn release(&self, base: NonNull<u8>, layout: Layout) {
+        // SAFETY: the caller's contract: `reserve` mapped `base` for `layout.size()` bytes, and
+        // it is given back once.
+        unsafe { wz_host_sync::pages::release(base, layout.size()) }
+    }
+}
+
 /// An arena of `bytes` over memory of the allocator the test leaks, so it outlives every table and
 /// value lent from it: the key arena a test of the declaration watch keeps a watch's key in.
 #[cfg(all(
@@ -4423,6 +4455,42 @@ mod tests {
     fn the_allocator_is_not_said_to_give_zeroed_blocks() {
         assert!(!AllocatorMemory.reserves_zeroed());
         assert!(Marked.reserves_zeroed(), "CONTROL: a memory can say so");
+    }
+
+    /// The host's pages are said zero and are: a block reserved for a layout of an odd size reads
+    /// zero in every byte, starts on its alignment and is given back. Turned red by pages not said
+    /// zero, whose open writes the arena's rows, or by a block of fewer bytes than the layout.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn host_pages_are_said_zero_and_read_zero() {
+        assert!(HostPages.reserves_zeroed());
+        let layout = Layout::from_size_align(5 * 4096 + 7, 64).expect("a layout");
+        let base = HostPages.reserve(layout).expect("the system has the pages");
+        assert_eq!(
+            base.as_ptr() as usize % layout.align(),
+            0,
+            "on its alignment"
+        );
+        // SAFETY: the block is `layout.size()` bytes at `base`, this test's alone.
+        let block = unsafe { core::slice::from_raw_parts(base.as_ptr(), layout.size()) };
+        assert!(block.iter().all(|byte| *byte == 0), "the block is zero");
+        // SAFETY: `reserve` gave `base` for `layout`, given back once and not read after.
+        unsafe { HostPages.release(base, layout) };
+    }
+
+    /// A layout aligned past a page is refused, taking nothing. The CONTROL is the same size on a
+    /// page's alignment, which is given. Turned red by a block handed off the alignment asked.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_layout_aligned_past_a_page_is_refused_by_the_hosts_pages() {
+        let past = Layout::from_size_align(4096, 2 * wz_host_sync::pages::ALIGN).expect("a layout");
+        assert_eq!(HostPages.reserve(past), None);
+        let page = Layout::from_size_align(4096, wz_host_sync::pages::ALIGN).expect("a layout");
+        let base = HostPages
+            .reserve(page)
+            .expect("CONTROL: a page's alignment is given");
+        // SAFETY: `reserve` gave `base` for `page`, given back once.
+        unsafe { HostPages.release(base, page) };
     }
 
     /// A session's arena over zeroed memory lends its tables of buffers as the block lies: the

@@ -489,7 +489,7 @@ impl GossipCore {
         match list {
             Ok(list) => Some(list),
             Err(err) => {
-                log::debug!("gossip: the graph refused a topology list: {err:?}");
+                wz_session_core::diag_debug!("gossip: the graph refused a topology list: {err:?}");
                 None
             }
         }
@@ -501,7 +501,7 @@ impl GossipCore {
         match build_linkstate_oam_owned(list) {
             Ok(oam) => Some(oam),
             Err(err) => {
-                log::debug!("gossip: a topology list did not encode: {err:?}");
+                wz_session_core::diag_debug!("gossip: a topology list did not encode: {err:?}");
                 None
             }
         }

@@ -53,6 +53,25 @@ refuses a baseline that no longer matches the headers, a baseline whose major or
 the source's or that holds a key --write does not write, and a committed baseline change that
 --write would have refused.
 
+## Declared changes
+
+A change of the headers lands with a pending record (docs/abi/pending/, abi_register.py) that
+declares its kind, and the kind is held to what the headers show against the baselines, over every
+arm and target at once and the records of one landing together:
+  - a break of classify (a signature, a value or a layout changed) needs a record of
+    change = "break";
+  - an addition of classify (a new name) needs a record of change = "addition" or "break";
+  - a record of change = "addition" needs a new name, or a capability it numbers, whose ZEXT_CAP_
+    macro the landing generates;
+  - a record of change = "break" needs a break, or a capability it retires;
+  - a record of change = "meaning" changes what a door does as its documentation states it, which
+    no probe reads: it needs no change of the surface and covers none.
+The numbers a landing writes from the register (ZEXT_ABI_REVISION, ZEXT_ABI_MAJOR) and the
+interface minor that moves with an addition are no change a record declares. A meaning and a
+break name who approved them (approved_by), which abi_register.py holds. --check judges a checkout
+that holds pending records by these rules, in place of reading its difference as a stale
+baseline, and refuses a difference no record declares; --write writes nothing when they fail.
+
 ## Formats
 
 A baseline records the format its facts are spelled in. Format 2 (FORMAT_VERSION) writes a pointer's
@@ -515,11 +534,21 @@ AGGREGATE_TAGS = ("DW_TAG_structure_type", "DW_TAG_union_type")
 
 
 FORM_RE = re.compile(r"^\(\w+\)\s*")
+# A DW_FORM_udata constant readelf printed with a sign: binutils 2.38, the hosted runner's, prints
+# every udata as signed (binutils/dwarf.c @ `printf ("%c%s", delimiter, dwarf_vmatoa ("d", uvalue));`)
+# where 2.42 prints it unsigned (same file @ `printf ("%c%" PRIu64, delimiter, uvalue);`).
+SIGNED_UDATA_RE = re.compile(r"^\(udata\)\s*(-\d+)$")
 
 
 def attr_value(raw: str) -> str:
     """An attribute's value as readelf prints it, without its form ('(ref4) <0x33>, int' is
-    '<0x33>, int') and without the place of a string ('(offset: 0x12): name' is 'name')."""
+    '<0x33>, int') and without the place of a string ('(offset: 0x12): name' is 'name'). A udata
+    constant is unsigned whichever readelf printed it: one printed with a sign is the 64-bit value
+    it was read as ('(udata) -1' is '18446744073709551615'), so an enumerator of UINT64_MAX reads
+    the same on every binutils."""
+    signed = SIGNED_UDATA_RE.match(raw.strip())
+    if signed:
+        return str(int(signed.group(1)) + (1 << 64))
     raw = FORM_RE.sub("", raw.strip())
     if raw.startswith("(") and "): " in raw:
         return raw.split("): ", 1)[1].strip()
@@ -1291,6 +1320,52 @@ def minor_raised(kind: str, name: str, old: str, new: str) -> bool:
     return bool(o and n) and int(n.group(1)) > int(o.group(1))
 
 
+# The numbers a landing writes from the register, and the interface minor that moves with an
+# addition: no change a record declares (section Declared changes).
+NUMBER_LINE_RE = re.compile(r"(?:^|: )macro (?:ZEXT_ABI_REVISION|ZEXT_ABI_MAJOR|ZEXT_INTERFACE_MINOR)[ :]")
+
+
+def declared() -> list[dict]:
+    """The pending records of this checkout, each held to the rules of a record by abi_register.py."""
+    import abi_register
+
+    try:
+        return abi_register.records_fs(ROOT)
+    except abi_register.Refusal as err:
+        raise Refusal(f"a pending record does not read: {err}") from err
+
+
+def kind_findings(adds: list[str], breaks: list[str], records: list[dict]) -> list[str]:
+    """What keeps the change the headers show ('adds' and 'breaks', classify's lines over every arm
+    and target) from being the one 'records' declare (section Declared changes)."""
+    kinds = {record["change"] for record in records}
+
+    def named(kind: str) -> str:
+        return ", ".join(record["name"] for record in records if record["change"] == kind)
+
+    def numbers(kind: str, key: str) -> bool:
+        return any(record[key] for record in records if record["change"] == kind)
+
+    added = [line for line in adds if not NUMBER_LINE_RE.search(line)]
+    broken = [line for line in breaks if not NUMBER_LINE_RE.search(line)]
+    found = []
+    if broken and "break" not in kinds:
+        found.append(f"{len(broken)} break(s) of a signature, a value or a layout, and no pending "
+                     f'record declares change = "break"; first: {broken[0]}')
+    if added and not kinds & {"addition", "break"}:
+        found.append(f"{len(added)} addition(s), and no pending record declares change = "
+                     f'"addition"; first: {added[0]}')
+    if "addition" in kinds and not added and not numbers("addition", "adds"):
+        found.append(f'{named("addition")}: change = "addition", and the headers add no name and '
+                     "the record numbers no capability: a change of what a door does is "
+                     'change = "meaning", with the coordinator\'s approval')
+    if "break" in kinds and not broken and not numbers("break", "retires"):
+        found.append(f'{named("break")}: change = "break", and no signature, value or layout '
+                     "changed and the record retires no capability: a change of what a door does "
+                     'is change = "meaning"')
+    return found
+
+
 def classify(old: dict, new: dict, open_enums: set[str]) -> tuple[list[str], list[str]]:
     """(additions, breaks) from old facts to new."""
     adds, breaks = [], []
@@ -1580,6 +1655,9 @@ def cmd_check(against: str | None) -> int:
     findings, deferred, expected = [], [], set()
     why_not = compiler()
     since = against or merge_base()
+    records = declared()
+    seen_adds: list[str] = []
+    seen_breaks: list[str] = []
     no_arms = interpreter()
     if REQUIRED and (why_not or no_arms):
         raise Refusal(f"required (WZ_C0_REQUIRE or WZ_KCONFIG_REQUIRE set) but {no_arms or why_not}")
@@ -1618,12 +1696,20 @@ def cmd_check(against: str | None) -> int:
             continue
         adds, breaks = classify(base, in_notation(base, facts[(arm, target)]),
                                 set(base.get("open_enums", [])))
+        if records:
+            # The checkout's declared change, which its landing writes into the baselines.
+            seen_adds += [f"{path.name}: {line}" for line in adds]
+            seen_breaks += [f"{path.name}: {line}" for line in breaks]
+            continue
         findings += [f"{path.name}: {line}" for line in breaks[:20]]
         if len(breaks) > 20:
             findings.append(f"{path.name}: {len(breaks) - 20} more break(s)")
         if adds:
             findings.append(f"{path.name}: {len(adds)} addition(s) the baseline does not record "
-                            f"(first: {adds[0]}); move the revision and --write")
+                            f"(first: {adds[0]}), and no pending record declares them: a change of "
+                            "the headers lands with one (docs/abi/pending/)")
+    if records and facts:
+        findings += kind_findings(seen_adds, seen_breaks, records)
     if facts:
         findings += cxx_findings(every, facts, deferred)
         findings += rule_lines(facts)
@@ -1668,6 +1754,21 @@ def cmd_write(reason: str | None) -> int:
     every = pairs()
     facts = {} if why_not else probe_all([(arm, spec, target)
                                           for arm, spec, target, held, _ in every if held])
+    if facts:
+        seen_adds: list[str] = []
+        seen_breaks: list[str] = []
+        for (arm, target), read in sorted(facts.items()):
+            path = baseline_path(arm, target)
+            old = load(path)
+            if old is not None:
+                adds, breaks = classify(old, in_notation(old, read), set(old.get("open_enums", [])))
+                seen_adds += [f"{path.name}: {line}" for line in adds]
+                seen_breaks += [f"{path.name}: {line}" for line in breaks]
+        undeclared = kind_findings(seen_adds, seen_breaks, declared())
+        for line in undeclared:
+            print(f"capi_abi_baseline_gate: NOT WRITTEN {line}")
+        if undeclared:
+            return 1
     for arm, spec, target, held, why_held in every:
         if not held:
             if held is None:
@@ -1720,6 +1821,7 @@ typedef struct z_named_t { int32_t a; } z_named_t;
 int z_named_take(z_named_t in);
 typedef struct z_array_t { uint8_t id[16]; uint8_t grid[2][3]; } z_array_t;
 int z_array_take(z_array_t in);
+#define ZEXT_ALL_ONES UINT64_MAX
 """
 # Declarations a shipped header makes whose first token a macro of another file writes: stdbool.h's
 # bool, and a shipped macro that pastes the declared name. Through SELFTEST_OUTSIDE, outside.h in
@@ -1867,6 +1969,48 @@ def selftest_linkage(header: str) -> list[str]:
         return linkage_in(work, [], sorted(facts["functions"]))
 
 
+def kind_arms(expect) -> None:
+    """The rules of section Declared changes on classify's lines, which need no compiler."""
+    def record(name: str, change: str, adds: tuple = (), retires: tuple = ()) -> dict:
+        return {"name": name, "change": change, "adds": list(adds), "retires": list(retires)}
+
+    numbers = ["a.json: macro ZEXT_ABI_REVISION: = 19 -> = 20",
+               "a.json: macro ZEXT_INTERFACE_MINOR: = 3 -> = 4"]
+    name = "a.json: function zext_send added"
+    layout = "a.json: function zext_send: int (int) -> int (long)"
+    addition, meaning, broke = record("a", "addition"), record("m", "meaning"), record("b", "break")
+
+    def says(found: list[str], *needles: str) -> bool:
+        return len(found) == len(needles) and all(n in f for n, f in zip(needles, found))
+
+    expect("declared: an addition with a new name passes",
+           kind_findings([name, *numbers], [], [addition]) == [])
+    expect("declared: an addition that numbers a capability passes",
+           kind_findings(numbers, [], [record("a", "addition", adds=("x",))]) == [])
+    expect("declared: a meaning with no change of the surface passes",
+           kind_findings(numbers, [], [meaning]) == [])
+    expect("declared: a break with a break passes", kind_findings([name], [layout], [broke]) == [])
+    expect("declared: a break that retires a capability passes",
+           kind_findings(numbers, [], [record("b", "break", retires=("x",))]) == [])
+    expect("declared: an addition and a meaning of one landing pass together",
+           kind_findings([name], [], [addition, meaning]) == [])
+    expect("declared: an addition with no new name is refused as a meaning",
+           says(kind_findings(numbers, [], [addition]), 'a: change = "addition"'))
+    expect("declared: a break with no break is refused as a meaning",
+           says(kind_findings(numbers, [], [broke]), 'b: change = "break"'))
+    expect("declared: a break under an addition is refused",
+           says(kind_findings([name], [layout], [addition]), 'declares change = "break"'))
+    expect("declared: a new name under a meaning alone is refused",
+           says(kind_findings([name], [], [meaning]), 'declares change = "addition"'))
+    expect("declared: a break under a meaning is refused",
+           says(kind_findings([], [layout], [meaning]), 'declares change = "break"'))
+    expect("declared: a change no record declares is refused",
+           says(kind_findings([name], [layout], []), 'declares change = "break"',
+                'declares change = "addition"'))
+    expect("declared: the numbers a landing writes are no change",
+           kind_findings(numbers, ["a.json: macro ZEXT_ABI_MAJOR: = 1 -> = 2"], []) == [])
+
+
 def cmd_selftest() -> int:
     failures = []
     # The fixtures' major 1 has shipped, so a break of it moves the major or is an erratum.
@@ -1889,6 +2033,10 @@ def cmd_selftest() -> int:
                       "#endif"])
     expect("a declaration's guards are read without the include guard, an #else as its #if false",
            enclosing_conditions(nested, 6) == ["!(defined(A) && A == 1)"])
+    expect("a udata constant reads unsigned whether readelf printed it signed (2.38) or not (2.42)",
+           attr_value("(udata) -1") == attr_value("(udata) 18446744073709551615")
+           == "18446744073709551615"
+           and attr_value("(sdata) -1") == "-1" and attr_value("(udata) 7") == "7")
     expect("a header in a directory under a shipped include directory is shipped, a sibling tree not",
            in_shipped("/w/include/zext/errors.h", ["/w/include"])
            and not in_shipped("/w/include2/zext.h", ["/w/include"]))
@@ -1921,6 +2069,7 @@ def cmd_selftest() -> int:
            and len(document_findings(recorded, 2, 4)) == 1
            and len(document_findings(dict(recorded, frozen=True), 2, 3)) == 1
            and len(document_findings(unrecorded, 1, 3)) == 1)
+    kind_arms(expect)
     why_not = compiler()
     if REQUIRED and why_not:
         raise Refusal(f"required (WZ_C0_REQUIRE or WZ_KCONFIG_REQUIRE set) but {why_not}")
@@ -1941,6 +2090,8 @@ def cmd_selftest() -> int:
     expect("an array member is spelled with its length in each dimension",
            spelled["types"].get("struct <z_array_t>")
            == "struct <z_array_t> size=22 {id@0:uint8_t[16]; grid@16:uint8_t[2][3]}")
+    expect("a macro of UINT64_MAX is read as its unsigned value",
+           spelled["macros"].get("ZEXT_ALL_ONES") == "= 18446744073709551615")
     expect("an anonymous struct passed by value is held under its typedef's key",
            "struct <z_anon_t>" in spelled["types"]
            and spelled["types"].get("z_anon_t") == "typedef z_anon_t = struct <z_anon_t>")

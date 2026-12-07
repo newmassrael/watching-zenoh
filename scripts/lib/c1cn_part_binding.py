@@ -43,6 +43,12 @@ census job has more than one shard:
        `actions/download-artifact`, whose `pattern` takes every name the census jobs upload
 
 An unsharded census judges itself, and a join beside it is a finding: it would judge nothing.
+
+## One workflow
+
+The jobs are read from every hosted workflow (`runci_plan.HOSTED_WORKFLOWS`), and the jobs that
+run the layer must all be jobs of one of them: a join `needs` only jobs of its own workflow, and
+a census in one workflow with its builds in another is two runs that are never judged together.
 """
 
 from __future__ import annotations
@@ -52,8 +58,10 @@ import sys
 
 import yaml
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from runci_plan import HOSTED_WORKFLOWS  # noqa: E402
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-CI_YML = ROOT / ".github/workflows/ci.yml"
 LAYER = "--layer C1cn"
 PARTS = ("census", "builds", "join")
 
@@ -63,6 +71,21 @@ def _runs_layer(job: dict) -> bool:
         isinstance(step, dict) and LAYER in str(step.get("run", ""))
         for step in (job.get("steps") or [])
     )
+
+
+def workflow_of_layer(workflows: dict[str, dict]) -> tuple[str | None, list[str]]:
+    """The one workflow (by path) whose jobs run the layer, and the findings when there is not
+    exactly one. None with no finding when no workflow runs it: `findings` of an empty workflow
+    then says that no job runs either half."""
+    running = [
+        path for path, doc in workflows.items()
+        if any(isinstance(job, dict) and _runs_layer(job)
+               for job in ((doc or {}).get("jobs") or {}).values())
+    ]
+    if len(running) > 1:
+        return None, [f"Layer C1cn runs in jobs of {len(running)} workflows {running}; a join "
+                      f"needs only jobs of its own workflow, so every half must be in one"]
+    return (running[0] if running else None), []
 
 
 def findings(workflow: dict) -> list[str]:
@@ -249,6 +272,15 @@ def selftest() -> int:
     passed_only = joined(census={**job("census", sharded), "steps": [
         {"run": f"bash scripts/run-ci.sh {LAYER}"}, {**upload, "if": "success()"}]})
     assert any("without `if: always()`" in f for f in findings(passed_only)), findings(passed_only)
+
+    # The halves in two workflows: the join cannot need a job of the other one.
+    runs = {"jobs": {"a": job("census", shard)}}
+    builds = {"jobs": {"b": job("builds")}}
+    idle = {"jobs": {"c": {"steps": [{"run": "true"}]}}}
+    assert workflow_of_layer({"p.yml": idle, "n.yml": good}) == ("n.yml", [])
+    assert workflow_of_layer({"p.yml": idle}) == (None, [])
+    path, split = workflow_of_layer({"p.yml": runs, "n.yml": builds})
+    assert path is None and any("2 workflows" in f for f in split), split
     print("c1cn-part-binding selftest: OK")
     return 0
 
@@ -259,8 +291,11 @@ def main(argv: list[str]) -> int:
     if argv not in ([], ["--check"]):
         print("usage: c1cn_part_binding.py [--selftest | --check]", file=sys.stderr)
         return 2
-    workflow = yaml.safe_load(CI_YML.read_text(encoding="utf-8"))
-    problems = findings(workflow)
+    workflows = {str(p): yaml.safe_load((ROOT / p).read_text(encoding="utf-8")) or {}
+                 for p in HOSTED_WORKFLOWS}
+    path, problems = workflow_of_layer(workflows)
+    workflow = workflows[path] if path is not None else {"jobs": {}}
+    problems = problems or findings(workflow)
     for problem in problems:
         print(f"c1cn-part-binding: FAIL -- {problem}", file=sys.stderr)
     if problems:
@@ -271,7 +306,7 @@ def main(argv: list[str]) -> int:
                 and (j.get("env") or {}).get("WZ_C1CN_PART") == name]
 
     print(f"c1cn-part-binding: OK -- census in {part('census')}, joined in {part('join')}, "
-          f"builds in one job")
+          f"builds in one job, all of {path}")
     return 0
 
 

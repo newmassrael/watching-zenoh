@@ -1432,7 +1432,7 @@ pub(crate) unsafe fn get_with_selector(
         }
         // The node asks by its own tables and reads neither a set of links nor a node to address:
         // it does not carry the call, and asks nothing.
-        #[cfg(feature = "router-node")]
+        #[cfg(wz_tokio_node)]
         if matches!(held, crate::session::SessionHandle::Node(_))
             && stated != QueryStatement::default()
         {

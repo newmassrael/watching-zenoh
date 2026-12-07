@@ -199,6 +199,23 @@ pub(super) fn publish_options<'a>(
     options
 }
 
+/// The buffer of shared memory a put of `publication` is sent from (`query_glue::shm_buffer_of`,
+/// promoted as a put), the one reading either engine's put asks.
+#[cfg(feature = "shared-memory")]
+pub(super) fn put_buffer(
+    publication: &Publication<'_>,
+    peer_shares_memory: impl FnOnce() -> bool,
+) -> Option<wz_session_core::extshm::ShmSendHandle> {
+    super::query_glue::shm_buffer_of(
+        &publication.payload,
+        #[cfg(feature = "unstable")]
+        publication
+            .shm_promoter
+            .map(|promoter| (promoter, zenoh_config::DataMessage::Put)),
+        peer_shares_memory,
+    )
+}
+
 /// The engine's hint for `encoding`, or `None` for the default one: it is the absence of an
 /// encoding on the wire, in both crates.
 pub(super) fn encoding_hint_of(encoding: &Encoding) -> Option<EncodingHint> {
@@ -397,7 +414,7 @@ pub(super) fn subscriber_sink(
 /// reader of this crate made it (`crate::api::shm::transport`), the bytes copied out of the
 /// frame otherwise.
 pub(super) fn payload_of_sample(sample: &SampleRef<'_>) -> ZBytes {
-    #[cfg(all(feature = "shared-memory", feature = "engine-tokio"))]
+    #[cfg(all(feature = "shared-memory", wz_engine))]
     if let Some(shared) = sample
         .payload_shared
         .and_then(crate::api::shm::transport::payload_of)

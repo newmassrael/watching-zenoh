@@ -9,10 +9,10 @@
 //!
 //! A callback of the program never runs under the session's lock (decision D8), and a query
 //! reaches a queryable from inside the session's dispatch, which runs under it. So a query that
-//! reaches a queryable only begins a call on its row, is held in the session's round of
-//! deliveries where its parts lie ([`Round::offer_query`]) and HOLDS its `ResponseFinal`
-//! ([`FinalHolds`]); the callback runs when the deliveries are handed out, its replies go out on
-//! the query's link, and the hold is let go of after them. The dispatch's own Final for that
+//! reaches a queryable only begins a call on its row and HOLDS its `ResponseFinal`
+//! ([`FinalHolds`], [`QueryPlane::admit_call`]); the engine hands the query to the callback once
+//! the lock is let go of, its replies go out on the query's link, and the hold is let go of after
+//! them. The dispatch's own Final for that
 //! request id waits for the last hold, so it never overtakes a reply. That is the order zenoh-pico
 //! keeps by answering in its read task before the Final
 //! (`vendor/zenoh-pico/src/session/queryable.c` @ `z_result_t _z_trigger_queryables(`), and zenoh
@@ -26,8 +26,7 @@
 //! not even a Final, as zenoh-pico refuses a query it cannot build. The table is of the policy the
 //! engine names ([`RoundCalls::TablePolicy`]).
 //!
-//! The session's own get is the exception to the round, where the engine's own queryables answer
-//! its gets ([`PlaneCalls::LocalAnswers`]): the calls begun on the queryables it matched are
+//! The session's own get is the exception, where the engine's own queryables answer its gets ([`PlaneCalls::LocalAnswers`]): the calls begun on the queryables it matched are
 //! noted ([`QueryPlane::take_asked`]) and the get hands each of them its own view once the
 //! session's lock is let go, inside the call, so nothing of the query is copied.
 //!
@@ -38,7 +37,7 @@
 //! out only while that link is the session's: a router that asked on a link since lost will never
 //! read the answer, and a new router never asked.
 //!
-//! [`Round::offer_query`]: crate::round::Round::offer_query
+//! [`QueryPlane::admit_call`]: crate::query_plane::QueryPlane::admit_call
 //! [`FinalHolds`]: crate::query_plane::FinalHolds
 //! [`PlaneCalls::LocalAnswers`]: crate::round::PlaneCalls::LocalAnswers
 //! [`QueryPlane::take_asked`]: crate::query_plane::QueryPlane::take_asked
@@ -47,7 +46,7 @@
 
 use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicBool, Ordering};
-// Chosen by the target as `round` chooses it: `portable-atomic`'s on a core with no 64-bit atomic.
+// Chosen by what the target has: `portable-atomic`'s on a core with no 64-bit atomic.
 #[cfg(target_has_atomic = "64")]
 use core::sync::atomic::AtomicU64;
 #[cfg(not(target_has_atomic = "64"))]
@@ -58,7 +57,7 @@ use crate::caps;
 use crate::plane_lock::LockFamily;
 use crate::query_sink::QueryRef;
 use crate::reply_stage::RequestFinals;
-use crate::round::{PlaneCalls, Round, RoundCalls};
+use crate::round::{PlaneCalls, RoundCalls};
 use crate::sample::QosLevel;
 use crate::session_tables::Presence;
 use crate::wire_id::RequestId;
@@ -161,9 +160,9 @@ impl<C: PlaneCalls> Drop for OwnFinalHold<'_, C> {
 /// get of its own session from inside the call holds a second one in a frame above the first, and
 /// so on: each get nested so holds a row of the plane's held Finals until its calls are handed
 /// ([`FinalHolds`]), so the nesting is at most the session's `MAX_PENDING_FINALS` deep, and the
-/// get past it is refused before it asks. Shared rows of the arena would hand a nested get's calls
-/// to the round when they overflow, which reorders the calls zenoh-pico makes inline, so the frame
-/// keeps its own.
+/// get past it is refused before it asks. Shared rows of the arena would leave a nested get's
+/// calls past them for later when they overflow, which reorders the calls zenoh-pico makes inline,
+/// so the frame keeps its own.
 pub type Asked<C> = BoundedVec<<C as RoundCalls>::Queryable, { caps::MAX_QUERYABLES }, Static>;
 
 /// What a plane whose session's own queryables answer its gets keeps of the get being asked.
@@ -199,10 +198,6 @@ impl<C: PlaneCalls> LocalAsking<C> {
 pub struct QueryPlane<C: PlaneCalls> {
     /// The generation of the link dialled last: each link is given the next.
     generation: AtomicU64,
-    /// The generation of the link whose frame is being dispatched, which the queries that arrive
-    /// meanwhile belong to. A session with several faces has several links, each dispatching in its
-    /// own turn, so a query cannot be told its link by the last one dialled.
-    arriving: AtomicU64,
     holds: <C::Queues as LockFamily>::Lock<FinalHolds<C::TablePolicy, C::Keeps>>,
     /// The calls refused for want of a hold on the query's row: none of their callbacks ran. The
     /// Requests refused as they arrived are counted by the rows themselves.
@@ -230,7 +225,6 @@ impl<C: PlaneCalls> QueryPlane<C> {
         // so each field is too, and each is written once.
         unsafe {
             addr_of_mut!((*at).generation).write(AtomicU64::new(0));
-            addr_of_mut!((*at).arriving).write(AtomicU64::new(0));
             C::Queues::init_at(NonNull::new_unchecked(addr_of_mut!((*at).holds)), |held| {
                 held.write(holds)
             });
@@ -257,12 +251,6 @@ impl<C: PlaneCalls> QueryPlane<C> {
                 return generation;
             }
         }
-    }
-
-    /// The queries that arrive from here on belong to the link of `generation`, whose frame is
-    /// being dispatched.
-    pub fn set_arriving(&self, generation: u64) {
-        self.arriving.store(generation, Ordering::Release);
     }
 
     /// `f` on the Finals held, with their lock held for the length of the call.
@@ -388,59 +376,19 @@ impl<C: PlaneCalls> QueryPlane<C> {
     }
 
     /// Let go of the rows the held Finals lie in before the arena that lent them is given back:
-    /// what the session's last handle does, once its round ended the calls its records held. No
-    /// query is held after it: a kept query reaches the plane only through the engine, which is
-    /// being let go of.
+    /// what the session's last handle does, once the calls its queries began were ended. No query
+    /// is held after it: a kept query reaches the plane only through the engine, which is being let
+    /// go of.
     pub fn let_go(&self) {
         let lent = self.with_holds(core::mem::take);
         drop(lent);
-    }
-
-    /// What a query that reached a queryable does: hold its Final and begin a call on the
-    /// queryable's row (`begin`, which a row past the most calls its latch counts answers with
-    /// none), the query held in `round` where its parts lie ([`Round::offer_query`]); or, with no
-    /// row left for its Final, be refused ([`FinalHolds::admit`]) before any call is begun: no
-    /// callback runs for it, nothing answers it and it is counted.
-    ///
-    /// # Safety
-    /// The caller holds the session's lock, as [`Round::offer_query`] asks: a query arrives from
-    /// the session's dispatch.
-    pub unsafe fn arrive(
-        &self,
-        round: &Round<C>,
-        begin: impl FnOnce() -> Option<C::Queryable>,
-        query: &QueryRef<'_>,
-    ) {
-        let generation = self.arriving_on();
-        let rid = query.rid;
-        let Some(call) = self.admit_call(generation, rid, begin) else {
-            return;
-        };
-        // The session's own get is handed to the queryables it matched by the get itself, from its
-        // own record, so this notes only which; one past the list waits as a link's query does.
-        let call = match <C::LocalAnswers as Presence>::get::<LocalAsking<C>>(&self.local) {
-            Some(local) if generation == LOCAL_QUERY => {
-                match C::Queues::with(&local.asked, |asked| asked.push(call)) {
-                    Ok(()) => return,
-                    Err(full) => full.0,
-                }
-            }
-            _ => call,
-        };
-        // A link's query is held in the round of deliveries, read where its parts lie, and handed
-        // to the callback in the order it came among the records; one the round has no room for
-        // owes its Final as one that reached no queryable.
-        // SAFETY: the caller's contract.
-        if !unsafe { round.offer_query(call, query, generation) } {
-            self.with_holds(|holds| holds.release(generation, rid));
-        }
     }
 
     /// What a query that reached a queryable does in a session whose read hands each query of its
     /// links to the queryables itself (`QueryPeer::pin_request`), so only the session's own get
     /// is dispatched here: hold the get's Final and begin a call on the queryable's row (`begin`),
     /// noted for the get to hand its own record once the session's lock is let go
-    /// ([`Self::take_asked`]). Nothing is held in a round. A query that arrives while no get of
+    /// ([`Self::take_asked`]). A query that arrives while no get of
     /// the session's own is asked takes no hold and begins no call, so its dispatch owes its Final
     /// as one that reached no queryable; so does one past the list of the get's queryables, which
     /// is counted as refused.
@@ -493,17 +441,6 @@ impl<C: PlaneCalls> QueryPlane<C> {
                 core::mem::replace(asked, BoundedVec::new_static())
             }),
             None => BoundedVec::new_static(),
-        }
-    }
-
-    /// The generation a query arriving now belongs to.
-    fn arriving_on(&self) -> u64 {
-        let asking = <C::LocalAnswers as Presence>::get::<LocalAsking<C>>(&self.local)
-            .is_some_and(|local| local.asking.load(Ordering::Acquire));
-        if asking {
-            LOCAL_QUERY
-        } else {
-            self.arriving.load(Ordering::Acquire)
         }
     }
 

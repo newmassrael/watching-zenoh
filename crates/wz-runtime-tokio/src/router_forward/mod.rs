@@ -2,23 +2,25 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The router the tokio engine runs: the router core's ([`wz_router_core::router_forward`]) over
-//! this engine's faces ([`TokioFace`]) and locks ([`PlainLocks`]), at the paths it had in this
+//! this engine's faces ([`TokioFace`]) and locks ([`PlainLocks`](crate::sync::PlainLocks)), at the paths it had in this
 //! crate. What the core leaves to an engine is answered here: the face a session is routed
-//! through, the locks and the wake of the loop, and the accept loop's seam.
+//! through, the locks and the wake of the loop, and the accept loop's seam. The crates above this
+//! one hold it as a [`RouterForwarder`], whose methods are compiled here once (`forwarder`).
 
 pub use wz_router_core::router_forward::*;
-
-use crate::sync::PlainLocks;
 
 mod engine_face;
 mod face_forwarder;
 #[cfg(all(test, feature = "transport-batching"))]
 mod fanout_io_tests;
+mod forwarder;
 #[cfg(all(test, feature = "transport-multilink"))]
 mod joined_link_tests;
 mod router_engine;
 
 pub use engine_face::TokioFace;
-
-/// The router the tokio engine runs: a [`FaceRouter`] over the engine's faces.
-pub type RouterForwarder = FaceRouter<TokioFace, PlainLocks>;
+#[cfg(feature = "adminspace-introspection-handlers")]
+pub use forwarder::RouterDeclarations;
+#[cfg(feature = "adminspace-core")]
+pub use forwarder::RouterSessions;
+pub use forwarder::{HeldQuery, RouterBuild, RouterForwarder, TokioRouter, WeakRouterForwarder};

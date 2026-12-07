@@ -28,6 +28,14 @@ line to add. A submodule carrying a crate is covered by its root (`vendor/sce`).
 A population of zero lane crates, or a tree walk that fails, is a FAILURE: that is
 the gate having stopped reading, not the lane having nothing to run on.
 
+## A scheduled lane
+
+Since 2026-12-07 the workflow runs once a night and on a manual dispatch, not on a push
+(docs/verdicts-in-the-fleet.md, "One push in six slots"). A scheduled run builds the whole tree, so
+a change to any crate the lane builds is judged by the next night and no path list is owed: with no
+push path list, the gate holds that the workflow keeps its `schedule`. A workflow with neither is
+still a FAILURE, the lane having no trigger that reaches a change.
+
 ## What this does NOT claim
 
 That the lane's feature set pulls every optional dependency (it does not: this is
@@ -82,6 +90,30 @@ def push_paths(text: str) -> list[str]:
             if m:
                 out.append(m.group(1))
     return out
+
+
+def scheduled(text: str) -> bool:
+    """Whether the workflow's `on:` block holds a `schedule:` with a `cron` entry, read as text as
+    `push_paths` reads its block."""
+    in_on = in_schedule = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if re.match(r"^on:\s*$", line):
+            in_on = True
+            continue
+        if not line[0].isspace():
+            in_on = False
+        if not in_on:
+            continue
+        if stripped == "schedule:":
+            in_schedule = True
+        elif in_schedule and stripped.startswith("- cron:"):
+            return True
+        elif not stripped.startswith("-"):
+            in_schedule = False
+    return False
 
 
 def covers(entries: list[str], directory: str) -> bool:
@@ -149,6 +181,10 @@ def findings(entries: list[str], required: dict[str, str]) -> list[str]:
 def check() -> int:
     text = (REPO_ROOT / WORKFLOW).read_text(encoding="utf-8")
     entries = push_paths(text)
+    if not entries and scheduled(text):
+        print(f"platform-trigger-paths: ok -- {WORKFLOW} has no push path list and runs on a schedule, "
+              "each run over the whole tree: no path list is owed")
+        return 0
     lane = lane_crate_dirs(entries)
     if not lane:
         print(f"platform-trigger-paths: FAIL -- no `crates/<dir>/**` entry read from {WORKFLOW}; "
@@ -190,6 +226,19 @@ on:
 """
 
 
+SCHEDULED_SAMPLE = """\
+name: Platform
+on:
+  # a night's run
+  schedule:
+    - cron: "43 2 * * *"
+  workflow_dispatch:
+jobs:
+  leg:
+    runs-on: ubuntu-22.04
+"""
+
+
 def selftest() -> int:
     failures: list[str] = []
 
@@ -222,6 +271,9 @@ def selftest() -> int:
     expect("an uncovered vendor path is a finding", any("`other`" in b for b in bad), True)
     expect("a workflow with no path list reads as empty, which the check refuses",
            lane_crate_dirs(push_paths("name: x\non:\n  push:\n    branches: [main]\n")), [])
+    expect("a workflow that runs on a schedule alone has no path list and is read as scheduled",
+           [push_paths(SCHEDULED_SAMPLE), scheduled(SCHEDULED_SAMPLE)], [[], True])
+    expect("a workflow a push starts is not read as scheduled", scheduled(WORKFLOW_SAMPLE), False)
     print(f"platform-trigger-paths selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0
 

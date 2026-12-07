@@ -43,7 +43,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from hosted_pending_kind import NOJOBS, classify  # noqa: E402
 
 #: The workflows whose runs hold a concurrency group a stalled run blocks.
-WATCHED = ("CI", "Platform")
+WATCHED = ("CI", "Nightly", "Platform")
 #: How long a run may stand queued with no job before it is a stall. A run's jobs are
 #: materialised within seconds of its creation when runners are free and within minutes when
 #: they are not; a run that has none after this long will not get them.

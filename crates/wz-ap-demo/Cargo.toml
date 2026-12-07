@@ -385,8 +385,10 @@ switchboard = ["dep:wz-ap-demo-app", "wz/switchboard"]
 # `--coop-engine`: the single-session run (`--connect` / `--listen`) on the zenoh API over the
 # cooperative engine (`coop_demo`), beside the tokio run; with `switchboard`, the application
 # machine rides the session's subscribers (`wz_ap_demo_app::session::attach`). The tokio run goes
-# when the lanes judge this one the same (docs/design/tokio-engine-exit.md, T9).
-engine-coop = ["wz/zenoh-engine-coop", "wz-ap-demo-app?/session"]
+# when the lanes judge this one the same (docs/design/tokio-engine-exit.md, T9). A listening session
+# prints the locators its ports got (`info().locators()`, upstream's `unstable`), so a port the
+# document leaves to the host is named on its READY line.
+engine-coop = ["wz/zenoh-engine-coop", "wz/zenoh-unstable", "wz-ap-demo-app?/session"]
 # R311pk/R311pp — opt-in WebSocket transport. Forwards the wz facade's
 # `locator-ws` scheme, which ALREADY pulls the `transport-link-ws`
 # backend (naming both was a redundant closure), so wz-ap-demo can dial

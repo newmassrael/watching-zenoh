@@ -18,7 +18,7 @@
 //! at the open, by what it asked for, and not opened as a node without it.
 
 use wz_runtime_tokio::accept_loop::{peer_loop_shared, FaceSources, RoutingFaceDrive};
-use wz_runtime_tokio::router_forward::RouterForwarder;
+use wz_runtime_tokio::router_forward::{HeldQuery, RouterForwarder, WeakRouterForwarder};
 use wz_runtime_tokio::routing_policy::Zid;
 use wz_runtime_tokio::session::QueryOptions;
 use wz_runtime_tokio::session_open::DialConfig;
@@ -44,7 +44,7 @@ pub use wz_open_plan::node_role::NodeRole;
 /// thread the node runs on.
 pub struct RouterState {
     zid: SessionZid,
-    forwarder: Arc<RouterForwarder>,
+    forwarder: RouterForwarder,
     listen_locators: Vec<String>,
     /// The node's own face, for liveliness: what the program is told of the tokens of the other
     /// faces, and where its own tokens are counted.
@@ -130,8 +130,8 @@ impl RouterState {
 
     /// The data plane [`Self::forwarder`] is, counted: what a declaration made on the node holds
     /// so that it can be withdrawn after the session that made it has been let go of.
-    pub fn shared_forwarder(&self) -> Arc<RouterForwarder> {
-        Arc::clone(&self.forwarder)
+    pub fn shared_forwarder(&self) -> RouterForwarder {
+        self.forwarder.clone()
     }
 
     /// Declare a liveliness token of the node on `keyexpr`: the nodes that asked are told, and so
@@ -190,7 +190,7 @@ impl RouterState {
     /// the node holds the handler.
     pub fn node_query_holder(&self) -> RouterQueryHolder {
         RouterQueryHolder {
-            forwarder: Arc::downgrade(&self.forwarder),
+            forwarder: self.forwarder.downgrade(),
             closed: self.stop.clone(),
             kept: self.engine.kept_queries(),
         }
@@ -380,7 +380,7 @@ impl RouterState {
 /// kept by its id is kept in the node's slab, held weakly: the slab is the node's engine's.
 #[derive(Clone)]
 pub struct RouterQueryHolder {
-    forwarder: std::sync::Weak<RouterForwarder>,
+    forwarder: WeakRouterForwarder,
     closed: Arc<AtomicBool>,
     kept: std::sync::Weak<wz_session_core::held_slab::HeldSlab<RouterKept>>,
 }
@@ -389,10 +389,7 @@ pub struct RouterQueryHolder {
 /// it, which answers on the query's own route and owes its final until dropped. The program's copy
 /// keeps the query's key and parameters itself.
 pub(crate) struct RouterKept {
-    held: wz_runtime_tokio::router_forward::HeldRouterQuery<
-        wz_runtime_tokio::router_forward::TokioFace,
-        wz_runtime_tokio::sync::PlainLocks,
-    >,
+    held: HeldQuery,
 }
 
 impl RouterQueryHolder {
@@ -438,12 +435,7 @@ impl RouterQueryHolder {
 
 /// A query kept through the forwarder of a router node.
 pub struct RouterHeld {
-    held: Option<
-        wz_runtime_tokio::router_forward::HeldRouterQuery<
-            wz_runtime_tokio::router_forward::TokioFace,
-            wz_runtime_tokio::sync::PlainLocks,
-        >,
-    >,
+    held: Option<HeldQuery>,
 }
 
 impl RouterHeld {
@@ -461,7 +453,7 @@ impl RouterHeld {
 /// fallback the refusals of the open exist against.
 pub(crate) fn refused_ask(stance: &OpenStance) -> Option<&'static str> {
     // A namespace is the node's own session's: its face carries it (see
-    // `RouterForwarder::with_local_namespace`). A build without the decorator never gets one: the
+    // `RouterBuild::with_local_namespace`). A build without the decorator never gets one: the
     // plan refuses the document that states it.
     // The node joins one group: its forwarder holds one multicast face to forward into, as the
     // router host of the demo does.
@@ -701,18 +693,17 @@ pub(crate) fn open_router_blocking(
     // How the node keeps its south apart: a remote is placed in the first subregion whose
     // filters match it (its role, its zid, its interfaces, the region name it announced), and a
     // remote in a subregion hears of its own region alone. Before any face registers.
-    let forwarder = forwarder.with_south_partition(gateway_south);
+    let forwarder = forwarder.with_south_partition(gateway_south).share();
     // Whether the graphs the router floods carry the nodes past the next hop
     // (`scouting/gossip/multihop`), so that a peer hears of the peers two links away.
     #[cfg(feature = "gossip")]
     if let Some(gossip) = gossip {
         forwarder.set_gossip_multihop(gossip.multihop);
     }
-    let forwarder = Arc::new(forwarder);
     // The traffic policy the config states, which a build without the interceptors never holds:
     // the plan refuses a document that states one there.
     #[cfg(feature = "interceptors")]
-    policy.install_on(&*forwarder);
+    policy.install_on(&forwarder);
     #[cfg(not(feature = "interceptors"))]
     let _ = policy;
     // How the node's own session reads a descriptor it is handed (a Put its subscribers are
@@ -763,7 +754,7 @@ pub(crate) fn open_router_blocking(
     // The node's own face, told of the tokens of the others its liveliness subscribers ask for:
     // each subscriber is an interest the router answers (`LocalLiveliness::subscribe`).
     let (liveliness, face_sink) =
-        LocalLiveliness::start(Arc::downgrade(&forwarder)).map_err(|error| {
+        LocalLiveliness::start(forwarder.downgrade()).map_err(|error| {
             log_open_failure("the face of the router node", &error);
             OpenError::DriveFailed
         })?;
@@ -927,7 +918,7 @@ async fn run_router(
     tls: SessionTls,
     link_conf: LinkConf,
     offer: SessionOffer,
-    forwarder: Arc<RouterForwarder>,
+    forwarder: RouterForwarder,
     face_drive: RoutingFaceDrive,
     groups: Vec<GroupJoin>,
     dial_intents: Option<wz_runtime_tokio::accept_loop::DialIntentReceiver>,
@@ -1123,7 +1114,7 @@ async fn run_router(
         DEFAULT_OPEN_TICK_MS,
         until_stopped,
         |_event| {},
-        forwarder.clone(),
+        forwarder.face_forwarder(),
         face_drive,
     );
     // The scouting has no end of its own: it runs beside the faces until they are served no more.

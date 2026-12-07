@@ -98,6 +98,18 @@ fn config_of(link: Link<'_>, mode: Mode, zid: &str) -> Result<Config, String> {
     Ok(config)
 }
 
+/// Where a listening session is reached, as its READY line names it: the locators its ports got
+/// (`info().locators()`), a port the document named as 0 being the one the host chose. A session
+/// that lists none, as a port bound to every address does on a host whose only addresses are its
+/// loopback ones, which upstream's list leaves out, is named by the endpoint as written.
+fn listening_on(locators: &[String], endpoint: &str) -> String {
+    if locators.is_empty() {
+        endpoint.to_owned()
+    } else {
+        locators.join(" ")
+    }
+}
+
 /// The nodes `session` reaches, routers and peers, by their printed id.
 fn nodes(session: &Session) -> BTreeSet<String> {
     let info = session.info();
@@ -161,7 +173,17 @@ async fn serve_session(
                 .unwrap_or_else(|| "unknown".to_owned())
         ),
         Link::Listens { endpoint, .. } => {
-            eprintln!("wz-ap-demo session {name}: READY {mode} unicast listening on {endpoint}")
+            let locators: Vec<String> = session
+                .info()
+                .locators()
+                .wait()
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            eprintln!(
+                "wz-ap-demo session {name}: READY {mode} unicast listening on {}",
+                listening_on(&locators, endpoint)
+            )
         }
     }
     let end = watch_nodes(
@@ -280,6 +302,26 @@ mod tests {
         assert_eq!(read(&listen, "connect/endpoints"), "[]");
         assert_eq!(read(&listen, "transport/unicast/max_sessions"), "3");
         assert_eq!(read(&listen, "scouting/multicast/enabled"), "false");
+    }
+
+    /// A listener is named by the locators its ports got, each once in their order, and by the
+    /// endpoint as written when it lists none. Turned red by the endpoint printed beside or
+    /// instead of the locators, or an empty name for a session that lists none.
+    #[test]
+    fn a_listener_is_named_by_the_locators_its_ports_got() {
+        let got = [
+            "tcp/192.0.2.7:41234".to_owned(),
+            "tcp/198.51.100.3:41234".to_owned(),
+        ];
+        assert_eq!(
+            listening_on(&got, "tcp/0.0.0.0:0"),
+            "tcp/192.0.2.7:41234 tcp/198.51.100.3:41234"
+        );
+        assert_eq!(
+            listening_on(&got[..1], "tcp/192.0.2.7:0"),
+            "tcp/192.0.2.7:41234"
+        );
+        assert_eq!(listening_on(&[], "tcp/0.0.0.0:7447"), "tcp/0.0.0.0:7447");
     }
 
     /// A group is no link this run holds. Turned red by a group session reaching the open.

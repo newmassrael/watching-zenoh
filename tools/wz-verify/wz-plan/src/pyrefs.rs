@@ -877,13 +877,227 @@ fn dest(names: &[String], kw: &IndexMap<String, Id>, t: &Tree) -> String {
     first.trim_start_matches('-').replace('-', "_")
 }
 
+fn is_none(t: &Tree, id: Id) -> bool {
+    matches!(t.kind(id), K::Constant(C::None))
+}
+
+/// `_own_nodes`: the nodes of a function's body that run in its own frame; a nested def, class or
+/// lambda is a node of it and its insides are not.
+fn own_nodes(t: &Tree, body: &[Id]) -> Vec<Id> {
+    let mut out = Vec::new();
+    let mut todo: Vec<Id> = body.to_vec();
+    while let Some(node) = todo.pop() {
+        out.push(node);
+        if !matches!(
+            t.kind(node),
+            K::FunctionDef { .. } | K::ClassDef { .. } | K::Lambda { .. }
+        ) {
+            todo.extend(t.children(node));
+        }
+    }
+    out
+}
+
+/// `_seam_parameter`: whether `name` is a parameter of `function` that defaults to None and that
+/// the function never binds, so that a call which does not pass it hands the script's own
+/// command line on.
+fn seam_parameter(t: &Tree, function: Id, name: &str) -> bool {
+    let K::FunctionDef { args, .. } = t.kind(function) else {
+        return false;
+    };
+    let K::Arguments {
+        posonly,
+        args: plain,
+        kwonly,
+        kw_defaults,
+        defaults,
+        ..
+    } = t.kind(*args)
+    else {
+        return false;
+    };
+    let positional: Vec<Id> = posonly.iter().chain(plain).copied().collect();
+    let first_default = positional.len().saturating_sub(defaults.len());
+    let mut default_of: HashMap<Id, Id> = positional[first_default..]
+        .iter()
+        .copied()
+        .zip(defaults.iter().copied())
+        .collect();
+    default_of.extend(
+        kwonly
+            .iter()
+            .zip(kw_defaults)
+            .filter_map(|(&p, &d)| d.map(|d| (p, d))),
+    );
+    let param = positional
+        .iter()
+        .chain(kwonly)
+        .copied()
+        .find(|&p| matches!(t.kind(p), K::Arg { name: n, .. } if n == name));
+    let Some(param) = param else {
+        return false;
+    };
+    if !default_of.get(&param).is_some_and(|&d| is_none(t, d)) {
+        return false;
+    }
+    !t.walk(function).into_iter().any(|n| match t.kind(n) {
+        K::Name { id, ctx } => id == name && *ctx != Ctx::Load,
+        K::Global(names) | K::Nonlocal(names) => names.iter().any(|g| g == name),
+        _ => false,
+    })
+}
+
+/// `_argv_seams`: the calls that hand a parse of the command line a list made elsewhere. A parse
+/// may be given a list only as `parse_args(<p>)` in a top-level function, `p` a
+/// [`seam_parameter`]; a call of that function that leaves `p` out, passes None or passes its
+/// own such parameter on (the function then a seam in turn) hands on the script's command line,
+/// any other call hands a list. None when a parse is given anything else, or a seam function is
+/// named other than as the function of a call.
+fn argv_seams(t: &Tree) -> Option<HashSet<Id>> {
+    let mut defs: IndexMap<String, Vec<Id>> = IndexMap::new();
+    for &s in t.body() {
+        if let Some(name) = def_name(t, s) {
+            defs.entry(name.to_string()).or_default().push(s);
+        }
+    }
+    let mut owner: HashMap<Id, Id> = HashMap::new();
+    for fns in defs.values() {
+        for &f in fns {
+            if let K::FunctionDef { body, .. } = t.kind(f) {
+                owner.extend(own_nodes(t, body).into_iter().map(|n| (n, f)));
+            }
+        }
+    }
+    let fn_name = |f: Id| def_name(t, f).unwrap_or_default();
+    let walked = t.walk(t.root);
+    let mut todo: Vec<(String, String)> = Vec::new();
+    for &node in &walked {
+        let K::Call {
+            func,
+            args,
+            keywords,
+        } = t.kind(node)
+        else {
+            continue;
+        };
+        let parses =
+            matches!(t.kind(*func), K::Attribute { attr, .. } if PARSES.contains(&attr.as_str()));
+        if !parses || (args.is_empty() && keywords.is_empty()) {
+            continue;
+        }
+        let function = owner.get(&node).copied()?;
+        let given = if args.len() == 1 && keywords.is_empty() {
+            t.name_id(args[0])
+        } else {
+            None
+        }?;
+        let name = fn_name(function);
+        if defs[name].len() != 1 || !seam_parameter(t, function, given) {
+            return None;
+        }
+        todo.push((name.to_string(), given.to_string()));
+    }
+    let mut handed: HashSet<Id> = HashSet::new();
+    if todo.is_empty() {
+        return Some(handed);
+    }
+    let calls: Vec<(Id, Id, &str)> = walked
+        .iter()
+        .filter_map(|&n| match t.kind(n) {
+            K::Call { func, .. } => t.name_id(*func).map(|callee| (n, *func, callee)),
+            _ => None,
+        })
+        .collect();
+    let called: HashSet<Id> = calls.iter().map(|&(_, func, _)| func).collect();
+    let mut done: HashSet<(String, String)> = HashSet::new();
+    while let Some(seam) = todo.pop() {
+        if !done.insert(seam.clone()) {
+            continue;
+        }
+        let (name, param) = seam;
+        let named_otherwise = walked.iter().any(|&n| match t.kind(n) {
+            K::Name { id, .. } => *id == name && !called.contains(&n),
+            K::Alias {
+                name: bound,
+                asname,
+            } => asname.as_deref().unwrap_or(bound.as_str()) == name,
+            _ => false,
+        });
+        if defs[&name].len() != 1 || named_otherwise {
+            return None;
+        }
+        let K::FunctionDef {
+            args: arguments, ..
+        } = t.kind(defs[&name][0])
+        else {
+            return None;
+        };
+        let K::Arguments {
+            posonly,
+            args: plain,
+            ..
+        } = t.kind(*arguments)
+        else {
+            return None;
+        };
+        let at = posonly
+            .iter()
+            .chain(plain)
+            .position(|&p| matches!(t.kind(p), K::Arg { name: n, .. } if *n == param));
+        for &(call, _, callee) in &calls {
+            if callee != name {
+                continue;
+            }
+            let K::Call { args, keywords, .. } = t.kind(call) else {
+                continue;
+            };
+            let words: Vec<(Option<&str>, Id)> = keywords
+                .iter()
+                .filter_map(|&k| match t.kind(k) {
+                    K::Keyword { arg, value } => {
+                        Some((arg.as_deref().filter(|a| !a.is_empty()), *value))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if args.iter().any(|&a| matches!(t.kind(a), K::Starred { .. }))
+                || words.iter().any(|(word, _)| word.is_none())
+            {
+                handed.insert(call);
+                continue;
+            }
+            let value = match at {
+                Some(i) if i < args.len() => Some(args[i]),
+                _ => words
+                    .iter()
+                    .find(|(word, _)| *word == Some(param.as_str()))
+                    .map(|&(_, v)| v),
+            };
+            let Some(value) = value.filter(|&v| !is_none(t, v)) else {
+                continue;
+            };
+            if let (Some(passed), Some(caller)) = (t.name_id(value), owner.get(&call).copied()) {
+                let caller_name = fn_name(caller);
+                if defs[caller_name].len() == 1 && seam_parameter(t, caller, passed) {
+                    todo.push((caller_name.to_string(), passed.to_string()));
+                    continue;
+                }
+            }
+            handed.insert(call);
+        }
+    }
+    Some(handed)
+}
+
 /// `py_options`: the options of a script that parses its own command line once with argparse;
-/// None when it has no `store_true` option a call site alone decides.
+/// None when it has no `store_true` option a call site alone decides, or when a parse is given a
+/// list [`argv_seams`] does not read.
 pub fn py_options(text: &str) -> Option<PyOptions> {
     if UNREAD_MODES.iter().any(|w| text.contains(w)) {
         return None;
     }
     let t = pyparse::parse(text).ok()?;
+    argv_seams(&t)?;
     let mut flags: IndexMap<String, String> = IndexMap::new();
     let mut valued: BTreeSet<String> = BTreeSet::new();
     let mut others: BTreeSet<String> = BTreeSet::new();
@@ -900,9 +1114,6 @@ pub fn py_options(text: &str) -> Option<PyOptions> {
         let K::Attribute { attr, .. } = t.kind(*func) else {
             continue;
         };
-        if PARSES.contains(&attr.as_str()) && !(args.is_empty() && keywords.is_empty()) {
-            return None;
-        }
         if attr != "add_argument" {
             continue;
         }
@@ -962,11 +1173,13 @@ pub fn py_options(text: &str) -> Option<PyOptions> {
 }
 
 /// `_py_reached`: the nodes a run reaches when its command line holds the `store_true` options
-/// whose dests are `given`; None when no body is left out.
+/// whose dests are `given`; a call that hands a parse a list made elsewhere ([`argv_seams`])
+/// gives every dest where it is reached. None when no body is left out.
 fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Vec<Id>> {
     let mut dests: BTreeSet<String> = opts.flags.values().cloned().collect();
     let mut parsed: BTreeSet<String> = BTreeSet::new();
     let mut declared: HashSet<Id> = HashSet::new();
+    let handed = argv_seams(t).unwrap_or_default();
     for node in t.walk(t.root) {
         match t.kind(node) {
             K::Assign { targets, value } => {
@@ -1058,6 +1271,10 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
                         }
                     }
                 }
+            }
+            if handed.contains(&node) {
+                // The run parses a list made elsewhere: any option may hold from here on.
+                more.extend(opts.flags.values().cloned());
             }
             if let Some(n) = t
                 .name_id(node)
@@ -1765,6 +1982,46 @@ pub(crate) mod tests {
         assert!(reads_runci(
             &python_refs(&own_list, Some(&set(&["read"])), None).unwrap()
         ));
+    }
+
+    /// The table `lane_digest.py`'s selftest reads too, so the two readers give one answer.
+    const ARGV_SEAMS: &str = include_str!("../../../../scripts/lib/lane_digest_argv_seams.json");
+
+    #[test]
+    fn pyrefs_argv_seams_read_as_the_python_reader_does() {
+        let doc: serde_json::Value = serde_json::from_str(ARGV_SEAMS).unwrap();
+        let base = doc["base"].as_str().unwrap();
+        let cases = doc["cases"].as_array().unwrap();
+        let words = |v: &serde_json::Value| -> BTreeSet<String> {
+            v.as_array()
+                .unwrap()
+                .iter()
+                .map(|w| w.as_str().unwrap().to_string())
+                .collect()
+        };
+        // Red if a parse handed its list by a parameter is read where a caller can hand it one
+        // made elsewhere, or a mode no such caller is reached in is not read alone.
+        assert!(cases.len() >= 10, "the table lost its cases");
+        for case in cases {
+            let name = case["case"].as_str().unwrap();
+            let mut text = base.to_string();
+            for edit in case["edit"].as_array().unwrap() {
+                let (old, new) = (edit[0].as_str().unwrap(), edit[1].as_str().unwrap());
+                assert_eq!(text.matches(old).count(), 1, "{name}: {old:?}");
+                text = text.replace(old, new);
+            }
+            let reads: BTreeSet<String> = python_refs(&text, Some(&words(&case["given"])), None)
+                .unwrap()
+                .found
+                .into_iter()
+                .map(|(p, _)| p)
+                .collect();
+            assert_eq!(
+                (py_options(&text).is_some(), reads),
+                (case["options"].as_bool().unwrap(), words(&case["reads"])),
+                "{name}"
+            );
+        }
     }
 
     #[test]

@@ -242,12 +242,10 @@ fn an_open_reserves_one_block_of_its_region_and_its_plan() {
     );
 }
 
-/// What the state owns and its tasks reach by handles that count nothing (its round, the planes of
-/// its gets, its queryables and its faces' watchers, the places it lends its Router and its registry
-/// in for a step) lies
-/// in its region (`crate::engine::StatePlaces`), so the arena an open lays out holds no place of
-/// them. Turned red by a plan that still reserves one, which the open would leave unused, or by a
-/// region too small to hold the round.
+/// What the state owns and its tasks reach by handles that count nothing (the planes of its gets,
+/// its queryables and its faces' watchers, the places it lends its Router and its registry in for a
+/// step) lies in its region (`crate::engine::StatePlaces`), so the arena an open lays out holds no
+/// place of them. Turned red by a plan that still reserves one, which the open would leave unused.
 #[test]
 fn the_states_own_values_lie_in_its_region_and_not_in_its_arena() {
     let plan = crate::arena::ArenaPlan::of(
@@ -256,7 +254,6 @@ fn the_states_own_values_lie_in_its_region_and_not_in_its_arena() {
     )
     .expect("the client's limits lay an arena out");
     for part in [
-        "delivery round",
         "registry lend",
         "router lend",
         "query plane",

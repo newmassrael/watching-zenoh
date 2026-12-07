@@ -179,8 +179,9 @@ for the scenarios of the examples bridge (`examples`); each part compiles the fa
 ## A lane a schedule runs
 
 A lane is wired when a step of a hosted workflow runs it, and the hosted workflows are
-`HOSTED_WORKFLOWS`: `ci.yml`, which judges every push, and `mutation.yml`, which runs
-Layer Cmut nightly because no push can wait hours for it. A lane of the nightly
+`HOSTED_WORKFLOWS`: `ci.yml`, which judges every push, `nightly.yml`, which judges once a day
+the lanes whose `cadence` in `scripts/lib/lanes.toml` is nightly, and `mutation.yml`, which
+runs Layer Cmut nightly because no push can wait hours for it (`lanes_gate.py`, CADENCE). A lane of the nightly
 workflow is planned like any other, from the job that runs it there: the fleet judges
 the whole gate, and how often the hosted runner pool can afford a lane is that pool's
 question, not the gate's.
@@ -223,10 +224,12 @@ import lane_decl
 
 RUNCI = Path("scripts/run-ci.sh")
 CI_YML = Path(".github/workflows/ci.yml")
+# The workflow of the lanes whose cadence is nightly (see "A lane a schedule runs").
+NIGHTLY_YML = Path(".github/workflows/nightly.yml")
 # The nightly workflow of Layer Cmut (see "A lane a schedule runs").
 MUTATION_YML = Path(".github/workflows/mutation.yml")
 # Every workflow whose steps wire a lane, the push gate first. `unwired_lane_lint.py` reads the same.
-HOSTED_WORKFLOWS = (CI_YML, MUTATION_YML)
+HOSTED_WORKFLOWS = (CI_YML, NIGHTLY_YML, MUTATION_YML)
 
 # A provisioning line of a hosted step: the repository's own script, by itself, with plain
 # arguments (`install-zenoh-c-arm.sh unstable`). A line that does anything else is not one.

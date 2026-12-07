@@ -626,8 +626,8 @@ of a row calls no queryable. New tests, each with the line whose undoing turns i
 | `a_reply_inside_a_reply_is_refused` | wz-capi-port (`answering.rs`, Miri) | `reply` lends the responder without taking the record's `writing` flag |
 | `no_keep_is_named_with_the_bit_of_the_rows_a_callback_is_handed` | wz-capi-port | the slab's turn wraps at `u32::MAX` rather than at 31 bits |
 | `a_raw_row_sink_is_called_with_each_querys_row_and_dropped_once`, `a_shared_row_sink_reads_the_row_it_is_handed` | wz-capi-port | a sink form hands its callback another row than the one it is called with |
-| `a_node_keeps_nothing_by_a_row_outside_a_call_and_refuses_once_closed` | wz-capi-core | the node's `keep_query` keeps where no call of the row runs, or reads its closed flag after the call |
-| `a_kept_query_answers_and_ends_through_the_port` (four cases: node, registry, each with `Latest`) | wz-capi-core | a kept row is not answered by `answer_query`, or its `release_query` does not end the ask |
+| `a_query_kept_past_its_session_holds_none_of_it` | wz-capi-coop | a closed session still answers a kept query, or a keep holds the engine alive |
+| `a_routed_query_the_session_keeps_is_answered_and_ended_by_its_release`, `a_query_a_face_keeps_answers_the_routing_sessions_get_and_ends_it`, `the_routing_sessions_latest_get_hands_a_kept_querys_reply_at_its_end` | wz-capi-coop (`tests::router_role`) | a kept row is not answered by `answer_query`, or its `release_query` does not end the ask |
 | `a_queryable_rows_session_reaches_its_callbacks_escape` | wz-capi-pico | the row's callback lends its marshal no session (`Z_ERR_GENERIC` for the escape) |
 | `a_query_is_escaped_by_the_keep_of_its_calls_row_and_only_then` | wz-capi-c | an escape hands back a copy the engine did not keep, or a copy that carries the call's row |
 
