@@ -194,6 +194,22 @@ fn a_cache_answers_a_time_range_with_the_samples_inside_it() {
     until("both samples", || {
         (asked(&reader, "zext/pc/time/k", false).len() == 2).then_some(())
     });
+    // A time range is read against the stamp the cache's session gave each sample it put.
+    let stamped: Vec<bool> = reader
+        .get("zext/pc/time/k")
+        .consolidation(ConsolidationMode::None)
+        .timeout(Duration::from_secs(2))
+        .wait()
+        .expect("the get is sent")
+        .iter()
+        .filter_map(|reply| {
+            reply
+                .result()
+                .ok()
+                .map(|sample| sample.timestamp().is_some())
+        })
+        .collect();
+    assert_eq!(stamped, [true, true], "the cache's samples are stamped");
     // By its key and by a wild one, which the cache answers on two paths.
     for key in ["zext/pc/time/k", "zext/pc/time/*"] {
         assert_eq!(
