@@ -1316,7 +1316,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::AnswerSubscriberByAlias(interest, id, key) => {
                 let mut subscriber =
                     wz_session_core::declare_build::build_declare_subscriber_nonlocal(
-                        id, key, None,
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        id,
+                        key,
+                        None,
                     )
                     .expect("a declaration naming an id");
                 // The Interest's id and the envelope's flag that says it is there go together.
@@ -1330,7 +1333,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 );
                 let _ = self.actions.send_network_message(
                     NetworkMessage::Declare(Box::new(
-                        wz_session_core::declare_build::build_declare_final_reply(interest),
+                        wz_session_core::declare_build::build_declare_final_reply(
+                            wz_session_core::policy::DeclareQosExt::Stamped,
+                            interest,
+                        ),
                     )),
                     true,
                     false,
@@ -1338,8 +1344,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self.actions.batch_stop();
             }
             Command::DeclareKeyexpr(id, key) => {
-                let declare = wz_session_core::declare_build::build_declare_kexpr(id, key)
-                    .expect("a declaration");
+                let declare = wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                    key,
+                )
+                .expect("a declaration");
                 let _ = self.actions.send_network_message(
                     NetworkMessage::Declare(Box::new(declare)),
                     true,
@@ -1359,8 +1369,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             .expect("a Push naming an id"),
                     ))
                 };
-                let declare = wz_session_core::declare_build::build_declare_kexpr(id, key)
-                    .expect("a declaration");
+                let declare = wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                    key,
+                )
+                .expect("a declaration");
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_network_message(
                     NetworkMessage::Declare(Box::new(declare)),
@@ -1383,7 +1397,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             .expect("a Push naming an id"),
                     ))
                 };
-                let undeclare = wz_session_core::declare_build::build_undeclare_kexpr(id);
+                let undeclare = wz_session_core::declare_build::build_undeclare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                );
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_network_message(aliased(), true, false);
                 let _ = self.actions.send_network_message(
@@ -2369,10 +2386,11 @@ fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_s
     );
 }
 
-/// The session's step ends a chain of its one reassembly Router once the chain is past its
-/// deadline, though no link's receive sweeps it, and not before: a step at once leaves a chain
-/// staged now on the Router's epoch open, as one measured on another epoch would not be. The
-/// CONTROL is the chain, open when it is begun.
+/// The session's step ends a best-effort chain of its one reassembly Router once the chain is
+/// past its deadline (a reliable one has none: `ReassemblyConfig::untimed_reliable`), though no
+/// link's receive sweeps it, and not before: a step at once leaves a chain staged now on the
+/// Router's epoch open, as one measured on another epoch would not be. The CONTROL is the chain,
+/// open when it is begun.
 #[cfg(feature = "reassembly-router")]
 #[test]
 fn the_sessions_step_ends_a_chain_past_its_deadline() {
@@ -2386,7 +2404,7 @@ fn the_sessions_step_ends_a_chain_past_its_deadline() {
         reassembly.ingest(
             Fragment {
                 peer_key: &[0x5a; 16],
-                reliable: true,
+                reliable: false,
                 sn: 1,
                 more: 1,
                 payload: b"part",
@@ -6024,4 +6042,13 @@ fn the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_lock
         cfg!(any(wz_face_places, wz_one_send_place)),
         cfg!(any(feature = "listen", feature = "group"))
     );
+}
+
+/// How many threads step the faces at once is asked of every build: a build whose read task makes
+/// no team that leads and follows or owns faces answers one. Turned red by a width answered for a
+/// team the build does not make.
+#[cfg(not(all(feature = "read-team", wz_leaders)))]
+#[test]
+fn a_build_without_a_read_team_steps_faces_on_one_thread() {
+    assert_eq!(crate::read_team_width(), 1);
 }

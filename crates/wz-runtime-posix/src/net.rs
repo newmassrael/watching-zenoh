@@ -94,6 +94,9 @@ pub enum PosixNetError {
     PeerName(c_int),
     /// A stream's `sendmsg` failed with this `errno`.
     Write(c_int),
+    /// `setsockopt(SO_SNDBUF)` or `setsockopt(SO_RCVBUF)` of a buffer an endpoint states failed
+    /// with this `errno`.
+    Buffer(c_int),
 }
 
 impl PosixNetError {
@@ -116,7 +119,8 @@ impl PosixNetError {
             | Self::Connect(errno)
             | Self::NoDelay(errno)
             | Self::PeerName(errno)
-            | Self::Write(errno) => Some(errno),
+            | Self::Write(errno)
+            | Self::Buffer(errno) => Some(errno),
             Self::InterfaceFamily | Self::NoPortChosen => None,
         }
     }
@@ -945,6 +949,10 @@ impl DatagramSocket for PosixUdpSocket {
         self.local
     }
 
+    fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        crate::interfaces::interface_names_of_address(address, each)
+    }
+
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), PosixNetError> {
         let dest = RawAddr::of(to);
         // SAFETY: `bytes` and `dest` are live for the call, lengths match.
@@ -1047,6 +1055,24 @@ mod tests {
     #[cfg(all(feature = "host-multicast", target_os = "linux"))]
     use super::multicast::OwnSourceFilter;
     use super::*;
+
+    /// A socket bound to the loopback address is on the host's loopback NIC: the host's list
+    /// names it and the answer is that the stack could say. Turned red by a socket that leaves
+    /// the question to the provided answer (undetermined), or a walk that names no interface of an
+    /// address one holds.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_loopback_socket_is_on_the_loopback_nic() {
+        let socket = PosixUdpSocket::bind(LOOPBACK).expect("a socket");
+        let mut named = std::vec::Vec::new();
+        assert!(
+            socket.interfaces_of(socket.local().ip(), &mut |name: &str| {
+                named.push(std::string::String::from(name));
+            }),
+            "the host's list was read"
+        );
+        assert_eq!(named, ["lo"]);
+    }
 
     /// A POSIX datagram socket receives what is queued in the call that asks: its links post no
     /// receive into their buffers and keep them as they did. Turned red (no build) by the constant

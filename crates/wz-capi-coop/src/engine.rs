@@ -303,6 +303,11 @@ mod published;
 // The faces a read team's threads own, each waited on in its owner's own readiness set.
 #[cfg(wz_owners)]
 pub(crate) mod owners;
+// The process's runtime variable, read once for the width of that pool.
+#[cfg(wz_owners)]
+mod runtime_variable;
+#[cfg(wz_owners)]
+pub use runtime_variable::RuntimeVariableRefused;
 // An operation's sends decided under the session's lock and written after it.
 #[cfg(wz_plans)]
 mod plan;
@@ -412,9 +417,10 @@ use wz_session_core::session_init_params::OutboundKeyGate;
 
 #[cfg(feature = "listen")]
 mod faces_added;
-// A peer's gossip: the session's core under its lock, and what its answers are carried out by.
+// A peer's gossip: the session's core under its lock, and what its answers are carried out by;
+// its rows are laid out by the session's plan (`crate::arena`).
 #[cfg(feature = "gossip")]
-mod gossip;
+pub(crate) mod gossip;
 // The router role: the router core's router over the session's faces, owned by the engine.
 #[cfg(feature = "router")]
 mod router_role;
@@ -1124,6 +1130,16 @@ pub enum LivelinessToSelf {}
 #[cfg(feature = "gossip")]
 pub type GossipAsk = wz_router_core::gossip::GossipPolicy;
 
+#[cfg(wz_gossip_rows)]
+impl<E> CoopConfig<E> {
+    /// Whether a session opened with this config gossips: one whose role is not a client's, a leaf
+    /// no node is introduced to, and whose config states a policy, as the session's gossip reads
+    /// them (`gossip::SessionGossip::of`).
+    pub(crate) fn gossips(&self) -> bool {
+        self.whatami != WhatAmI::Client && self.gossip.is_some()
+    }
+}
+
 /// What [`CoopConfig::gossip`] holds in a build without `gossip`: the session gossips with
 /// nobody, so the type has no value and the field is `None`, as [`NodeClockAsk`] is without
 /// `node-clock`.
@@ -1551,6 +1567,13 @@ pub enum OpenError {
     /// bound, joined or dialled.
     #[cfg(feature = "node-clock")]
     ClockRefused(wz_node_time::node_clock::MaxDeltaRefused),
+    /// The process's runtime variable (`ZENOH_RUNTIME`), read at its first open for the width of
+    /// the pool its sessions' faces go to, is no configuration of the runtimes (see
+    /// [`RuntimeVariableRefused`]): upstream's process panics at every use of its runtimes past
+    /// such a text, and every open of this one is refused. Nothing was reserved, bound, joined or
+    /// dialled.
+    #[cfg(wz_owners)]
+    RuntimeVariable(RuntimeVariableRefused),
     /// What a link states apart from the session cannot open under the session's width: an
     /// origin that states no width of its own past the session's ring (`link-settings`). Nothing
     /// was reserved, bound, joined or dialled.
@@ -1836,6 +1859,10 @@ struct LentBeside {
     link_rows: usize,
     /// The places of the faces' rooms, a row for each set of face tables (`LinkRooms::init_at`).
     room_places: RoomPlaces,
+    /// The rows of the session's gossip, taken by the open as it makes the gossip; none for a
+    /// session that does not gossip.
+    #[cfg(wz_gossip_rows)]
+    gossip: Option<gossip::held::GossipRows>,
     /// The span the session's runtime is placed in, and the count of the arena it is kept by,
     /// where the arena holds it: a session whose tables take their memory on use makes its runtime
     /// of the allocator.
@@ -2020,6 +2047,9 @@ const _: () = assert!(!core::mem::needs_drop::<RuntimePlace>());
 struct StateTables {
     #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
     cache: Option<LentByteCells>,
+    /// The rows of the session's gossip, none for a session that does not gossip.
+    #[cfg(wz_gossip_rows)]
+    gossip: Option<gossip::held::GossipRows>,
 }
 
 #[cfg(not(wz_on_use))]
@@ -2027,13 +2057,19 @@ impl SessionRows {
     /// The session's plain tables, lent by `lend` in the order the plan laid them out, each key
     /// at most `longest` bytes. A count past the address space is a table the lender refuses.
     fn lent_from(&self, lend: &mut TableLender<'_>) -> StateTables {
-        // A build that asks and answers no query from the arena and caches no sample lends the
-        // state no plain table: its lender is asked nothing.
-        #[cfg(not(all(feature = "advanced-cache", not(wz_on_use))))]
+        // A build that asks and answers no query from the arena, caches no sample and holds no
+        // gossip in rows lends the state no plain table: its lender is asked nothing.
+        #[cfg(not(any(all(feature = "advanced-cache", not(wz_on_use)), wz_gossip_rows)))]
         let _ = lend;
         StateTables {
             #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
             cache: (self.cache_bytes() != 0).then(|| lend.byte_cells(self.cache_bytes(), 1)),
+            // After the ring, as the plan lays them out.
+            #[cfg(wz_gossip_rows)]
+            gossip: self
+                .gossip()
+                .gossips()
+                .then(|| gossip::held::GossipRows::lent(lend, self.gossip())),
         }
     }
 }
@@ -2145,7 +2181,17 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     let StateTables {
         #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
         cache,
+        #[cfg(wz_gossip_rows)]
+        gossip,
     } = plan.session().lent_from(&mut lend);
+    // Where the tables take their memory on use, the gossip's rows are counted here and take their
+    // memory as the open fills them.
+    #[cfg(all(wz_gossip_rows, wz_on_use))]
+    let gossip = {
+        let rows = plan.session().gossip();
+        rows.gossips()
+            .then(|| gossip::held::GossipRows::counted(rows))
+    };
     #[cfg(not(wz_on_use))]
     let PlaceTables {
         handle,
@@ -2464,6 +2510,8 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
             #[cfg(feature = "link-admission")]
             link_rows: plan.links(),
             room_places,
+            #[cfg(wz_gossip_rows)]
+            gossip,
             #[cfg(not(wz_on_use))]
             runtime,
         }),
@@ -6367,8 +6415,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dro
 /// How many threads the library's read task is made of where its reads lead and follow each other
 /// as a team (`read-team`): upstream's default for the runtime its links' receive tasks run on
 /// (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`), so the callbacks of
-/// two peers run at once as they do there. Upstream reads another count from its `ZENOH_RUNTIME`
-/// environment variable, which this preset does not read: a parity item of its own.
+/// two peers run at once as they do there. Where the faces go to the pool's owners (`owners`),
+/// the pool is as wide as upstream's `ZENOH_RUNTIME` variable names that runtime's threads, else
+/// as the CPUs, and this count is the team's only where its reads lead and follow each other on
+/// the seat.
 #[cfg(feature = "read-team")]
 pub(crate) const READ_TEAM: usize = 2;
 
@@ -6562,15 +6612,38 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-/// Name how many threads own faces in the process from here on, `None` to leave it to the CPUs
-/// the process may run on: what a configuration that names a worker count asks, as upstream's
-/// `ZENOH_RUNTIME` names its runtime's for the process
-/// (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`). The owners are the
+/// Name how many threads own faces in the process from here on, before the count the process's
+/// `ZENOH_RUNTIME` variable names, as upstream's names its receive runtime's for the process
+/// (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`); `None` leaves it to
+/// the variable's count and else to the CPUs the process may run on. The owners are the
 /// process's, shared by every session (`owners`), so the count is the process's and not a
 /// session's; owners made already past a narrower count are given no face more.
 #[cfg(wz_owners)]
 pub fn name_read_team(owners: Option<core::num::NonZeroUsize>) {
     owners::PROCESS.name(owners);
+}
+
+/// How many threads step the faces of the process's sessions at once, so how many faces'
+/// callbacks run at once (`read-team`): where the faces go to owners, the pool's width (the
+/// count `name_read_team` named, else the count the `ZENOH_RUNTIME` variable names for the
+/// workers of upstream's receive runtime, read at the process's first open, else the CPUs the
+/// process may run on); where the team's reads lead and follow each other on the seat, its two
+/// threads; one where the read task is one thread, a build without `read-team` among them, or
+/// every read is made under the session's one lock. Asked of every build, so a program reads the
+/// width without knowing the features it was built with.
+pub fn read_team_width() -> usize {
+    #[cfg(wz_owners)]
+    {
+        owners::PROCESS.width()
+    }
+    #[cfg(all(feature = "read-team", wz_leaders, not(wz_owners)))]
+    {
+        READ_TEAM
+    }
+    #[cfg(not(all(feature = "read-team", wz_leaders)))]
+    {
+        1
+    }
 }
 
 /// A callback's mark that it is about to wait for what another thread brings
@@ -12278,6 +12351,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let pubkey = config.pubkey.take();
         #[cfg(feature = "interceptors")]
         let ingress_rules = ingress::IngressRules::of(config.traffic_policy.as_ref());
+        // The width of the pool the session's faces go to, which the process's runtime variable
+        // names once for the process.
+        #[cfg(wz_owners)]
+        owners::PROCESS
+            .configure_from_environment()
+            .map_err(OpenError::RuntimeVariable)?;
         admit_sn_widths(&config)?;
         #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
         admit_transport_mode(config.transport_mode)?;
@@ -12434,7 +12513,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })?;
         #[cfg(feature = "node-clock")]
         let node_clock = node_clock_of(&config, &wire, &policy)?;
-        #[cfg(feature = "gossip")]
+        // The gossip over the rows the plan lent it, each row filled before the table is made over
+        // it: where the rows are taken on use, a fill the allocator refuses is memory the open
+        // could not be given.
+        #[cfg(wz_gossip_rows)]
+        let session_gossip = match held.beside().gossip.take() {
+            Some(rows) => {
+                gossip::SessionGossip::of(&wire, config.whatami, config.gossip, rows.filled()?)
+            }
+            None => None,
+        };
+        #[cfg(all(feature = "gossip", not(wz_gossip_rows)))]
         let session_gossip = gossip::SessionGossip::of(&wire, config.whatami, config.gossip);
         // The read slots and send places of the faces, the dial role's first, each with a Router
         // of its own over the session's chain buffers, lent to its pump in a cell of its own.
@@ -12618,6 +12707,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Read out above, before the runtime was made; it has nothing to drop.
             #[cfg(not(wz_on_use))]
                 runtime: _,
+            // Taken above into the session's gossip.
+            #[cfg(wz_gossip_rows)]
+                gossip: _,
         } = beside;
         #[cfg(not(wz_on_use))]
         let rx_shares = {
@@ -22294,6 +22386,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .scout_answer
             .as_ref()
             .map(crate::scout_answer::ScoutAnswer::counts)
+    }
+
+    /// What the bounds of the session's gossip refused so far, each a count of its own
+    /// (`wz_gossip_rows`): `None` for a session that does not gossip, or one that is closed.
+    #[cfg(wz_gossip_rows)]
+    pub fn gossip_counts(&self) -> Option<wz_router_core::gossip::rows::GossipCounts> {
+        let core = self.live()?;
+        core.0
+            .engine
+            .gossip
+            .as_ref()
+            .map(gossip::SessionGossip::counts)
     }
 
     /// Hold `catalogue` as the session's closed key set: once its open has opened its links, a

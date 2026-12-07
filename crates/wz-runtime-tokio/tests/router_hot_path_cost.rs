@@ -192,7 +192,13 @@ fn measure(case: &str, congestion: CongestionControl, subscribers: usize, n: usi
             &fwd,
             face,
             vec![NetworkMessage::Declare(Box::new(
-                build_declare_subscriber(7, 0, Some("demo/x")).expect("declare subscriber"),
+                build_declare_subscriber(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    7,
+                    0,
+                    Some("demo/x"),
+                )
+                .expect("declare subscriber"),
             ))],
         );
         links.push(link);

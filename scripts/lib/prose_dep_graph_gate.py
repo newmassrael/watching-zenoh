@@ -206,6 +206,14 @@ UNRESOLVED_DECLARED: dict[tuple[str, str, str], str] = {
     ),
     (
         "arrow",
+        "crates/wz-integration-tests/src/lib.rs",
+        "zenoh_ext_example_binary->zenoh-ext",
+    ): (
+        "the subject is a resolver function and the arrow names the foreign class its name "
+        "carries (upstream's zenoh-ext), which shares its name with a package in this graph"
+    ),
+    (
+        "arrow",
         "crates/wz-integration-tests/tests/wz_router_routes_pico_interop.rs",
         "z_pub->wz",
     ): (
@@ -229,39 +237,6 @@ UNRESOLVED_DECLARED: dict[tuple[str, str, str], str] = {
         "output keeps, and `digest` is read off the next row; no package claim"
     ),
 }
-
-# The header SCE's buffer-pool template writes on every pool it generates
-# (`vendor/sce/tools/codegen/templates/forge/rust/buffer_pool.rs.jinja2`, lines 7
-# and 8): its dependency clause has for subject the crate that includes the
-# file, which the template cannot name, so the ticked name before it is the
-# runtime's index type. The text is SCE's and is changed there; once a pool is
-# generated from changed text these entries no longer occur and fail, which is
-# what retires them.
-GENERATED_POOL_HEADERS = (
-    "out/wz-link-lwip/eth_rx_pool_mcu.rs",
-    "out/wz-link-lwip/scout_rx_pool_mcu.rs",
-    "out/wz-link-lwip/session_rx_pool_mcu.rs",
-    "out/wz-link-lwip/session_rx_pool_mcu_minimal.rs",
-    "out/wz-link-lwip/session_rx_pool_mcu_multicast.rs",
-    "out/wz-link-lwip/session_tx_pool_mcu.rs",
-    "out/wz-runtime-coop/reassembly_pool_mcu.rs",
-    "out/wz-runtime-tokio/reassembly_pool_ap.rs",
-    "out/wz-runtime-tokio/session_rx_pool_ap.rs",
-    "out/wz-runtime-tokio/session_rx_pool_ap_small.rs",
-    "out/wz-runtime-tokio/session_tx_pool_ap.rs",
-    "out/wz-runtime-tokio/session_tx_pool_ap_small.rs",
-    "out/wz-session-core/session_slot_pool_mcu.rs",
-)
-UNRESOLVED_DECLARED.update(
-    {
-        ("clause", path, "SlotIndex->sce-portable-bytes"): (
-            "the header of a pool SCE generates: the subject is the crate that includes the "
-            "file, which the template cannot name, and `SlotIndex` is the runtime's index "
-            "type the sentence before it names"
-        )
-        for path in GENERATED_POOL_HEADERS
-    }
-)
 
 
 def reachable(edges: set[tuple[str, str]], start: str) -> set[str]:

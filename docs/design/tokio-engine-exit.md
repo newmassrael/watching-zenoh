@@ -292,6 +292,47 @@ transmit tasks run there (`start_turns` in `crates/wz-zenoh/src/api/session/coop
 stop or a close waits for the driver to end the run; one made from a callback of a turn waits for
 nothing. Windows keeps form B.
 
+The door for a driver of the program's own (`program-driver`, a wz-only door of `wz-zenoh`, off by
+default; it names the cooperative engine, so it turns `engine-coop` on) hands the same run to the
+program. `open(config).for_driver()` resolves to the session and its `SessionDriver`, the session
+as a `DrivenSession` armed for the program's driver where the open would arm it for its own tasks.
+Its contract:
+
+- **One contract for both drivers.** The open makes the session as every open of this crate does,
+  and arms the read for the program in place of `start_turns`. The driver makes the turns
+  `wz-driver-tokio`'s tasks make: the read's turns, and the keep-alives' turns beside them
+  (`lease_turn`), as upstream sends them from each link's transmit task apart from the callbacks.
+  `SessionDriver::drive` is both on one future for a tokio runtime of the program's; a program on
+  another executor makes the turns itself, on the handles each turn names.
+- **A session nobody turns is not served.** From the open's return until the driver's first turn,
+  and while the driver's task does not run, nothing is read, no callback is called, no get's
+  timeout is judged and no keep-alive leaves; past its lease its peers close it. The program
+  starts the driver as it takes the session.
+- **A callback runs inside the turn** that read what it is handed, on the thread the driver's task
+  is on for that turn, whatever the flavor of the program's runtime. The crate's rule for a
+  delivery made from a thread that drives a single-threaded runtime (queue it to the receive
+  runtime) is not applied in a turn: it would start the receive runtime's threads for a program
+  that asked for none.
+- **D4.** A wait that blocks inside a callback (a receive, an iteration over a get's replies) is
+  refused by name, by the guard the read task's form has: only the turn the callback is inside
+  could end the wait.
+- **What is not refused.** A wait that blocks outside a callback on the thread the driver's task
+  needs (the one thread of a single-threaded runtime): its reply can only come from a turn that
+  thread cannot make. No executor can tell a task that blocks; the async forms (`recv_async`,
+  `.await`) wait in the executor, and a wait on another thread is served by the driver.
+- **Close.** A close waits for the driver to end its run, as it waits for the library's task: the
+  handles a turn named stay registered with the driver's reactor until the run ends. A program
+  therefore closes the session where the driver's task can still run, or ends the driver first:
+  the run ends when the last `SessionDriver` goes, the future of `drive` among them. A close
+  made from a callback of a turn waits for nothing.
+- **Threads that stay the library's:** the one a peer's scouting finds its nodes on, where the
+  document scouts. It reads its own sockets, never the session's faces, and the faces it dials come
+  up in the driver's turns.
+- **A build that runs the tokio engine** (one that names `engine-tokio` too) refuses the open by
+  name: its faces are read by tasks of its own, and it hands out no run.
+- **Not in this door:** the door under `wz::ext`; the measured comparison of form C under a
+  program's executor with form B (A5).
+
 tokio stays in the graph through the family crates whose upstream surface names tokio: `wz-zenoh-runtime`,
 `-task`, `-sync`, `-util`, `-core` and `-shm` each depend on `tokio`. That is the drop-in's API, not an
 engine.
@@ -366,11 +407,11 @@ What the cooperative run refuses by its flag, each a debt of T9 until the run ca
 | transport tuning other than the lease and the batch size, `--connect-retry`, `--connect-timeout` | the same |
 | `--scout` with `--reconnect`, `--scout-listen`, `--gateway-south` | discovery and region options of the tokio run |
 | `--liveliness-get`, `--declare-token`, `--liveliness-subscribe`, `--query-attachment` | entities and options the run does not declare yet |
-| `--advanced-subscribe`, `--advanced-publish`, `--group-join`, `--aggregation-subscribers`/`--aggregation-publishers` | the extensions and the aggregation of the tokio session |
+| `--group-join`, `--aggregation-subscribers`/`--aggregation-publishers` | the group and the aggregation of the tokio session |
 | `--on-remote-subscriber-log`, `--on-remote-queryable-log`, `--on-remote-liveliness-log` | observers of a remote declaration, which the run does not install yet |
 | `--config-queryable` | the admin space the tokio run hosts |
 
-**The demo's sessions mode at T9** stands twice the same way. `--coop-engine` beside `--sessions`, `--check-sessions` or `--device-requires` runs or judges the document's sessions on the zenoh API over the cooperative engine (`wz-ap-demo/src/sessions_coop.rs`): one zenoh session per entry, the same lines as the tokio run (`sessions_run.rs`), and the document keys unchanged, so the rules keep their parity with `deploy_sessions.py`. The engine word is the one argument a document flag takes beside its file, the engine being the whole process's as the document is; a build without `engine-coop`, or whose zenoh crate runs the tokio engine, refuses it. A driver role is written once over the session port (`sessions_driver/port.rs`, `DriverSession`) and played by both engines: `publish`, `put`, `delete`, `subscribe`, `get`, `answer`, `forward`, `replay`. A listening session is one zenoh session with a face per node that dialled it and plays its driver once, as upstream's does; the tokio run plays it once per accepted link.
+**The demo's sessions mode at T9** stands twice the same way. `--coop-engine` beside `--sessions`, `--check-sessions` or `--device-requires` runs or judges the document's sessions on the zenoh API over the cooperative engine (`wz-ap-demo/src/sessions_coop.rs`): one zenoh session per entry, the same lines as the tokio run (`sessions_run.rs`), and the document keys unchanged, so the rules keep their parity with `deploy_sessions.py`. The engine word is the one argument a document flag takes beside its file, the engine being the whole process's as the document is; a build without `engine-coop`, or whose zenoh crate runs the tokio engine, refuses it. A driver role is written once over the session port (`sessions_driver/port.rs`, `DriverSession`) and played by both engines: `publish`, `put`, `delete`, `subscribe`, `get`, `answer`, `query`, `scout` (with `scouting-active`), `liveliness_token`, `liveliness_subscribe`, `liveliness_get`, `pull`, `forward`, `replay`. A listening session is one zenoh session with a face per node that dialled it and plays its driver once, as upstream's does; the tokio run plays it once per accepted link.
 
 The tokio sessions run (`sessions_run.rs` but the loop the two share, `sessions_scouting.rs`, `sessions_access.rs`) and the tokio play of each role are deleted when both hold: the demo's E-layer legs that run `--sessions` give the same verdict with `--coop-engine` on an `engine-coop` build as without it, and the list below is empty.
 
@@ -378,10 +419,9 @@ What the cooperative sessions run refuses, by key path before anything opens (`B
 
 | Refused at | Why | The row goes when |
 |---|---|---|
-| `sessions[i].driver[j].role`: `query`, `pull`, `scout`, `liveliness_token`, `liveliness_subscribe`, `liveliness_get`, `advanced_publish`, `advanced_subscribe`, `group_member`, `group_view` | the role reaches past the session port into the tokio session's own surface (a querier, a buffered subscriber, scouting, liveliness, the extensions) | the role is written over the port, its entity carried by the zenoh crate's cooperative arm |
-| `sessions[i].transport` (a group), `sessions[i].access` | a multicast session and the policy it is held to | the cooperative arm joins a group |
-| `sessions[i].scouting.multicast.listen` | answering Scouts | the cooperative arm answers Scouts |
-| a scheme other than `tcp`, and `udp` without the zenoh crate's `transport_udp` | the cooperative engine's host links (`wz-zenoh`, `api::session::coop_engine`, `mod host`) | the host links carry the scheme |
+| `sessions[i].driver[j].role`: `group_member`, `group_view` | the role reaches past the session port into the tokio session's own surface (a group) | the role is written over the port, its entity carried by the zenoh crate's cooperative arm (section 3.8, row 25) |
+| `sessions[i].transport` (a group), `sessions[i].access` | a multicast session and the policy it is held to | the cooperative arm joins a group (section 3.8, row 25) |
+| a scheme other than `tcp`, and `udp` without the zenoh crate's `transport_udp` | the cooperative engine's host links (`wz-zenoh`, `api::session::coop_engine`, `mod host`) | the host links carry the scheme (section 3.8, row 24) |
 
 ### 3.1 The basis of the size ranges
 
@@ -1042,7 +1082,8 @@ This is read off the cooperative `SessionApi` arm (`crates/wz-zenoh/src/api/sess
 `Engine::Coop`) and off the features that still reach `wz-capi-core`. `ENGINE_DOORS` in
 `crates/wz-zenoh/build.rs` holds no door that only the tokio engine carries. The default moves to
 `engine-coop` when every row but the router's is done. Rows are listed largest first. Each row
-lands alone.
+lands alone. A row added now takes a name, lowercase words joined by `-`, not the next number,
+which another lane takes in parallel (`scripts/lib/doc_rows.py`).
 
 | # | what | on the cooperative arm today | owner | state |
 |---|---|---|---|---|
@@ -1061,8 +1102,16 @@ lands alone.
 | 12 | the `tracing-instrument` spans of the runtime and its close | tokio-only | this lane | done: one carrier below both engines (`wz-platform/src/caller_span.rs`), which the facade's `tracing-instrument` turns on; the read task, the keep-alive thread, the autoconnect, the router's offloaded sends and a scout run in the span current where they are started, and the facade's close in its caller's, as upstream's spawns and close carry it (`commons/zenoh-task/src/lib.rs` @ `let future = tracing::Instrument::instrument(future, tracing::Span::current());`); `a_session_opened_in_a_span_calls_back_and_closes_in_it_exactly_when_the_feature_is_on` holds both engines to it |
 | 13 | the tests: `session.rs`'s tests module, four of `config.rs`, the scouting tests | built with `engine-tokio` alone | this lane | done: the legs `zenoh:api::session::tests:::393d45d5` (173 tests), `zenoh:api::config::tests:::393d45d5` (12) and `zenoh:api::scouting::tests:::393d45d5` (7) run them on the cooperative engine, built with no default features and with the group's `udp/` links, the key ids, `unstable` and `internal` |
 | 14 | `mode` = `"router"` | refused | R9 of `docs/design/t5-router-on-coop.md` | done: `engine-coop` turns on the engine's router (`wz-capi-coop/router`), a router opens as a node whose session is the router's local face, its open held for `scouting/delay`, and a peer or a client that keeps its south apart and fits a node opens as one; what a node's router does not carry (a multicast group) is refused by name, a router opens under every `key-wire-form` with the member's key ids or without them, and the role itself is refused only by a build that carries no node (`refuse_unrouted_router`); `a_router_routes_a_put_and_a_get_between_two_clients`, `a_routers_own_entities_meet_its_clients`, `a_router_routes_a_key_named_by_its_id_between_two_clients`. Z8's reading on this engine is R9's arm, not part of this table's close |
+| 15 | user-password and public-key authentication (`transport/auth/usrpwd`, `transport/auth/pubkey`) | refused by key: `engine-coop` turns on neither of `wz-capi-coop`'s `auth-usrpwd` and `auth-pubkey`, which the tokio arm's `wz-capi-core` carries in its default features | this lane | done: `engine-coop` turns both on; `api::session::coop_engine::tests::auth::` holds a listener's dictionary to the clients it admits, and an identity to the links that present it |
+| 16 | compression (`transport/unicast/compression/enabled`) | refused at the open, naming `transport-compression` (`wz-capi-coop`'s `PlannedOpen::of`) | this lane | done: `engine-coop` turns on `wz-capi-coop`'s `transport-compression`; `api::session::coop_engine::tests::compression::` holds a put across a link that one or both ends compress |
+| 17 | multilink (`transport/unicast/max_links` above one) | refused at the open, naming `transport-multilink` (`wz-capi-coop`'s `PlannedOpen::of`) | this lane | waits for 4.1 (a950): after its lock structure, in a form whose join does not make the session's lock hold every face (`wz_face_joins` makes a threads build `wz_one_lock` today, `wz-capi-coop/build.rs`); a session that admits one link to a node already keeps one transport to it, by its `link-admission` policy, which the zenoh and zenoh-c originals turn on |
+| 18 | gossip (`scouting/gossip`) | a document that states it is refused (`OpenRefusal::GossipNotInBuild`); decision Q7 makes it an opt-in the engine starts | a651 | done: `engine-coop` turns on `wz-capi-coop`'s `gossip`; `api::session::coop_engine::tests::gossip::` holds two peers of one hub introduced by it, none with the hub's gossip off, and a target that names clients refused in upstream's words |
+| 19 | the interceptors: access control, downsampling, quota and the QoS overwrite of `qos/network` | a document that states a traffic policy is refused (`EngineCarries::interceptors`) | unassigned | |
 | 21 | the NICs a link's local address sits on (`LinkSubject::interfaces`), which a rule narrowed by `interfaces` and a link's facts read | `None` on every link, and no group subject: a rule narrowed to one NIC applies on all of them | this lane | designed: `docs/design/coop-link-interfaces.md` (the socket answers its NICs, the link keeps its subject from its making, the addressless families state upstream's answers) |
 | 22 | the socket keys of an endpoint and of a link kind (`tcp/...#so_sndbuf=...;so_rcvbuf=...`, which `DEFAULT_CONFIG.json5` documents; `transport/link/tcp/so_sndbuf`) | the endpoint is refused by its `#config` part, and the document's keys are read and applied nowhere | the socket keys lane | designed, 3.10: the two buffers of a `tcp/` and a `tls/` link in steps r1 to r4; `iface`, `bind`, `dscp` and the QUIC keys are rows of its table |
+| 23 | zenoh-ext's advanced publisher and subscriber (the `zenoh-ext` crate) | `crates/wz-zenoh-ext` carries both over this arm, re-exported as `wz::zenoh_family::zenoh_ext` (`zenoh-ext-advanced`), and the demo's `advanced_publish` and `advanced_subscribe` play on it | af33 | done but for the items section 5 of `docs/design/zenoh-ext-on-the-session-engine.md` leaves out |
+| 24 | the `ws`, `serial` and `unixpipe` links | the host links carry `tcp` and, with `transport_udp`, `udp` (`api::session::coop_engine`, `mod host`) | af70 | the seam row 2 opens for TLS and QUIC |
+| 25 | a multicast group session, and zenoh-ext's group | refused at the open | a6f3 | |
 
 Debts the rows above found and left unassigned:
 

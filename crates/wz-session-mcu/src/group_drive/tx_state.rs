@@ -515,6 +515,12 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         self.reply_slot()
     }
 
+    /// The form the group's session writes its Declares in and reads an unstamped one by: its
+    /// params' `declare-qos-ext`.
+    pub fn declare_form(&self) -> wz_session_core::policy::DeclareQosExt {
+        self.params.policy.declare_qos_ext()
+    }
+
     /// Send `message`, a reply lent for the call, at once: admitted by the quota, or dropped and
     /// counted. A reply its codec refuses is neither sent nor counted.
     #[cfg(any(

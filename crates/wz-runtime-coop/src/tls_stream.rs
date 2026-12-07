@@ -423,6 +423,11 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
         self.socket.ends().speaking(LinkProto::Tls)
     }
 
+    // The channel is on the NICs of the connection under it.
+    fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        self.socket.interfaces_of(address, each)
+    }
+
     // A write's bytes are taken once the records they were sealed into have reached the stream
     // below, so the link keeps what it owes, and asks for room, as over a plain connection. The
     // session is held to seal a record, never while the stream below is written.
@@ -727,7 +732,7 @@ where
             .open(Role::Client, Some(DialName::of(to, peer)))
             .map_err(Refused::link_open)?;
         let mut stream = TlsStream::over(
-            self.inner.dial(to)?,
+            self.inner.dial_for(to, peer)?,
             channel,
             self.policy.pinned(),
             Opening::Handshaking,
@@ -782,7 +787,7 @@ where
             .open(Role::Client, Some(DialName::of(to, peer)))
             .map_err(Refused::link_open)?;
         Ok(TlsStream::over(
-            self.inner.dial_started(to)?,
+            self.inner.dial_started_for(to, peer)?,
             channel,
             self.policy.pinned(),
             Opening::Connecting,
@@ -797,6 +802,16 @@ where
             at: SocketAddr,
         ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
             Ok(alloc::boxed::Box::new(self.listen_counted(at)?))
+        }
+
+        // The port the channel listens over is its dial's, sized by the endpoint as that dial
+        // sizes one.
+        fn listen_for(
+            &self,
+            at: SocketAddr,
+            endpoint: &str,
+        ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
+            Ok(alloc::boxed::Box::new(self.listen_counted_for(at, endpoint)?))
         }
     }
 }
@@ -819,11 +834,21 @@ where
         &self,
         at: SocketAddr,
     ) -> Result<CountedTlsListener<D::Stream, P, A>, LinkOpenError> {
+        self.listen_counted_for(at, "")
+    }
+
+    /// [`Self::listen_counted`] for `endpoint`, the port listened over handed it
+    /// (`StreamDial::listen_for`).
+    pub fn listen_counted_for(
+        &self,
+        at: SocketAddr,
+        endpoint: &str,
+    ) -> Result<CountedTlsListener<D::Stream, P, A>, LinkOpenError> {
         // Checked before the port is bound, so a dial that cannot accept does not take the port.
         if self.accept.is_none() {
             return Err(LinkOpenError::Unsupported);
         }
-        let inner = self.inner.listen(at)?;
+        let inner = self.inner.listen_for(at, endpoint)?;
         self.listener(inner)
     }
 }

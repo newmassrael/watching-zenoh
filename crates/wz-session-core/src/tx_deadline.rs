@@ -139,9 +139,9 @@ pub struct PushDeadline {
     window_us: Option<u64>,
     /// What is left of the window since the last fragment went out (blocking with a window only).
     window_left_us: u64,
-    /// Whether the next ask is that of a sender that may not wait at all ([`Self::probe`]), which
-    /// holds until the first fragment of a chain leaves. A configured wait of zero is not the same:
-    /// it still sends a chain, and abandons it if the lane fills.
+    /// Whether this is a sender that may not wait at all ([`Self::probe`]), for every frame and
+    /// fragment of the message. A configured wait of zero is not the same: it still sends a
+    /// chain, and abandons it if the lane fills.
     #[cfg(feature = "alloc")]
     probing: bool,
     /// Whether the sender holds the room of every frame of the message ([`Self::covered`]), so a
@@ -279,31 +279,24 @@ impl PushDeadline {
     /// hold whole is asked for like any frame, and so is any chain of a blocking message whose
     /// sender comes back for it ([`Self::keeps_chain`]), which is kept, not abandoned.
     ///
-    /// Once its first fragment left, a blocking message's chain asks for the room of each next
-    /// one with [`Self::new`]'s waits, `wait_before_close` and the no-progress window: a chain
-    /// cut there is one its peer may never see the end of, and upstream's queue waits for each
-    /// fragment's batch until the message's deadline
-    /// (`io/zenoh-transport/src/common/pipeline.rs` @ `// Wait for an available batch until deadline`).
-    /// A droppable one asks with no wait to the end, and one cut there ends with its stop
-    /// fragment where the build carries it.
+    /// Every fragment of a chain it began asks with no wait too: a wait there would be made under
+    /// the place, which its sender may not do, and a link asked under the session's lock answers
+    /// at once whatever the wait. A chain cut past its first fragment ends with its stop
+    /// fragment where the build carries one, and is not the message's expiry, its wait not being
+    /// spent: the message is its caller's, which waits for room as its own owner does (a
+    /// router's held message, closed past `wait_before_close`) or comes back for the kept chain.
     ///
     /// What the deadline holds besides its waits is the queue's (`conf`), as [`Self::new`]'s.
     #[cfg(feature = "alloc")]
     pub fn probe(droppable: bool, conf: &TxQueueConf) -> Self {
-        let waits = Self::new(droppable, conf);
-        if droppable {
-            Self {
-                left_us: 0,
-                step_us: 0,
-                extend_left_us: 0,
-                probing: true,
-                ..waits
-            }
-        } else {
-            Self {
-                probing: true,
-                ..waits
-            }
+        Self {
+            left_us: 0,
+            step_us: 0,
+            extend_left_us: 0,
+            window_us: None,
+            window_left_us: 0,
+            probing: true,
+            ..Self::new(droppable, conf)
         }
     }
 
@@ -351,10 +344,6 @@ impl PushDeadline {
     /// How long the next ask may wait: what is left of the total wait, and, under the
     /// `tx-no-progress-deadline` policy, no more than what is left of the window.
     fn wait_us(&self) -> u64 {
-        #[cfg(feature = "alloc")]
-        if self.probing {
-            return 0;
-        }
         match self.window_us {
             Some(_) => self.left_us.min(self.window_left_us),
             None => self.left_us,
@@ -385,17 +374,9 @@ impl PushDeadline {
     ///
     /// A blocking message has no cap to spend, so upstream leaves its deadline where it is. Under
     /// the `tx-no-progress-deadline` policy a fragment out is progress, and starts the window
-    /// again; the total wait is not touched, so the message is still bounded by it. A probe's
-    /// chain asks with its own waits from here on ([`Self::probe`]), as upstream's deadline is
-    /// the message's for every fragment (`io/zenoh-transport/src/common/pipeline.rs` @
-    /// `deadline.on_next_fragment();`).
+    /// again; the total wait is not touched, so the message is still bounded by it. A probe stays
+    /// one to the end of its chain ([`Self::probe`]).
     pub fn next_fragment(&mut self) {
-        // A chain kept for its sender asks for each next fragment's room without a wait, as its
-        // first: its sender waits for room with nothing held and comes back for the rest.
-        #[cfg(feature = "alloc")]
-        {
-            self.probing = self.keeps_chain();
-        }
         if !self.droppable {
             if let Some(window_us) = self.window_us {
                 self.window_left_us = window_us;
@@ -416,10 +397,10 @@ mod tests {
     use crate::session_init_params::WAIT_BEFORE_CLOSE_US;
 
     /// A chain is kept only for a blocking probe that names its sender, and stays one past each
-    /// fragment, so each next fragment asks for room without a wait; a probe that names none asks
-    /// with the message's waits from its second fragment on. Only a blocking spent deadline has
-    /// waited out a kept chain. Red if `keeps_chain` drops its droppable or sender test, or if
-    /// `next_fragment` stops keeping the probe of a keeper.
+    /// fragment, so each next fragment asks for room without a wait; a probe that names none stays
+    /// one too, and keeps no chain. Only a blocking spent deadline has waited out a kept chain.
+    /// Red if `keeps_chain` drops its droppable or sender test, or if `next_fragment` ends the
+    /// probe of a keeper.
     #[cfg(feature = "alloc")]
     #[test]
     fn only_a_blocking_probe_of_a_named_sender_keeps_its_chain() {
@@ -453,8 +434,8 @@ mod tests {
         assert_eq!(keeper.ask(), RoomWait::Block { wait_us: 0 });
         let mut unnamed = PushDeadline::probe(false, &conf);
         unnamed.next_fragment();
-        assert!(!unnamed.is_probe());
-        assert_eq!(unnamed.ask(), RoomWait::Block { wait_us: 1_000 });
+        assert!(unnamed.is_probe() && !unnamed.keeps_chain());
+        assert_eq!(unnamed.ask(), RoomWait::Block { wait_us: 0 });
 
         assert!(PushDeadline::spent(false, &conf).waited_out());
         assert!(!PushDeadline::spent(true, &conf).waited_out(), "droppable");
@@ -704,15 +685,22 @@ mod tests {
         }
     }
 
-    /// A sender that may not wait asks for a message's first frame with no wait, whatever the
-    /// policy says; once a blocking message's first fragment left, its chain asks with the
-    /// message's own waits, the total and the window, and a droppable one's with none. Turned red
-    /// by a probe's blocking chain that keeps asking with no wait past its first fragment, so a
-    /// full lane cuts it, or a probe that waits for its first frame.
+    /// A sender that may not wait asks for every frame and fragment of a message with no wait,
+    /// whatever the policy says, blocking or droppable, past its first fragment too. The CONTROL
+    /// is the ordinary deadline of the same blocking message, whose next fragment asks with the
+    /// window. Turned red by a probe's chain that asks with the message's waits past its first
+    /// fragment, a wait its sender may not make under the place it sends from.
     #[cfg(feature = "alloc")]
     #[test]
-    fn a_probes_blocking_chain_waits_as_a_blocking_message_past_its_first_fragment() {
+    fn a_probe_asks_for_every_fragment_of_its_chain_with_no_wait() {
         let conf = blocking_conf(Some(100));
+        let mut waits = PushDeadline::new(false, &conf);
+        waits.next_fragment();
+        assert_eq!(
+            waits.ask(),
+            RoomWait::Block { wait_us: 100 },
+            "CONTROL: the window bounds an ordinary next fragment's wait"
+        );
         let mut block = PushDeadline::probe(false, &conf);
         assert!(block.is_probe());
         assert_eq!(
@@ -721,19 +709,18 @@ mod tests {
             "the first frame waits for nothing"
         );
         block.next_fragment();
-        assert!(!block.is_probe());
-        assert_eq!(block.ask(), PushDeadline::new(false, &conf).ask());
+        assert!(block.is_probe());
         assert_eq!(
             block.ask(),
-            RoomWait::Block { wait_us: 100 },
-            "the window bounds the next fragment's wait"
+            RoomWait::Block { wait_us: 0 },
+            "nor does the next fragment"
         );
         let mut whole = PushDeadline::probe(false, &blocking_conf(None));
         whole.next_fragment();
         assert_eq!(
             whole.ask(),
-            RoomWait::Block { wait_us: 1_000 },
-            "without the window, the total wait"
+            RoomWait::Block { wait_us: 0 },
+            "without the window either"
         );
         let mut drop = PushDeadline::probe(true, &conf);
         assert_eq!(drop.ask(), RoomWait::Drop { wait_us: 0 });
@@ -741,7 +728,7 @@ mod tests {
         assert_eq!(
             drop.ask(),
             RoomWait::Drop { wait_us: 0 },
-            "CONTROL: a droppable chain still waits for nothing"
+            "a droppable chain waits for nothing either"
         );
     }
 

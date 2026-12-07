@@ -3015,6 +3015,10 @@ layer_c0_test_discipline() {
     # in the form its readers take.
     _runci_leg row_table.selftest -- python3 scripts/lib/row_table.py --selftest
     _runci_leg row_table --after row_table.selftest -- python3 scripts/lib/row_table.py --check
+    # The row tables of the notes (scripts/lib/doc_rows.py): the driver's fixtures and the replay of
+    # the merges that met in them, then every row id closed or a name and the driver declared.
+    _runci_leg doc_rows.selftest -- python3 scripts/lib/doc_rows.py --selftest
+    _runci_leg doc_rows --after doc_rows.selftest -- python3 scripts/lib/doc_rows.py --check
     # The merge of the derived files (scripts/lib/derived_merge.py): its fixtures and the replay of
     # history's lock merges, then .gitattributes and [land.merge.derived] held to the derived files.
     _runci_leg derived_merge.selftest -- python3 scripts/lib/derived_merge.py --selftest
@@ -29812,6 +29816,11 @@ layer_e18_zenoh_family_conformance() {
     _runci_guarded_test "Layer E18 (differential, zenoh ext body extent)" 4 \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
         --test zenoh_ext_body_extent || return 1
+    # zenoh-ext's serialization: the bytes both crates write for the same values, the lengths
+    # `internal` exposes, each crate reading the other's bytes, and the payloads both refuse.
+    _runci_guarded_test "Layer E18 (differential, zenoh-ext serialization)" 5 \
+        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
+        --test zenoh_ext_serialization || return 1
     # A batch of several transport messages (Frames of both reliabilities, a KeepAlive behind a
     # Frame), written by upstream's codec: the observer's reader and the participant's read the
     # same messages, in the same Frames and order, as upstream's reader. Two tests, one a reader.
@@ -29900,12 +29909,15 @@ layer_e18_zenoh_family_conformance() {
         --test zenoh_edges || return 1
     # The same package across a router and a lost link: two clients through an upstream router for
     # every pair of crates (a wz router waits for step T8 of docs/design/tokio-engine-exit.md, 3.9),
-    # and a dialler that loses its listener and links to a new one on the same endpoint, its
-    # declarations reaching it again. 1 test each. The peers through a router, which needs the
-    # cooperative engine's gossip, join with it.
+    # two peers the same way, which meet by the router's gossip as upstream's peers do, and a
+    # dialler that loses its listener and links to a new one on the same endpoint, its
+    # declarations reaching it again. 1 test each.
     _runci_guarded_test "Layer E18 (differential, the cooperative engine's clients through a router)" 1 \
         cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
         --test zenoh_routed || return 1
+    _runci_guarded_test "Layer E18 (differential, the cooperative engine's peers through a router)" 1 \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_routed_peers || return 1
     _runci_guarded_test "Layer E18 (differential, the cooperative engine's relinked dialler)" 1 \
         cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
         --test zenoh_relinked || return 1

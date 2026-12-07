@@ -470,6 +470,15 @@
 "wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa -default" = ""
 "wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa os-host" = ""
 "wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa peer" = ""
+
+# One transport to a node on the cooperative engine under the session's `link-admission`: a peer
+# that dials two ports of one listener holds one transport over one link to it, the second link
+# refused in its handshake as zenoh-c's session refuses it (`tests::one_transport::`, 1).
+# MEASURED: 1 passed, 1.6 s.
+"wz-capi-c:session::coop_engine::tests::one_transport:::f1d95326" = "wz-capi-c|hook|session::coop_engine::tests::one_transport::|"
+"wz-capi-c:session::coop_engine::tests::one_transport:::f1d95326 -default" = ""
+"wz-capi-c:session::coop_engine::tests::one_transport:::f1d95326 link-admission" = ""
+"wz-capi-c:session::coop_engine::tests::one_transport:::f1d95326 os-host" = ""
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:8a2e044b" = "wz-capi-c|hook|session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open|"
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:8a2e044b -default" = ""
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:8a2e044b config-verdict" = ""
@@ -1694,6 +1703,7 @@
 # built under, its queryables and gets (`local-queryable` brings both, and a get of the
 # session's own queryables), its tokens and liveliness, its matching and its faces, a put
 # addressed to one node (`publish-target`), and a node under a namespace (`routing-namespace`).
+# With `pubsub-ts-stack` the router records its routing on the stack of what it routes.
 "wz-capi-coop:tests::router_role:::240be29a" = "wz-capi-coop|hook|tests::router_role::|"
 "wz-capi-coop:tests::router_role:::240be29a connectivity" = ""
 "wz-capi-coop:tests::router_role:::240be29a get-to-peer" = ""
@@ -1701,6 +1711,7 @@
 "wz-capi-coop:tests::router_role:::240be29a liveliness-get" = ""
 "wz-capi-coop:tests::router_role:::240be29a local-queryable" = ""
 "wz-capi-coop:tests::router_role:::240be29a publish-target" = ""
+"wz-capi-coop:tests::router_role:::240be29a pubsub-ts-stack" = ""
 "wz-capi-coop:tests::router_role:::240be29a router" = ""
 "wz-capi-coop:tests::router_role:::240be29a routing-namespace" = ""
 
@@ -3531,6 +3542,10 @@
 # `secure-stream` joins: a link its owner waits on asks its stream for input of the stream's
 # own (a secure channel's), and a stream port asks its listener whether a handshake is under
 # way, only with it, and so do the test stream that holds some and the test listener.
+#
+# `link-interfaces` joins: a link keeps the NICs its stack names where it was made, and a link
+# with no address the ones its family states, only with it, and so do the tests that read them
+# (`stream_link::tests`, `udp_link::tests`, `serial_link::links::tests`). NOT YET MEASURED.
 "wz-runtime-coop:*:d530eef8" = "wz-runtime-coop|hook||"
 "wz-runtime-coop:*:d530eef8 accept-cookie" = ""
 "wz-runtime-coop:*:d530eef8 alloc" = ""
@@ -3544,6 +3559,7 @@
 "wz-runtime-coop:*:d530eef8 keyexpr-includes" = ""
 "wz-runtime-coop:*:d530eef8 keyexpr-wildcard-double" = ""
 "wz-runtime-coop:*:d530eef8 keyexpr-wildcard-single" = ""
+"wz-runtime-coop:*:d530eef8 link-interfaces" = ""
 "wz-runtime-coop:*:d530eef8 listen" = ""
 "wz-runtime-coop:*:d530eef8 posted-reads" = ""
 "wz-runtime-coop:*:d530eef8 reassembly" = ""
@@ -3725,6 +3741,12 @@
 "wz-runtime-coop:faces::tests::with_the_admission_links_that_both_ran:33cddaa7" = "wz-runtime-coop|hook|faces::tests::with_the_admission_links_that_both_ran|"
 "wz-runtime-coop:faces::tests::with_the_admission_links_that_both_ran:33cddaa7 link-admission" = ""
 "wz-runtime-coop:faces::tests::with_the_admission_links_that_both_ran:33cddaa7 transport-multilink" = ""
+
+# The buffers of a stream socket an endpoint states (`stream-socket-buffers`): a stack whose
+# dial sizes no socket refuses to listen on a `tcp/` or `tls/` endpoint that states one.
+"wz-runtime-coop:ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer:446353e1" = "wz-runtime-coop|hook|ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer|"
+"wz-runtime-coop:ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer:446353e1 alloc" = ""
+"wz-runtime-coop:ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer:446353e1 stream-socket-buffers" = ""
 "wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b" = "wz-runtime-coop|hook|ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun|"
 "wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b -default" = ""
 "wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b alloc" = ""
@@ -3811,6 +3833,19 @@
 "wz-runtime-coop:locator_text::tests::a_quic_text:709699b4 quic" = ""
 "wz-runtime-coop:locator_text::tests::a_quic_text:709699b4 session-extqos" = ""
 
+# The buffers of a stream socket an endpoint states (`stream-socket-buffers`): read by every
+# reader of a `tcp/` or `tls/` endpoint's text, a value upstream refuses and a key beside them
+# refused, and a QoS band refused where the build reads none.
+"wz-runtime-coop:locator_text::tests::a_stream_text_reads:446353e1" = "wz-runtime-coop|hook|locator_text::tests::a_stream_text_reads|"
+"wz-runtime-coop:locator_text::tests::a_stream_text_reads:446353e1 alloc" = ""
+"wz-runtime-coop:locator_text::tests::a_stream_text_reads:446353e1 stream-socket-buffers" = ""
+
+# A text that states a QoS band and a stream's buffers (`session-extqos` with
+# `stream-socket-buffers`): both parts read, each by its own reader.
+"wz-runtime-coop:locator_text::tests::a_stream_texts_band:68a9a88b" = "wz-runtime-coop|hook|locator_text::tests::a_stream_texts_band|"
+"wz-runtime-coop:locator_text::tests::a_stream_texts_band:68a9a88b session-extqos" = ""
+"wz-runtime-coop:locator_text::tests::a_stream_texts_band:68a9a88b stream-socket-buffers" = ""
+
 # The debug build's marks of the locks each thread holds (`std`): the lockset check's own cases
 # (`lockset::`), and the session's lock order read against the marks
 # (`sync::face_place_tests::`), whose verdicts a build without the marks does not reach. Two
@@ -3869,6 +3904,12 @@
 "wz-runtime-coop:stream_link::tests:::c4578ed0 alloc" = ""
 "wz-runtime-coop:stream_link::tests:::c4578ed0 session-unicast" = ""
 "wz-runtime-coop:stream_link::tests:::c4578ed0 transport-lowlatency" = ""
+
+# A dial and a listener that size no socket (`stream-socket-buffers`) refuse an endpoint that
+# states a buffer before they connect or bind.
+"wz-runtime-coop:stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer:446353e1" = "wz-runtime-coop|hook|stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer|"
+"wz-runtime-coop:stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer:446353e1 alloc" = ""
+"wz-runtime-coop:stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer:446353e1 stream-socket-buffers" = ""
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd" = "wz-runtime-coop|hook|sync::face_place_tests::|"
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd alloc" = ""
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd session-unicast" = ""
@@ -3934,6 +3975,11 @@
 "wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3" = "wz-runtime-posix|hook|multicast::tests::two_group_links_|"
 "wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3 group-destinations" = ""
 "wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3 host-multicast" = ""
+
+# The host's TCP dial and listener size each socket as its endpoint states
+# (`stream-socket-buffers`), read back from the kernel against a socket set directly.
+"wz-runtime-posix:stream::tests::a_dial_and_a_port_size_their_sockets_as_the_endpoint_states:601e6680" = "wz-runtime-posix|hook|stream::tests::a_dial_and_a_port_size_their_sockets_as_the_endpoint_states|"
+"wz-runtime-posix:stream::tests::a_dial_and_a_port_size_their_sockets_as_the_endpoint_states:601e6680 stream-socket-buffers" = ""
 
 # The host's Unix-domain stream sockets (`unixsock-stream`): one listener holding a path by its
 # lock file and a dial reaching it, a stale socket file replaced, a path no address holds
@@ -6220,6 +6266,15 @@
 "wz-tls-mbedtls:*:9a3212b4 host-lock" = ""
 "wz-tls-mbedtls:*:9a3212b4 vendored" = ""
 
+# QUIC's packet protection over the library's PSA Crypto (`quic`): RFC 9001 appendix A, a
+# forged payload, the refused lengths, the key store given back (`tests::quic::`), and every
+# call refused before the library started (`tests/quic_before_start.rs`), which only that
+# feature compiles. The filter `quic` names both.
+"wz-tls-mbedtls:quic:8d8d19a5" = "wz-tls-mbedtls|hook|quic|"
+"wz-tls-mbedtls:quic:8d8d19a5 host-lock" = ""
+"wz-tls-mbedtls:quic:8d8d19a5 quic" = ""
+"wz-tls-mbedtls:quic:8d8d19a5 vendored" = ""
+
 # ES256 over the library's PSA Crypto (`es256`, decision D17): a signature `ring` made verifies
 # and any change does not, two echoes drawn differ, and an identity's signer signs under the key
 # of its zid (`tests::es256::`), which only that feature compiles. The build of the first row
@@ -6237,6 +6292,17 @@
 # touch the temp directory only, so the leg is `hook` and its filter is empty.
 "zenoh-config:*:3f76efba" = "zenoh-config|hook||"
 "zenoh-config:*:3f76efba unstable" = ""
+
+# ── zenoh-ext, the ecosystem crate of the family ──
+#
+# `unstable` is upstream's arm of everything the crate carries beside the serialization: the
+# advanced publisher and subscriber and what they are configured by, hosted on the session's
+# engine. Their unit tests and the integration targets over two loopback sessions are all behind
+# it, so no default-feature build runs one. Each target takes about a second, so the leg is
+# `hook`, and its filter is empty: a test added to the crate under the feature is covered
+# without touching this row.
+"zenoh-ext:*:3f76efba" = "zenoh-ext|hook||"
+"zenoh-ext:*:3f76efba unstable" = ""
 
 # ── R3506 — zenoh-keyexpr, the family crate that carries upstream's feature names ──
 #
@@ -6305,6 +6371,13 @@
 "zenoh:_opened_in_a_span_:95a1ff24" = "zenoh|hook|_opened_in_a_span_|"
 "zenoh:_opened_in_a_span_:95a1ff24 tracing-instrument" = ""
 
+# The open for a driver of the program's (`program-driver`) in a build that runs the tokio
+# engine, which the default features select beside the cooperative one the door names: the one
+# test of its refusal by name. The door's sessions run in the cooperative engine's leg
+# (`api::session::coop_engine:::72f83dc3`).
+"zenoh:a_session_for_a_driver_:e012083e" = "zenoh|hook|a_session_for_a_driver_|"
+"zenoh:a_session_for_a_driver_:e012083e program-driver" = ""
+
 # The configuration's tests on the cooperative engine, in the build of the session's tests on it
 # (`api::session::tests:::393d45d5`): the four the engine compiles (`wz_engine`) resolve the
 # document as a session of that engine reads it. 12 tests, under a second.
@@ -6353,10 +6426,18 @@
 "zenoh:api::scouting::tests:::393d45d5 transport_udp" = ""
 "zenoh:api::scouting::tests:::393d45d5 unstable" = ""
 
+# What a session lends `zenoh-ext` (`advanced-host`, wz's own addition, which `WZ_EXTENSION` in
+# `feature_public_surface_census.py` holds to this table): a closed session refused, a peer and
+# a node lending their engine, the clock stamping as the configuration says, and the readings of
+# the crate's QoS in the engine's. The filter is the module, so a test added there is run.
+"zenoh:api::session::advanced_host:::949961f5" = "zenoh|hook|api::session::advanced_host::|"
+"zenoh:api::session::advanced_host:::949961f5 advanced-host" = ""
+
 # The crate's sessions on the cooperative engine (`engine-coop`), which a build that also names
 # `engine-tokio` does not run, so the leg builds without the default features: the open, the
 # entities the engine carries, the refusals of what it does not, a blocking wait inside its
-# callback, and the four wz-only doors it carries. Without the default features no other leg
+# callback, the four wz-only doors it carries, and the sessions it opens for a driver of the
+# program's (`program-driver`), turned by its own driver. Without the default features no other leg
 # and no `--all-features` build compiles the module, so the census never counts it; the filter
 # is the module, so a test added there is run.
 "zenoh:api::session::coop_engine:::72f83dc3" = "zenoh|hook|api::session::coop_engine::|"
@@ -6366,6 +6447,7 @@
 "zenoh:api::session::coop_engine:::72f83dc3 engine-coop" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 link-restriction" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 open-policies" = ""
+"zenoh:api::session::coop_engine:::72f83dc3 program-driver" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 shared-key-ids" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 targeted-query" = ""
 "zenoh:api::session::coop_engine:::72f83dc3 transport_tcp" = ""

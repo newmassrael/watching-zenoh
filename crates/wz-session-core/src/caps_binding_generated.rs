@@ -886,6 +886,30 @@ pub const MAX_MEMBER_KEYEXPRS: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
+/// Where [`super::MAX_GOSSIP_NODES`] is bound.
+pub const MAX_GOSSIP_NODES: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Remote),
+    range: None,
+    storage: Storage::Capacity,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
+/// Where [`super::MAX_GOSSIP_LOCATORS`] is bound.
+pub const MAX_GOSSIP_LOCATORS: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Remote),
+    range: None,
+    storage: Storage::Capacity,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::None,
+};
+
 /// Where [`super::MAX_SCOUT_INTERFACES`] is bound.
 pub const MAX_SCOUT_INTERFACES: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
