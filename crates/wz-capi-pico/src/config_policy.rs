@@ -3950,6 +3950,10 @@ mod build_default_tests {
         assert!(build
             .select_tx_expiry_keeps_session(opened.tx_expiry_keeps_session().into())
             .is_ok());
+        // zenoh-pico's Declares carry no QoS extension, its own value of `declare-qos-ext`.
+        assert!(build
+            .select_declare_qos_ext(opened.declare_qos_ext())
+            .is_ok());
         assert_eq!(opened, build, "every other policy is the build's");
         if HandshakeCookie::DOMAIN.contains(HandshakeCookie::Fixed) && !HandshakeCookie::STATED {
             assert_eq!(opened.handshake_cookie(), HandshakeCookie::Fixed);
