@@ -392,6 +392,15 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "transport-closed-whole",
         )
     } | {
+        # `link-quic-datagram` (6cf6fa88d2, which added the feature and no row here) gates the
+        # variant `endpoint::Scheme::QuicDatagram` of an enum every build has, that variant's
+        # element of `Scheme::NAMED` and its match arms (`endpoint.rs`); the row count beside it
+        # is a `cfg!`. A variant is no item with a path of its own, and one that goes is an E0599.
+        "link-quic-datagram": (
+            "no `#[cfg]` in this package attaches this feature to a publicly visible item; it "
+            "gates one variant of the public `Scheme`, its element and its match arms, which "
+            "the census re-derives every run"
+        ),
         # Decision D2 of docs/session-lifecycle-intent.md. A marker the secure-channel
         # links turn on; its one `#[cfg]` is the `compile_error!` in `lib.rs` that
         # refuses the lifecycle verbs without it, and
@@ -582,6 +591,29 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             # the router moved there and put it in no table.
             "routing-interceptor-hotreload",
         )
+    } | {
+        # The entry points b6d457a15e gave `RouterForwarder` when it compiled the router in
+        # this crate (`router_forward/forwarder.rs`, `entry_points!`) are written as `fn`
+        # lines inside the macro call, each under its feature, and the macro makes them `pub`:
+        # `attach_mcast_group`, `host_token` and the token readers, `set_max_reassembly_bytes`,
+        # `linkstate_regions_text` and `routers_net_view`. No `#[cfg]` the census reads
+        # attaches these features to an item written `pub`, and a method that goes is an
+        # E0599, not the E0432/E0433 this axis adjudicates, so there is no path to probe. The
+        # rest of their sites are trait-impl methods (`face_forwarder.rs`,
+        # `router_engine.rs`), statements, tests and compound cfgs on crate-private items.
+        # `adminspace-router-linkstate` was probed off its view type until 11b8f4574a moved
+        # the type to the router core; the other three left `DEFERRED` with ea2f0de167.
+        f: (
+            "no `#[cfg]` in this package attaches this feature to an item written `pub`; "
+            "the public methods it gates are `RouterForwarder`'s entry points, written as "
+            "`fn` in the `entry_points!` call, which the census re-derives every run"
+        )
+        for f in (
+            "adminspace-router-linkstate",
+            "router-multicast-faces",
+            "routing-token-tables",
+            "transport-fragmentation",
+        )
     },
     # The features that gate a crate-root module are probed off the root; this one
     # moved here from the core's list with the module whose fields it gates
@@ -749,7 +781,8 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # MODULE-LEVEL sites under a simple cfg, which is the shape
                 # `derived_probes` reads off the crate root. So it is probed, not
                 # deferred, and nothing is typed here for it. That held until the view
-                # type left this crate for the router core; it is on this row now (below).
+                # type left this crate for the router core; it is in this package's
+                # `NO_PUBLIC_PATH` now.
                 #
                 # R2855 — `transport-stats` LEFT this list by the R2686 route a
                 # third time. R2848 added `pub struct MulticastTransportStats`
@@ -779,22 +812,11 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # `pub struct RouterMessagesView` gave it module-level sites under a simple cfg,
                 # which the axis probes; it had been here for the one method `OpenedSession::
                 # message_reading`, which is still a method and is now one of its sites.
-                # `router-multicast-faces`, `routing-token-tables` and `transport-fragmentation`
-                # left this list when the router moved to `wz-router-core` (ea2f0de167) and came
-                # BACK when b6d457a15e compiled the router in this crate: `RouterForwarder`'s entry
-                # points (`router_forward/forwarder.rs`, `entry_points!`) are `pub fn`s of an
-                # `impl` under each feature (`attach_mcast_group`; `host_token` and the token
-                # readers; `set_max_reassembly_bytes`). What else they gate here is trait-impl
-                # methods (`face_forwarder.rs`, `router_engine.rs`), statements, tests and compound
-                # cfgs. `adminspace-router-linkstate` joins them by the same commit: its view type
-                # went to the router core with 11b8f4574a, which took the probe derived off this
-                # crate's module tree, and what it gates here now is the entry points
-                # `linkstate_regions_text` and `routers_net_view`, a statement of the admin read
-                # (`session/mod.rs`) and the crate-private, compound `linkstate_routes`.
-                "adminspace-router-linkstate",
-                "router-multicast-faces",
-                "routing-token-tables",
-                "transport-fragmentation",
+                # `router-multicast-faces`, `routing-interceptor-hotreload`,
+                # `routing-token-tables` and `transport-fragmentation` LEFT this list when the
+                # router moved to `wz-router-core` (ea2f0de167). The three that gate the entry
+                # points b6d457a15e brought back are in this package's `NO_PUBLIC_PATH`, with
+                # `adminspace-router-linkstate`: see the note there.
                 # `shared-key-ids` gates one method of this package, `Session::install_link_keys`,
                 # which hands a face session the dictionary and its link's key-wire form.
                 "shared-key-ids",
@@ -982,12 +1004,6 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # rest is the table's private `grows` field and the claim's room.
                 "growing-chains",
                 "declare-interest",
-                # `link-quic-datagram` (6cf6fa88d2, which added the feature and no row here) gates
-                # the variant `endpoint::Scheme::QuicDatagram` of an enum every build has, as
-                # `declaration-aggregation` gates variants above, and that variant's element and
-                # match arms (`endpoint.rs`); the row count beside it is a `cfg!`. A variant that
-                # goes is an E0599, as a method is.
-                "link-quic-datagram",
                 # `link-loss-count` counts the frames a session handed a link that the link did
                 # not write. What it gates in public is METHODS under a simple cfg: the link's
                 # count, `LinkTx::lost_frames`, and the session's reading of it at a link,
