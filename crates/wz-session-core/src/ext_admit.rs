@@ -1918,6 +1918,8 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
                 kept.keep_own_entry(entry);
             }
         }
+        // A build that keeps no Push's and no Response's entries has no use for the marker.
+        let _ = marker;
         // A count of the entries one frame holds, each at least a byte of it: it cannot reach the
         // bound, which it would stay at rather than wrap.
         self.shown = self.shown.saturating_add(1);
