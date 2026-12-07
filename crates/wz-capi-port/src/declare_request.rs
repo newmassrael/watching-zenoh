@@ -15,6 +15,7 @@
 
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::key_gate::{EntityKind, CLOSED_BUILT};
+use wz_session_core::limit_binding::Quota;
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
 use wz_session_core::session_tables::KeyexprRef;
@@ -145,7 +146,7 @@ impl<A: EngineCallbacks> EntityOrder<A> {
     /// The kind the session's key gate admits the entity's key in: `None` for a liveliness
     /// subscriber, whose key is an Interest's pattern and no data key, as the gate's note says of a
     /// query's selector.
-    fn gated_kind(&self) -> Option<EntityKind> {
+    pub fn gated_kind(&self) -> Option<EntityKind> {
         match self {
             Self::Subscriber { .. } => Some(EntityKind::Subscriber),
             #[cfg(feature = "queryable")]
@@ -160,7 +161,7 @@ impl<A: EngineCallbacks> EntityOrder<A> {
 
 /// The kind of the entity that writes through a write filter counting `plane`, as the session's
 /// key gate admits its key: a publisher, or a querier.
-fn writer_kind(plane: FilterPlane) -> EntityKind {
+pub fn writer_kind(plane: FilterPlane) -> EntityKind {
     match plane {
         FilterPlane::Subscribers => EntityKind::Publisher,
         FilterPlane::Queryables { .. } => EntityKind::Querier,
@@ -241,7 +242,7 @@ impl InterestRule {
     /// The Interest asked on `keyexpr` named as `wire` names it, or `None` for none (zenoh-pico's
     /// `_z_add_interest` and the flags `_z_write_filter_create` gives it). `router_peer` is read
     /// only where the rule asks it.
-    fn ask<'k>(
+    pub fn ask<'k>(
         self,
         router_peer: impl FnOnce() -> bool,
         keyexpr: &'k str,
@@ -331,78 +332,110 @@ pub struct DeclaredFiltered {
     pub wire: WireKey,
 }
 
-/// The declaration of an entity's own key, as the request's key step left it.
-struct OwnDeclaration<'k> {
+/// A declaration's key step as its request states it, before anything is declared: how much of
+/// the key the entity's own declaration covers, and the declaration that covers it already, when
+/// one does. Every engine's key step reads it, whether the engine declares the key under a take of
+/// its own ([`crate::SessionApi::acquire_keyexpr_on`]) or with the entity, under one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnKeyStep<'k> {
+    /// The part of the key the entity's own declaration covers.
+    pub prefix: &'k str,
+    /// The key past it.
+    pub rest: &'k str,
+    /// The declaration that covers `prefix` already: the id `0` for an empty prefix, which
+    /// declares nothing, and the caller's when it covers exactly `prefix`. `None` when `prefix`
+    /// is to be declared.
+    pub named: Option<KeyexprRef>,
+}
+
+impl<'k> OwnKeyStep<'k> {
+    /// The key step of `keyexpr` up to `own`, the caller holding `held`. Refused for a key longer
+    /// than `longest`, a row of the session ([`crate::SessionApi::longest_key`]), before anything is
+    /// declared, so that no declaration is sent for an entity the session cannot keep.
+    pub fn of(
+        longest: Quota,
+        keyexpr: &'k str,
+        own: OwnPrefix,
+        held: Option<HeldDeclaration>,
+    ) -> Result<Self, Refusal> {
+        if !longest.admits(keyexpr.len()) {
+            return Err(Refusal::KeyTooLong);
+        }
+        let (prefix, rest) = own.split(keyexpr);
+        // zenoh-pico's `_z_keyexpr_declare_prefix`: an empty prefix declares nothing. Its
+        // `_z_declared_keyexpr_is_fully_optimized` and `_is_non_wild_prefix_optimized` arms: the
+        // caller's key is the declaration already.
+        let named = if prefix.is_empty() {
+            Some(KeyexprRef::by_id(0))
+        } else {
+            held.filter(|held| held.prefix_len == prefix.len())
+                .map(|held| held.declaration)
+        };
+        Ok(Self {
+            prefix,
+            rest,
+            named,
+        })
+    }
+
+    /// The entity's own declaration: the one that names the prefix already, or the one `declare`
+    /// makes of it, holding it once, which hold the entity's row takes over.
+    #[inline(always)]
+    pub fn resolve<E>(
+        self,
+        declare: impl FnOnce(&'k str) -> Result<KeyexprRef, E>,
+    ) -> Result<OwnDeclaration<'k>, E> {
+        let (declaration, handed) = match self.named {
+            Some(declaration) => (declaration, false),
+            None => (declare(self.prefix)?, true),
+        };
+        Ok(OwnDeclaration {
+            declaration,
+            rest: self.rest,
+            handed,
+        })
+    }
+}
+
+/// The declaration of an entity's own key, as the request's key step left it
+/// ([`OwnKeyStep::resolve`]).
+pub struct OwnDeclaration<'k> {
     /// The declaration, the id `0` for none.
     declaration: KeyexprRef,
     /// The key past what the declaration covers, cut once by the key step so that naming it on
     /// the wire and in the retraction reads no boundary of the text again.
     rest: &'k str,
-    /// The hold the key step took, which the entity's row takes over; `None` where the caller's
-    /// key holds the declaration for the call or nothing is declared.
-    taken: Option<KeyHold>,
+    /// Whether the key step took a hold of the declaration, which the entity's row takes over;
+    /// not where the caller's key holds it for the call or nothing is declared.
+    handed: bool,
 }
 
-impl<'k> OwnDeclaration<'k> {
-    /// The declaration of `keyexpr` up to `own` on `engine`: none for an empty prefix, the
-    /// caller's `held` one when it covers exactly that prefix, or one held here on `links`, the
-    /// links the entity is told to, so the key's id reaches no peer the entity does not. Refused, holding
-    /// nothing, for a key longer than a row of the session holds
-    /// ([`crate::SessionApi::longest_key`]), which is checked before anything is declared so that no
-    /// declaration is sent for an entity the session cannot keep.
-    // Out of line: the key step of both declarations (`declare`, `declare_filtered`) is this
-    // one body, which each would otherwise carry a copy of.
-    #[inline(never)]
-    fn take<E: SessionApi + ?Sized>(
-        engine: &E,
-        keyexpr: &'k str,
-        own: OwnPrefix,
-        held: Option<HeldDeclaration>,
-        links: LinkRestriction,
-    ) -> Result<Self, Refusal> {
-        if !engine.longest_key().admits(keyexpr.len()) {
-            return Err(Refusal::KeyTooLong);
-        }
-        let (prefix, rest) = own.split(keyexpr);
-        let named = |declaration| Self {
-            declaration,
-            rest,
-            taken: None,
-        };
-        // zenoh-pico's `_z_keyexpr_declare_prefix`: an empty prefix declares nothing.
-        if prefix.is_empty() {
-            return Ok(named(KeyexprRef::by_id(0)));
-        }
-        // zenoh-pico's `_z_declared_keyexpr_is_fully_optimized` and
-        // `_is_non_wild_prefix_optimized` arms: the caller's key is the declaration already.
-        if let Some(held) = held.filter(|held| held.prefix_len == prefix.len()) {
-            return Ok(named(held.declaration));
-        }
-        let hold = engine.acquire_keyexpr_on(prefix, links)?;
-        Ok(Self {
-            declaration: KeyexprRef {
-                id: hold.mapping_id(),
-                row: hold.row(),
-            },
-            rest,
-            taken: Some(hold),
-        })
+impl OwnDeclaration<'_> {
+    /// The declaration, the id `0` for none.
+    pub fn declaration(&self) -> KeyexprRef {
+        self.declaration
+    }
+
+    /// Whether the key step took the hold the entity's row takes over.
+    pub fn handed(&self) -> bool {
+        self.handed
     }
 
     /// `wire`, stating this declaration as the entity's own at its row: handing the entity's row
     /// the hold the key step took, or naming the caller's, of which the row takes a hold of its
     /// own.
-    fn owning_in(&self, wire: WireKey) -> WireKey {
-        match &self.taken {
-            Some(hold) => wire.handing_own(hold),
-            None => wire.with_own(self.declaration),
+    pub fn owning_in(&self, wire: WireKey) -> WireKey {
+        if self.handed {
+            wire.handing_own_at(self.declaration)
+        } else {
+            wire.with_own(self.declaration)
         }
     }
 
     /// zenoh-pico's `_z_declared_keyexpr_alias_to_wire` of the entity's own key: the
     /// declaration's id and the rest of the key, named by its length, or the literal when
     /// nothing covers it.
-    fn wire(&self) -> WireKey {
+    pub fn wire(&self) -> WireKey {
         if self.declaration.id == 0 {
             return WireKey::literal();
         }
@@ -411,7 +444,7 @@ impl<'k> OwnDeclaration<'k> {
 
     /// The entity's own key as its retraction names it: the declaration and the rest of the
     /// key, or the literal when nothing covers it.
-    fn retraction(&self) -> RetractionKey {
+    pub fn retraction(&self) -> RetractionKey {
         if self.declaration.id == 0 {
             return RetractionKey::literal();
         }
@@ -421,7 +454,7 @@ impl<'k> OwnDeclaration<'k> {
     /// The entity's key as the engine is handed it: announced on `announced_on`, or on this
     /// declaration when that is `None`, stating this declaration as the entity's own
     /// ([`Self::owning_in`]), and its retraction naming its own key when `retracts_naming_key`.
-    fn naming(
+    pub fn naming(
         &self,
         announced_on: Option<WireKey>,
         retracts_naming_key: bool,
@@ -429,17 +462,46 @@ impl<'k> OwnDeclaration<'k> {
         let wire = self.owning_in(announced_on.unwrap_or_else(|| self.wire()));
         (wire, retracts_naming_key.then(|| self.retraction()))
     }
+}
 
-    /// The entity declared or refused: a row that stands took over the hold the key step took,
-    /// which leaves its holders unreturned; a refusal gives it back.
-    // Out of line for the reason `take` is: both declarations end with it.
-    #[inline(never)]
-    fn settle<E: SessionApi + ?Sized>(self, engine: &E, recorded: bool) {
-        match self.taken {
-            Some(hold) if recorded => hold.handed_over(engine),
-            Some(hold) => hold.release(engine),
-            None => {}
-        }
+/// The key step of a declaration on an engine that declares the key under a take of its own: the
+/// declaration of `keyexpr` up to `own` on `engine`, none for an empty prefix, the caller's
+/// `held` one when it covers exactly that prefix, or one held here on `links`, the links the
+/// entity is told to, so the key's id reaches no peer the entity does not; with the hold it took.
+// Out of line: the key step of both declarations (`declare`, `declare_filtered`) is this
+// one body, which each would otherwise carry a copy of.
+#[inline(never)]
+fn take<'k, E: SessionApi + ?Sized>(
+    engine: &E,
+    keyexpr: &'k str,
+    own: OwnPrefix,
+    held: Option<HeldDeclaration>,
+    links: LinkRestriction,
+) -> Result<(OwnDeclaration<'k>, Option<KeyHold>), Refusal> {
+    let mut taken = None;
+    let own = OwnKeyStep::of(engine.longest_key(), keyexpr, own, held)?.resolve(
+        |prefix| -> Result<KeyexprRef, Refusal> {
+            let hold = engine.acquire_keyexpr_on(prefix, links)?;
+            let declaration = KeyexprRef {
+                id: hold.mapping_id(),
+                row: hold.row(),
+            };
+            taken = Some(hold);
+            Ok(declaration)
+        },
+    )?;
+    Ok((own, taken))
+}
+
+/// The entity declared or refused: a row that stands took over the hold the key step took,
+/// which leaves its holders unreturned; a refusal gives it back.
+// Out of line for the reason `take` is: both declarations end with it.
+#[inline(never)]
+fn settle<E: SessionApi + ?Sized>(engine: &E, taken: Option<KeyHold>, recorded: bool) {
+    match taken {
+        Some(hold) if recorded => hold.handed_over(engine),
+        Some(hold) => hold.release(engine),
+        None => {}
     }
 }
 
@@ -462,8 +524,7 @@ pub(crate) fn declare<E: SessionApi + ?Sized>(
     admitted(CLOSED_BUILT, order.gated_kind(), |kind| {
         engine.admit_declared(keyexpr, kind)
     })?;
-    let own =
-        OwnDeclaration::take(engine, keyexpr, own, held, links).map_err(DeclareRefusal::Key)?;
+    let (own, taken) = take(engine, keyexpr, own, held, links).map_err(DeclareRefusal::Key)?;
     // No match on the kind here: the engine's one declaration reads it.
     let (wire, retraction) = own.naming(announced_on, retracts_naming_key);
     let declared = if links.is_restricted() {
@@ -471,7 +532,7 @@ pub(crate) fn declare<E: SessionApi + ?Sized>(
     } else {
         engine.declare_entity_on_wire(keyexpr, wire, retraction, order)
     };
-    own.settle(engine, declared.is_ok());
+    settle(engine, taken, declared.is_ok());
     declared.map_err(DeclareRefusal::Entity)
 }
 
@@ -498,7 +559,7 @@ pub(crate) fn declare_filtered<E: SessionApi + ?Sized>(
     // links the Interest is asked of: the entity's set where the engine asks only those, every
     // link where it asks every link and keeps the set after the declaration.
     let on_set = links.is_restricted() && engine.asks_write_filters_on_link_set();
-    let own = OwnDeclaration::take(
+    let (own, taken) = take(
         engine,
         keyexpr,
         OwnPrefix::Whole,
@@ -543,7 +604,7 @@ pub(crate) fn declare_filtered<E: SessionApi + ?Sized>(
         }
         None => Err(DeclareRefusal::Id),
     };
-    own.settle(engine, declared.is_ok());
+    settle(engine, taken, declared.is_ok());
     let declared = declared?;
     // A set the engine keeps after the declaration and cannot honour refuses the entity, its
     // filter, which took over the key's hold, undeclared: nothing is left declared.
@@ -618,14 +679,14 @@ mod tests {
         let own = OwnDeclaration {
             declaration: KeyexprRef::by_id(5),
             rest,
-            taken: None,
+            handed: false,
         };
         assert_eq!(own.retraction().names(key), (5, "/**"));
         assert_eq!(own.wire().names_in(key), (5, Some("/**")));
         let whole = OwnDeclaration {
             declaration: KeyexprRef::by_id(0),
             rest: key,
-            taken: None,
+            handed: false,
         };
         assert_eq!(whole.retraction().names(key), (0, key));
         assert!(whole.wire().is_literal());
@@ -641,7 +702,7 @@ mod tests {
         let own = OwnDeclaration {
             declaration: KeyexprRef::by_id(5),
             rest: "/**",
-            taken: None,
+            handed: false,
         };
         let (wire, retraction) = own.naming(None, true);
         assert_eq!(
@@ -786,5 +847,93 @@ mod tests {
             <super::EntityOrder>::Token.gated_kind(),
             Some(EntityKind::LivelinessToken)
         );
+    }
+
+    /// The key step reads the request alone: a key past the session's bound is refused before
+    /// anything else; an empty prefix is named by the id `0`; the caller's declaration names the
+    /// prefix it covers exactly, and no other. Turned red by a bound read after the split, an empty
+    /// prefix left to be declared, or a caller's declaration taken for a prefix it does not cover.
+    #[test]
+    fn the_key_step_names_what_declares_the_prefix_already() {
+        use super::{HeldDeclaration, OwnKeyStep};
+        use wz_session_core::limit_binding::Quota;
+
+        let bound = Quota::at_most(12);
+        assert_eq!(
+            OwnKeyStep::of(bound, "demo/kd/sub/**", OwnPrefix::NonWild, None),
+            Err(Refusal::KeyTooLong)
+        );
+        let step = OwnKeyStep::of(bound, "demo/a/**", OwnPrefix::NonWild, None);
+        assert_eq!(
+            step,
+            Ok(OwnKeyStep {
+                prefix: "demo/a",
+                rest: "/**",
+                named: None,
+            })
+        );
+        let wild = OwnKeyStep::of(bound, "**/x", OwnPrefix::NonWild, None).map(|s| s.named);
+        assert_eq!(wild, Ok(Some(KeyexprRef::by_id(0))), "nothing to declare");
+        let held = HeldDeclaration {
+            declaration: KeyexprRef::by_id(7),
+            prefix_len: "demo/a".len(),
+        };
+        let covered = OwnKeyStep::of(bound, "demo/a/**", OwnPrefix::NonWild, Some(held));
+        assert_eq!(covered.map(|s| s.named), Ok(Some(KeyexprRef::by_id(7))));
+        let whole = OwnKeyStep::of(bound, "demo/a/**", OwnPrefix::Whole, Some(held));
+        assert_eq!(
+            whole.map(|s| s.named),
+            Ok(None),
+            "it covers less than the key"
+        );
+    }
+
+    /// A step whose prefix is named already declares nothing and hands no hold; one that declares
+    /// hands the entity's row the hold of what it declared, and a refused declaration refuses the
+    /// step. Turned red by a named step that declares, a declared one that hands nothing, or a
+    /// refusal dropped.
+    #[test]
+    fn a_key_step_declares_only_what_is_not_named_and_hands_its_hold() {
+        use super::OwnKeyStep;
+
+        let named = OwnKeyStep {
+            prefix: "demo/a",
+            rest: "/**",
+            named: Some(KeyexprRef::by_id(7)),
+        };
+        let own = named
+            .resolve(|_| -> Result<KeyexprRef, Refusal> { panic!("nothing is declared") })
+            .expect("named already");
+        assert_eq!(own.declaration(), KeyexprRef::by_id(7));
+        assert!(!own.handed());
+        let (wire, _) = own.naming(None, false);
+        assert!(!wire.hands_own(), "the row takes a hold of its own");
+
+        let row = core::num::NonZeroU32::new(3)
+            .and_then(wz_session_core::session_tables::KeyexprHandle::from_bits);
+        assert!(row.is_some(), "a row of index 3");
+        let declared = KeyexprRef { id: 9, row };
+        let mut asked = None;
+        let own = OwnKeyStep {
+            named: None,
+            ..named
+        }
+        .resolve(|prefix| -> Result<KeyexprRef, Refusal> {
+            asked = Some(prefix);
+            Ok(declared)
+        })
+        .expect("declared");
+        assert_eq!(asked, Some("demo/a"), "the prefix alone is declared");
+        assert!(own.handed());
+        let (wire, _) = own.naming(None, false);
+        assert_eq!(wire.own_declared(), declared);
+        assert!(wire.hands_own(), "the row takes the step's hold");
+
+        let refused = OwnKeyStep {
+            named: None,
+            ..named
+        }
+        .resolve(|_| Err(Refusal::TableFull));
+        assert!(matches!(refused, Err(Refusal::TableFull)));
     }
 }

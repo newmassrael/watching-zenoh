@@ -1196,8 +1196,11 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// the key ([`DeclareRefusal::Key`]) for a key longer than a row of the session holds, checked
     /// before anything is sent, or a declaration the session refuses; at the entity
     /// ([`DeclareRefusal::Entity`]) as [`SessionApi::declare_entity_on_wire`] refuses it, the key's
-    /// declaration given back. Every engine carries it out with its own declaration of entities and
-    /// its own count of a declaration's holders, so none overrides it.
+    /// declaration given back. This body takes the key's declaration and the entity's under two
+    /// takes of the session, with a [`KeyHold`](crate::KeyHold) between them; an engine whose
+    /// session can make both under one take overrides it, reading the request's key step as this
+    /// body does ([`OwnKeyStep`](crate::OwnKeyStep), [`OwnDeclaration`](crate::OwnDeclaration)),
+    /// so the two hold no key between them and a refused entity gives back no hold.
     ///
     /// Out of line: every declaring door of an ABI calls it with its own kind, and each copy
     /// inlined there would carry the key step again.
@@ -1219,8 +1222,9 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     /// Refused with nothing held and nothing left declared: at the key
     /// ([`DeclareRefusal::Key`]) as [`Self::declare_entity`] is; for want of an id
     /// ([`DeclareRefusal::Id`]); at the filter ([`DeclareRefusal::Entity`]) as
-    /// [`SessionApi::declare_write_filter`] refuses it, the key's declaration given back. Every engine
-    /// carries it out with its own write filter, so none overrides it.
+    /// [`SessionApi::declare_write_filter`] refuses it, the key's declaration given back. An engine
+    /// that declares the key, takes the id and declares the filter under one take of its session
+    /// overrides it, as it does [`Self::declare_entity`].
     ///
     /// Out of line, as [`Self::declare_entity`] is.
     #[inline(never)]
