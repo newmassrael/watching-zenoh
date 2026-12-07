@@ -675,6 +675,17 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-platform/src/sync.rs` | S7 | |
 | `crates/wz-platform/src/tls_material.rs` | S7 | |
 | `crates/wz-plugin-abi/src/lib.rs` | S10 | |
+| `crates/wz-quic/src/conformance.rs` | excluded: test | The vectors of RFC 9001 appendix A as a check of whatever fills the crypto trait, reached only by `#[cfg(test)] mod conformance` (`lib.rs:21`). |
+| `crates/wz-quic/src/crypto.rs` | S9 | |
+| `crates/wz-quic/src/keys.rs` | S9 | |
+| `crates/wz-quic/src/lib.rs` | S9 | |
+| `crates/wz-quic/src/protect.rs` | S9 | |
+| `crates/wz-quic/src/tests/mod.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-quic/src/tests/other_ends.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-quic/src/tests/refusals.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-quic/src/tests/rfc9001.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-quic/src/tests/ring_crypto.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-quic/src/tls13.rs` | S9 | |
 | `crates/wz-rest/src/admin.rs` | S10 | |
 | `crates/wz-rest/src/bridge.rs` | S10 | |
 | `crates/wz-rest/src/http.rs` | S10 | |
