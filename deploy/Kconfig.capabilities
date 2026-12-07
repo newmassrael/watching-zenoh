@@ -944,6 +944,15 @@ config WZ_CAP_INTERCEPTORS
 	  The traffic policy a node's config states: access_control, low_pass_filter, downsampling and the qos/network overwrite, enforced on every face; a build without it refuses a config that states one, by its key.
 	  Exported by: c.
 
+config WZ_CAP_ACCESS_ACL_MULTICAST
+	bool "access-acl-multicast"
+	default n
+	select WZ_CAP_INTERCEPTORS
+	select WZ_CAP_MULTICAST_TRANSPORT
+	help
+	  The traffic policy held to a session's multicast groups too, by the link a group runs over and its keys, when the govern-multicast policy is on (wz-own). Without it a group's traffic is judged by no rule, as upstream's.
+	  Exported by: c.
+
 config WZ_CAP_MULTICAST_LOCATOR_KEYS
 	bool "multicast-locator-keys"
 	default n

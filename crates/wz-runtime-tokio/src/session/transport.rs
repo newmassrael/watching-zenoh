@@ -230,8 +230,8 @@ pub trait TransportState<R: SessionRuntime, T: TimeSource>: sealed::Sealed {
     /// `None` for it; what it does have is the LINK it runs over, and the interceptors' `link_protocols`
     /// and `interfaces` axes read exactly that. `Some` therefore means "this transport can be
     /// governed by its link and its keys alone", and the session installs a policy on it only
-    /// when the host also asked for that (`InterceptorConfig::govern_multicast`): upstream
-    /// installs none on a group, so the default stays upstream's.
+    /// when its `govern-multicast` policy is on too: upstream installs none on a group, so the
+    /// default stays upstream's.
     ///
     /// Always `Some` for a group once the feature is on, even before the session was told its link:
     /// an unknown link is `LinkSubject::UNKNOWN`, which the matchers treat as matching every

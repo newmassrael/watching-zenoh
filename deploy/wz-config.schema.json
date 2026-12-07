@@ -743,6 +743,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "timing"
             },
+            "govern-multicast": {
+              "description": "Whether the session's traffic policy holds its multicast groups too.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "link-admission": {
               "description": "How many links a session keeps to one remote node.",
               "enum": [

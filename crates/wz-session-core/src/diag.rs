@@ -7,8 +7,9 @@
 //! They are written with [`diag_error!`](crate::diag_error), [`diag_warn!`](crate::diag_warn),
 //! [`diag_info!`](crate::diag_info) and [`diag_debug!`](crate::diag_debug), which take a format
 //! string and its arguments, and a `target:` before them, as the `log` macros of the same levels
-//! do. With the crate's `log` feature each is that `log` macro, and the
-//! record reaches whatever logger the program installed. Without it each compiles to nothing: no
+//! do. With the crate's `log` feature each writes a record of that level through the facade, with
+//! its target or [`SESSION_TARGET`] and nothing else of where it was written, and the record
+//! reaches whatever logger the program installed. Without it each compiles to nothing: no
 //! record is built, no argument is formatted or evaluated and no logger is called, so a library that
 //! installs no logger links neither the facade nor the formatting its records name, as zenoh-pico
 //! compiles its log calls out unless a log level is selected when it is built.
@@ -33,7 +34,12 @@ pub use log as __log;
 
 /// The target of the records of a link's end and of an endpoint that came to no link, with their
 /// causes, which a program's sink may keep apart from the rest.
-pub const LINK_TARGET: &str = "wz::link";
+pub const LINK_TARGET: &str = "link";
+
+/// The target of every diagnostic written without one: a record of the session's own work. A
+/// diagnostic never takes its target from the module that wrote it, so a record names one of a
+/// few words a program reads (this, [`LINK_TARGET`]) and no path of the library's crates.
+pub const SESSION_TARGET: &str = "session";
 
 /// How serious a diagnostic is, the most serious first: the levels of the macros above, and the
 /// facade's, which they are handed to.
@@ -154,6 +160,41 @@ pub fn level() -> Option<Level> {
     log::max_level().to_level().map(Level::of)
 }
 
+/// Hand one record to the process's logger: what a diagnostic expands to once its level is kept.
+/// The record carries its target alone: no module path, source file or line of the call is
+/// named, so none is held by the image that writes it.
+#[cfg(feature = "log")]
+#[doc(hidden)]
+pub fn __write(level: log::Level, target: &str, args: core::fmt::Arguments<'_>) {
+    log::logger().log(
+        &log::Record::builder()
+            .level(level)
+            .target(target)
+            .args(args)
+            .build(),
+    );
+}
+
+/// The expansion of a diagnostic with the `log` feature: the level is compared with the facade's
+/// bounds before any argument is evaluated, and a record kept is written with its target, or with
+/// [`SESSION_TARGET`] when the call names none.
+#[cfg(feature = "log")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __diag_log {
+    ($level:ident, target: $target:expr, $($arg:tt)+) => {{
+        let level = $crate::diag::__log::Level::$level;
+        if level <= $crate::diag::__log::STATIC_MAX_LEVEL
+            && level <= $crate::diag::__log::max_level()
+        {
+            $crate::diag::__write(level, $target, ::core::format_args!($($arg)+));
+        }
+    }};
+    ($level:ident, $($arg:tt)+) => {
+        $crate::__diag_log!($level, target: $crate::diag::SESSION_TARGET, $($arg)+)
+    };
+}
+
 /// Hand on what the process's sink holds ([`Sink::flush`]): called by an engine where its thread
 /// holds nothing of the library. Nothing without the `log` feature, or before a sink is installed.
 #[inline]
@@ -182,16 +223,16 @@ macro_rules! __diag_unused {
     };
 }
 
-/// An error: `log::error!` with the crate's `log` feature, nothing without it.
+/// An error: `error` through the facade with the `log` feature, nothing without it.
 #[cfg(feature = "log")]
 #[macro_export]
 macro_rules! diag_error {
     ($($arg:tt)+) => {
-        $crate::diag::__log::error!($($arg)+)
+        $crate::__diag_log!(Error, $($arg)+)
     };
 }
 
-/// An error: `log::error!` with the crate's `log` feature, nothing without it, its format
+/// An error: `error` through the facade with the `log` feature, nothing without it, its format
 /// checked as [`diag_warn!`](crate::diag_warn)'s is.
 #[cfg(not(feature = "log"))]
 #[macro_export]
@@ -201,16 +242,16 @@ macro_rules! diag_error {
     };
 }
 
-/// A warning: `log::warn!` with the crate's `log` feature, nothing without it.
+/// A warning: `warn` through the facade with the `log` feature, nothing without it.
 #[cfg(feature = "log")]
 #[macro_export]
 macro_rules! diag_warn {
     ($($arg:tt)+) => {
-        $crate::diag::__log::warn!($($arg)+)
+        $crate::__diag_log!(Warn, $($arg)+)
     };
 }
 
-/// A warning: `log::warn!` with the crate's `log` feature, nothing without it. The format
+/// A warning: `warn` through the facade with the `log` feature, nothing without it. The format
 /// string and its arguments are still checked by the compiler, in a branch that is never taken,
 /// so a call that names a variable keeps it used in either build.
 #[cfg(not(feature = "log"))]
@@ -221,16 +262,16 @@ macro_rules! diag_warn {
     };
 }
 
-/// A note of what a node holds: `log::info!` with the crate's `log` feature, nothing without it.
+/// A note of what a node holds: `info` through the facade with the `log` feature, nothing without it.
 #[cfg(feature = "log")]
 #[macro_export]
 macro_rules! diag_info {
     ($($arg:tt)+) => {
-        $crate::diag::__log::info!($($arg)+)
+        $crate::__diag_log!(Info, $($arg)+)
     };
 }
 
-/// A note of what a node holds: `log::info!` with the crate's `log` feature, nothing without it,
+/// A note of what a node holds: `info` through the facade with the `log` feature, nothing without it,
 /// its format checked as [`diag_warn!`](crate::diag_warn)'s is.
 #[cfg(not(feature = "log"))]
 #[macro_export]
@@ -240,16 +281,16 @@ macro_rules! diag_info {
     };
 }
 
-/// A debug note: `log::debug!` with the crate's `log` feature, nothing without it.
+/// A debug note: `debug` through the facade with the `log` feature, nothing without it.
 #[cfg(feature = "log")]
 #[macro_export]
 macro_rules! diag_debug {
     ($($arg:tt)+) => {
-        $crate::diag::__log::debug!($($arg)+)
+        $crate::__diag_log!(Debug, $($arg)+)
     };
 }
 
-/// A debug note: `log::debug!` with the crate's `log` feature, nothing without it, its format
+/// A debug note: `debug` through the facade with the `log` feature, nothing without it, its format
 /// checked as [`diag_warn!`](crate::diag_warn)'s is.
 #[cfg(not(feature = "log"))]
 #[macro_export]
@@ -329,7 +370,8 @@ mod tests {
     /// message; one below it, and every one once the level is `None`, is refused before its
     /// arguments are formatted; a flush reaches the sink; a second install is refused. One test, as
     /// the logger and its level are the process's. Turned red by a level read the wrong way round, a
-    /// record handed on with another's target or level, or a flush that stops short of the sink.
+    /// record handed on with another's target or level, a record without a target handed on with
+    /// its module's path, or a flush that stops short of the sink.
     #[cfg(all(feature = "log", target_has_atomic = "ptr"))]
     #[test]
     fn the_installed_sink_is_handed_what_its_level_keeps() {
@@ -346,6 +388,7 @@ mod tests {
         struct Kept {
             records: Mutex<Vec<(crate::diag::Level, String)>>,
             links: Mutex<Vec<String>>,
+            sessions: Mutex<Vec<String>>,
             flushes: AtomicU32,
         }
 
@@ -364,6 +407,10 @@ mod tests {
                     if let Ok(mut links) = self.links.lock() {
                         links.push(std::format!("{args}"));
                     }
+                } else if target == crate::diag::SESSION_TARGET {
+                    if let Ok(mut sessions) = self.sessions.lock() {
+                        sessions.push(std::format!("{args}"));
+                    }
                 }
             }
 
@@ -375,6 +422,7 @@ mod tests {
         static LOGGER: crate::diag::Logger<Kept> = crate::diag::Logger::new(Kept {
             records: Mutex::new(Vec::new()),
             links: Mutex::new(Vec::new()),
+            sessions: Mutex::new(Vec::new()),
             flushes: AtomicU32::new(0),
         });
         static INSTALL: Once = Once::new();
@@ -429,6 +477,19 @@ mod tests {
             .unwrap_or_default();
         let told: Vec<&String> = links.iter().filter(|l| l.contains("40961")).collect();
         assert_eq!(told, ["endpoint 40961 to dial: no answer in time"]);
+
+        // A diagnostic that names no target is the session's, never the module that wrote it.
+        crate::diag_warn!("an untargeted record {}", 7177);
+        let sessions = LOGGER
+            .sink()
+            .sessions
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_default();
+        assert!(
+            sessions.iter().any(|s| s == "an untargeted record 7177"),
+            "{sessions:?}"
+        );
 
         let before = LOGGER.sink().flushes.load(Ordering::SeqCst);
         crate::diag::flush();

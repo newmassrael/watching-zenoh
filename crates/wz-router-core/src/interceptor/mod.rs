@@ -179,7 +179,8 @@ pub trait InterceptorContext {
 
 /// What an operator is told about a policy that is installed beside a multicast GROUP, or `None`
 /// when there is nothing to tell: a transport with a peer is governed as it always was, no policy
-/// governs nothing anywhere, and a group the host chose to govern is covered.
+/// governs nothing anywhere, and a group the session's `govern-multicast` policy governs is
+/// covered.
 ///
 /// A group left outside its policy is the case with something to say. Upstream's own interceptors
 /// leave a multicast transport alone without a word, which is how an operator comes to believe a
@@ -196,8 +197,8 @@ pub fn group_policy_notice(
     }
     Some(if cfg!(feature = "access-acl-multicast") {
         "a policy is installed beside a multicast group that it does not govern: access control, \
-         downsampling and low-pass apply to unicast sessions only, as upstream's do; set \
-         `InterceptorConfig::govern_multicast` to hold the group to it"
+         downsampling and low-pass apply to unicast sessions only, as upstream's do; state the \
+         `govern-multicast` policy on to hold the group to it"
     } else {
         "a policy is installed beside a multicast group, and this build cannot hold the group to \
          it: access control, downsampling and low-pass apply to unicast sessions only, as \
@@ -681,14 +682,6 @@ pub struct InterceptorConfig {
     /// Present only under `access-qos-overwrite`.
     #[cfg(feature = "access-qos-overwrite")]
     pub qos_overwrite: Vec<QosOverwriteRule>,
-    /// Whether this config governs a MULTICAST session too. `false` (the default) is upstream's
-    /// shape: it installs no interceptor on a multicast transport, so a policy written for the
-    /// node's unicast sessions leaves its groups alone. `true` applies the whole pipeline above
-    /// to the group's traffic, in both directions, with the group's link as the only subject (a
-    /// group has no peer identity, so a rule scoped by a user, a certificate or a zid never
-    /// matches there). Present only under `access-acl-multicast`; a unicast session ignores it.
-    #[cfg(feature = "access-acl-multicast")]
-    pub govern_multicast: bool,
 }
 
 impl InterceptorConfig {
@@ -718,15 +711,6 @@ impl InterceptorConfig {
             inert &= self.qos_overwrite.is_empty();
         }
         inert
-    }
-
-    /// Set whether the pipeline also governs multicast sessions, returning `self` for chaining.
-    /// See `with_acl` for why this is a builder.
-    #[cfg(feature = "access-acl-multicast")]
-    #[must_use]
-    pub fn with_govern_multicast(mut self, govern: bool) -> Self {
-        self.govern_multicast = govern;
-        self
     }
 
     /// R311y453 — set the ACL policy, returning `self` for chaining.

@@ -5987,6 +5987,15 @@ mod group;
 mod group_congested;
 #[cfg(all(feature = "group", feature = "app-transport"))]
 mod group_stack;
+// The session's traffic policy held to its groups where it governs them, each member stepped by
+// its read task.
+#[cfg(all(
+    feature = "group",
+    feature = "app-transport",
+    feature = "threads",
+    feature = "interceptors"
+))]
+mod group_rules;
 // The keys the program's objects hold in the session's key arena, counted as its blocks: a session
 // whose tables take their memory on use keeps none and hands copies of their own (`on_use`).
 #[cfg(not(wz_on_use))]
