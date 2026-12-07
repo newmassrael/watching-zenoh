@@ -138,6 +138,19 @@ pub const fn policy_defaults_only(stated: Option<&str>) -> Option<bool> {
     }
 }
 
+/// [`policy_defaults_only`] of a policy only the build decides (`binding = "build"`): nothing after
+/// the build selects it, on any target and whatever in the build selects other policies, so an
+/// allowance the build does not state keeps the default alone, unless `WZ_POLICY_DOMAINS` states
+/// `full`. A word that is neither `full` nor `defaults` is refused by the generated module through
+/// [`policy_defaults_only`], which reads the same word.
+#[doc(hidden)]
+pub const fn build_policy_defaults_only(stated: Option<&str>) -> bool {
+    match stated {
+        Some(text) => !same(text, "full"),
+        None => true,
+    }
+}
+
 /// The rule of an allowance the build does not state: the default alone on a target with no
 /// operating system (`no_os`), so an image pays for a second value only where it allows one on
 /// purpose, and in a build where nothing selects a policy after it (`!selects`), where a second
@@ -450,6 +463,16 @@ mod tests {
         assert!(unstated_keeps_default(true, true));
         assert!(unstated_keeps_default(false, false));
         assert!(unstated_keeps_default(true, false));
+    }
+
+    /// A policy only the build decides keeps its default alone wherever nothing states `full`,
+    /// whatever the target and the build's `policy-selection`, which this crate's tests name.
+    /// Turned red by a rule that reads the target or the feature for it, as the other policies'.
+    #[test]
+    fn a_policy_only_the_build_decides_keeps_its_default_unless_full() {
+        assert!(build_policy_defaults_only(None));
+        assert!(build_policy_defaults_only(Some("defaults")));
+        assert!(!build_policy_defaults_only(Some("full")));
     }
 
     #[test]
