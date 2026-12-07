@@ -331,7 +331,7 @@ impl DriverSession for TokioSession {
                 on_reply(Seen {
                     key: reply.keyexpr,
                     kind: reply_kind(reply.kind),
-                    payload: reply.payload,
+                    payload: &reply.payload.as_cow(),
                 });
             },
             move |_rid| on_final(),
@@ -569,7 +569,7 @@ impl DriverQuerier for Querier<TokioRuntime, TokioTime> {
                 on_reply(Seen {
                     key: reply.keyexpr,
                     kind: reply_kind(reply.kind),
-                    payload: reply.payload,
+                    payload: &reply.payload.as_cow(),
                 });
             },
             move |_rid| on_final(),

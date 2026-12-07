@@ -287,7 +287,7 @@ const fn zint_entry<'a>(header: u8, body: ExtZintParts) -> ExtEntryParts<'a> {
 /// A reply's encoding's schema as the codec's schema field, whose bound is the protocol's `u8`
 /// length: `LengthOutOfRange` past it, so a reply with such a schema is refused and not sent
 /// with another encoding.
-#[cfg(any(feature = "pubsub-encoding", feature = "query-reply-err"))]
+#[cfg(feature = "query-reply-err")]
 fn schema_bytes<const MAX: usize>(schema: &[u8]) -> Result<Bytes<'_, MAX>, CodecError> {
     crate::codec_owned::sent(schema)
 }

@@ -249,13 +249,18 @@ pub(super) fn encoding_hint_of(encoding: &Encoding) -> Option<EncodingHint> {
 
 /// The encoding the parts of a hint say, as a view of a reply borrows them: the packed id and
 /// the schema; none is the default one.
-pub(super) fn encoding_of_parts(parts: Option<(u32, Option<&[u8]>)>) -> Encoding {
+pub(super) fn encoding_of_parts<'a>(
+    parts: Option<(
+        u32,
+        Option<impl Into<wz_session_core::byte_run::RunRef<'a>>>,
+    )>,
+) -> Encoding {
     parts
         .and_then(|(packed_id, schema)| {
             let id = u16::try_from(packed_id >> 1).ok()?;
             let schema = schema
                 .filter(|_| packed_id & 1 == 1)
-                .map(|schema| zenoh_buffers::ZSlice::from(schema.to_vec()));
+                .map(|schema| zenoh_buffers::ZSlice::from(schema.into().to_vec()));
             Some(zenoh_protocol::core::Encoding { id, schema })
         })
         .map(Encoding::from)

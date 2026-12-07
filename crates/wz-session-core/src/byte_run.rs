@@ -89,6 +89,16 @@ impl<'a> RunRef<'a> {
         bytes
     }
 
+    /// The bytes in one slice: borrowed where the run lends one, copied together when it is
+    /// walked, for a reader that takes a byte string only whole.
+    #[cfg(feature = "alloc")]
+    pub fn as_cow(&self) -> alloc::borrow::Cow<'a, [u8]> {
+        match self.flat() {
+            Some(bytes) => alloc::borrow::Cow::Borrowed(bytes),
+            None => alloc::borrow::Cow::Owned(self.to_vec()),
+        }
+    }
+
     /// Whether the bytes from `at` are `bytes`, wherever the run's slices break.
     fn holds_at(&self, at: usize, bytes: &[u8]) -> bool {
         let mut start = 0usize;
@@ -239,5 +249,18 @@ mod tests {
     fn a_walked_run_is_copied_into_a_vector_in_order() {
         let pieces = Pieces(&[b"ab", b"cd"]);
         assert_eq!(RunRef::Walked(&pieces).to_vec(), b"abcd".to_vec());
+    }
+
+    /// A run read whole is borrowed where it lies in one slice and copied together, in order, when
+    /// it is walked. Turned red by a flat run copied, or a walked one read as its first slice.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_run_read_whole_borrows_one_slice_and_copies_a_walk() {
+        let flat = RunRef::Flat(b"abcd");
+        assert!(matches!(flat.as_cow(), alloc::borrow::Cow::Borrowed(b) if b == b"abcd"));
+        let pieces = Pieces(&[b"ab", b"cd"]);
+        assert!(
+            matches!(RunRef::Walked(&pieces).as_cow(), alloc::borrow::Cow::Owned(b) if b == b"abcd")
+        );
     }
 }

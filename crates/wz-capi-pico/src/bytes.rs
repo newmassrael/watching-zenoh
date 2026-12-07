@@ -254,20 +254,32 @@ impl Block {
 
     /// One block holding each of `parts` copied one after another, the start of each written to
     /// the entry of `starts` at its index: the one copy a value kept past its callback makes of
-    /// what was lent to it, which then reads its parts there. `None` when there is no room for
-    /// all of them.
-    pub(crate) fn kept_parts(parts: &[&[u8]], starts: &mut [*const u8]) -> Option<Self> {
-        let block = Self::copy_of_parts(parts)?;
+    /// what was lent to it, each part one slice or walked across its lender's memory, which then
+    /// reads its parts there. `None` when there is no room for all of them.
+    pub(crate) fn kept_parts(
+        parts: &[wz_session_core::byte_run::RunRef<'_>],
+        starts: &mut [*const u8],
+    ) -> Option<Self> {
+        let room = parts
+            .iter()
+            .try_fold(0usize, |sum, part| sum.checked_add(part.len()))?;
+        let mut block = Self::with_room(room)?;
         let mut at = 0usize;
         for (part, start) in parts.iter().zip(starts.iter_mut()) {
             *start = block.contents().wrapping_add(at).cast_const();
-            at = at.saturating_add(part.len());
+            part.each(&mut |slice| {
+                // SAFETY: a new block, of one holder, with room for every part after the ones
+                // before, whose lengths its walk holds.
+                unsafe { block.write(at, slice) };
+                at = at.saturating_add(slice.len());
+            });
         }
         Some(block)
     }
 
     /// One block holding each of `parts` copied one after another; `None` when there is no room
     /// for all of them.
+    #[cfg(feature = "segment-sender")]
     fn copy_of_parts(parts: &[&[u8]]) -> Option<Self> {
         let room = parts
             .iter()
@@ -584,6 +596,20 @@ impl ByteBuf {
         }
         let block = Block::copy_of(bytes).ok_or(NoRoom)?;
         Ok(Self::over(block, bytes.len()))
+    }
+
+    /// A payload holding a copy of `run` in a block of its own, read in one slice or walked across
+    /// its lender's memory: what a byte string lent walked becomes when it must be read as one.
+    #[cfg(feature = "query")]
+    pub(crate) fn copy_of_run(run: wz_session_core::byte_run::RunRef<'_>) -> Result<Self, NoRoom> {
+        if let Some(bytes) = run.flat() {
+            return Self::copy_of(bytes);
+        }
+        if run.is_empty() {
+            return Ok(Self::new());
+        }
+        let block = Block::kept_parts(&[run], &mut [core::ptr::null(); 1]).ok_or(NoRoom)?;
+        Ok(Self::over(block, run.len()))
     }
 
     /// A payload holding each of `parts` copied one after another in one block of its own: a
@@ -2566,7 +2592,10 @@ mod block_tests {
     #[test]
     fn a_part_of_a_block_is_copied_before_it_is_written_or_kept() {
         let like = ByteBuf::copy_of(b"cd").expect("room");
-        let parts: [&[u8]; 2] = [b"ab", b"cd"];
+        let parts = [
+            wz_session_core::byte_run::RunRef::Flat(b"ab"),
+            wz_session_core::byte_run::RunRef::Flat(b"cd"),
+        ];
         let mut starts = [core::ptr::null::<u8>(); 2];
         let block = Block::kept_parts(&parts, &mut starts).expect("room");
         // SAFETY: `kept_parts` wrote "cd" at `starts[1]` of `block`.

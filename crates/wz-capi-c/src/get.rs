@@ -379,7 +379,7 @@ impl ReplyMarshal {
                     // The reply's attachment rides its sample: it is carried on
                     // the Put reply's inner body, and dropping it here would
                     // make a foreign queryable's metadata invisible.
-                    .with_attachment(reply.attachment.map(<[u8]>::to_vec))
+                    .with_attachment(reply.attachment.map(|attachment| attachment.to_vec()))
                     // R311y557 — a reply's sample carries its timestamp too,
                     // read through the same `z_sample_timestamp` accessor.
                     .with_timestamp(reply.timestamp.map(|stamp| {
@@ -444,7 +444,7 @@ impl ReplyMarshal {
 /// [`EncodingHint`]. One conversion, used by both the Put and the Err arm, so the
 /// two cannot decode the same wire pair differently.
 fn encoding_hint_from_wire(
-    wire: Option<(u32, Option<&[u8]>)>,
+    wire: Option<(u32, Option<wz_session_core::byte_run::RunRef<'_>>)>,
 ) -> Option<wz_session_core::sample::EncodingHint> {
     let (id, schema) = wire?;
     Some(wz_session_core::encoding_hint::hint_from_schema_bytes(
@@ -452,7 +452,7 @@ fn encoding_hint_from_wire(
         // cannot have come off the wire, and saturating keeps this total rather
         // than adding a panic path inside a dispatch.
         u16::try_from(id).unwrap_or(wz_codecs::encoding_ids::ENCODING_ID_UNKNOWN),
-        schema.unwrap_or(&[]),
+        &schema.map(|schema| schema.as_cow()).unwrap_or_default(),
     ))
 }
 
@@ -1956,7 +1956,8 @@ mod tests {
         encoding: Option<(u32, Option<&'static [u8]>)>,
     ) -> ReplyRef<'static> {
         ReplyRef {
-            encoding,
+            encoding: encoding
+                .map(|(id, schema)| (id, schema.map(wz_session_core::byte_run::RunRef::Flat))),
             timestamp: Some(wz_session_core::reply_stage::TimestampParts {
                 time: 0x99,
                 zid: &[0x05, 0x06],
