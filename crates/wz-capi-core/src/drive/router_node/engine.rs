@@ -1424,13 +1424,6 @@ impl RouterState {
     }
 }
 
-// A client of the registry offers QoS in its handshake, and a node built without
-// `transport-qos` answers it with an unsupported capability and no link: a `wz-capi-core` test
-// build that leaves the feature out (the crate's default does) has no link to test over. What is
-// left of these tests is the node's shared memory (`session-extshm`).
-#[cfg(all(test, feature = "transport-qos", feature = "session-extshm"))]
-mod port_tests;
-
 #[cfg(test)]
 mod tests {
     use super::*;
