@@ -250,8 +250,11 @@ A ceiling moves up only as a commit's trailer says (COMMIT_FORMAT.md 3a; `raised
 `Size-Move: CASE FROM -> TO BYTES` raises TO by at most BYTES and asks FROM to fall by at least
 BYTES (a family's bytes are its job's too); `Size-Profile: CASE` raises the case's ceilings when the
 change moves the profile its features are read from (`profile_paths`); `Size-Rebase: CASE` sets
-them to a reading once, with the record `rebase` (its date, the tip it was read at and why), and a
-case rebased before is not rebased again. `--ceilings BASE..HEAD` reads that from git at both ends
+them to a reading, with the record it adds to the case's `rebases` (its date, the tip it was read
+at and why). A case's first rebase is its own; each later one names the owner's decision that
+allows it (`approved_by`, `owner YYYY-MM-DD`), and a record once written is never changed. A ledger
+written before the list held its one record as `rebase`, and a base of that form is read as the
+list of it (`rebases_of`). `--ceilings BASE..HEAD` reads that from git at both ends
 with no build; pre-push gate 0s runs it on every landing. `--merge` is the ledger's merge driver
 (`[land.merge.size-ledger]` in bx.toml): the text merges as git merges it, and each ceiling key by
 itself, a ceiling both sides lowered taking the lower and any other value both sides changed
@@ -489,7 +492,7 @@ COMMIT_ID = re.compile(r"[0-9a-f]{40}")
 JOB_OTHER = "other"
 JOBS_KEYS = frozenset(("about", "ids", "families", "wz", "pico", "ceilings"))
 JOB_ROW_KEYS = frozenset(("job", "family", "owner", "name", "places_in"))
-CEILING_KEYS = frozenset(("date", "wz_at_most", "targets", "rebase"))
+CEILING_KEYS = frozenset(("date", "wz_at_most", "targets", "rebases"))
 LEDGER_BASE_VARIABLE = "WZ_SIZE_LEDGER_BASE"
 LEDGER_BASE_DEFAULT = "origin/main"
 # How a source file's owner was read (module doc, "Who wrote a byte").
@@ -3318,7 +3321,7 @@ def grade_jobs(case_id: str, ceiling: Mapping[str, object], wz: Mapping[str, int
     tighter = lowered(at_most, wz)
     changed = tighter != {key: at_most.get(key) for key in wz}
     row: dict = {"date": date if changed else ceiling.get("date"), "wz_at_most": tighter}
-    for kept in ("targets", "rebase"):
+    for kept in ("targets", "rebases"):
         if kept in ceiling:
             row[kept] = ceiling[kept]
     notes = ([f"{case_id}: jobs under their ceilings ({', '.join(lower)}); commit the lower "
@@ -3356,8 +3359,11 @@ SIZE_MOVE = re.compile(r"Size-Move: (?P<case>[a-z0-9-]+) (?P<src>[a-z0-9-]+(?:/[
                        r"(?P<dst>[a-z0-9-]+(?:/[a-z0-9-]+)?) (?P<bytes>[1-9][0-9]*)")
 SIZE_PROFILE = re.compile(r"Size-Profile: (?P<case>[a-z0-9-]+)")
 SIZE_REBASE = re.compile(r"Size-Rebase: (?P<case>[a-z0-9-]+)")
-# The keys of a case's rebase record, and the line `--landing` prints its reading on.
+# The keys of a case's rebase record, the key a rebase after the first adds (the owner's decision
+# that allows it) and its form, and the line `--landing` prints its reading on.
 REBASE_KEYS = frozenset(("date", "tip", "why"))
+REBASE_APPROVED = "approved_by"
+APPROVED_BY = re.compile(r"owner \d{4}-\d{2}-\d{2}")
 LANDING_LINE = "size-ledger-landing: "
 # Where the registered profiles are, and the line of one that names the preset it starts from.
 PROFILES_DIR = "configs/profiles"
@@ -3430,6 +3436,44 @@ def _family_and_job(key: str) -> set[str]:
     return {key, key.split("/", 1)[0]}
 
 
+def rebases_of(ceiling: object) -> list:
+    """The rebase records of a case's ceilings, oldest first: its `rebases`, or the one `rebase`
+    of a ledger written before the list; none for ceilings of neither, or of no list."""
+    if not isinstance(ceiling, dict):
+        return []
+    if "rebases" in ceiling:
+        found = ceiling["rebases"]
+        return list(found) if isinstance(found, list) else []
+    return [ceiling["rebase"]] if "rebase" in ceiling else []
+
+
+def approved(record: object) -> bool:
+    """Whether a rebase record names the owner's decision that allows it, by its day."""
+    return (isinstance(record, dict) and isinstance(record.get(REBASE_APPROVED), str)
+            and APPROVED_BY.fullmatch(record[REBASE_APPROVED]) is not None)
+
+
+def rebase_findings(where: object, case_id: str, records: object) -> list[str]:
+    """What keeps the rebase records of a case's ceilings from being a list, each stating its date,
+    the tip it was read at (a commit id) and why, and each after the first the owner's decision
+    that allowed it (`approved_by`)."""
+    if not isinstance(records, list):
+        return [f"{where}: the rebases of {case_id} are no list of records"]
+    out: list[str] = []
+    for n, record in enumerate(records):
+        needed = REBASE_KEYS if n == 0 else REBASE_KEYS | {REBASE_APPROVED}
+        if (not isinstance(record, dict) or not needed <= set(record)
+                or not set(record) <= REBASE_KEYS | {REBASE_APPROVED}
+                or not all(isinstance(record[k], str) and record[k].strip() for k in REBASE_KEYS)
+                or not COMMIT_ID.fullmatch(record["tip"])
+                or (REBASE_APPROVED in record and not approved(record))):
+            owner = ("" if n == 0 else f", and the owner's decision that allowed it "
+                                       f"({REBASE_APPROVED}: owner YYYY-MM-DD)")
+            out.append(f"{where}: rebase {n + 1} of {case_id} states its date, the tip it was read "
+                       f"at (a commit id) and why{owner}")
+    return out
+
+
 def raised_ceilings(before: object, table: object, trailers: SizeTrailers = SizeTrailers(),
                     profiled: Iterable[str] = ()) -> list[str]:
     """Each job ceiling of `before` (the ledger a change starts from) that `table` raises, leaves
@@ -3447,20 +3491,28 @@ def raised_ceilings(before: object, table: object, trailers: SizeTrailers = Size
     for case_id, then in sorted(then_all.items()):
         was = then.get("wz_at_most") if isinstance(then, dict) else None
         was = was if isinstance(was, dict) else {}
-        held = now_all.get(case_id)
-        record = held.get("rebase") if isinstance(held, dict) else None
-        held = held.get("wz_at_most") if isinstance(held, dict) else None
+        ceiling_now = now_all.get(case_id)
+        held = ceiling_now.get("wz_at_most") if isinstance(ceiling_now, dict) else None
         held = held if isinstance(held, dict) else {}
+        records, added = rebases_of(then), rebases_of(ceiling_now)
+        if added[:len(records)] != records:
+            out.append(f"{case_id}: its rebase records in {where} change one the change's base "
+                       f"holds; a record once written is never changed")
+        added = added[len(records):]
         free = False
         if case_id in trailers.rebases:
-            if isinstance(then, dict) and "rebase" in then:
+            if len(added) != 1:
+                out.append(f"{case_id}: `Size-Rebase` names it, and its ceilings in {where} add "
+                           f"{len(added)} rebase records, not one (its date, tip and why)")
+            elif records and not approved(added[0]):
                 out.append(f"{case_id}: `Size-Rebase` names it, and its ceilings were rebased "
-                           f"already ({then['rebase']}); a case's ceilings are rebased once")
-            elif not isinstance(record, dict):
-                out.append(f"{case_id}: `Size-Rebase` names it, and its ceilings in {where} hold "
-                           f"no rebase record (its date, tip and why)")
+                           f"already ({records[-1]}); a later rebase names the owner's decision "
+                           f"that allows it (`{REBASE_APPROVED}: owner YYYY-MM-DD`)")
             else:
                 free = True
+        elif added:
+            out.append(f"{case_id}: its ceilings in {where} add a rebase record, and no "
+                       f"`Size-Rebase` names it")
         if case_id in trailers.profiles:
             if case_id not in profiled:
                 out.append(f"{case_id}: `Size-Profile` names it, and the change moves none of "
@@ -3856,13 +3908,7 @@ def jobs_findings(table: dict, case_ids: Iterable[str]) -> list[str]:
         if (not isinstance(targets, dict) or not set(targets) <= keys
                 or not all(type(t) is int and t >= 0 for t in targets.values())):
             out.append(f"{where}: the targets of {case_id} are no byte counts of its jobs")
-        rebase = ceiling.get("rebase")
-        if rebase is not None and (
-                not isinstance(rebase, dict) or set(rebase) != REBASE_KEYS
-                or not all(isinstance(v, str) and v.strip() for v in rebase.values())
-                or not COMMIT_ID.fullmatch(rebase["tip"])):
-            out.append(f"{where}: the rebase of {case_id} states its date, the tip it was read at "
-                       f"(a commit id) and why")
+        out += rebase_findings(where, case_id, ceiling.get("rebases", []))
     return out
 
 
@@ -7897,17 +7943,52 @@ def cmd_selftest() -> int:
            and len(raised({"session": 300, "doors": 60, "doors/payload": 50, "heap": 5},
                           SizeTrailers(profiles=frozenset({"c"})))) == 2)
     record_ = {"date": "2026-12-08", "tip": "a" * 40, "why": "w"}
-    rebased_ = {"jobs": {"ceilings": {"c": {"date": "d", "rebase": record_, "wz_at_most": {
-        "session": 300, "doors": 60, "doors/payload": 50, "heap": 5}}}}}
+    approved_ = {**record_, "tip": "b" * 40, REBASE_APPROVED: "owner 2026-12-08"}
+
+    def rebased(records: object, session: int = 300, key: str = "rebases") -> dict:
+        return {"jobs": {"ceilings": {"c": {"date": "d", key: records, "wz_at_most": {
+            "session": session, "doors": 60, "doors/payload": 50, "heap": 5}}}}}
+
+    rebased_ = rebased([record_])
     rebase_ = SizeTrailers(rebases=frozenset({"c"}))
-    expect("a rebase raises a case's ceilings once, with its record, and a trailer naming a case "
+    expect("a first rebase raises a case's ceilings with its record, and a trailer naming a case "
            "the base holds no ceilings of is refused",
            raised_ceilings(moved_base, rebased_, rebase_) == []
            and len(raised({"session": 300, "doors": 60, "doors/payload": 50, "heap": 5},
                           rebase_)) == 2
-           and any("rebased already" in f for f in raised_ceilings(rebased_, rebased_, rebase_))
            and any(f.startswith("ghost:") for f in raised_ceilings(
                moved_base, moved_base, SizeTrailers(rebases=frozenset({"ghost"})))))
+    expect("a second rebase raises them only with the owner's decision that allows it, by one "
+           "record added after the first",
+           raised_ceilings(rebased_, rebased([record_, approved_], 400), rebase_) == []
+           and any("rebased already" in f for f in raised_ceilings(
+               rebased_, rebased([record_, {**record_, "tip": "b" * 40}], 400), rebase_))
+           and any("rebased already" in f for f in raised_ceilings(
+               rebased_, rebased([record_, {**approved_, REBASE_APPROVED: "yes"}], 400), rebase_))
+           and any("add 2 rebase records" in f for f in raised_ceilings(
+               rebased_, rebased([record_, approved_, approved_], 400), rebase_))
+           and any("add 0 rebase records" in f for f in raised_ceilings(rebased_, rebased_,
+                                                                       rebase_)))
+    expect("a rebase record once written is never changed, and none is added without the trailer",
+           any("never changed" in f for f in raised_ceilings(
+               rebased_, rebased([{**record_, "why": "v"}, approved_]), rebase_))
+           and any("no `Size-Rebase` names it" in f for f in raised_ceilings(
+               rebased_, rebased([record_, approved_]))))
+    expect("a base holding its one record as `rebase`, as the ledger did before the list, is read "
+           "as the list of it",
+           raised_ceilings(rebased(record_, key="rebase"), rebased([record_, approved_], 400),
+                           rebase_) == []
+           and raised_ceilings(rebased(record_, key="rebase"), rebased_) == []
+           and rebases_of(rebased(record_, key="rebase")["jobs"]["ceilings"]["c"]) == [record_])
+    expect("each rebase record states its date, its tip and why, and each after the first the "
+           "owner's decision that allowed it",
+           rebase_findings("l", "c", [record_, approved_]) == []
+           and rebase_findings("l", "c", [{**record_, REBASE_APPROVED: "owner 2026-12-08"}]) == []
+           and len(rebase_findings("l", "c", [record_, record_])) == 1
+           and len(rebase_findings("l", "c", [{**record_, "tip": "x"}])) == 1
+           and len(rebase_findings("l", "c", [record_, {**approved_, REBASE_APPROVED: "owner"}]))
+           == 1
+           and len(rebase_findings("l", "c", record_)) == 1)
     expect("a case's profile is its registered profile and the preset it starts from",
            profile_paths("pico-api-coop-nostd",
                          lambda path: "# base: zenoh-pico\n" if path.endswith(".conf") else None)
@@ -7972,10 +8053,10 @@ def cmd_selftest() -> int:
             lower_text_)
         expect("the ledger's driver refuses a ceiling both sides changed otherwise than down",
                rc_refused == 1)
-    kept_ = grade_jobs("c", {"date": "d", "rebase": record_, "wz_at_most": {"a": 3}},
+    kept_ = grade_jobs("c", {"date": "d", "rebases": [record_], "wz_at_most": {"a": 3}},
                        {"a": 2}, "2026-12-08")[2]
-    expect("the ceilings a run prints keep the case's rebase record and its targets",
-           kept_ == {"date": "2026-12-08", "wz_at_most": {"a": 2}, "rebase": record_})
+    expect("the ceilings a run prints keep the case's rebase records and its targets",
+           kept_ == {"date": "2026-12-08", "wz_at_most": {"a": 2}, "rebases": [record_]})
     expect("a job whose ceiling reached its target prints met, one above it does not",
            job_lines(["a", "b"], {"a": 1, "b": 1}, {"a": 1, "b": 1},
                      {"wz_at_most": {"a": 4, "b": 9}, "targets": {"a": 4, "b": 5}})[1]
