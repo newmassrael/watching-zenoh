@@ -134,7 +134,7 @@ unsafe fn open_listening_with(port: u16, state: &std::ffi::CStr) -> z_owned_sess
 }
 
 /// A session that dials the listener on `port`: the peer whose declarations the listener counts.
-#[cfg(feature = "multi-thread")]
+#[cfg(all(feature = "multi-thread", feature = "locality-options-sub"))]
 unsafe fn open_dialling(port: u16) -> z_owned_session_t {
     let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
     let mut cfg: z_owned_config_t = std::mem::zeroed();
@@ -467,7 +467,7 @@ fn a_publishers_matching_counts_the_sessions_own_subscriber_where_its_destinatio
     }
 }
 
-#[cfg(feature = "multi-thread")]
+#[cfg(all(feature = "multi-thread", feature = "locality-options-sub"))]
 unsafe extern "C" fn on_matching_into(status: *const z_matching_status_t, ctx: *mut c_void) {
     (*(ctx as *const Mutex<Vec<bool>>))
         .lock()
@@ -483,7 +483,7 @@ unsafe extern "C" fn on_matching_into(status: *const z_matching_status_t, ctx: *
 /// CONTROL: a publisher on the same key whose destination is any matches the peer's subscriber,
 /// so its declaration reached the session. Turned red by a filter that counts the peers
 /// whatever its entity's destination.
-#[cfg(feature = "multi-thread")]
+#[cfg(all(feature = "multi-thread", feature = "locality-options-sub"))]
 #[test]
 fn a_publisher_for_its_own_session_alone_counts_no_peers_subscriber() {
     let _program = crate::programs::admit();
@@ -513,7 +513,7 @@ fn a_publisher_for_its_own_session_alone_counts_no_peers_subscriber() {
         );
 
         let heard: &'static Seen = Box::leak(Box::default());
-        let mut remote = subscribe(&peer, c"demo/local/r", heard, None);
+        let mut remote = subscribe(&peer, c"demo/local/r", heard);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !matching(&any) {
             assert!(
@@ -532,7 +532,7 @@ fn a_publisher_for_its_own_session_alone_counts_no_peers_subscriber() {
         );
 
         let seen: &'static Seen = Box::leak(Box::default());
-        let mut local = subscribe(&session, c"demo/local/r", seen, None);
+        let mut local = subscribe(&session, c"demo/local/r", seen);
         assert!(matching(&own), "the session's own subscriber is its match");
         assert_eq!(*told.lock().unwrap(), vec![true]);
 
