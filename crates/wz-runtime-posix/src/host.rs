@@ -27,7 +27,7 @@ pub use crate::windows::{
     WindowsNetError as NetError,
 };
 
-// The heap profile's waits and links, where the runtime declares its heap link layer. A POSIX
+// The heap profile's waits, links and WebSocket links (`ws`), where the runtime declares its heap link layer. A POSIX
 // host's waits are a value of no state; a Windows host's hold the session's completion port, so
 // code that waits makes one with `Waits::default()` and keeps it for the session.
 wz_runtime_coop::with_heap_link_seams! {
@@ -39,4 +39,8 @@ wz_runtime_coop::with_heap_link_seams! {
     pub use crate::links::{PosixLinks as Links, PosixStreamLinks as StreamLinks};
     #[cfg(all(windows, feature = "alloc"))]
     pub use crate::windows::links::{WindowsLinks as Links, WindowsStreamLinks as StreamLinks};
+    #[cfg(all(unix, feature = "ws"))]
+    pub use crate::ws::{PosixWsLinks as WsLinks, PosixWsOpen as WsOpen};
+    #[cfg(all(windows, feature = "ws"))]
+    pub use crate::windows::ws::{WindowsWsLinks as WsLinks, WindowsWsOpen as WsOpen};
 }
