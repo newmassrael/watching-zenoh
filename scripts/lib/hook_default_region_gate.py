@@ -89,6 +89,13 @@ What no commit hook formats is the merge a landing's integrator makes, and gate 
 each `.rs` the landing adds or changes, from the commit for main (`wz_fmt_landed`,
 scripts/lib/rust-fmt-scope.sh).
 
+## 2026-12-07: the round a new gate cites
+
+A gate written before its landing cites `R<landing> (<item>)`, and the landing's `file-round`
+action writes the number of the round it files in that place (`gate_provenance_lint.py`, its last
+section). Gate 1d holds the commit for main to having none left (`--landed`), which is the one
+push that can tell a branch from main.
+
 Each deferred row, and each check the pre-commit hook gave up on that date,
 names the `run-ci.sh` lane hosted CI runs it in and a token of the check: the
 lane must be registered, run by a hosted workflow (`runci_plan.HOSTED_WORKFLOWS`),
@@ -193,6 +200,15 @@ REQUIRED: tuple[Required, ...] = (
         "makes is a tree no commit hook saw, while the whole-tree check (Layer 0) runs once "
         "a night; this refuses a landing to main that carries an unformatted .rs it adds or "
         "changes",
+        judges=True,
+    ),
+    Required(
+        ("scripts/lib/gate_provenance_lint.py --landed",),
+        "0.13 for git's reads of the 330 gates of main (ls-tree and one cat-file --batch, "
+        "2026-12-07); the header reads after them were not timed",
+        "a gate written before its landing cites R<landing>, since the round's number is the "
+        "store's on the candidate, and the landing's filing writes the number there; this "
+        "refuses a commit for main that still holds one, a gate whose landing filed no round",
         judges=True,
     ),
     Required(
