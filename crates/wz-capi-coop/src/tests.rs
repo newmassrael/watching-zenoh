@@ -422,12 +422,12 @@ struct Seen {
     /// (the direct read's tests read it).
     undeclared_subscribers: Vec<u64>,
     /// The id of each key expression the router was declared, in the order the declarations
-    /// arrived (the link sets' tests read it).
-    #[cfg(feature = "link-sets")]
+    /// arrived (the link sets' and the shared key ids' tests read it).
+    #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
     keyexprs: Vec<u64>,
     /// The id of each key expression the router was told went, in the order the retractions
     /// arrived.
-    #[cfg(feature = "link-sets")]
+    #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
     undeclared_keyexprs: Vec<u64>,
     interests: usize,
     /// The Interest each subscriber declaration that answers one names, in the order they arrived.
@@ -904,9 +904,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             }
                             wz_codecs::declare::DeclareViewVariant::CodecZenohDeclKexpr(key) => {
                                 seen.declared_kinds.push("keyexpr");
-                                #[cfg(feature = "link-sets")]
+                                #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
                                 seen.keyexprs.push(key.id);
-                                #[cfg(not(feature = "link-sets"))]
+                                #[cfg(not(any(
+                                    feature = "link-sets",
+                                    feature = "shared-key-ids"
+                                )))]
                                 let _ = key;
                             }
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclSubscriber(
@@ -914,7 +917,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             ) => {
                                 seen.undeclared_subscribers.push(gone.id);
                             }
-                            #[cfg(feature = "link-sets")]
+                            #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclKexpr(gone) => {
                                 seen.undeclared_keyexprs.push(gone.id);
                             }
@@ -2430,10 +2433,11 @@ fn a_received_push_is_handed_to_the_subscribers_alone_under_one_lookup() {
         SAMPLES,
         "each Push to the subscribers' plane alone"
     );
-    assert_eq!(
-        lookups_after - lookups,
-        SAMPLES,
-        "one lookup of the face a Push, its drains included"
+    // A read that hands a link's Push with nothing of the session held looks the face up for
+    // none of them but the first, which keeps what the others are read by.
+    assert!(
+        lookups_after - lookups <= SAMPLES,
+        "more than one lookup of the face a Push, its drains included"
     );
     assert_eq!(
         fanned_after, fanned,
@@ -5650,6 +5654,9 @@ mod get;
 // A peer's gossip: two peers that each dial a third come to hold a face to each other.
 #[cfg(feature = "gossip")]
 mod gossip;
+// The router role over each link of the host a node listens on, each session stepped by its task.
+#[cfg(feature = "router")]
+mod router_links;
 // The router role: the engine's router over two faces routes a put one reads to the other.
 #[cfg(feature = "router")]
 mod router_role;
@@ -5760,6 +5767,9 @@ mod listen_locators;
     feature = "threads"
 ))]
 mod listen_host;
+// A listening session read by a driver of the program's executor, turn by turn, on the wall clock.
+#[cfg(all(feature = "driven-reader", feature = "listen"))]
+mod driven_host;
 #[cfg(feature = "liveliness")]
 mod liveliness;
 #[cfg(feature = "local-subscriber")]

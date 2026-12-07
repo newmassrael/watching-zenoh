@@ -85,6 +85,9 @@ route-instruments = []
 # compile only beside a secure channel, which this crate is not, so the face's close target is
 # there where the session core carries them (`build.rs`, `wz_close_ingress`).
 resource-snapshot = ["wz-session-core?/resource-snapshot"]
+# The key ids every node of a deployment shares: the router reads a peer's id of the dictionary
+# its face's link holds (`docs/design/router-face-key-form.md`).
+shared-key-ids = ["wz-session-core?/shared-key-ids"]
 transport-stats = ["wz-session-core?/transport-stats"]
 transport-shm = ["wz-session-core?/transport-shm"]
 session-extshm = ["transport-shm", "wz-session-core?/session-extshm"]

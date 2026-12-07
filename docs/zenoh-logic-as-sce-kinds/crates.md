@@ -45,6 +45,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-conformance-build` | excluded: build | Builds the conformance proformas into the test suite. |
 | `wz-conformance-suite` | excluded: test | The conformance requirements and proformas, read and held to their formats. |
 | `wz-dgram-dest` | S9 | |
+| `wz-driver-tokio` | S7 | |
 | `wz-e2e-admin-probe` | excluded: test | An end-to-end test binary. |
 | `wz-e2e-declare-observer` | excluded: test | An end-to-end test binary. |
 | `wz-e2e-harness` | excluded: test | Scaffolding shared by the end-to-end test binaries. |
@@ -102,6 +103,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-spi-scb` | S9 | |
 | `wz-statechart-bridge` | S9 | |
 | `wz-storage` | S6 | |
+| `wz-storage-host` | S6 | |
 | `wz-switchboard-codegen` | S10 | |
 | `wz-switchboard-example` | excluded: example | An example of the switchboard. |
 | `wz-switchboard-schema` | S10 | |

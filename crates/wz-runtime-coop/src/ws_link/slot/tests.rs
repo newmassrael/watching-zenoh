@@ -4,6 +4,7 @@
 extern crate std;
 
 use core::cell::{Cell, RefCell};
+use core::ffi::c_int;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -11,7 +12,8 @@ use std::vec::Vec;
 
 use wz_session_core::byte_cells::ByteCells;
 use wz_session_core::entropy::EntropyUnavailable;
-use wz_session_core::link::{BoxedLinkDriver, LinkEndsText};
+use wz_session_core::link::{BoxedLinkDriver, LinkEndsText, LinkSendOutcome, LostCause};
+use wz_session_core::reliability::Reliability;
 use wz_session_core::ws_link::{
     accept_value, client_key, read_request, write_request, write_response, RequestRead,
 };
@@ -19,7 +21,7 @@ use wz_session_core::ws_link::{
 use super::*;
 use crate::session_drive::{LinkProto, SessionDatagramLink};
 use crate::stream_link::{NoDial, NoStream, StreamEnds};
-use crate::udp_link::NoDatagram;
+use crate::udp_link::{NoDatagram, SERVICE_WAIT_MS};
 
 /// The test's clock, which a wait for input moves on by the time it waited.
 type Clock = Rc<Cell<u64>>;
@@ -173,33 +175,69 @@ type Link = IpDriverOf<NoDatagram, Dial>;
 static DIAL_RX: ByteCells<512, 1> = ByteCells::new();
 static DIAL_TX: ByteCells<64, 1> = ByteCells::new();
 
-/// A dial writes the opening request and, once the server upgraded the connection, opens the
-/// stack's `ws/` link over it, with what followed the server's head as the link's first bytes.
-/// Turned red by a `ws/` dial that opens another link, or loses the bytes behind the head.
+/// The length of the opening request at the front of `written`.
+fn request_len(written: &[u8]) -> usize {
+    match read_request(written) {
+        RequestRead::Upgrade { head_len, .. } => head_len,
+        _ => panic!("the dial wrote the opening request"),
+    }
+}
+
+/// A dial connects, writes the opening request and makes the link at once, without waiting on the
+/// stack's clock; the link reads the server's answer on its turns, in as many pieces as it comes,
+/// and hands over what followed its head as its first batch. What the session hands it before the
+/// answer is owed, no reason to wait for room, and written behind the request once the answer
+/// upgraded the connection. Turned red by a dial that waits for the answer, a link that writes a
+/// frame before it, or one that loses the bytes behind the head.
 #[test]
-fn a_ws_dial_opens_the_ws_link_once_the_server_upgraded_the_connection() {
+fn a_ws_dial_returns_at_once_and_its_link_reads_the_upgrade_on_its_turns() {
     let clock = Clock::default();
     let net = Net::new(&clock);
-    net.send(&upgrade_answer(&zero_key()));
-    net.send(&[0x82, 0x03, 1, 2, 3]);
     let mut stack =
         IpStack::<NoDatagram, Dial>::new(NODE, &DIAL_RX, &DIAL_TX, Dial(Rc::clone(&net)))
             .with_ws(Source(Rc::clone(&clock)));
     let link: Link = stack
         .bind(Locator::ws(ROUTER))
-        .expect("the server upgraded");
+        .expect("the connection was taken");
+    assert_eq!(clock.get(), 0, "the dial waited for nothing");
     assert!(
         matches!(link, LinkBody::Stream(_)) && !link.batch_length_prefixed(),
         "a stream link under a WebSocket's framing"
     );
-    assert!(
-        matches!(read_request(&net.written()), RequestRead::Upgrade { .. }),
-        "the dial wrote the opening request"
-    );
-    assert!(!link.batch_length_prefixed(), "a message frames its batch");
+    let request = request_len(&net.written());
+    assert_eq!(net.written().len(), request, "the request alone");
     let ends = link.link_endpoints().expect("a connection knows both ends");
     assert_eq!(ends.dst.as_str(), "ws/10.0.0.1:7447");
+
+    assert_eq!(received(&link), None, "no answer yet");
+    assert_eq!(
+        link.send_blocking(&[9], Reliability::Reliable),
+        LinkSendOutcome::Sent
+    );
+    assert_eq!(
+        net.written().len(),
+        request,
+        "the frame waits for the answer"
+    );
+    assert!(!link.owes_write(), "what it owes waits for input, not room");
+    assert_eq!(link.lost(), None);
+
+    let answer = upgrade_answer(&zero_key());
+    let (front, rest) = answer.split_at(answer.len() / 2);
+    net.send(front);
+    assert_eq!(received(&link), None, "half an answer upgrades nothing");
+    assert_eq!(net.written().len(), request);
+    net.send(rest);
+    net.send(&[0x82, 0x03, 1, 2, 3]);
     assert_eq!(received(&link), Some(std::vec![1, 2, 3]));
+    // The frame of [9], masked with the first key of an all-zero seed's stream.
+    assert_eq!(
+        net.written().get(request..),
+        Some(&[0x82, 0x81, 0x76, 0xb8, 0xe0, 0xad, 9 ^ 0x76][..]),
+        "the owed frame followed the request"
+    );
+    assert!(!link.owes_write());
+    assert_eq!(link.lost(), None);
     assert_eq!(DIAL_RX.in_use(), 1);
     assert_eq!(DIAL_TX.in_use(), 1);
 }
@@ -207,18 +245,29 @@ fn a_ws_dial_opens_the_ws_link_once_the_server_upgraded_the_connection() {
 static REFUSED_RX: ByteCells<512, 1> = ByteCells::new();
 static REFUSED_TX: ByteCells<64, 1> = ByteCells::new();
 
-/// A server that answers with anything but the upgrade refuses the dial, and the buffers it
-/// claimed go back. Turned red by a dial that takes any answer as an upgrade.
+/// A server that answers with anything but the upgrade ends the link at its first read: nothing
+/// is handed over, nothing it was handed is written, and its buffers go back with it. Turned red by
+/// a link that takes any answer as an upgrade.
 #[test]
-fn a_server_that_refuses_the_upgrade_refuses_the_dial_and_gives_its_buffers_back() {
+fn a_server_that_refuses_the_upgrade_ends_the_link_and_its_buffers_go_back() {
     let clock = Clock::default();
     let net = Net::new(&clock);
     net.send(b"HTTP/1.1 400 Bad Request\r\n\r\n");
     let mut stack =
         IpStack::<NoDatagram, Dial>::new(NODE, &REFUSED_RX, &REFUSED_TX, Dial(Rc::clone(&net)))
             .with_ws(Source(Rc::clone(&clock)));
-    let refused: Result<Link, _> = stack.bind(Locator::ws(ROUTER));
-    assert!(matches!(refused, Err(LinkOpenError::Refused)));
+    let link: Link = stack
+        .bind(Locator::ws(ROUTER))
+        .expect("the connection was taken");
+    let request = request_len(&net.written());
+    assert_eq!(received(&link), None);
+    assert_eq!(link.lost(), Some(LostCause::PeerClosed));
+    assert!(matches!(
+        link.send_blocking(&[9], Reliability::Reliable),
+        LinkSendOutcome::Dropped(_)
+    ));
+    assert_eq!(net.written().len(), request, "nothing behind the request");
+    drop(link);
     assert_eq!(REFUSED_RX.in_use(), 0);
     assert_eq!(REFUSED_TX.in_use(), 0);
 }
@@ -226,26 +275,39 @@ fn a_server_that_refuses_the_upgrade_refuses_the_dial_and_gives_its_buffers_back
 static SILENT_RX: ByteCells<512, 1> = ByteCells::new();
 static SILENT_TX: ByteCells<64, 1> = ByteCells::new();
 
-/// A server that never answers holds the dial only until its wait is over on the stack's clock:
-/// then it is refused, as an open worth trying later. Turned red by a wait with no deadline,
-/// which never returns here.
+/// A server that never answers holds no turn of the session: each service waits one service
+/// wait for input and writes nothing but the request, and the link stays up until its owner lets
+/// it go, the session's handshake timing out. Turned red by a link that waits for the answer
+/// inside a turn, or writes before it.
 #[test]
-fn a_server_that_does_not_answer_refuses_the_dial_once_its_wait_is_over() {
+fn a_server_that_does_not_answer_holds_no_turn_and_is_the_sessions_to_time_out() {
     let clock = Clock::default();
     let net = Net::new(&clock);
     let mut stack =
         IpStack::<NoDatagram, Dial>::new(NODE, &SILENT_RX, &SILENT_TX, Dial(Rc::clone(&net)))
             .with_ws(Source(Rc::clone(&clock)));
-    let refused: Result<Link, _> = stack.bind(Locator::ws(ROUTER));
-    assert!(matches!(refused, Err(LinkOpenError::Refused)));
-    assert!(
-        clock.get() >= OPEN_WAIT_US,
-        "the dial waited its whole wait"
+    let link: Link = stack
+        .bind(Locator::ws(ROUTER))
+        .expect("the connection was taken");
+    assert_eq!(clock.get(), 0, "the dial waited for nothing");
+    let request = request_len(&net.written());
+    assert_eq!(
+        link.send_blocking(&[9], Reliability::Reliable),
+        LinkSendOutcome::Sent
     );
-    assert!(
-        clock.get() < OPEN_WAIT_US + 1_000_000,
-        "and no longer than a service turn past it"
-    );
+    for turn in 1..=3u64 {
+        link.service();
+        assert_eq!(received(&link), None);
+        assert_eq!(
+            clock.get(),
+            turn * u64::try_from(SERVICE_WAIT_MS).expect("a wait") * 1_000,
+            "one service wait for input a turn"
+        );
+    }
+    assert_eq!(net.written().len(), request, "the request alone");
+    assert_eq!(link.lost(), None);
+    assert_eq!(SILENT_RX.in_use(), 1);
+    drop(link);
     assert_eq!(SILENT_RX.in_use(), 0);
     assert_eq!(SILENT_TX.in_use(), 0);
 }

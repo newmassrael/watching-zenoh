@@ -87,7 +87,7 @@
 /// (`DEP_WZ_ROUTER_CORE_<KEY>`, `1` declared), and the cfg this crate writes that item under
 /// (`src/engine/router_role.rs`): Cargo unifies the router core's features across the graph, so this
 /// crate's `router` cannot say which items the core it is built with declares.
-const ROUTER_ITEMS: [(&str, &str); 7] = [
+const ROUTER_ITEMS: [(&str, &str); 8] = [
     (
         "DEP_WZ_ROUTER_CORE_TRANSPORT_STATS",
         "wz_router_transport_stats",
@@ -112,6 +112,10 @@ const ROUTER_ITEMS: [(&str, &str); 7] = [
     (
         "DEP_WZ_ROUTER_CORE_ROUTER_MULTICAST_FACES",
         "wz_router_multicast_faces",
+    ),
+    (
+        "DEP_WZ_ROUTER_CORE_SHARED_KEY_IDS",
+        "wz_router_shared_key_ids",
     ),
 ];
 
@@ -138,6 +142,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_dial_alone)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_owners)");
+    println!("cargo:rustc-check-cfg=cfg(wz_pushes_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_on_use)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_spans)");
     println!("cargo:rustc-check-cfg=cfg(wz_owed_let_go)");
@@ -248,6 +253,14 @@ fn main() {
         // has faces of its own to give them.
         if set("CARGO_FEATURE_READ_TEAM") && takes_faces && threads {
             println!("cargo:rustc-cfg=wz_owners");
+        }
+        // A read team's threads hand a link's Pushes with nothing of the session held, over the
+        // subscribers' rows the tables publish (`src/engine/published.rs`): the team steps faces
+        // side by side on every message, where a lock taken for each Push makes a convoy. A
+        // program's read beside one read task meets the session's lock seldom, and its build
+        // keeps the one hand of a Push under the lock and no second copy of the lend.
+        if set("CARGO_FEATURE_READ_TEAM") {
+            println!("cargo:rustc-cfg=wz_pushes_apart");
         }
     }
     println!(

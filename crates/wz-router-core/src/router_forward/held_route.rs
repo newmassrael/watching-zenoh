@@ -24,9 +24,11 @@ use crate::router_engine::RouterEngine;
 use std::cell::OnceCell;
 use std::sync::Weak;
 
+#[cfg(feature = "shared-key-ids")]
+use super::face_key_form::{HeadFor, NamedHead};
 use super::face_runtime::{FaceRuntime, SendFace};
 use super::*;
-use wz_session_core::encoded_push::{EncodedPush, RelayPush};
+use wz_session_core::encoded_push::{EncodedPush, RelayPush, SplicedPush};
 use wz_session_core::wireexpr_resolve::id_and_suffix;
 
 /// One face of a client leg's route: what the router holds of it that is fixed while it is up.
@@ -151,6 +153,10 @@ pub(super) struct SharedCarrier<'a> {
     shared: [OnceCell<bool>; 2],
     /// Whether the faces no lane holds the Put for are sent the shared bytes all the same.
     unheld: OnceCell<bool>,
+    /// The head of the carrier's key named by the dictionary, for the faces that name keys by
+    /// it, made for the first of them.
+    #[cfg(feature = "shared-key-ids")]
+    named: OnceCell<NamedHead>,
 }
 
 impl<'a> SharedCarrier<'a> {
@@ -162,6 +168,8 @@ impl<'a> SharedCarrier<'a> {
             encoded: OnceCell::new(),
             shared: [OnceCell::new(), OnceCell::new()],
             unheld: OnceCell::new(),
+            #[cfg(feature = "shared-key-ids")]
+            named: OnceCell::new(),
         }
     }
 
@@ -213,6 +221,44 @@ impl<'a> SharedCarrier<'a> {
             on_encode();
             self.relay.encode()
         })
+    }
+
+    /// `encoded`, the carrier's bytes, as the face of `runtime` is sent them: under the head of
+    /// the key named by the dictionary where the face names keys by one (`shared-key-ids`), made
+    /// for the first such face and kept for the fan-out, so that no face is encoded for; `on_make`
+    /// runs when it is made. `None` where no head was made for the face's dictionary: the face is
+    /// sent a message of its own.
+    #[cfg(feature = "shared-key-ids")]
+    pub(super) fn spliced_to<'e, F: FaceIo, L: RouterEngine>(
+        &'e self,
+        encoded: &'e EncodedPush,
+        runtime: &FaceRuntime<F, L>,
+        on_make: impl FnOnce(),
+    ) -> Option<SplicedPush<'e>> {
+        let Some(ids) = runtime.key_form.naming_ids() else {
+            return Some(encoded.spliced());
+        };
+        let named = self.named.get_or_init(|| {
+            on_make();
+            NamedHead::of(ids, encoded, self.relay.keyexpr())
+        });
+        match named.for_ids(ids) {
+            HeadFor::Literal => Some(encoded.spliced()),
+            HeadFor::Named(head) => Some(encoded.spliced_under(head)),
+            HeadFor::Foreign => None,
+        }
+    }
+
+    /// A build without the key ids sends every face the bytes as they were encoded.
+    #[cfg(not(feature = "shared-key-ids"))]
+    #[inline(always)]
+    pub(super) fn spliced_to<'e, F: FaceIo, L: RouterEngine>(
+        &'e self,
+        encoded: &'e EncodedPush,
+        _runtime: &FaceRuntime<F, L>,
+        _on_make: impl FnOnce(),
+    ) -> Option<SplicedPush<'e>> {
+        Some(encoded.spliced())
     }
 }
 
@@ -296,11 +342,16 @@ impl<F: FaceIo, L: RouterEngine> AliasRoutes<F, L> {
 /// key of the message read off the message itself, which a held route only sends as a literal.
 pub(super) struct HeldFaceContext<'a, F: FaceIo, L: RouterEngine> {
     face: SendFace<'a, F, L>,
+    /// The router's clock, read only when an interceptor times the message.
+    clock: &'a (dyn Fn() -> u64 + Send + Sync),
 }
 
 impl<'a, F: FaceIo, L: RouterEngine> HeldFaceContext<'a, F, L> {
-    pub(super) fn new(face: SendFace<'a, F, L>) -> Self {
-        Self { face }
+    pub(super) fn new(
+        face: SendFace<'a, F, L>,
+        clock: &'a (dyn Fn() -> u64 + Send + Sync),
+    ) -> Self {
+        Self { face, clock }
     }
 }
 
@@ -330,7 +381,7 @@ impl<F: FaceIo, L: RouterEngine> InterceptorContext for HeldFaceContext<'_, F, L
     }
 
     fn now(&self) -> core::time::Duration {
-        L::now()
+        super::interceptor_now(self.clock)
     }
 }
 
@@ -367,10 +418,13 @@ mod tests {
         let (actions, _sink) = super::super::test_session::recording_actions();
         let runtime = FaceRuntime::<_, TestLocks>::new(TestFace::new(actions));
         let peer = Zid::from_slice(&[7, 7, 7, 7]);
-        let context = HeldFaceContext::new(SendFace {
-            runtime: &runtime,
-            peer_zid: Some(peer),
-        });
+        let context = HeldFaceContext::new(
+            SendFace {
+                runtime: &runtime,
+                peer_zid: Some(peer),
+            },
+            &|| 0u64,
+        );
         let message = |push: PushOwned| NetworkMessage::Push(Box::new(push));
         let literal = message(build_push_literal("demo/a", b"x").expect("build literal push"));
         let aliased = message(build_push_aliased(5, None, b"x").expect("build aliased push"));
