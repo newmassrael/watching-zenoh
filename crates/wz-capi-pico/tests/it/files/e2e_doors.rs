@@ -427,6 +427,48 @@ fn frames_that_state_their_cell_share_the_streams_one_counter() {
     }
 }
 
+/// A part's `max` holds at both of the sender's doors: values above it are a sender refused with a
+/// reason, and a stated cell above it a code and a reason that consume nothing, though the part's
+/// bits would hold the value; a value at the max is the frame a profile without it builds. Turned
+/// red by a door that checks the part's bits alone.
+#[test]
+fn a_cell_value_above_its_part_s_max_is_refused_through_the_doors() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let bounded = PROFILE.replacen(
+            r#"{"name": "kind", "lsb": 28, "width": 4}"#,
+            r#"{"name": "kind", "lsb": 28, "width": 4, "max": 9}"#,
+            1,
+        );
+        assert_ne!(bounded, PROFILE);
+        let over = format!(
+            r#"{{"ident": {{"app": 801, "msg": 99}}, "cell": {{"kind": 10}}, "@address": {ADDRESS_A}}}"#
+        );
+        let (rc, text) = sender(&bounded, &over, None).err().expect("refused");
+        assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
+        assert!(text.starts_with("values"), "{text}");
+        assert!(text.contains("is above the max 9"), "{text}");
+
+        let mut tx = sender(&bounded, &values_text(ADDRESS_A), None).expect("made");
+        let kind = |value| zext_e2e_cell_t {
+            kind: value,
+            states_kind: true,
+            ..zext_e2e_cell_t::default()
+        };
+        let (rc, _, _, text) = protect_cell(&tx, 0, &kind(10), b"x", 64);
+        assert_eq!(rc, Z_EINVAL);
+        assert!(text.contains("(largest 9)"), "{text}");
+        let (rc, frame, counter, text) = protect_cell(&tx, 0, &kind(9), b"answer", 64);
+        assert_eq!(
+            (rc, counter),
+            (Z_OK, 0),
+            "{text}: the refusal consumed nothing"
+        );
+        assert_eq!(frame, reference_of_kind(ADDRESS_A, 9, 0, b"answer"));
+        zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
+    }
+}
+
 /// A stream told the counter it starts from judges its first frame as a step from it, through
 /// the door and through the profile's `counter.baseline`, and a preset the receiver cannot apply
 /// is a code that changes nothing. Turned red by a door that does not reach the stream's judge,

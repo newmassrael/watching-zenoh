@@ -1169,6 +1169,7 @@ jobs:
         continue-on-error: true
         shell: bash
         run: |
+          # One verdict line: the library's tests ran, its shared-memory ones among them.
           verdict() {
             echo "capi-coop on ${RUNNER_OS}: zenoh-c's shared memory on the cooperative engine: $1"
             echo "capi-coop on ${RUNNER_OS}: zenoh-c's shared memory on the cooperative engine: $1" >> "$GITHUB_STEP_SUMMARY"
@@ -1637,6 +1638,7 @@ jobs:
       # switch of zenoh-pico's on (the judge holds it). It runs whatever the step above found, so a red release row still
       # reads the rows that say where the bytes are; a reading the step above did not leave fails it.
       - name: the release DLL's twin and each door and behaviour over it, held to their ceiling rows (gated)
+        id: size-features
         if: ${{ !cancelled() && steps.package.outcome == 'success' && matrix.form == 'single' }}
         shell: bash
         env:
@@ -1644,6 +1646,18 @@ jobs:
         run: |
           work="$(cygpath -u "$RUNNER_TEMP")/pico-size-$WZ_PACKAGE_ARCH"
           python scripts/lib/pico_windows_package.py --size-features "$(cygpath -w "$work/reading")"
+
+      # The DLL and the PDB of each library a red row of the step above reads, which it keeps beside
+      # its reading and no other step builds again, so the row is read function by function from this
+      # run with the two `size_ledger_gate.py --explain --dll` runs the step printed under it.
+      - name: Upload the libraries the red ceiling rows read
+        if: ${{ !cancelled() && steps.size-features.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-windows-size-libraries-${{ matrix.arch }}
+          path: ${{ runner.temp }}/pico-size-${{ matrix.arch }}/reading/libraries
+          if-no-files-found: warn
+          retention-days: 7
 
   # The Windows packages of the release's second library, zenoh-pico's single-threaded arm
   # (`host-peer-ext-admin-st`, pico_windows_package.py RELEASE_PROFILES), one per width, built and tested

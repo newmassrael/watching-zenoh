@@ -159,7 +159,11 @@ ratchet that only refuses growth (`CASE_TARGETS`). It refuses
 a reading whose zenoh-pico is not the same build of a library it builds (a feature that turns a
 switch of zenoh-pico's on), a reading of the single-threaded library, whose twin is not built here
 (`features_arm_refusal`), and the release's features that are not `LIKE_PROFILE`'s and exactly
-`HELD_APART` are a finding.
+`HELD_APART` are a finding. The DLL and the PDB of each library a failed row reads are kept in
+`READING-DIR/libraries` (`SIZE_LIBRARIES`), which the job uploads, and each failed row of a feature
+prints the two `size_ledger_gate.py --explain --dll` runs that read, from those files, where the bytes
+it adds are (`explain_lines`): a red row is read function by function from the run that found it, as
+the release DLL's is from its symbols, and no build is made again to find its bytes.
 
 `--verify` re-hashes a package (a directory, or a zip it extracts first) against its manifest: a
 file that differs, one the manifest names that is missing, and one it does not name are each a
@@ -533,6 +537,11 @@ SIZE_PLAN = "plan.json"
 SIZE_READING = "reading.json"
 REFERENCE_DLL = "zenohpico.dll"
 REFERENCE_HEADER = "config.h"
+# Where `--size-features` keeps, in the reading directory, the DLL and the PDB of each library a row
+# it failed reads, a directory each (`kept_library_dir`). Every library is built into one target
+# directory, so the next build writes over the one before: without these copies the bytes of a red
+# row could be found only by building its libraries again.
+SIZE_LIBRARIES = "libraries"
 # zenoh-pico built as the same build, besides its switches: its own Release build (its CMake gives
 # an MSVC build of another type `/Od`), shared, without examples and tests, and linked as rustc links
 # every optimized DLL, unreferenced code and data removed and identical functions folded. Neither
@@ -2279,6 +2288,25 @@ def library_name(library: tuple[str, ...]) -> str:
     return f"{LIKE_PROFILE} with {', '.join(library)}" if library else LIKE_PROFILE
 
 
+def kept_library_dir(library: tuple[str, ...]) -> str:
+    """The directory under `SIZE_LIBRARIES` that `--size-features` keeps `library`'s DLL and PDB in:
+    the like-for-like profile and each feature held apart over it, joined by `+`, a name every file
+    system the lane runs on takes and one per library (`held_closure` orders its features)."""
+    return "+".join((LIKE_PROFILE, *library))
+
+
+def explain_lines(case: str, base: tuple[str, ...], over: tuple[str, ...]) -> list[str]:
+    """The runs that read where the bytes of the row `case` are, from the libraries `--size-features`
+    kept (`SIZE_LIBRARIES`, relative to the reading directory): `size_ledger_gate.py --explain
+    --dll` of the base `base`, then of the library `over` it read the feature in, both under the
+    case's id, so the second report is printed against the first and both are kept as JSON. The
+    twin's row, read over no base, is one run."""
+    libraries = (base,) if base == over else (base, over)
+    return [f"python3 scripts/lib/size_ledger_gate.py --explain --dll "
+            f"{SIZE_LIBRARIES}/{kept_library_dir(library)}/{LIBRARY}.dll {case}"
+            for library in libraries]
+
+
 def feature_builds(bases: dict[str, list[tuple[str, ...]]]) -> list[tuple[str, ...]]:
     """The libraries `--size-features` builds for a width, each named by the features held apart
     over the like-for-like library (`held_closure`): the like-for-like library and, for each feature
@@ -2598,6 +2626,21 @@ def build_selection(options: list[str], made: tuple[str, ...] = tuple(FORMS)) ->
         if form not in made:
             raise Refusal(f"`{form}` is not a form this package is made in ({', '.join(made)})")
     return arches, forms
+
+
+def type_check_selection(words: list[str]) -> tuple[list[str], list[str], list[str]]:
+    """The profiles `--type-check` names, the words before its first option, and the widths and
+    forms its options name, as `build_selection` reads them. A check that names no profile is
+    refused."""
+    names: list[str] = []
+    for word in words:
+        if word.startswith("--"):
+            break
+        names.append(word)
+    if not names:
+        raise Refusal("--type-check names at least one registered profile")
+    arches, forms = build_selection(words[len(names):])
+    return names, arches, forms
 
 
 def measure_selection(options: list[str]) -> list[str]:
@@ -3494,6 +3537,10 @@ def size_features(reading_dir: pathlib.Path) -> int:
     texts: dict[tuple[str, ...], int] = {}
     remeasure = f"`pico_windows_package.py --size-features` on a reading of {arch}"
     failed = False
+    kept = reading_dir / SIZE_LIBRARIES
+    shutil.rmtree(kept, ignore_errors=True)
+    # The libraries a failed row reads: their DLLs and PDBs stay kept, every other library's go.
+    red: set[tuple[str, ...]] = set()
     like_limits = statement_limits(like_plan["statement"], f"{LIKE_PROFILE}'s build statement")
     for library in feature_builds(bases):
         features = like + list(library)
@@ -3518,12 +3565,15 @@ def size_features(reading_dir: pathlib.Path) -> int:
             say(f"{said}: FAIL: {err}")
             failed = True
             continue
-        dll = pick(artifact_files(report, LIBRARY), ".dll")
-        if dll is None:
-            say(f"{said}: FAIL: cargo reported no single DLL of {LIBRARY}")
+        try:
+            linked = reported_link(report, LIBRARY, library_name(library))
+            for path, suffix in ((linked.dll, ".dll"), (linked.pdb, ".pdb")):
+                copy(path, kept / kept_library_dir(library) / f"{LIBRARY}{suffix}")
+        except Refusal as err:
+            say(f"{said}: FAIL: {err}")
             failed = True
             continue
-        image = dll.read_bytes()
+        image = linked.dll.read_bytes()
         found, notes = size_findings(facts, image, pico_image, header, cache)
         wz_text = pe_sizes(image)["text"]
         say(f"{said}: {size_line(image)}")
@@ -3533,6 +3583,7 @@ def size_features(reading_dir: pathlib.Path) -> int:
         for finding in found:
             say(f"{said}: FAIL: {finding}")
         if found:
+            red.add(library)
             failed = True
             continue
         texts[library] = wz_text
@@ -3568,7 +3619,17 @@ def size_features(reading_dir: pathlib.Path) -> int:
             say(f"{said}: {note}")
         for finding in graded:
             say(f"{said}: FAIL: {finding}")
+        if graded:
+            over = base if feature is None else with_feature(base, feature)
+            red.update((base, over))
+            for line in explain_lines(case, base, over):
+                say(f"{said}: where its bytes are, read from the libraries this run kept: {line}")
         failed = failed or bool(graded)
+    for library in feature_builds(bases):
+        if library not in red:
+            shutil.rmtree(kept / kept_library_dir(library), ignore_errors=True)
+    if not red:
+        shutil.rmtree(kept, ignore_errors=True)
     say(f"{where}: the like-for-like library and the features over it: {'FAIL' if failed else 'PASS'}")
     return 1 if failed else 0
 
@@ -4724,7 +4785,13 @@ def selftest() -> int:
     bare = type_check_commands(["os-host"], {}, {"door"}, "x86_64-pc-windows-msvc", "split", root)
     expect("an additional library that declares none of the list's features is checked with none",
            "--features" not in next(cmd for what, cmd, _ in bare if what == f"{EXT_CRATE} release"))
-    expect("a type check that names no profile is refused", main(["p", "--type-check", "--arch", "x86"]) == 2)
+    try:
+        type_check_selection(["--arch", "x86"])
+        expect("a type check that names no profile is refused", False)
+    except Refusal:
+        pass
+    expect("a type check reads its profiles up to its first option and the width that option names",
+           type_check_selection(["os-host", "door", "--arch", "x86"]) == (["os-host", "door"], ["x86"], list(FORMS)))
     expect("a native library a check does not build is stood in for for the check's own target",
            all(unbuilt_config("x86_64-pc-windows-msvc", links) in cmd for _, cmd, _ in split for _, links in UNBUILT_LINKS)
            and unbuilt_config("x86_64-pc-windows-msvc", "n") == "target.x86_64-pc-windows-msvc.n.rustc-link-lib = []")
@@ -5695,15 +5762,19 @@ def selftest() -> int:
                    for case, (width, door) in FEATURE_CASES.items() if door in RELEASE_DOORS))
     # A door's row is a ratchet at its reading until the door reaches its budget: at that reading it
     # passes and prints its distance to the budget, grown past the tolerance it fails, and within
-    # its budget it is to be locked at it.
+    # its budget it is to be locked at it. The row is the one the measuring lane sets
+    # (`ceiling_row`) for a door's committed reading with the door over its budget, so the rule is
+    # held whichever of the committed doors have reached theirs.
     door_case = "pico-api-windows-x86-with-time-base"
-    door_row = committed_rows[door_case]
-    door_then = door_row["reading"]
+    door_then = committed_rows[door_case]["reading"]
+    door_budget = committed_rows[door_case]["budget"]
 
     def door_reading(wz_text: int, door_bytes: int | None) -> dict:
         return ceiling.ceiling_reading(wz_text, door_then["pico_text"], door_then["pico_pin"],
                                        door_then["toolchain"], "2026-11-28", door_bytes)
 
+    door_row = ceiling.ceiling_row(door_reading(door_then["wz_text"], 21_504), None, ceiling.TARGET_BUDGET,
+                                   door_budget)
     door_found, door_said = ceiling.grade_ceiling(door_case, door_row, door_reading(door_then["wz_text"], 21_504))
     door_grown, _ = ceiling.grade_ceiling(door_case, door_row,
                                           door_reading(door_then["wz_text"] * 103 // 100, 21_504))
@@ -5717,6 +5788,18 @@ def selftest() -> int:
            len(door_grown) == 1 and "budget of its own" in door_grown[0])
     expect("a door within its budget is to be locked at it",
            len(door_in) == 1 and '"verdict": "budget"' in door_in[0] and '"budget": 5000' in door_in[0])
+    # Locked, the row holds the door to its budget whatever the library under it reads.
+    door_locked = ceiling.ceiling_row(door_reading(door_then["wz_text"], 4_900), None, ceiling.TARGET_BUDGET,
+                                      door_budget)
+    held_found, held_said = ceiling.grade_ceiling(door_case, door_locked,
+                                                  door_reading(door_then["wz_text"] * 103 // 100, 5_000))
+    over_found, _ = ceiling.grade_ceiling(door_case, door_locked, door_reading(door_then["wz_text"], 5_001))
+    expect("a door that reached its budget is a locked row with no ratchet",
+           door_locked.get("verdict") == ceiling.LOCKED[ceiling.TARGET_BUDGET]
+           and door_locked.get("budget") == 5_000 and "ratio_at_most" not in door_locked)
+    expect("a locked door at its budget passes over a library that grew, and one byte over it fails",
+           held_found == [] and len(held_said) == 1 and "within its budget of 5000" in held_said[0]
+           and len(over_found) == 1 and "1 over its budget of 5000" in over_found[0])
     # The release DLL's row refuses growth and nothing more: read against its committed row, a DLL
     # over zenoh-pico at its ratchet passes with no note, one that grew past the tolerance fails,
     # and one that reads WIN passes with no lock asked of it.
@@ -5783,6 +5866,22 @@ def selftest() -> int:
                    for feature, feature_bases in bases.items() for base in feature_bases)
            and with_feature(("switch-doors",), "keyexpr-on-links") in libraries
            and with_feature(("instance-key",), "proto-text") in libraries)
+    expect("each library is kept under a directory of its own, the like-for-like profile and the "
+           "features over it",
+           len({kept_library_dir(library) for library in libraries}) == len(libraries)
+           and kept_library_dir(()) == LIKE_PROFILE
+           and kept_library_dir(("switch-doors", "keyexpr-on-links"))
+           == f"{LIKE_PROFILE}+switch-doors+keyexpr-on-links")
+    expect("a red row of a feature is read from its base's kept DLL and then its own library's, both "
+           "under the row's id, and the twin's from its one library",
+           explain_lines("c", (), ("x",)) == [
+               f"python3 scripts/lib/size_ledger_gate.py --explain --dll {SIZE_LIBRARIES}/"
+               f"{LIKE_PROFILE}/{LIBRARY}.dll c",
+               f"python3 scripts/lib/size_ledger_gate.py --explain --dll {SIZE_LIBRARIES}/"
+               f"{LIKE_PROFILE}+x/{LIBRARY}.dll c"]
+           and explain_lines("t", (), ()) == [
+               f"python3 scripts/lib/size_ledger_gate.py --explain --dll {SIZE_LIBRARIES}/"
+               f"{LIKE_PROFILE}/{LIBRARY}.dll t"])
     looped = {**caps, "switch-doors": {"implies": ["keyexpr-on-links"]}}
     expect("a feature that what it implies implies again is a finding, as is a host not held apart",
            len(base_findings(case_bases(looped, {}))) == 2
@@ -6245,14 +6344,7 @@ def main(argv: list[str]) -> int:
                     build(out, argv[3], argv[4], arch, form, added, naming, licensing=licensing)
             return 0
         if len(argv) >= 3 and argv[1] == "--type-check":
-            names: list[str] = []
-            for word in argv[2:]:
-                if word.startswith("--"):
-                    break
-                names.append(word)
-            if not names:
-                raise Refusal("--type-check names at least one registered profile")
-            arches, forms = build_selection(argv[2 + len(names):])
+            names, arches, forms = type_check_selection(argv[2:])
             return type_check(names, arches, forms)
         if len(argv) >= 2 and argv[1] == "--measure":
             for arch in measure_selection(argv[2:]):

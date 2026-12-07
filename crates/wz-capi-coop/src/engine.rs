@@ -2049,9 +2049,10 @@ impl SessionRows {
 /// is made and read here, so the open's frame never holds or moves it: what the state is sized by
 /// is handed back with the tables. What was lent is written where the engine keeps it, at the
 /// engine's place in the session's image, field by field from the local each part was made in, and
-/// the parts the arena lends their rows by their maker there (`PartsAt::init`), after the lend's
-/// last refusal: a refusal leaves nothing written there. What the engine does not keep as it was
-/// lent is handed back beside it ([`LentBeside`]), in the hold of the whole ([`OpenHold`]).
+/// the table of faces, where it is not made in this frame, by its maker there
+/// (`write_face_table`), after the lend's last refusal: a refusal leaves nothing written there.
+/// What the engine does not keep as it was lent is handed back beside it ([`LentBeside`]), in the
+/// hold of the whole ([`OpenHold`]).
 #[inline(never)]
 fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
     #[cfg(feature = "udp-listen")] ports_at: &mut core::mem::MaybeUninit<PortsLent>,
@@ -2268,9 +2269,9 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     )))]
     let decl_watches = NoDeclWatches;
     // The runtime's place, lent before the state's parts: from it on nothing of the lend refuses,
-    // so the parts, written where the lend keeps them, are let go of there by their maker alone
-    // (`PartsAt::init`). Every span an arena lends starts on one alignment, so the order they are
-    // lent in moves none of the bytes the plan counts.
+    // so the parts are written once, where the engine keeps them, and let go of there by the
+    // open's hold alone (`OpenHold`). Every span an arena lends starts on one alignment, so the
+    // order they are lent in moves none of the bytes the plan counts.
     #[cfg(not(wz_on_use))]
     let runtime = arena
         .runtime_place(from.runtime_bytes())
@@ -8218,6 +8219,10 @@ struct LegAsk<'a, Abi: EngineCallbacks> {
     /// The token was cancelling as the row was begun: the get was cancelled in that hold and is
     /// refused (`Declined::Cancelled`), nothing asked.
     cancelled: bool,
+    /// What completes the stack of each reply as the get's row admits it, which the row keeps from
+    /// its begin; a query's options state it, a snapshot has none.
+    #[cfg(feature = "pubsub-ts-stack")]
+    arrival: Option<wz_session_core::reply_sink::ReplyArrival>,
     /// The get's row, begun at its first leg with one leg of its own, the asker's: the get's last
     /// leg takes it where the hold that holds it knows it is the last (`CoopEngine::hold_leg`), or
     /// it ends in the hold that finds no leg left to issue, or in the hold a way out of the walk
@@ -9369,19 +9374,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cor
     /// so a filter addressed to one node reads that node's face alone (`Peers::declares_at`); in
     /// a build that sends no addressed write no face is any node's.
     fn peers(&self) -> Peers<'_> {
+        let peers = Peers::of(&self.session);
+        // A matching status of a querier counts the peers' queryables as the session's policy
+        // says, which a listener on a key and a status read by key ask (`Peers::including`).
+        #[cfg(feature = "key-matching-listener")]
+        let peers = peers.including(self.engine.policy.querier_matching_includes());
         // The faces' peers declare to the router once it speaks for the session, and the router
         // answers for them.
         #[cfg(feature = "router")]
         if let Some(routed) = self.engine.routed_matches.as_deref() {
-            return Peers::of(&self.session).routed(routed);
+            return peers.routed(routed);
         }
         #[cfg(feature = "publish-target")]
         {
-            Peers::of(&self.session).naming(&self.session.faces)
+            peers.naming(&self.session.faces)
         }
         #[cfg(not(feature = "publish-target"))]
         {
-            Peers::of(&self.session)
+            peers
         }
     }
 
@@ -14129,9 +14139,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The key expression declarations the session holds, `(id, keyexpr)` in declaration order:
-    /// what a test reads of the session's tables.
-    #[cfg(all(test, feature = "std"))]
-    pub(crate) fn keyexpr_declarations(&self) -> Vec<(ExprId, String)> {
+    /// what a test of this engine, or of a facade over it, reads of the session's tables, as the
+    /// tokio engine's faces answer it.
+    #[cfg(feature = "std")]
+    pub fn keyexpr_declarations(&self) -> Vec<(ExprId, String)> {
         self.live()
             .map(|core| {
                 tables(&core.0.session.app)
@@ -15022,12 +15033,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         feature = "remote-declaration-watch",
         feature = "declarations-synced-event"
     ))]
-    fn undeclare_decl_watch(&self, id: DeclWatchId) -> bool {
+    fn undeclare_decl_watch<const DETACHED: bool>(&self, id: DeclWatchId) -> bool {
         // A session a step ended keeps its watches until the program's close lets them go: the
         // watch leaves its table all the same. A session the close released holds no watch. A
         // call of its sink on another thread is waited for and the sink let go of here, after it
-        // (`Self::join`); from inside a delivery the call lets it go as it returns.
-        let joins = self.joins();
+        // (`Self::join`), unless the undeclaration is `DETACHED`; from inside a delivery, or
+        // detached, the call lets it go as it returns.
+        let joins = !DETACHED && self.joins();
         let gone = match self.unreleased() {
             Some(mut core) => self
                 .decl_watches
@@ -17441,13 +17453,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// A row the close let go of, or is letting go of, is waited for as one undeclared here: the
     /// call returns once the row's last call has returned and its callback was let go of, and
     /// answers [`wz_capi_port::Retraction::Closed`] (at once inside a callback, as above).
-    // Out of line: the port's undeclarations of every kind are this one call.
-    #[inline(never)]
+    #[inline(always)]
     fn undeclare_row(&self, row: DeclaredRow) -> wz_capi_port::Retraction {
+        self.undeclare_row_as::<false>(row)
+    }
+
+    /// [`Self::undeclare_row`], which with `DETACHED` waits for none of the row's calls in flight
+    /// on other threads: the call that ends last lets the row go, as one inside a callback does
+    /// ([`Self::undeclare_entity_detached`]).
+    // Out of line: the port's undeclarations of every kind are this one call. A build that never
+    // undeclares detached holds the one body of `false` alone, as it held before the detached
+    // form was asked for.
+    #[inline(never)]
+    fn undeclare_row_as<const DETACHED: bool>(&self, row: DeclaredRow) -> wz_capi_port::Retraction {
+        let joins = !DETACHED && self.joins();
         // The router hands the row nothing more once it no longer hosts it.
         #[cfg(feature = "router")]
         self.unhost_in_router(row);
-        let joins = self.joins();
         // Whether the undeclaration moved a matching listener's verdict, told once the lock is let
         // go.
         let mut matched = false;
@@ -17518,13 +17540,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // reached it, and let go of once its last call ended. Out of its table, the row is
             // dropped by whoever took it, after the lock: settled, no drop is under way.
             None => {
-                self.join(&mut || {
-                    let still_held = {
-                        let guard = self.core.lock_called();
-                        tables(&guard.0.session.app).holds_row(row)
-                    };
-                    still_held || !self.releases().settled()
-                });
+                if !DETACHED {
+                    self.join(&mut || {
+                        let still_held = {
+                            let guard = self.core.lock_called();
+                            tables(&guard.0.session.app).holds_row(row)
+                        };
+                        still_held || !self.releases().settled()
+                    });
+                }
                 wz_capi_port::Retraction::Closed
             }
         };
@@ -17937,6 +17961,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             callback: Some(callback),
             token,
             cancelled: false,
+            #[cfg(feature = "pubsub-ts-stack")]
+            arrival: asked_for
+                .opts
+                .and_then(|opts| opts.reply_arrival().cloned()),
             get,
             deadline_ms: None,
             told: asked_for.told,
@@ -18580,6 +18608,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 );
                 #[cfg(not(feature = "advanced"))]
                 let shown = GetShown::new(ask.expose);
+                #[cfg(feature = "pubsub-ts-stack")]
+                let shown = shown.arriving(ask.arrival.take());
                 let token = ask.token.take();
                 let row = ReplyRow::<Abi>::for_get(callback, shown.linked(token.is_some()));
                 let begun = tables_mut(&mut hand.state.app).begin_get(
@@ -18752,6 +18782,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // a buffer of shared memory as its page, as it keeps the owned projection's.
             let reply = wz_session_core::reply::LocalReplyView::new(parts);
             let reply = reply.record();
+            // Completed before the admission, as a peer's reply is (`Self::hand_reply`).
+            #[cfg(feature = "pubsub-ts-stack")]
+            let arrived = core.0.hand().arrived_stack(&reply);
+            #[cfg(feature = "pubsub-ts-stack")]
+            let reply = ReplyRef {
+                ts_stack: arrived.as_ref().or(reply.ts_stack),
+                ..reply
+            };
             let call = core.0.hand().admit_local_reply(&reply);
             drop(core);
             if let Some(call) = call {
@@ -20184,7 +20222,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(remote) = routed {
             return Some(own || remote);
         }
-        Some(own || (locality.allows_remote() && core.peers().declares(plane_of(plane), keyexpr)))
+        Some(
+            own || (locality.allows_remote()
+                && core.peers().matching_declares(plane_of(plane), keyexpr)),
+        )
     }
 
     /// The session's [`SessionApi::declare_filter_matching_listener`].
@@ -20378,19 +20419,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::undeclare_entity`].
-    // Out of line: the release of every entity of every ABI over the engine, whatever its kind,
-    // is this one body, which reads the row's word once.
-    #[inline(never)]
+    #[inline(always)]
     pub fn undeclare_entity(&self, row: EntityRow) -> wz_capi_port::Retraction {
+        self.undeclare_entity_as::<false>(row)
+    }
+
+    /// The session's [`SessionApi::undeclare_entity_detached`]: the row leaves its table as
+    /// [`Self::undeclare_entity`]'s does, and a call of it in flight on another thread is not
+    /// waited for; the call that ends last lets the callback go.
+    #[inline(always)]
+    pub fn undeclare_entity_detached(&self, row: EntityRow) {
+        let _ = self.undeclare_entity_as::<true>(row);
+    }
+
+    /// [`Self::undeclare_entity`], which with `DETACHED` waits for none of the calls in flight.
+    // Out of line: the release of every entity of every ABI over the engine, whatever its kind,
+    // is this one body, which reads the row's word once. Whether it waits is a constant of the
+    // body and not an argument, so a build that never undeclares detached holds the body of
+    // `false` alone and asks whether to wait where it did, inside the body.
+    #[inline(never)]
+    fn undeclare_entity_as<const DETACHED: bool>(
+        &self,
+        row: EntityRow,
+    ) -> wz_capi_port::Retraction {
         // A declaration watch is a row of the watches' own table, named by its id.
         #[cfg(any(
             feature = "remote-declaration-watch",
             feature = "declarations-synced-event"
         ))]
         if let Some(id) = row.as_decl_watch() {
-            return wz_capi_port::Retraction::found(self.undeclare_decl_watch(id), || {
-                wz_capi_port::SessionApi::is_closed(self)
-            });
+            return wz_capi_port::Retraction::found(
+                self.undeclare_decl_watch::<DETACHED>(id),
+                || wz_capi_port::SessionApi::is_closed(self),
+            );
         }
         // A matching listener is a row of the one table of entities named by its handle's word
         // under a tag of its own, which the port keeps; the word is the handle's 32 bits
@@ -20399,14 +20460,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return match NonZeroU32::new(word as u32)
                 .and_then(Handle::<kind::MatchingListener>::from_bits)
             {
-                Some(handle) => self.undeclare_row(DeclaredRow::of(handle)),
+                Some(handle) => self.undeclare_row_as::<DETACHED>(DeclaredRow::of(handle)),
                 None => wz_capi_port::Retraction::Unknown,
             };
         }
         // Every other kind is a row of the one table of entities, whose kind `undeclare_row` reads
         // off the row: a write filter's row, or a word no row writes, is let be.
         match DeclaredRow::from_bits(row.bits()) {
-            Some(row) => self.undeclare_row(row),
+            Some(row) => self.undeclare_row_as::<DETACHED>(row),
             None => wz_capi_port::Retraction::Unknown,
         }
     }
@@ -21290,6 +21351,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     #[inline(always)]
+    fn undeclare_entity_detached(&self, row: EntityRow) {
+        CoopEngine::undeclare_entity_detached(self, row)
+    }
+
+    #[inline(always)]
     unsafe fn defer_let_go(&self, node: core::ptr::NonNull<wz_capi_port::DeferredLetGo>) -> bool {
         unsafe { CoopEngine::defer_let_go(self, node) }
     }
@@ -21694,17 +21760,33 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     // one the stack chose and an unspecified one by the host's addresses, without the loopback
     // ones, read off the ports before the host's addresses are, with the session's lock let go.
     // As a Hello names them to a node beside this host, and as the admin space lists them:
-    // upstream's one list for all three.
+    // upstream's one list for all three. Each group the session joined follows the ports, by its
+    // address and the port its socket was bound on, as upstream lists its multicast transports'
+    // locators after its unicast ones (`TransportManager::get_locators_noloopback`).
     #[cfg(any(
         feature = "host-locators",
         all(feature = "admin-space", feature = "listen")
     ))]
     fn listen_locators(&self) -> Vec<String> {
-        let listening: Vec<wz_runtime_coop::session_drive::Locator> =
-            self.live().map_or_else(Vec::new, |core| {
-                core.0.engine.transport.links.listening().collect()
+        let (listening, groups): (Vec<wz_runtime_coop::session_drive::Locator>, Vec<_>) =
+            self.live().map_or_else(Default::default, |core| {
+                let listening = core.0.engine.transport.links.listening().collect();
+                #[cfg(feature = "group")]
+                let groups = core
+                    .0
+                    .engine
+                    .groups
+                    .joins()
+                    .filter(|group| group.joined())
+                    .filter_map(GroupFace::listed_at)
+                    .collect();
+                #[cfg(not(feature = "group"))]
+                let groups = Vec::<core::net::SocketAddr>::new();
+                (listening, groups)
             });
-        crate::advertised::Advertised::of(listening.into_iter()).remote
+        let mut locators = crate::advertised::Advertised::of(listening.into_iter()).remote;
+        locators.extend(groups.into_iter().map(|at| format!("udp/{at}")));
+        locators
     }
 
     #[cfg(feature = "connectivity")]
