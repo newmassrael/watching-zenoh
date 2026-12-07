@@ -5442,6 +5442,56 @@ mod facts_lock {
             "CONTROL: a router is told the declared form, so the role was read"
         );
     }
+
+    /// On a link of the `shared` form to a peer that is no router, a key the dictionary holds is
+    /// neither declared nor retracted on the wire; a key outside it is both, the CONTROL that the
+    /// link writes declarations at all; and a router is declared and retracted the dictionary's
+    /// key too. Turned red by a declaration or a retraction of a dictionary key written to a peer
+    /// that holds the dictionary, or by one withheld from a router.
+    #[cfg(all(
+        feature = "shared-key-ids",
+        feature = "declare-keyexpr",
+        feature = "declare-undeclare"
+    ))]
+    #[test]
+    fn a_shared_link_declares_and_retracts_no_key_of_the_dictionary() {
+        use crate::policy::KeyWireForm;
+        use crate::shared_key_ids::{KeyIds, LinkKeys};
+        use core::sync::atomic::Ordering;
+        let ids = alloc::sync::Arc::new(KeyIds::new([(40, "lab/rig")]).expect("valid"));
+        let (actions, link) = bundle();
+        actions.enter_established();
+        actions.install_link_keys(LinkKeys::new(Some(ids.clone()), KeyWireForm::Shared, 1));
+        let written = || link.written.load(Ordering::SeqCst);
+
+        let before = written();
+        assert_eq!(actions.send_declare_keyexpr(3, "lab/rig"), Ok(()));
+        assert_eq!(actions.resend_declare_keyexpr(3, "lab/rig"), Ok(()));
+        assert_eq!(written(), before, "the dictionary's key is not declared");
+        assert_eq!(actions.send_declare_keyexpr(4, "lab/mark"), Ok(()));
+        assert!(written() > before, "CONTROL: a key outside it is declared");
+
+        let before = written();
+        actions.send_undeclare_kexpr(3);
+        assert_eq!(written(), before, "nor retracted");
+        actions.send_undeclare_kexpr(4);
+        assert!(written() > before, "CONTROL: a key outside it is retracted");
+
+        let (actions, link) = bundle();
+        actions.enter_established();
+        actions.install_link_keys(LinkKeys::new(Some(ids), KeyWireForm::Shared, 1));
+        actions.fact_peer_whatami(|slot| *slot = Some(crate::WhatAmI::Router.to_wire()));
+        let written = || link.written.load(Ordering::SeqCst);
+        let before = written();
+        assert_eq!(actions.send_declare_keyexpr(3, "lab/rig"), Ok(()));
+        assert!(
+            written() > before,
+            "a router is declared the dictionary's key"
+        );
+        let before = written();
+        actions.send_undeclare_kexpr(3);
+        assert!(written() > before, "and told it went");
+    }
 }
 
 /// The send budget is the least of the session's own advertisement, the link's bound and the

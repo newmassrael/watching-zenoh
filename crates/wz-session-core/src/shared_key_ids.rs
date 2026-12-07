@@ -1197,6 +1197,9 @@ pub struct LinkKeys {
     /// gives way to the newest, so a peer cannot grow the table. The peer's queries, not this
     /// node's, so a limit of its own and not `MAX_PENDING_QUERIES`.
     noted_requests: usize,
+    /// The ids of this node's declarations the link was not sent
+    /// ([`Self::withholds_declaration`]), whose retractions it is not sent either.
+    withheld: Vec<ExprId>,
 }
 
 impl LinkKeys {
@@ -1210,6 +1213,39 @@ impl LinkKeys {
             form,
             requests: Vec::new(),
             noted_requests: noted_requests.max(1),
+            withheld: Vec::new(),
+        }
+    }
+
+    /// Whether this node's declaration of `key` as `id` is withheld from the link, to a peer
+    /// that `peer_is_router` says it announced itself as: under `shared`, to a peer that is no
+    /// router, a key the dictionary holds is named by the dictionary alone, which both ends hold,
+    /// so a declaration of it would name nothing the link sends. Kept when withheld, so its
+    /// retraction is withheld too ([`Self::withholds_retraction`]). A key the dictionary does not
+    /// hold, another form and a router are declared as upstream declares.
+    pub fn withholds_declaration(&mut self, id: ExprId, key: &str, peer_is_router: bool) -> bool {
+        let by_dictionary = self.form == KeyWireForm::Shared
+            && !peer_is_router
+            && self
+                .ids
+                .as_deref()
+                .is_some_and(|ids| ids.id_of(key).is_some());
+        if by_dictionary && !self.withheld.contains(&id) {
+            self.withheld.push(id);
+        }
+        by_dictionary
+    }
+
+    /// Whether the retraction of this node's declaration `id` is withheld from the link: its
+    /// declaration was ([`Self::withholds_declaration`]). Forgotten as it is answered, so an id
+    /// a later declaration takes again is judged by that declaration.
+    pub fn withholds_retraction(&mut self, id: ExprId) -> bool {
+        match self.withheld.iter().position(|held| *held == id) {
+            Some(at) => {
+                self.withheld.swap_remove(at);
+                true
+            }
+            None => false,
         }
     }
 
@@ -1959,6 +1995,47 @@ mod link_keys_tests {
         assert_eq!(literal.key_wire("lab/rig/alpha", false), KeyWire::Literal);
         let declared = LinkKeys::new(Some(dictionary()), KeyWireForm::Declared, NOTED);
         assert_eq!(declared.key_wire("lab/rig/alpha", false), KeyWire::Declared);
+    }
+
+    /// Under `shared`, to a peer that is no router, the declaration of a key the dictionary holds
+    /// is withheld, and so is its retraction, once; a key outside the dictionary, a router, and the
+    /// declared and literal forms are declared. Turned red by a key outside the dictionary
+    /// withheld, by a router or another form withheld, or by a retraction withheld that was
+    /// declared.
+    #[test]
+    fn only_a_dictionary_keys_declaration_on_a_shared_link_to_no_router_is_withheld() {
+        let mut shared = LinkKeys::new(Some(dictionary()), KeyWireForm::Shared, NOTED);
+        assert!(shared.withholds_declaration(3, "lab/rig/alpha", false));
+        assert!(
+            !shared.withholds_declaration(4, "lab/mark", false),
+            "a key outside the dictionary is declared"
+        );
+        assert!(
+            !shared.withholds_declaration(5, "lab/rig/alpha/x", false),
+            "a key the dictionary covers a prefix of is declared"
+        );
+        assert!(
+            !shared.withholds_declaration(6, "lab/rig", true),
+            "a router is declared every key"
+        );
+        assert!(
+            shared.withholds_retraction(3),
+            "the withheld one's retraction"
+        );
+        assert!(
+            !shared.withholds_retraction(3),
+            "answered once: the id is judged anew by its next declaration"
+        );
+        for declared in [4, 5, 6, 9] {
+            assert!(!shared.withholds_retraction(declared), "id {declared}");
+        }
+        for form in [KeyWireForm::Declared, KeyWireForm::Literal] {
+            let mut other = LinkKeys::new(Some(dictionary()), form, NOTED);
+            assert!(!other.withholds_declaration(3, "lab/rig/alpha", false));
+            assert!(!other.withholds_retraction(3));
+        }
+        let mut without = LinkKeys::new(None, KeyWireForm::Declared, NOTED);
+        assert!(!without.withholds_declaration(3, "lab/rig/alpha", false));
     }
 
     #[test]

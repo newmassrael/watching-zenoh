@@ -14175,6 +14175,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<(), SendDeclareError> {
         #[cfg(feature = "declare-keyexpr")]
         {
+            // A key the link names by the shared dictionary needs no declaration: nothing is sent,
+            // recorded or kept for a replay, and its retraction is withheld alike.
+            #[cfg(feature = "shared-key-ids")]
+            if mapping_id != 0 && self.withholds_declaration(mapping_id, suffix) {
+                return Ok(());
+            }
             // A4 — record for post-reconnect replay (pico `_z_cache_declaration` on
             // `_Z_RES_OK`) and send, as one step: a declaration made while a paced replay is
             // running is replayed in its turn and not sent ahead of what it depends on.
@@ -14230,6 +14236,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ) -> Result<(), SendDeclareError> {
         #[cfg(feature = "declare-keyexpr")]
         {
+            #[cfg(feature = "shared-key-ids")]
+            if mapping_id != 0 && self.withholds_declaration(mapping_id, suffix) {
+                return Ok(());
+            }
             self.emit_declare_keyexpr(mapping_id, suffix)
         }
         #[cfg(not(feature = "declare-keyexpr"))]
@@ -14237,6 +14247,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             let _ = (mapping_id, suffix);
             Err(SendDeclareError::FeatureDisabled)
         }
+    }
+
+    /// Whether the declaration of `key` as `mapping_id` is withheld from this link
+    /// ([`crate::shared_key_ids::LinkKeys::withholds_declaration`]), the peer's role read in the
+    /// hold that reads the link's keys, as [`Self::key_wire_on_link`] reads it.
+    #[cfg(all(feature = "declare-keyexpr", feature = "shared-key-ids"))]
+    fn withholds_declaration(&self, mapping_id: crate::wire_id::ExprId, key: &str) -> bool {
+        self.with_facts(|facts| {
+            let to_router = facts.handshake.peer_whatami == Some(0);
+            facts
+                .link_keys
+                .withholds_declaration(mapping_id, key, to_router)
+        })
     }
 
     /// The frame of a keyexpr declaration, gated and dispatched — the part
@@ -15256,6 +15279,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn send_undeclare_kexpr(&self, mapping_id: crate::wire_id::ExprId) {
         #[cfg(all(feature = "declare-keyexpr", feature = "declare-undeclare"))]
         {
+            // A declaration the link was never sent is not retracted on it.
+            #[cfg(feature = "shared-key-ids")]
+            if self.with_facts(|facts| facts.link_keys.withholds_retraction(mapping_id)) {
+                return;
+            }
             // The id is an `ExprId`, as zenoh's `UndeclareKeyExpr { id }` and
             // pico's `uint16_t _id` are, so every id this takes fits the wire.
             // A4 — drop the matching replay entry (pico `_z_prune_declaration` undeclare-filter

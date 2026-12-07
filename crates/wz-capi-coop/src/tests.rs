@@ -418,12 +418,12 @@ struct Seen {
     /// (the direct read's tests read it).
     undeclared_subscribers: Vec<u64>,
     /// The id of each key expression the router was declared, in the order the declarations
-    /// arrived (the link sets' tests read it).
-    #[cfg(feature = "link-sets")]
+    /// arrived (the link sets' and the shared key ids' tests read it).
+    #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
     keyexprs: Vec<u64>,
     /// The id of each key expression the router was told went, in the order the retractions
     /// arrived.
-    #[cfg(feature = "link-sets")]
+    #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
     undeclared_keyexprs: Vec<u64>,
     interests: usize,
     /// The Interest each subscriber declaration that answers one names, in the order they arrived.
@@ -900,9 +900,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             }
                             wz_codecs::declare::DeclareViewVariant::CodecZenohDeclKexpr(key) => {
                                 seen.declared_kinds.push("keyexpr");
-                                #[cfg(feature = "link-sets")]
+                                #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
                                 seen.keyexprs.push(key.id);
-                                #[cfg(not(feature = "link-sets"))]
+                                #[cfg(not(any(
+                                    feature = "link-sets",
+                                    feature = "shared-key-ids"
+                                )))]
                                 let _ = key;
                             }
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclSubscriber(
@@ -910,7 +913,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             ) => {
                                 seen.undeclared_subscribers.push(gone.id);
                             }
-                            #[cfg(feature = "link-sets")]
+                            #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclKexpr(gone) => {
                                 seen.undeclared_keyexprs.push(gone.id);
                             }
