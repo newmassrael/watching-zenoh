@@ -321,33 +321,37 @@ key (`windows-sys` `Wdk_Storage_FileSystem`, ntdll). Win32 wraps no form of it. 
 it, and what one does with an operation standing at the move, are not read from a document here: the design moves a socket only with nothing standing on it, and W10a's
 tests read the call's behaviour on pc3-win before anything relies on it.
 
-- **The set.** `WindowsWaits::ready_set` makes a port of the set's own (`posted::Port`), with the
-  session's port beside it to give sockets back to, after a probe once a process that moves a fresh
-  datagram socket between two ports: a system that refuses it gets no set, and the team keeps
-  today's form. `ReadySet::wake` posts the set's wake packet; `ReadySet::wait` is the port's
+- **The set.** `WindowsWaits::ready_set` makes a set over a port of the process's owners
+  (`posted::OWNERS`, each port made the first time a set takes its place and kept for the process's
+  life), after a probe once a process that moves a fresh datagram socket between two ports: a
+  system that refuses it gets no set, and the team keeps today's form. The pool keeps an owner's
+  set for the process's life and gives it faces of any session (`engine/owners.rs`), so one set
+  holds sockets of many sessions' ports, each moved from its own session's port and back to it.
+  `LinkWaits::makes_ready_sets` tells true exactly there, without taking a place. `ReadySet::wake` posts the set's wake packet; `ReadySet::wait` is the port's
   dequeue (`Port::wait_for`), answering the keys of the held sockets the dequeue or a read left
   ready, so readiness stays level as on the session's port.
-- **The move.** `ReadySet::hold` is called by the seat with the face's read slot held
-  (`CoopEngine::give_owner`), so no read of the link runs beside it. The socket's standing
+- **The move.** `ReadySet::hold` is called as a face is given (`CoopEngine::give_owner`) and as an
+  owner takes a stuck owner's face (`OwnerPool::take_stuck`), with no read of the link beside it. The socket's standing
   operation is settled on the port it leaves: cancelled, and waited for as a drop waits
   (`Cell::settle`, dequeuing that port); a receive that completed first keeps its bytes as the
   completed receive the next read takes, and its packet's landing is carried to the new port. The
   association is then replaced (key: the socket, as on the session's port), the socket's port
   switched (`Cell::port`, once-set today, becomes a lock's), and the socket marked on the new port,
   so the owner's first wait answers it and its first read posts the next receive there.
-  `ReadySet::let_go` is the same move back to the session's port, made by the owner as a face leaves
-  it (`CoopEngine::leave_owned`) and by the stop for a face given to an owner that ended before it
-  took it (`CoopEngine::back_unowned`); every owned face goes back before a run's sets are dropped.
+  `ReadySet::let_go` is the same move back to the socket's session's port, made only from the set's
+  own port: the pool takes a stuck owner's face by holding it in the taker's set before the stuck
+  one's lets go of it, so a let-go that finds the socket on another owner's port leaves it there. A
+  lock of the socket's cell keeps two moves of one socket apart.
   A replace the system refuses answers `false`, and the face stays with the seat, as a set that
   refused a link leaves it today.
 - **Room.** A held link that asks for room (`hold(.., room: true)`) bounds the set's wait at a look,
   as the session's port bounds such a wait (W8 is what removes the look).
-- **What it touches.** `crates/wz-runtime-posix/src/windows/posted.rs` (the move, the swappable
-  port), `windows/completion.rs` (the replace), `windows/mod.rs` (`ready_set`). Of `wz-capi-coop`
-  only the stop's order: its sets are let go of before the faces given to an owner that ended
-  untaken go back to the seat (`CoopEngine::stop_reader`), so a set's drop moves their sockets home
-  before the seat reads them. The cfg `wz_owners` is the build's, and a stack that makes sets is
-  what turns the owners form on (`CoopEngine::owner_sets`). Behind `wz-runtime-posix`'s feature `owner-ports`,
+- **What it touches.** `crates/wz-runtime-posix/src/windows/posted.rs` (the move, the owners'
+  ports), `windows/completion.rs` (the replace), `windows/mod.rs` (`ready_set`,
+  `makes_ready_sets`). Nothing of `wz-capi-coop`: a stop takes its faces back from the pool before
+  it returns (`CoopEngine::reclaim_owned`), each let go of by its owner's set, which moves its
+  socket home. The cfg `wz_owners` is the build's, and a stack that makes sets is what turns the
+  owners form on (`CoopEngine::makes_owner_sets`). Behind `wz-runtime-posix`'s feature `owner-ports`,
   which the presets with `read-team` turn on (`wz-zenoh`'s cooperative engine, `wz-capi-c`'s), so
   the zenoh-pico preset's library imports no ntdll call and keeps one port a session.
 - **Measured by.** On pc3-win, at the commit before W10b and at W10b, each run five times:
