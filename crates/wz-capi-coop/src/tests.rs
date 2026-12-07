@@ -6333,11 +6333,7 @@ fn the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_lock
             target_has_atomic = "8",
             target_has_atomic = "64"
         ));
-    let face_joins = cfg!(all(
-        feature = "transport-multilink",
-        feature = "listen",
-        not(feature = "router")
-    ));
+    let face_joins = cfg!(all(feature = "transport-multilink", feature = "listen"));
     assert_eq!(cfg!(wz_face_joins), face_joins);
     let one_lock = cfg!(feature = "threads") && !face_locks;
     assert_eq!(cfg!(wz_one_lock), one_lock);
