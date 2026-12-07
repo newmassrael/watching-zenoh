@@ -2412,8 +2412,8 @@ def cmd_selftest() -> int:
     import engine_swap_perf_gate as esg
     import kit_compare
 
-    table_text = ENGINE_SWAP_TABLE.read_text(encoding="utf-8")
-    table = esg.parse_table(table_text)
+    swap_text = ENGINE_SWAP_TABLE.read_text(encoding="utf-8")
+    table = esg.parse_table(swap_text)
 
     def spec_of(row: dict) -> dict:
         return {k: v for k, v in row.items() if k not in esg.CELL_FIGURES}
@@ -2441,7 +2441,7 @@ def cmd_selftest() -> int:
                                         for arm, v in (("U", 4.0), ("U", 5.0), ("W", 2.0), ("W", 2.5))],
                                        "run-2", table)
     scaled = scaled_cells["swaps"]["router"].get("core-scaling-2-cores", {})
-    filled = esg.parse_table(esg.fill_table(table_text, scaled_cells))
+    filled = esg.parse_table(esg.fill_table(swap_text, scaled_cells))
     expect("--fill takes the engine cells as they are written, a cell's loses mark kept, and the "
            "gate reads the cell",
            "loses" in scaled and scaled["loses"] == table["swaps"]["router"]["cells"]["core-scaling-2-cores"]["loses"]
