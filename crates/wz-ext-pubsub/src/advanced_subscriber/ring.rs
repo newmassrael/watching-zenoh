@@ -170,6 +170,8 @@ fn span_of(bytes: &[u8], at: usize, len: usize) -> Option<&[u8]> {
 
 /// Copy `run` to `at` of `bytes`, one slice or walked across its lender's memory, and answer
 /// the offset after it: whole where it lies whole in them, and nothing of it where it does not.
+// Out of line: each byte string and identity of a record is written through this one body.
+#[inline(never)]
 fn put(bytes: &mut [u8], at: usize, run: RunRef<'_>) -> usize {
     let len = run.len();
     if let Some(place) = bytes.get_mut(at..).and_then(|rest| rest.get_mut(..len)) {
