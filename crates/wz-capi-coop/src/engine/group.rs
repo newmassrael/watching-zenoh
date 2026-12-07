@@ -42,6 +42,7 @@ use wz_runtime_coop::CoopRuntime;
 use wz_session_core::bounded::{Arena, LendRefused, Lent};
 use wz_session_core::bounded::{BoundedVec, KeyBacking};
 use wz_session_core::caps;
+use wz_session_core::declare_ext_qos::DeclareForm;
 use wz_session_core::driver_loop::IterationEvent;
 use wz_session_core::interest_build::InterestKinds;
 use wz_session_core::lent_control::{declare_kexpr, interest_exact, interest_final};
@@ -58,6 +59,7 @@ use wz_session_core::multicast_tx::{
     multicast_tx_interest, multicast_tx_publication, GroupDeclare,
 };
 use wz_session_core::placed::PlacedRef;
+use wz_session_core::policy::DeclareQosExt;
 use wz_session_core::qos::Priority;
 #[cfg(feature = "queryable")]
 use wz_session_core::response_sink::ResponseSink;
@@ -1246,6 +1248,15 @@ pub(super) struct GroupFace<
     /// send place, where the read steps the group's session itself: the transmit state is reached
     /// only through that place, which owns the join's send part (`GroupPump::seat`).
     counts: InRow<GroupTxCounts<super::LinkRuntime<C, K>>>,
+    /// The form the group's session writes a Declare in, which [`Self::reply_stage`] frames an
+    /// owned reply by; held where that is compiled.
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "app-transport",
+        feature = "transport-stats"
+    ))]
+    declare_form: DeclareForm,
     /// The counters the group's sends and receives are counted into (`transport-stats`), atomics
     /// read with no hold of the row's send place.
     #[cfg(feature = "transport-stats")]
@@ -1459,6 +1470,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
         // task); a group is joined under the session's lock with no step of it under way, so no
         // reference made through a handle of the join before is live.
         // The members the join's table may hold, which its cells keep as many of.
+        let declare_form = params.policy.declare_qos_ext();
         let members = members_config.member_cap::<crate::PeerGrowth>(GROUP_MEMBERS);
         let (link, tx, shared) = unsafe {
             slot.row().place(
@@ -1503,18 +1515,23 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
             stats,
         );
         let counts = tx.part(Stage::<L, C>::counts);
-        let replies = RowReplies { slot, counts };
+        let replies = RowReplies {
+            slot,
+            counts,
+            form: DeclareForm::of(declare_form),
+        };
         let join = GroupJoinPart {
             reads: GroupReads {
                 slot,
                 answering: Answering {
                     row,
                     told: declarations,
+                    form: DeclareForm::of(declare_form),
                 },
             },
             records: FaceRecords {
                 face,
-                actions: MulticastReplySink::new(replies),
+                actions: MulticastReplySink::new(replies, declare_form),
                 #[cfg(feature = "queryable")]
                 plane,
                 #[cfg(feature = "queryable")]
@@ -1574,8 +1591,15 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
             #[cfg(feature = "queryable")]
             generation,
             #[cfg(feature = "queryable")]
-            replies: MulticastReplySink::new(replies),
+            replies: MulticastReplySink::new(replies, declare_form),
             counts,
+            #[cfg(all(
+                test,
+                feature = "std",
+                feature = "app-transport",
+                feature = "transport-stats"
+            ))]
+            declare_form: DeclareForm::of(declare_form),
             #[cfg(feature = "transport-stats")]
             stats,
             waiting: None,
@@ -1704,6 +1728,7 @@ impl<
         RowReplies {
             slot: self.slot,
             counts: self.counts,
+            form: self.declare_form,
         }
     }
 
@@ -1798,7 +1823,7 @@ impl<
             true,
             parts.query.qos.priority(),
         );
-        match with_send(&send, |message| push.push(&message)) {
+        match with_send(&send, push.declare_form(), |message| push.push(&message)) {
             Some(PushOutcome::Pushed) => {
                 reservation.commit();
                 true
@@ -2315,7 +2340,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         let send = OwnedSend::publication(push, put.reliable, put.priority);
         // A Push the group dropped for want of room is answered as one of bytes is, the reference
         // given back with the reservation.
-        match with_send(&send, |message| self.push(&message)) {
+        match with_send(&send, self.stage.declare_form(), |message| {
+            self.push(&message)
+        }) {
             Some(PushOutcome::Pushed) => {
                 reservation.commit();
                 Ok(0)
@@ -2428,6 +2455,10 @@ pub(super) trait GroupPush {
     /// the message hands it over at its flush.
     fn push(&self, message: &OutboundMessage<'_>) -> PushOutcome;
 
+    /// The form the group's session writes its Declares in and reads an unstamped one by
+    /// (`GroupTxCore::declare_form`).
+    fn declare_form(&self) -> DeclareQosExt;
+
     /// Whether the group is one of shared memory, which a query whose value lies in a buffer of
     /// shared memory is sent the descriptor of (`GroupFace::ask_shm`); a put reads its group's own
     /// mark where it is sent (`GroupTx::publish_shm`).
@@ -2455,6 +2486,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         self.stage.push_encoded(message)
     }
 
+    fn declare_form(&self) -> DeclareQosExt {
+        self.stage.declare_form()
+    }
+
     #[cfg(all(feature = "transport-shm", feature = "query"))]
     fn is_shm(&self) -> bool {
         self.shm
@@ -2462,7 +2497,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     #[cfg(feature = "queryable")]
     fn answer(&self, f: &mut dyn FnMut(&dyn ResponseSink)) {
-        f(&MulticastReplySink::new(StageReplies(self)));
+        f(&MulticastReplySink::new(
+            StageReplies(self),
+            self.stage.declare_form(),
+        ));
     }
 
     #[cfg(wz_finals_kept)]
@@ -3781,6 +3819,9 @@ pub(super) struct RowReplies<
     slot: SlotRef<K, C, G, Abi>,
     /// What the join's transmit state counts, where a reply the held place refused is counted.
     counts: InRow<GroupTxCounts<super::LinkRuntime<C, K>>>,
+    /// The form the group's session writes a Declare in, which an owned reply is framed by before
+    /// the row's send place is tried: a send no framing carries is neither tried nor counted.
+    form: DeclareForm,
 }
 
 impl<K: ?Sized + DynSink, C: ClockSource, G: SplitGroup, Abi: EngineCallbacks> Clone
@@ -3824,7 +3865,7 @@ impl<
     > MulticastReplyEnqueue for RowReplies<K, C, G, Abi>
 {
     fn enqueue(&self, send: OwnedSend) {
-        let _ = with_send(&send, |message| self.admit(&message));
+        let _ = with_send(&send, self.form.get(), |message| self.admit(&message));
     }
 
     // Out of line: tried through the row's send place, the reply is written by the one body
@@ -3848,6 +3889,9 @@ impl<
 pub(super) struct Answering {
     pub(super) row: usize,
     pub(super) told: GroupDeclarations,
+    /// The form the group's session writes its Declares in, which each declaration of the answer
+    /// is written in: no byte in a build of one form.
+    pub(super) form: DeclareForm,
 }
 
 /// Ask the group by `interest_id` for its members' declarations of `kinds` on `key`: the ones
@@ -3895,16 +3939,19 @@ fn ask<P: GroupPush + ?Sized>(
 /// the end of an Interest it was not asked (one asked before this join of the group) has
 /// nothing to end.
 fn tell_group<P: GroupPush + ?Sized>(told: GroupDeclarations, push: &P, change: &Delta<'_>) {
+    let declare_form = push.declare_form();
     match *change {
         Delta::Keyexpr(id, keyexpr) => {
             let Some(declared) = core::num::NonZero::new(id) else {
                 return;
             };
             // A keyexpr the wire cannot carry is not sent.
-            if !told.declares_keyexprs() || declare_kexpr(declared, keyexpr).is_err() {
+            if !told.declares_keyexprs() || declare_kexpr(declare_form, declared, keyexpr).is_err()
+            {
                 return;
             }
             multicast_tx_declaration(
+                declare_form,
                 GroupDeclare::Keyexpr {
                     mapping_id: declared,
                     keyexpr,
@@ -3914,6 +3961,7 @@ fn tell_group<P: GroupPush + ?Sized>(told: GroupDeclarations, push: &P, change: 
         }
         Delta::KeyexprGone(id) if told.declares_keyexprs() => {
             multicast_tx_declaration(
+                declare_form,
                 GroupDeclare::UndeclareKeyexpr { mapping_id: id },
                 |message| push.push(message),
             );
@@ -3932,7 +3980,9 @@ fn tell_group<P: GroupPush + ?Sized>(told: GroupDeclarations, push: &P, change: 
             let wire = key.wire();
             let key = told.names(key.text(), (wire.id(), wire.suffix()));
             let _ =
-                multicast_tx_group_announcement(what, announced, key, |message| push.push(message));
+                multicast_tx_group_announcement(declare_form, what, announced, key, |message| {
+                    push.push(message)
+                });
         }
         #[cfg(feature = "liveliness")]
         Delta::Ask {
@@ -3995,8 +4045,9 @@ fn tell_group<P: GroupPush + ?Sized>(told: GroupDeclarations, push: &P, change: 
                 ),
             };
             let key = told.names(gone.key, named);
-            let _ =
-                multicast_tx_group_retraction(what, announced, key, |message| push.push(message));
+            let _ = multicast_tx_group_retraction(declare_form, what, announced, key, |message| {
+                push.push(message)
+            });
         }
         _ => {}
     }

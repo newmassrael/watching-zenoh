@@ -40,12 +40,13 @@
 //! extent is never taken from the length field.
 
 use alloc::borrow::Cow;
-use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
 use wz_session_core::json5::Json5Value;
+use wz_session_core::text_out::{show, PieceOut, Pieces};
+use wz_session_core::{put_pieces, sentence};
 
 use crate::e2e_crc::Digest;
 use crate::e2e_profile::{child, read_json, Cover, DocError, Field, Part, Pointer, Profile};
@@ -212,27 +213,41 @@ pub enum BuildError {
     },
 }
 
-impl core::fmt::Display for BuildError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Pieces for BuildError {
+    fn put_to(&self, out: &mut dyn PieceOut) {
         match self {
-            Self::Values(e) => write!(f, "{e}"),
+            Self::Values(e) => put_pieces!(out, e),
             Self::PayloadTooLong {
                 payload_bytes,
                 length,
                 field,
                 field_bytes,
                 max,
-            } => write!(
-                f,
-                "a body of {payload_bytes} bytes makes the length {length}, which does not \
-                 fit the {field_bytes}-byte length field `{field}` (largest {max})"
+            } => put_pieces!(
+                out,
+                "a body of ",
+                payload_bytes,
+                " bytes makes the length ",
+                length,
+                ", which does not \
+                 fit the ",
+                field_bytes,
+                "-byte length field `",
+                field,
+                "` (largest ",
+                max,
+                ")"
             ),
             Self::PayloadShorterThanOffset {
                 payload_bytes,
                 header_offset,
-            } => write!(
-                f,
-                "a body of {payload_bytes} bytes is shorter than the {header_offset} bytes the \
+            } => put_pieces!(
+                out,
+                "a body of ",
+                payload_bytes,
+                " bytes is shorter than the ",
+                header_offset,
+                " bytes the \
                  profile places before the header"
             ),
             Self::FrameSize {
@@ -240,18 +255,26 @@ impl core::fmt::Display for BuildError {
                 min_bytes,
                 max_bytes,
             } => {
-                write!(
-                    f,
-                    "a frame of {frame_bytes} bytes is outside the profile's frame"
-                )?;
+                put_pieces!(
+                    out,
+                    "a frame of ",
+                    frame_bytes,
+                    " bytes is outside the profile's frame"
+                );
                 match (min_bytes, max_bytes) {
-                    (Some(min), Some(max)) => write!(f, " of {min} to {max} bytes"),
-                    (Some(min), None) => write!(f, " of at least {min} bytes"),
-                    (None, Some(max)) => write!(f, " of at most {max} bytes"),
-                    (None, None) => Ok(()),
+                    (Some(min), Some(max)) => put_pieces!(out, " of ", min, " to ", max, " bytes"),
+                    (Some(min), None) => put_pieces!(out, " of at least ", min, " bytes"),
+                    (None, Some(max)) => put_pieces!(out, " of at most ", max, " bytes"),
+                    (None, None) => {}
                 }
             }
         }
+    }
+}
+
+impl core::fmt::Display for BuildError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        show(self, f)
     }
 }
 
@@ -277,23 +300,37 @@ pub enum OpenError {
     },
 }
 
-impl core::fmt::Display for OpenError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Pieces for OpenError {
+    fn put_to(&self, out: &mut dyn PieceOut) {
         match self {
-            Self::ShortFrame { have, need } => write!(
-                f,
-                "the frame is {have} bytes and the header alone is {need}"
+            Self::ShortFrame { have, need } => put_pieces!(
+                out,
+                "the frame is ",
+                have,
+                " bytes and the header alone is ",
+                need
             ),
             Self::ShortOfHeaderEnd {
                 have,
                 header_offset,
                 need,
-            } => write!(
-                f,
-                "the frame is {have} bytes and its header, after {header_offset} bytes of the \
-                 body, ends at byte {need}"
+            } => put_pieces!(
+                out,
+                "the frame is ",
+                have,
+                " bytes and its header, after ",
+                header_offset,
+                " bytes of the \
+                 body, ends at byte ",
+                need
             ),
         }
+    }
+}
+
+impl core::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        show(self, f)
     }
 }
 
@@ -444,7 +481,13 @@ fn address_for(address: Option<u64>, what: &str) -> Result<u64, BuildError> {
     address.ok_or_else(|| {
         invalid(
             String::new(),
-            format!("no `{ADDRESS}` is stated, and {what} is derived from it"),
+            sentence![
+                "no `",
+                ADDRESS,
+                "` is stated, and ",
+                what,
+                " is derived from it"
+            ],
         )
     })
 }
@@ -464,13 +507,16 @@ fn resolve(
         if supplied.is_some() {
             return Err(invalid(
                 path(),
-                format!(
-                    "the field `{}` is derived from `{ADDRESS}`: leave it out",
-                    field.name
-                ),
+                sentence![
+                    "the field `",
+                    field.name,
+                    "` is derived from `",
+                    ADDRESS,
+                    "`: leave it out"
+                ],
             ));
         }
-        let address = address_for(address, &format!("the field `{}`", field.name))?;
+        let address = address_for(address, &sentence!["the field `", field.name, "`"])?;
         return Ok((derive.apply(address), Vec::new()));
     }
     let all_derived = !field.parts.is_empty() && field.parts.iter().all(|p| p.derive.is_some());
@@ -481,7 +527,7 @@ fn resolve(
         None => {
             return Err(invalid(
                 String::new(),
-                format!("no value for the field `{}`", field.name),
+                sentence!["no value for the field `", field.name, "`"],
             ))
         }
     };
@@ -491,11 +537,12 @@ fn resolve(
                 let names: Vec<&str> = field.parts.iter().map(|p| p.name.as_str()).collect();
                 return Err(invalid(
                     path(),
-                    format!(
-                        "the field `{}` is split into parts: supply an object with {}",
+                    sentence![
+                        "the field `",
                         field.name,
+                        "` is split into parts: supply an object with ",
                         names.join(", ")
-                    ),
+                    ],
                 ));
             }
             if let Some(why) = field_value_refused(field, *value) {
@@ -507,29 +554,40 @@ fn resolve(
             if field.parts.is_empty() {
                 return Err(invalid(
                     path(),
-                    format!("the field `{}` is not split: supply a number", field.name),
+                    sentence!["the field `", field.name, "` is not split: supply a number"],
                 ));
             }
             for (i, (name, _)) in given.iter().enumerate() {
                 let Some(part) = field.parts.iter().find(|p| &p.name == name) else {
                     return Err(invalid(
                         child(&path(), name),
-                        format!("the field `{}` has no part called `{name}`", field.name),
+                        sentence![
+                            "the field `",
+                            field.name,
+                            "` has no part called `",
+                            name,
+                            "`"
+                        ],
                     ));
                 };
                 if given[..i].iter().any(|(earlier, _)| earlier == name) {
                     return Err(invalid(
                         child(&path(), name),
-                        format!("the part `{name}` is supplied twice"),
+                        sentence!["the part `", name, "` is supplied twice"],
                     ));
                 }
                 if part.derive.is_some() {
                     return Err(invalid(
                         child(&path(), name),
-                        format!(
-                            "the part `{name}` of `{}` is derived from `{ADDRESS}`: leave it out",
-                            field.name
-                        ),
+                        sentence![
+                            "the part `",
+                            name,
+                            "` of `",
+                            field.name,
+                            "` is derived from `",
+                            ADDRESS,
+                            "`: leave it out"
+                        ],
                     ));
                 }
             }
@@ -537,7 +595,7 @@ fn resolve(
             let mut out = Vec::with_capacity(field.parts.len());
             for part in &field.parts {
                 if let Some(derive) = &part.derive {
-                    let what = format!("the part `{}` of `{}`", part.name, field.name);
+                    let what = sentence!["the part `", part.name, "` of `", field.name, "`"];
                     let v = derive.apply(address_for(address, &what)?);
                     value |= v << part.lsb;
                     out.push(v);
@@ -546,7 +604,13 @@ fn resolve(
                 let Some((_, v)) = given.iter().find(|(n, _)| n == &part.name) else {
                     return Err(invalid(
                         path(),
-                        format!("no value for the part `{}` of `{}`", part.name, field.name),
+                        sentence![
+                            "no value for the part `",
+                            part.name,
+                            "` of `",
+                            field.name,
+                            "`"
+                        ],
                     ));
                 };
                 if let Some(why) = part_value_refused(field, part, *v) {
@@ -572,10 +636,11 @@ pub fn logical_value(profile: &Profile, index: usize, values: &Values) -> Result
     if index == profile.crc().field || index == profile.length().field {
         return Err(invalid(
             child("", &field.name),
-            format!(
-                "the field `{}` is computed: it has no value to expect",
-                field.name
-            ),
+            sentence![
+                "the field `",
+                field.name,
+                "` is computed: it has no value to expect"
+            ],
         ));
     }
     resolve(profile, index, values.get(&field.name), values.address).map(|(value, _)| value)
@@ -601,10 +666,11 @@ pub(crate) fn part_value(
         Some(Supplied::Whole(_)) => {
             return Err(invalid(
                 path(),
-                format!(
-                    "the field `{}` is split into parts: supply an object",
-                    field.name
-                ),
+                sentence![
+                    "the field `",
+                    field.name,
+                    "` is split into parts: supply an object"
+                ],
             ))
         }
         None => &[],
@@ -613,36 +679,50 @@ pub(crate) fn part_value(
         let Some(stated) = field.parts.iter().find(|p| &p.name == name) else {
             return Err(invalid(
                 child(&path(), name),
-                format!("the field `{}` has no part called `{name}`", field.name),
+                sentence![
+                    "the field `",
+                    field.name,
+                    "` has no part called `",
+                    name,
+                    "`"
+                ],
             ));
         };
         if given[..i].iter().any(|(earlier, _)| earlier == name) {
             return Err(invalid(
                 child(&path(), name),
-                format!("the part `{name}` is supplied twice"),
+                sentence!["the part `", name, "` is supplied twice"],
             ));
         }
         if stated.derive.is_some() {
             return Err(invalid(
                 child(&path(), name),
-                format!(
-                    "the part `{name}` of `{}` is derived from `{ADDRESS}`: leave it out",
-                    field.name
-                ),
+                sentence![
+                    "the part `",
+                    name,
+                    "` of `",
+                    field.name,
+                    "` is derived from `",
+                    ADDRESS,
+                    "`: leave it out"
+                ],
             ));
         }
     }
     if let Some(derive) = &wanted.derive {
-        let what = format!("the part `{}` of `{}`", wanted.name, field.name);
+        let what = sentence!["the part `", wanted.name, "` of `", field.name, "`"];
         return Ok(derive.apply(address_for(values.address, &what)?));
     }
     let Some((_, value)) = given.iter().find(|(name, _)| name == &wanted.name) else {
         return Err(invalid(
             path(),
-            format!(
-                "no value for the part `{}` of `{}`",
-                wanted.name, field.name
-            ),
+            sentence![
+                "no value for the part `",
+                wanted.name,
+                "` of `",
+                field.name,
+                "`"
+            ],
         ));
     };
     if let Some(why) = part_value_refused(field, wanted, *value) {
@@ -655,17 +735,24 @@ pub(crate) fn part_value(
 /// field's bytes, or it is above the field's `max`.
 fn field_value_refused(field: &Field, value: u64) -> Option<String> {
     if value > field.max_value() {
-        return Some(format!(
-            "{value} does not fit the {}-byte field `{}`",
-            field.bytes, field.name
-        ));
+        return Some(sentence![
+            value,
+            " does not fit the ",
+            field.bytes,
+            "-byte field `",
+            field.name,
+            "`"
+        ]);
     }
     (value > field.largest()).then(|| {
-        format!(
-            "{value} is above the max {} of the field `{}`",
+        sentence![
+            value,
+            " is above the max ",
             field.largest(),
-            field.name
-        )
+            " of the field `",
+            field.name,
+            "`"
+        ]
     })
 }
 
@@ -673,18 +760,28 @@ fn field_value_refused(field: &Field, value: u64) -> Option<String> {
 /// the part's bits, or it is above the part's `max`.
 fn part_value_refused(field: &Field, part: &Part, value: u64) -> Option<String> {
     if value > part.max_value() {
-        return Some(format!(
-            "{value} does not fit the {}-bit part `{}` of `{}`",
-            part.width, part.name, field.name
-        ));
+        return Some(sentence![
+            value,
+            " does not fit the ",
+            part.width,
+            "-bit part `",
+            part.name,
+            "` of `",
+            field.name,
+            "`"
+        ]);
     }
     (value > part.largest()).then(|| {
-        format!(
-            "{value} is above the max {} of the part `{}` of `{}`",
+        sentence![
+            value,
+            " is above the max ",
             part.largest(),
+            " of the part `",
             part.name,
-            field.name
-        )
+            "` of `",
+            field.name,
+            "`"
+        ]
     })
 }
 
@@ -731,13 +828,22 @@ fn build_sized(
         // Built only for a refusal: a value that is accepted names no path.
         let path = || child("", name);
         let Some(index) = profile.field_index(name) else {
-            return Err(invalid(path(), format!("no field is called `{name}`")));
+            return Err(invalid(
+                path(),
+                sentence!["no field is called `", name, "`"],
+            ));
         };
         if index == crc_at || index == length_at {
             let role = if index == crc_at { "crc" } else { "length" };
             return Err(invalid(
                 path(),
-                format!("the {role} field `{name}` is computed: leave it out"),
+                sentence![
+                    "the ",
+                    role,
+                    " field `",
+                    name,
+                    "` is computed: leave it out"
+                ],
             ));
         }
         if values.entries[..i]
@@ -746,7 +852,7 @@ fn build_sized(
         {
             return Err(invalid(
                 path(),
-                format!("the field `{name}` is supplied twice"),
+                sentence!["the field `", name, "` is supplied twice"],
             ));
         }
     }
@@ -862,7 +968,7 @@ pub fn expect(
     for (i, (name, supplied)) in expected.entries.iter().enumerate() {
         let path = doc.key(name);
         let Some(index) = profile.field_index(name) else {
-            return Err(path.refuse(format!("no field is called `{name}`")));
+            return Err(path.refuse(sentence!["no field is called `", name, "`"]));
         };
         if index == crc_at || index == length_at {
             let (role, judged_by) = if index == crc_at {
@@ -870,15 +976,21 @@ pub fn expect(
             } else {
                 ("length", "length_matches_frame")
             };
-            return Err(path.refuse(format!(
-                "the {role} field `{name}` is judged by `{judged_by}`: leave it out"
-            )));
+            return Err(path.refuse(sentence![
+                "the ",
+                role,
+                " field `",
+                name,
+                "` is judged by `",
+                judged_by,
+                "`: leave it out"
+            ]));
         }
         if expected.entries[..i]
             .iter()
             .any(|(earlier, _)| earlier == name)
         {
-            return Err(path.refuse(format!("the field `{name}` is stated twice")));
+            return Err(path.refuse(sentence!["the field `", name, "` is stated twice"]));
         }
         let field = &profile.fields()[index];
         let report = &opened.fields[index];
@@ -886,10 +998,12 @@ pub fn expect(
             Supplied::Whole(value) => {
                 if !field.parts.is_empty() {
                     let names: Vec<&str> = field.parts.iter().map(|p| p.name.as_str()).collect();
-                    return Err(path.refuse(format!(
-                        "the field `{name}` is split into parts: state an object with some of {}",
+                    return Err(path.refuse(sentence![
+                        "the field `",
+                        name,
+                        "` is split into parts: state an object with some of ",
                         names.join(", ")
-                    )));
+                    ]));
                 }
                 if let Some(why) = field_value_refused(field, *value) {
                     return Err(path.refuse(why));
@@ -906,20 +1020,30 @@ pub fn expect(
             }
             Supplied::Parts(given) => {
                 if field.parts.is_empty() {
-                    return Err(
-                        path.refuse(format!("the field `{name}` is not split: state a number"))
-                    );
+                    return Err(path.refuse(sentence![
+                        "the field `",
+                        name,
+                        "` is not split: state a number"
+                    ]));
                 }
                 for (j, (part_name, value)) in given.iter().enumerate() {
                     let at = path.key(part_name);
                     let Some(position) = field.parts.iter().position(|p| &p.name == part_name)
                     else {
-                        return Err(at.refuse(format!(
-                            "the field `{name}` has no part called `{part_name}`"
-                        )));
+                        return Err(at.refuse(sentence![
+                            "the field `",
+                            name,
+                            "` has no part called `",
+                            part_name,
+                            "`"
+                        ]));
                     };
                     if given[..j].iter().any(|(earlier, _)| earlier == part_name) {
-                        return Err(at.refuse(format!("the part `{part_name}` is stated twice")));
+                        return Err(at.refuse(sentence![
+                            "the part `",
+                            part_name,
+                            "` is stated twice"
+                        ]));
                     }
                     let part = &field.parts[position];
                     if let Some(why) = part_value_refused(field, part, *value) {

@@ -59,7 +59,7 @@ use wz_capi_c::sample::z_sample_payload;
 use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::slice::{z_slice_data, z_slice_drop, z_slice_len, z_slice_loan};
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber, z_undeclare_subscriber};
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// The batch size both ends are configured to, standing in for the 1450 a device
 /// advertised in its InitAck.

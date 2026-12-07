@@ -5627,7 +5627,7 @@ layer_c0b_job_budget_margin() {
 # Sixteen test files each carried a private copy of a bind-read-DROP probe whose
 # port was handed to something that bound it later. That gap is a TOCTOU race and
 # it redded Layer C1cc on run 32198505957; the fix is a ledger in
-# `wz-runtime-tokio-test-support`, and a fix applied in one place is only a fix
+# `wz-host-test-support`, and a fix applied in one place is only a fix
 # while nothing writes the seventeenth copy. The next person to need a port will
 # copy what they find, so what they find has to be the import.
 #
@@ -5636,13 +5636,13 @@ layer_c0b_job_budget_margin() {
 _runci_free_port_gate() {
     local local_defs
     local_defs="$(git grep -n 'fn free_port' -- 'crates/**/*.rs' \
-        ':!crates/wz-runtime-tokio-test-support/*' || true)"
+        ':!crates/wz-host-test-support/*' || true)"
     if [[ -n "${local_defs}" ]]; then
         echo "  Layer C0g FAIL: a private \`fn free_port\` outside the support crate:" >&2
         echo "${local_defs}" >&2
         echo "  A bind-read-drop probe hands out a port it has stopped holding, which" \
             "is the TOCTOU that redded Layer C1cc on run 32198505957. Use" \
-            "\`wz_runtime_tokio_test_support::free_port\`." >&2
+            "\`wz_host_test_support::free_port\`." >&2
         return 1
     fi
 
@@ -5650,7 +5650,7 @@ _runci_free_port_gate() {
     # none at all. If the support crate's own definition ever disappears, this
     # gate would otherwise pass while nothing implements the thing it protects.
     if ! git grep -q 'pub fn free_port' -- \
-        'crates/wz-runtime-tokio-test-support/src/lib.rs'; then
+        'crates/wz-host-test-support/src/lib.rs'; then
         echo "  Layer C0g FAIL: the shared \`free_port\` is gone, so the arm above" \
             "passes over an empty population -- the green this workspace has been" \
             "burned by" >&2
@@ -5658,7 +5658,8 @@ _runci_free_port_gate() {
     fi
 
     local users
-    users="$(git grep -l 'wz_runtime_tokio_test_support::free_port' -- 'crates/**/*.rs' \
+    # The tokio test-support crate re-exports it, so an import through either name counts.
+    users="$(git grep -l -E 'wz_(host|runtime_tokio)_test_support::free_port' -- 'crates/**/*.rs' \
         | wc -l)"
     echo "  free_port gate: OK (1 definition, ${users} file(s) import it, 0 private copies)"
     return 0
@@ -11662,10 +11663,11 @@ layer_c1pc_capi_pico_engines() {
     # policies keep their defaults alone (`WZ_POLICY_DOMAINS=defaults`) and whose tables are fixed
     # (`wz-session-core/bounded-heapless`), where each reads its refusal. That build
     # changes what every test selecting a policy value reads, so only these five run, in a target
-    # directory of their own.
+    # directory of their own. Their doors are extensions a build names (`config-limits`,
+    # `config-policy`, `device-requires`), off in the default build as in zenoh-pico's own.
     _runci_guarded_test "C1pc wz-capi-pico, what a build refuses" 5 \
         env WZ_POLICY_DOMAINS=defaults cargo test -p wz-capi-pico \
-        --lib --features wz-session-core/bounded-heapless \
+        --lib --features wz-session-core/bounded-heapless,config-limits,config-policy,device-requires \
         --target-dir "$WZ_ARTIFACTS/crates/target/policy-defaults" -- \
         a_count_past_the_builds_value_is_refused \
         the_open_resolves_the_snapshots_the_record_of_origins_resolves \
@@ -13484,9 +13486,10 @@ layer_c1ch_capi_c_config_surface() {
     # door behind a feature that no lane turned on would be graded by nothing. `identity-make` (the
     # identity a client makes, off by default for its size) is one more such door, and so are the
     # lifecycle doors (`lifecycle-doors`), the statement doors (`switch-doors`), the segment
-    # sender (`segment-sender`), the offloaded subscriber (`rx-callback-offload`) and the time
-    # base a program supplies (`time-base`).
-    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base"
+    # sender (`segment-sender`), the offloaded subscriber (`rx-callback-offload`), the time
+    # base a program supplies (`time-base`), and the end-to-end sender, config verdict and group
+    # doors (`e2e-sender`, `config-verdict`, `group`), off by default as in zenoh-c's own build.
+    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group"
     # A leg ledger (open-debt item 938): the two gates read different builds,
     # so a red debug build does not hide what the release pin says, and each
     # build is a function defined here so the lane's text stays the lane's.
@@ -20238,7 +20241,7 @@ layer_epico_library_oracles() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         || return 1
     wz_test_args wz-integration-tests pico_abi_symbol_census
-    _runci_guarded_test "Epico ABI symbol census" 4 \
+    _runci_guarded_test "Epico ABI symbol census" 6 \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         || return 1
@@ -24923,8 +24926,21 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)" || return 1
     # Raises 2 -> 3 for the differential leg: the same dictionary file handed to a zenohd
     # listener first (it must admit the right password and refuse the wrong one) and then to
     # the C listener, held to the same two answers.
+    # 3 -> 6: the legs that judged the C ABI by a peer of wz's own runtime moved here, with a zenohd
+    # on the other end: the differential leg adds a dialer with no authentication, a C client
+    # presents the credential its config states to a zenohd listener, and with `auth_pubkey` a C
+    # listener with an identity admits no zenohd as a zenohd listener with one admits none, and a
+    # C client presents the identity its config states (zenohd logs the key it refused).
+    # Run on each engine: the default build's tokio one, then the default's features on the
+    # cooperative one (`wz_config.py --default-on-engine c coop`). 6 each.
     wz_test_args wz-capi-c listener_auth_zenohd_interop
-    _runci_guarded_test Z 3 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-capi-c \
+    _runci_guarded_test Z 6 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-capi-c \
+        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+        || return 1
+    local z_capi_coop
+    z_capi_coop="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
+    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
+    _runci_guarded_test Z 6 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-capi-c $z_capi_coop \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         || return 1
     # The READ direction, which is the one that bears on replacement: an operator
@@ -28000,9 +28016,10 @@ _runci_build_capi_c_for_oracle() {
     # of the doors (`c_observation_plane_consumer.c`) links the very library the arm selected.
     # `identity-make`, `lifecycle-doors` and `switch-doors` likewise: their C consumers
     # (`c_identity_consumer.c`, `c_lifecycle_consumer.c`, `c_switch_doors_consumer.c`) link this
-    # library. `segment-sender`, `rx-callback-offload` and `time-base` are in the plane for the
-    # same reason, so their doors are in the library the arm graded.
-    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base"
+    # library. `segment-sender`, `rx-callback-offload`, `time-base`, `e2e-sender`,
+    # `config-verdict` and `group` are in the plane for the same reason, so their doors are in the
+    # library the arm graded.
+    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group"
     if [[ "$engine" == coop ]]; then
         engine_args="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
         echo "  Layer $lane: the drop-in on the cooperative engine ($engine_args)"
@@ -29348,6 +29365,35 @@ layer_c1ce_api_compat_c_unstable_oracle() {
     return "$rc"
 }
 
+# ─── Layer C1cq — the zenoh-c drop-in's own tests on the cooperative engine ──
+#
+# The drop-in's default library runs its sessions on the tokio engine, and Layer C1cc runs the
+# crate's tests in that build. The same ABI on the cooperative engine (`os-host`) is a build of its
+# own (`wz_config.py --default-on-engine c coop`), whose tests nothing ran: this runs every test of
+# the crate in it. Its ignored legs that need zenohd are Layer Z's, which runs them on both engines.
+#
+# Then the build without `peer`: it cannot listen, so the node it dials is the `hold_a_listener`
+# example of the cooperative build, run as a process
+# (`crates/wz-capi-c/tests/it/files/client_only_dials_a_listener.rs`). A feature set is one per
+# build, so the example and the test are two invocations. That count is exact, so a test the
+# client-only build stops compiling is a failure and not a smaller pass.
+layer_c1cq_capi_c_on_the_coop_engine() {
+    local coop
+    coop="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
+    echo "  Layer C1cq: wz-capi-c on the cooperative engine ($coop)"
+    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
+    _runci_guarded_test "C1cq wz-capi-c on the coop engine" + \
+        cargo test -p wz-capi-c $coop --quiet || return 1
+    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
+    (cd crates && cargo build -p wz-capi-c $coop --example hold_a_listener) || return 1
+    local listener="$WZ_ARTIFACTS/crates/target/debug/examples/hold_a_listener"
+    wz_test_args wz-capi-c client_only_dials_a_listener
+    _runci_guarded_test "C1cq client-only build on a listener" 2 \
+        env WZ_CAPI_C_LISTENER_BIN="$listener" \
+        cargo test -p wz-capi-c --no-default-features --features os-host \
+        "${WZ_TEST_ARGS[@]}" || return 1
+}
+
 # ─── Layer C1cd — §5.27 api-compat-c ATTACHMENT, pico + zenohd ──────
 #
 # R311y500. A SEPARATE lane from C1cc, and the split is about PROVISIONING, not
@@ -29766,6 +29812,11 @@ layer_e18_zenoh_family_conformance() {
     _runci_guarded_test "Layer E18 (differential, zenoh ext body extent)" 4 \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
         --test zenoh_ext_body_extent || return 1
+    # zenoh-ext's serialization: the bytes both crates write for the same values, the lengths
+    # `internal` exposes, each crate reading the other's bytes, and the payloads both refuse.
+    _runci_guarded_test "Layer E18 (differential, zenoh-ext serialization)" 5 \
+        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
+        --test zenoh_ext_serialization || return 1
     # A batch of several transport messages (Frames of both reliabilities, a KeepAlive behind a
     # Frame), written by upstream's codec: the observer's reader and the participant's read the
     # same messages, in the same Frames and order, as upstream's reader. Two tests, one a reader.
@@ -31123,6 +31174,7 @@ run_layer C1bv layer_c1bv_dynamic_volume_loading || overall=1
 run_layer C1cc layer_c1cc_api_compat_c || overall=1
 run_layer C1ce layer_c1ce_api_compat_c_unstable_oracle || overall=1
 run_layer C1cd layer_c1cd_api_compat_c_attachment || overall=1
+run_layer C1cq layer_c1cq_capi_c_on_the_coop_engine || overall=1
 run_layer C1by layer_c1by_replay_engine || overall=1
 run_layer Epico layer_epico_library_oracles || overall=1
 run_layer Ewire layer_ewire_pico_wire_dissection || overall=1

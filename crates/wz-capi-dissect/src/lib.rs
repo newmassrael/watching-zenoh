@@ -9367,11 +9367,16 @@ mod tests {
         // the traffic as it is on a real session.
         let declare = framed_frame(
             0,
-            &wz_session_core::declare_build::build_declare_subscriber(1, 0, Some("demo/**"))
-                .expect("the production subscriber builder")
-                .try_as_borrowed()
-                .expect("re-borrow")
-                .encode_to_vec(),
+            &wz_session_core::declare_build::build_declare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                1,
+                0,
+                Some("demo/**"),
+            )
+            .expect("the production subscriber builder")
+            .try_as_borrowed()
+            .expect("re-borrow")
+            .encode_to_vec(),
         );
         let put = framed_frame(
             1,
@@ -9975,12 +9980,16 @@ mod tests {
         }
         // Independent wire handshake: both Inits offer LowLatency (unit 5).
         // Each direction changes prefix width only after its own Open.
-        let declare =
-            wz_session_core::declare_build::build_declare_subscriber(1, 0, Some("demo/**"))
-                .expect("subscriber")
-                .try_as_borrowed()
-                .expect("borrow")
-                .encode_to_vec();
+        let declare = wz_session_core::declare_build::build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            1,
+            0,
+            Some("demo/**"),
+        )
+        .expect("subscriber")
+        .try_as_borrowed()
+        .expect("borrow")
+        .encode_to_vec();
         let push = wz_codecs::lent::Push {
             header: wz_codecs::lent::Push::default().header | wz_codecs::wire_const::FLAG_N_N,
             keyexpr: literal("demo/temp"),
@@ -19303,12 +19312,16 @@ mod tests {
         let del = push(wz_codecs::lent::PushVariant::CodecZenohMsgDel(
             wz_codecs::lent::MsgDel::default(),
         ));
-        let declare =
-            wz_session_core::declare_build::build_declare_subscriber(1, 0, Some("demo/**"))
-                .expect("the production subscriber builder")
-                .try_as_borrowed()
-                .expect("re-borrow")
-                .encode_to_vec();
+        let declare = wz_session_core::declare_build::build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            1,
+            0,
+            Some("demo/**"),
+        )
+        .expect("the production subscriber builder")
+        .try_as_borrowed()
+        .expect("re-borrow")
+        .encode_to_vec();
         let interest = wz_session_core::interest_build::build_interest_subscribers(
             9,
             true,

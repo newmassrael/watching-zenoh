@@ -3778,9 +3778,10 @@ mod tests {
                 "t/a".to_string()
             )
         );
-        let unheld = build_undeclare_token_with_keyexpr("t/b")
-            .expect("build sourced undeclare")
-            .body;
+        let unheld =
+            build_undeclare_token_with_keyexpr(crate::policy::DeclareQosExt::Stamped, "t/b")
+                .expect("build sourced undeclare")
+                .body;
         assert!(peer.take_token(
             crate::table_view::SetLent::new(&keys, FaceLink::UNNAMED),
             &unheld,
@@ -4043,7 +4044,7 @@ mod tests {
         assert_eq!(reg.peer_token_count(), 2);
         sink.lock().unwrap().clear();
         let retract = |key: &str| {
-            build_undeclare_token_with_keyexpr(key)
+            build_undeclare_token_with_keyexpr(crate::policy::DeclareQosExt::Stamped, key)
                 .expect("build sourced undeclare")
                 .body
         };
@@ -4087,9 +4088,12 @@ mod tests {
         reg.register(1, "liveliness/**", false, make_subscriber(sink.clone()))
             .unwrap();
 
-        let body = build_undeclare_token_with_keyexpr("liveliness/svc/api")
-            .expect("build sourced undeclare")
-            .body;
+        let body = build_undeclare_token_with_keyexpr(
+            crate::policy::DeclareQosExt::Stamped,
+            "liveliness/svc/api",
+        )
+        .expect("build sourced undeclare")
+        .body;
         let DeclareOwnedVariant::CodecZenohUndeclToken(ref undecl) = body else {
             unreachable!("the builder emits an UndeclToken")
         };
@@ -4166,9 +4170,12 @@ mod tests {
         );
         sink.lock().unwrap().clear();
 
-        let mut body = build_undeclare_token_with_keyexpr("liveliness/from-the-ext")
-            .expect("build sourced undeclare")
-            .body;
+        let mut body = build_undeclare_token_with_keyexpr(
+            crate::policy::DeclareQosExt::Stamped,
+            "liveliness/from-the-ext",
+        )
+        .expect("build sourced undeclare")
+        .body;
         let DeclareOwnedVariant::CodecZenohUndeclToken(ref mut undecl) = body else {
             unreachable!("the builder emits an UndeclToken")
         };

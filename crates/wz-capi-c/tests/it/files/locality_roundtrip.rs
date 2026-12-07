@@ -72,7 +72,7 @@ unsafe extern "C" fn on_sample_count(_sample: *const z_loaned_sample_t, ctx: *mu
     ctx.hits.fetch_add(1, Ordering::SeqCst);
 }
 
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 unsafe fn open_role(port: u16, key: &str) -> Opened {
     let key = CString::new(key).unwrap();
