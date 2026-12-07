@@ -236,3 +236,25 @@ code, as labelled.
   Done in two steps: the door is its own capability (`device-requires`), and on the cooperative
   engine it reads each endpoint with the engine's grammar (`facilities::device_requires_of`), so a
   cooperative build with the door links no `parse_any_locator`; the facility set itself stays.
+
+## 8. The release client's jobs over their 2026-11-30 ceilings
+
+Measured: one reading of every case of the ledger by `size_ledger_gate.py`, 2026-12-07, on a
+tree that carries main at `993c3a0c18`. `pico-client-coop-nostd` still holds the job ceilings it was given on
+2026-11-30, and these jobs read over them. Each is a debt of the job's own size lane, paid in the
+job or named where the bytes moved from (`Size-Move`); no ceiling moves up to clear it.
+
+| job | wz reads | ceiling | over |
+|-----|---------:|--------:|-----:|
+| session | 55,962 | 43,728 | +12,234 |
+| links | 14,891 | 8,813 | +6,078 |
+| text | 7,609 | 5,180 | +2,429 |
+| doors | 28,261 | 26,341 | +1,920 |
+| doors/session | 4,330 | 2,748 | +1,582 |
+| tasks | 11,694 | 10,690 | +1,004 |
+| doors/other | 1,574 | 810 | +764 |
+| doors/payload | 8,583 | 8,465 | +118 |
+| unicast | 13,930 | 13,843 | +87 |
+| other | 37 | 0 | +37 |
+| doors/ownership | 1,463 | 1,443 | +20 |
+| doors/advanced | 1,730 | 1,723 | +7 |
