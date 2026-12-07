@@ -2742,10 +2742,10 @@ mod tests {
                     connect: vec![DIAL.to_owned()],
                     listen: Vec::new(),
                 },
-                None,
+                Some("{}"),
                 original,
             )
-            .expect("a plan of no document");
+            .expect("a plan of an empty document");
             assert_eq!(
                 plan.tls.refuse_empty_roots,
                 plan.session_policy.tls_empty_roots_refused(),
