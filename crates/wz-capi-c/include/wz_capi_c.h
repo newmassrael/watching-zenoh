@@ -102,9 +102,14 @@ extern "C" {
  * BUILT library and the number by CALLING it, holding the two against
  * each other rather than inferring one from the other. A symbol added
  * without moving this number is red rather than shipped.
+ *
+ * The number is generated into wz_capi_c_revision.h from the register
+ * of this library's ABI (docs/abi/capi-c/register.toml), which holds
+ * each revision with what it changed and each door with the revision
+ * that brought it; the landing of each change numbers it.
  * ------------------------------------------------------------------ */
 
-#define WZ_CAPI_C_ABI_REVISION 21
+#include "wz_capi_c_revision.h"
 
 /* The revision the LOADED library reports. See the block above for why
  * this exists beside the macro. */

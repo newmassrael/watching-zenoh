@@ -314,6 +314,117 @@ fn a_session_that_states_a_node_routes_from_its_open() {
     });
 }
 
+/// Two router nodes, the second dialling the first (the multi-hop of a router pair): B dials R1, C
+/// dials R2, and B's put reaches C over the link between the two routers, once. What zenoh's router
+/// does over that link is read off each router in turn, so a failure names the step that broke:
+/// a link to a router adds the other to the graph of the routers at once
+/// (`zenoh/src/net/routing/hat/router/mod.rs` @ `let link_id = self.net_mut().add_link(transport.clone());`),
+/// and the trees over that graph are computed `TREES_MS` later;
+/// the subscriber C declared to R2 is declared on to the routers of R2's tree as R2's own
+/// (`zenoh/src/net/routing/hat/router/pubsub.rs` @
+/// `self.propagate_sourced_subscriber(ctx.tables, &res, &other_info, None, &ctx.tables.zid);`),
+/// so R1 holds it; R1 routes B's put to the face of that router
+/// (`zenoh/src/net/routing/hat/router/pubsub.rs` @ `fn insert_faces_for_subs(`), so R2's faces
+/// count it; and R2 hands it to C. The CONTROL, run first under each seed, is one node that B
+/// and C both dial, where C hears the put once, and that R2 holds C's subscriber. Turned red by a
+/// router that adds no node for a router it links to, declares no subscriber on to another router,
+/// routes no put to a router's face, or forwards none of a router's puts to its clients.
+#[test]
+fn a_put_crosses_two_router_nodes_one_of_which_dialled_the_other() {
+    each_seed(|seed| {
+        {
+            let sim = Sim::new(seed);
+            let (r1, r1_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
+            let b = client(&sim, 3, 0xb2, &r1_at);
+            let c = client(&sim, 4, 0xc3, &r1_at);
+            sim.turns_until("R1 to hold B and C", || r1.faces_up() == 2);
+            let at_c = hearing(&c, KEY);
+            sim.turns_to_rest();
+            put(&b, KEY, b"one node");
+            sim.turns_to_rest();
+            assert_eq!(
+                heard(&at_c),
+                [b"one node".to_vec()],
+                "CONTROL: C hears B's put through one router node, once"
+            );
+        }
+        let sim = Sim::new(seed);
+        let (r1, r1_at) = handed_hub(&sim, sim.open_ip_on(hub_host(), node_config()));
+        let far = host(6);
+        let (r2, r2_at) = handed_hub(
+            &sim,
+            sim.open_ip_on(
+                far,
+                CoopConfig {
+                    zid: config_zid(0xa6),
+                    listen: vec![format!("tcp/{far}:0")],
+                    endpoints: vec![r1_at.clone()],
+                    ..node_config()
+                },
+            ),
+        );
+        sim.turns_until("the two routers to hold each other", || {
+            r1.faces_up() == 1 && r2.faces_up() == 1
+        });
+        let b = client(&sim, 3, 0xb2, &r1_at);
+        let c = client(&sim, 4, 0xc3, &r2_at);
+        sim.turns_until("R1 to hold B and R2 to hold C", || {
+            r1.faces_up() == 2 && r2.faces_up() == 2
+        });
+        let at_c = hearing(&c, KEY);
+        for _ in 0..3 {
+            sim.turns_to_rest();
+            sim.advance_ms(TREES_MS);
+        }
+        sim.turns_to_rest();
+        assert_eq!(
+            r2.router_holds_remote_subscriber(KEY),
+            Some(true),
+            "CONTROL: R2's router holds the subscriber C declared to it"
+        );
+        let linked = (
+            r1.has_router_peer() && r2.has_router_peer(),
+            r1.router_routers_known(),
+            r2.router_routers_known(),
+        );
+        let declared_on = r1.router_holds_remote_subscriber(KEY);
+        let counted_at_r2 = || router_messages(&r2);
+        let before = counted_at_r2();
+        put(&b, KEY, b"two nodes");
+        sim.turns_to_rest();
+        let sent_to_r2 = before.zip(counted_at_r2()).map(|(was, is)| is > was);
+        assert_eq!(
+            (linked, declared_on, sent_to_r2, heard(&at_c)),
+            (
+                (true, Some(2), Some(2)),
+                Some(true),
+                router_messages(&r2).map(|_| true),
+                vec![b"two nodes".to_vec()]
+            ),
+            "((each holds the other as a router, R1's routers, R2's routers), R1 holds C's \
+             subscriber, R2's faces counted the put R1 sent, what C heard)"
+        );
+    });
+}
+
+/// How long after a change of the graph of the routers its trees are computed again, which is
+/// when a router declares on what its tree's children were not told
+/// (`zenoh/src/net/routing/hat/mod.rs` @ `pub static ref TREES_COMPUTATION_DELAY_MS: u64 = 100;`).
+const TREES_MS: u64 = 100;
+
+/// What the faces of `node`'s router counted, where the build counts it; `None` where it does not.
+fn router_messages(node: &IpEngine) -> Option<u64> {
+    #[cfg(wz_router_resource_snapshot)]
+    {
+        Some(node.router_reading().expect("a router").messages)
+    }
+    #[cfg(not(wz_router_resource_snapshot))]
+    {
+        let _ = node;
+        None
+    }
+}
+
 /// A put a face sends reaches the routing session's own subscribers through the router: one the
 /// session declared before the router was made and one it declared after each hear B's put once,
 /// and one that takes the session's own puts alone is not hosted and hears nothing. Once the later

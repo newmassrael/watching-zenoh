@@ -2,8 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The session's state as its layer (L3) holds it, apart from what the links carry and from the
-//! engine that drives both: what the session declared and asked, over every link, and the round its
-//! deliveries go through.
+//! engine that drives both: what the session declared and asked, over every link.
 //!
 //! The state is a value with no I/O of its own. An engine names the parts it keeps of an engine of
 //! its own kind through [`SessionParts`]: the application's half that holds its tables, what
@@ -58,8 +57,8 @@ pub trait SessionParts {
     /// The program's watches of what the peers declare, beside the watchers of the faces: what
     /// the dispatch of a face's records tells them is held for them.
     type DeclWatches;
-    /// Where what the dispatch of a face's records matches goes: handles of the session's round of
-    /// deliveries and of its queryables' plane, which each dispatch borrows.
+    /// Where what the dispatch of a face's records matches goes: a handle of the session's
+    /// queryables' plane, which each dispatch borrows.
     type Delivery;
     /// How many rows each table of the session's own declarations was lent: what a write filter of
     /// each plane is held to.
@@ -68,8 +67,6 @@ pub trait SessionParts {
     type Queryables;
     /// The plane the session's gets are handed their replies through.
     type Gets;
-    /// The session's round of deliveries, which every link's gate asks before it reads a record.
-    type Lane;
     /// The key ids every node of the deployment shares, which the session was opened with
     /// (`shared_key_ids`, an `Option` of them where the engine keeps them).
     type KeyIds;
@@ -128,7 +125,7 @@ pub struct SessionState<P: SessionParts> {
     /// The program's watches of what the peers declare.
     pub decl_watches: P::DeclWatches,
     /// Where what the dispatch of a face's records matches goes ([`SessionParts::Delivery`]):
-    /// before the plane and the round it reaches, so it goes before them.
+    /// before the plane it reaches, so it goes before it.
     pub delivery: P::Delivery,
     /// How many rows each table of the session's own declarations was lent.
     pub entities: P::Entities,
@@ -150,8 +147,6 @@ pub struct SessionState<P: SessionParts> {
     pub plane: P::Queryables,
     /// The plane the session's gets are handed their replies through.
     pub gets: P::Gets,
-    /// The session's round of deliveries.
-    pub lane: P::Lane,
 }
 
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
@@ -275,10 +270,9 @@ mod tests {
     type Tables = SessionTables<NoCallbacks, Profile>;
 
     /// The parts of an engine whose application's half is its tables alone, which builds no
-    /// face's set, reports its faces to `$watchers`, delivers through `$lane` and
-    /// keeps no other part.
+    /// face's set, reports its faces to `$watchers` and keeps no other part.
     macro_rules! tables_only {
-        ($name:ident, $watchers:ty, $lane:ty) => {
+        ($name:ident, $watchers:ty) => {
             enum $name {}
 
             impl SessionParts for $name {
@@ -294,7 +288,6 @@ mod tests {
                 type Entities = ();
                 type Queryables = ();
                 type Gets = ();
-                type Lane = $lane;
                 type KeyIds = ();
                 type LocalRequests = LocalRequests;
 
@@ -309,9 +302,9 @@ mod tests {
         };
     }
 
-    tables_only!(Unwatched, (), ());
+    tables_only!(Unwatched, ());
     #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
-    tables_only!(Watched, WatchedPlane, ());
+    tables_only!(Watched, WatchedPlane);
 
     /// A plane of the faces, made in a box of its own, as the state's field of a test.
     #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
@@ -395,28 +388,6 @@ mod tests {
             LocalRequests = LocalRequests,
         >,
         P::Watchers: Default,
-        P::Lane: Default,
-    {
-        new_state_with(Default::default())
-    }
-
-    /// A state that delivers through `lane`.
-    fn new_state_with<P>(lane: P::Lane) -> SessionState<P>
-    where
-        P: SessionParts<
-            App = Tables,
-            Departed = (),
-            Faces = (),
-            DeclWatches = (),
-            Delivery = (),
-            Entities = (),
-            Queryables = (),
-            Gets = (),
-            KeyIds = (),
-            Keys = KeySpace,
-            LocalRequests = LocalRequests,
-        >,
-        P::Watchers: Default,
     {
         SessionState {
             app: Tables::default(),
@@ -433,7 +404,6 @@ mod tests {
             replay_pacing: None,
             plane: (),
             gets: (),
-            lane,
         }
     }
 

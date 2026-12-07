@@ -3031,6 +3031,11 @@ layer_c0_test_discipline() {
     # against the size gate's. The reading itself needs the size lane's builds (--check).
     _runci_leg tokio_share_gate.selftest -- python3 scripts/lib/tokio_share_gate.py --selftest
     _runci_leg tokio_share_gate --after tokio_share_gate.selftest -- python3 scripts/lib/tokio_share_gate.py --declared
+    # The zenoh-c ABI's symbols on the two engines (docs/design/t6-capic-on-coop.md, section 3): the
+    # gate's fixtures and the table's rows against the swap table's beside pairs. The reading itself
+    # needs the size lane's builds (--check).
+    _runci_leg capi_c_engine_symbol_gate.selftest -- python3 scripts/lib/capi_c_engine_symbol_gate.py --selftest
+    _runci_leg capi_c_engine_symbol_gate --after capi_c_engine_symbol_gate.selftest -- python3 scripts/lib/capi_c_engine_symbol_gate.py --declared
     # Open-debt item 938 — the leg ledger's rules held on the text, and the
     # census of lanes whose independent gates still stop at the first red; and
     # the ledger's runtime, driven through fixture legs.
@@ -18426,7 +18431,10 @@ layer_c1so_cdylib_soname() {
 #
 # The pico C library is built once more in the dev profile (`pico_nostd_debug_args`), as the
 # Windows package builds its debug library, and that image is held to carry no compiler message for
-# a value of a type that has none (`shipped_names.py --uninhabited`; owner, 2026-12-02).
+# a value of a type that has none (`shipped_names.py --uninhabited`; owner, 2026-12-02). The same
+# build's static library is held to the C runtime the Windows DLL links in Visual Studio's place:
+# every math function its objects call has a label there for each width
+# (`pico_windows_package.py --runtime-needs`).
 layer_c1st_abi_stamp() {
     local tool
     for tool in python3 strip; do
@@ -18472,6 +18480,11 @@ layer_c1st_abi_stamp() {
     (cd crates && CARGO_PROFILE_DEV_PANIC=abort cargo build -p wz-capi-pico-lib $debug_args --quiet) \
         || return 1
     python3 scripts/lib/shipped_names.py --uninhabited "$t/$host/debug/libwz_capi_pico.so" || return 1
+    # Every object of that build, none dropped, as the Windows debug link loads them: a math function
+    # one of them calls is resolved here by libm and dropped with its unreached code, and refused by
+    # the Windows link unless the DLL's C runtime defines it.
+    python3 scripts/lib/pico_windows_package.py --runtime-needs "$t/$host/debug/libwz_capi_pico.a" \
+        || return 1
     # The entry of the same note (T1, T7, T10): package the host platform twice and require the two
     # manifests to be the SAME BYTES (a manifest that differs between runs of one input is not a
     # description), then re-measure every file the first one names. Both selftests first: each

@@ -28,10 +28,10 @@ use crate::{CoopConfig, EngineHold};
 /// The samples of a batch of `COUNT` the router sends on `demo/in`.
 const COUNT: u8 = 3;
 
-/// A peer's reply is handed to the get it answers by the read itself, with the session free and
-/// nothing of it held in the round. The get consolidates nothing, so the reply is handed as it
-/// comes and not with what its leg held to its end. Turned red by a reply offered to the round
-/// (the read counts none) or handed out while the read holds the session.
+/// A peer's reply is handed to the get it answers by the read itself, with the session free. The
+/// get consolidates nothing, so the reply is handed as it comes and not with what its leg held to
+/// its end. Turned red by a reply the read does not hand itself (it counts none) or one handed out
+/// while the read holds the session.
 #[cfg(feature = "query")]
 #[test]
 fn a_reply_is_handed_to_its_get_by_the_read_with_the_session_free() {
@@ -80,7 +80,7 @@ fn a_reply_is_handed_to_its_get_by_the_read_with_the_session_free() {
         assert_eq!(
             engine.replies_handed_by_the_read(),
             1,
-            "the reply was held in the round"
+            "the read handed the reply itself"
         );
     });
 }
@@ -129,9 +129,9 @@ fn a_get_its_final_ends_is_handed_out_by_the_read_that_read_the_final() {
 }
 
 /// A peer's query is handed to each queryable it reaches by the read itself, one call at a time in
-/// the table's order with the session free, nothing of it held in the round, and its Final follows
-/// the replies. Turned red by a query offered to the round (the read counts none), handed while the
-/// read holds the session, or a Final sent before a reply.
+/// the table's order with the session free, and its Final follows the replies. Turned red by a
+/// query the read does not hand itself (it counts none), one handed while the read holds the
+/// session, or a Final sent before a reply.
 #[cfg(feature = "queryable")]
 #[test]
 fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
@@ -202,7 +202,7 @@ fn a_query_is_handed_to_its_queryables_by_the_read_with_the_session_free() {
         assert_eq!(
             engine.queries_handed_by_the_read(),
             2,
-            "the query was held in the round"
+            "the read handed the query itself"
         );
     });
 }

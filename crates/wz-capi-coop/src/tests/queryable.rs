@@ -143,12 +143,11 @@ fn two_replies_and_the_holds(sim: &Sim, config: crate::CoopConfig) -> (Vec<&'sta
 
 /// Under the `query-replies-with-final` policy on, which upstream leaves off, a turn of an answer
 /// holds its link's replies once and lets them go after its Final, so the replies and the Final
-/// leave in one send, in the order they were made: from its first reply where the query is
-/// handed out of the round, and across its callbacks where the read hands the query out itself
-/// (`queries`), whose replies then raise none of their own. The CONTROL is the order: two
-/// replies, then the Final. Turned red by a turn that raises no hold (the count stays where it
-/// was), a reply that raises another beside the read's, an answer that never lets it go (the
-/// Final then never reaches the router), or a queue that reads anything but the policy.
+/// leave in one send, in the order they were made: across its callbacks, as the read hands the
+/// query out itself (`queries`), whose replies then raise none of their own. The CONTROL is the
+/// order: two replies, then the Final. Turned red by a turn that raises no hold (the count stays
+/// where it was), a reply that raises another beside the read's, an answer that never lets it go
+/// (the Final then never reaches the router), or a queue that reads anything but the policy.
 #[cfg(all(
     feature = "std",
     feature = "query-replies-with-final",
@@ -329,8 +328,7 @@ fn replies_to_a_kept_query_take_no_keep_and_its_release_sends_the_final() {
 }
 
 /// A query that reaches two queryables holds its row for each call and for its dispatch, so its
-/// Final leaves once, after both replies, in either form of the session: where the round hands the
-/// calls out after the dispatch let go of the query, and where the read hands them out itself.
+/// Final leaves once, after both replies, which the read hands out itself.
 /// Turned red by a Final sent as the dispatch lets go while a call still holds the query, or a
 /// second Final as the second call ends.
 #[test]
