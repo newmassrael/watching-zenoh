@@ -3625,7 +3625,6 @@ dependencies = [
  "wz-auth",
  "wz-capi-port",
  "wz-codecs",
- "wz-ext-pubsub",
  "wz-open-plan",
  "wz-platform",
  "wz-routing-graph",
@@ -3663,8 +3662,6 @@ dependencies = [
 name = "wz-ext-pubsub"
 version = "0.1.0"
 dependencies = [
- "foldhash 0.1.5",
- "hashbrown 0.15.5",
  "wz-capi-port",
  "wz-host-sync",
  "wz-node-time",
@@ -3902,7 +3899,6 @@ name = "wz-shm-host"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.2.17",
- "wz-ext-pubsub",
  "wz-session-core",
  "zenoh-core 1.10.2",
  "zenoh-result 1.10.2",

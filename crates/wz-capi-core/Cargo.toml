@@ -64,8 +64,6 @@ default = [
     "queryable",
     "liveliness",
     "liveliness-get",
-    "advanced",
-    "group",
     "gossip",
     "multi-thread",
     "transport_tls",
@@ -75,7 +73,6 @@ default = [
     "transport_unixsock-stream",
     "transport_multilink",
     "auth_pubkey",
-    "e2e-sender",
     # A listen locator tried once behind the open, and a connection past the handshakes closed at
     # once, as this engine's listeners do (`listen-in-background`, `accept-pending-close`).
     "listen-in-background",
@@ -94,8 +91,6 @@ default = [
     # `interest-answer`, `interest-future`), which the zenoh-c ABI has by default.
     "interest-answer",
     "interest-future",
-    "advanced-periodic-at-declare",
-    "config-verdict",
     "transport_compression",
     "auth_usrpwd",
     "interceptors",

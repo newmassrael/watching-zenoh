@@ -1,0 +1,16 @@
+summary = '''
+The library built with its default features is zenoh-c's own default build: the
+end-to-end sender's doors (wz_capi_c_e2e_sender_*), the config verdict doors (the
+emitter, the validators, the rows and wz_capi_c_config_device_requires) and the
+group doors (wz_capi_c_group_*, wz_capi_c_member_*) are in a build that names
+`e2e-sender`, `config-verdict` or `group`, and in none that names nothing.
+No door, signature or layout changes.
+'''
+change = "meaning"
+family = "capi-c"
+reason = '''
+A build that names nothing is its original's own default build, and an extension of
+wz's is on only where a build turns it on; zenoh-c's default build has none of these
+doors.
+'''
+approved_by = "the owner's instruction of 2026-12-07, approved for this library by the coordinator"

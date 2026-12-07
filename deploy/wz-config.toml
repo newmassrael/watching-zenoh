@@ -42,10 +42,11 @@
 # capability is exported (core is the model under both ABIs and always has it). `default` is
 # whether a build that names nothing has it: on unless declared `default = "off"`, and
 # `default_off_abis` names the ABIs whose build that names nothing leaves an otherwise default-on
-# capability off. A build of the pico ABI that names nothing is zenoh-pico's own default build: a
-# capability is on there exactly where `upstream_on` names `zenoh-pico`, so no extension of wz's
-# is on until a build or a document turns it on (owner, 2026-12-07), and `wz_config.py` refuses a
-# `default` that departs from it (`upstream_default_findings`). Core, the model under the ABIs,
+# capability off. A build of the pico ABI that names nothing is zenoh-pico's own default build, and
+# one of the zenoh-c ABI zenoh-c's: a capability is on there exactly where `upstream_on` names that
+# original, so no extension of wz's is on until a build or a document turns it on (owner,
+# 2026-12-07), and `wz_config.py` refuses a `default` that departs from it
+# (`upstream_default_findings`). Core, the model under the ABIs,
 # has in its own default build what any ABI that exports the capability has in its. The generated
 # Kconfig states the pico ABI's default, as an image built from it is a pico node, and each crate's
 # Cargo `default` states its own ABI's. zenoh-pico's own switches for a capability are the `maps`
@@ -60,8 +61,8 @@
 # is generated from these keys): the originals are `zenoh`, `zenoh-c` and
 # `zenoh-pico`. A capability names `zenoh-pico` when the pico ABI exports it, and `zenoh-c` and
 # `zenoh` when the zenoh-c ABI does, in exactly one of the two keys. The pico ABI's `default` is
-# held to `zenoh-pico`'s key; another original's defaults reach a build through that original's
-# defconfig. zenoh-pico's
+# held to `zenoh-pico`'s key and the zenoh-c ABI's to `zenoh-c`'s; in the Kconfig, another
+# original's defaults reach a build through that original's defconfig. zenoh-pico's
 # values are held to its CMakeLists at the pin and zenoh-c's to its default cargo features by
 # `upstream_switch_map.py`. A wz-own door (no upstream counterpart) is off in every original.
 #
@@ -1045,7 +1046,7 @@ help = "The snapshot get of the liveliness plane; it is a query."
 [[capability]]
 id = "advanced"
 kconfig = "WZ_CAP_ADVANCED"
-default_off_abis = ["pico"]
+default = "off"
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
@@ -1143,7 +1144,7 @@ help = "An advanced publisher takes a sample's sequence number after its time, s
 [[capability]]
 id = "advanced-periodic-at-declare"
 kconfig = "WZ_CAP_ADVANCED_PERIODIC_AT_DECLARE"
-default_off_abis = ["pico"]
+default = "off"
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
@@ -1352,6 +1353,7 @@ help = "Name the peer a declaration event came from, as the zenoh id the session
 [[capability]]
 id = "group"
 kconfig = "WZ_CAP_GROUP"
+default = "off"
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c"]
 abis = ["core", "c"]
@@ -1817,12 +1819,11 @@ help = "The public-key handshake, from the RSA identity of transport/auth/pubkey
 [[capability]]
 id = "e2e-sender"
 kconfig = "WZ_CAP_E2E_SENDER"
-# On in the zenoh-c ABI's default build, which has exported these doors since they were added and
-# which a participant that sends protected messages links as it is. Off in the pico ABI's: its
-# default is zenoh-pico's own surface, and its doors are zext_* of the unstable surface, as its
+# Off in a build that names nothing, as zenoh-c's and zenoh-pico's own: a participant that sends
+# protected messages names it. Its doors in the pico ABI are zext_* of the unstable surface, as its
 # other wz-own doors are; the zenoh-c ABI has no unstable capability, so that edge reaches pico
 # alone.
-default_off_abis = ["pico"]
+default = "off"
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
@@ -1875,11 +1876,12 @@ help = "The instance of a message a sample is, read from fields of its payload: 
 [[capability]]
 id = "config-verdict"
 kconfig = "WZ_CAP_CONFIG_VERDICT"
-# On by default: a program that writes or checks configurations for other nodes links the default
-# library. A build that names its features, a client above all, leaves it out: the emitter of a
-# stock node's config, the per-node and topology validators and the device requirement of an open
-# are reached through these doors and nothing else (about 78 KB of symbols in a default release
-# build, read with nm), and an open reads its own config without any of them.
+# Off in a build that names nothing, as zenoh-c's own has no such doors: a program that writes or
+# checks configurations for other nodes names it. The emitter of a stock node's config, the
+# per-node and topology validators and the device requirement of an open are reached through these
+# doors and nothing else (about 78 KB of symbols in a release build, read with nm), and an open
+# reads its own config without any of them.
+default = "off"
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c"]
 abis = ["core", "c"]

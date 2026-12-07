@@ -1526,10 +1526,11 @@ def upstream_default(cap: dict, family: str) -> bool | None:
 
 
 # The ABIs whose build that names nothing is held to their original's own default build
-# (`ORIGINAL_OF_ABI`): wz's defaults are its originals', and an extension of wz's is on only where a
-# build or a document turns it on (owner, 2026-12-07). The Kconfig states the pico ABI's defaults
+# (`ORIGINAL_OF_ABI`), the pico ABI's zenoh-pico's and the zenoh-c ABI's zenoh-c's: wz's defaults
+# are its originals', and an extension of wz's is on only where a build or a document turns it on
+# (owner, 2026-12-07). The Kconfig states the pico ABI's defaults
 # (`KCONFIG_ABI`), so its global axes are held to zenoh-pico's choices with them.
-UPSTREAM_DEFAULT_ABIS = ("pico",)
+UPSTREAM_DEFAULT_ABIS = ("pico", "c")
 
 
 def on_off(value: bool) -> str:
@@ -10438,6 +10439,12 @@ Close early.
     expect("such a capability declared off validates",
            validate_decl(read_decl_toml(SAMPLE.replace(
                'upstream_on = ["zenoh-pico"]', 'upstream_off = ["zenoh-pico"]\ndefault = "off"'))) == [])
+    c_only = {"id": "x", "abis": ["core", "c"], "upstream_off": ["zenoh", "zenoh-c"]}
+    expect("a zenoh-c ABI capability on by default that zenoh-c's own build has off is refused, and "
+           "declared off it is held",
+           any("x: a c build that names nothing has it on, and zenoh-c's own default build has it off"
+               in p for p in upstream_default_findings({"capability": [c_only]}))
+           and upstream_default_findings({"capability": [{**c_only, "default": "off"}]}) == [])
     expect("a core default that no exporting ABI has is refused",
            any("a: core's build that names nothing has it on, and no ABI that exports it has it by "
                "default" in p for p in validate_decl(read_decl_toml(SAMPLE.replace(

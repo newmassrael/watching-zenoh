@@ -291,12 +291,31 @@
 "off_axis wz-auth pubkey" = ""
 "off_axis wz-capi-c" = "a C ABI crate: its public contract is the SYMBOL SET a C program links against, not a Rust path a consumer names, and that contract is already measured against upstream's own library on all four ABI arms. Held to `ABI_CONTRACT` below rather than to this sentence"
 
+# `advanced` gates `pub mod advanced`, zenoh-c's own `ze_advanced_*` doors and the advanced
+# publisher's matching doors; off by default, as zenoh-c's own default build has its advanced plane
+# off.
+"off_axis wz-capi-c advanced" = ""
+
 # The four instruments of the observation plane gate `pub mod clock_source`, `event_log`,
 # `supervision` and `snapshot`, whose public items are wz's own `wz_capi_c_*` doors, each
 # `#[no_mangle] extern "C"`, and the types and constants they take, all declared in
 # `wz_capi_c.h`. Off by default as the reference build is; upstream has no name for them.
 "off_axis wz-capi-c clock-source" = ""
+
+# `config-verdict` gates `pub mod config_verdict`, `pub mod config_verdict_rows`, `pub mod
+# acl_verdict` and `wz_capi_c_config_device_requires`, wz's own config verdict doors declared in
+# `wz_capi_c.h`; off by default, as zenoh-c has no such doors.
+"off_axis wz-capi-c config-verdict" = ""
+
+# `e2e-sender` gates `pub mod e2e_sender`, wz's own `wz_capi_c_e2e_sender_*` doors declared in
+# `wz_capi_c.h`; off by default, as zenoh-c has no such doors.
+"off_axis wz-capi-c e2e-sender" = ""
+
 "off_axis wz-capi-c event-ring" = ""
+
+# `group` gates `pub mod group`, the `wz_capi_c_group_*` and `wz_capi_c_member_*` doors declared in
+# `wz_capi_c.h`; off by default, as zenoh-c has no group surface.
+"off_axis wz-capi-c group" = ""
 
 # `identity-make` the same: it gates `pub mod identity`, whose public items are the door
 # `wz_capi_c_identity_make` and the struct it fills, declared in `wz_capi_c.h`; off by
@@ -373,6 +392,8 @@
 "off_axis wz-capi-coop udp-listen" = "`udp-listen` gates `PlanShape::over_udp` and `group` gates `PlanShape::joining`, the shapes of a session that listens on `udp/` and of a group's member, by which the pico ABI's `udp-listen` and `multicast-transport` builds lay out the regions of those sessions when they are compiled (`session::preset_shapes`), and which the crate's own `tests::arena` holds to the shape of the config each stands for (`a_listeners_shape_is_the_shape_of_its_config`, `a_group_members_shape_is_the_shape_of_its_config`)"
 "off_axis wz-capi-coop unixpipe-host" = "`unixpipe-host` gates `host_unixpipe`'s `PipeStream`, `PipePlace`, `WithUnixpipe` and `with_unixpipe`, the `unixpipe/` links every ABI composes over the host's named FIFOs, which the crate's own `tests::host_unixpipe` runs between a listener and two clients"
 "off_axis wz-capi-core" = "the ABI-neutral session model: a workspace-internal rlib whose only consumers are the two C ABI crates, and the one of them that turns the shared-memory feature on does it from its own shared-memory arm (`wz-capi-c`'s `zenoh-c-shared-memory`). What a C program can reach is that crate's symbol set, graded against upstream's own library, and the gated methods are exercised by that arm's legs against upstream's own subscriber"
+"off_axis wz-capi-core advanced" = "`advanced` gates `pub mod column` and the ticker the advanced plane's periodic jobs run on (`faces`'s `start_ticker` and `stop_ticker`), which the zenoh-c ABI's advanced doors reach and its leg with `advanced` tests"
+"off_axis wz-capi-core group" = "`group` gates `pub mod group` and `faces`'s `join_group` and `leave_group`, which the zenoh-c ABI's group doors reach and its leg with `group` tests"
 "off_axis wz-capi-core resource-snapshot" = "`resource-snapshot` gates the accessor `SharedSession::message_reading`, the node's received-message count, which the pico crate's `snapshot_doors` test reads through the doors"
 "off_axis wz-capi-core shared-key-ids" = "`shared-key-ids` gates `faces::KeyIdPlan`, the key ids and each face's key-wire form the registry hands its face sessions, and `SharedSession::names_keys_by_link`, which the pico crate's `key_ids` test drives through the doors in its tokio build"
 "off_axis wz-capi-core transport-shm" = ""

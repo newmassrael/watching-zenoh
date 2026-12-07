@@ -104,8 +104,6 @@ default = [
     "queryable",
     "liveliness",
     "liveliness-get",
-    "advanced",
-    "group",
     "gossip",
     "transport_tls",
     "transport_quic",
@@ -114,8 +112,6 @@ default = [
     "transport_unixsock-stream",
     "transport_multilink",
     "auth_pubkey",
-    "e2e-sender",
-    "config-verdict",
     "transport_compression",
     "auth_usrpwd",
     "interceptors",
@@ -123,9 +119,6 @@ default = [
     # The router data plane behind a session: zenoh-c opens a router as one by default, so the
     # default build does (`deploy/wz-config.toml`, `router-node`).
     "router-node",
-    # wz's periodic gets of an advanced subscriber, one job from its declaration; off in the
-    # zenoh-c preset (`deploy/wz-config.toml`, `advanced-periodic-at-declare`).
-    "advanced-periodic-at-declare",
     # The scout's ask socket on the family wildcard where the host lists no multicast interface,
     # as zenoh-c's `z_scout` asks (`deploy/wz-config.toml`, `scout-wildcard-ask`).
     "scout-wildcard-ask",

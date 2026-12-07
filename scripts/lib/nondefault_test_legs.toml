@@ -199,6 +199,17 @@
 "wz-auth:pubkey:::711afbe4" = "wz-auth|hook|pubkey::|"
 "wz-auth:pubkey:::711afbe4 pubkey" = ""
 
+# The crate's whole test run with the doors and behaviours zenoh-c's own default build has off and
+# a build of this library names (the advanced plane and its periodic gets at declaration, the
+# config verdict, the end-to-end sender and the group): the default build runs zenoh-c's own form,
+# and this leg the form with all of them.
+"wz-capi-c:*:262a6fb0" = "wz-capi-c|hook||"
+"wz-capi-c:*:262a6fb0 advanced" = ""
+"wz-capi-c:*:262a6fb0 advanced-periodic-at-declare" = ""
+"wz-capi-c:*:262a6fb0 config-verdict" = ""
+"wz-capi-c:*:262a6fb0 e2e-sender" = ""
+"wz-capi-c:*:262a6fb0 group" = ""
+
 # The same four as the zenoh-c ABI's doors (`wz_capi_c_*`): the unit tests of each module, which
 # a build made as the reference is compiles none of.
 "wz-capi-c:*:ad9df26f" = "wz-capi-c|hook||"
@@ -1765,6 +1776,15 @@
 "wz-capi-core:*:1119f98e" = "wz-capi-core|hook||"
 "wz-capi-core:*:1119f98e access-extauth-usrpwd" = ""
 "wz-capi-core:*:1119f98e interceptors" = ""
+
+# The model under the zenoh-c ABI with what that ABI's default build has off and a build names (the
+# leg of the same list in `wz-capi-c`): its tests of the advanced plane, the group and the rest.
+"wz-capi-core:*:262a6fb0" = "wz-capi-core|hook||"
+"wz-capi-core:*:262a6fb0 advanced" = ""
+"wz-capi-core:*:262a6fb0 advanced-periodic-at-declare" = ""
+"wz-capi-core:*:262a6fb0 config-verdict" = ""
+"wz-capi-core:*:262a6fb0 e2e-sender" = ""
+"wz-capi-core:*:262a6fb0 group" = ""
 
 # The router node's own face (`drive::router_node::local_face`): what a program is told of the
 # liveliness tokens of the faces a router node holds, and where its own are counted. The module
