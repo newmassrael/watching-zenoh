@@ -2152,6 +2152,40 @@ config WZ_POLICY_INTEREST_ANSWER_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+config WZ_POLICY_LOOKUP_AFTER_LOSS
+	bool "lookup-after-loss"
+	default n
+	help
+	  What a client that states no endpoint and found its node by scouting does once
+	  it loses that node. Off, as upstream, it stays open without a node and looks
+	  for none. On, it scouts again as its open did and opens a link to the first
+	  node that answers, which may be another node than the one it lost; a locator
+	  it reached before is not dialled again for its own sake, so a node that moved
+	  is found where it answers now. The open's own lookup is the same either way.
+	  Only the cooperative engine looks again, and only in a build whose sessions
+	  hold a link beside the one they opened with; a build without it refuses on.
+	  Upstream: A client that found its node by scouting does not look for one again
+	  once it loses it: a lost session is dialled again only at the endpoints the
+	  config connects to (`zenoh/src/net/runtime/orchestrator.rs` @
+	  `pub(super) fn closed_session(session: &RuntimeSession) {`), so a client that
+	  states none stays without a node.
+
+config WZ_POLICY_LOOKUP_AFTER_LOSS_ALLOWS_OFF
+	bool "lookup-after-loss allows off" if WZ_POLICY_LOOKUP_AFTER_LOSS
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LOOKUP_AFTER_LOSS_ALLOWS_ON
+	bool "lookup-after-loss allows on" if !WZ_POLICY_LOOKUP_AFTER_LOSS
+	default y
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_LISTEN_IN_BACKGROUND
 	bool "listen-in-background"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
