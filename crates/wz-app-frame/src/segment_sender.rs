@@ -834,6 +834,7 @@ mod tests {
 
         const FREE: &str = concat!(
             r#"{"name":"t","segments":{"fields":["#,
+            r#"{"name":"mark","bytes":1,"equals":"0x5A"},"#,
             r#"{"name":"tag","bytes":1},"#,
             r#"{"name":"number","bytes":1},"#,
             r#"{"name":"size","bytes":2},"#,

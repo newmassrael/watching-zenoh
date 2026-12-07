@@ -450,7 +450,8 @@ mod tests {
         let profile = |first: &str, total_max: u64| {
             alloc::format!(
                 concat!(
-                    r#"{{"name":"t","segments":{{"fields":[{}"#,
+                    r#"{{"name":"t","segments":{{"fields":["#,
+                    r#"{{"name":"mark","bytes":1,"equals":"0x5A"}},{}"#,
                     r#"{{"name":"number","bytes":1}},"#,
                     r#"{{"name":"size","bytes":2}},"#,
                     r#"{{"name":"at","bytes":2}}],"#,
@@ -469,12 +470,12 @@ mod tests {
             ),
             (
                 profile(r#"{"name":"tag","bytes":1,"order":"middle"},"#, 4096),
-                "/segments/fields/0/order",
+                "/segments/fields/1/order",
                 "`middle` is not a byte order: write \"big\" or \"little\"",
             ),
             (
                 profile(r#"{"name":"tag","bytes":1,"equals":"0x1FF"},"#, 4096),
-                "/segments/fields/0/equals",
+                "/segments/fields/1/equals",
                 "0x1ff does not fit the field's 1 bytes",
             ),
             (
