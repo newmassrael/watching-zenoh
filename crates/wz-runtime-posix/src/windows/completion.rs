@@ -12,6 +12,10 @@
 //! every provider of the socket's protocol hands out handles of the file system
 //! (`XP1_IFS_HANDLES`): a layered provider that does not may still queue the packet, so a socket not
 //! given the skip reads a completion in place as standing until its packet is dequeued.
+//!
+//! With `owner-ports` a socket can be moved from the port it is associated with to another
+//! ([`CompletionPort::take_over`]): how a thread of a read team that owns a face has the face's
+//! completions on a port of its own (docs/win-budget/win-io-structure.md section 4.5).
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
@@ -24,6 +28,13 @@ use windows_sys::Win32::System::WindowsProgramming::{
 use windows_sys::Win32::System::IO::{
     CreateIoCompletionPort, GetQueuedCompletionStatusEx, PostQueuedCompletionStatus,
     OVERLAPPED_ENTRY,
+};
+#[cfg(feature = "owner-ports")]
+use windows_sys::{
+    Wdk::Storage::FileSystem::{
+        FileReplaceCompletionInformation, NtSetInformationFile, FILE_COMPLETION_INFORMATION,
+    },
+    Win32::System::IO::IO_STATUS_BLOCK,
 };
 
 /// The key of a wake's packet: `INVALID_SOCKET`'s value, which no socket's handle is.
@@ -103,6 +114,39 @@ impl CompletionPort {
         Ok(InPlace::Skipped)
     }
 
+    /// Move `socket`, associated with another port, to this one under `key`: every overlapped call
+    /// posted on it from here on completes here, and none on the port it leaves. Win32 has no form
+    /// of the move, so it is the I/O manager's own (`FileReplaceCompletionInformation`). Made with
+    /// nothing standing on the socket, so no operation's completion is split between the two; the
+    /// skip of a completion in place is the socket's and stays as it was. The system's status when
+    /// it refuses, the socket then where it was.
+    #[cfg(feature = "owner-ports")]
+    pub fn take_over(&self, socket: ws::SOCKET, key: usize) -> Result<(), i32> {
+        let moved = FILE_COMPLETION_INFORMATION {
+            Port: self.port,
+            Key: key as *mut core::ffi::c_void,
+        };
+        let mut status = IO_STATUS_BLOCK::default();
+        let length =
+            u32::try_from(core::mem::size_of::<FILE_COMPLETION_INFORMATION>()).unwrap_or(u32::MAX);
+        // SAFETY: a socket is a kernel handle the call takes by value; the status block and the
+        // information are live for the call, which is synchronous, and the length is the
+        // information's.
+        let rc = unsafe {
+            NtSetInformationFile(
+                socket as HANDLE,
+                &mut status,
+                core::ptr::from_ref(&moved).cast(),
+                length,
+                FileReplaceCompletionInformation,
+            )
+        };
+        if rc < 0 {
+            return Err(rc);
+        }
+        Ok(())
+    }
+
     /// Post a wake: the next dequeue, or the one waiting now, ends with a packet of [`WAKE_KEY`]
     /// that names no receive. `false` when the system refuses the packet.
     pub fn wake(&self) -> bool {
@@ -179,6 +223,45 @@ std::thread_local! {
 const UNASKED: u8 = 0;
 const ALLOWED: u8 = 1;
 const REFUSED: u8 = 2;
+
+/// Whether this host moves a socket from one port to another ([`CompletionPort::take_over`]),
+/// asked once a process: a read team whose threads own faces is made only where it does.
+#[cfg(feature = "owner-ports")]
+static MOVES: AtomicU8 = AtomicU8::new(UNASKED);
+
+/// Whether this host moves a socket between ports, asked of a datagram socket of its own once a
+/// process.
+#[cfg(feature = "owner-ports")]
+pub fn moves_sockets() -> bool {
+    match MOVES.load(Ordering::Relaxed) {
+        ALLOWED => true,
+        REFUSED => false,
+        _ => {
+            let moves = a_socket_moves();
+            MOVES.store(if moves { ALLOWED } else { REFUSED }, Ordering::Relaxed);
+            moves
+        }
+    }
+}
+
+/// Associate a datagram socket made for the purpose with one port, move it to a second and close
+/// it: whether the system made the move.
+#[cfg(feature = "owner-ports")]
+fn a_socket_moves() -> bool {
+    let (Ok(first), Ok(second)) = (CompletionPort::new(), CompletionPort::new()) else {
+        return false;
+    };
+    let at = core::net::SocketAddr::from((core::net::Ipv4Addr::LOCALHOST, 0));
+    let Ok(socket) = super::open_socket(&at, ws::SOCK_DGRAM, ws::IPPROTO_UDP) else {
+        return false;
+    };
+    let moves = first
+        .associate(socket, socket, ws::IPPROTO_UDP, false)
+        .is_ok()
+        && second.take_over(socket, socket).is_ok();
+    super::close(socket);
+    moves
+}
 
 /// The answer of [`providers_take_the_skip`] for the two protocols a session's sockets have, asked
 /// once a process.
@@ -397,5 +480,129 @@ mod tests {
             usize::from(said == InPlace::Queued),
             "a packet for a completion in place only where the skip was not given"
         );
+    }
+
+    /// Post a receive of `socket` into `bytes`, the call's own answer returned: 0 when it
+    /// completed in the call.
+    ///
+    /// # Safety
+    ///
+    /// Every argument stays where it lies until the receive's completion is dequeued, or the socket
+    /// is closed and the aborted completion dequeued.
+    #[cfg(feature = "owner-ports")]
+    unsafe fn post_receive(
+        socket: ws::SOCKET,
+        bytes: &mut [u8; 16],
+        overlapped: &mut OVERLAPPED,
+        from: &mut RawAddr,
+        flags: &mut u32,
+    ) -> i32 {
+        let buffer = ws::WSABUF {
+            len: 16,
+            buf: bytes.as_mut_ptr(),
+        };
+        let mut got: u32 = 0;
+        // SAFETY: the caller keeps every structure live until the receive is over; Winsock takes
+        // the one `WSABUF` before it returns.
+        unsafe {
+            ws::WSARecvFrom(
+                socket,
+                &buffer,
+                1,
+                &mut got,
+                flags,
+                from.as_mut_ptr(),
+                from.size_mut(),
+                overlapped,
+                None,
+            )
+        }
+    }
+
+    /// Send one datagram from `sender` to `at`.
+    #[cfg(feature = "owner-ports")]
+    fn send_one(sender: ws::SOCKET, at: SocketAddr) {
+        let dest = RawAddr::of(at);
+        // SAFETY: the bytes and `dest` are live for the call, lengths match.
+        let sent = unsafe { ws::sendto(sender, b"one".as_ptr(), 3, 0, dest.as_ptr(), dest.size()) };
+        assert_eq!(sent, 3);
+    }
+
+    /// The keys of the completions `port` dequeues within `timeout_ms` that name an operation.
+    #[cfg(feature = "owner-ports")]
+    fn keys_dequeued(port: &CompletionPort, timeout_ms: u32) -> std::vec::Vec<usize> {
+        let mut entries = [OVERLAPPED_ENTRY::default(); 4];
+        port.dequeue(&mut entries, timeout_ms)
+            .iter()
+            .filter(|entry| !entry.lpOverlapped.is_null())
+            .map(|entry| entry.lpCompletionKey)
+            .collect()
+    }
+
+    /// A socket moved from one port to another completes there under the key the move gave it, and
+    /// the port it left takes nothing; moved back, it completes on its first port again. The skip is
+    /// not asked, so a receive that completes in the call queues its packet too. CONTROL: before
+    /// the move the first port takes the completion. Turned red by a move left out
+    /// (`CompletionPort::take_over`), or one that names the port it was called on wrongly.
+    #[cfg(feature = "owner-ports")]
+    #[test]
+    fn a_socket_moved_to_another_port_completes_there_and_not_on_the_first() {
+        let (first, second) = (
+            CompletionPort::new().expect("a port"),
+            CompletionPort::new().expect("a second port"),
+        );
+        let (socket, at) = bound_datagram_socket();
+        let (sender, _) = bound_datagram_socket();
+        first
+            .associate(socket, 7, ws::IPPROTO_UDP, false)
+            .expect("the socket is associated");
+        // Left to the process: a receive a failed round leaves standing still writes them.
+        let (bytes, overlapped, from, flags) = std::boxed::Box::leak(std::boxed::Box::new((
+            [0u8; 16],
+            OVERLAPPED::default(),
+            RawAddr::empty(),
+            0u32,
+        )));
+        let mut round = |on: &CompletionPort, off: &CompletionPort| {
+            send_one(sender, at);
+            assert!(poll_readable(socket, 5_000), "the datagram is queued");
+            *overlapped = OVERLAPPED::default();
+            // SAFETY: the structures are the process's for good, and each round's receive is
+            // dequeued before the next is posted.
+            unsafe { post_receive(socket, bytes, overlapped, from, flags) };
+            (keys_dequeued(on, 5_000), keys_dequeued(off, 50))
+        };
+        let none = std::vec::Vec::<usize>::new();
+        assert_eq!(
+            round(&first, &second),
+            (std::vec![7], none.clone()),
+            "CONTROL: the first port before the move"
+        );
+        second.take_over(socket, 9).expect("the socket moves");
+        assert_eq!(
+            round(&second, &first),
+            (std::vec![9], none.clone()),
+            "the second port under its key once moved"
+        );
+        first.take_over(socket, 7).expect("the socket moves back");
+        assert_eq!(
+            round(&first, &second),
+            (std::vec![7], none),
+            "the first port again once moved back"
+        );
+        close(socket);
+        close(sender);
+    }
+
+    /// The probe answers what a move of the host's own makes, and is asked once: its answer is
+    /// kept. This host moves sockets (the read team's sets are made here). Turned red by a probe
+    /// that keeps no answer, or a host whose system refuses the move.
+    #[cfg(feature = "owner-ports")]
+    #[test]
+    fn the_probe_answers_once_a_process() {
+        let moves = moves_sockets();
+        assert_ne!(MOVES.load(Ordering::Relaxed), UNASKED, "the answer is kept");
+        assert_eq!(moves_sockets(), moves, "asked again, the same answer");
+        assert!(moves, "this host moves a socket between ports");
     }
 }
