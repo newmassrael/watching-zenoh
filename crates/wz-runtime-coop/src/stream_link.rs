@@ -2365,11 +2365,17 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     // keep the stream's peer from being read. The link writes what it owes as far as the stream
     // takes it now, and has room while its store has the memory for a slot (`claimable`): a frame
     // the stream does not take is owed in its slot, so a stream that is full shows as slots that
-    // are out. Behind a frame still owed a droppable message has no room, as zenoh-pico drops one
-    // that finds its transmit lock held
+    // are out. Behind a frame still owed a droppable message has no room, and one that may not be
+    // dropped has room while the link lends a slot to owe it in. The question waits for the send
+    // half whatever its message, as a send does: the half is a book, not a transmit lock. Its
+    // holders are a send on the link, which the place the link's sends are made under (the face's
+    // or the session's) keeps from standing beside this question, and the read's writes and looks
+    // at what the link owes, which never wait; so a half found held is the read's, and taken for
+    // congestion it would drop with success a message no send stood in front of. A droppable
+    // message behind another send is the place's to judge, as zenoh-pico's put tries its
+    // transport's transmit lock, which its read task never takes
     // (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h` @
-    // `return _z_mutex_try_lock(&ztc->_mutex_tx);`), and one that may not be dropped has room
-    // while the link lends a slot to owe it in. The slots counted are those the message may be
+    // `return _z_mutex_try_lock(&ztc->_mutex_tx);`). The slots counted are those the message may be
     // lent: its reserved slot too for a message that may take it (`TxRegion::slots_for`). A
     // message that finds no room is the sender's to wait for, with none of the session's holds.
     // A link that has ended answers room, so the send that follows reports the end. With `lend`
@@ -2382,14 +2388,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         lend: bool,
     ) -> (RoomAnswer, Option<TxLent>) {
         let congested = (RoomAnswer::at_once(LinkRoom::Congested), None);
-        let tx = if wait.is_droppable() {
-            self.tx.try_hold()
-        } else {
-            Some(self.tx.hold())
-        };
-        let Some(tx) = tx else {
-            return congested;
-        };
+        let tx = self.tx.hold();
         let owed_written = self.write_owed(&tx);
         if self.lost.get().is_some() {
             return (RoomAnswer::at_once(LinkRoom::Free), None);
@@ -2457,7 +2456,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     ) -> (RoomAnswer, Option<TxLent>) {
         #[cfg(feature = "quic")]
         if self.carries_apart(class) {
-            return self.room_apart(priority, wait, true);
+            return self.room_apart(priority, true);
         }
         #[cfg(not(feature = "quic"))]
         let _ = class;
@@ -2474,7 +2473,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         wait: RoomWait,
     ) -> RoomAnswer {
         if self.carries_apart(class) {
-            self.room_apart(priority, wait, false).0
+            self.room_apart(priority, false).0
         } else {
             self.room_for(priority, wait, false).0
         }
@@ -2668,23 +2667,13 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     }
 
     /// The room of a frame carried apart: a slot to encode it in, whatever the streams owe, since
-    /// the connection takes the frame whole and at once. A link that has ended answers room, so
-    /// the send that follows reports the end; with `lend` the slot is taken as it is found.
-    fn room_apart(
-        &self,
-        priority: Priority,
-        wait: RoomWait,
-        lend: bool,
-    ) -> (RoomAnswer, Option<TxLent>) {
+    /// the connection takes the frame whole and at once. The send half is waited for whatever the
+    /// message, as the streams' question waits for it (`Self::room_for`). A link that has ended
+    /// answers room, so the send that follows reports the end; with `lend` the slot is taken as
+    /// it is found.
+    fn room_apart(&self, priority: Priority, lend: bool) -> (RoomAnswer, Option<TxLent>) {
         let congested = (RoomAnswer::at_once(LinkRoom::Congested), None);
-        let tx = if wait.is_droppable() {
-            self.tx.try_hold()
-        } else {
-            Some(self.tx.hold())
-        };
-        let Some(tx) = tx else {
-            return congested;
-        };
+        let tx = self.tx.hold();
         if self.lost.get().is_some() {
             return (RoomAnswer::at_once(LinkRoom::Free), None);
         }
@@ -5898,25 +5887,67 @@ mod tests {
         link.tx_slot_abort(two.slot);
     }
 
-    /// A droppable message does not wait for a send that holds the send half: it is congested at
-    /// once, the stream not asked, and has room once that send lets go. Turned red by a question
-    /// that answers without trying the half (the store's `claimable` alone answers room here);
-    /// one that waits for the half whatever its message (`hold` in place of `try_hold`) never
-    /// returns here.
+    /// A droppable message's question of room waits for the send half another thread holds, as a
+    /// read's service holds it to write and look at what the link owes, and answers room once it
+    /// is let go of: the read's hold is no send standing in front of the message, and a question
+    /// that took it for congestion would have its message dropped with success. The hold is the
+    /// test's own here, and the question is asked from another thread. CONTROL: a question asked
+    /// with the half free answers room at once. Turned red by a droppable question that only tries
+    /// the half (`try_hold` for a droppable message), which answers congested while it is held.
     #[test]
-    fn a_droppable_question_does_not_wait_for_a_send_under_way() {
+    fn a_droppable_question_waits_for_a_service_holding_the_send_half() {
+        use core::sync::atomic::{AtomicBool, Ordering};
+        use core::time::Duration;
+
+        /// The link, handed to the thread that asks it.
+        struct Asked<'a>(&'a Trying);
+
+        // SAFETY: while the asking thread runs, the test's thread reaches nothing of the link but
+        // the half's hold, which is atomic, and it joins that thread before it reads the link.
+        unsafe impl Send for Asked<'_> {}
+
+        impl<'a> Asked<'a> {
+            fn link(self) -> &'a Trying {
+                self.0
+            }
+        }
+
+        let drop_wait = RoomWait::Drop { wait_us: 1_000 };
         let link = trying();
-        let under_way = link.tx.hold();
         assert_eq!(
-            link.wait_for_room(Priority::DEFAULT, RoomWait::Drop { wait_us: 1_000 }),
-            RoomAnswer::at_once(LinkRoom::Congested),
-            "a send holds the half"
-        );
-        drop(under_way);
-        assert_eq!(
-            link.wait_for_room(Priority::DEFAULT, RoomWait::Drop { wait_us: 1_000 }),
+            link.wait_for_room(Priority::DEFAULT, drop_wait),
             RoomAnswer::at_once(LinkRoom::Free),
-            "the send let go"
+            "CONTROL: the half free"
+        );
+        let (asking, answered) = (AtomicBool::new(false), AtomicBool::new(false));
+        let service = link.tx.hold();
+        let answer = std::thread::scope(|scope| {
+            let asked = Asked(&link);
+            let (asking, answered) = (&asking, &answered);
+            let asker = scope.spawn(move || {
+                let link = asked.link();
+                asking.store(true, Ordering::SeqCst);
+                let answer = link.wait_for_room(Priority::DEFAULT, drop_wait);
+                answered.store(true, Ordering::SeqCst);
+                answer
+            });
+            while !asking.load(Ordering::SeqCst) {
+                std::thread::yield_now();
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            let early = answered.load(Ordering::SeqCst);
+            drop(service);
+            let answer = asker.join().expect("the asking thread");
+            assert!(
+                !early,
+                "no answer while the service holds the half: {answer:?}"
+            );
+            answer
+        });
+        assert_eq!(
+            answer,
+            RoomAnswer::at_once(LinkRoom::Free),
+            "room once let go"
         );
         assert!(
             link.pipe().room_waits.borrow().is_empty(),
