@@ -925,6 +925,10 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             RecordKind::Interest if !self.engine.answers_link_interests() => {
                 return AfterRecord::NOTHING
             }
+            // A link's Interest is answered under the face's send place, which is taken before the
+            // session's lock.
+            #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+            RecordKind::Interest => return self.answer_link_interest(record),
             // A build without queryables drops a peer's Request unread, the session not taken:
             // nothing of the session answers it, as zenoh-pico's without them drops a query
             // (`vendor/zenoh-pico/src/session/rx.c` @
@@ -1021,7 +1025,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 )
             }
             // The Interest's own arm: answered from the session's tables as it is read.
-            #[cfg(feature = "interest-answer")]
+            #[cfg(all(feature = "interest-answer", not(all(wz_plans, wz_face_places))))]
             RecordKind::Interest => {
                 let mut held = held;
                 self.engine
@@ -1029,7 +1033,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 AfterRecord::NOTHING
             }
             // Returned before the session was taken.
-            #[cfg(not(feature = "interest-answer"))]
+            #[cfg(any(not(feature = "interest-answer"), all(wz_plans, wz_face_places)))]
             RecordKind::Interest => AfterRecord::NOTHING,
             // Returned before the session was taken.
             #[cfg(not(feature = "gossip"))]
@@ -1072,6 +1076,34 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
                 });
             }
         });
+        AfterRecord::NOTHING
+    }
+
+    /// A linked peer's Interest, answered under the face's send place, waited for, and then the
+    /// session's lock, as every send on the face takes them. A send of the program's writes its
+    /// burst on the link under that place alone, after it let go of the session's lock
+    /// (`src/engine/plan.rs`): an answer written under the lock alone would open, fill and flush
+    /// the link's batch while that burst writes it, and either's messages would be lost or sent
+    /// twice. A face whose place holds no link has no such writer and is answered as it is. A
+    /// closed session answers nothing.
+    #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+    fn answer_link_interest(&mut self, record: &InPlaceRecord<'_, '_>) -> AfterRecord {
+        let engine = self.engine;
+        #[cfg(test)]
+        engine
+            .takes
+            .interest_place_waits
+            .fetch_add(1, Ordering::Relaxed);
+        let place = match engine.direct.get(self.records.face.at()) {
+            // SAFETY: no handle on a cell of the link leaves the parts or comes into them: the hold
+            // is only kept, and the answer reaches the link through the read's own actions.
+            Some(face) => unsafe { face.site.hold_send() },
+            None => None,
+        };
+        if let Some(mut held) = engine.live() {
+            engine.answer_link_interest(&mut held, &self.records, record);
+        }
+        drop(place);
         AfterRecord::NOTHING
     }
 

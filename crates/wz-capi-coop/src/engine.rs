@@ -3179,6 +3179,10 @@ pub(crate) struct Takes {
     /// them to, by kind as [`Self::record_hands`] counts them (`direct`): a Declare's and an
     /// Interest's, the kinds whose planes the session core reads.
     pub(crate) record_entries: [core::sync::atomic::AtomicUsize; direct::RECORD_KINDS],
+    /// The linked peers' Interests a read came to answer where the answer waits for the face's
+    /// send place, counted before that wait (`direct`).
+    #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+    pub(crate) interest_place_waits: core::sync::atomic::AtomicUsize,
     /// Set by a test so that every read finds the one link holding input, whatever the link holds
     /// (`direct`): a stream that never lets the read wait, made without a peer that sends one.
     pub(crate) input_held: core::sync::atomic::AtomicBool,
