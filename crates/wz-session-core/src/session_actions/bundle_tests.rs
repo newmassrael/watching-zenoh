@@ -5447,7 +5447,8 @@ mod facts_lock {
     /// neither declared nor retracted on the wire; a key outside it is both, the CONTROL that the
     /// link writes declarations at all; and a router is declared and retracted the dictionary's
     /// key too. Turned red by a declaration or a retraction of a dictionary key written to a peer
-    /// that holds the dictionary, or by one withheld from a router.
+    /// that holds the dictionary, by one withheld from a router, or by a withheld declaration the
+    /// session no longer resolves by its id.
     #[cfg(all(
         feature = "shared-key-ids",
         feature = "declare-keyexpr",
@@ -5471,9 +5472,16 @@ mod facts_lock {
         assert_eq!(actions.send_declare_keyexpr(4, "lab/mark"), Ok(()));
         assert!(written() > before, "CONTROL: a key outside it is declared");
 
+        assert_eq!(
+            actions.resolve_outbound_mapping(3).as_deref(),
+            Some("lab/rig"),
+            "only the frame is withheld: the session resolves its declaration by its id"
+        );
+
         let before = written();
         actions.send_undeclare_kexpr(3);
         assert_eq!(written(), before, "nor retracted");
+        assert_eq!(actions.resolve_outbound_mapping(3), None, "and forgets it");
         actions.send_undeclare_kexpr(4);
         assert!(written() > before, "CONTROL: a key outside it is retracted");
 

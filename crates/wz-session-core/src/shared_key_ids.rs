@@ -1221,8 +1221,9 @@ impl LinkKeys {
     /// that `peer_is_router` says it announced itself as: under `shared`, to a peer that is no
     /// router, a key the dictionary holds is named by the dictionary alone, which both ends hold,
     /// so a declaration of it would name nothing the link sends. Kept when withheld, so its
-    /// retraction is withheld too ([`Self::withholds_retraction`]). A key the dictionary does not
-    /// hold, another form and a router are declared as upstream declares.
+    /// retraction is withheld too ([`Self::withholds_retraction`]); an id declared again is judged
+    /// by that declaration, as a retraction the link never sent leaves the id behind. A key the
+    /// dictionary does not hold, another form and a router are declared as upstream declares.
     pub fn withholds_declaration(&mut self, id: ExprId, key: &str, peer_is_router: bool) -> bool {
         let by_dictionary = self.form == KeyWireForm::Shared
             && !peer_is_router
@@ -1230,8 +1231,13 @@ impl LinkKeys {
                 .ids
                 .as_deref()
                 .is_some_and(|ids| ids.id_of(key).is_some());
-        if by_dictionary && !self.withheld.contains(&id) {
-            self.withheld.push(id);
+        let held = self.withheld.iter().position(|withheld| *withheld == id);
+        match (by_dictionary, held) {
+            (true, None) => self.withheld.push(id),
+            (false, Some(at)) => {
+                self.withheld.swap_remove(at);
+            }
+            _ => {}
         }
         by_dictionary
     }
@@ -2036,6 +2042,12 @@ mod link_keys_tests {
         }
         let mut without = LinkKeys::new(None, KeyWireForm::Declared, NOTED);
         assert!(!without.withholds_declaration(3, "lab/rig/alpha", false));
+
+        // An id whose retraction the link never sent, declared again for a key outside the
+        // dictionary, is retracted.
+        assert!(shared.withholds_declaration(7, "lab/rig", false));
+        assert!(!shared.withholds_declaration(7, "lab/mark", false));
+        assert!(!shared.withholds_retraction(7), "declared, so retracted");
     }
 
     #[test]
