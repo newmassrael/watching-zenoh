@@ -2484,9 +2484,10 @@ impl Flood {
 }
 
 /// Two peers each put `puts` at once on threads of their own to a listener whose subscriber counts
-/// them, each put blocking for room on its link. CONTROL: every put heard once.
+/// them, each put blocking for room on its link, the listener in the team's form where its faces
+/// go to the pool's owners ([`listening_to_own`]). CONTROL: every put heard once.
 fn two_peers_flood(puts: u32) -> Flood {
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.max_faces = 2;
         config.lease_ms = 60_000;
     });
@@ -3433,7 +3434,7 @@ fn a_close_ends_an_owners_wait_at_once() {
 #[cfg(wz_owners)]
 #[test]
 fn a_link_comes_up_while_every_owners_callback_is_blocked() {
-    let (listener, endpoint) = listening(|config| {
+    let (listener, endpoint) = listening_to_own(|config| {
         config.max_faces = 3;
         config.lease_ms = 60_000;
     });
