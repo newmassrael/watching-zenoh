@@ -1552,9 +1552,9 @@ fn a_tables_one_call_read_finds_what_its_lend_finds() {
 
     let mut fixed = Map::<4>::new();
     let kept = fixed.insert(7).unwrap();
-    assert_eq!(fixed.get_in(Default::default(), kept), Some(&7));
+    assert_eq!(fixed.get_in((), kept), Some(&7));
     assert_eq!(fixed.remove(kept), Some(Removal::Taken(7)));
-    assert_eq!(fixed.get_in(Default::default(), kept), None);
+    assert_eq!(fixed.get_in((), kept), None);
 
     let lent = SlotMap::<Test, u32, 4, Lent>::new();
     // SAFETY: a table of the region policy is `ZeroEmpty`.
@@ -1667,10 +1667,10 @@ fn a_tables_one_call_change_reaches_what_its_lend_reaches() {
 
     let mut fixed = Map::<4>::new();
     let kept = fixed.insert(7).unwrap();
-    *fixed.get_mut_in(Default::default(), kept).unwrap() = 8;
+    *fixed.get_mut_in((), kept).unwrap() = 8;
     assert_eq!(fixed.get(kept), Some(&8));
     assert_eq!(fixed.remove(kept), Some(Removal::Taken(8)));
-    assert!(fixed.get_mut_in(Default::default(), kept).is_none());
+    assert!(fixed.get_mut_in((), kept).is_none());
 
     let mut lent = SlotMap::<Test, u32, 4, Lent>::new();
     // SAFETY: a table of the region policy is `ZeroEmpty`.
