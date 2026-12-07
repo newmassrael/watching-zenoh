@@ -1429,6 +1429,10 @@ mod tests {
     // A second link to a node the session holds, against the one transport zenoh-c holds to it.
     #[cfg(all(feature = "link-admission", not(feature = "zenoh-c-no-unstable-api")))]
     mod one_transport;
+    // A peer's lease that expires, against what zenoh-c's session puts on the wire for it: its
+    // listener is a peer's.
+    #[cfg(feature = "peer")]
+    mod lease_expiry;
 
     use wz_open_plan::open_plan::EngineBuild;
 
@@ -1573,10 +1577,13 @@ mod tests {
 
     /// A session of the zenoh-c preset reads its faces from several threads at once, as zenoh reads
     /// each link of a transport on a task of its own: a document that states no policy opens with
-    /// `concurrent-reads` on, and one that states it off keeps one reader. The engine is taken with
-    /// its defaults, which carry the reads that lead and follow each other in every build of it;
-    /// the library's feature of that name adds the read team. Turned red by a zenoh-c own value of
-    /// the policy that is not on, or a document's off that does not reach the session.
+    /// `concurrent-reads` on in a library with the feature of that name, one that states it off
+    /// keeps one reader, and a library without the feature has only the one reader: the engine is
+    /// taken without its defaults, so its reads lead and follow each other only where the library
+    /// names them. Turned red by a zenoh-c own value of the policy that is not on, a document's off
+    /// that does not reach the session, or an engine whose defaults carry the reads whatever the
+    /// library names. A library without the feature refuses a document that states the policy,
+    /// which only its build decides there.
     #[test]
     fn a_session_of_the_zenoh_c_preset_reads_its_faces_from_several_threads() {
         use wz_session_core::policy::{ConcurrentReads, Original};
@@ -1599,23 +1606,49 @@ mod tests {
                 )
                 .expect("the config is taken")
             };
-            plan_of(&cfg).expect("the document plans").session_policy
+            plan_of(&cfg)
         };
+        let carried = cfg!(feature = "concurrent-reads");
         let unstated =
             !ConcurrentReads::STATED && !ConcurrentReads::own_allowance_stated(Original::ZenohC);
         if unstated {
-            assert!(
+            assert_eq!(
                 ConcurrentReads::DOMAIN.contains(ConcurrentReads::On),
-                "the engine carries reads that lead and follow each other"
+                carried,
+                "the library carries reads that lead and follow each other with its feature alone"
             );
-            assert!(planned(&client).concurrent_reads(), "zenoh-c's own value");
+            let policy = planned(&client).expect("the document plans").session_policy;
+            assert_eq!(policy.concurrent_reads(), carried);
         }
         let mut one_reader = client.clone();
         one_reader.push((
             "zext",
             r#"{ policies: { "concurrent-reads": "off" } }"#.to_owned(),
         ));
-        assert!(!planned(&one_reader).concurrent_reads());
+        if carried {
+            let policy = planned(&one_reader)
+                .expect("the document plans")
+                .session_policy;
+            assert!(!policy.concurrent_reads());
+        } else {
+            // A build whose domain is the one reader decides the policy itself.
+            assert!(
+                matches!(planned(&one_reader), Err(OpenRefusal::Policies)),
+                "a statement of a policy only the build decides is refused"
+            );
+        }
+    }
+
+    /// The session machine under this library's engine closes on a peer's expired lease with a
+    /// Close exactly when the library names `lease-expiry-close`: zenoh's transport ends such a link
+    /// with nothing sent, and zenoh-c's session is zenoh's. Turned red by an engine taken with
+    /// features that carry the Close whatever the library names (its defaults do).
+    #[test]
+    fn lease_expiry_closes_exactly_where_the_library_names_it() {
+        assert_eq!(
+            wz_session_core::close_reason::LEASE_EXPIRY_CLOSES,
+            cfg!(feature = "lease-expiry-close")
+        );
     }
 
     /// Only a client with no endpoint to dial looks for a node, and only where it scouts: one that
