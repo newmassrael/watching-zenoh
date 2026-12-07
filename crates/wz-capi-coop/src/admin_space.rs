@@ -15,7 +15,7 @@
 //! | (the root) | `zid`, `version`, `metadata`, `locators`, `sessions`, `plugins` | the faces the session stands on and the ports it listens on |
 //! | `metrics` | the build's information | |
 //! | `linkstate/north` | the peer's graph, `graph {}` without gossip; none for a client | the session's gossip |
-//! | `config` | the document the session was opened with | the open |
+//! | `config` | the document the session was opened with, as its `config/**` writes changed it | the open, then each write the configuration permits (`config`) |
 //! | `subscriber`, `queryable`, `token`, `publisher`, `querier` | the nodes each entity is sourced from | the session's own entities and its faces' peers' (`entities`) |
 //!
 //! A client's hat holds no graph, so a client answers no `linkstate` leg, as upstream's
@@ -43,6 +43,8 @@ use wz_session_core::WhatAmI;
 
 use crate::{ClockSource, CoopEngine, CoopLinks};
 
+#[cfg(feature = "open-plan")]
+pub mod config;
 pub(crate) mod entities;
 
 /// Whether the space's queryable is declared complete: not, as upstream's runtime declares it.

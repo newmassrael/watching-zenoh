@@ -40,6 +40,7 @@ use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
 use wz_node_time::node_clock::TimestampingEnabled;
 use wz_platform::tls_material::CapiTlsConfig;
 use wz_session_core::ext_member;
+use wz_session_core::json5::Json5Value;
 use wz_session_core::keyexpr_prefix::OwnedNonWildKeyExpr;
 use wz_session_core::limits::{RuntimeLimits, SessionLimits};
 use wz_session_core::policy::{Original, SessionPolicy, SnResolution};
@@ -1186,20 +1187,40 @@ impl AdminSpaceStatement {
         }
         let node = &ingest.config;
         let permissions = node.adminspace?;
-        let metadata_json = node
-            .metadata
-            .as_ref()
-            .map_or_else(|| String::from("null"), |value| value.to_json_text());
         let config_json = document
             .and_then(|text| wz_session_core::json5::parse(text).ok())
             .map_or_else(|| String::from("{}"), |value| value.to_json_text());
         Some(Self {
             read: permissions.read,
             write: permissions.write,
-            metadata_json,
+            metadata_json: metadata_json_of(node),
             config_json,
         })
     }
+
+    /// What `document` states of an admin space that already stands, once a write under the
+    /// space's `config/**` made it: the reader's verdict on the whole document, so a write the
+    /// reader refuses is refused as the open would refuse the document. The permissions are read
+    /// whatever the document says of `adminspace/enabled`, which upstream reads only when the
+    /// runtime starts (`zenoh/src/net/runtime/mod.rs` @
+    /// `let start_admin_space = *config.adminspace.enabled();`) and never again.
+    pub fn of_written(document: &Json5Value) -> Result<Self, ConfigIngestError> {
+        let ingest = ZenohNodeConfig::from_json5(&document.to_json5_text())?;
+        Ok(Self {
+            read: ingest.adminspace_permissions.read,
+            write: ingest.adminspace_permissions.write,
+            metadata_json: metadata_json_of(&ingest.config),
+            config_json: document.to_json_text(),
+        })
+    }
+}
+
+/// The `metadata` a document states, as the root document of the space reports it: `null` when
+/// it states none.
+fn metadata_json_of(node: &ZenohNodeConfig) -> String {
+    node.metadata
+        .as_ref()
+        .map_or_else(|| String::from("null"), |value| value.to_json_text())
 }
 
 /// The policies and the limits an open from `node` (the document the open read, or `None` when
@@ -2046,6 +2067,33 @@ mod tests {
                 plan_of::<Everything>(WhatAmI::Client, &[DIAL], &[], &with(off)).expect("opens");
             assert_eq!(plan.admin_space, None, "{off}");
         }
+    }
+
+    /// A written document states its permissions and metadata whatever it says of
+    /// `adminspace/enabled`, reports itself whole as the `config` leg, and is refused when the
+    /// reader refuses it. Turned red by an `of_written` that reads the permissions only of an
+    /// enabled space, or that states a document the reader did not read.
+    #[test]
+    fn a_written_admin_space_document_is_read_whole_by_the_reader() {
+        let parsed = |text: &str| wz_session_core::json5::parse(text).expect("json5");
+        let written = parsed(
+            r#"{ adminspace: { enabled: false, permissions: { read: false, write: true } },
+                 metadata: { name: "n2" } }"#,
+        );
+        let space = AdminSpaceStatement::of_written(&written).expect("the reader takes it");
+        assert!(!space.read);
+        assert!(space.write);
+        assert_eq!(space.metadata_json, r#"{"name":"n2"}"#);
+        assert_eq!(space.config_json, written.to_json_text());
+        // Unstated permissions are upstream's, read on and write off; unstated metadata is null.
+        let plain = AdminSpaceStatement::of_written(&parsed("{}")).expect("an empty document");
+        assert!(plain.read);
+        assert!(!plain.write);
+        assert_eq!(plain.metadata_json, "null");
+        assert!(matches!(
+            AdminSpaceStatement::of_written(&parsed("{ no_such: { key: 1 } }")),
+            Err(ConfigIngestError::UnknownKey { .. })
+        ));
     }
 
     /// A node that joins a group with its compression on is refused by an engine without the
