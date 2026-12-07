@@ -31,11 +31,11 @@ The textbook form for a bounded store of variable-length messages without a heap
 fixed-size chunks, each message a chain of them. This is BSD's mbuf cluster chain and lwIP's
 pbuf pool.
 
-- **The block table.** The session's cache memory is one table of `N` chunks of `C` bytes,
-  laid out by the open. It is a `LentByteCells` of the session's arena (today the cache ring is
-  one cell of `ADVANCED_CACHE_BYTES`, `crates/wz-capi-coop/src/engine.rs` @
-  `cache: Option<LentByteCells>,`). A chunk is free or lent, by the table's flag. Chunks of
-  one size never fragment the table: any free chunk serves any request.
+- **The block table.** The session's cache memory is a class of `N` chunks of `C` bytes in the
+  session's one table of fixed chunks, laid out by the open (section 3). Today the cache ring is
+  one cell of `ADVANCED_CACHE_BYTES` (`crates/wz-capi-coop/src/engine.rs` @
+  `cache: Option<LentByteCells>,`). Chunks of one size never fragment the table: any free chunk
+  serves any request.
 - **A cache.** A cache is its queue: the index of its first and last sample, how many it holds,
   and its depth. The queue lies in one chunk of the table, taken at the declaration, so
   `CacheRows` stays plain data of the publisher's row (the chunk's index, the depth, the reply
@@ -83,25 +83,32 @@ pbuf pool.
   (`ADVANCED_SUBSCRIBER_PENDING_BYTES`). It hands a held sample to a program's callback as one
   slice, which a chain cannot give without a copy. It is not part of this step.
 
-## 3. The block table's API (to be settled with the heap lane's H12)
+## 3. The block table's API (settled with the heap lane, branch size-small-jobs-1207)
 
-The cache needs the table by index, since a chain is links of indices stored in the chunks
-themselves, not `ByteBuf` claims held by value. Proposed additions to
-`wz_session_core::byte_cells::LentByteCells<F>`, next to `claim` and `release_at`:
+The session has one table of fixed chunks, which the process pools and the caches take from:
+`wz_session_core::chunks::ChunkTable`, laid once at the open by a `ChunkPlan` of classes (chunk
+bytes, count) derived from the build's limits, over memory the open reserved; nothing is taken
+after it. The heap lane owns the table; the cache uses it as below.
 
-| call | what it does |
+| call | what the cache uses it for |
 |---|---|
-| `take(&self) -> Option<CellIndex>` | takes a free cell, as `claim` does, and answers its index |
-| `give(&self, at: CellIndex)` | gives a taken cell back; nothing for a free cell or an index past the table |
-| `cell(&self, at: CellIndex) -> NonNull<u8>` | the cell's first byte, read and written by its taker alone |
-| `free(&self) -> usize` | how many cells are free, which the admission reads; a count kept beside the flags, or the walk `in_use` already does |
+| `ChunkId(u32)` | an index across the table; a chain's links and a queue's ends are ids |
+| `take_in(class) -> Option<ChunkId>` | the chunk a cache's queue lies in, taken at the declaration |
+| `take_chain(total, class) -> Option<ChunkId>` | a sample's chain, all or nothing, taken at the put's admission |
+| `give(id)`, `give_chain(head)` | a queue's chunk at the retraction; an evicted or withdrawn sample's chain |
+| `bytes(id) -> &mut [u8]`, `chain(head)` | a chunk's payload; a chain's payload pieces in order, which the answer hands to the gathered write (section 4) |
+| `free_in(class) -> usize` | how many chunks of the class are free, one word of the table; the admission reads it to refuse before letting anything go |
+| `over(span, chunk_bytes)` | the same table laid over bytes a program lent (`LentCache`) |
 
-`CellIndex` is a `u16` newtype: a cache's table holds at most 65,535 chunks, and a link costs
-two bytes. `claim` and `release_at` become thin forms of `take`, `give` and `cell`, so the
-table keeps one claim body per flag form (H1).
+The free list is intrusive: a free chunk's first word names the next free one, so a take and a
+give are each a step, with no flags beside the chunks. A taken chunk's first word is its chain's
+next link. The cache's class is one class of the plan. It is shared with a pool class of the same
+size, or else added. Its payload holds a sample's fixed header whole (at most 96 bytes), so the
+header is read in place.
 
-If the heap lane lays the process pools as one `LentByteCells` (H12), the cache table is one
-more table of that kind, laid by the session's plan as `ArenaPart::CacheRing` is today.
+Every take, give, write and read of the cache runs under the session's cache lock, as the ring's
+do today (`with_cache_bytes`). Whether the table's own free list is atomic is the pools' rule,
+since a pool's buffer may be given back on another thread.
 
 ## 4. The reply path's gathered bytes
 
@@ -122,11 +129,12 @@ header, error code or layout changes.
 
 ## 5. Settings
 
-- `ADVANCED_CACHE_CHUNK_BYTES`, new, the chunk size `C`: `[estimate]` default 64, so a
-  default sample of the reference arithmetic takes at most three chunks.
+- `ADVANCED_CACHE_CHUNK_BYTES`, new unless a pool class of the same size serves, the chunk size
+  `C`: `[estimate]` default 128 (124 bytes of payload past the link), so a sample of the
+  reference arithmetic (a 15-byte payload, no key stored) takes one chunk.
 - `ADVANCED_CACHE_BYTES` keeps its name and meaning, the bytes a session reserves for its
-  caches at its open. The chunk count is `ADVANCED_CACHE_BYTES / (C + 1)`, one flag byte per
-  chunk. Both are read once at the open; nothing is taken after it.
+  caches at its open. The class's count is `ADVANCED_CACHE_BYTES / C`, the free list costing no
+  bytes beside the chunks. Both are read once at the open; nothing is taken after it.
 - `zext_history_storage_size(samples, sample_bytes, out)` keeps its meaning: the bytes lent
   storage takes for `samples` samples of at most `sample_bytes` each. Its value is computed by
   the chunk arithmetic, so a program that asks it is given enough. Its result changes as a
@@ -153,7 +161,7 @@ samples, the default moves in the same step, and the reason says why.
 
 | step | what | removes | adds |
 |---|---|---|---|
-| T1 | `LentByteCells` by index (section 3), settled with H12 | `claim`/`release_at` bodies become forms | `take`, `give`, `cell` |
+| T1 | the session's chunk table (section 3), the heap lane's, landed first | | |
 | T2 | the chained cache: queue, keep, admit, withdraw, evict, answer over one table | | one module, `advanced_cache/chunks.rs` |
 | T3 | gathered reply bytes (section 4) in the reply encoder and the coop sink | | `ByteRun` and the gathered write |
 | T4 | `CacheRows` and `LentCache` over T2; `advanced_block` passes the publisher's key to the answer | `MadeStore`/`CacheOf` two-arm code where the forms now agree; the ring's cache paths (`live` and `forget` owner walks, `Room::Bounded`/`Within`, `room_ahead`), per-record keys | |
