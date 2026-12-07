@@ -762,7 +762,7 @@ fn a_put_on_a_group_holds_the_group_rows_send_place() {
     SessionDrive::close(&*member);
 }
 
-/// A put on a group session is one write in every form, the round's included: the session taken
+/// A put on a group session is one write in every form: the session taken
 /// once to decide it, the group's row's send place held once where the form holds one, no face's
 /// send place tried where each face's leg is sent apart, and one datagram of the member's on the
 /// group. The first put, the CONTROL, takes the group's first JOIN
@@ -820,7 +820,7 @@ fn a_put_on_a_group_session_is_one_write() {
     SessionDrive::close(&*member);
 }
 
-/// A publisher's plain put on a group session is one write in every form, the round's included:
+/// A publisher's plain put on a group session is one write in every form:
 /// answered `Sent` by the one take that decides it, with no `NotPlain` left to the general
 /// publish, and carried by one datagram of the member's. The first put, the CONTROL, takes the
 /// group's first JOIN out ahead of it. Turned red by a plain put a session that holds a group
@@ -1284,8 +1284,7 @@ fn a_declaration_decided_while_the_groups_place_is_held_is_written_once_it_is_le
 /// it, as a listener's does once a face takes a row after the group's, tries no leg on it and
 /// finds it no face awake beside another's. CONTROL: the table keeps a row past the dial role's,
 /// the group's place. Turned red by a row made awake (`DirectFace::init_at` writing `rests`
-/// false past the dial role's row), or a group's step that wakes its row. The face table is the
-/// direct read's, so a form that keeps the round has none to read.
+/// false past the dial role's row), or a group's step that wakes its row.
 #[test]
 fn every_row_past_the_dial_roles_rests_from_its_making_the_groups_among_them() {
     let network = Arc::new(Network::default());
@@ -1314,8 +1313,7 @@ fn every_row_past_the_dial_roles_rests_from_its_making_the_groups_among_them() {
 /// join, or, where the tables take their memory on use, called on a row the join did not make,
 /// `direct::make_face_row` left out of `CoopEngine::open_links`) or another row than the group's
 /// place, or by a mark past the bound of the rows a walk reaches (`PumpRows::walked`), where a
-/// read would find no row to step and the members would never meet. The marks are the direct
-/// read's, so a form that keeps the round has none to read.
+/// read would find no row to step and the members would never meet.
 #[test]
 fn each_groups_row_is_marked_at_its_join_and_walked_by_the_groups_read() {
     let network = Arc::new(Network::default());
@@ -1409,10 +1407,9 @@ fn a_joined_group_is_the_face_row_at_its_place_and_holds_no_link() {
     SessionDrive::close(&*first);
 }
 
-/// A session whose one transport is a group holds a transport from its open to its close, in
-/// either form of the engine: the round form reads it from the kind of the group's place, which
-/// holds no face record. Turned red by a reading of the face records alone
-/// (`TransportState::holds_transport` without its kind arm).
+/// A session whose one transport is a group holds a transport from its open to its close, read from
+/// the kind of the group's place as well as from the face records. Turned red by a reading of the
+/// face records alone (`TransportState::holds_transport` without its kind arm).
 #[test]
 fn a_session_that_joins_a_group_holds_a_transport() {
     let network = Arc::new(Network::default());
@@ -3327,8 +3324,8 @@ mod cut {
                     sizes: [1; Priority::NUM],
                     wait_before_drop_us: 20_000,
                     no_progress_us: None,
-                    // A chain cut short ends with the stop fragment, zenoh's queue's, which the
-                    // test config's pico queue leaves off (`TxQueueConf::fragment_credit`).
+                    // Zenoh's queue, whose chains draw on the session's fragment budget
+                    // (`TxQueueConf::fragment_credit`), which the test config's pico queue does not.
                     fragment_credit: true,
                     ..client_config().tx_queue
                 },

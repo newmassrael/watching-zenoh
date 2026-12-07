@@ -107,9 +107,7 @@ fn a_session_without_its_read_task_round_trips_by_its_steps_alone() {
 /// A step bounded at nothing reads what reached the session's link after earlier steps bounded
 /// at nothing found the link empty and the links settled. The CONTROL is the push waiting at the
 /// session's end before the steps. Turned red by a step that passes over a link its last read
-/// found empty with no wait to say the link has input again: in the round's form with `listen`
-/// or `group`, a read bounded at nothing that makes no wait (`Core::idle_wait`), whose gate
-/// reads a link again only once a wait finds input on it or the links move.
+/// found empty with no wait to say the link has input again.
 #[test]
 fn a_step_bounded_at_nothing_reads_what_came_after_a_step_found_nothing() {
     let sim = Sim::new(SEED);

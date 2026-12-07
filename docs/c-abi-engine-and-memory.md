@@ -74,6 +74,13 @@ Every figure here is a committed reading or a reading a gate prints; an estimate
   `crates/wz-capi-pico/src/result.rs`) or, where pico refuses a value, the code pico gives for that
   value; no ABI changes. There is one form of each C ABI: no second, heap-backed form beside the
   no-heap one. The Rust API preset may allocate: its API types are `Vec` and `String`.
+  On a host the reservation is the system's fresh pages (`wz_capi_coop::arena::HostPages`): the
+  open takes the whole arena's address space and every bound in one mapping (on Windows its
+  commit charge too), and a page becomes resident only when the session first writes it. Nothing
+  is allocated after the open; the resident set grows, up to the reservation, as the session uses
+  its rows. On Linux, which overcommits by default, a first write may find no free memory where
+  the reservation did not refuse; Windows charges the commit at the open, so there the open is the
+  whole guarantee (`docs/design/coop-open-memory.md`, section 5).
 - **E4. The host libraries are the MCU build plus an OS layer.** The Linux `.so` and the Windows
   DLL become the same `no_std` build as the MCU images over an OS layer (`wz-runtime-posix`
   already covers Linux and Winsock), so `std` leaves the C libraries. pico's platform exports

@@ -83,16 +83,43 @@ citation:
   * a script here that now complies      -> FAIL, remove it from the baseline
   * a script here that no longer exists  -> FAIL, remove it from the baseline
   * a script not here that does not comply -> FAIL, name what it answers for
+
+## A new gate cites the round its landing files
+
+The round half names the ledger round a gate came with, and that number is not
+known until the gate lands: the landing queue's integrator files the round on
+the candidate, with the number the store gives it there (`scripts/file-round.sh`,
+the `file-round` action of `bx.toml`'s `[land]`). So a gate written before its
+landing has no number to cite. It cites the placeholder `LANDING` in the round's
+place, the item half as always, and the filing writes the number of the round it
+files over it, in the same derived commit (`--fill`). A landing that files several
+rounds gives the placeholders the first of them.
+
+The placeholder is a citation here, because on a branch it is the true answer.
+Main must hold none: a placeholder that reached main is a gate whose landing
+filed no round, and the number nobody wrote cannot be told afterwards. The push
+of the commit for main runs after the filing, and its gate 1d refuses a commit
+that still holds one (`--landed <rev>:`, `.githooks/pre-push`). This mode of the
+lint cannot tell a branch from main by the tree it reads, so the refusal is made
+there, at the one push that puts a commit on main.
+
+  python3 scripts/lib/gate_provenance_lint.py [--check]       # the tree's gates
+  python3 scripts/lib/gate_provenance_lint.py --emit          # item -> gate rows
+  python3 scripts/lib/gate_provenance_lint.py --fill <round>  # the filing's writer
+  python3 scripts/lib/gate_provenance_lint.py --landed <rev>: # the commit for main
+  python3 scripts/lib/gate_provenance_lint.py --selftest
 """
 
 from __future__ import annotations
 
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
-import inventory_kinds
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import inventory_kinds  # noqa: E402
 
 # `R<round> (<item>)` where <item> is a §-item, a carry N<nn>, CENSUS, or the
 # explicit no-item declaration. Anchored to a citation so a bare round number in
@@ -123,9 +150,15 @@ import inventory_kinds
 # below checks these against the store the same way, so widening the grammar
 # does not widen what can go unresolved.
 _ITEM = r"(?:§[^,)]{1,24}|N\d{1,2}|debt-[a-z0-9][a-z0-9-]{1,60}|CENSUS|no register item)"
-PROVENANCE = re.compile(
-    rf"R\d+[a-z]{{0,3}}(?:-\d+)?\d*\s*\(\s*{_ITEM}(?:\s*,\s*{_ITEM})*\s*\)"
-)
+_ITEMS = rf"\s*\(\s*{_ITEM}(?:\s*,\s*{_ITEM})*\s*\)"
+
+#: The round half of a gate whose landing has not yet given it a number (the
+#: module doc's last section). Spelled with characters no round id holds, so it
+#: never reads as one.
+LANDING = "R<landing>"
+PENDING = re.compile(rf"{re.escape(LANDING)}(?={_ITEMS})")
+
+PROVENANCE = re.compile(rf"(?:R\d+[a-z]{{0,3}}(?:-\d+)?\d*|{re.escape(LANDING)}){_ITEMS}")
 
 HEADER_LINES = 60
 
@@ -138,23 +171,185 @@ HEADER_LINES = 60
 BASELINE: set[str] = set()
 
 
+def is_gate_name(name: str) -> bool:
+    """A file name directly under scripts/lib that this lint holds to a citation."""
+    return (name.endswith(".py") and name != "__init__.py") or name.endswith(".sh")
+
+
 def gate_scripts(lib_root: Path) -> list[Path]:
     return sorted(
-        [p for p in lib_root.glob("*.py") if p.name != "__init__.py"]
-        + list(lib_root.glob("*.sh")),
+        (p for p in lib_root.iterdir() if p.is_file() and is_gate_name(p.name)),
         key=lambda p: p.name,
     )
 
 
-def citation(path: Path) -> str | None:
-    """The item this gate answers for, or None when it carries no citation."""
-    with path.open(encoding="utf-8") as fh:
-        head = "".join(line for _, line in zip(range(HEADER_LINES), fh))
-    m = PROVENANCE.search(head)
+def header(text: str) -> str:
+    """The lines a citation is read from."""
+    return "".join(text.splitlines(keepends=True)[:HEADER_LINES])
+
+
+def citation_of(text: str) -> str | None:
+    """The item a gate's text answers for, or None when its header carries no citation."""
+    m = PROVENANCE.search(header(text))
     if m is None:
         return None
     inner = m.group(0)
     return inner[inner.index("(") + 1 : inner.rindex(")")].strip()
+
+
+def citation(path: Path) -> str | None:
+    """The item this gate answers for, or None when it carries no citation."""
+    return citation_of(path.read_text(encoding="utf-8"))
+
+
+def pending(text: str) -> int:
+    """How many citations of a gate's header wait for their landing's round."""
+    return len(PENDING.findall(header(text)))
+
+
+def fill(text: str, number: int) -> tuple[str, int]:
+    """The text with each placeholder of its header numbered `number`, and how many were."""
+    lines = text.splitlines(keepends=True)
+    head, count = PENDING.subn(f"R{number}", "".join(lines[:HEADER_LINES]))
+    return head + "".join(lines[HEADER_LINES:]), count
+
+
+def landed_findings(texts: dict[str, str]) -> list[str]:
+    """What refuses a commit for main: each gate (name -> text) still holding a placeholder."""
+    return [
+        f"{name}: its header cites `{LANDING}`, so it reached the commit for main with no "
+        f"round filed for it. Land it with a round (`scripts/land.sh -- <append-round "
+        f"arguments>`), whose filing writes the number in its place"
+        for name, text in sorted(texts.items())
+        if pending(text)
+    ]
+
+
+def commit_gates(rev: str) -> dict[str, str]:
+    """The gate scripts of a commit (`rev` ends `:`, as `git show` takes it), by name."""
+    commit = rev[:-1]
+    listed = subprocess.run(
+        ["git", "ls-tree", "--name-only", f"{commit}:scripts/lib"],
+        capture_output=True, text=True, check=True,
+    ).stdout.split()
+    names = [name for name in listed if is_gate_name(name)]
+    # One reader for every blob: a process per gate is a second for a few hundred gates.
+    out = subprocess.run(
+        ["git", "cat-file", "--batch"],
+        input="".join(f"{commit}:scripts/lib/{name}\n" for name in names).encode(),
+        capture_output=True, check=True,
+    ).stdout
+    return parse_batch(out, names)
+
+
+def parse_batch(out: bytes, names: list[str]) -> dict[str, str]:
+    """The texts `git cat-file --batch` printed for `names`, in order, by name."""
+    texts: dict[str, str] = {}
+    at = 0
+    for name in names:
+        eol = out.find(b"\n", at)
+        fields = out[at:eol].split() if eol >= 0 else []
+        if len(fields) != 3 or fields[1] != b"blob":
+            raise OSError(f"scripts/lib/{name} is no blob of the commit: {out[at:eol]!r}")
+        size = int(fields[2])
+        texts[name] = out[eol + 1 : eol + 1 + size].decode("utf-8", "replace")
+        at = eol + 1 + size + 1
+    return texts
+
+
+def fill_tree(lib_root: Path, number: int) -> int:
+    """Number the placeholders of every gate under `lib_root`; the filing's writer."""
+    filled = []
+    for path in gate_scripts(lib_root):
+        text = path.read_text(encoding="utf-8")
+        new, count = fill(text, number)
+        if count:
+            path.write_text(new, encoding="utf-8")
+            filled.append(path.name)
+    print(f"gate-provenance: {LANDING} -> R{number} in {len(filled)} gate header(s)"
+          + (f": {', '.join(filled)}" if filled else ""))
+    return 0
+
+
+def landed(rev: str) -> int:
+    """Refuse a commit for main that holds a placeholder (pre-push gate 1d)."""
+    try:
+        texts = commit_gates(rev)
+    except (subprocess.CalledProcessError, OSError) as exc:
+        print(f"gate-provenance: FAIL -- the gates of {rev} cannot be read ({exc}); a gate "
+              f"that cannot read its input must not pass", file=sys.stderr)
+        return 1
+    if not texts:
+        print(f"gate-provenance: FAIL -- {rev} holds ZERO gate scripts under scripts/lib",
+              file=sys.stderr)
+        return 1
+    findings = landed_findings(texts)
+    if findings:
+        print("gate-provenance: FAIL", file=sys.stderr)
+        for f in findings:
+            print(f"  - {f}", file=sys.stderr)
+        return 1
+    print(f"gate-provenance: {len(texts)} gate(s) of {rev} cite a filed round or none waits")
+    return 0
+
+
+def selftest() -> int:
+    failures: list[str] = []
+
+    def expect(name: str, ok: bool, detail: object = "") -> None:
+        print(f"  selftest -- {name}: {'ok' if ok else 'FAIL ' + repr(detail)}")
+        if not ok:
+            failures.append(name)
+
+    def gate(cite: str, body: str = "") -> str:
+        return f'#!/usr/bin/env python3\n"""{cite} -- a gate.\n"""\n{body}'
+
+    waiting = gate(LANDING + " (no register item)")
+    expect("a placeholder citation answers for its item",
+           citation_of(waiting) == "no register item", citation_of(waiting))
+    filled, count = fill(waiting, 4980)
+    # Red if the filing leaves the placeholder, writes another spelling, or loses the item.
+    expect("the filing writes the round in the placeholder's place",
+           count == 1 and filled == gate("R4980 (no register item)"), filled)
+    expect("a filled header still answers for its item", citation_of(filled) == "no register item")
+    two = gate(LANDING + " (debt-pf-5, N43)")
+    expect("a citation of several items is numbered whole",
+           fill(two, 7) == (gate("R7 (debt-pf-5, N43)"), 1), fill(two, 7))
+    # CONTROL: a numbered header, a placeholder in prose and one below the header are no
+    # citation the filing owns, and stay as they are.
+    numbered = gate("R4654 (no register item)", LANDING + " is the spelling\n")
+    expect("CONTROL: a numbered header and a placeholder in prose are left alone",
+           fill(numbered, 4980) == (numbered, 0), fill(numbered, 4980))
+    below = gate("R4654 (no register item)", "\n" * HEADER_LINES + LANDING + " (N43)\n")
+    expect("CONTROL: a placeholder past the header is no citation and is left alone",
+           fill(below, 4980) == (below, 0) and pending(below) == 0)
+    # Red if a commit for main that holds a placeholder passes, or a filled one is refused.
+    found = landed_findings({"new_gate.py": waiting, "old_gate.py": numbered})
+    expect("a commit for main holding a placeholder is refused, naming the gate",
+           len(found) == 1 and found[0].startswith("new_gate.py:"), found)
+    expect("the same commit after its filing passes",
+           landed_findings({"new_gate.py": filled, "old_gate.py": numbered}) == [])
+    expect("a gate with no citation is not this check's finding",
+           landed_findings({"bare.py": gate("no citation")}) == [])
+    # Red if the reader of the commit's blobs mis-cuts one: a blob holding newlines, then the
+    # next, and a name the commit does not hold refused rather than read as empty.
+    batch = (b"1111 blob 6\na\nb\nc\n\n" + b"2222 blob 3\nxyz\n")
+    expect("the commit's blobs are cut by their sizes",
+           parse_batch(batch, ["one.py", "two.sh"]) == {"one.py": "a\nb\nc\n", "two.sh": "xyz"},
+           parse_batch(batch, ["one.py", "two.sh"]))
+    try:
+        parse_batch(b"HEAD:scripts/lib/gone.py missing\n", ["gone.py"])
+        expect("a name the commit does not hold is refused", False)
+    except OSError:
+        expect("a name the commit does not hold is refused", True)
+    # This file names the placeholder, and only below its header.
+    own = Path(__file__).read_text(encoding="utf-8")
+    expect("this file's own header holds no placeholder", pending(own) == 0)
+    expect("the shell population is read too", is_gate_name("x.sh") and not is_gate_name("x.md")
+           and not is_gate_name("__init__.py"))
+
+    print(f"gate-provenance selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
+    return 1 if failures else 0
 
 
 def items(cite: str) -> list[str]:
@@ -201,8 +396,15 @@ def emit(scripts: list[Path]) -> int:
 
 
 def main() -> int:
+    argv = sys.argv[1:]
+    if argv == ["--selftest"]:
+        return selftest()
+    if len(argv) == 2 and argv[0] == "--landed" and argv[1].endswith(":") and argv[1] != ":":
+        return landed(argv[1])
     repo_root = Path(__file__).resolve().parents[2]
     lib_root = repo_root / "scripts" / "lib"
+    if len(argv) == 2 and argv[0] == "--fill" and argv[1].isdigit() and int(argv[1]) > 0:
+        return fill_tree(lib_root, int(argv[1]))
     scripts = gate_scripts(lib_root)
 
     # A scan that finds nothing must not report green -- the same rule every
@@ -216,10 +418,11 @@ def main() -> int:
         )
         return 1
 
-    if len(sys.argv) == 2 and sys.argv[1] == "--emit":
+    if argv == ["--emit"]:
         return emit(scripts)
-    if len(sys.argv) != 1:
-        print("usage: gate_provenance_lint.py [--emit]", file=sys.stderr)
+    if argv and argv != ["--check"]:
+        print("usage: gate_provenance_lint.py [--check | --emit | --fill <round> | "
+              "--landed <rev>: | --selftest]", file=sys.stderr)
         return 2
 
     # R311y743 (N48) — resolve every carry citation against the store. A gate
@@ -273,12 +476,16 @@ def main() -> int:
     names = {p.name for p in scripts}
     failures = []
     declared = 0
+    waiting = []
 
     for path in scripts:
-        item = citation(path)
+        text = path.read_text(encoding="utf-8")
+        item = citation_of(text)
         ok = item is not None
         if ok:
             declared += 1
+        if pending(text):
+            waiting.append(path.name)
         # A carry citation must name an item the store actually holds. §-items
         # and CENSUS stay shape-only until the base list migrates.
         if registered is not None and item:
@@ -310,7 +517,8 @@ def main() -> int:
                 f"{path.name}: no provenance citation in the first {HEADER_LINES} "
                 f"lines. Open the header with `R311y<round> (<item>)` naming the "
                 f"register item this gate closes, or `R311y<round> "
-                f"(no register item)` if it closes none"
+                f"(no register item)` if it closes none; a gate not yet landed "
+                f"writes `{LANDING}` for the round, which its landing numbers"
             )
 
     for stale in sorted(BASELINE - names):
@@ -343,7 +551,9 @@ def main() -> int:
     print(
         f"gate-provenance OK -- {declared} of {len(scripts)} gate script(s) "
         f"declare what they answer for; {resolved}; "
-        f"{len(BASELINE)} carried from before the convention"
+        f"{len(BASELINE)} carried from before the convention; "
+        f"{len(waiting)} wait for their landing's round"
+        + (f" ({', '.join(waiting)})" if waiting else "")
     )
     return 0
 

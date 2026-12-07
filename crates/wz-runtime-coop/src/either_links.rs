@@ -553,6 +553,17 @@ impl<V: LinkWaits, W: LinkWaits> LinkWaits for EitherWaits<V, W> {
         on_waits!(self, waits => waits.any_ready(on))
     }
 
+    // The chosen stack's set; where both stacks' links lie side by side no set holds both, and
+    // the session's reader waits on them as it gathers its waits.
+    fn ready_set(&self) -> Option<alloc::boxed::Box<dyn crate::session_drive::ReadySet>> {
+        match self {
+            EitherWaits::Left(waits) => waits.ready_set(),
+            EitherWaits::Right(waits) => waits.ready_set(),
+            #[cfg(feature = "link-settings")]
+            EitherWaits::Both(_) => None,
+        }
+    }
+
     type Wake = EitherWake<V::Wake, W::Wake>;
 
     fn wake(&self) -> Option<Self::Wake> {

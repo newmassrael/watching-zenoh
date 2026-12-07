@@ -95,6 +95,16 @@ const REQUIRED: &[Required] = &[
         judges: true,
     },
     Required {
+        needles: &["scripts/lib/gate_provenance_lint.py --landed"],
+        seconds: "0.13 for git's reads of the 330 gates of main (ls-tree and one cat-file \
+                  --batch, 2026-12-07); the header reads after them were not timed",
+        why: "a gate written before its landing cites R<landing>, since the round's number is \
+              the store's on the candidate, and the landing's filing writes the number there; \
+              this refuses a commit for main that still holds one, a gate whose landing filed \
+              no round",
+        judges: true,
+    },
+    Required {
         needles: &["wz.land-integrator"],
         seconds: "0.0 (one git config read)",
         why: "owner decision 2026-10-27: a push to main raced another session's ledger round \
@@ -980,7 +990,7 @@ mod tests {
         let lines: Vec<&str> = report.stdout.lines().collect();
         assert_eq!(lines.len(), 1 + REQUIRED.len() + DEFERRED.len() + 1);
         assert_eq!(
-            lines[5],
+            lines[6],
             format!(
                 "  RUNS      {:<62} 0.0 (one git config read)s",
                 "wz.land-integrator"
@@ -988,7 +998,7 @@ mod tests {
         );
         assert_eq!(
             lines[1 + REQUIRED.len() + DEFERRED.len()],
-            "hook-default-region: OK -- 5 check(s) run on every push through .githooks/pre-push, \
+            "hook-default-region: OK -- 6 check(s) run on every push through .githooks/pre-push, \
              12 deferral(s) are still deferred, 13 check(s) left to hosted lanes run there"
         );
         let refused = check(

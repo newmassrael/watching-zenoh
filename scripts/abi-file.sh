@@ -2,11 +2,12 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# Files the pending records of the pico C ABI a commit carries (docs/abi/pending/*.toml) with the
-# revision and ids the register gives them on THIS tree, and writes the baselines from the headers
-# as filed. The bx action `abi-file` runs it on every queue candidate, before `file-round`
-# (bx.toml); the design is docs/design/abi-revision-at-landing.md and the filing is
-# `scripts/lib/abi_register.py file`, whose docstring states it.
+# Files the pending records of the C ABIs a commit carries (docs/abi/pending/*.toml; the families
+# are abi_register.py's) with the revision and rows each family's register gives them on THIS tree,
+# and writes the pico baselines from the headers as filed. The bx action `abi-file` runs it on
+# every queue candidate, before `file-round` (bx.toml); the design is
+# docs/design/abi-revision-at-landing.md and the filing is `scripts/lib/abi_register.py file`,
+# whose docstring states it.
 #
 # The numbers are a function of the candidate's tree, as the ledger round's is (scripts/file-round.sh):
 # the integrator can run this again on a rebased candidate and get the numbers right for the new base.

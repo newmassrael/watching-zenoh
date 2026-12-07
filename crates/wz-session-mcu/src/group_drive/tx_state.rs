@@ -449,7 +449,8 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
                 self.count_sent(conduit, &count);
                 ReplyOffer::Taken
             }
-            Some(Ok(PushOutcome::Congested | PushOutcome::Held)) | None => ReplyOffer::Refused,
+            Some(Ok(PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held))
+            | None => ReplyOffer::Refused,
             Some(Ok(PushOutcome::Refused(_)) | Err(_)) => ReplyOffer::Unwritten,
         }
     }

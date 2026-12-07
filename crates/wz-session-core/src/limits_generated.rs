@@ -1668,9 +1668,9 @@ const _: LimitDomain = PicoUnicastBatchBytes::DOMAIN;
 pub type PicoUnicastBatchBytesHeld =
     Limited<PicoUnicastBatchBytes, { PicoUnicastBatchBytes::HELD }>;
 
-/// `PICO_MULTICAST_BATCH_BYTES`: The batch size, in bytes, a session of the zenoh-pico
-/// interface advertises in the Join of a multicast group, as zenoh-pico's
-/// BATCH_MULTICAST_SIZE.
+/// `PICO_MULTICAST_BATCH_BYTES`: The most batch size, in bytes, a session of the zenoh-pico
+/// interface may advertise in the Join of a multicast group, as zenoh-pico's
+/// BATCH_MULTICAST_SIZE, and the size of the buffers a group's datagrams are read into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PicoMulticastBatchBytes;
 
@@ -1679,10 +1679,11 @@ impl LimitSpec for PicoMulticastBatchBytes {
     const LIMIT: &'static str = "PICO_MULTICAST_BATCH_BYTES";
     const DRIVEN: Option<Driven> = None;
     const READ_FROM_SNAPSHOT: bool = true;
-    const CAPACITY: Option<usize> = None;
+    const CAPACITY: Option<usize> = Some(caps::PICO_MULTICAST_BATCH_BYTES);
     const DOMAIN: LimitDomain =
         LimitDomain::of_parameter(1, 65535, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
-    const DEFAULT: usize = caps::PICO_MULTICAST_BATCH_BYTES;
+    const DEFAULT: usize =
+        crate::limit_binding::opening_value(2048, caps::PICO_MULTICAST_BATCH_BYTES);
 }
 
 const _: LimitDomain = PicoMulticastBatchBytes::DOMAIN;

@@ -1580,7 +1580,6 @@ mod state_look_tests {
         type Entities = ();
         type Queryables = ();
         type Gets = ();
-        type Lane = ();
         type KeyIds = ();
         type LocalRequests = LocalRequests;
 
@@ -1621,7 +1620,6 @@ mod state_look_tests {
             replay_pacing: None,
             plane: (),
             gets: (),
-            lane: (),
         }
     }
 
