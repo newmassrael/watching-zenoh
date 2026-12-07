@@ -503,6 +503,9 @@ pub struct ConsolidatingSink<S: ReplySink, H: ReplyHold = HeapHold> {
     /// instrumented: see [`Self::with_arrival`].
     #[cfg(feature = "pubsub-ts-stack")]
     arrival: Option<ReplyArrival>,
+    /// What a `Latest` get hands of what it held when its deadline ends it: see
+    /// [`Self::at_deadline`].
+    at_deadline: crate::policy::HeldRepliesAtDeadline,
 }
 
 #[cfg(feature = "alloc")]
@@ -533,7 +536,16 @@ impl<S: ReplySink, H: ReplyHold> ConsolidatingSink<S, H> {
             cache: hold,
             #[cfg(feature = "pubsub-ts-stack")]
             arrival: None,
+            at_deadline: crate::policy::HeldRepliesAtDeadline::default(),
         }
+    }
+
+    /// Hand what a `Latest` get held at its deadline as `at_deadline`, the session's
+    /// `held-replies-at-deadline` policy, says: before the timeout, or not at all. The build
+    /// default otherwise.
+    pub fn at_deadline(mut self, at_deadline: crate::policy::HeldRepliesAtDeadline) -> Self {
+        self.at_deadline = at_deadline;
+        self
     }
 
     /// The sink it hands what it lets through to: what a caller that finds a pending entry by its
@@ -594,9 +606,15 @@ impl<S: ReplySink, H: ReplyHold> ReplySink for ConsolidatingSink<S, H> {
     /// The `Latest` check is not duplicated here; `flush_latest` owns it, so the
     /// normal-final path and this one cannot disagree about when a flush is due. The error and
     /// the final are the inner sink's own timeout: its default is that pair, and a sink that
-    /// delivers after its caller lets go of the session knows the leg timed out.
+    /// delivers after its caller lets go of the session knows the leg timed out. A session that
+    /// discards what a get held at its deadline, as zenoh-pico does, lets the cache go unread.
     fn on_timeout(&mut self, rid: crate::wire_id::RequestId) {
-        self.flush_latest();
+        match self.at_deadline {
+            crate::policy::HeldRepliesAtDeadline::Deliver => self.flush_latest(),
+            crate::policy::HeldRepliesAtDeadline::Discard => {
+                crate::reply_hold::flush_latest(self.mode, &mut self.cache, &mut |_| {})
+            }
+        }
         self.inner.on_timeout(rid);
     }
 
@@ -1106,12 +1124,14 @@ mod consolidating_sink_tests {
     /// error (data first, then the reason the stream stopped). The default
     /// `on_timeout` would invert it — the Err guard forwards immediately, and
     /// only the following `on_final` drains — so a caller that treats an error
-    /// as terminal would lose data it had already earned.
+    /// as terminal would lose data it had already earned. This is `held-replies-at-deadline` at
+    /// `deliver`, zenoh's value.
     #[test]
     fn timeout_flushes_latest_before_the_error_then_finals() {
         let mut rec = Recorder::default();
         {
-            let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut rec);
+            let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut rec)
+                .at_deadline(crate::policy::HeldRepliesAtDeadline::Deliver);
             sink.on_reply(&put("a/b", b"old", Some(ts(10))).record());
             sink.on_reply(&put("a/b", b"new", Some(ts(20))).record());
             assert!(
@@ -1129,6 +1149,40 @@ mod consolidating_sink_tests {
             "the cached data must arrive BEFORE the Timeout error, not after"
         );
         assert_eq!(rec.finals, alloc::vec![1], "the final still fires, last");
+    }
+
+    /// `held-replies-at-deadline` at `discard`, zenoh-pico's value: a `Latest` get its deadline
+    /// ends lets go of what it held unread and hands the timeout alone, and one its final ends
+    /// still hands what it held. Turned red by an `on_timeout` that flushes whatever the policy
+    /// says, or an `on_final` that reads it.
+    #[test]
+    fn a_timeout_under_discard_hands_the_timeout_alone() {
+        let discard = crate::policy::HeldRepliesAtDeadline::Discard;
+        let mut timed = Recorder::default();
+        {
+            let mut sink =
+                ConsolidatingSink::new(ConsolidationMode::Latest, &mut timed).at_deadline(discard);
+            sink.on_reply(&put("a/b", b"new", Some(ts(20))).record());
+            sink.on_timeout(1);
+        }
+        assert_eq!(
+            timed.delivered,
+            alloc::vec![(String::new(), b"Timeout".to_vec())],
+            "what the get held is let go of unread; the timeout alone is handed"
+        );
+        assert_eq!(timed.finals, alloc::vec![1], "the final still fires");
+        let mut answered = Recorder::default();
+        {
+            let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut answered)
+                .at_deadline(discard);
+            sink.on_reply(&put("a/b", b"new", Some(ts(20))).record());
+            sink.on_final(1);
+        }
+        assert_eq!(
+            answered.delivered,
+            alloc::vec![("a/b".to_string(), b"new".to_vec())],
+            "a get its final ends hands what it held under either value"
+        );
     }
 
     /// A timed-out query must be DISTINGUISHABLE from a peer's normal
@@ -1206,7 +1260,8 @@ mod consolidating_sink_tests {
         );
         let mut timed = Keeper::default();
         {
-            let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut timed);
+            let mut sink = ConsolidatingSink::new(ConsolidationMode::Latest, &mut timed)
+                .at_deadline(crate::policy::HeldRepliesAtDeadline::Deliver);
             sink.on_reply(&put("a/b", b"held", Some(ts(10))).record());
             sink.on_timeout(1);
         }

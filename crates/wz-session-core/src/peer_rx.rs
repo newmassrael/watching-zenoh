@@ -125,6 +125,12 @@ impl<W: WordCell> PeerRx<W> {
         self.lease_ms.store(lease_ms, Ordering::Relaxed);
     }
 
+    /// The lease the peer is held to, as it stated it; `None` for a row that holds no peer.
+    pub fn lease_ms(&self) -> Option<u64> {
+        self.zid?;
+        Some(self.lease_ms.load(Ordering::Relaxed))
+    }
+
     /// Read the peer's fragment chains under the patch level `patch` from now on.
     pub fn read_chains_at(&self, patch: u8) {
         self.patch.store(u64::from(patch), Ordering::Relaxed);
@@ -247,6 +253,19 @@ mod tests {
         assert!(!peer.lapsed(u64::MAX, 0));
         assert!(!row().lapsed(u64::MAX, 0));
         assert!(peer.zid().is_none() && peer.whatami().is_none());
+    }
+
+    /// The lease a row reports is the one its peer stated last, uncapped, and a row that holds no
+    /// peer reports none. Turned red by a reading of a cleared row's last lease.
+    #[test]
+    fn a_rows_lease_is_its_peers_last_stated_and_an_empty_rows_none() {
+        let mut peer = admitted(100, 10);
+        assert_eq!(peer.lease_ms(), Some(100));
+        peer.hold_to(20);
+        assert_eq!(peer.lease_ms(), Some(20), "restated");
+        peer.clear();
+        assert_eq!(peer.lease_ms(), None);
+        assert_eq!(row().lease_ms(), None);
     }
 
     /// The row's gates judge each channel of a conduit apart, from where a JOIN seeded them, and a

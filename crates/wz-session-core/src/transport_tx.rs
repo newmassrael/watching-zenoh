@@ -48,10 +48,10 @@ mod link_place;
     feature = "liveliness-token",
 ))]
 pub use link_place::{LinkLend, LinkWire};
-// The keepalive reads and clears a link's `spoke` bit in one swap, which a core without
-// compare-and-swap (`thumbv6m`) does not have: there it is portable-atomic's, which the crate
-// depends on for every core with no 64-bit atomic, and so for that one. Chosen by the target, as
-// `session_tables` chooses its counter, so a core with compare-and-swap keeps core's.
+// The keepalive reads and clears a link's transmitted mark in one swap (`FlagCell::reset`), which
+// a core without compare-and-swap (`thumbv6m`) does not have: there it is portable-atomic's, which
+// the crate depends on for every core with no 64-bit atomic, and so for that one. Chosen by the
+// target, as `session_tables` chooses its counter, so a core with compare-and-swap keeps core's.
 #[cfg(all(feature = "transport-keepalive", target_has_atomic = "8"))]
 use core::sync::atomic::AtomicBool;
 #[cfg(all(feature = "transport-keepalive", not(target_has_atomic = "8")))]
@@ -494,15 +494,13 @@ impl<R: SessionRuntime> TransportTx<R> {
             if !facts.carries_apart(reliability)
                 && (priority == crate::qos::Priority::Control || !facts.reports_wire_writes())
             {
-                link.spoke
-                    .store(true, core::sync::atomic::Ordering::Relaxed);
+                link.transmitted.mark();
             }
         }
         // Without `link-wire-reports` no driver has a queue or a carriage apart to report, so
         // every frame handed over is the line speaking.
         #[cfg(all(feature = "transport-keepalive", not(feature = "link-wire-reports")))]
-        link.spoke
-            .store(true, core::sync::atomic::Ordering::Relaxed);
+        link.transmitted.mark();
 
         // Each write handed over is charged on the side its outcome puts it
         // ([`Self::count_wire`]); without `transport-stats` nothing is charged.
@@ -779,13 +777,12 @@ pub struct LinkTx<R: SessionRuntime> {
     /// ([`crate::link::BoxedLinkDriver::tx_writer_only`]): the ask outlives the link it was made
     /// of, and is made again of each link placed after it.
     writer_only: R::Flag,
-    /// Whether the line spoke in the keepalive tick that runs: set by every frame this link
+    /// Whether the line spoke in the keepalive tick that runs: marked by every frame this link
     /// hands its driver as the line's speech (`TransportTx::emit_on_link`) and read and
-    /// cleared where the tick ends, which sends a KeepAlive only when it is clear. A bit and not a
-    /// stamp: zenoh-pico's `_transmitted` flag (`src/transport/common/tx.c`), so the send path
-    /// writes one word and reads no clock.
+    /// cleared where the tick ends, which sends a KeepAlive only when it is clear: the one column
+    /// and rule a group's transmit state keeps too ([`crate::transmitted`]).
     #[cfg(feature = "transport-keepalive")]
-    pub spoke: AtomicBool,
+    pub transmitted: crate::transmitted::Transmitted<AtomicBool>,
     /// Whether this link's batches leave compressed and are read so: settled where the link is
     /// established, from the capability its session negotiated, and withdrawn by a reopen
     /// (`SessionLinkActions::compresses_batches`). The link's and not
@@ -894,7 +891,7 @@ impl<R: SessionRuntime> LinkTx<R> {
             transport_available: crate::send_gate::SendGate::new(false),
             writer_only: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-keepalive")]
-            spoke: AtomicBool::new(false),
+            transmitted: crate::transmitted::Transmitted::default(),
             #[cfg(feature = "transport-compression")]
             compresses: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
             #[cfg(feature = "transport-stats")]

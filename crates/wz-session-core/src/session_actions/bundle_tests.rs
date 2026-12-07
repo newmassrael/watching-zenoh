@@ -584,7 +584,7 @@ fn a_link_transmit_half_is_made_without_a_session() {
         "no data leaves before an establishment"
     );
     #[cfg(feature = "transport-keepalive")]
-    assert!(!tx.spoke.load(Ordering::Relaxed), "the line has not spoken");
+    assert!(!tx.transmitted.spoke(), "the line has not spoken");
     #[cfg(feature = "transport-compression")]
     assert!(
         !tx.compresses_batches(),
@@ -6760,11 +6760,7 @@ mod link_stamps {
         let mut timers = TransportTimers::new(SessionTimeouts::spec_defaults());
         let mut step = |now_ms| keepalive_checks(&mut timers, &mut engine, &actions, now_ms);
         assert!(step(0).is_empty(), "the first tick runs");
-        actions
-            .link
-            .tx
-            .spoke
-            .store(true, core::sync::atomic::Ordering::Relaxed);
+        actions.link.tx.transmitted.mark();
         assert_eq!(
             step(interval),
             [K::WithinInterval],
@@ -6815,11 +6811,7 @@ mod link_stamps {
         actions.enter_established();
         actions.send_keep_alive();
         assert!(
-            actions
-                .link
-                .tx
-                .spoke
-                .load(core::sync::atomic::Ordering::Relaxed),
+            actions.link.tx.transmitted.spoke(),
             "CONTROL: a frame on a link that writes inline marks the line"
         );
         actions.link.arm_keepalive();
@@ -6850,7 +6842,7 @@ mod link_stamps {
             (Reliability::BestEffort, Priority::Control),
         ];
         for (n, (class, priority)) in frames.into_iter().enumerate() {
-            actions.link.tx.spoke.store(false, Ordering::Relaxed);
+            actions.link.tx.transmitted.clear();
             actions.tx.emit_on_link(
                 &actions.link.tx,
                 &[0x04],
@@ -6860,7 +6852,7 @@ mod link_stamps {
                 crate::transport_tx::Handover::Queued,
             );
             assert!(
-                actions.link.tx.spoke.load(Ordering::Relaxed),
+                actions.link.tx.transmitted.spoke(),
                 "frame {n} marks the line"
             );
         }
@@ -6939,7 +6931,7 @@ mod link_stamps {
         actions.link.arm_keepalive();
         let interval = actions.keepalive_interval_ms();
         let marks = |class, priority| {
-            actions.link.tx.spoke.store(false, Ordering::Relaxed);
+            actions.link.tx.transmitted.clear();
             actions.tx.emit_on_link(
                 &actions.link.tx,
                 &[0x04],
@@ -6948,7 +6940,7 @@ mod link_stamps {
                 priority,
                 crate::transport_tx::Handover::Queued,
             );
-            actions.link.tx.spoke.load(Ordering::Relaxed)
+            actions.link.tx.transmitted.spoke()
         };
         assert!(
             !marks(Reliability::Reliable, Priority::DEFAULT),
@@ -6962,7 +6954,7 @@ mod link_stamps {
             !marks(Reliability::BestEffort, Priority::Control),
             "a frame carried apart is not the link's line"
         );
-        actions.link.tx.spoke.store(false, Ordering::Relaxed);
+        actions.link.tx.transmitted.clear();
         let read = crate::drive::keepalive_deadlines(&*actions).expect("the worker runs");
         assert_eq!(
             read.earliest(),

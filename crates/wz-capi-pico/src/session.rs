@@ -1217,6 +1217,10 @@ pub(crate) struct OpenReading<'cfg> {
     pub(crate) persistence: OpenPersistence,
     /// The id the session opens on ([`session_zid`]).
     zid: Option<SessionZid>,
+    /// Whether the config names no link for the session to open ([`names_no_link`]), read once
+    /// for every step of the open that asks it: the open scouts for a node, which a build without
+    /// scouting refused.
+    scouts: bool,
     /// The TLS material the config's keys and its `tls/` locators name, resolved to PEM bytes
     /// (`crate::tls_config::resolve_session_tls`).
     #[cfg(any(
@@ -1393,6 +1397,7 @@ pub(crate) fn read_open<'cfg>(
 ) -> Result<OpenReading<'cfg>, OpenRefused> {
     let open = open_config(cfg).map_err(OpenRefused::Mode)?;
     let zid = session_zid(&open).map_err(OpenRefused::Zid)?;
+    let scouts = names_no_link(cfg, &open);
     // A config that carries the program's transport opens on it every link no statement moves to
     // the system's sockets (`crate::link_settings`), so a locator of those the transport does not
     // carry, and an open that would scout on the system's sockets, are refused before anything
@@ -1405,7 +1410,6 @@ pub(crate) fn read_open<'cfg>(
         #[cfg(not(feature = "link-settings"))]
         let rides = |_: &&str| true;
         let carried_listen = open.listen.filter(rides);
-        let scouts = names_no_link(cfg, &open);
         if scouts || carried_listen.is_some() || open.connect.iter().any(|locator| rides(&locator))
         {
             if let Some(code) = crate::app_transport::refused_open(
@@ -1478,7 +1482,7 @@ pub(crate) fn read_open<'cfg>(
     // `ret = _z_locators_by_scout(config, zid, &connect_locators);`), which a build without
     // scouting answers `_Z_ERR_SCOUT_NO_RESULTS`.
     #[cfg(not(any(feature = "scout", feature = "scout-mcu")))]
-    if names_no_link(cfg, &open) {
+    if scouts {
         return Err(OpenRefused::NoLocator);
     }
     // A build without the `peer` feature is a client build: it opens to the endpoint it is
@@ -1528,6 +1532,7 @@ pub(crate) fn read_open<'cfg>(
         open,
         persistence,
         zid,
+        scouts,
         #[cfg(any(
             feature = "tls-mbedtls",
             feature = "transport-link-tls",
@@ -1586,6 +1591,7 @@ unsafe fn open_request(
         open,
         persistence,
         zid,
+        scouts,
         #[cfg(any(
             feature = "tls-mbedtls",
             feature = "transport-link-tls",
@@ -1602,10 +1608,12 @@ unsafe fn open_request(
         #[cfg(feature = "gossip")]
         gossip,
     } = read_open(cfg, &mut stated).map_err(OpenRefused::code)?;
+    #[cfg(not(any(feature = "multi-thread", feature = "scout", feature = "scout-mcu")))]
+    let _ = scouts;
     // A config that names no locator is opened on what a scout finds, and a scout waits for its
     // answers, which a session the application drives may not: nothing of its open waits.
     #[cfg(feature = "multi-thread")]
-    if drive == crate::drive_mode::Drive::Application && names_no_link(cfg, &open) {
+    if drive == crate::drive_mode::Drive::Application && scouts {
         return Err(crate::result::ZEXT_ERR_UNSUPPORTED);
     }
     #[cfg(feature = "app-transport")]
@@ -1639,7 +1647,7 @@ unsafe fn open_request(
     // snapshot of the open it finds a node for, and a config the reading refused scouts for
     // nothing.
     #[cfg(any(feature = "scout", feature = "scout-mcu"))]
-    let scouted: ScoutedLocators = if names_no_link(cfg, &open) {
+    let scouted: ScoutedLocators = if scouts {
         Some(crate::scout::locators_by_scout(
             cfg,
             &policy,
@@ -2618,6 +2626,28 @@ mod read_open_tests {
         }
         let mut stated = Stated::OPENING;
         read_open(&cfg, &mut stated).map(|_| ())
+    }
+
+    /// The reading says the open scouts where the config names no link, and not where it names a
+    /// locator to dial. The CONTROL is the config with no locator, which scouts. Turned red by a
+    /// reading that keeps `scouts` from another config's locators, or reads it before the mode.
+    #[cfg(any(feature = "scout", feature = "scout-mcu"))]
+    #[test]
+    fn the_reading_says_whether_the_open_scouts() {
+        let scouts = |entries: &[(u8, &str)]| {
+            let mut cfg = ConfigState::default();
+            for (key, value) in entries {
+                cfg.insert(*key, value);
+            }
+            let mut stated = Stated::OPENING;
+            read_open(&cfg, &mut stated).map(|reading| reading.scouts)
+        };
+        assert_eq!(scouts(&[]), Ok(true), "CONTROL: no locator, a scout");
+        assert_eq!(
+            scouts(&[(Z_CONFIG_CONNECT_KEY, "tcp/127.0.0.1:7447")]),
+            Ok(false),
+            "a locator to dial"
+        );
     }
 
     /// The reading refuses a config at the first of its steps that refuses it, in `z_open`'s

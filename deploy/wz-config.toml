@@ -8722,6 +8722,37 @@ its own Declares at control priority and blocking.
 # sends it blocking (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_send_declare`).
 zenoh-pico = "implied"
 
+[[policy]]
+id = "held-replies-at-deadline"
+kind = "choice"
+kconfig = "WZ_POLICY_HELD_REPLIES_AT_DEADLINE"
+choices = ["deliver", "discard"]
+default = "deliver"
+upstream = "Hands a get asked for the latest reply of each key the replies it held back when its deadline passes before its last final, then the timeout reply (`zenoh/src/api/session.rs` @ `tracing::debug!(\"Timeout on query {}! Send error and close.\", qid);`)."
+scope = "runtime"
+binding = "build"
+mutability = "fixed"
+# `wire` is none: what a get hands its program changes, and no byte a peer receives does.
+wire = "none"
+since = 2
+help = '''
+What a get that asked for the latest reply of each key hands its program when
+its deadline passes before its last final arrived. `deliver` hands the replies
+it held back, then the timeout, as zenoh does. `discard` lets go of them unread
+and hands the timeout alone, as zenoh-pico does, so a program hears a held reply
+only when every final came. A get ended by its last final hands what it held
+under either value, and a get of any other consolidation holds nothing back.
+The library is built with one value, which no session or document chooses.
+'''
+
+[policy.original_default]
+# zenoh-pico drops a query whose deadline passed with what it held: the pending query's clear frees
+# its stored replies unread (`vendor/zenoh-pico/src/session/query.c` @
+# `_z_pending_reply_slist_free(&pen_qry->_pending_replies);`), and its timeout task clears every
+# query past its deadline (`vendor/zenoh-pico/src/session/query.c` @
+# `zn->_pending_queries = _z_pending_query_slist_drop_all_filter(zn->_pending_queries, _z_pending_query_timeout, NULL);`).
+zenoh-pico = "discard"
+
 # A profile is a named set of policy values a run-time document starts from: the document names it
 # by `zext/profile`, and its own `zext/policies` override the profile's values. A profile states its
 # values in a `[profile.policies]` table, policy id = value; each value is one of its policy's, and

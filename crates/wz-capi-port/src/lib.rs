@@ -114,8 +114,9 @@ pub mod scout_ask;
 pub mod test_groups;
 pub use decl_watch::{DeclWatchMarshal, DeclWatchSink};
 pub use declare_request::{
-    non_wild_prefix, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder, FilterOrder,
-    FilteredRequest, HeldDeclaration, InterestRule, OwnPrefix,
+    non_wild_prefix, writer_kind, DeclareRefusal, DeclareRequest, DeclaredFiltered, EntityOrder,
+    FilterOrder, FilteredRequest, HeldDeclaration, InterestRule, OwnDeclaration, OwnKeyStep,
+    OwnPrefix,
 };
 pub use deliveries::DeferredLetGo;
 pub use drive::{
@@ -2297,8 +2298,7 @@ impl WireKey {
     /// and the record takes one of its own. `own` names it with the row its holder holds it at,
     /// or by its id alone where none knows one.
     pub fn with_own(mut self, own: wz_session_core::session_tables::KeyexprRef) -> Self {
-        self.own = own;
-        self.own_handed = false;
+        self.own_in_place(own, false);
         self
     }
 
@@ -2307,13 +2307,30 @@ impl WireKey {
     /// answers `Ok` counts it as the record's own, taking none of its own, and the caller lets go
     /// of it unreturned ([`KeyHold::handed_over`]); a refusal leaves it with the caller, who gives
     /// it back. A hold that holds nothing names the declaration and hands nothing.
-    pub fn handing_own(mut self, hold: &KeyHold) -> Self {
-        self.own = wz_session_core::session_tables::KeyexprRef {
+    pub fn handing_own(self, hold: &KeyHold) -> Self {
+        self.handing_own_at(wz_session_core::session_tables::KeyexprRef {
             id: hold.mapping_id,
             row: hold.row,
-        };
-        self.own_handed = hold.row.is_some();
+        })
+    }
+
+    /// This key, naming `own` as the declaration of the key of the entity it announces and
+    /// handing the entity's record the hold its declarer took of it at its row, as
+    /// [`Self::handing_own`] hands a [`KeyHold`]'s: what an engine that declares the key and the
+    /// entity under one take of its session names, holding no `KeyHold` between the two. A
+    /// declaration named at no row hands nothing.
+    pub fn handing_own_at(mut self, own: wz_session_core::session_tables::KeyexprRef) -> Self {
+        self.own_in_place(own, true);
         self
+    }
+
+    /// Name `own` as the declaration of the key of the entity this key announces, in the key's
+    /// place: handing the entity's record the hold its declarer took where `handed`, as
+    /// [`Self::handing_own_at`] does, or else naming it as [`Self::with_own`] does. A key in a
+    /// row's order is named where it lies, not moved out and back.
+    pub fn own_in_place(&mut self, own: wz_session_core::session_tables::KeyexprRef, handed: bool) {
+        self.own = own;
+        self.own_handed = handed && own.row.is_some();
     }
 
     /// This key, naming its declaration at `row`, the row of the session's tables the holder of
@@ -3346,6 +3363,37 @@ mod tests {
             WireKey::literal().handing_own(&empty).own_declared(),
             KeyexprRef::by_id(6)
         );
+    }
+
+    /// A key named in its place states the declaration as `with_own` and `handing_own_at` do:
+    /// handed only where asked and named at a row, and a later naming replaces the earlier.
+    ///
+    /// # Control
+    ///
+    /// An `own_in_place` that ignores `handed` reds the second `hands_own`; one that hands a
+    /// declaration of no row reds the third; one that leaves `own` unwritten reds the first
+    /// `own_declared`.
+    #[test]
+    fn a_key_named_in_place_hands_only_a_declaration_at_a_row_when_asked() {
+        use wz_session_core::session_tables::KeyexprRef;
+        let row = wz_session_core::slot_map::Handle::from_bits(
+            core::num::NonZeroU32::new(0x0002_0003).expect("not zero"),
+        )
+        .expect("a row's bits");
+        let at_row = KeyexprRef {
+            id: 7,
+            row: Some(row),
+        };
+        let mut key = WireKey::literal();
+        key.own_in_place(at_row, true);
+        assert_eq!(key.own_declared(), at_row);
+        assert!(key.hands_own(), "asked, at a row: handed");
+        key.own_in_place(at_row, false);
+        assert!(!key.hands_own(), "not asked: named alone");
+        key.own_in_place(KeyexprRef::by_id(8), true);
+        assert!(!key.hands_own(), "no row: nothing to hand");
+        assert_eq!(key.own_declared(), KeyexprRef::by_id(8));
+        assert!(key.is_literal(), "the wire still names no declaration");
     }
 
     /// A key names its declaration with the row its holder gave, kept through `keeping` and

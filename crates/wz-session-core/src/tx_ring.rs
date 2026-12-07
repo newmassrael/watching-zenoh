@@ -399,14 +399,21 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
     /// stores, never for a call. Every operation that takes the hold is out of line, so a link
     /// that calls it from several of its steps holds one body of the hold for each operation.
     fn with_book<R>(&self, f: impl FnOnce(&mut Book) -> R) -> R {
-        while !self.held.take() {
-            core::hint::spin_loop();
-        }
+        self.take_hold();
         // SAFETY: the hold is this side's until the store below, so nothing else reaches the
         // bounds, and `f` is handed no way back to the ring.
         let answer = f(unsafe { &mut *self.book.get() });
         self.held.store(false, Ordering::Release);
         answer
+    }
+
+    /// Take the hold, waiting out the other side's few loads and stores. One body for every
+    /// operation, each of which inlined the flag's exchange and its wait.
+    #[inline(never)]
+    fn take_hold(&self) {
+        while !self.held.take() {
+            core::hint::spin_loop();
+        }
     }
 
     /// The ring's bytes `from .. to`, or none where they are not inside it.

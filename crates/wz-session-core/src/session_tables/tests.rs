@@ -2796,6 +2796,83 @@ fn a_retired_get_hands_back_every_row_it_held() {
     assert_eq!(taken, keys.len());
 }
 
+/// What a get ended hands of what it held is `held-replies-at-deadline`'s for a get its deadline
+/// ended alone: under `deliver`, zenoh's value, it hands its reply before its timeout, and under
+/// `discard`, zenoh-pico's, none, its rows going back with its retirement; a get its Finals ended
+/// hands what it held under either value. Turned red by a `GetEnd::hands_held` that reads no
+/// policy, or one that holds back what an answered get held.
+#[cfg(feature = "storage-profile")]
+#[test]
+fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
+    use crate::policy::HeldRepliesAtDeadline;
+    use crate::reply_sink::{ReplyKind, ReplyRef};
+    for at_deadline in [
+        HeldRepliesAtDeadline::Deliver,
+        HeldRepliesAtDeadline::Discard,
+    ] {
+        assert!(GetEnd::Answered.hands_held(at_deadline), "{at_deadline:?}");
+        assert!(GetEnd::Standing.hands_held(at_deadline), "{at_deadline:?}");
+    }
+    assert!(GetEnd::TimedOut.hands_held(HeldRepliesAtDeadline::Deliver));
+    assert!(!GetEnd::TimedOut.hands_held(HeldRepliesAtDeadline::Discard));
+
+    let mut tables = Tables::new();
+    let held = |tables: &mut Tables| {
+        let lend = tables.held_lend();
+        tables.held.lend(lend).len()
+    };
+    for (at_deadline, handed) in [
+        (HeldRepliesAtDeadline::Deliver, 1),
+        (HeldRepliesAtDeadline::Discard, 0),
+    ] {
+        let get = tables
+            .begin_get(
+                PendingGetAsk {
+                    kind: GetKind::Query,
+                    accept: ReplyAcceptance::Any,
+                    mode: ConsolidationMode::Latest,
+                    legs: 1,
+                    deadline: 10,
+                    told: DeadlineTold::Reply,
+                },
+                1,
+            )
+            .unwrap()
+            .handle;
+        assert!(tables.owe_leg(get, ASKED_AT, crate::get_legs::LegOwes::Final, true));
+        let reply = ReplyRef::new(0, "k/0", ReplyKind::Put, b"1");
+        assert!(matches!(
+            tables.admit_reply(get, Answering::Reply(&mut open_keys()), ASKED_AT, &reply),
+            ReplyAdmitted::Held
+        ));
+        assert_eq!(held(&mut tables), 1, "CONTROL: the get holds its reply");
+        assert!(tables.time_out_get(get));
+        let mut cursor = 0;
+        let (ended, end) = tables.next_ended_get(&mut cursor).expect("the get ended");
+        assert_eq!((ended, end), (get, GetEnd::TimedOut));
+        let mut room = crate::reply_hold::HeldReply::room();
+        let mut taken = 0;
+        while end.hands_held(at_deadline) && tables.take_held_into(get, &mut room) {
+            assert_eq!(room.record().payload, b"1");
+            taken += 1;
+        }
+        assert_eq!(
+            taken, handed,
+            "{at_deadline:?}: what is handed before the timeout"
+        );
+        assert!(
+            tables.timeout_reply_of(get).is_some(),
+            "{at_deadline:?}: the timeout is owed under either value"
+        );
+        assert!(tables.cancel_get(get, |_| {}).is_some());
+        assert_eq!(
+            held(&mut tables),
+            0,
+            "{at_deadline:?}: the retired get's rows are free, read or not"
+        );
+    }
+}
+
 /// A reply passes to a get that does not consolidate, and an Err to any get, each with a call
 /// begun on the get's row; one off the gate's key, or handed to a get that ended, is dropped, and
 /// what an ended get held stays for its end. The gate is a literal key, so what the build's

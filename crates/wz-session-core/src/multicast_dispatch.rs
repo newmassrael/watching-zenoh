@@ -978,6 +978,14 @@ pub struct MulticastDispatcher<
     /// come earlier than the due the host holds. A receipt only moves a lapse later and sets
     /// nothing: the host finds it when its held due comes and the members are read again.
     lapse_rearmed: bool,
+    /// The least lease a member that stood at the last whole walk of the leases stated
+    /// ([`Self::sweep_one`]), `u64::MAX` for none: what a group whose keep-alive divides the
+    /// least lease of the group reads ([`Self::least_member_lease_ms`]), kept by the walk the leases
+    /// are judged by, so no walk of its own is made for it. The host walks the members again after
+    /// a member is admitted or restates its lease ([`Self::take_lapse_rearm`]); a member that left
+    /// another way is counted until the next walk, which only shortens a tick meanwhile.
+    #[cfg(feature = "transport-keepalive")]
+    least_lease_ms: u64,
 }
 
 /// A group's member table as the walk of its datagrams holds it ([`crate::multicast_rx`]): read
@@ -1164,11 +1172,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell> Drop
 }
 
 /// One walk of a group's members at their lease due ([`MulticastDispatcher::sweep_one`]): the row it
-/// reads next, and the first lapse of the members it passed that stand.
+/// reads next, the first lapse of the members it passed that stand, and the least lease they
+/// stated.
 #[derive(Debug, Clone, Copy)]
 pub struct LapseWalk {
     at: usize,
     next_due_ms: u64,
+    #[cfg(feature = "transport-keepalive")]
+    least_lease_ms: u64,
 }
 
 impl LapseWalk {
@@ -1177,6 +1188,8 @@ impl LapseWalk {
         Self {
             at: 0,
             next_due_ms: u64::MAX,
+            #[cfg(feature = "transport-keepalive")]
+            least_lease_ms: u64::MAX,
         }
     }
 
@@ -1487,6 +1500,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                 ))]
                     departed: _,
                 lapse_rearmed: _,
+                #[cfg(feature = "transport-keepalive")]
+                    least_lease_ms: _,
             } = dispatcher;
         };
         // SAFETY: `at` points at storage for one dispatcher that holds no value. Each field is
@@ -1554,6 +1569,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                 },
             );
             addr_of_mut!((*at).lapse_rearmed).write(false);
+            #[cfg(feature = "transport-keepalive")]
+            addr_of_mut!((*at).least_lease_ms).write(u64::MAX);
             &mut *at
         };
         // W3C SCXML 3.3: enter the initial `Idle` leaf.
@@ -1897,6 +1914,15 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
     /// keeps.
     pub fn members(&self) -> impl Iterator<Item = MulticastMember> + '_ {
         self.peers.iter().filter_map(PeerSlot::as_member)
+    }
+
+    /// The least lease a member that stood at the last whole walk of the leases stated, `None`
+    /// where none did: what a group whose keep-alive divides the least lease of the group reads
+    /// with its own (`vendor/zenoh-pico/src/transport/multicast/lease.c` @
+    /// `static _z_zint_t _z_get_minimum_lease(_z_transport_peer_multicast_slist_t *peers, _z_zint_t local_lease) {`).
+    #[cfg(feature = "transport-keepalive")]
+    pub fn least_member_lease_ms(&self) -> Option<u64> {
+        (self.least_lease_ms != u64::MAX).then_some(self.least_lease_ms)
     }
 
     /// Number of pool slots currently holding a live peer (the
@@ -2243,6 +2269,8 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             ))]
             departed,
             lapse_rearmed,
+            #[cfg(feature = "transport-keepalive")]
+            least_lease_ms,
         } = self;
         debug_assert_eq!(*members, 0, "a stopped session holds no member that stands");
         let at: *mut SessionFsmMulticastMachine<SessionBinding> = session;
@@ -2291,6 +2319,10 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
             departed.shed_grown();
         }
         *lapse_rearmed = false;
+        #[cfg(feature = "transport-keepalive")]
+        {
+            *least_lease_ms = u64::MAX;
+        }
     }
 
     /// How many JOINs this dispatcher turned away because its table already held as many members
@@ -2664,6 +2696,14 @@ impl<const MAX_PEERS: usize, Grow: TableGrowth, W: WordCell>
                 return Some(self.depart(at, MulticastPeerLostReason::LeaseExpired));
             }
             walk.next_due_ms = walk.next_due_ms.min(due_ms);
+            #[cfg(feature = "transport-keepalive")]
+            if let Some(lease_ms) = slot.rx.lease_ms() {
+                walk.least_lease_ms = walk.least_lease_ms.min(lease_ms);
+            }
+        }
+        #[cfg(feature = "transport-keepalive")]
+        {
+            self.least_lease_ms = walk.least_lease_ms;
         }
         None
     }
@@ -4355,6 +4395,40 @@ mod tests {
         // Old window would have expired at 3_001; the new one holds through 9_000.
         assert_eq!(d.sweep(4_000), 0);
         assert_eq!(d.sweep(9_001), 1);
+    }
+
+    /// The least lease of the members that stand is the one each stated, uncapped by the local
+    /// bound, read by the walk the leases are judged by, and a member that went counts no more
+    /// from the next walk on. CONTROL: none before a walk read the members admitted. Turned red by
+    /// a walk that caps the leases, keeps the greatest, counts a departed member's, or keeps no
+    /// reading (`MulticastDispatcher::sweep_one`).
+    #[cfg(feature = "transport-keepalive")]
+    #[test]
+    fn the_least_member_lease_is_the_least_a_standing_member_stated() {
+        let mut d = running_dispatcher::<4>(1_000);
+        for (zid, src, lease_ms) in [(ZID_A, SRC_A, 2_000), (ZID_B, SRC_B, 8_000)] {
+            d.ingest_join(zid, src, JoinBaseline { lease_ms, ..sn0() }, 0);
+        }
+        assert_eq!(
+            d.least_member_lease_ms(),
+            None,
+            "CONTROL: no walk read them"
+        );
+        assert_eq!(d.sweep(0), 0);
+        assert_eq!(d.least_member_lease_ms(), Some(2_000));
+        assert_eq!(d.sweep(1_001), 2, "the local bound let both go");
+        assert_eq!(d.least_member_lease_ms(), None, "no member stands");
+        d.ingest_join(
+            ZID_B,
+            SRC_B,
+            JoinBaseline {
+                lease_ms: 8_000,
+                ..sn0()
+            },
+            2_000,
+        );
+        assert_eq!(d.sweep(2_000), 0);
+        assert_eq!(d.least_member_lease_ms(), Some(8_000));
     }
 
     /// A peer heard anywhere in the millisecond a reading names is held a whole lease after the

@@ -1414,6 +1414,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/text_out.rs` | S3 | |
 | `crates/wz-session-core/src/time_range.rs` | S10 | |
 | `crates/wz-session-core/src/timestamp_visibility.rs` | S2 | |
+| `crates/wz-session-core/src/transmitted.rs` | S1 | |
 | `crates/wz-session-core/src/transport_compose.rs` | S1 | |
 | `crates/wz-session-core/src/transport_compose/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-session-core/src/transport_header_parity.rs` | excluded: test | Parity tests of the Frame and Fragment headers against their documents, compiled only under `#[cfg(all(test, ...))]` (`lib.rs:1149`). |

@@ -48,7 +48,9 @@ use wz_capi_port::{
 use wz_session_core::WhatAmI;
 
 use crate::keyexpr::DeclaredKeyexpr;
-// A build of one engine calls the engine through its own type, so the port's trait is in scope.
+// A build of one engine calls the engine through its own type; the reads of a filter's links are
+// the port's trait's alone, which is in scope for them.
+#[cfg(any(feature = "matching-links", feature = "link-set-reads"))]
 use crate::prelude::*;
 use crate::refusal::{declare_refusal_code, Door};
 use crate::result::{ZResult, Z_ERR_GENERIC};

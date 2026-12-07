@@ -209,10 +209,13 @@ transports, the links, the codec, the doors, ...), and held per job
 the families of a job that has them (the doors', from docs/design/edge-parity.md), and per side an
 ordered table of rows: a byte goes to the first row whose `owner`, a regular expression, matches
 its owner label (`piece_label`: a wz `crate::module`, a zenoh-pico file, or the label of a byte of
-no source line) and whose `name`, when stated, matches a name of its body (`job_of`). A byte of a
-job with families no family row places is that job's `other` family, and a byte no row places is
-the job `other`, reported and held like any job, so an owner a change brings is seen, not
-dropped. zenoh-pico's rows
+no source line) and whose `name`, when stated, matches a name of its body as `--bodies` shows it,
+demangled (`job_of`, `job_names`). A byte of a job with families no family row places is that
+job's `other` family, and a byte no row places is the job `other`, reported and held like any
+job, so an owner a change brings is seen, not dropped. A row narrowed by name states the cases it
+places bytes in (`places_in`), and each case prints the bytes each such row placed: one that
+places none of a case it names is a finding (`name_rows`), so a name that matches nothing, or
+work that left a case, is seen, not read as bytes moved. zenoh-pico's rows
 place the link and transport values and the scout doors of its `api.c` with connectivity and
 scouting, where wz places the same work, so a job compares like with like.
 
@@ -391,7 +394,7 @@ import subprocess
 import sys
 import tempfile
 import zlib
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -485,7 +488,7 @@ COMMIT_ID = re.compile(r"[0-9a-f]{40}")
 # ceilings; and the variable that names the ledger a change's ceilings are compared with.
 JOB_OTHER = "other"
 JOBS_KEYS = frozenset(("about", "ids", "families", "wz", "pico", "ceilings"))
-JOB_ROW_KEYS = frozenset(("job", "family", "owner", "name"))
+JOB_ROW_KEYS = frozenset(("job", "family", "owner", "name", "places_in"))
 CEILING_KEYS = frozenset(("date", "wz_at_most", "targets", "rebase"))
 LEDGER_BASE_VARIABLE = "WZ_SIZE_LEDGER_BASE"
 LEDGER_BASE_DEFAULT = "origin/main"
@@ -3144,16 +3147,19 @@ def before_lines(table: dict, pieces: Mapping[str, list[Piece]]) -> list[str]:
 @dataclass(frozen=True)
 class JobRow:
     """One row of a side's job table: the job (and family) of a byte whose owner label `owner`
-    matches and, when `name` is stated, a name of whose body it matches."""
+    matches and, when `name` is stated, a name of whose body it matches; such a row places bytes
+    in each case of `places_in`."""
     job: str
     family: str | None
     owner: re.Pattern[str]
     name: re.Pattern[str] | None
+    places_in: frozenset[str] = frozenset()
 
 
 def job_rows(table: dict, side: str) -> tuple[JobRow, ...]:
     return tuple(JobRow(row["job"], row.get("family"), re.compile(row["owner"]),
-                        re.compile(row["name"]) if "name" in row else None)
+                        re.compile(row["name"]) if "name" in row else None,
+                        frozenset(row.get("places_in", ())))
                  for row in table["jobs"][side])
 
 
@@ -3176,38 +3182,104 @@ def job_keys(table: dict) -> list[str]:
     return out + [JOB_OTHER]
 
 
-def job_of(rows: Iterable[JobRow], families: Mapping[str, list[str]], label: str,
-           names: Iterable[str]) -> tuple[str, str | None]:
-    """The job and the family of a byte of owner label `label` in a body of `names`: the first row
-    that places it; a job with families whose row names none puts it in its `other` family; no row
-    puts it in the job `other`, which is reported and ratcheted like every job, never dropped."""
+def job_row(rows: Iterable[JobRow], label: str, names: Iterable[str]) -> int | None:
+    """The place in `rows` of the first row that places a byte of owner label `label` in a body
+    of `names`, `None` where none does."""
     names = tuple(names)
-    for row in rows:
+    for at, row in enumerate(rows):
         if row.owner.search(label) and (row.name is None
                                         or any(row.name.search(name) for name in names)):
-            if row.family is None and row.job in families:
-                return row.job, JOB_OTHER
-            return row.job, row.family
-    return JOB_OTHER, None
+            return at
+    return None
+
+
+def row_job(rows: Sequence[JobRow], families: Mapping[str, list[str]],
+            at: int | None) -> tuple[str, str | None]:
+    """The job and the family of a byte the row at `at` of `rows` places (`job_row`): a job with
+    families whose row names none puts it in its `other` family; no row puts it in the job
+    `other`, which is reported and ratcheted like every job, never dropped."""
+    if at is None:
+        return JOB_OTHER, None
+    row = rows[at]
+    if row.family is None and row.job in families:
+        return row.job, JOB_OTHER
+    return row.job, row.family
+
+
+def job_of(rows: Sequence[JobRow], families: Mapping[str, list[str]], label: str,
+           names: Iterable[str]) -> tuple[str, str | None]:
+    """The job and the family of a byte of owner label `label` in a body of `names`, by the first
+    row that places it (`job_row`, `row_job`)."""
+    return row_job(rows, families, job_row(rows, label, names))
+
+
+@dataclass(frozen=True)
+class JobReading:
+    """One side's bytes of each job and each family (`jobs`, by `job_keys`) and of each row of
+    its table, in the table's order (`rows`)."""
+    jobs: dict[str, int]
+    rows: tuple[int, ...]
+
+
+# What a demangler writes where the source has no name: a closure, a shim, a constant
+# (`{closure#0}`, `{shim:vtable#0}`; `{{closure}}` in the legacy form).
+_DEMANGLER_TAG = re.compile(r"\{[a-z]+(?::[a-z]+)?#\d+\}|\{\{[a-z]+\}\}")
+
+
+def job_names(body: Body, demangled: Mapping[str, str]) -> tuple[str, ...]:
+    """The names of `body` a job row's `name` reads: each symbol's function (`clone_base`) as
+    `--bodies` shows it, demangled (`demangled`; a name it does not hold, a C name among them,
+    stands for itself), less the tags the demangler writes for what has no name in the source
+    (`_DEMANGLER_TAG`). A v0 mangling writes an identifier after its length (`10open_group`), so
+    a pattern written against the source's names would not match the mangled text; a tag is no
+    such name, and `{closure#0}` would place every closure's bytes by the word `closure`. The
+    generic arguments stay: the bytes of `drop_glue::<T>` are T's, as the mangling names T."""
+    return tuple(sorted({_DEMANGLER_TAG.sub("", demangled.get(base, base))
+                         for base in (clone_base(symbol.name) for symbol in body.names)}))
 
 
 def job_bytes(pieces: Iterable[Piece], rows: tuple[JobRow, ...],
-              families: Mapping[str, list[str]], keys: list[str]) -> dict[str, int]:
+              families: Mapping[str, list[str]], keys: list[str],
+              demangled: Mapping[str, str]) -> JobReading:
     """One side's bytes of each job and each family (`keys`), each piece by its owner label
-    (`piece_label`) and the names of its body."""
+    (`piece_label`) and the names of its body (`job_names`), and by the row that placed them."""
     out = {key: 0 for key in keys}
-    seen: dict[tuple[str, tuple[str, ...]], tuple[str, str | None]] = {}
+    by_row = [0] * len(rows)
+    seen: dict[tuple[str, tuple[str, ...]], int | None] = {}
     for piece in pieces:
         label = piece_label(piece)
-        names = tuple(sorted({clone_base(symbol.name) for symbol in piece.body.names}))
-        placed = seen.get((label, names))
-        if placed is None:
-            placed = seen[(label, names)] = job_of(rows, families, label, names)
-        job, family = placed
+        names = job_names(piece.body, demangled)
+        if (label, names) not in seen:
+            seen[(label, names)] = job_row(rows, label, names)
+        at = seen[(label, names)]
+        if at is not None:
+            by_row[at] += piece.size
+        job, family = row_job(rows, families, at)
         out[job] += piece.size
         if family is not None:
             out[f"{job}/{family}"] += piece.size
-    return out
+    return JobReading(out, tuple(by_row))
+
+
+def name_rows(case_id: str, side: str, rows: Sequence[JobRow],
+              placed: Sequence[int]) -> tuple[list[str], list[str]]:
+    """The findings and the notes of a side's rows narrowed by name in the case `case_id` (module
+    doc, "The jobs"): the bytes each placed, which is what its `places_in` is read from, and a
+    row that placed none in a case its `places_in` names."""
+    narrowed = [(n, row) for n, row in enumerate(rows) if row.name is not None]
+    if not narrowed:
+        return [], []
+    findings = [f"{side} job row {n} ({row.job}{'/' + row.family if row.family else ''}, name "
+                f"{row.name.pattern!r}) placed no byte of {case_id}, a case its places_in "
+                f"names: its name matches no name of the case's bodies as `job_names` reads them, "
+                f"or the work it names left the case, and the commit that removed it drops the "
+                f"case from places_in"
+                for n, row in narrowed if row.name is not None and case_id in row.places_in
+                and placed[n] == 0]
+    said = (f"the {side} job rows narrowed by name, the bytes each placed: "
+            + ", ".join(f"row {n} {row.job}{'/' + row.family if row.family else ''} {placed[n]}"
+                        for n, row in narrowed))
+    return findings, [said]
 
 
 def lowered(at_most: Mapping[str, object], reading: Mapping[str, int]) -> dict[str, int]:
@@ -3666,9 +3738,25 @@ def base_ledger(ref: str) -> tuple[object, str]:
         return None, f"it does not read: {e}"
 
 
+def places_in_findings(where: str, side: str, n: int, row: dict, cases: set[str]) -> list[str]:
+    """What keeps the job row `row` (the `n`th of `side`) from naming the cases it places bytes
+    in when, and only when, its `name` narrows it (module doc, "The jobs")."""
+    if "name" not in row:
+        return ([f"{where}: {side} row {n} states places_in and no name: a row of an owner alone "
+                 f"places every byte of it"] if "places_in" in row else [])
+    held = row.get("places_in")
+    if (not isinstance(held, list) or not held
+            or not all(isinstance(case, str) and case in cases for case in held)
+            or len(set(held)) != len(held)):
+        return [f"{where}: {side} row {n} is narrowed by name, so it states the cases it places "
+                f"bytes in (places_in), a list of distinct cases of the ledger"]
+    return []
+
+
 def jobs_findings(table: dict, case_ids: Iterable[str]) -> list[str]:
     """What keeps the ledger's `jobs` from classifying every byte into one declared job and
     family and holding the cases it names to a ceiling for each."""
+    cases = set(case_ids)
     where = f"{LEDGER.relative_to(ROOT)}: jobs"
     jobs = table.get("jobs")
     if not isinstance(jobs, dict):
@@ -3717,7 +3805,7 @@ def jobs_findings(table: dict, case_ids: Iterable[str]) -> list[str]:
             if (not isinstance(row, dict) or not {"job", "owner"} <= set(row)
                     or not set(row) <= JOB_ROW_KEYS):
                 out.append(f"{where}: {side} row {n} must state its job and owner, and may state "
-                           f"its family and name")
+                           f"its family, and its name with the cases it places bytes in")
                 continue
             if row["job"] not in ids:
                 out.append(f"{where}: {side} row {n} names {row['job']!r}, which is no "
@@ -3735,6 +3823,7 @@ def jobs_findings(table: dict, case_ids: Iterable[str]) -> list[str]:
                     except (re.error, TypeError) as e:
                         out.append(f"{where}: {side} row {n}'s {key} is no regular expression "
                                    f"({e})")
+            out += places_in_findings(where, side, n, row, cases)
             placed[side].add(row["job"] if family is None else f"{row['job']}/{family}")
     out += [f"{where}: no wz row places the job {job!r}" for job in ids
             if not any(key == job or key.startswith(f"{job}/") for key in placed["wz"])]
@@ -3743,7 +3832,7 @@ def jobs_findings(table: dict, case_ids: Iterable[str]) -> list[str]:
     if out:
         return out
     keys = set(job_keys(table))
-    known = set(case_ids)
+    known = set(cases)
     ceilings = jobs["ceilings"]
     if not isinstance(ceilings, dict):
         return out + [f"{where}: ceilings is no object of each case's ceilings"]
@@ -4598,8 +4687,19 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object], table: dict
         notes += said
     keys = job_keys(table)
     families = job_families(table)
-    by_job = {side: job_bytes(counted.pieces[side], job_rows(table, side), families, keys)
-              for side in SIDES}
+    # zenoh-pico's names are C names, which a job row reads as they are.
+    demangled, said = demangle_names(clone_base(symbol.name) for piece in counted.pieces["wz"]
+                                     for symbol in piece.body.names)
+    notes += said
+    tables = {side: job_rows(table, side) for side in SIDES}
+    jobs_read = {side: job_bytes(counted.pieces[side], tables[side], families, keys,
+                                 demangled if side == "wz" else {})
+                 for side in SIDES}
+    by_job = {side: jobs_read[side].jobs for side in SIDES}
+    for side in SIDES:
+        idle, said = name_rows(case.id, side, tables[side], jobs_read[side].rows)
+        findings += idle
+        notes += said
     ceiling = table["jobs"]["ceilings"].get(case.id)
     print(f"  size-ledger: {case.id}: function bytes by job (`jobs` of "
           f"{LEDGER.relative_to(ROOT)}), each byte by its owner and the names of its body:")
@@ -4873,6 +4973,13 @@ def twin_case(case_id: str, ledger_ids: Iterable[str]) -> str | None:
     found = pico_windows_package.FEATURE_CASES.get(case_id)
     if found is None or found[1] is not None:
         return None
+    return like_profile_case(ledger_ids)
+
+
+def like_profile_case(ledger_ids: Iterable[str]) -> str | None:
+    """The one ledger case built on Linux from the profile the Windows release is built from
+    (`pico_windows_package.LIKE_PROFILE`), `None` where the ledger holds none or several: the
+    API twin, whose jobs every landing reads."""
     ids = set(ledger_ids)
     twins = [case.id for case in cost.CASES
              if case.features_from == pico_windows_package.LIKE_PROFILE and case.id in ids]
@@ -7660,12 +7767,62 @@ def cmd_selftest() -> int:
            and shown_lines_[-1]
            == "             4  (no source line or frame: by the body's symbols)")
 
-    by_job_ = job_bytes([job_piece("a::cells", "c", 4), job_piece("a::b", "z_bytes_len", 5),
-                         job_piece("a::b", "z_put", 6), job_piece("b::c", "y", 7)],
-                        job_rows_, families_, job_keys_)
+    read_job_ = job_bytes([job_piece("a::cells", "c", 4), job_piece("a::b", "z_bytes_len", 5),
+                           job_piece("a::b", "z_put", 6), job_piece("b::c", "y", 7)],
+                          job_rows_, families_, job_keys_, {})
+    by_job_ = read_job_.jobs
     expect("a side's bytes sum by job and by family, and an owner no row places is counted in "
            "other, not dropped",
            by_job_ == {"doors": 11, "doors/payload": 5, "doors/other": 6, "heap": 4, "other": 7})
+    expect("a side's bytes sum by the row that placed them, in the table's order, a byte no row "
+           "places in none",
+           read_job_.rows == (4, 5, 6))
+
+    # A row's name is read against the demangled names --bodies shows: a v0 mangling writes an
+    # identifier after its length, which no word boundary precedes.
+    group_rows_ = {"jobs": {"wz": [
+        {"job": "multicast", "owner": "^a::state$", "name": "\\bopen_group\\b",
+         "places_in": ["c"]},
+        {"job": "tasks", "owner": "^a::state$"}]}}
+    group_mangled_ = "_RNvMNtCs4fqI2P2rA04_1a5stateNtB2_5State10open_group"
+    group_piece_ = [job_piece("a::state", group_mangled_ + ".llvm.42", 9)]
+    group_keys_ = ["multicast", "tasks", "other"]
+    group_read_ = job_bytes(group_piece_, job_rows(group_rows_, "wz"), {}, group_keys_,
+                            {group_mangled_: "<a::state::State>::open_group"})
+    group_unread_ = job_bytes(group_piece_, job_rows(group_rows_, "wz"), {}, group_keys_, {})
+    expect("a job row's name matches the demangled name of a v0 symbol, its clone suffix cut, "
+           "where the mangled text alone falls through to the owner's next row",
+           group_read_.jobs == {"multicast": 9, "tasks": 0, "other": 0}
+           and group_read_.rows == (9, 0)
+           and group_unread_.jobs == {"multicast": 0, "tasks": 9, "other": 0})
+    tag_rows_ = {"jobs": {"wz": [
+        {"job": "doors", "family": "ownership", "owner": "^a$", "name": "closure|_drop"},
+        {"job": "doors", "owner": "^a$"}]}}
+    tag_names_ = {"_Rc": "<a::Answerer>::answer::{closure#0}",
+                  "_Rs": "<a::make::{closure#1} as core::ops::FnOnce>::call_once::{shim:vtable#0}",
+                  "_Rd": "a::closure_drop",
+                  "_Rg": "core::ptr::drop_glue::<a::closures::Held>"}
+    tag_read_ = job_bytes([job_piece("a", "_Rc", 1), job_piece("a", "_Rs", 2),
+                           job_piece("a", "_Rd", 4), job_piece("a", "_Rg", 8)],
+                          job_rows(tag_rows_, "wz"), {"doors": ["ownership"]},
+                          ["doors", "doors/ownership", "doors/other", "other"], tag_names_)
+    expect("a demangler's tag for what has no name in the source ({closure#0}, {shim:vtable#0}) "
+           "matches no row's name, where a name of the source and a generic argument do",
+           tag_read_.jobs == {"doors": 15, "doors/ownership": 12, "doors/other": 3, "other": 0})
+    narrowed_ = job_rows(group_rows_, "wz")
+    idle_c_, said_c_ = name_rows("c", "wz", narrowed_, group_unread_.rows)
+    idle_d_, _ = name_rows("d", "wz", narrowed_, group_unread_.rows)
+    expect("a row narrowed by name that places no byte of a case its places_in names is a "
+           "finding, of a case it does not name none, and each such row's bytes are said",
+           len(idle_c_) == 1 and idle_c_[0].startswith("wz job row 0 (multicast, name ")
+           and idle_d_ == [] and name_rows("c", "wz", narrowed_, group_read_.rows)[0] == []
+           and said_c_ == ["the wz job rows narrowed by name, the bytes each placed: "
+                           "row 0 multicast 0"]
+           and name_rows("c", "wz", narrowed_[1:], (9,)) == ([], []))
+    expect("the API twin is the one ledger case built from the release's profile",
+           like_profile_case(["pico-api-coop-nostd", "pico-client-coop-nostd"])
+           == "pico-api-coop-nostd"
+           and like_profile_case(["pico-client-coop-nostd"]) is None)
     ceiling_ = {"date": "2026-11-30", "targets": {"doors": 9},
                 "wz_at_most": {"doors": 10, "doors/payload": 6, "doors/other": None, "heap": 4,
                                "other": 0}}
@@ -7850,6 +8007,19 @@ def cmd_selftest() -> int:
                    {"job": "doors", "family": "ghost", "owner": "x"}), "no declared family")
                and jobs_refused(lambda t: t["jobs"]["pico"].append({"job": "doors", "owner": "("}),
                                 "no regular expression"))
+        expect("a row narrowed by name that names no cases it places bytes in, or names a case "
+               "the ledger has not, or one twice, and an owner's row that names cases, are "
+               "refused",
+               jobs_refused(lambda t: t["jobs"]["wz"].insert(
+                   0, {"job": "doors", "owner": "x", "name": "y"}), "is narrowed by name")
+               and jobs_refused(lambda t: t["jobs"]["wz"].insert(
+                   0, {"job": "doors", "owner": "x", "name": "y", "places_in": ["ghost"]}),
+                   "is narrowed by name")
+               and jobs_refused(lambda t: t["jobs"]["wz"].insert(
+                   0, {"job": "doors", "owner": "x", "name": "y", "places_in": [twin, twin]}),
+                   "is narrowed by name")
+               and jobs_refused(lambda t: t["jobs"]["wz"].insert(
+                   0, {"job": "doors", "owner": "x", "places_in": [twin]}), "and no name"))
         expect("a declared job no wz row places, and a ledger with no jobs, are refused",
                jobs_refused(lambda t: t["jobs"]["ids"].append({"id": "lonely", "title": "l"}),
                             "no wz row places the job 'lonely'")
