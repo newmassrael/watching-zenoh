@@ -117,6 +117,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-zenoh-collections` | S6 | |
 | `wz-zenoh-config` | S6 | |
 | `wz-zenoh-core` | S6 | |
+| `wz-zenoh-ext` | S6 | |
 | `wz-zenoh-keyexpr` | S6 | |
 | `wz-zenoh-macros` | S6 | |
 | `wz-zenoh-protocol` | S6 | |
