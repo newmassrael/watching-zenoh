@@ -82,6 +82,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("tls-mbedtls", &["core", "pico"]),
     ("transport_tls", &["core", "c"]),
     ("transport_quic", &["core", "c"]),
+    ("tls-material-at-link", &["core", "pico", "c"]),
+    ("tls-empty-roots-refused", &["core", "pico", "c"]),
     ("transport_quic_datagram", &["core", "c"]),
     ("transport_ws", &["core", "c"]),
     ("transport_unixsock-stream", &["core", "c"]),
@@ -148,7 +150,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("link-admission", &["core", "pico", "c"]),
     ("accept-cookie", &["core", "pico"]),
     ("face-send-places", &["core", "pico"]),
-    ("concurrent-reads", &["core", "pico"]),
+    ("concurrent-reads", &["core", "pico", "c"]),
     ("reassembly-router", &["core", "pico"]),
     ("handshake-regions", &["core", "pico"]),
     ("lease-expiry-close", &["core", "pico", "c"]),
@@ -994,6 +996,11 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_HANDSHAKE_REGIONS", "handshake-regions"),
     ("WZ_POLICY_EXT_BODY_RULES", "ext-body-rules"),
     ("WZ_POLICY_OUTBOUND_KEY_CANON", "outbound-key-canon"),
+    ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "tls-material-at-link"),
+    (
+        "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED",
+        "tls-empty-roots-refused",
+    ),
 ];
 
 /// Each ABI and the original it stands in for, whose own value of a policy its sessions
@@ -1022,8 +1029,11 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_LISTEN_IN_BACKGROUND", "zenoh", "on"),
     ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh-c", "on"),
     ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh", "on"),
+    ("WZ_POLICY_CONCURRENT_READS", "zenoh-c", "on"),
+    ("WZ_POLICY_CONCURRENT_READS", "zenoh", "on"),
     ("WZ_POLICY_LINK_ADMISSION", "zenoh-c", "on"),
     ("WZ_POLICY_LINK_ADMISSION", "zenoh", "on"),
+    ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh-c", "on"),
     ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh", "on"),
     ("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED", "zenoh-pico", "on"),
     ("WZ_POLICY_DECLARE_QOS_EXT", "zenoh-pico", "implied"),

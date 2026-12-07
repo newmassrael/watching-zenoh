@@ -839,6 +839,13 @@ stream-socket-buffers = [
 # as `tls-rustls`'s channel is. The connections link `std`, so a library built with it is a
 # library with `std`: an opt-in of a host's build, in no release profile.
 quic = ["tls-rustls", "dep:wz-link-quic", "wz-runtime-coop/quic"]
+# The close of a `tls/` or `quic/` link when the certificate chain its peer presented expires
+# (zenoh's `transport/link/tls/close_link_on_expiration`): a config that states it gives each such
+# link the host's wall clock to read its peer's expiry against (`tls::HostTls`, `quic::quic_tls`),
+# and the link's session ends it there (`wz-runtime-coop`'s `link-expiry`). The rustls channel's
+# and the QUIC connections': a build with Mbed TLS leaves the key unread
+# (`open_plan::CoopBuild`). Off, a link keeps no date and the key is one the engine leaves unread.
+link-expiry = ["tls-rustls", "wz-runtime-coop/link-expiry"]
 # The link of a QUIC connection's datagrams alone (`quic/...?rel=0`, `quic-datagram/`) beside
 # `quic`'s streamed one, over the same host connections and under the same TLS, as zenoh feeds one
 # TLS block to both. Every frame leaves on a datagram of its own (`wz-runtime-coop`'s

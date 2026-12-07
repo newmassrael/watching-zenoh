@@ -253,9 +253,11 @@ transport_udp = [
 # The tls and quic links, which the engine carries when it is asked for them: `listen` and
 # `connect` endpoints of those protocols, and the certificates of `transport/link/tls` they take.
 # The cooperative engine's are the host's secure channel by rustls and its QUIC connections, both
-# made of that one block, as zenoh feeds it to both links.
-transport_tls = ["wz-capi-core?/transport_tls", "wz-capi-coop?/tls-rustls", "wz-open-plan?/transport-link-tls"]
-transport_quic = ["wz-capi-core?/transport_quic", "wz-capi-coop?/quic", "wz-open-plan?/transport-link-quic"]
+# made of that one block, as zenoh feeds it to both links. Either closes a link when its peer's
+# certificate chain expires where that block says so (`close_link_on_expiration`,
+# `wz-capi-coop`'s `link-expiry`).
+transport_tls = ["wz-capi-core?/transport_tls", "wz-capi-coop?/tls-rustls", "wz-capi-coop?/link-expiry", "wz-open-plan?/transport-link-tls"]
+transport_quic = ["wz-capi-core?/transport_quic", "wz-capi-coop?/quic", "wz-capi-coop?/link-expiry", "wz-open-plan?/transport-link-quic"]
 # The links upstream's features of the same names give, each off by default as upstream's
 # `transport_serial` and `transport_unixpipe` are: the `ws/` link over the host's TCP, the
 # `serial/` link over its lines, and the `unixpipe/` link over its named FIFOs (on Linux, Android
