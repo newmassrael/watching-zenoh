@@ -43,7 +43,7 @@ use crate::pubsub::{
 };
 use crate::query::PlainQueryable;
 use crate::session_ext::NodeClockHold;
-// A cache's room in the session's ring is the cooperative engine's alone.
+// A cache's room in the session's cache memory is the cooperative engine's alone.
 use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
 use crate::result::{
     ZResult, Z_EINVAL, Z_ERR_FAILED_TO_SPAWN_TASK, Z_ERR_GENERIC, Z_ERR_TRANSPORT_TX_FAILED, Z_OK,
@@ -307,8 +307,8 @@ fn beacon_options() -> PublishOptions<'static> {
     options
 }
 
-/// What a cache is made of before its publisher's place stands: rows of its session's ring on the
-/// cooperative engine, which reserved the ring at its open, so the cache is data of its publisher's
+/// What a cache is made of before its publisher's place stands: its queue in its session's cache
+/// memory on the cooperative engine, which reserved that memory at its open, so the cache is data of its publisher's
 /// row and a put takes no memory; or a cache over bytes the program lent it alone.
 enum MadeStore {
     Rows(CacheRows),
@@ -321,7 +321,7 @@ pub(crate) struct MadeCache {
     back: Option<GiveBack>,
 }
 
-/// Where a cache's samples lie, as the block reaches them: its rows in the session's ring, or the
+/// Where a cache's samples lie, as the block reaches them: its queue in the session's cache memory, or the
 /// cache over the program's bytes, which lies in the place's kept part ([`AdvPubKept::lent`]) for
 /// the cache's queryable to answer out of.
 #[derive(Clone, Copy)]
@@ -349,8 +349,8 @@ impl KeptLent {
 }
 
 /// What an advanced publisher's place keeps past its object for the queryable of its cache and the
-/// heartbeat's job, each of which holds a keep of the place: the cache's rows in the session's
-/// ring or the cache over the program's bytes, the counter of sequence numbers and the beacon,
+/// heartbeat's job, each of which holds a keep of the place: the cache's queue in the session's
+/// cache memory or the cache over the program's bytes, the counter of sequence numbers and the beacon,
 /// written once at the declaration before the queryable or the job stands.
 #[derive(Default)]
 pub(crate) struct AdvPubKept {
@@ -394,8 +394,8 @@ unsafe fn end_kept(kept: *mut AdvPubKept) {
     }
 }
 
-/// A cache of `config` in `engine`'s session's ring, declared in its table before anything is
-/// declared (`Z_ERR_SYSTEM_OUT_OF_MEMORY` when the session keeps no ring or its table has no chunk
+/// A cache of `config` in `engine`'s session's cache memory, declared in its table before anything
+/// is declared (`Z_ERR_SYSTEM_OUT_OF_MEMORY` when the session keeps none or its table has no chunk
 /// free for the cache's queue), or over the bytes `storage` lends (`Z_EINVAL` for bytes too few
 /// for a sample, which are given back).
 fn cache_of(
@@ -417,10 +417,10 @@ fn cache_of(
             back: Some(back),
         });
     }
-    let ring =
+    let memory =
         wz_capi_port::SessionApi::cache_bytes(&**engine).ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
     let mut rows = None;
-    ring.with_cache_bytes(&mut |span| rows = CacheRows::declare(config, span));
+    memory.with_cache_bytes(&mut |span| rows = CacheRows::declare(config, span));
     Ok(MadeCache {
         store: MadeStore::Rows(rows.ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?),
         back: None,
@@ -465,7 +465,7 @@ unsafe fn placed(store: MadeStore, place: *mut AdvPubState) -> CacheOf {
 }
 
 /// Keep a sample a put published in `cache` in the `room` its admission took, with the stamps it
-/// went out with: copied into the chunks of the session's ring under the ring's lock, or of the
+/// went out with: copied into the chunks of the session's cache memory under its lock, or of the
 /// program's bytes under the cache's.
 fn keep_in(
     cache: &CacheOf,
@@ -482,12 +482,12 @@ fn keep_in(
             return;
         }
     };
-    // The ring stands while the engine does, and rows were declared in it: there is one.
-    let Some(ring) = wz_capi_port::SessionApi::cache_bytes(&**engine) else {
+    // The cache memory stands while the engine does, and the cache was declared in it: there is one.
+    let Some(memory) = wz_capi_port::SessionApi::cache_bytes(&**engine) else {
         return;
     };
     let mut parts = Some((room, body));
-    ring.with_cache_bytes(&mut |span| {
+    memory.with_cache_bytes(&mut |span| {
         if let Some((room, body)) = parts.take() {
             rows.keep(span, room, body, source_info, timestamp);
         }
@@ -507,8 +507,8 @@ impl SampleKeep for KeepIn<'_> {
             CacheOf::Lent(lent) => return lent.get().check_room(body),
         };
         let mut room = Err(PublishError::ExceedsCacheRoom);
-        if let Some(ring) = wz_capi_port::SessionApi::cache_bytes(&**self.engine) {
-            ring.with_cache_bytes(&mut |span| room = rows.check_room(span, body));
+        if let Some(memory) = wz_capi_port::SessionApi::cache_bytes(&**self.engine) {
+            memory.with_cache_bytes(&mut |span| room = rows.check_room(span, body));
         }
         room
     }
@@ -528,9 +528,9 @@ impl SampleKeep for KeepIn<'_> {
             CacheOf::Rows(rows) => rows,
             CacheOf::Lent(lent) => return lent.get().withdraw(room),
         };
-        if let Some(ring) = wz_capi_port::SessionApi::cache_bytes(&**self.engine) {
+        if let Some(memory) = wz_capi_port::SessionApi::cache_bytes(&**self.engine) {
             let mut room = Some(room);
-            ring.with_cache_bytes(&mut |span| {
+            memory.with_cache_bytes(&mut |span| {
                 if let Some(room) = room.take() {
                     rows.withdraw(span, room);
                 }
@@ -539,22 +539,22 @@ impl SampleKeep for KeepIn<'_> {
     }
 }
 
-/// Let the samples of `cache` go: from its session's ring, so their chunks and its queue's come
+/// Let the samples of `cache` go: from its session's cache memory, so their chunks and its queue's come
 /// back to the session's other caches, or from the program's bytes, which the cache then reads no
 /// more; a query in flight then finds none.
 fn let_go_of(cache: CacheOf, engine: &EngineHold) {
     match cache {
         CacheOf::Rows(rows) => {
-            if let Some(ring) = wz_capi_port::SessionApi::cache_bytes(&**engine) {
-                ring.with_cache_bytes(&mut |span| rows.retract(span));
+            if let Some(memory) = wz_capi_port::SessionApi::cache_bytes(&**engine) {
+                memory.with_cache_bytes(&mut |span| rows.retract(span));
             }
         }
         CacheOf::Lent(lent) => lent.get().let_go(),
     }
 }
 
-/// Declare the cache's queryable on the `@adv` key, answering out of the cache's rows in the
-/// session's ring: a plain function over the publisher's place, which the queryable keeps while it
+/// Declare the cache's queryable on the `@adv` key, answering out of the cache's queue in
+/// the session's cache memory: a plain function over the publisher's place, which the queryable keeps while it
 /// stands ([`answer_cache`]), so the answer takes no memory and holds no count of the session.
 /// The rows are written in the place's kept part first, so the first query finds them; a cache over
 /// the program's bytes lies there already ([`placed`]).
@@ -588,12 +588,12 @@ unsafe fn declare_cache_queryable(
             Some(let_go_cache_answer),
         )
     };
-    // INCOMPLETE, the only honest answer a bounded ring can give.
+    // INCOMPLETE, the only honest answer a bounded cache can give.
     PlainQueryable::declare_cache(session, keyexpr, sink, options.links).map_err(|_| Z_ERR_GENERIC)
 }
 
-/// One query of an advanced publisher's cache, answered out of the cache's rows in the session's
-/// ring or out of the program's bytes, the wall clock read before the lock is taken. A publisher
+/// One query of an advanced publisher's cache, answered out of the cache's queue in the session's
+/// cache memory or out of the program's bytes, the wall clock read before the lock is taken. A publisher
 /// retracted while the query was on its way let its records go, and the answer finds none.
 ///
 /// # Safety
@@ -653,11 +653,11 @@ unsafe fn answer_cache_with<F: wz_ext_pubsub::advanced_cache::TimeFilter>(
     let Some(cache) = cache else {
         return;
     };
-    let Some(ring) = wz_capi_port::SessionApi::cache_bytes(&**engine) else {
+    let Some(memory) = wz_capi_port::SessionApi::cache_bytes(&**engine) else {
         return;
     };
     let _ = wz_capi_port::SessionApi::answer_query(&**engine, row, view.keyexpr, &mut |out| {
-        ring.with_cache_bytes(&mut |span| cache.answer(span, key, view, &mut *out, now, filter));
+        memory.with_cache_bytes(&mut |span| cache.answer(span, key, view, &mut *out, now, filter));
     });
 }
 
@@ -687,7 +687,7 @@ unsafe fn let_go_cache_answer(context: *mut c_void) {
 impl Block {
     /// Begin an advanced publisher on `keyexpr`: what can be refused without a declaration is
     /// refused first (an `@adv` key no peer could take, `Z_EINVAL` where the session's outbound key
-    /// gate judges keys, as it judges the publisher's own key; a ring with no room for a cache,
+    /// gate judges keys, as it judges the publisher's own key; cache memory with no chunk for a cache's queue,
     /// `Z_ERR_SYSTEM_OUT_OF_MEMORY`; lent bytes that hold no record, `Z_EINVAL`), then its plain
     /// publisher is declared with `declared` (`Z_ERR_GENERIC` refused). The bytes `storage` lends
     /// the cache are given back on every refusal, after the cache let them go. Answers the

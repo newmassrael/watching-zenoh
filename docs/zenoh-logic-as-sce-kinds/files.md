@@ -581,7 +581,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/advanced_cache/chunks.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_cache/chunks/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ext-pubsub/src/advanced_cache/lent.rs` | S6 | |
-| `crates/wz-ext-pubsub/src/advanced_cache/ring.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_cache/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ext-pubsub/src/advanced_contract.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_ke.rs` | S6 | |
@@ -595,6 +594,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/advanced_subscriber/options.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/plans.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/plans/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-ext-pubsub/src/advanced_subscriber/ring.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/state.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/state/sources.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/state/tests.rs` | excluded: test | Test-only file by its name. |
@@ -1059,6 +1059,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/bounded/placed_text.rs` | S3 | |
 | `crates/wz-session-core/src/byte_cells.rs` | S3 | |
 | `crates/wz-session-core/src/byte_log.rs` | S3 | |
+| `crates/wz-session-core/src/byte_run.rs` | S2 | |
 | `crates/wz-session-core/src/callbacks.rs` | S2 | |
 | `crates/wz-session-core/src/capacity.rs` | S3 | |
 | `crates/wz-session-core/src/caps.rs` | S3 | |

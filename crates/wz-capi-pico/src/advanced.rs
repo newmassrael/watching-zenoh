@@ -570,8 +570,8 @@ unsafe fn advanced_publisher_options<'a>(
 /// declares one: what can be refused without a declaration first; then the publisher, declared
 /// before the place is written, so a refused declaration leaves the place unwritten and the slot
 /// gives it back (refused: an `@adv` key no peer could take is the caller's key,
-/// `Z_EINVAL` where the session's outbound key gate judges keys; a ring of cached samples with no
-/// room for a record, the full room's code, `Z_ERR_SYSTEM_OUT_OF_MEMORY`; a declaration refused, `Z_ERR_GENERIC`); then the rest of the
+/// `Z_EINVAL` where the session's outbound key gate judges keys; a session's cache memory with no
+/// chunk for the cache's queue, the full room's code, `Z_ERR_SYSTEM_OUT_OF_MEMORY`; a declaration refused, `Z_ERR_GENERIC`); then the rest of the
 /// block where it lies, as its cache's queryable and its heartbeat's job keep the place. Refused
 /// part way, what stood is retracted and the place let go of. Answers the state, bound where it
 /// lies.
@@ -835,9 +835,9 @@ pub unsafe extern "C" fn ze_advanced_publisher_put(
 /// stamp, which pico has no policy for and whose sample is as unmade. A sample the queue profile
 /// dropped behind a held conduit answers pico's failed send, as a plain put does, and so does one
 /// whose link took nothing within its deadline on a session that was kept. A sample whose
-/// record is longer than the session's ring of cached samples answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY`,
+/// cache cannot hold in the session's cache memory answers `_Z_ERR_SYSTEM_OUT_OF_MEMORY`,
 /// as every fixed room of this ABI does when it is full: pico's cache would have copied it to the
-/// heap, and the ring has no room for it.
+/// heap, and the cache has no room for it.
 fn advanced_publish_code(sent: Result<(), PublishError>) -> ZResult {
     match sent {
         Ok(()) => Z_OK,
@@ -2633,7 +2633,7 @@ mod tests {
         assert_eq!(
             advanced_publish_code(Err(PublishError::ExceedsCacheRoom)),
             Z_ERR_SYSTEM_OUT_OF_MEMORY,
-            "a sample longer than the cache ring answers the full room's code"
+            "a sample its cache has no room for answers the full room's code"
         );
     }
 
@@ -3103,16 +3103,17 @@ mod tests {
     }
 
     /// A cached advanced publisher's cache is data of its place, which the cache's queryable keeps
-    /// while it stands and reads the session's ring through: the publisher's engine counts are the
-    /// place's lender's and the one of the publisher's key the cache keeps (its text holds the
-    /// engine, as every kept key's does), so the key is retracted after the cache's records, as
-    /// zenoh-pico's is; the ring is reached through no count of its own, and the undeclare gives
-    /// the place and both counts back.
+    /// while it stands and reads the session's cache memory through: the publisher's engine counts
+    /// are the place's lender's and two of the publisher's key (each kept text holds the engine):
+    /// the declaration the cache keeps, retracted after the cache's samples as zenoh-pico's is, and
+    /// the text the answer names its samples with, in the place's kept part, since a query on its
+    /// way reads it after the publisher is retracted. The cache memory is reached through no count
+    /// of its own, and the undeclare gives the place and every count back.
     ///
     /// # Control
     ///
-    /// A cache that keeps a reach of the ring with a count of its own reds the first assertion; a
-    /// queryable whose keep of the place is never let go of reds the second.
+    /// A cache that keeps a reach of the cache memory with a count of its own reds the first
+    /// assertion; a queryable whose keep of the place is never let go of reds the second.
     #[cfg(feature = "peer")]
     #[test]
     fn a_cached_publishers_cache_is_data_of_its_place() {
@@ -3145,8 +3146,9 @@ mod tests {
         let mut publisher = declared_advanced_publisher(loaned, c"demo/adv/cached", &options);
         assert_eq!(
             EngineHold::holders(&engine) - before,
-            2,
-            "the place's lender and the key the cache keeps hold the engine, the ring reach none"
+            3,
+            "the place's lender, the key the cache keeps and the text its answer names hold the \
+             engine, the memory's reach none"
         );
         // SAFETY: the publisher is live and owned here, and given up by this call.
         let code =
@@ -3488,7 +3490,7 @@ mod tests {
     /// A cached publisher declared over lent bytes that refuse a new sample keeps its samples
     /// there: its puts past its depth are refused before they are numbered, the bytes hold its
     /// records, and its undeclare gives the bytes back once, before it returns. Turned red by a
-    /// lent publisher whose cache lies in the session's ring, or an undeclare that does not
+    /// lent publisher whose cache lies in the session's cache memory, or an undeclare that does not
     /// release the bytes.
     #[cfg(feature = "peer")]
     #[test]
@@ -4899,24 +4901,20 @@ mod tests {
     }
 
     /// The size the subscriber's door answers is a ring of the samples and the queues it stages
-    /// beside it, more than a publisher's cache of as many, and refused past the address space.
-    /// Turned red by a size that leaves the queues out.
+    /// beside it, and refused past the address space. Turned red by a size that is not the
+    /// hold-back's own.
     #[test]
     fn the_subscriber_storage_size_is_its_ring_and_its_queues() {
-        use crate::history_storage::{
-            zext_advanced_subscriber_storage_size, zext_history_storage_size,
-        };
+        use crate::history_storage::zext_advanced_subscriber_storage_size;
         for (samples, bytes) in [(1, 0), (4, 64), (32, 256)] {
-            let (mut ring, mut span) = (0, 0);
-            // SAFETY: the outs are live locals.
+            let mut span = 0;
+            // SAFETY: the out is a live local.
             unsafe {
-                assert_eq!(zext_history_storage_size(samples, bytes, &mut ring), Z_OK);
                 assert_eq!(
                     zext_advanced_subscriber_storage_size(samples, bytes, &mut span),
                     Z_OK
                 );
             }
-            assert!(span > ring, "{samples} samples of {bytes} bytes");
             assert_eq!(
                 span,
                 wz_ext_pubsub::advanced_subscriber::hold_back_bytes(samples, bytes).unwrap()
