@@ -1,4 +1,4 @@
-# One owner: the session's state held by one turn, every door handed to it (design O1)
+# One owner per value: the session's turn and each face's turn (design O1)
 
 Status: design, fixed before code. Nothing below is built. Figures marked [measured] are read from
 the size ledger's explain of the twin `pico-api-coop-nostd` at `8e0b3c7fac` (the Linux twin of the
@@ -8,8 +8,10 @@ results. Line numbers are those of `c8549f339c`.
 
 This note takes up rows C1 and C2 of `docs/design/api-one-body-per-job.md` 3.3 and replaces the
 end state of `docs/design/d6-one-lock.md` 4.3 (three holders: the session's lock, a face's send
-lock, the reader's seat) with one holder. D6's monitor, its raw lock and its one-lock form are what
-this note builds on.
+lock, the reader's seat, with values two of them write) with one owner for each value: the
+session's turn for what the session holds, a face's turn for what its connection holds. D6's raw
+lock and its address wait are what this note builds on. The coordinator's rulings of 2026-12-07
+(10) fixed the unit of ownership: the face.
 
 ## 1. Readings
 
@@ -48,7 +50,8 @@ job, not in the system job, and are part of what one holder deletes (5, O3).
 The tasks job holds no two bodies that do one job (read 2026-12-07, body by body: `drive`,
 `transport::state`, `driver_loop`, `session_drive`, `faces`); its gap to zenoh-pico is the reactor's
 gather, the second link's tie rule, fragment staging and the lease and keep-alive deadlines, not a
-copy. What one holder takes from it is the read slots' and the seat's holds (3.2, 3.3).
+copy. What the owners take from it is the read slots' and the seat's holds (3.2, 3.3), which become
+the face's turn.
 
 ## 2. zenoh-pico, read to the line
 
@@ -166,168 +169,217 @@ They are not the session's state and keep their locks.
 
 Sources:
 
-1. **One owner of mutable state** (Rust's `&mut`: one holder at a time, checked at build; the
-   reactor, Schmidt, "Reactor", Pattern Languages of Program Design, 1995: one thread
-   demultiplexes the events and dispatches them).
+1. **Shared nothing** (Stonebraker, "The Case for Shared Nothing", IEEE Database Engineering
+   Bulletin, 1986): each unit of state has one owner, and owners meet only by messages. A
+   connection is the natural unit, as an event-driven server owns each connection in one worker.
 2. **Flat combining** (Hendler, Incze, Shavit, Tzafrir, "Flat Combining and the
-   Synchronization-Parallelism Tradeoff", SPAA 2010): a thread that finds the owner busy publishes
-   its operation in a record and waits; the thread that holds the owner runs the published
-   operations before it lets go. An uncontended call runs on its own thread at the cost of one
-   compare-exchange to take and one to let go.
-3. **The monitor** (Hoare 1974; Lampson and Redell 1980) for what a caller waits for, as D6 4.2.
+   Synchronization-Parallelism Tradeoff", SPAA 2010): a thread that finds an owner busy publishes
+   its operation in a record and waits; the thread holding the owner runs the published operations
+   before it lets go. An uncontended call runs on its own thread for one compare-exchange to take
+   and one to let go.
+3. **One holder of mutable state** (Rust's `&mut`, checked at build): an owner hands its state to a
+   closure as `&mut`, and nothing else reaches it.
 
-### 4.1 The turn
+### 4.1 The owners and what each owns
 
-A session has ONE turn: a word (`Turn`) and the state beside it (`StateCell<Core>`, as today). The
-state is reached only by a `&mut Core` handed to a closure inside a turn:
+| owner | what it owns |
+|---|---|
+| the session's turn, one per session | the session's tables: key expressions, entity rows, declarations and their replay, gets and queries, matching, write filters and their verdicts, the session's timers and due, the face table's membership and the routing columns a put reads (which faces a key goes to), the listeners, scouting |
+| a face's turn, one per face (a connection, or a group) | its link's two halves: the stream's framing, the sequence numbers, reassembly, lease and keep-alive, the write batches, the room and the sends owed; its handshake, dial and backoff; what its waits gather |
+
+A value has exactly one owner. A fact both need (a face came up, a peer declared a subscriber, the
+session's due moved) is owned by one and told to the other by a record (4.3), never read by the other
+in place. What a face's peer declares is the session's (a routing column), told by the face's turn
+when it reads the declaration.
+
+### 4.2 The turn
+
+One type serves both owners:
 
 ```
-Turn::run(&self, op: impl FnOnce(&mut Core) -> R) -> Option<R>     // None once the session closed
-   free -> held            : run op here, then the records posted meanwhile, then let go
-   held                    : post a record, wait on it, read its answer
-   let go                  : held -> free, unless records were posted: run them first
+Turn::run(&self, op: impl FnOnce(&mut U) -> R) -> Option<R>      // None once the owner is ended
+   free -> held      : run op here, then the records posted meanwhile, then let go
+   held              : post a record, wait for it, read its answer
+   let go            : held -> free, unless records were posted: run them first
+Turn::try_run(&self, op) -> Result<R, NotNow>                     // held: nothing done, no wait
 ```
 
-Every door is one `run` with one closure: the door's lines become the closure's body and its
-take is the one call of `run`. There is no other way to the state: no guard type a door holds, no
-`LiveCore`, no `planned*`. `run` is the only body that touches the word (`#[inline(never)]`, one
-copy per session type).
+`run`'s body is the only code that touches a turn's word (`#[inline(never)]`, one copy per owner
+type). Every door of the API is one `run` of the session's turn with one closure: no guard type a
+door holds, no `LiveCore`, no `planned*`.
 
-### 4.2 A build of one thread (no `threads`)
+### 4.3 The order between owners: a face may wait for the session, never the reverse
 
-The turn is the `Flag` (D6 4.1): `run` sets it, calls `op`, clears it. A `run` while it is set
-is a call from inside a turn, which no door makes (a callback runs outside the turn, 4.4); a debug
-build fails at once, a release build calls nothing. No record, no list, no atomic. This is the
-one-thread form of today with the seat's flag gone (the seat is the turn, 4.5).
+- **Face to session** (a face's holder read a Push for the session's own subscribers, a
+  Declare, a close): `run` on the session's turn. It may wait, since the session's holder never
+  waits for a face.
+- **Session to face** (a put's message to each face it goes to, a close of a face): inside the
+  session's turn, `try_run` on the face's turn. Free: the work is done now on this thread. Held: a
+  record is posted to the face (a push, no wait), and the caller waits for it only after it has let
+  the session's turn go. A face's holder runs its records in the order posted, and every post to a
+  face is made inside the session's turn, so a face is told in the order the session decided: the
+  plan's tickets (`engine/plan.rs`) are this order, with nothing kept for it.
+- No owner waits for another while it holds one, except face to session; so no cycle, and no
+  deadlock. A debug build checks the order (the lockset check of D6, over turns).
 
-### 4.3 A build of several threads (`threads`)
+### 4.4 A build of one thread (no `threads`)
 
-The word holds `FREE`, `HELD`, and, while held, the head of a list of posted records:
+Every turn is the `Flag` (D6 4.1): `run` and `try_run` set it, call, clear it, and never find it
+held, so no record is ever posted and none is built. The same code runs the face's work and the
+session's on the one thread: one owner, folded. A release build calls nothing for a turn; a debug
+build fails a re-entry at once. The cells of 4.8 are `Cell`s, as today.
 
-- **Take**: a compare-exchange of `FREE` to `HELD`. Won: run `op` on this thread.
-- **Post**: lost, the word is held: write a `Record` in this caller's own frame (the operation as a
-  `&mut dyn FnMut(&mut Core)`, its answer's place, a state word, the next record) and push it onto
-  the word's list with a compare-exchange (a Treiber push). Wait on the record's state word (the
-  host's address wait: `futex` on Linux, `WaitOnAddress` on Windows; on an image the kernel's
-  semaphore, D6 4.1.1) until it reads `DONE`. Read the answer from the record.
-- **Let go**: swap the list out of the word, run each record in the order posted (the list
-  reversed), mark each `DONE` and wake its waiter; then a compare-exchange of `HELD` (no list) to
-  `FREE`. A failure means records were posted meanwhile: run them and try again.
-- **No heap after open.** A record lives in its caller's frame for as long as the caller waits, and
-  the caller does not return before `DONE`. Nothing is reserved at the open, and there is no
-  capacity to exceed: as many records as threads call at once.
+### 4.5 A build of several threads (`threads`)
+
+A turn's word holds `FREE`, `HELD` and, while held, the head of its list of posted records:
+
+- **Take**: a compare-exchange of `FREE` to `HELD`.
+- **Post**: a `Record` in the caller's own frame (the operation as a `&mut dyn FnMut(&mut U)`,
+  its answer's place, a state word, the next record), pushed onto the word's list by a
+  compare-exchange. The caller waits on the record's state word (the host's address wait: `futex`
+  on Linux, `WaitOnAddress` on Windows; on an image the kernel's semaphore, D6 4.1.1) until it
+  reads `DONE`.
+- **Let go**: swap the list out of the word, run its records in the order posted, mark each
+  `DONE` and wake its waiter; then a compare-exchange of `HELD` to `FREE`, which fails if records
+  were posted meanwhile: run them, try again.
+- **No heap after open, no capacity.** A record lives in its caller's frame, which does not return
+  before `DONE`. A face's turn is two words in its row; nothing else is reserved.
 - **Answers and errors** come back in the record. A panic while running another caller's record
   aborts the process (a guard over each record's run), so no caller waits on a holder that is
   gone; a panic in a door aborts at the C boundary today (`crates/Cargo.toml` @
   `# a panic aborts at the C boundary too, as no ABI door catches one`).
 
-### 4.4 Callbacks and deliveries follow the call that caused them
+### 4.6 Readers step the faces whose turns they take
 
-A callback never runs inside a turn (decision D8, `engine.rs` module doc). What an operation
-delivers is queued as owned values, as today, tagged with the record that made it. After `DONE`,
-the POSTER hands out its own deliveries on its own thread, so a put to the session's own
-subscribers calls them on the putting thread whichever thread ran the turn, as zenoh-pico does
-(2). What the read made is handed out by the reader after it lets go. A callback that calls its
-session takes or posts as any caller does. `engine/deliveries.rs`' owner word, places and list
-(3.4) go: whether a thread is inside a delivery is a field of its own frame's record or of the
-reader's pass.
+- A reader (the read task, an owner of the read team, a program's read) waits on the readiness of
+  its faces and the session's wake, and steps each ready face by `try_run` on that face's turn. A
+  face whose turn is held is being stepped or written by another thread, whose let-go runs what is
+  owed; the reader skips it. Two readers step different faces side by side with no seat, no leader
+  and no lent set: `concurrent-reads` is this, not a mechanism of its own.
+- The session's own work (its timers, the gets that expire, matching, dialling) is done by whichever
+  thread holds the session's turn when it is due; a reader whose wait ends at the session's due
+  `try_run`s the session's turn for it.
+- With `concurrent-reads`' policy off (zenoh-pico's behaviour, D6 4.2.1), the session keeps one
+  field, `reading`, under its turn: a read that finds it set answers at once, as the seat's rule
+  says today. The seat's lock and condition go; the rule stays.
+- A face read team (`read-team`, `engine/owners.rs`) gives each owner thread faces of any
+  session; an owner steps a face by its turn, so the pool's per-face holds are the face's turn.
 
-### 4.5 The reader is the holder of a turn
+### 4.7 Sends
 
-- The read task takes the turn for each pass and lets it go across its wait for input, as zenoh-pico's
-  executor does (2). Between two faces' steps it runs the records posted meanwhile, so a caller
-  waits at most one face's step, not the whole pass.
-- A caller that finds the turn free while the reader waits runs its own operation; nothing wakes
-  the reader for it. An operation that changes what the reader waits for (a new face, a nearer due)
-  writes it under the turn, and the reader reads it when it next holds the turn; where the wait must
-  end at once (a close, a new link), the operation rings the reader's wake (`FdWake`, D8), as today.
-- The seat is the turn: a read is the reader while it holds the turn. A read that finds the turn
-  held by another read posts nothing and answers at once, as D6 4.2.1 rules. `seat.rs`, the read
-  slots, `leader_seat.rs` and the deliveries' places go.
-- The read team (`read-team`, `engine/owners.rs`): an owner thread steps a face by taking that face's
-  session's turn, or, if the turn is held, by posting the step as a record. The team's parallelism
-  across sessions stays; its parallelism across the faces of ONE session goes (6).
+A put runs in the session's turn: it decides which faces the message goes to and, for each, does
+or posts the face's part (4.3). The face's part is a try of its link's room (`RoomAsk::Tries`):
 
-### 4.6 Sends never wait inside a turn
+- room: written now;
+- no room, droppable: dropped, as today;
+- no room, not droppable: owed in the face's row with the caller's record, which stays waiting; the
+  face's waits gather its room, and the holder that finds room writes what is owed in the order owed
+  and marks each record `DONE`; a send past its deadline is ended the same way.
 
-A send is written inside the turn by a try of its link's room (`RoomAsk::Tries` today). A send that
-may be dropped and finds no room is dropped, as today. A send that may not be dropped and finds no
-room is left owed in its face's row with its record, which the caller keeps waiting on; the
-reader's wait gathers the face's room (`write` interest, as `room_wait.rs` gathers it today), and
-the turn that finds room writes what is owed in the order owed and marks each record `DONE`. A send
-past its deadline is ended the same way. This replaces `room_wait.rs`' wait with nothing held,
-`wz_behind_waiters`' marks, the face's send place as a lock, and the plan: a send is decided and
-written in one turn, so nothing is decided under one hold and written under another.
+A put with every face free writes on the caller's thread with no record. This replaces the plan
+(`engine/plan.rs`, `PlanRoom`, `write_plan`, `write_leg`, `legs_unheld`), the room's wait with
+nothing held (`engine/room_wait.rs`), the marks of droppable sends behind a waiter
+(`wz_behind_waiters`), the face's send place as a lock and the read slot: a face's turn is both.
 
-### 4.7 One holder per value
+Deliveries follow the call that caused them. A callback never runs inside a turn (decision D8,
+`engine.rs` module doc). What an operation delivers is queued as owned values, as today, tagged with
+the record or the reader that made it; the caller hands out its own after its turns are let go, on
+its own thread, so a put to the session's own subscribers calls them on the putting thread, as
+zenoh-pico does (2). `engine/deliveries.rs`' owner word, places and list (3.4) go.
 
-With one turn, every value of the session has one holder. `FlagCell`, `WordCell`, `CountCell` are
-`Cell`s in every build; their atomic impls (`runtime_cell.rs` 83, 118, 153, 194) and the
-`portable_atomic` they pull leave the engine. `SessionDue` and the filters' verdicts are fields read
-inside the turn. The side tables of 3.5 are fields of `Core`. `plane_lock`'s `Queued` is a field
-too. What stays atomic: the turn's word, a record's state word, the reader's wake, and `Arc`'s
-count where D8 keeps `Arc`.
+### 4.8 One owner per value
 
-The forms collapse to two, one per value of `threads`: `UnderFaceLocks` and the cfgs `wz_face_places`,
-`wz_one_send_place`, `wz_transmit_hold`, `wz_plans`, `wz_finals_kept`, `wz_leaders`,
-`wz_joins_apart`, `wz_dial_alone`, `wz_behind_waiters` and `wz_one_lock` itself go, with
-`WZ_COOP_VALUE_LOCKS` (build.rs 200 to 266). The features `face-send-places` and `transmit-hold` lose their meaning. `concurrent-reads` is a
-behaviour the Windows release carries, off until a session's policy turns it on
-(`scripts/lib/pico_windows_package.py` @ `RELEASE_BEHAVIOURS = (`): reads from several threads
-step different faces of one session side by side. One turn per session cannot keep that; Q1 (11)
-asks which form keeps it.
+`FlagCell`, `WordCell`, `CountCell` are `Cell`s in every build; their atomic impls
+(`runtime_cell.rs` 83, 118, 153, 194) and the `portable_atomic` they pull leave the engine.
+`SessionDue` and the filters' verdicts are fields of the session's turn; a reader learns a nearer due
+by the session's wake (`FdWake`, D8) and reads it under the turn. The side tables of 3.5 are fields
+of their owner. `plane_lock`'s `Queued` is a field. What stays atomic: the turns' words, a record's
+state word, the reader's wake, and `Arc`'s count where D8 keeps `Arc`.
+
+A face's row is the session's to make and free and the face's turn's to use: the session ends a
+face by a record to its turn, the face's holder ends its link and tells the session by `run`, and
+the session frees the row in that turn, after which no record can reach it.
+
+### 4.9 One form
+
+One form for each value of `threads`, the image's included: `UnderFaceLocks`, `UnderCoreLock` as a
+form of its own, and the cfgs `wz_one_lock`, `wz_face_places`, `wz_one_send_place`,
+`wz_transmit_hold`, `wz_plans`, `wz_finals_kept`, `wz_leaders`, `wz_joins_apart`, `wz_dial_alone`
+and `wz_behind_waiters` go, with `WZ_COOP_VALUE_LOCKS` (`crates/wz-capi-coop/build.rs` 200 to 266).
+A second link joined to a face is a link of that face, under its turn. The features
+`face-send-places` and `transmit-hold` go (10, Q2): a put to one face waits behind no other face in
+every build, and a face's turn is what the program's hold of every link's transmit admission held.
+`concurrent-reads` keeps its meaning (4.6).
 
 ## 5. Steps
 
 Each step builds in every form, deletes what it replaces in the same series, adds the tests named,
-and does not raise the twin's or the Windows release's text (a step that would is sent together with
-the step that pays it back). No step changes the public C ABI (7).
+and does not raise the twin's or the Windows release's text: a step that would is sent with the step
+that pays it back, as one landing. Each is measured against O0's bar.
 
 | step | change | deletes | tests (red when) | est. B (twin) |
 |---|---|---|---|---:|
-| O0 | measure, no code: the twin and the Windows release built in today's one-lock form (`WZ_COOP_VALUE_LOCKS=off`) against the face-lock form, size by job and the perf matrix's cells (6) | nothing | none | 0 |
-| O1 | the turn (4.1 to 4.3) in `CoreLock`'s place; `live`, `planned*`, `unreleased` become `run` with a closure at every door (3.1); the seat and the read slots are the turn (4.5) | `LiveCore`, the guards, `seat.rs`, `hold_slot`, `try_slot`, `leader_seat.rs` | `a_call_that_finds_the_turn_free_runs_on_its_own_thread` (red when `run` posts while free); `a_call_that_finds_the_turn_held_is_run_by_the_holder_before_it_lets_go` (red when the let-go frees a word with records); `records_are_run_in_the_order_posted`; `a_read_beside_the_holding_read_answers_at_once`; Miri on the turn with three threads | -1,000 to -3,000 |
-| O2 | deliveries follow their call (4.4) | `deliveries.rs`' owner word, places and list | `a_put_run_by_the_reader_calls_the_putters_subscriber_on_the_putting_thread` (red when the holder hands it out) | -300 to -600 |
-| O3 | one form for `threads` (4.6, 4.7): sends decided and written in one turn; a blocking send owed in its face's row | `UnderFaceLocks`, `plan.rs`, `write_plan`, `write_leg`, `legs_unheld`, `room_wait.rs`, the face's send place as a lock, the cfgs of 4.7 | `a_blocking_send_with_no_room_is_written_when_the_reader_finds_room` (red when the turn waits); `a_droppable_send_with_no_room_is_dropped`; `sends_to_a_face_are_written_in_the_order_decided`; the one-lock form's suites, now the only threads form | -6,000 to -12,000 (O0 reads it) |
-| O4 | one holder per value (4.7) | the atomic impls of `runtime_cell`, `portable_atomic` in the engine, `SessionDue`, the verdicts' outside reads, the side tables' locks, `plane_lock` | `each_form_lends_a_links_values_under_its_own_lock_kind` restated: every value `Cell` (red, at build, by an atomic cell); the lockset check over every suite | -3,000 to -5,000 |
-| O5 | the read team on the turn (4.5) | the owners' per-face holds | `an_owner_steps_a_face_by_the_sessions_turn`; the fan-in lane | 0 to -1,000 |
-| O6 | the features and legs: `face-send-places`, `transmit-hold`, `concurrent-reads`, the nondefault legs that name them, `WZ_COOP_VALUE_LOCKS` (the main session's files) | their rows | the census and Kconfig gates | about 0 |
+| O0 | measure, no code (6.1): the bar, today's release form, and the one-lock form beside it | nothing | none | 0 |
+| O1 | the turn (4.2, 4.4, 4.5) as the session's owner in `CoreLock`'s place; `live`, `planned*`, `unreleased` become `run` at every door (3.1); the seat becomes the session's `reading` field (4.6) | `LiveCore`, the guards, `seat.rs`' lock and condition | `a_call_that_finds_the_turn_free_runs_on_its_own_thread` (red when `run` posts while free); `a_call_that_finds_the_turn_held_is_run_by_the_holder_before_it_lets_go` (red when the let-go frees a word with records); `records_run_in_the_order_posted`; `a_read_beside_a_reading_read_answers_at_once_with_the_policy_off`; Miri on the turn, three threads | -500 to -2,000 |
+| O2 | the face's turn: a face's send place and read slot become its one turn; readers step faces by `try_run` (4.6) | `hold_slot`, `try_slot`, `FacePlace`'s lock, `leader_seat.rs`, `LentSet` | `two_readers_step_two_faces_side_by_side` (red when one waits for the other); `a_reader_skips_a_face_whose_turn_is_held`; `a_face_waits_for_the_session_and_never_the_reverse` (the debug order check, red at a session-to-face wait) | -500 to -2,000 |
+| O3 | sends by the face's turn (4.3, 4.7) | `plan.rs`, `write_plan`, `write_leg`, `legs_unheld`, `room_wait.rs`, `wz_behind_waiters`, `wz_plans`, `wz_face_places`, `wz_transmit_hold`; the features `face-send-places` and `transmit-hold` and the door `zext_session_hold_transmit` (7) | `a_blocking_send_with_no_room_is_written_when_its_face_finds_room` (red when a turn waits); `a_droppable_send_with_no_room_is_dropped`; `a_face_is_told_in_the_order_the_session_decided` (red when a post is made after the session's turn is let go); `a_put_to_two_faces_writes_the_free_one_at_once` | -4,000 to -9,000 |
+| O4 | deliveries follow their call (4.7) | `deliveries.rs`' owner word, places and list | `a_put_run_by_a_reader_calls_the_putters_subscriber_on_the_putting_thread` (red when the holder hands it out) | -300 to -600 |
+| O5 | one owner per value (4.8) | `runtime_cell`'s atomic impls, `portable_atomic` in the engine, `SessionDue`, the verdicts' outside reads, the side tables' locks, `plane_lock` | `each_form_lends_a_links_values_under_its_own_lock_kind` restated: every value a `Cell` (red, at build, by an atomic cell); the lockset check over every suite | -3,000 to -5,000 |
+| O6 | the read team on face turns (4.6) | the pool's per-face holds | `an_owner_steps_a_face_by_its_turn`; the fan-in lane | 0 to -1,000 |
+| O7 | one form (4.9): the build script, the forms, the legs and rows that name what went (the main session's files: `scripts/lib/nondefault_test_legs.toml`, `deploy/wz-config.toml`, `deploy/Kconfig.capabilities`, `scripts/lib/verify_plan.py`) | the cfgs of 4.9, `WZ_COOP_VALUE_LOCKS` | the census, Kconfig and legs gates | about 0 |
 
-Order: O0 first, since it decides O3. Then O1 (with O2), O3, O4, O5, O6. O1 lands after the
-session lane's E1k and E1b (8). The estimates are not additive with `api-one-body-per-job.md`'s
-C1 and C2, which this note replaces. Part of what leaves the system job reappears as plain field
-reads in the jobs of the code that reads them; the total is what the coordinator measures.
+Order: O0, then O1 with O2 (one landing if either reads above the base), O3, O4, O5, O6, O7. O1
+lands after the session lane's E1k and E1b (8). The estimates replace C1 and C2 of
+`api-one-body-per-job.md`. Part of what leaves the system job reappears as plain field reads in the
+jobs of the code that reads them; the total is what the coordinator measures.
 
 ## 6. Performance
 
-Predictions [estimate], and the measurement that decides each:
-
-| case | today (face locks) | after O3 | decided by |
+| case | today (the release's face locks) | after O3 | read on |
 |---|---|---|---|
-| a call with nothing else running | one take and one release | the same: one compare-exchange each | the doors' Ir in the perf matrix (C1 of the plan note keeps them) |
-| a call while the reader steps | waits for the session's lock, held for decisions only; its writes run beside the reader under the face's place | runs as a record by the reader between two faces' steps: waits at most one face's step | put latency from a program thread with a reading session, the matrix's latency cells |
-| several program threads sending to different faces | written in parallel, one face's place each | written one after another by the turn's holder | the matrix's throughput cells with publishers on several threads; the Windows host's cells |
-| a session's faces read by a read team | stepped in parallel under each face's read slot | stepped one at a time under the session's turn | the fan-in lane (`docs/design/coop-fanin-cost.md`) |
+| a call with nothing else running | one take and one release of the session's lock | one compare-exchange each on the session's turn | the doors' Ir, the matrix's latency cells |
+| a call while a reader steps a face | waits for the session's lock, held for decisions; its writes beside the reader under the face's place | the same shape: the session's turn for the decision; the face being read takes the write as a record and runs it at its let-go, the others are written at once | put latency with a reading session |
+| several threads sending to different faces | in parallel, one face's place each | in parallel, one face's turn each | throughput with publishers on several threads |
+| reads of one session's faces by several threads | `concurrent-reads`: leaders and followers on the seat | each reader steps the faces whose turns it takes | the fan-in lane (`docs/design/coop-fanin-cost.md`) |
 | a build of one thread | a flag | a flag | nothing changes |
 
-zenoh-pico itself makes every case in the last three rows one at a time: its read task runs with
-the executor's lock and a put holds the session's lock (2). So the one-turn form loses no cell
-against the preset; the risk is against today's wz on the cells where face locks were measured to
-win (several threads, several faces). Rule: O3 lands only if O0 reads every cell of the matrix
-within its noise or better, on Linux and on the Windows host (the owner's rule that coop wins
-every cell). If a cell is lost, the partition changes, not the model: a face becomes an owner of its
-own (its link's halves), the session's tables another, and a face's step reaches the tables only by
-a record to the tables' turn. That is the shared-nothing form, rejected for now (9) because it
-costs a hop per message; it is the fallback O0 would choose.
+The parallelism the face locks bought is kept, since the face is still an owner of its own; what goes
+is the second way to each value (the read slot beside the send place, the atomics read with no
+holder, the plan kept for a writer behind the session's lock). The one new wait: a face's holder that
+needs the session's tables while another thread holds them waits, as today's dispatch waits for the
+session's lock. Rule: each step is read against O0's bar on every cell, on Linux and on the Windows
+host, and a lost cell is the step's defect to mend before it lands, not a reason to change the
+owners.
+
+### 6.1 O0: what is measured
+
+- **The bar**: today's release form (face locks), at the base of the series, with no environment
+  set. It is the closest form to the owners: faces written and read in parallel.
+- **Beside it, the one-lock form** (`WZ_COOP_VALUE_LOCKS=off`): every face under the session's lock.
+  Its size by job says what the face's own holds cost today; its cells say which cells the faces'
+  parallelism wins, which are the cells the owners must keep.
+- **Size**: the twin's explain by job (system, tasks, sessions, doors), both forms.
+- **Linux performance**: the engine pair's matrix (`bx.toml` @ `[commands.pico-parity-c-engines]`),
+  both forms.
+- **Windows**: the release package and the same package built with `WZ_COOP_VALUE_LOCKS=off`, each
+  planned by `perf_matrix.py windows-plan` and run by `scripts/host-bench/windows/perf_matrix.ps1` on
+  the Windows host (`docs/pico-perf-matrix.md` 6), judged against
+  `deploy/pico_perf_ceiling_windows.json`.
 
 ## 7. Public ABI
 
-None of this changes the public C ABI: the `z_*` and `zext_*` symbols, the headers, the error
-codes, the layouts and the storage sizes stay. The thread a callback runs on stays zenoh-pico's:
-the read task for what is read, the calling thread for what a call delivers to the session's own
-entities (4.4). `zp_start_read_task` and `zp_start_lease_task` keep their meaning; the lease task is
-a holder of the turn as the read task is. No break, nothing for `abi_register`, unless Q1 (10) is answered (b): then
-`concurrent-reads`' policy changes meaning, recorded there in the coordinator's major revision.
+O3 deletes the door `zext_session_hold_transmit` (`crates/wz-capi-pico/src/transmit_hold.rs:52`,
+a testing door, `testing-doors`, not in the release's lists) and the capability `transmit-hold`:
+a break, recorded in `abi_register` with `approved_by` `owner 2026-12-07` and the reason (a face's
+turn is the hold; a hold of every face across the program's calls is a second owner of each face,
+which the owners do not have), its header, documents and examples changed on the same branch, in the
+major revision the coordinator collects. `face-send-places` (`crates/wz-capi-pico/Cargo.toml:1109`,
+`deploy/Kconfig.capabilities` @ `config WZ_CAP_FACE_SEND_PLACES`) has no door: its behaviour becomes
+every build's, recorded in the feature census. Every other `z_*` and `zext_*` symbol, header,
+error code, layout and storage size stays, and so does the thread a callback runs on: the reader's
+for what is read, the caller's for what a call delivers to the session's own entities (4.7).
+`zp_start_read_task` and `zp_start_lease_task` keep their meaning; the lease task is a reader of
+the faces' and the session's dues as 4.6 says.
 
 ## 8. Boundaries with other lanes
 
@@ -335,40 +387,37 @@ a holder of the turn as the read task is. No break, nothing for `abi_register`, 
 |---|---|---|
 | session (size-session-1207) | E1k (a declaration's key and entity in one `planned_whole`), E1b (the write filter one kind of the entity relation): the BODIES of `declare_row`, `declare_on`, `declare_filter_on`, `acquire_keyexpr_on`, `undeclare_row_as`, `remove_row`, `take_entity`, `unwatch_filter`, `unwatch` and their `session_tables.rs` parts | O1 owns the takes (the `planned*` and `live` line of those bodies, every other `live` site, all of `direct.rs`); E1k and E1b land first and O1 merges over them |
 | sp-1206 (SP1 to SP3) | the send plan's entries and writer | O3 deletes the plan; SP steps that land first are deleted with it |
-| doors-links (LK1) | the dial path: `IpLinks::begin_initiator_for`, `dial::begin`, `dial_step`, `LinkPlace::stream` | O1 to O4 do not touch the dial's bodies; O3's removal of `wz_dial_alone` is agreed with LK1 before it lands |
-| mcast size lane (D4a, D4c, D4d, D5) | the group's send due and placement, the member as a transport peer | the group's step already holds the session's lock (D6 4.3.4); O1 changes only its take |
-| D6 | the raw lock, the monitor, the kernel's mutex | O1 keeps `RawLock`'s address wait and the kernel's semaphore for the records' waits; the monitor's condition becomes the records' states |
+| doors-links (LK1) | the dial path: `IpLinks::begin_initiator_for`, `dial::begin`, `dial_step`, `LinkPlace::stream` | the dial becomes the face's turn's work in O2; agreed with LK1 before O2, and `wz_dial_alone` goes only after LK1 lands |
+| mcast size lane (D4a, D4c, D4d, D5) | the group's send due and placement, the member as a transport peer | a group is a face with a turn of its own; D5's members are that face's peers |
+| D1 (receive-one-reader) | the reader's columns, `FaceDue` | they become values of the face's turn |
+| D6 | the raw lock, the monitor, the kernel's mutex | O1 keeps `RawLock`'s address wait and the kernel's semaphore for the records' waits |
 | D8 | `FdWake`, `Arc`'s releases | the reader's wake stays |
 
 ## 9. Rejected
 
-- **An owner thread that runs every call** (an actor): two thread switches for every call, also
-  uncontended; loses the latency cells and has no thread to post to in a build of one thread.
-  Combining runs the uncontended call on its own thread.
-- **Keeping the face's send place as a second holder** (D6 4.3): the holds, the plan and the cells
-  that make the system job stay; the owner's ruling of 2026-12-07 chose one owner.
+- **One turn for the whole session** (this note's first draft): a put to one face would wait behind
+  a read of another, and reads of one session's faces could not run side by side; the ruling of
+  2026-12-07 made the face the owner.
+- **An owner thread per session that runs every call** (an actor): two thread switches for every
+  call, uncontended too, and no thread to post to in a build of one thread.
+- **Today's face locks over shared values** (D6 4.3): three holders, values two of them write, and
+  the atomics read with none; the lines of the system job.
 - **A bounded ring of records reserved at the open**: a capacity to choose and to exceed. A record in
   its caller's frame has neither.
-- **A reader-writer lock or snapshots for reads beside the holder**: a second way to the state, and
-  versions to keep, for reads the turn makes cheap.
-- **Shared-nothing per face now**: a hop per message; the fallback of 6 if O0 reads a loss.
+- **A reader-writer lock or snapshots for reads beside the holder**: a second way to the state.
 
-## 10. Questions for the coordinator
+## 10. The coordinator's rulings (2026-12-07)
 
-- **Q1, `concurrent-reads`.** (a) It becomes the partition of 6's fallback in the builds that
-  carry it: each face an owner of its own, the session's tables another, so reads step different
-  faces side by side as today and reach the tables by a record; the release keeps the behaviour and
-  its policy's meaning. (b) It is retired: reads from several threads take turns on the session's
-  one turn; its policy is accepted and does nothing, a meaning change recorded in `abi_register`
-  (`owner 2026-12-07`) in the major revision the coordinator collects. This note proposes (a) if
-  O0 reads a cell the behaviour wins, else (b).
-- **Q2, `face-send-places` and `transmit-hold`.** Deleted with their rows in O6, or kept as accepted
-  no-ops for a revision. Neither is in the release's lists.
+- **Q1, the unit of ownership: (a), the face.** One owner per connection, shared nothing; the
+  session's tables are the session's turn's. This is the structure whatever O0 reads; a build of one
+  thread folds the same code into one owner. `concurrent-reads` stays, as what the structure does.
+- **Q2, `face-send-places` and `transmit-hold`: deleted**, not kept as switches that do nothing;
+  a public name they have is recorded in `abi_register` and the feature census (7).
 
 ## 11. What this note does not claim
 
-- No figure here is a result of the change; every est. B is a range from the bodies named, and O0's
-  reading of the one-lock form replaces O3's range before O3 is built.
-- It has not measured the perf matrix in the one-lock form; 6 says what decides.
-- It does not say the system job reaches its ceiling: what remains after O4 is the host's waits,
-  the C API's platform doors, the panic report and the C heap's shims (`wz_cdylib_runtime`).
+- No figure here is a result of the change; every est. B is a range from the bodies named.
+- It has not measured the cells; 6.1 says what O0 reads.
+- It does not say the system job reaches its ceiling: what remains after O5 is the turns' bodies,
+  the host's waits, the C API's platform doors, the panic report and the C heap's shims
+  (`wz_cdylib_runtime`).
