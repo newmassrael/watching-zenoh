@@ -191,9 +191,11 @@ it adds are (`explain_lines`): a red row is read function by function from the r
 the release DLL's is from its symbols, and no build is made again to find its bytes.
 
 `--pinned-toolchain` holds a Windows host to the MSVC toolset and the CMake every build this lane
-grades is made with (`MSVC_TOOLSET`, `CMAKE_VERSION`): the installation's default toolset and the
-cmake a crate's build script runs, each a finding when it is another (`toolchain_findings`); exit 1
-on a finding. The package action runs it before it builds, `--size-features` refuses a host it
+grades is made with (`MSVC_TOOLSET`, `CMAKE_VERSION`): a Visual Studio installation whose default
+toolset is the pin, of the newest major version installed, beside whatever other installations the
+host keeps at their own defaults (`pinned_instance`), and the cmake a crate's build script runs, each
+a finding when it is missing or another (`toolchain_findings`); exit 1 on a finding. The builds of
+`--build` and `--size-features` hold cc to that installation (`toolset_env`). The package action runs it before it builds, `--size-features` refuses a host it
 finds, and the plan states both, which `size_ceiling.ps1` holds its reference build to.
 
 `--verify` re-hashes a package (a directory, or a zip it extracts first) against its manifest: a
@@ -601,8 +603,8 @@ REFERENCE_CONFIG = "Release"
 # and on a host given a plan by hand alike: a ratio is graded only against a row read on the toolchain
 # it was read with (`pico_host_ceiling.grade_ceiling`), so a runner image that moved to the next
 # compiler or CMake would leave every row unread. The toolset is the one `vcvarsall.bat` sets up
-# (`-vcvars_ver`), and it must be the installation's default as well, since the C a crate's build
-# script compiles (Mbed TLS, through the cc and cmake crates) is compiled with the default toolset;
+# (`-vcvars_ver`), of an installation whose default it is (`pinned_instance`), since the C a crate's
+# build script compiles (Mbed TLS, through the cc and cmake crates) is compiled with a default toolset;
 # CMake is the one `CMAKE_REQUIREMENTS` pins by version and hash, first on PATH. Moving either moves
 # the toolchain every row states, so the rows are read again on the new one in the same change.
 MSVC_TOOLSET = "14.52"
@@ -3371,7 +3373,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
     features = library_features(plan["features"], wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
     multi = THREAD_SWITCH in features
     header = package_header(decl, features, plan["env"], arch)
-    env = {**os.environ, **plan["env"], **DEBUG_INFO_ENV}
+    env = {**os.environ, **plan["env"], **DEBUG_INFO_ENV, **toolset_env(vs_instances())}
 
     # The workspace the library is built in: wz's own, or a pinning repository's, whose crate builds
     # the library over the ABI crate under the library's own name.
@@ -3819,7 +3821,8 @@ def size_features(reading_dir: pathlib.Path) -> int:
     plan, reading = read_reading(reading_dir)
     # The libraries built here carry C a build script compiles, which the reading's toolchain does not
     # state, so the host is held to the pin the reading's own build was held to.
-    pinned = toolchain_findings(*host_toolchain())
+    instances, cmake_said = host_toolchain()
+    pinned = toolchain_findings(instances, cmake_said)
     if pinned:
         raise Refusal("; ".join(pinned))
     toolchain, date, cache = reading["toolchain"], reading["date"], reading["reference_cache"]
@@ -3856,7 +3859,7 @@ def size_features(reading_dir: pathlib.Path) -> int:
                                target], CRATES))
     target_dir = pathlib.Path(metadata["target_directory"]) / NOSTD_DIR
     release_dirs = [profile_dir(dict(NOSTD_BUILDS)["release"])]
-    env = {**os.environ, **like_plan["env"], **DEBUG_INFO_ENV}
+    env = {**os.environ, **like_plan["env"], **DEBUG_INFO_ENV, **toolset_env(instances)}
     # The text of each library built whole over the like-for-like one, by its name (`held_closure`):
     # the twin's, each base a feature is read over and each base with its feature.
     texts: dict[tuple[str, ...], int] = {}
@@ -3972,30 +3975,78 @@ def say(line: str) -> None:
             f.write(line + "\n")
 
 
-def vs_root() -> pathlib.Path:
+def vs_instances() -> list[dict]:
+    """Every Visual Studio installation vswhere names, of any product (Build Tools among them), each as
+    its path, its version and the default MSVC toolset it states (`MSVC_DEFAULT_TOOLSET`; None where it
+    states none); none where the host has no vswhere."""
     vswhere = pathlib.Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / \
         "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
     if not vswhere.is_file():
-        raise Refusal("no vswhere.exe: the MSVC toolchain is not installed")
-    found = subprocess.run([str(vswhere), "-utf8", "-latest", "-products", "*", "-property",
-                            "installationPath"], check=True, stdout=subprocess.PIPE,
-                           encoding="utf-8").stdout.strip()
-    if not found:
-        raise Refusal("vswhere names no Visual Studio installation")
-    return pathlib.Path(found)
+        return []
+    listed = json.loads(subprocess.run([str(vswhere), "-utf8", "-all", "-products", "*", "-format", "json"],
+                                       check=True, stdout=subprocess.PIPE, encoding="utf-8").stdout or "[]")
+    found = []
+    for one in listed:
+        path = pathlib.Path(str(one.get("installationPath", "")))
+        default = path.joinpath(*MSVC_DEFAULT_TOOLSET)
+        found.append({"path": path, "version": str(one.get("installationVersion", "")),
+                      "toolset": default.read_text(encoding="utf-8-sig").strip() if default.is_file() else None})
+    return found
 
 
-def toolchain_findings(default_toolset: str | None, cmake_said: str | None) -> list[str]:
-    """What of a host's MSVC and CMake is not the pin (`MSVC_TOOLSET`, `CMAKE_VERSION`), given the text
-    its installation states its default toolset in (`MSVC_DEFAULT_TOOLSET`; None where it states none)
-    and what its cmake printed for `--version` (None where it has no cmake)."""
+def version_key(version: str) -> tuple[int, ...]:
+    """A dotted version as numbers, for ordering; a part that is not a number orders first."""
+    return tuple(int(part) if part.isdigit() else 0 for part in version.split("."))
+
+
+def pinned_instance(instances: list[dict]) -> dict | None:
+    """The installation of `instances` (`vs_instances`) whose default MSVC toolset is the pin
+    (`MSVC_TOOLSET`), the newest by version where more than one is; None where none is. A host keeps
+    other installations for other work at their own defaults, so the one the pin names is chosen by its
+    default and not as the newest."""
+    held = [one for one in instances if (one["toolset"] or "").startswith(MSVC_TOOLSET + ".")]
+    return max(held, key=lambda one: version_key(one["version"]), default=None)
+
+
+def vs_root() -> pathlib.Path:
+    """The installation MSVC's compiler is set up from: the pinned one (`pinned_instance`), else the
+    newest, whose `vcvarsall.bat` is asked for the pinned toolset all the same (`vcvars_line`)."""
+    instances = vs_instances()
+    if not instances:
+        raise Refusal("vswhere names no Visual Studio installation: the MSVC toolchain is not installed")
+    chosen = pinned_instance(instances) or max(instances, key=lambda one: version_key(one["version"]))
+    return chosen["path"]
+
+
+def toolset_env(instances: list[dict]) -> dict[str, str]:
+    """The variable that holds the C a crate's build script compiles with cc to the pinned installation
+    (`pinned_instance` of `instances`): cc passes over every installation that lacks the toolset
+    `VCToolsVersion` names (find-msvc-tools `vs15plus_vc_read_version`), where it would otherwise take
+    the first that has a compiler. Empty where no installation is pinned."""
+    chosen = pinned_instance(instances)
+    return {"VCToolsVersion": chosen["toolset"]} if chosen else {}
+
+
+def toolchain_findings(instances: list[dict], cmake_said: str | None) -> list[str]:
+    """What of a host's MSVC and CMake is not the pin (`MSVC_TOOLSET`, `CMAKE_VERSION`), given its
+    Visual Studio installations (`vs_instances`) and what its cmake printed for `--version` (None where
+    it has no cmake). The C a crate's build script compiles is held to the pinned installation by
+    `toolset_env` where cc compiles it, and by the generator where the cmake crate does: that crate
+    takes the Visual Studio generator of the newest major version installed (find-msvc-tools
+    `find_vs_version`) and MSBuild its default toolset, so the pinned installation is of that version."""
     findings = []
-    stated = (default_toolset or "").strip()
-    if not stated.startswith(MSVC_TOOLSET + "."):
-        findings.append(f"the installation's default MSVC toolset is {stated or 'not stated'}, not "
-                        f"{MSVC_TOOLSET} (MSVC_TOOLSET): the C a crate's build script compiles is compiled "
-                        f"with the default toolset, so build on an installation whose default it is, or move "
-                        f"the pin and read the ceiling rows again on the toolset it names")
+    chosen = pinned_instance(instances)
+    if chosen is None:
+        stated = "; ".join(f"{one['path']} ({one['version']}): {one['toolset'] or 'none'}" for one in instances)
+        findings.append(f"no Visual Studio installation states MSVC {MSVC_TOOLSET} (MSVC_TOOLSET) as its default "
+                        f"toolset ({stated or 'no installation at all'}): install one whose default it is beside "
+                        f"the others, or move the pin and read the ceiling rows again on the toolset it names")
+    else:
+        newest = max(instances, key=lambda one: version_key(one["version"]))
+        if version_key(newest["version"])[:1] != version_key(chosen["version"])[:1]:
+            findings.append(f"the newest Visual Studio installation, {newest['path']} ({newest['version']}), is of "
+                            f"another major version than the pinned one, {chosen['path']} ({chosen['version']}): "
+                            f"the cmake crate builds with the newest one's generator and its default toolset")
     lines = (cmake_said or "").strip().splitlines()
     said = lines[0].strip() if lines else ""
     if said != f"cmake version {CMAKE_VERSION}":
@@ -4005,29 +4056,31 @@ def toolchain_findings(default_toolset: str | None, cmake_said: str | None) -> l
     return findings
 
 
-def host_toolchain() -> tuple[str | None, str | None]:
-    """This host's default MSVC toolset, as its installation states it (`MSVC_DEFAULT_TOOLSET` of the
-    one `vs_root` names), and what the cmake a crate's build script runs printed for `--version`: the
-    one the `CMAKE` variable names, as the cmake crate reads it, else the one on PATH; each None where
-    there is none."""
-    default = vs_root().joinpath(*MSVC_DEFAULT_TOOLSET)
-    stated = default.read_text(encoding="utf-8-sig") if default.is_file() else None
+def host_toolchain() -> tuple[list[dict], str | None]:
+    """This host's Visual Studio installations (`vs_instances`) and what the cmake a crate's build script
+    runs printed for `--version`: the one the `CMAKE` variable names, as the cmake crate reads it, else
+    the one on PATH; None where there is none."""
+    instances = vs_instances()
     cmake = os.environ.get("CMAKE") or shutil.which("cmake")
     if not cmake:
-        return stated, None
+        return instances, None
     said = subprocess.run([cmake, "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           encoding="utf-8", errors="replace").stdout
-    return stated, said
+    return instances, said
 
 
 def pinned_toolchain() -> int:
     """`--pinned-toolchain`: 0 when this Windows host builds with the pinned MSVC toolset and CMake
-    (`toolchain_findings`), 1 with each finding printed."""
+    (`toolchain_findings`), the installation it builds with named; 1 with each finding printed."""
     if sys.platform != "win32":
         raise Refusal("the toolchain is held on a Windows host: its compiler is MSVC's")
-    findings = toolchain_findings(*host_toolchain())
+    instances, said = host_toolchain()
+    findings = toolchain_findings(instances, said)
     for finding in findings:
         say(f"pico-package toolchain: {finding}")
+    chosen = pinned_instance(instances)
+    if chosen is not None:
+        say(f"pico-package toolchain: MSVC {chosen['toolset']} of {chosen['path']} ({chosen['version']})")
     say(f"pico-package toolchain: MSVC {MSVC_TOOLSET} and CMake {CMAKE_VERSION}: {'FAIL' if findings else 'OK'}")
     return 1 if findings else 0
 
@@ -4523,22 +4576,39 @@ def selftest() -> int:
            f'\\VC\\Auxiliary\\Build\\vcvarsall.bat" x86 -vcvars_ver={MSVC_TOOLSET} > nul\r\n' in script
            and script.endswith("cl /nologo /std:c11 /DZENOH_WINDOWS /c a.c\r\n"))
     pinned_cmake = f"cmake version {CMAKE_VERSION}\n\nCMake suite maintained and supported by Kitware.\n"
-    expect("a host whose default toolset is of the pin and whose cmake is the pinned one is held to nothing",
-           toolchain_findings(f"{MSVC_TOOLSET}.37029\r\n", pinned_cmake) == [])
-    other_toolset = toolchain_findings("14.44.35207\r\n", pinned_cmake)
-    expect("a default toolset of another version is a finding naming it and the pin",
+    vs22 = {"path": pathlib.Path("C:/VS22"), "version": "17.14.36717.8", "toolset": "14.44.35207"}
+    vs26 = {"path": pathlib.Path("C:/BT26"), "version": "18.0.11205.157", "toolset": f"{MSVC_TOOLSET}.37029"}
+    expect("the installation whose default toolset is the pin is the one built with, whatever is installed "
+           "beside it and in whatever order vswhere lists them",
+           pinned_instance([vs22, vs26]) is vs26 and pinned_instance([vs26, vs22]) is vs26)
+    expect("of two installations whose default is the pin, the newer is built with",
+           pinned_instance([vs26, {**vs26, "version": "18.1.0.1"}])["version"] == "18.1.0.1")
+    expect("cc is held to the pinned installation by the full toolset it states, and to none where none is",
+           toolset_env([vs22, vs26]) == {"VCToolsVersion": f"{MSVC_TOOLSET}.37029"} and toolset_env([vs22]) == {})
+    expect("a host whose newest installation's default is the pin and whose cmake is the pinned one is held "
+           "to nothing, another installation beside it kept at its own default",
+           toolchain_findings([vs22, vs26], pinned_cmake) == [])
+    other_toolset = toolchain_findings([vs22], pinned_cmake)
+    expect("a host where no installation's default is the pin is a finding naming each one's and the pin",
            len(other_toolset) == 1 and "14.44.35207" in other_toolset[0] and MSVC_TOOLSET in other_toolset[0])
     expect("a toolset whose version only begins with the pin's digits is not the pin",
-           len(toolchain_findings(f"{MSVC_TOOLSET}0.1", pinned_cmake)) == 1)
-    expect("an installation that states no default toolset is a finding",
-           len(toolchain_findings(None, pinned_cmake)) == 1)
-    other_cmake = toolchain_findings(f"{MSVC_TOOLSET}.37029", "cmake version 4.5.0\n")
+           len(toolchain_findings([{**vs26, "toolset": f"{MSVC_TOOLSET}0.1"}], pinned_cmake)) == 1)
+    expect("an installation that states no default toolset, and a host with none, are findings",
+           len(toolchain_findings([{**vs26, "toolset": None}], pinned_cmake)) == 1
+           and len(toolchain_findings([], pinned_cmake)) == 1)
+    newer = toolchain_findings([vs26, {"path": pathlib.Path("C:/VS27"), "version": "19.0.1.1",
+                                       "toolset": "14.60.1"}], pinned_cmake)
+    expect("a newer major version installed beside the pinned one is a finding, its generator being the "
+           "cmake crate's", len(newer) == 1 and "C:" in newer[0] and "19.0.1.1" in newer[0])
+    other_cmake = toolchain_findings([vs26], "cmake version 4.5.0\n")
     expect("a cmake of another version is a finding naming it and how the pinned one is installed",
            len(other_cmake) == 1 and "'cmake version 4.5.0'" in other_cmake[0]
            and CMAKE_REQUIREMENTS in other_cmake[0])
     expect("no cmake at all is a finding",
-           len(toolchain_findings(f"{MSVC_TOOLSET}.37029", None)) == 1
-           and "no cmake is found" in toolchain_findings(f"{MSVC_TOOLSET}.37029", None)[0])
+           len(toolchain_findings([vs26], None)) == 1
+           and "no cmake is found" in toolchain_findings([vs26], None)[0])
+    expect("versions order by their numbers", version_key("18.0.11205.157") > version_key("17.14.36717.8")
+           and version_key("18.10.1") > version_key("18.9.1"))
     requirements = [line for line in (ROOT / CMAKE_REQUIREMENTS).read_text(encoding="utf-8").splitlines()
                     if line.strip() and not line.startswith("#")]
     expect(f"{CMAKE_REQUIREMENTS} pins cmake at CMAKE_VERSION and every line of it carries a hash",
@@ -4549,7 +4619,8 @@ def selftest() -> int:
            "the plan states, the toolset's default and vcvarsall's alike",
            f"$PlanSchema = '{SIZE_PLAN_SCHEMA}'" in ps1 and "$planDoc.msvc_toolset" in ps1
            and "$planDoc.cmake_version" in ps1 and "-vcvars_ver=" in ps1
-           and "Microsoft.VCToolsVersion.default.txt" in ps1)
+           and "Microsoft.VCToolsVersion.default.txt" in ps1 and "-all -products" in ps1
+           and "-latest" not in ps1)
     plain = program_args(pathlib.Path("C:/p"), "release", pathlib.Path("C:/w/a.c"),
                          pathlib.Path("C:/w/release-a.exe"), ("lib_a", "lib_b"))
     expect("a program is compiled against the package's headers and every import library of its form",
