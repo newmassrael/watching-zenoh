@@ -197,15 +197,23 @@ when it reads the declaration.
 One type serves both owners:
 
 ```
-Turn::run(&self, op)      take (waits while held), run the records posted meanwhile, op, let go
-Turn::try_run(&self, op)  held: NotNow, nothing done, no wait; else as run
-Turn::post(&self, record) held: the record waits in the turn's list for its holder; free: run now
-let go                    run what was posted while held, release, look again (11.3)
+Turn::hold(&self) -> Hold          take (waits while held), mark the value taken, run the records
+                                   posted meanwhile; the hold reaches the value until it drops
+Turn::try_hold(&self)             held: NotNow, nothing done, no wait; else as hold
+Hold's drop                       run what was posted, publish the value, release, look again (11.3)
+Hold::wait_while(self, cond, keep) the monitor's wait, Mesa's form: while keep holds, mark the
+                                   waiter on cond, let go, sleep, take again
+Turn::run / try_run(&self, op)    op under one hold: a shell over hold and try_hold
+Turn::post(&self, record)         held: the record waits in the turn's list for its holder; free: run now
 ```
 
 An operation always runs on the thread that called it, except a record posted to a held face,
-which that face's holder runs (4.3). The bodies, their orders and their tests are 11. Every door of the API is one `run` of the session's turn with one closure: no guard type a
-door holds, no `LiveCore`, no `planned*`.
+which that face's holder runs (4.3). The hold is the primary form, as `std`'s `MutexGuard` is: a
+door keeps its `LiveCore`, now a wrapper of the session's `Hold` that borrows the door's token
+(11.4), so the 187 take lines stay where they are and only what a take is changes. What the
+value does at a hold's edges (the key arena's marks, the verdicts and the due published before a
+release) is `Owned`, which the session's state implements. The bodies, their orders and their
+tests are 11.
 
 ### 4.3 The order between owners: a face may wait for the session, never the reverse
 
@@ -257,8 +265,12 @@ A turn is D6's raw lock and one word, the head of the list of records posted whi
   thread holds the session's turn when it is due; a reader whose wait ends at the session's due
   `try_run`s the session's turn for it.
 - With `concurrent-reads`' policy off (zenoh-pico's behaviour, D6 4.2.1), the session keeps one
-  field, `reading`, under its turn: a read that finds it set answers at once, as the seat's rule
-  says today. The seat's lock and condition go; the rule stays.
+  field, `reading`, under its turn: a read of the program's that finds it set answers at once, as
+  the seat's rule says today. The seat's own lock goes; its condition stays as the session's one
+  `Condition`. Who waits for the seat (the read task, `engine.rs` 6677 and 6685; the close, 22911;
+  the open, `direct.rs` 5541; a leader, `leader_seat.rs` 388) waits with `Hold::wait_while` on it,
+  the turn let go for the wait and the field read again when it is taken back (Mesa's monitor);
+  whoever clears the field or ends what the waiter waits for notifies the condition.
 - A face read team (`read-team`, `engine/owners.rs`) gives each owner thread faces of any
   session; an owner steps a face by its turn, so the pool's per-face holds are the face's turn.
 
@@ -317,7 +329,7 @@ that pays it back, as one landing. Each is measured against O0's bar.
 | step | change | deletes | tests (red when) | est. B (twin) |
 |---|---|---|---|---:|
 | O0 | measure, no code (6.1): the bar, today's release form, and the one-lock form beside it | nothing | none | 0 |
-| O1 | the turn (4.2, 4.4, 4.5) as the session's owner in `CoreLock`'s place; `live`, `planned*`, `unreleased` become `run` at every door (3.1); the seat becomes the session's `reading` field (4.6) | `LiveCore`, the guards, `seat.rs`' lock and condition | the turn's tests of 11.6 in `wz-host-sync`; `a_read_beside_a_reading_read_answers_at_once_with_the_policy_off`; the doors' tests, unchanged | -500 to -2,000 |
+| O1 | the turn (4.2, 4.4, 4.5) as the session's owner in `CoreLock`'s place; `live`, `planned*`, `unreleased` become `run` at every door (3.1); the seat becomes the session's `reading` field (4.6) | `CoreGuard`, `SeatHeld`, `seat.rs`' lock (its condition stays as the session's `Condition`) | the turn's tests of 11.6 in `wz-host-sync`; `a_read_beside_a_reading_read_answers_at_once_with_the_policy_off`; the doors' tests, unchanged | -500 to -2,000 |
 | O2 | the face's turn: a face's send place and read slot become its one turn; readers step faces by `try_run` (4.6) | `hold_slot`, `try_slot`, `FacePlace`'s lock, `leader_seat.rs`, `LentSet` | `two_readers_step_two_faces_side_by_side` (red when one waits for the other); `a_reader_skips_a_face_whose_turn_is_held`; `a_face_waits_for_the_session_and_never_the_reverse` (11.4's order, a build failure when a session's operation takes a face's turn by `run`) | -500 to -2,000 |
 | O3 | sends by the face's turn (4.3, 4.7) | `plan.rs`, `write_plan`, `write_leg`, `legs_unheld`, `room_wait.rs`, `wz_behind_waiters`, `wz_plans`, `wz_face_places`, `wz_transmit_hold`; the features `face-send-places` and `transmit-hold` and the door `zext_session_hold_transmit` (7) | `a_blocking_send_with_no_room_is_written_when_its_face_finds_room` (red when a turn waits); `a_droppable_send_with_no_room_is_dropped`; `a_face_is_told_in_the_order_the_session_decided` (red when a post is made after the session's turn is let go); `a_put_to_two_faces_writes_the_free_one_at_once` | -4,000 to -9,000 |
 | O4 | deliveries follow their call (4.7) | `deliveries.rs`' owner word, places and list | `a_put_run_by_a_reader_calls_the_putters_subscriber_on_the_putting_thread` (red when the holder hands it out) | -300 to -600 |
@@ -424,45 +436,42 @@ lock as it chooses its session lock today (`crates/wz-capi-coop/src/form.rs`, `S
 ### 11.2 Types
 
 ```
-pub struct Turn<T, R: RawMutex> {
-    raw: R,                       // the take, the release, a take's wait
-    posted: Posted,               // threads: AtomicPtr<Link>, the newest record first; else ()
-    value: UnsafeCell<T>,
-}
+pub struct Turn<T, R: RawMutex = HostLock> { raw: R, posted: AtomicPtr<Link>, value: UnsafeCell<T> }
 unsafe impl<T: Send, R: RawMutex + Sync> Sync for Turn<T, R> {}
-
-#[repr(C)]
-struct Link { next: *mut Link, run: unsafe fn(*mut Link, *mut ()) }
-
-pub struct Record<'a, T, F: FnOnce(&mut T) -> Outcome + Send> {
-    link: Link,                   // first: a *mut Link is a *mut Record
-    op: Option<F>,                // taken by its one run
-    outcome: Cell<Outcome>,       // written by the run, read by its poster under the turn
-    _pin: PhantomPinned,
-    _turn: PhantomData<&'a Turn<T, ()>>,
-}
-pub enum Outcome { Pending, Done, Owed, Ended }
-
-#[cfg(feature = "threads")]     pub struct NotNow;
-#[cfg(not(feature = "threads"))] pub enum NotNow {}     // a try never fails: post is dead code
+pub trait Owned { fn taken(&mut self) {} fn leaving(&mut self) {} }
+pub trait Condition { fn waiting(&self) -> u32; fn sleep(&self, seen: u32); fn notify_all(&self); }
+pub struct Hold<'a, T: Owned, R: RawMutex>     // Deref to T; !Send: let go where taken
+pub struct NotNow;
+#[repr(C)] struct Link { next: Cell<*mut Link>, run: unsafe fn(*mut Link, *mut ()) }
+#[repr(C)] struct Posting<F, V> { link: Link, op: Cell<Option<F>>, answer: Cell<Option<V>> }
+pub struct Record<'t, T: Owned, R: RawMutex, F, V> { posting, turn: &'t Turn<T, R>, stage, PhantomPinned }
 ```
 
-`Link::run` is one function for each `F`, which casts the link back to its record, takes the
-operation and writes its outcome: no `dyn`, no vtable. A record borrows what its operation needs
+`Link::run` is one function for each `F`, which casts the link back to its posting, takes the
+operation and keeps its answer: no `dyn`, no vtable. A record borrows what its operation needs
 from its caller's frame (the key's text, the payload, the options), so nothing is copied into it:
-the caller's frame outlives the record by 11.3's wait.
+the caller's frame outlives the record because its drop waits for its run. The host's
+`RawCondvar` is a `Condition`; an image's monitor implements it beside its kernel mutex.
+`NotNow` is a value in every build: a try of a flag the same thread holds is one. The module is
+built where a pointer has a compare-exchange (`target_has_atomic = "ptr"`).
 
 ### 11.3 Bodies
 
 | body | inline | what it does | orders |
 |---|---|---|---|
-| `run(&self, op)` | yes, a shell | `raw.lock()`; `drain`; `op(&mut value)`; `let_go` | the raw lock's own |
-| `try_run(&self, op)` | yes, a shell | `raw.try_lock()` or `NotNow`; then as `run` | as `run` |
-| `post(&self, record: Pin<&mut Record>) -> Waiting` | no, one per raw lock type | push the link by a compare-exchange on `posted` (`Release`); a `SeqCst` fence; `try_lock`: taken, `let_go` at once | the push before the try |
-| `drain(&self)` | no, one per raw lock type, over `*mut ()` | swap `posted` with null (`Acquire`); reverse the list; run each link under a guard that aborts on unwind | the swap after every push it takes |
-| `let_go(&self)` | no, one per raw lock type | loop: `drain`; `raw.unlock()`; a `SeqCst` fence; leave if `posted` is null or `try_lock` fails | the release before the look |
-| `Waiting::wait(self) -> Outcome` | yes | `run` with no operation: the take means the record ran (below); read its outcome | the take's |
-| `Waiting`'s drop | yes | `wait` if not waited: the frame cannot leave first | |
+| `hold(&self)` | yes, a shell | `raw.lock()`; `taken`; `drain` if the list is not empty | the raw lock's own |
+| `try_hold(&self)` | yes, a shell | `raw.try_lock()` or `NotNow`; then as `hold` | as `hold` |
+| `Hold`'s drop | yes, a call | `let_go` | |
+| `run`, `try_run` | yes | `op` under a `hold`, a `try_hold` | theirs |
+| `Hold::wait_while(self, cond, keep)` | no | while `keep`: `cond.waiting()`; drop the hold; `cond.sleep(seen)`; `hold` | the waiter's mark under the turn, before its release |
+| `post(&self, record: Pin<&Record>)` | no | push the link by a compare-exchange on `posted` (`Release`); a `SeqCst` fence; `try_lock`: `taken`, `let_go` at once | the push before the try |
+| `drain_posted` | no, one body for every turn, over `*mut ()` | swap `posted` with null (`Acquire`); reverse the list; run each link under a guard that aborts on unwind | the swap after every push it takes |
+| `let_go_posted` | no, one per raw lock type; the value's edges as two function pointers | loop: `drain`; `leaving`; `raw.unlock()`; a `SeqCst` fence; leave if `posted` is null or `try_lock` fails; `taken` | the release before the look |
+| `Record::wait`, its drop | no | a `hold` dropped at once if the record was posted and may not have run; then its answer | the take's |
+
+A take back in `let_go` is a try, so a raw lock whose release hands the lock to a thread asleep on
+it (`RawLock`, the session's monitor) keeps it that thread's: a loop of puts, each a hold, comes
+after the sleeper (the test `puts_one_after_another_do_not_take_the_turn_ahead_of_its_sleeper`).
 
 Each take begins with `drain`, so a record posted before a take runs before the taker's own
 operation: a face is told in the order posted, also when the next decision finds the face free
@@ -482,7 +491,7 @@ an earlier holder. Either way it has run when the take's own (empty) operation r
 
 ### 11.4 The order between owners, at build
 
-A session's `run` takes a `&mut OutsideSession`, a zero-sized token every door is handed at its
+A session's `hold` (and `run` over it) borrows a `&mut OutsideSession`, a zero-sized token every door is handed at its
 entry and every reader holds outside the session's turn; a face's blocking `run` takes a
 `&OutsideSession` too. Inside the session's operation the token is borrowed for the operation's
 length, so a face's `run` there does not compile; `try_run` and `post` take no token. A face's
@@ -494,8 +503,10 @@ type error to break, not a debug check.
 | today | after |
 |---|---|
 | `CoreLock` (`crates/wz-capi-coop/src/engine.rs:3651`): `state` beside `lock`, `changed`, `verdicts`, `due` | `Turn<Confined<Core>, SessionRaw>`; the verdicts and the due are fields of `Core` (4.8) |
-| `CoreLock::lock`, `lock_called`, `hold`, `try_lock` (`engine.rs` 3773 to 3805), `CoreGuard`, `LiveCore`, `SeatHeld` | `run`, `try_run` |
-| `CoopEngine::live` (`engine.rs:14762`) and its 156 sites | `self.session.run(token, ...)`, `None` once the closed flag in `Core` is set |
+| `CoreLock::lock`, `lock_called`, `hold`, `try_lock` (`engine.rs` 3773 to 3805), `CoreGuard`, `SeatHeld` | `hold`, `try_hold`; `CoreGuard::letting_go` and the key arena's marks are `Core`'s `Owned` |
+| `LiveCore` | a wrapper of the session's `Hold` that borrows the door's token |
+| the seat's condition and its waits (`seat.rs`, `SeatMonitor::wait`) | the session's `Condition`, waited on by `Hold::wait_while` (4.6) |
+| `CoopEngine::live` (`engine.rs:14762`) and its 156 sites | a `hold` of the session's turn with the door's token, `None` once the closed flag is set; the sites' lines stay |
 | `FacePlace` (`crates/wz-runtime-coop/src/sync.rs:1137`), its `with_place` and `try_lend`, `Lend::Held` | `Turn<FaceOwned, PlaceRaw>` in the face's row; `try_run`, `NotNow` |
 | the read slot (`crates/wz-capi-coop/src/engine/direct.rs` 2572 `RowRead`, 4347 `hold_slot`, 4403 `try_slot`) | the same face turn: the read's values are `FaceOwned`'s |
 | `PlanRoom` (`engine/plan.rs:443`), its slots and tickets | records in the callers' frames, in the face's list |
