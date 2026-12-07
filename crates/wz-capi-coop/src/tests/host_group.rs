@@ -777,7 +777,15 @@ fn a_joined_groups_row_goes_to_an_owner_and_back_to_the_seat() {
 
     let endpoint = "udp/224.0.0.1:0#iface=lo";
     let tune = |config: &mut CoopConfig| config.lease_ms = 60_000;
+    // A pool of the test's own: an owner of the process's that holds the row would hold the
+    // faces of the tests that run beside this one.
+    let pool = || {
+        let pool = Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
+        pool.name(core::num::NonZeroUsize::new(1));
+        &*pool
+    };
     let alone = open_member_with(1, endpoint, SessionPolicy::defaults(), tune);
+    alone.use_pool(pool());
     SessionDrive::start_read_task(&*alone).expect("the read task starts");
     eventually("CONTROL: the lone reader turns its group's row", || {
         alone.takes.group_row_turns.load(SeqCst) > 2
@@ -794,6 +802,7 @@ fn a_joined_groups_row_goes_to_an_owner_and_back_to_the_seat() {
         .select_concurrent_reads(ConcurrentReads::On)
         .expect("a build carrying concurrent-reads admits it on");
     let team = open_member_with(2, endpoint, policy, tune);
+    team.use_pool(pool());
     SessionDrive::start_read_task(&*team).expect("the read task starts");
     eventually("the group's row given to an owner", || {
         team.takes.faces_owned.load(SeqCst) >= 1

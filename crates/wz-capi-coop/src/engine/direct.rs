@@ -7016,10 +7016,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(all(
         test,
         wz_owners,
-        feature = "listen",
         any(
-            all(feature = "query", feature = "queryable", feature = "threads"),
-            feature = "driven-reader"
+            all(
+                feature = "listen",
+                any(
+                    all(feature = "query", feature = "queryable", feature = "threads"),
+                    feature = "driven-reader"
+                )
+            ),
+            all(feature = "group-host", target_os = "linux")
         )
     ))]
     pub(crate) fn use_pool(&self, pool: &'static super::owners::OwnerPool) {
