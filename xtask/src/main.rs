@@ -678,6 +678,8 @@ fn regen_statecharts_and_pools(root: &Path) {
         "drop_report_due",
         "replay_reply_admission",
         "counter_after",
+        // The instance keyer's last values: whether a value is kept as an instance's last.
+        "last_value_admission",
     ] {
         codegen.emit_algorithm(stem, &algorithms, &app_frame_out);
     }

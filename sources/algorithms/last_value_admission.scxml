@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  Whether a value of `len` bytes is kept as the last value of `instance`, in storage of
+  `instances` instances that each have `capacity` bytes of room.
+
+    0 - keep it: the instance is one the storage holds and the value fits its room.
+    1 - no such instance: the storage holds no room for it.
+    2 - too long: the value is longer than an instance's room. The value the instance held is
+        kept, so a reader never sees a value cut short.
+
+  An instance outside the storage is answered first, so a value too long for an instance that
+  does not exist is refused as the instance it names. Comparisons alone: it cannot fail.
+
+  The last values of the instance keyer (wz-app-frame `instance_key`, `LastValues::record`) ask
+  it before a value is copied into the caller's storage.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+       xsi:schemaLocation="http://sce.dev/ext sce-forge.xsd"
+       sce:kind="algorithm"
+       name="last_value_admission"
+       version="1.0">
+  <sce:signature>
+    <sce:param name="instance" type="uint64"/>
+    <sce:param name="instances" type="uint64"/>
+    <sce:param name="len" type="uint64"/>
+    <sce:param name="capacity" type="uint64"/>
+    <sce:return type="uint8"/>
+  </sce:signature>
+  <sce:body>
+    <sce:if cond="instance &gt;= instances">
+      <sce:return expr="1"/>
+    </sce:if>
+    <sce:if cond="len &gt; capacity">
+      <sce:return expr="2"/>
+    </sce:if>
+    <sce:return expr="0"/>
+  </sce:body>
+</scxml>
