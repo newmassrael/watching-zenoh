@@ -2848,6 +2848,34 @@ def merged_metadata(*metadatas: dict) -> dict:
 TYPE_CHECK_CONFIG = "target.'cfg(windows)'.rustflags = ['-D', 'warnings']"
 # The directory under cargo's target directory the type checks write in, apart from the builds.
 TYPE_CHECK_DIR = "pico-type-check"
+# The native libraries a type check does not build, by package and by its `links` name: a check
+# links nothing, and each is C its build script compiles for the target (Mbed TLS through CMake),
+# which a host with no C compiler of that target cannot. Cargo runs no build script of a `links`
+# name the configuration overrides for the target (`target.<triple>.<links>`), so an override that
+# links nothing stands in for it. That holds the check to the build only while the build script's
+# output is link directives and metadata alone; a `rustc-cfg` or `rustc-env` would change what
+# the crate compiles to, and the selftest refuses one (`override_findings`). The C side itself is
+# compiled by the package's build on Windows.
+UNBUILT_LINKS = (("wz-tls-mbedtls", "wz_tls_mbedtls"),)
+
+
+def unbuilt_config(target: str, links: str) -> str:
+    """The configuration that stands in for the build script of the `links` name `links` for
+    `target`: no library linked."""
+    return f"target.{target}.{links}.rustc-link-lib = []"
+
+
+def override_findings(manifest: str, build_script: str, links: str) -> list[str]:
+    """Why a package whose manifest is `manifest` and build script `build_script` cannot have its
+    build script stood in for in a type check under the `links` name `links`: the manifest names
+    another, or the script prints what changes the crate's compile and not only its link."""
+    findings = []
+    if not re.search(rf'^links\s*=\s*"{re.escape(links)}"\s*$', manifest, re.MULTILINE):
+        findings.append(f"its manifest names no `links = \"{links}\"`")
+    for key in ("rustc-cfg", "rustc-env"):
+        if re.search(rf"cargo::?{key}=", build_script):
+            findings.append(f"its build script prints `{key}`, which a stand-in would not")
+    return findings
 
 
 def type_check_commands(features: list[str], env: dict[str, str], ext_declared: set[str], target: str,
@@ -2856,7 +2884,8 @@ def type_check_commands(features: list[str], env: dict[str, str], ext_declared: 
     of `NOSTD_BUILDS` of each library of the form, composed as `build` composes that library's
     link (`capi_library_build.cargo_command`: the profile, the configuration, the profile's feature
     list and its environment `env`, the debug build's own beside it), with `cargo check` in the
-    place of the link and `TYPE_CHECK_CONFIG` after the configuration; the additional library takes
+    place of the link, `TYPE_CHECK_CONFIG` after the configuration and the native libraries of
+    `UNBUILT_LINKS` stood in for (`unbuilt_config`); the additional library takes
     the features of the list it declares (`ext_declared`). The ship rule's configuration is left
     out: it maps the paths a build writes, which no check reads. Each check is (what it checks, the
     command, its environment over the caller's)."""
@@ -2865,7 +2894,8 @@ def type_check_commands(features: list[str], env: dict[str, str], ext_declared: 
     ext_args = ["--no-default-features"] + (["--features", ",".join(ext_list)] if ext_list else [])
     crates = [(LIB_CRATE, lib_args)] + ([(EXT_CRATE, ext_args)] if form == "split" else [])
     configs: list[pathlib.Path | str] = [capi_library_build.NOSTD_CONFIG,
-                                         *([APART_CONFIG] if form == "split" else []), TYPE_CHECK_CONFIG]
+                                         *([APART_CONFIG] if form == "split" else []), TYPE_CHECK_CONFIG,
+                                         *(unbuilt_config(target, links) for _, links in UNBUILT_LINKS)]
     checks = []
     for where, profile_args in NOSTD_BUILDS:
         profile = profile_args[profile_args.index("--profile") + 1] if "--profile" in profile_args else None
@@ -4640,7 +4670,9 @@ def selftest() -> int:
     expect("the release check is the library's build command with check in the place of the link",
            release_cmd == capi_library_build.cargo_command(
                CRATES / "Cargo.toml", LIB_CRATE, "i686-pc-windows-msvc",
-               [capi_library_build.NOSTD_CONFIG, TYPE_CHECK_CONFIG], library_args(["os-host", "door"]),
+               [capi_library_build.NOSTD_CONFIG, TYPE_CHECK_CONFIG,
+                *(unbuilt_config("i686-pc-windows-msvc", links) for _, links in UNBUILT_LINKS)],
+               library_args(["os-host", "door"]),
                profile=NOSTD_PROFILE, tool="check", target_dir=root / TYPE_CHECK_DIR))
     expect("the debug check names no profile, the dev one, and aborts as the debug build does",
            "--profile" not in debug_cmd and debug_cmd[1] == "check"
@@ -4663,6 +4695,17 @@ def selftest() -> int:
     expect("an additional library that declares none of the list's features is checked with none",
            "--features" not in next(cmd for what, cmd, _ in bare if what == f"{EXT_CRATE} release"))
     expect("a type check that names no profile is refused", main(["p", "--type-check", "--arch", "x86"]) == 2)
+    expect("a native library a check does not build is stood in for for the check's own target",
+           all(unbuilt_config("x86_64-pc-windows-msvc", links) in cmd for _, cmd, _ in split for _, links in UNBUILT_LINKS)
+           and unbuilt_config("x86_64-pc-windows-msvc", "n") == "target.x86_64-pc-windows-msvc.n.rustc-link-lib = []")
+    for package, links in UNBUILT_LINKS:
+        found = override_findings((CRATES / package / "Cargo.toml").read_text(encoding="utf-8"),
+                                  (CRATES / package / "build.rs").read_text(encoding="utf-8"), links)
+        expect(f"{package}'s build script is stood in for by its links name and only links: {found}", not found)
+    expect("a manifest of another links name, and a script that sets a cfg or an env, are not stood in for",
+           len(override_findings('links = "b"\n', 'println!("cargo:rustc-cfg=x");\n'
+                                 'println!("cargo::rustc-env=Y=1");', "a")) == 3
+           and override_findings('links = "a"\n', 'println!("cargo:rustc-link-lib=static=a");', "a") == [])
 
     expect("a package is made as the preset of the original a bench measures, the pico ABI's alone",
            PRESETS == ("zenoh-pico",) and wz_config.PICO_BENCH_ORIGINAL in PRESETS
