@@ -1944,7 +1944,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
 
     /// The lease of the slot a frame written on `link` takes, through `driver`, the link's held
     /// driver: the slot the link lent with the frame's room (`lent`, `RoomLent::take_on`), or one
-    /// of `want` bytes asked for now on the conduit of `priority` (`Self::lease_on`).
+    /// of `want` bytes the conduit of `priority` is asked for at the write (`Self::lease_on`).
     // Out of line: a frame's write and each fragment's write of a chain lease their slot through
     // this one body.
     #[cfg(all(

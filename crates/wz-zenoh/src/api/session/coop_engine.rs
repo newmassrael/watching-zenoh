@@ -44,11 +44,18 @@ use crate::api::{
     Id,
 };
 
+// The host this build runs on: one name for the two hosts' modules, which the lint of module
+// names holds apart even where their `cfg`s are disjoint.
+#[cfg(not(windows))]
+use posix_host as host;
+#[cfg(windows)]
+use windows_host as host;
+
 /// What the host gives the engine: its sockets as the session's links, `tcp/` ones and, where the
 /// build carries them (`transport_udp`), `udp/` ones; the clock that times them; and the random
 /// source a zid is minted from.
 #[cfg(not(windows))]
-mod host {
+mod posix_host {
     use wz_capi_coop::ComposedLinks;
 
     #[cfg(feature = "transport_udp")]
@@ -88,9 +95,10 @@ mod host {
     }
 }
 
-/// [`host`] on Windows: Winsock's sockets, the performance counter and the system's generator.
+/// The host's half on Windows, as `posix_host` is on a POSIX host: Winsock's sockets, the
+/// performance counter and the system's generator.
 #[cfg(windows)]
-mod host {
+mod windows_host {
     use wz_capi_coop::ComposedLinks;
 
     #[cfg(feature = "transport_udp")]
@@ -288,6 +296,15 @@ impl CoopSession {
         )
         .map_err(|error| open_error(error, dialled))?;
         let drive = CoopEngine::into_drive(engine);
+        // The session declares its subscribers and publishers under the configuration's
+        // aggregates, as upstream's session reads `aggregation/*` at its open, before the
+        // application can declare anything.
+        if !drive
+            .engine_ref()
+            .set_declaration_aggregation(session.aggregation.clone())
+        {
+            return Err(zerror!("the session closed before it took its aggregates").into());
+        }
         // A session whose read task cannot start is one that could not be established; the
         // drive closes it as it drops.
         drive
