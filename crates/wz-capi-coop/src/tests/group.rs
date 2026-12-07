@@ -39,6 +39,55 @@ fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// A pico group that sends nothing between its JOINs keeps itself alive with a KeepAlive at the
+/// end of each keep-alive tick it was quiet in, a third of its lease, and a zenoh group sends its
+/// JOINs alone. CONTROL: each sent its first JOIN and no other while the test waited. Turned red
+/// by a group step that ends no keep-alive tick (`GroupStep::keep_alive`), a step's own sends
+/// that leave the tick's end out (`SendsHost::end_keep_alive_tick`), or a wait that is not woken
+/// at the tick's end (`GroupStep::sends_due_ms`).
+#[test]
+fn a_quiet_pico_group_keeps_alive_between_its_joins_and_a_zenoh_group_does_not() {
+    use wz_session_core::multicast_params::GroupJoinRule;
+    use wz_session_core::wire_const::T_MID_KEEP_ALIVE;
+
+    let quiet = |member: u8, join_rule: GroupJoinRule| {
+        let network = Arc::new(Network::default());
+        let mut config = member_config(member, GROUP);
+        config.groups[0].profile.lease_ms = 1_500;
+        config.groups[0].profile.join_interval_ms = 600_000;
+        config.groups[0].profile.join_rule = join_rule;
+        let engine = open_member(&network, member, config).expect("the member joins");
+        SessionDrive::start_read_task(&*engine).expect("the read task starts");
+        (network, engine)
+    };
+    let keep_alives = |network: &Network, member: u8| {
+        network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(from, datagram)| *from == member && datagram.as_slice() == [T_MID_KEEP_ALIVE])
+            .count()
+    };
+    let (pico_network, pico) = quiet(1, GroupJoinRule::Pico);
+    let (zenoh_network, zenoh) = quiet(2, GroupJoinRule::Zenoh);
+    eventually("two KeepAlives of the quiet pico group", || {
+        keep_alives(&pico_network, 1) >= 2
+    });
+    assert_eq!(
+        keep_alives(&zenoh_network, 2),
+        0,
+        "a zenoh group keeps no tick"
+    );
+    assert_eq!(
+        (pico_network.beacons_of(1), zenoh_network.beacons_of(2)),
+        (1, 1),
+        "CONTROL: the first JOINs alone"
+    );
+    SessionDrive::close(&*pico);
+    SessionDrive::close(&*zenoh);
+}
+
 #[test]
 fn two_members_learn_each_other_by_their_joins_and_a_put_crosses_the_group() {
     let network = Arc::new(Network::default());
