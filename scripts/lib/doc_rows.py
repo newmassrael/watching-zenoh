@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""(no register item) -- the row tables of the design notes and of the logic census: a row added
-now takes a name, not the next number, and a merge keeps the rows both sides added.
+"""R<landing> (no register item) -- the row tables of the design notes and of the logic census:
+a row added now takes a name, not the next number, and a merge keeps the rows both sides added.
 
 ## The defect
 
