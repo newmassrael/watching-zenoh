@@ -1370,6 +1370,20 @@ mod tests {
             .expect("a free port below the ephemeral range")
     }
 
+    /// The NICs the host names for its loopback address, as its stack answers a socket bound
+    /// there: what a link over loopback keeps from its making.
+    fn loopback_nics() -> Vec<String> {
+        let mut names = Vec::new();
+        assert!(
+            wz_runtime_posix::interfaces::interface_names_of_address(
+                std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+                &mut |name: &str| names.push(name.to_owned()),
+            ),
+            "the host's interface list is read"
+        );
+        names
+    }
+
     /// A peer that looks for nobody, listening on `listen` and dialling `connect`.
     fn peer(listen: &str, connect: &str) -> Config {
         Config::from_json5(&format!(

@@ -155,7 +155,7 @@ pub struct SocketOps {
     shutdown: unsafe fn(&SocketPlace),
     ends: for<'a> unsafe fn(&'a SocketPlace) -> Option<StreamEnds<'a>>,
     #[cfg(feature = "link-interfaces")]
-    interfaces_of: unsafe fn(&SocketPlace, IpAddr, &mut dyn FnMut(&str)) -> bool,
+    interfaces_of: InterfacesOf,
     peer_credential_zid: unsafe fn(&SocketPlace) -> Option<[u8; CREDENTIAL_ZID_BYTES]>,
     writes_now: bool,
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -183,6 +183,11 @@ pub struct SocketOps {
 /// queued it (`DatagramSocket::lend_recv`): whether one was lent, the reader's answer passed on.
 type LendRecv =
     unsafe fn(&SocketPlace, &mut dyn FnMut(&[u8], SocketAddr) -> bool) -> Result<bool, SocketFault>;
+
+/// A stream socket's answer of the NICs that hold an address, handed to the visitor one name at a
+/// time (`StreamSocket::interfaces_of`): whether its stack could answer.
+#[cfg(feature = "link-interfaces")]
+type InterfacesOf = unsafe fn(&SocketPlace, IpAddr, &mut dyn FnMut(&str)) -> bool;
 
 /// The socket of type `S` in `place`.
 ///

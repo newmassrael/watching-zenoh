@@ -183,6 +183,14 @@ impl SerialFraming {
         payload_bound(slot_len)
     }
 
+    /// The most bytes the frame of a batch of `batch` bytes takes where it is sealed
+    /// ([`Self::seal`]): the batch with its header, length and CRC, the COBS code bytes over
+    /// them, and the EOP, as [`payload_bound`] counts them.
+    pub(crate) const fn frame_room(batch: usize) -> usize {
+        let raw = batch.saturating_add(7);
+        raw.saturating_add(raw / 254).saturating_add(2)
+    }
+
     pub(crate) const fn rx_capacity(rx_len: usize) -> usize {
         payload_bound(rx_len)
     }

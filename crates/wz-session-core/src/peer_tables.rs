@@ -1551,10 +1551,7 @@ mod lent_tests {
     /// A table asked for more rows than the build's capacity is refused, not lent its ceiling.
     #[test]
     fn lent_peer_tables_over_the_build_are_refused() {
-        let over = PeerRows {
-            finals: caps::MAX_PENDING_FINALS + 1,
-            ..rows(1)
-        };
+        let over = rows(caps::MAX_PENDING_FINALS + 1);
         let keys = keys(64);
         pools(1, keys);
         let refused =

@@ -640,12 +640,10 @@ of the links that joined it. No link moves between rows, which its pinned cell a
 - **A send pinned to a priority** goes on the link whose band holds it where an endpoint states a
   band (`?prio=`): `a_send_at_a_priority_rides_the_link_whose_band_holds_it`
   (`crates/wz-capi-coop/src/tests/multilink_join.rs:336`).
-- **Not with the router role (a parity gap: upstream's router holds several links to a peer).** A
-  build of `wz-capi-coop` with `router` makes no face joins (`build.rs`: `wz_face_joins` needs
-  `router` off), and its open refuses a `max_links` above one by name
-  (`OpenError::RouterMultiLink`); the router writes a face's legs through the other faces' own
-  send places with nothing of the session held (`docs/design/t5-router-on-coop.md` section 2),
-  and lifting the refusal is a row of the router's.
+- **With the router role**, as upstream's router holds several links to a peer: a build of
+  `wz-capi-coop` with `router` joins links too, and its router reads a joined link as the face's
+  it joined (`CoopEngine::hold_joined_in_router`; S4 of
+  `docs/design/coop-multilink-face-locks.md`).
 
 **What e2 waits on.** D3-8 (`docs/design/d3-one-call-path.md`, the doors over `SessionApi`: the
 cooperative engine's `SessionEngine` and `SessionDrive` impls go, and with U1 S3b `Core` and
@@ -656,8 +654,8 @@ tree and is the move of the kernel into the row alone.
 
 **State: e2a, e2b and e2c are in.** The decision is `DirectIo::join_held_face`
 (`crates/wz-capi-coop/src/engine/direct.rs:5046`), the carriage over the joined links
-`DirectFace::carry_over` (`:3922`), held by `kernel_holds` (`:3851`); the router build refuses a
-count above one (`OpenError::RouterMultiLink`, `crates/wz-capi-coop/src/engine.rs:11427`). The
+`DirectFace::carry_over` (`:3922`), held by `kernel_holds` (`:3851`); the router build joins as well
+(S4 of `docs/design/coop-multilink-face-locks.md`). The
 tests of e2b and e2c are `crates/wz-capi-coop/src/tests/multilink_join.rs:91-557`, the band test
 of the bullet above among them (`:336`, under `session-extqos`). `transport_multilink` is in the
 ratchet's `forward` for `wz-capi-c` (`deploy/tokio_exit_ratchet.json`).
@@ -1129,10 +1127,10 @@ which another lane takes in parallel (`scripts/lib/doc_rows.py`).
 | 14 | `mode` = `"router"` | refused | R9 of `docs/design/t5-router-on-coop.md` | done: `engine-coop` turns on the engine's router (`wz-capi-coop/router`), a router opens as a node whose session is the router's local face, its open held for `scouting/delay`, and a peer or a client that keeps its south apart and fits a node opens as one; what a node's router does not carry (a multicast group) is refused by name, a router opens under every `key-wire-form` with the member's key ids or without them, and the role itself is refused only by a build that carries no node (`refuse_unrouted_router`); `a_router_routes_a_put_and_a_get_between_two_clients`, `a_routers_own_entities_meet_its_clients`, `a_router_routes_a_key_named_by_its_id_between_two_clients`. Z8's reading on this engine is R9's arm, not part of this table's close |
 | 15 | user-password and public-key authentication (`transport/auth/usrpwd`, `transport/auth/pubkey`) | refused by key: `engine-coop` turns on neither of `wz-capi-coop`'s `auth-usrpwd` and `auth-pubkey`, which the tokio arm's `wz-capi-core` carries in its default features | this lane | done: `engine-coop` turns both on; `api::session::coop_engine::tests::auth::` holds a listener's dictionary to the clients it admits, and an identity to the links that present it |
 | 16 | compression (`transport/unicast/compression/enabled`) | refused at the open, naming `transport-compression` (`wz-capi-coop`'s `PlannedOpen::of`) | this lane | done: `engine-coop` turns on `wz-capi-coop`'s `transport-compression`; `api::session::coop_engine::tests::compression::` holds a put across a link that one or both ends compress |
-| 17 | multilink (`transport/unicast/max_links` above one) | refused at the open, naming `transport-multilink` (`wz-capi-coop`'s `PlannedOpen::of`) | this lane | waits for 4.1 (a950): after its lock structure, in a form whose join does not make the session's lock hold every face (`wz_face_joins` makes a threads build `wz_one_lock` today, `wz-capi-coop/build.rs`); a session that admits one link to a node already keeps one transport to it, by its `link-admission` policy, which the zenoh and zenoh-c originals turn on |
+| 17 | multilink (`transport/unicast/max_links` above one) | refused at the open, naming `transport-multilink` (`wz-capi-coop`'s `PlannedOpen::of`) | this lane | waits T8: the lock structure it waited for is built (`docs/design/coop-multilink-face-locks.md` M1: a build whose faces join links keeps the face's locks, `wz_joins_apart`), but `engine-coop` turns on the engine's router, and a build with the router role makes no joins and refuses `max_links` above one at every open (`OpenError::RouterMultiLink`); lifting that is the router's (that note's S4), and then that note's M2 turns `transport-multilink` on here. A session that admits one link to a node already keeps one transport to it, by its `link-admission` policy, which the zenoh and zenoh-c originals turn on |
 | 18 | gossip (`scouting/gossip`) | a document that states it is refused (`OpenRefusal::GossipNotInBuild`); decision Q7 makes it an opt-in the engine starts | a651 | done: `engine-coop` turns on `wz-capi-coop`'s `gossip`; `api::session::coop_engine::tests::gossip::` holds two peers of one hub introduced by it, none with the hub's gossip off, and a target that names clients refused in upstream's words |
 | 19 | the interceptors: access control, downsampling, quota and the QoS overwrite of `qos/network` | a document that states a traffic policy is refused (`EngineCarries::interceptors`) | af70 | carried: `engine-coop` turns on `wz-capi-coop`'s `interceptors`, `access-downsampling`, `access-quota` and `access-qos-overwrite` (`crates/wz-zenoh/Cargo.toml`), one test of each against upstream's behaviour (`coop_engine/tests/interceptors.rs`); the all-or-none promise is made through each face's egress gate (below), so the interceptors no longer take `wz_atomic_tx` out of a build (`crates/wz-capi-coop/build.rs` @ `if set("CARGO_FEATURE_ATOMIC_TX") && face_places && set("CARGO_FEATURE_LISTEN") {`); the lock form does not move |
-| 21 | the NICs a link's local address sits on (`LinkSubject::interfaces`), which a rule narrowed by `interfaces` and a link's facts read | `None` on every link, and no group subject: a rule narrowed to one NIC applies on all of them | this lane | designed: `docs/design/coop-link-interfaces.md` (the socket answers its NICs, the link keeps its subject from its making, the addressless families state upstream's answers) |
+| 21 | the NICs a link's local address sits on (`LinkSubject::interfaces`), which a rule narrowed by `interfaces` and a link's facts read | `None` on every link, and no group subject: a rule narrowed to one NIC applies on all of them | this lane | done: each link keeps the NICs its stack names for its local address from its making (`wz-capi-coop/link-interfaces`, which `interceptors` and `unstable` turn on here), the addressless families state upstream's answers and a group member's link names none (`docs/design/coop-link-interfaces.md`, i1 to i6); `a_rule_narrowed_to_the_loopback_nic_governs_a_put_over_loopback_alone`, and with `unstable` `a_link_over_loopback_lists_the_nics_its_stack_names`. A group's own subject is that note's section 5 |
 | 22 | the socket keys of an endpoint and of a link kind (`tcp/...#so_sndbuf=...;so_rcvbuf=...`, which `DEFAULT_CONFIG.json5` documents; `transport/link/tcp/so_sndbuf`) | the endpoint is refused by its `#config` part, and the document's keys are read and applied nowhere | the socket keys lane | done for the two buffers of a `tcp/` and a `tls/` link (3.10, r1 to r4): `a_listeners_socket_takes_the_documents_buffers_under_its_endpoints` (`wz-zenoh`) and `a_peers_listener_takes_the_configs_buffers_under_its_endpoints` (`wz-capi-c`) read a session's listener back from the kernel, `a_dial_of_a_kinds_layer_sizes_its_sockets_beneath_the_endpoints_own` each dial; `iface`, `bind`, `dscp` and the QUIC keys are rows of its table |
 | 23 | zenoh-ext's advanced publisher and subscriber (the `zenoh-ext` crate) | `crates/wz-zenoh-ext` carries both over this arm, re-exported as `wz::zenoh_family::zenoh_ext` (`zenoh-ext-advanced`), and the demo's `advanced_publish` and `advanced_subscribe` play on it | af33 | done but for the items section 5 of `docs/design/zenoh-ext-on-the-session-engine.md` leaves out |
 | 24 | the `ws`, `serial` and `unixpipe` links | the host links carry `tcp` and, with `transport_udp`, `udp` (`api::session::coop_engine`, `mod host`) | af70 | the seam row 2 opens for TLS and QUIC |
@@ -1222,10 +1220,10 @@ Debts of where the TLS and QUIC links read their material, left unassigned:
 
 T8 is done when each row below holds on the build T8 lands. A row names what judges it.
 
-| # | row | judged by |
-|---|---|---|
-| 1 | the routed differential's four combinations with a wz router, of clients and of peers, give the lines two upstream nodes give through an upstream router | `conformance/differential-coop/tests/routed/mod.rs` (`ROUTERS`, which holds the wz router), run by `zenoh_routed` and `zenoh_routed_peers` |
-| 2 | every cell of the router swap is won by the cooperative router (decision 5) | the router swap of `deploy/engine_swap_perf.json`, filled from `bx --command ap-router-engines` by `scripts/lib/engine_swap_perf_gate.py --fill` |
+| # | row | judged by | owner | state |
+|---|---|---|---|---|
+| 1 | the routed differential's four combinations with a wz router, of clients and of peers, give the lines two upstream nodes give through an upstream router | `conformance/differential-coop/tests/routed/mod.rs` (`ROUTERS`, which holds the wz router), run by `zenoh_routed` and `zenoh_routed_peers` | the T8 lane | done: `two_clients_through_a_router_exchange_as_through_an_upstream_router` and `two_peers_through_a_router_exchange_as_through_an_upstream_router` pass with the wz router of `wz-zenoh`'s `engine-coop` build, whose router faces are read on the pool of owners (`crates/wz-capi-coop/src/engine/owners.rs`; `CoopEngine::ownable` keeps back only a face the router gates) |
+| 2 | every cell of the router swap is won by the cooperative router (decision 5) | the router swap of `deploy/engine_swap_perf.json`, filled from `bx --command ap-router-engines` by `scripts/lib/engine_swap_perf_gate.py --fill` | the coordinator's reading; then the T8 lane, a design of its cause for each cell the reading loses | open: every cell of the router swap is unfilled until that reading is taken |
 
 Debts of where the TLS and QUIC links read their material, left unassigned:
 

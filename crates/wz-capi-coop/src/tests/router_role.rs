@@ -780,30 +780,130 @@ fn a_face_with_no_room_holds_back_no_leg_to_another_face() {
     });
 }
 
-/// A build with the router role refuses a session that asks for more than one link to a peer,
-/// whose second link would join its face under the session's one lock, which the router's writes
-/// of a face's legs are not made under; one that asks for one opens, which is the control. Turned
-/// red by an open that takes the count (`CoopEngine::open`).
-#[cfg(feature = "transport-multilink")]
+/// The key C puts on for B to hear, over the face the hub's router holds to B.
+#[cfg(all(wz_face_joins, feature = "connectivity"))]
+const KEY_BACK: &str = "demo/back";
+
+/// A hub and B, each holding up to two links to a peer, and C: B dialled the hub twice, the
+/// second link joined the face of the first at both ends, and the hub's router holds B's face,
+/// the joined link beside it, and C's face. Answers the hub, B, C, the hub's port and where B's
+/// first link to it is dialled from.
+#[cfg(all(wz_face_joins, feature = "connectivity"))]
+fn joined_at_the_hub(
+    sim: &Sim,
+) -> (
+    HandedSession,
+    HandedSession,
+    HandedSession,
+    SocketAddr,
+    SocketAddr,
+) {
+    let holding = || Some(crate::SessionMaxLinks::new(2).expect("more than one link"));
+    let (hub, hub_at) = handed_hub(
+        sim,
+        sim.open_ip_on(
+            hub_host(),
+            CoopConfig {
+                max_links: holding(),
+                ..hub_config()
+            },
+        ),
+    );
+    let b = sim.open_handed(
+        host(3),
+        CoopConfig {
+            zid: config_zid(0xb2),
+            endpoints: vec![hub_at.clone()],
+            max_links: holding(),
+            ..client_config()
+        },
+    );
+    let c = client(sim, 4, 0xc3, &hub_at);
+    sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+    assert_eq!(hub.route_faces(), 2, "the router holds both faces");
+    let port: SocketAddr = hub_at
+        .trim_start_matches("tcp/")
+        .parse()
+        .expect("a stream endpoint");
+    let first = sim.dialled_from(host(3), port).expect("B dialled the hub");
+    b.attach_face(&hub_at)
+        .expect("B's second dial reaches the port");
+    sim.turns_until("B's second link to join at both ends", || {
+        hub.joined_links() == 1 && b.joined_links() == 1
+    });
+    assert_eq!(hub.faces_up(), 2, "the joined link is no face of its own");
+    (hub, b, c, port, first)
+}
+
+/// `from` puts `payload` on `key` until `at` holds it: the world turns between the puts, so the
+/// hub's router holds what each end declared by the time one is heard.
+#[cfg(all(wz_face_joins, feature = "connectivity"))]
+fn put_until_heard(sim: &Sim, from: &IpEngine, key: &str, at: &Heard, payload: &[u8]) {
+    sim.turns_until("the put to be heard", || {
+        put(from, key, payload);
+        heard(at).iter().any(|got| got == payload)
+    });
+}
+
+/// A peer's second link to a routing hub joins the face of its first at the hub, and what it
+/// carries is routed as that face's: B's first link lost, the hub's face to B goes on over the
+/// joined link, and B's put reaches C and C's put reaches B, routed both ways. That B's put
+/// reaches C while both links stand is the CONTROL. Turned red by a joined link the router does
+/// not read (`CoopEngine::hold_joined_in_router` handing the router nothing: C hears nothing
+/// once the first link is lost).
+#[cfg(all(wz_face_joins, feature = "connectivity"))]
 #[test]
-fn a_router_build_refuses_more_than_one_link_to_a_peer() {
+fn a_joined_link_is_routed_as_the_face_it_joined() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
-        let open = |max_links| {
-            sim.refusal_of(CoopConfig {
-                listen: vec![format!("tcp/{}:0", super::sim::SESSION_HOST)],
-                max_links,
-                ..client_config()
-            })
-        };
-        assert_eq!(open(None), None, "CONTROL: one link to a peer opens");
+        let (hub, b, c, _, first) = joined_at_the_hub(&sim);
+        let at_c = hearing(&c, KEY);
+        let at_b = hearing(&b, KEY_BACK);
+        sim.turns_to_rest();
+        put_until_heard(&sim, &b, KEY, &at_c, b"over-two-links");
+        sim.end_stream_at(first);
+        sim.turns_until("the hub and B to lose B's first link", || {
+            hub.carried_faces() == 1 && b.carried_faces() == 1
+        });
         assert_eq!(
-            open(Some(
-                crate::SessionMaxLinks::new(2).expect("more than one link")
-            )),
-            Some(crate::OpenError::RouterMultiLink),
-            "more than one link to a peer is refused"
+            (hub.faces_up(), hub.joined_links()),
+            (2, 1),
+            "the hub's face to B goes on over the joined link"
         );
+        put_until_heard(&sim, &b, KEY, &at_c, b"over-the-joined-link");
+        put_until_heard(&sim, &c, KEY_BACK, &at_b, b"back-over-the-joined-link");
+    });
+}
+
+/// The joined link lost, the hub's router lets go of it and routes on over the face's own link:
+/// the router holds the two faces, and B's put reaches C and C's put reaches B. Turned red by a
+/// loss that takes the face the link joined out of the router (the face's id let go of in
+/// `CoopEngine::hold_joined_in_router`: C hears nothing).
+#[cfg(all(wz_face_joins, feature = "connectivity"))]
+#[test]
+fn a_joined_link_lost_leaves_the_router_routing_over_the_face() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, b, c, port, _) = joined_at_the_hub(&sim);
+        let at_c = hearing(&c, KEY);
+        let at_b = hearing(&b, KEY_BACK);
+        sim.turns_to_rest();
+        let second = sim
+            .dialled_from(host(3), port)
+            .expect("B dialled the hub again");
+        sim.end_stream_at(second);
+        sim.turns_until("the hub and B to lose the joined link", || {
+            hub.joined_links() == 0 && b.joined_links() == 0
+        });
+        sim.turns_to_rest();
+        assert_eq!(
+            (hub.faces_up(), hub.carried_faces()),
+            (2, 0),
+            "the hub's face to B stands on its own link"
+        );
+        assert_eq!(hub.route_faces(), 2, "the router holds the two faces");
+        put_until_heard(&sim, &b, KEY, &at_c, b"over-the-first-link");
+        put_until_heard(&sim, &c, KEY_BACK, &at_b, b"back-over-the-first-link");
     });
 }
 

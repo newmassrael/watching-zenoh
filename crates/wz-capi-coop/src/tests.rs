@@ -4516,8 +4516,8 @@ fn the_peers_are_read_one_at_a_time_and_handed_on_with_the_session_free() {
 }
 
 /// An open asked for a place for the ABI's handle lends it from the session's arena, its last row:
-/// the place is aligned as a span starts, holds the layout, takes the arena two spans more than the
-/// same open without it, and is the program's to write; a handle aligned past a span is refused.
+/// the place is aligned as a span starts, holds the layout, takes the arena a table of one cell
+/// more than the same open without it, and is the program's to write; a handle aligned past a span is refused.
 #[test]
 fn an_open_asked_for_a_handle_lends_its_place_from_the_sessions_arena() {
     use crate::arena::{AllocatorMemory, ArenaPlan, ArenaRefused};
@@ -4526,8 +4526,6 @@ fn an_open_asked_for_a_handle_lends_its_place_from_the_sessions_arena() {
     #[cfg(not(wz_on_use))]
     use wz_session_core::bounded::Arena;
     use wz_session_core::bounded::ARENA_ALIGN;
-    #[cfg(not(wz_on_use))]
-    use wz_session_core::byte_cells::LentByteCells;
     use wz_session_core::policy::SessionPolicy;
 
     #[repr(C, align(8))]
@@ -4555,14 +4553,13 @@ fn an_open_asked_for_a_handle_lends_its_place_from_the_sessions_arena() {
     // Where the tables take their memory on use the place is an allocation of its own, and the
     // arena is the same with it or without it.
     #[cfg(not(wz_on_use))]
-    let place_rows = Arena::span(LentByteCells::FLAG_BYTES)
-        .and_then(|flag| Arena::span(layout.size()).map(|bytes| flag + bytes));
+    let place_rows = Arena::byte_cells_bytes(layout.size(), 1);
     #[cfg(wz_on_use)]
     let place_rows = Some(0);
     assert_eq!(
         Some(holding.arena_bytes()),
         place_rows.map(|rows| without.arena_bytes() + rows),
-        "the place is two spans of the arena, or none of it on use"
+        "the place is a table of one cell in the arena, or none of it on use"
     );
 
     let drive = Engine::into_drive(holding.clone());
@@ -6035,9 +6032,8 @@ mod user_password;
 // The public-key authentication a session's links run, and the peers it refuses.
 #[cfg(feature = "auth-pubkey")]
 mod rsa_identity;
-// The multilink extension a session's links run when it holds more than one link to a peer, which
-// a build with the router role refuses (`OpenError::RouterMultiLink`).
-#[cfg(all(feature = "transport-multilink", not(feature = "router")))]
+// The multilink extension a session's links run when it holds more than one link to a peer.
+#[cfg(feature = "transport-multilink")]
 mod multilink_offer;
 // A second link to a peer a face is up to, joining that face or refused.
 #[cfg(wz_face_joins)]
@@ -6340,11 +6336,7 @@ fn the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_lock
             target_has_atomic = "8",
             target_has_atomic = "64"
         ));
-    let face_joins = cfg!(all(
-        feature = "transport-multilink",
-        feature = "listen",
-        not(feature = "router")
-    ));
+    let face_joins = cfg!(all(feature = "transport-multilink", feature = "listen"));
     assert_eq!(cfg!(wz_face_joins), face_joins);
     let one_lock = cfg!(feature = "threads") && !face_locks;
     assert_eq!(cfg!(wz_one_lock), one_lock);

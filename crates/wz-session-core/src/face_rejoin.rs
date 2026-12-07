@@ -497,7 +497,6 @@ mod tests {
     use super::*;
     use crate::byte_cells::LentByteCells;
     use crate::chain_staging::LentStaging;
-    use core::cell::Cell;
     use core::ptr::NonNull;
     use std::vec::Vec;
 
@@ -507,31 +506,35 @@ mod tests {
     /// A face's buffers, two chains open at most, each in a buffer of [`CAP`] bytes.
     type Face = FaceRejoin<2, CAP, LentStaging<2, CAP>>;
 
-    /// A session's table of `N` chain buffers: its flags and its bytes, in the test's frame.
+    /// A session's table of `N` chain buffers: its record, the flags of at most a record's bytes
+    /// of buffers and its bytes, in the test's frame.
+    #[repr(C, align(4))]
     struct Table<const N: usize> {
-        flags: [Cell<bool>; N],
+        record: [u8; LentByteCells::RECORD_BYTES],
+        flags: [u8; LentByteCells::RECORD_BYTES],
         bytes: [[u8; CAP]; N],
     }
 
     impl<const N: usize> Table<N> {
         fn new() -> Self {
             Self {
-                flags: core::array::from_fn(|_| Cell::new(false)),
+                record: [0; LentByteCells::RECORD_BYTES],
+                flags: [0; LentByteCells::RECORD_BYTES],
                 bytes: [[0; CAP]; N],
             }
         }
 
+        /// The table laid over this memory, once: a second lay would free what the first lent.
         fn cells(&mut self) -> LentByteCells {
-            // SAFETY: N flags, each false, and N cells of CAP bytes, all in the test's frame,
-            // which outlives the table's handle and every buffer it lends.
-            unsafe {
-                LentByteCells::over(
-                    NonNull::from(&self.flags).cast::<Cell<bool>>(),
-                    NonNull::from(&mut self.bytes).cast::<u8>(),
-                    CAP,
-                    N,
+            const {
+                assert!(
+                    LentByteCells::head_bytes(N) <= 2 * LentByteCells::RECORD_BYTES,
+                    "the flags fit their field"
                 )
-            }
+            };
+            // SAFETY: a record, N zeroed flags and N zeroed cells of CAP bytes after it, aligned to a `u32`, all in
+            // the test's frame, which outlives the table's handle and every buffer it lends.
+            unsafe { LentByteCells::over(NonNull::from(&mut *self).cast::<u8>(), CAP, N) }
         }
     }
 

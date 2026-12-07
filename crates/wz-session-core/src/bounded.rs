@@ -72,7 +72,7 @@ use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 use core::ptr::NonNull;
 
-use crate::byte_cells::{CellFlag, CountedByteCells, LentByteCells, CELL_HEAD};
+use crate::byte_cells::{self, CellFlag, CountedByteCells, LentByteCells, CELL_HEAD};
 
 #[cfg(feature = "alloc")]
 use alloc::string::String;
@@ -4180,12 +4180,28 @@ impl<'a> TableLender<'a> {
         self.byte_cells_of(size, count)
     }
 
-    /// [`Self::byte_cells`] with flags of the form `F` ([`CellFlag`]).
+    /// [`Self::byte_cells`] with the hold of the form `F` ([`CellFlag`]).
     pub fn byte_cells_of<F: CellFlag>(&mut self, size: usize, count: usize) -> LentByteCells<F> {
-        let cells = self.cell_spans(size, count);
-        // SAFETY: `cell_spans` answered the spans `Arena::cell_spans` lent, or none of no cell,
-        // whose dangling places a table of no cell never reads.
-        unsafe { cells.table() }
+        // SAFETY: `cells_record` answers a record laid in the arena, whose memory outlives every
+        // copy of the table and every buffer it lends, or the record of no cell.
+        unsafe { LentByteCells::at_record(self.cells_record(size, count)) }
+    }
+
+    /// The record of a table of `count` cells of `size` bytes lent here, laid; the record of no
+    /// cell for a table of none, or once a table is refused, this one among them. Untyped and out
+    /// of line: every table of byte cells of every form of flag is lent through this one body.
+    #[inline(never)]
+    fn cells_record(&mut self, size: usize, count: usize) -> NonNull<u8> {
+        match self.zeroed_span(Arena::byte_cells_bytes(size, count)) {
+            Some(at) if count != 0 => {
+                // SAFETY: the span was lent here to this table alone, aligned to `ARENA_ALIGN` and
+                // zero, of a record, `count` flags and `count` cells of `size` bytes
+                // (`Arena::byte_cells_bytes`, which refuses a size or a count no record holds).
+                unsafe { byte_cells::lay_record(at, size, count) };
+                at
+            }
+            _ => byte_cells::no_cells(),
+        }
     }
 
     /// A counted table of `count` buffers of `size` bytes, each behind the head that counts its
@@ -4196,28 +4212,35 @@ impl<'a> TableLender<'a> {
         size: usize,
         count: usize,
     ) -> CountedByteCells<F> {
-        // A length past the address space is refused by the lend below, as any table too large.
-        let stride = CountedByteCells::<F>::stride_for(size).unwrap_or(usize::MAX);
-        let table = self.byte_cells_of::<F>(stride, count);
-        // SAFETY: the table was lent here for the counted table alone, and nothing else claims from
-        // it; its cells start on `ARENA_ALIGN`, a whole number of heads (asserted beside it), and
-        // are `stride` long, a whole number of heads; its memory is the arena's, held as long as
-        // any copy of a lent table and any buffer of it, which is what the counted table asks.
-        unsafe { CountedByteCells::within(table, size) }.unwrap_or(CountedByteCells::none())
+        let stride = CountedByteCells::<F>::stride_for(size);
+        match (
+            stride,
+            self.zeroed_span(Arena::counted_cells_bytes(size, count)),
+        ) {
+            // SAFETY: the span was lent here to the counted table alone, aligned to `ARENA_ALIGN`, a
+            // whole number of heads (asserted beside it), and holds `count` cells of `stride`
+            // bytes; its memory is the arena's, held as long as any copy of the table and any
+            // buffer of it.
+            (Some(stride), Some(at)) => {
+                unsafe { CountedByteCells::within(at, stride, count, size) }
+                    .unwrap_or(CountedByteCells::none())
+            }
+            _ => CountedByteCells::none(),
+        }
     }
 
-    /// The spans of a table of `count` buffers of `size` bytes, as [`Arena::cell_spans`] lends
-    /// them; none, of no cell, once a table is refused, this one among them. Untyped and out of
-    /// line, so every form of flag lends through one body.
+    /// A span of `bytes`, every byte zero, as [`Arena::lend_zeroed_span`] lends it; none once a
+    /// table is refused, this one among them. Untyped and out of line, so every table of cells of
+    /// every form of hold is lent through one body.
     #[inline(never)]
-    fn cell_spans(&mut self, size: usize, count: usize) -> CellSpans {
+    fn zeroed_span(&mut self, bytes: Option<usize>) -> Option<NonNull<u8>> {
         if self.refused.is_none() {
-            match self.arena.cell_spans(size, count) {
-                Some(cells) => return cells,
-                None => self.refused = Some(self.arena.cells_refusal(size, count)),
+            match self.arena.lend_zeroed_span(bytes) {
+                Ok(at) => return Some(at),
+                Err(why) => self.refused = Some(why),
             }
         }
-        CellSpans::NONE
+        None
     }
 
     /// The first refusal, if a table was refused.
@@ -4473,37 +4496,31 @@ impl Arena {
     }
 
     /// The bytes a table of `count` buffers of `size` bytes takes in an arena
-    /// ([`Self::lend_byte_cells`]): a span of their flags and a span of their bytes. `None` past
-    /// the address space.
+    /// ([`Self::lend_byte_cells`]): one span of its record, its cells' flags and its cells
+    /// ([`LentByteCells::head_bytes`]), and none for a table of no cell. `None` past the address
+    /// space, or for a size or a count a record does not hold.
     pub const fn byte_cells_bytes(size: usize, count: usize) -> Option<usize> {
-        match Self::byte_cells_spans(size, count) {
-            Some((flags, bytes)) => flags.checked_add(bytes),
-            None => None,
+        if count == 0 {
+            return Some(0);
         }
-    }
-
-    /// The two spans of a table of `count` buffers of `size` bytes: its flags', then its bytes'.
-    const fn byte_cells_spans(size: usize, count: usize) -> Option<(usize, usize)> {
-        let flags = match count.checked_mul(LentByteCells::FLAG_BYTES) {
-            Some(flags) => Self::span(flags),
+        if size > u32::MAX as usize || count >= u32::MAX as usize {
+            return None;
+        }
+        match size.checked_mul(count) {
+            Some(cells) => match cells.checked_add(LentByteCells::head_bytes(count)) {
+                Some(all) => Self::span(all),
+                None => None,
+            },
             None => None,
-        };
-        let bytes = match count.checked_mul(size) {
-            Some(bytes) => Self::span(bytes),
-            None => None,
-        };
-        match (flags, bytes) {
-            (Some(flags), Some(bytes)) => Some((flags, bytes)),
-            _ => None,
         }
     }
 
     /// Lend a table of `count` buffers of `size` bytes, every one free and its bytes zero: the
-    /// next span holds the flags that say which are lent, and the one after it their bytes. A
-    /// buffer a link claims from it is a [`ByteBuf`](crate::byte_cells::ByteBuf), as one of a
-    /// table the image declares is. An arena over zeroed memory ([`Self::over_zeroed`]) lends the
-    /// table as it lies, since a free flag and a zero byte are both all-zero; any other writes
-    /// them. Refused, taking nothing, past what is left.
+    /// next span holds the table's record and its cells after it. A buffer a link claims from it
+    /// is a [`ByteBuf`](crate::byte_cells::ByteBuf), as one of a table the image declares is. An
+    /// arena over zeroed memory ([`Self::over_zeroed`]) lends the cells as they lie, since zeroed
+    /// cells are every one free; any other writes them zero. Refused, taking nothing, past what is
+    /// left.
     ///
     /// The table's memory is this arena's: whoever owns the arena gives it back only once every
     /// copy of the table and every buffer claimed from it is gone, as it does for a lent table.
@@ -4516,11 +4533,14 @@ impl Arena {
     }
 
     /// The bytes a counted table of `count` buffers of `size` bytes takes of an arena
-    /// ([`Self::lend_counted_cells_of`]): a table of cells each a head and a buffer; `None` past the
-    /// address space.
+    /// ([`Self::lend_counted_cells_of`]): a span of cells each a head and a buffer, and nothing
+    /// beside them; `None` past the address space.
     pub const fn counted_cells_bytes(size: usize, count: usize) -> Option<usize> {
         match CountedByteCells::<Cell<bool>>::stride_for(size) {
-            Some(stride) => Self::byte_cells_bytes(stride, count),
+            Some(stride) => match stride.checked_mul(count) {
+                Some(bytes) => Self::span(bytes),
+                None => None,
+            },
             None => None,
         }
     }
@@ -4538,9 +4558,9 @@ impl Arena {
         lend.finish().map(|()| cells)
     }
 
-    /// [`Self::lend_byte_cells`] with flags of the form `F` ([`CellFlag`]): atomic ones for a
-    /// table whose buffers are given back on any thread. Every form lays its flag out in the same
-    /// byte, so the table takes the same spans.
+    /// [`Self::lend_byte_cells`] with the hold of the form `F` ([`CellFlag`]): an atomic one for
+    /// a table whose buffers are given back on any thread. Every form's hold is one byte of the
+    /// same record, so the table takes the same span.
     pub fn lend_byte_cells_of<F: CellFlag>(
         &mut self,
         size: usize,
@@ -4550,94 +4570,6 @@ impl Arena {
         let mut lend = TableLender::new(self);
         let cells = lend.byte_cells_of::<F>(size, count);
         lend.finish().map(|()| cells)
-    }
-
-    /// The untyped half of [`Self::lend_byte_cells_of`], written once, into the one body every
-    /// table of buffers of every form of flag is lent through (`TableLender::cell_spans`): the
-    /// next span holds `count` flags, each written zero, the byte of a free flag of every form,
-    /// and the one after it `count` buffers of `size` bytes, written zero. `None`, taking
-    /// nothing, past what is left, whose reason is made apart ([`Self::cells_refusal`]).
-    #[inline(always)]
-    fn cell_spans(&mut self, size: usize, count: usize) -> Option<CellSpans> {
-        // `lent` never passes `bytes`.
-        let left = self.bytes.wrapping_sub(self.lent);
-        let (flags, bytes) = Self::byte_cells_spans(size, count)
-            .filter(|(flags, bytes)| flags.checked_add(*bytes).is_some_and(|all| all <= left))?;
-        // SAFETY: both spans lie inside the arena past what it has lent, as `lent` only grows, so
-        // nothing else uses them. A flag is one byte with no alignment of its own and the bytes are
-        // bytes, so any address in the arena is aligned for them. Each flag byte and each buffer
-        // byte is zero before the table is made: written so here, or so already in a zeroed arena,
-        // whose bytes past what it lent are zero, which is a flag's `false` (`CellFlag` is
-        // `ZeroEmpty`).
-        let cells = unsafe {
-            let at = self.base.as_ptr().add(self.lent);
-            let data = at.add(flags);
-            if !self.zeroed {
-                core::ptr::write_bytes(at, 0, count.wrapping_mul(LentByteCells::FLAG_BYTES));
-                // `byte_cells_spans` answered, so the product does not overflow.
-                core::ptr::write_bytes(data, 0, count.wrapping_mul(size));
-            }
-            CellSpans {
-                taken: NonNull::new_unchecked(at),
-                bytes: NonNull::new_unchecked(data),
-                size,
-                count,
-            }
-        };
-        self.lent = self.lent.wrapping_add(flags).wrapping_add(bytes);
-        Some(cells)
-    }
-
-    /// Why [`Self::cell_spans`] lent no table of `count` buffers of `size` bytes: the bytes it
-    /// asked (`None` past the address space) are past those left. Out of line and cold, as no
-    /// lend its plan counted meets it.
-    #[cold]
-    #[inline(never)]
-    fn cells_refusal(&self, size: usize, count: usize) -> LendRefused {
-        LendRefused::Exhausted {
-            asked: Self::byte_cells_bytes(size, count),
-            left: self.bytes.wrapping_sub(self.lent),
-        }
-    }
-}
-
-/// The spans of a table of byte buffers, apart from the form of its flags: what the untyped half of
-/// a lend answers ([`Arena::cell_spans`]) and each form's shell makes its table of.
-#[derive(Clone, Copy)]
-struct CellSpans {
-    taken: NonNull<u8>,
-    bytes: NonNull<u8>,
-    size: usize,
-    count: usize,
-}
-
-impl CellSpans {
-    /// The spans of no cell, which a table made of them never reads.
-    const NONE: Self = Self {
-        taken: NonNull::dangling(),
-        bytes: NonNull::dangling(),
-        size: 0,
-        count: 0,
-    };
-
-    /// The table of the form `F` over these spans.
-    ///
-    /// # Safety
-    /// The spans are [`Self::NONE`], or were lent by [`Arena::cell_spans`] to this table alone:
-    /// `count` flag bytes, each zero, and `count` buffers of `size` bytes, each initialised, in
-    /// memory that outlives every copy of the table and every buffer it lends.
-    #[inline(always)]
-    unsafe fn table<F: CellFlag>(self) -> LentByteCells<F> {
-        const {
-            assert!(
-                core::mem::size_of::<F>() == core::mem::size_of::<Cell<bool>>()
-                    && core::mem::align_of::<F>() == 1,
-                "a table's flag is one byte with no alignment of its own"
-            )
-        };
-        // SAFETY: the caller's; a flag of every form is a `bool` in its byte, whose zero is
-        // `false`, the free flag `LentByteCells::over` asks for.
-        unsafe { LentByteCells::over(self.taken.cast::<F>(), self.bytes, self.size, self.count) }
     }
 }
 
@@ -5235,10 +5167,10 @@ mod tests {
         assert!(cells.claim().is_none());
     }
 
-    /// A table of byte buffers lent over memory that held other bytes, for each form of flag: its
-    /// flags are written free and its bytes zero, so each of its cells is claimed once and none past
-    /// its count; a lender that refused a table before lends it no cell. Turned red by a lend that
-    /// leaves the flags' span as it found it, or that answers a count other than the one asked.
+    /// A table of byte buffers lent over memory that held other bytes, for each form of hold: its
+    /// cells are written zero, so each of them is claimed once and none past its count; a lender
+    /// that refused a table before lends it no cell. Turned red by a lend that leaves the cells as
+    /// it found them, or that answers a count other than the one asked.
     #[test]
     fn a_table_of_buffers_lent_over_used_memory_claims_each_cell_once() {
         fn claims_each_cell_once<F: CellFlag>() {
@@ -5327,16 +5259,17 @@ mod tests {
         assert_eq!(arena.high_water(), 0);
     }
 
-    /// A table of byte buffers takes a span of flags and a span of bytes, which is what
+    /// A table of byte buffers takes one span of its record and its bytes, which is what
     /// `Arena::byte_cells_bytes` says it takes; its buffers are zero and apart; and a table past
     /// what is left, or past the address space, is refused and takes nothing.
     #[test]
     fn an_arena_lends_a_table_of_byte_buffers_and_refuses_one_past_what_is_left() {
         let asked = Arena::byte_cells_bytes(10, 3).expect("within the address space");
+        assert_eq!(Some(asked), Arena::span(LentByteCells::head_bytes(3) + 30));
         assert_eq!(
-            Some(asked),
-            Arena::span(3 * LentByteCells::FLAG_BYTES)
-                .and_then(|flags| Arena::span(30).map(|bytes| flags + bytes))
+            LentByteCells::head_bytes(3),
+            32,
+            "a record and three flags, rounded"
         );
         let mut arena = arena_of(asked + ARENA_ALIGN);
         let table = arena
@@ -5366,11 +5299,11 @@ mod tests {
         assert_eq!(arena.high_water(), asked, "a refused table takes nothing");
     }
 
-    /// A table of byte buffers lent from an arena over zeroed memory is lent as the memory lies,
-    /// written by nothing: a region marked with a byte that is not zero, handed to the arena as if
-    /// it were zeroed, keeps its mark after the lend. The CONTROL is the same lend from an arena
-    /// over memory not said to be zero, which writes the flags free and the bytes zero. Turned red
-    /// by a zeroed arena's lend that writes its table.
+    /// A table of byte buffers lent from an arena over zeroed memory has its cells lent as the
+    /// memory lies, its record alone written: a region marked with a byte that is not zero, handed
+    /// to the arena as if it were zeroed, keeps its mark past the record after the lend. The
+    /// CONTROL is the same lend from an arena over memory not said to be zero, which writes the
+    /// cells zero. Turned red by a zeroed arena's lend that writes its cells.
     #[test]
     fn a_zeroed_arena_lends_byte_buffers_without_writing_them() {
         const MARK: u8 = 0x5a;
@@ -5401,19 +5334,15 @@ mod tests {
             // SAFETY: the region's `asked` bytes, leaked, read after the lend.
             unsafe { core::slice::from_raw_parts(base.as_ptr(), asked) }.to_vec()
         };
+        let record = LentByteCells::RECORD_BYTES;
         assert!(
-            lent_over(true).iter().all(|byte| *byte == MARK),
-            "the zeroed arena's lend wrote its table"
+            lent_over(true)[record..].iter().all(|byte| *byte == MARK),
+            "the zeroed arena's lend wrote its cells"
         );
         let written = lent_over(false);
-        let flags = Arena::span(3 * LentByteCells::FLAG_BYTES).expect("a small span");
         assert!(
-            written[..3].iter().all(|byte| *byte == 0),
-            "CONTROL: flags free"
-        );
-        assert!(
-            written[flags..flags + 30].iter().all(|byte| *byte == 0),
-            "CONTROL: bytes zero"
+            written[record..record + 30].iter().all(|byte| *byte == 0),
+            "CONTROL: cells zero"
         );
     }
 
@@ -5463,8 +5392,8 @@ mod tests {
 
     /// A table lent from an arena over memory that is zero holds free buffers whose bytes are zero,
     /// with nothing written by the lend: every buffer is claimed once and the one past them is
-    /// refused. Turned red by a flag whose all-zero byte is not `false` (a table that reads as
-    /// all lent), or by a zeroed arena that lends a span it lent before.
+    /// refused. Turned red by a free list whose zeroed cells are not every cell free in order, or
+    /// by a zeroed arena that lends a span it lent before.
     #[test]
     fn a_zeroed_arena_lends_free_buffers_of_zero_bytes() {
         let asked = Arena::byte_cells_bytes(10, 3).expect("within the address space");
@@ -5496,7 +5425,7 @@ mod tests {
         while let Some(buffer) = atomic.claim() {
             atomics.push(buffer);
         }
-        assert_eq!(atomics.len(), 3, "every atomic flag free");
+        assert_eq!(atomics.len(), 3, "every cell of the atomic hold free");
     }
 
     /// Fill to `N`, then one more: refused with the value handed back on a policy
@@ -5997,6 +5926,29 @@ mod tests {
         assert_eq!(lend.finish(), Err(refused));
         assert_eq!((none.capacity(), after.capacity()), (0, 0));
         assert_eq!(arena.high_water(), 0, "a refused table takes nothing");
+    }
+
+    /// A table of short cells takes cells as short as asked, its flags beside its record; a table
+    /// of no cell takes no byte and lends none; a cell or a count no record holds is refused
+    /// naming no size. Turned red by a cell lent longer than asked, or a record taken for a table
+    /// of no cell.
+    #[test]
+    fn a_table_of_short_cells_takes_cells_as_asked_and_one_of_none_takes_nothing() {
+        assert_eq!(
+            Arena::byte_cells_bytes(1, 2),
+            Arena::span(LentByteCells::head_bytes(2) + 2)
+        );
+        assert_eq!(Arena::byte_cells_bytes(64, 0), Some(0));
+        assert_eq!(Arena::byte_cells_bytes(u32::MAX as usize + 1, 1), None);
+        let mut arena = arena_of(1 << 8);
+        let short = arena
+            .lend_byte_cells(1, 2)
+            .expect("the arena holds the table");
+        assert_eq!((short.size(), short.capacity()), (1, 2));
+        let lent = arena.high_water();
+        let none = arena.lend_byte_cells(64, 0).expect("a table of no cell");
+        assert_eq!(arena.high_water(), lent, "a table of no cell takes nothing");
+        assert!(none.claim().is_none());
     }
 
     /// A lender counts a table's bytes off the stride of its rows: rows of three bytes take the

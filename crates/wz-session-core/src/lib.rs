@@ -282,6 +282,10 @@ pub mod step_lend;
 // and moving it moves no bytes. Unconditional, like [`bounded`]: it needs no feature.
 pub mod byte_cells;
 
+// The one table of fixed chunks a pool of fixed blocks lays over its memory: a process's pools, a
+// session's arena, bytes a program lent. Unconditional, as `byte_cells` is: it allocates nothing.
+pub mod chunks;
+
 // R311gb (Track 2 no-alloc gating) — deploy-declared capacity
 // constants: the SSOT for the bounded backing sizes (`N`) the
 // registries pin onto [`bounded::BoundedVec`] / [`bounded::BoundedString`].

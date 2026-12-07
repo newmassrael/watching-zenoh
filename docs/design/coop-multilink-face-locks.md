@@ -65,11 +65,21 @@ target without the face's locks keeps the one-lock form, joins or not, where S1 
 unneeded (one lock holds every value) and are not built: a cfg of their own, joins in the form of
 the face's locks.
 
-**S4. Not here: the router.** A router build makes no joins and refuses `max_links` above one
-(`OpenError::RouterMultiLink`), because the router writes a face's legs through the faces' own
-places with nothing of the session held. Under S1 a join's sends are no longer the one lock's, so
-the reason that refusal gives no longer holds, but lifting it is a parity row of the router's (R8)
-and lands alone.
+**S4. The router.** A router build joins links as any build with `listen` does, and its open
+takes `max_links` above one. The router writes a face's legs through the face's own place with
+nothing of the session held; under S1 a joined link's bytes go only under that place, so those
+writes need nothing more. What the router is told of a join is upstream's: a transport adds the
+link to the one it holds (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+`async fn add_link(`) and routing is told nothing of it (`zenoh/src/net/primitives/demux.rs` @
+`fn new_link(&self, _link: Link) {}`). The joined row is handed to the router beside the face it
+joined (`RouterInbound::register_joined`, `CoopEngine::hold_joined_in_router`): what it reads is
+routed as the face's, a shared-memory slice it carries is acknowledged through its own session,
+and its reads wait on the face's gate, against which the router counts what the link fed it. The
+link leaving the face is let go of (`RouterInbound::deregister_joined`); a face whose own link
+went goes on over the joined one and stays held. Tests: `tests::router_role`,
+`a_joined_link_is_routed_as_the_face_it_joined` and
+`a_joined_link_lost_leaves_the_router_routing_over_the_face`; the join suites
+(`tests::multilink_offer`, `tests::multilink_join`) are built with the router role too.
 
 ## 4. Steps and what judges them
 

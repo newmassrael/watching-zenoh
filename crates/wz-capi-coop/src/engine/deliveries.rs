@@ -1000,7 +1000,10 @@ mod tests {
 
     /// A thread that delivers while the owner and every place beside it are held is kept in the
     /// list, known to deliver while it does and let go of once done. Turned red by a thread past
-    /// the places that is not known to deliver, which would deliver its callback's step again.
+    /// the places that is not known to deliver, which would deliver its callback's step again. A
+    /// build without a read team keeps no place, and its thread beside the owner is the one
+    /// `without_a_team_a_second_thread_is_kept_in_the_list` reads.
+    #[cfg(feature = "read-team")]
     #[test]
     fn a_thread_that_finds_every_place_held_is_kept_in_the_list() {
         let set = Deliveries::boxed();

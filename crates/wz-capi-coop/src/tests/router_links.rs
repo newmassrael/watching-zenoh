@@ -67,6 +67,7 @@ fn node_config(listen: &str) -> CoopConfig {
             south: wz_session_core::region_partition::SouthPartition::Auto,
             timestamping: wz_node_time::node_clock::TimestampingEnabled::default(),
             runtime_limits: wz_session_core::limits::RuntimeLimits::BUILD,
+            drop_future_timestamp: false,
         }),
         ..client_config()
     }

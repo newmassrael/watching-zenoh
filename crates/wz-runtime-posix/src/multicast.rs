@@ -783,15 +783,8 @@ type DestinationRule = ();
 #[cfg(feature = "host-multicast")]
 impl Destinations {
     /// Every datagram kept: the reader of sockets whose destinations are not read.
-    #[cfg(feature = "group-destinations")]
     pub fn unjudged() -> Self {
-        Self(wz_dgram_dest::Destinations::unjudged())
-    }
-
-    /// Every datagram kept, the one rule a build that reads no destination has.
-    #[cfg(not(feature = "group-destinations"))]
-    pub fn unjudged() -> Self {
-        Self(())
+        unjudged_destinations()
     }
 
     /// The datagrams sent to one of `kept` kept, and, with `interface`, only those that arrived on
@@ -809,6 +802,18 @@ impl Destinations {
     pub(crate) fn keeps(&self, arrival: &Arrival) -> bool {
         self.0.keeps(arrival)
     }
+}
+
+/// [`Destinations::unjudged`] where the destinations are read: the rule that keeps every datagram.
+#[cfg(feature = "group-destinations")]
+fn unjudged_destinations() -> Destinations {
+    Destinations(wz_dgram_dest::Destinations::unjudged())
+}
+
+/// [`Destinations::unjudged`] where no destination is read: no rule to hold, every datagram kept.
+#[cfg(all(feature = "host-multicast", not(feature = "group-destinations")))]
+fn unjudged_destinations() -> Destinations {
+    Destinations(())
 }
 
 /// What a group link's reader keeps of the datagrams its joined socket reads, and how many it
