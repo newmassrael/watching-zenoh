@@ -118,6 +118,10 @@ const SITES_VARIABLE: &str = "WZ_NO_HEAP_SITES";
 /// that stops in one stage is run again alone; with it set the reading is not printed, as the other
 /// stages' families are not counted.
 const STAGE_VARIABLE: &str = "WZ_NO_HEAP_STAGE";
+
+/// The variable that asks for each stage run to be opened and closed that many times with no round
+/// counted, so an open that fails now and then is run until it does.
+const OPENS_VARIABLE: &str = "WZ_NO_HEAP_OPENS";
 /// The prefix of a line that says where a round's allocations are made; the gate reads none.
 const SITE_PREFIX: &str = "no-heap-site:";
 /// No round's counted rounds are running.
@@ -5545,6 +5549,9 @@ fn allocations_after_open_are_counted_per_operation_family() {
     count_panics();
     mark_calling_thread();
     let only = std::env::var(STAGE_VARIABLE).ok();
+    let opens: Option<u32> = std::env::var(OPENS_VARIABLE)
+        .ok()
+        .map(|opens| opens.parse().expect("the number of opens is a count"));
     let (seen, balanced, dropped) = unsafe {
         let mut seen: Vec<(Round, Vec<Seen>, u64)> = Vec::new();
         let (mut balanced, mut dropped) = (true, true);
@@ -5560,6 +5567,18 @@ fn allocations_after_open_are_counted_per_operation_family() {
                 .filter(|round| round.built() && round.stage() == stage)
                 .collect();
             if rounds.is_empty() {
+                continue;
+            }
+            if let Some(opens) = opens {
+                for open in 0..opens {
+                    eprintln!("c1nh: {stage:?} open {open} of {opens}");
+                    let Some(stage_open) = stage.open() else {
+                        break;
+                    };
+                    let (closures, transports) = stage_open.close();
+                    balanced &= closures;
+                    dropped &= transports;
+                }
                 continue;
             }
             // A line before and after each step, so a run that stops names the step it stopped in;
@@ -5587,7 +5606,7 @@ fn allocations_after_open_are_counted_per_operation_family() {
     assert!(dropped, "both transports are let go");
     assert_eq!(PANICS.load(Ordering::SeqCst), 0, "a thread panicked");
 
-    if only.is_some() {
+    if only.is_some() || opens.is_some() {
         return;
     }
 
