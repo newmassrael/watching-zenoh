@@ -2381,11 +2381,11 @@
 # every other test of the crate is written against pico's default build NOT doing.
 # `--test=local_delivery` covers that target by construction. Here with the option
 # fields that name each entity's locality.
-"wz-capi-pico:--test=local_delivery:36f6ba98" = "wz-capi-pico|hook|--test=local_delivery|"
-"wz-capi-pico:--test=local_delivery:36f6ba98 config-policy" = ""
-"wz-capi-pico:--test=local_delivery:36f6ba98 locality-options-query" = ""
-"wz-capi-pico:--test=local_delivery:36f6ba98 locality-options-sub" = ""
-"wz-capi-pico:--test=local_delivery:36f6ba98 object-pool" = ""
+"wz-capi-pico:--test=local_delivery:993993b7" = "wz-capi-pico|hook|--test=local_delivery|"
+"wz-capi-pico:--test=local_delivery:993993b7 config-policy" = ""
+"wz-capi-pico:--test=local_delivery:993993b7 locality-options-query" = ""
+"wz-capi-pico:--test=local_delivery:993993b7 locality-options-sub" = ""
+"wz-capi-pico:--test=local_delivery:993993b7 object-pool" = ""
 
 # The same delivery with upstream's default layout, under its policies on and off.
 "wz-capi-pico:--test=local_delivery:b32d534d" = "wz-capi-pico|hook|--test=local_delivery|"
