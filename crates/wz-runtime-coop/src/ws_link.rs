@@ -19,8 +19,9 @@ use core::cell::{Cell, RefCell};
 use wz_session_core::entropy::EntropyUnavailable;
 use wz_session_core::link::{LinkEnds, LinkKind};
 use wz_session_core::ws_link::{
-    apply_mask, read_head, write_head, HeadRead, MaskKeys, CLOSE_NORMAL, MAX_CONTROL_PAYLOAD,
-    MAX_HEAD_LEN, OP_BINARY, OP_CLOSE, OP_CONTINUATION, OP_PING, OP_PONG,
+    apply_mask, read_head, read_response, write_head, HeadRead, MaskKeys, UpgradeRead,
+    CLOSE_NORMAL, KEY_LEN, MAX_CONTROL_PAYLOAD, MAX_HEAD_LEN, OP_BINARY, OP_CLOSE, OP_CONTINUATION,
+    OP_PING, OP_PONG,
 };
 
 use crate::erased_socket::SocketFault;
@@ -65,6 +66,10 @@ pub struct WsFraming {
     kept: Cell<Option<Front>>,
     /// A Pong or a Close the link owes the peer.
     control: RefCell<Control>,
+    /// The key of the opening request a client's link wrote and awaits the server's answer to,
+    /// before which the link writes nothing of its own; `None` once the server upgraded the
+    /// connection, and on a link whose maker read the answer itself.
+    opening: Cell<Option<[u8; KEY_LEN]>>,
 }
 
 impl WsFraming {
@@ -77,6 +82,7 @@ impl WsFraming {
                 len: 0,
                 from: 0,
             }),
+            opening: Cell::new(None),
         }
     }
 
@@ -88,6 +94,38 @@ impl WsFraming {
     /// The framing of the end that accepted the connection.
     pub fn server() -> Self {
         Self::with_keys(None)
+    }
+
+    /// The framing of the end that opened the connection and wrote its opening request with
+    /// `key`, whose link reads the server's answer before any frame, on the session's turns:
+    /// until the answer upgraded the connection, the link writes nothing it is handed, and an
+    /// answer that refuses the upgrade ends it.
+    pub fn client_awaiting(keys: MaskKeys, key: [u8; KEY_LEN]) -> Self {
+        let framing = Self::client(keys);
+        framing.opening.set(Some(key));
+        framing
+    }
+
+    /// Whether the link still awaits the server's answer to its opening request
+    /// ([`Self::client_awaiting`]).
+    pub(crate) fn opening(&self) -> bool {
+        self.opening.get().is_some()
+    }
+
+    /// Read the server's answer at the front of `held`, the bytes the link read so far: once it
+    /// upgraded the connection, the length of its head, and the link no longer awaits it; `Err`
+    /// for an answer that refuses the upgrade; `None` while it has not all arrived, and on a link
+    /// that awaits no answer.
+    pub(crate) fn open(&self, held: &[u8]) -> Option<Result<usize, ()>> {
+        let key = self.opening.get()?;
+        match read_response(held, &key) {
+            UpgradeRead::Partial => None,
+            UpgradeRead::Upgraded { head_len } => {
+                self.opening.set(None);
+                Some(Ok(head_len))
+            }
+            UpgradeRead::Refused => Some(Err(())),
+        }
     }
 
     /// The key the next frame this end writes is masked with: a client's next key, none on a

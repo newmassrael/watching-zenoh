@@ -3664,8 +3664,8 @@
 "wz-runtime-coop:vsock:e9a5fd35 vsock" = ""
 
 # The WebSocket links of the slot profile (`ws` with `session-slot`, `ws_link::slot::`): a dial
-# that waits for the upgrade, refuses a server that will not give it, and claims nothing for an
-# end it cannot reach; an acceptor whose full handshake table leaves the next connection on the
+# that returns at once and whose link reads the upgrade on its turns, ends on a server that will
+# not give it, and claims nothing for an end it cannot reach; an acceptor whose full handshake table leaves the next connection on the
 # port, and lets go of a handshake that runs out of time. The slot row above with the feature.
 "wz-runtime-coop:ws_link::slot:::f957ffbd" = "wz-runtime-coop|hook|ws_link::slot::|"
 "wz-runtime-coop:ws_link::slot:::f957ffbd alloc" = ""

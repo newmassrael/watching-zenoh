@@ -941,6 +941,27 @@ impl StreamFraming {
         matches!(self, Self::LengthPrefix)
     }
 
+    /// Whether the link awaits the answer to the opening request its end wrote, before which it
+    /// writes nothing of its own (a WebSocket client's, `crate::ws_link::WsFraming::opening`).
+    #[inline(always)]
+    fn opening(&self) -> bool {
+        #[cfg(feature = "ws")]
+        if let Self::Ws(ws) = self {
+            return ws.opening();
+        }
+        false
+    }
+
+    /// Read the answer to the opening request at the front of `held`, the bytes the link read so
+    /// far (`crate::ws_link::WsFraming::open`); `None` on a framing that awaits none.
+    #[cfg(feature = "ws")]
+    fn open(&self, held: &[u8]) -> Option<Result<usize, ()>> {
+        match self {
+            Self::Ws(ws) => ws.open(held),
+            _ => None,
+        }
+    }
+
     /// Read the unit at the front of `held`, the bytes a buffer of `capacity` bytes read. With
     /// `consume` the unit is the receive's to hand over, and the framing may change its bytes
     /// where they lie (unmask them, join the parts of a message); without it the receive only asks
@@ -1923,6 +1944,13 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         };
         let mut start = self.rx.spent.get();
         let mut held = self.rx.held.get();
+        // A link whose end awaits the answer to its opening request reads it first, where its
+        // frames will lie; nothing is handed over until it upgraded the connection.
+        #[cfg(feature = "ws")]
+        if self.framing.opening() && !self.open(bytes, &mut held) {
+            self.rx.held.set(held);
+            return false;
+        }
         // Once a batch is lent, the front is read once more and only to say what lies behind it
         // for the next receive (`behind`): one reading of the front serves both. The part of a
         // batch the last receive found there is what a reading would find again, nothing having
@@ -2053,6 +2081,56 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         lent
     }
 
+    /// Read the answer to the opening request the framing awaits into `bytes`, the receive buffer,
+    /// behind the `held` bytes read before, without waiting: `true` once it upgraded the
+    /// connection, what followed its head moved to the front and counted in `held`, and what the
+    /// link owes written behind it. An answer that refuses the upgrade or does not fit the buffer,
+    /// and a stream that ended or failed, end the link. Nothing was spent before the answer, so it
+    /// lies at the front, and a read posted into the room behind it is handed the same room again.
+    #[cfg(feature = "ws")]
+    #[inline(never)]
+    fn open(&self, bytes: &mut [u8], held: &mut usize) -> bool {
+        loop {
+            match self.framing.open(bytes.get(..*held).unwrap_or_default()) {
+                Some(Ok(head_len)) => {
+                    if let Some(answered) = bytes.get_mut(..*held) {
+                        if head_len <= answered.len() {
+                            answered.copy_within(head_len.., 0);
+                        }
+                    }
+                    *held = held.saturating_sub(head_len);
+                    if let Some(tx) = self.tx.try_hold() {
+                        self.write_owed(&tx);
+                    }
+                    return true;
+                }
+                Some(Err(())) => {
+                    self.end(LostCause::PeerClosed);
+                    return false;
+                }
+                None => {}
+            }
+            let room = bytes.get_mut(*held..).unwrap_or_default();
+            if room.is_empty() {
+                self.end(LostCause::PeerClosed);
+                return false;
+            }
+            match self.read_room(room) {
+                Ok(Some(0)) => {
+                    self.end(LostCause::PeerClosed);
+                    return false;
+                }
+                Ok(Some(n)) => *held = held.saturating_add(n),
+                Ok(None) => return false,
+                Err(e) => {
+                    self.error.set(e);
+                    self.end(e.cause());
+                    return false;
+                }
+            }
+        }
+    }
+
     /// The unit at the front of what the buffer holds from `start` to `held`, as the framing reads
     /// it ([`StreamFraming::front`], `consume` as there). `start` and `held` are places of the
     /// buffer, `start` the earlier, and a batch it answers lies whole between them, so the sums the
@@ -2143,9 +2221,10 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     /// Whether a write to the stream returns without waiting for it: always for a stream that
     /// writes without waiting ([`StreamSocket::WRITES_NOW`]), and for one that does not only while
     /// it says it has room now. A write is made under the holds a send is made under, so one that
-    /// could wait for the peer is left owed for the next step instead.
+    /// could wait for the peer is left owed for the next step instead. Never while the link awaits
+    /// the answer to its opening request: what it is handed is owed until the answer upgrades it.
     fn may_write(&self) -> bool {
-        self.socket.writes_now() || self.socket.wait_writable(0).0
+        !self.framing.opening() && (self.socket.writes_now() || self.socket.wait_writable(0).0)
     }
 
     /// Write the framing's own units, once no frame is owed before them: `true` once nothing
@@ -2682,7 +2761,8 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         // here. A link that still owes the stream waits its
         // tick for room instead of for input, and writes on when it has some.
         if self.lost.get().is_none() && !self.input_held() && !self.owner_waits_input() {
-            if !self.owes() {
+            // A link that awaits its opening answer writes nothing until it arrives.
+            if !self.owes() || self.framing.opening() {
                 self.socket.wait_readable(SERVICE_WAIT_MS);
             } else if self.socket.wait_writable(SERVICE_WAIT_US).0 {
                 if let Some(tx) = self.tx.try_hold() {
@@ -2706,12 +2786,18 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         self.rx.buf.try_borrow().is_ok_and(|buf| buf.starved())
     }
 
+    // A link that awaits the answer to its opening request writes nothing whatever room the
+    // stream has, so what it owes is no reason to wait for room: a wait on room would end at
+    // once, and again, until the answer its receive reads (`Self::open`) arrived.
     pub(crate) fn owes_write(&self) -> bool {
-        self.owes()
+        !self.framing.opening() && self.owes()
     }
 
     // A send half another holder has is that holder's to tell of as it lets go.
     pub(crate) fn owes_write_if_free(&self) -> Option<bool> {
+        if self.framing.opening() {
+            return Some(false);
+        }
         self.tx.try_hold().map(|tx| self.owes_held(&tx))
     }
 
