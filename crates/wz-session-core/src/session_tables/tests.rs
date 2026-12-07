@@ -274,8 +274,6 @@ fn reached(tables: &Tables, key: &str, local: bool) -> Vec<u32> {
 #[derive(Default)]
 struct Peers {
     declares: Cell<bool>,
-    /// What an ask by inclusion answers ([`PeerDeclarations::declares_including`]).
-    includes: Cell<bool>,
     /// The one node whose face declared, by the one byte of its identity: what an ask of one
     /// node's face answers by; `None` for no node's.
     declared_by: Cell<Option<u8>>,
@@ -287,11 +285,6 @@ impl PeerDeclarations for Peers {
     fn declares(&self, _plane: Plane, _key: &str) -> bool {
         self.asked.set(self.asked.get() + 1);
         self.declares.get()
-    }
-
-    fn declares_including(&self, _plane: Plane, _key: &str) -> bool {
-        self.asked.set(self.asked.get() + 1);
-        self.includes.get()
     }
 
     fn declares_at(&self, _plane: Plane, _key: &str, node: &[u8]) -> bool {
@@ -6886,45 +6879,6 @@ fn a_write_filters_row_takes_over_the_hold_its_caller_hands() {
     );
 }
 
-/// A listener declared on a key by inclusion reads the peers as zenoh's matching status does
-/// (`PeerDeclarations::declares_including`), and one declared as its filter would count, like an
-/// entity's filter on the same key, as a query is routed (`PeerDeclarations::declares`): with peers
-/// that reach the key and include it nowhere, the plain listener's filter is open and the including
-/// one's is not, and the other way round. Turned red by `write_filter_row_open` asking every key
-/// listener's peers by one rule, or by `declare_including_matching_listener_on` declaring a
-/// listener by reach.
-#[cfg(feature = "key-matching-listener")]
-#[test]
-fn a_listener_on_a_key_by_inclusion_reads_the_peers_by_inclusion_and_a_plain_one_by_reach() {
-    let plane = Plane::Queryables {
-        complete_required: false,
-    };
-    let mut tables = Tables::new();
-    let own_filter =
-        |tables: &Tables, listener| tables.matching_listeners().get(listener).unwrap().filter();
-    let including = tables
-        .declare_including_matching_listener_on(plane, "m/**", false, 6)
-        .unwrap();
-    let including = own_filter(&tables, including.handle);
-    let plain = tables
-        .declare_matching_listener_on(plane, "m/**", false, 7)
-        .unwrap();
-    let plain = own_filter(&tables, plain.handle);
-    let peers = Peers::default();
-    peers.declares.set(true);
-    assert_eq!(tables.write_filter_open(plain, &peers), Some(true));
-    assert_eq!(
-        tables.write_filter_open(including, &peers),
-        Some(false),
-        "a peer's queryable that reaches the key and does not include it"
-    );
-    peers.declares.set(false);
-    peers.includes.set(true);
-    peers.written.set(1);
-    assert_eq!(tables.write_filter_open(plain, &peers), Some(false));
-    assert_eq!(tables.write_filter_open(including, &peers), Some(true));
-}
-
 /// A listener declared on a key opens an Interest of its own on the key whole, apart from a filter
 /// on the same key and kind, and its undeclaration hands back that Interest's Final; it is told
 /// its changes as one on a filter is, the session's own subscriber's where the build carries them
@@ -7927,13 +7881,7 @@ fn plane_bounds_of_zero_bind_nothing_and_bounds_of_rows_bind_each_plane() {
     );
     #[cfg(feature = "key-matching-listener")]
     assert_eq!(
-        unbound.of_filter(
-            Plane::Subscribers,
-            FilterOwner::KeyListener {
-                peers: true,
-                including: false,
-            }
-        ),
+        unbound.of_filter(Plane::Subscribers, FilterOwner::KeyListener { peers: true }),
         usize::MAX
     );
     let rows = TableRows {
@@ -7955,13 +7903,7 @@ fn plane_bounds_of_zero_bind_nothing_and_bounds_of_rows_bind_each_plane() {
     );
     #[cfg(feature = "key-matching-listener")]
     assert_eq!(
-        bound.of_filter(
-            Plane::Subscribers,
-            FilterOwner::KeyListener {
-                peers: true,
-                including: false,
-            }
-        ),
+        bound.of_filter(Plane::Subscribers, FilterOwner::KeyListener { peers: true }),
         1
     );
 }

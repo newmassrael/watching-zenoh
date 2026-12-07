@@ -817,12 +817,6 @@ pub trait PeerDeclarations {
     /// Whether any face's peer declared an entity `plane` counts on a key that reaches `key`.
     fn declares(&self, plane: Plane, key: &str) -> bool;
 
-    /// [`Self::declares`] by zenoh's matching status: a queryable a peer declared counts only
-    /// where its key includes `key`, complete or not (`zenoh/src/net/routing/hat/broker/queries.rs`
-    /// @ `ke.includes(key_expr)`), where [`Self::declares`] counts one whose key reaches it, as a
-    /// query is routed. A subscriber counts as there.
-    fn declares_including(&self, plane: Plane, key: &str) -> bool;
-
     /// [`Self::declares`] of the faces whose peer is the node `node` names alone, compared as
     /// [`crate::peer_target::names_node`] compares a node: what a write filter addressed to one
     /// node counts (`SessionTables::address_write_filter`). `false` where no face's peer is
@@ -840,10 +834,6 @@ pub struct NoPeers;
 
 impl PeerDeclarations for NoPeers {
     fn declares(&self, _plane: Plane, _key: &str) -> bool {
-        false
-    }
-
-    fn declares_including(&self, _plane: Plane, _key: &str) -> bool {
         false
     }
 
@@ -1772,11 +1762,9 @@ enum FilterOwner {
     Entity,
     /// A matching listener declared on a key, with no entity's filter to judge through: one that
     /// counts what the peers declare (`peers`), or the session's own entities alone, which asks
-    /// the peers nothing. One `including` counts a peer's queryable by the inclusion of the key,
-    /// as zenoh's matching status does ([`PeerDeclarations::declares_including`]), and one that
-    /// is not as its filter would ([`PeerDeclarations::declares`]).
+    /// the peers nothing.
     #[cfg(feature = "key-matching-listener")]
-    KeyListener { peers: bool, including: bool },
+    KeyListener { peers: bool },
     /// An aggregate of the session's `aggregation/publishers`: the one Interest the publishers it
     /// includes share, whose filters ask none of their own, and whose own verdict nothing reads.
     #[cfg(feature = "declaration-aggregation")]
@@ -5685,21 +5673,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         count_local: bool,
         callback: F::Matching,
     ) -> Result<Watching<kind::MatchingListener>, Refused<F::Matching>> {
-        self.declare_key_listener(plane, key, count_local, (true, false), callback)
-    }
-
-    /// [`Self::declare_matching_listener_on`] that reads the peers as zenoh's matching status
-    /// reads them: a queryable a peer declared counts only where its key includes `key`
-    /// (`zenoh/src/net/routing/hat/broker/queries.rs` @ `ke.includes(key_expr)`).
-    #[cfg(feature = "key-matching-listener")]
-    pub fn declare_including_matching_listener_on(
-        &mut self,
-        plane: Plane,
-        key: &str,
-        count_local: bool,
-        callback: F::Matching,
-    ) -> Result<Watching<kind::MatchingListener>, Refused<F::Matching>> {
-        self.declare_key_listener(plane, key, count_local, (true, true), callback)
+        self.declare_key_listener(plane, key, count_local, true, callback)
     }
 
     /// Declare a matching listener of what `plane` counts on `key` among the session's own
@@ -5718,19 +5692,18 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         count_local: bool,
         callback: F::Matching,
     ) -> Result<Watching<kind::MatchingListener>, Refused<F::Matching>> {
-        self.declare_key_listener(plane, key, count_local, (false, false), callback)
+        self.declare_key_listener(plane, key, count_local, false, callback)
     }
 
-    /// The body of the listeners on a key: one that counts the peers (`peers`, the first of
-    /// `counted`) asks them by an Interest of its own, by inclusion where the second says so
-    /// ([`FilterOwner::KeyListener`]); one that does not asks nothing.
+    /// The body of both listeners on a key: one that counts the peers (`peers`) asks them by an
+    /// Interest of its own; one that does not asks nothing.
     #[cfg(feature = "key-matching-listener")]
     fn declare_key_listener(
         &mut self,
         plane: Plane,
         key: &str,
         count_local: bool,
-        (peers, including): (bool, bool),
+        peers: bool,
         callback: F::Matching,
     ) -> Result<Watching<kind::MatchingListener>, Refused<F::Matching>> {
         if !self.subscriber_kind_has_room(ListenerKind::Matching, false)
@@ -5744,7 +5717,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             count_local,
             peers.then(|| InterestName::whole(key)),
             None,
-            FilterOwner::KeyListener { peers, including },
+            FilterOwner::KeyListener { peers },
         ) {
             Ok(filter) => filter,
             Err(why) => return Err(Refused::new(why, callback)),
@@ -5925,24 +5898,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             node.is_none() && row.count_local.get() && tables.local_declares(row.plane, key)
         };
         // A listener on a key reads what zenoh's matching status reads: the session's own
-        // entities whatever their origin, and the peers' only where it counts them, by the rule
-        // it was declared with.
+        // entities whatever their origin, and the peers' only where it counts them.
         #[cfg(feature = "key-matching-listener")]
-        let (local, asks_peers, including) = match row.owner {
-            FilterOwner::KeyListener {
-                peers: counted,
-                including,
-            } => (
+        let (local, asks_peers) = match row.owner {
+            FilterOwner::KeyListener { peers: counted } => (
                 row.count_local.get() && self.local_matches(row.plane, key),
                 counted,
-                including,
             ),
-            FilterOwner::Entity => (entity_local(self), true, false),
+            FilterOwner::Entity => (entity_local(self), true),
             #[cfg(feature = "declaration-aggregation")]
-            FilterOwner::Aggregate => (false, true, false),
+            FilterOwner::Aggregate => (false, true),
         };
         #[cfg(not(feature = "key-matching-listener"))]
-        let (local, asks_peers, including) = (entity_local(self), true, false);
+        let (local, asks_peers) = (entity_local(self), true);
         if local {
             return true;
         }
@@ -5955,7 +5923,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             _ => {
                 let verdict = match &node {
                     Some(node) => peers.declares_at(row.plane, key, node.as_slice()),
-                    None if including => peers.declares_including(row.plane, key),
                     None => peers.declares(row.plane, key),
                 };
                 row.verdict.set(Some((written, verdict)));
