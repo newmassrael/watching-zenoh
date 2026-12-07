@@ -221,8 +221,9 @@ pub trait Storage: 'static {
     /// The two columns of a [`SlotMap`](crate::slot_map::SlotMap) of this policy, of at most `N`
     /// rows of `T`, in which a row stays where it was put while it stands: the policy's own
     /// sequences ([`OwnSlots`](crate::slot_map::OwnSlots)), the rows' one in chunks that are only
-    /// ever added on the growable policy (`Chunked`); on the lent and the region policies the
-    /// count of slots made and the spans of its two columns
+    /// ever added on the growable policy (`Chunked`, or a column no value has in a build that
+    /// refuses that policy's tables, `heap-tables-refused`); on the lent and the region policies
+    /// the count of slots made and the spans of its two columns
     /// ([`SpanSlots`](crate::slot_map::SpanSlots)), whose rows the table's set lends it for each
     /// operation ([`Self::Lend`]).
     type SlotColumns<T, const N: usize>: crate::slot_map::SlotColumns<
@@ -867,8 +868,12 @@ impl Storage for Heap {
     const TAKEN: Taken = Taken::AsItGrows;
     type Scratch = Heap;
     type Seq<T, const N: usize> = Vec<T>;
+    #[cfg(not(feature = "heap-tables-refused"))]
     type SlotColumns<T, const N: usize> =
         crate::slot_map::OwnSlots<T, N, Heap, crate::slot_map::Chunked<Option<T>>>;
+    #[cfg(feature = "heap-tables-refused")]
+    type SlotColumns<T, const N: usize> =
+        crate::slot_map::OwnSlots<T, N, Heap, crate::slot_map::HeapRowsRefused<Option<T>>>;
     type VecColumn<T, const N: usize> = BoundedVec<T, N, Heap>;
     type Lend<R> = ();
     const ROWS_LENT_BY_SET: bool = false;

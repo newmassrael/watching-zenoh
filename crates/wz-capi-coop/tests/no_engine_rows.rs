@@ -18,8 +18,7 @@ use wz_capi_coop::arena::{
 };
 use wz_capi_coop::open_source::OpenSource;
 use wz_capi_coop::{CoopConfig, CoopEngine, EngineHold, OpenKeyIds};
-use wz_runtime_posix::stream::PosixTcpDial;
-use wz_runtime_posix::{PosixClock, PosixEntropy};
+use wz_runtime_posix::host;
 use wz_session_core::caps;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::SessionPolicy;
@@ -31,8 +30,8 @@ const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
 
 /// The host's links, counted as the engine's sessions count the parts of a link, read as the one
 /// type the engine composes of them and waited for by their owner, as the engine opens over them.
-type PosixLinks = <wz_runtime_posix::links::PosixLinks<wz_capi_coop::LinkCount> as wz_capi_coop::ComposedLinks>::Closed;
-type Engine = CoopEngine<PosixLinks, PosixClock>;
+type HostLinks = <host::Links<wz_capi_coop::LinkCount> as wz_capi_coop::ComposedLinks>::Closed;
+type Engine = CoopEngine<HostLinks, host::Clock>;
 
 /// The arenas the allocator gave and was not given back.
 static OUT: AtomicUsize = AtomicUsize::new(0);
@@ -98,6 +97,7 @@ fn config() -> CoopConfig {
         traffic_policy: None,
         shared_memory: None,
         scout_answer: None,
+        sample_judge: None,
     }
 }
 
@@ -106,12 +106,12 @@ fn assembled(region: &'static OpenRegion) -> EngineHold<Engine> {
     config
         .open_with(|input| {
             Engine::assemble(
-                wz_runtime_posix::links::PosixLinks::new(LOOPBACK, PosixTcpDial::DEFAULT)
+                host::Links::new(LOOPBACK, host::TcpDial::DEFAULT)
                     .counted_by::<wz_capi_coop::LinkCount>()
                     .waited_by_owner()
                     .closed(),
-                PosixClock,
-                PosixEntropy,
+                host::Clock,
+                host::Entropy,
                 input,
                 SessionPolicy::defaults(),
                 OpenKeyIds::none(),

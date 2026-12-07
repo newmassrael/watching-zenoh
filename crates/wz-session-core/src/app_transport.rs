@@ -40,8 +40,8 @@ use core::task::Waker;
 
 pub use crate::app_link_table::DriveRefused;
 use crate::app_link_table::{
-    AppLinkKind, AppLinkTable, Due, Effects, InboundRefusal, LinkHandle, LinkInterest,
-    ProgramEvent, ProgramOpen, ProgramSend,
+    AppLinkKind, AppLinkTable, DatagramFacts, DatagramMeta, Due, Effects, InboundRefusal,
+    LinkHandle, LinkInterest, ProgramEvent, ProgramOpen, ProgramSend,
 };
 use crate::limit_binding::Quota;
 #[cfg(target_has_atomic = "ptr")]
@@ -193,6 +193,18 @@ impl AppTransport {
         self.with(AppLinkTable::take_sends_not_made)
     }
 
+    /// What the program hands with every group datagram of this transport
+    /// ([`AppLinkTable::state_datagram_facts`]).
+    pub fn datagram_facts(&self) -> DatagramFacts {
+        self.with(|table| table.datagram_facts())
+    }
+
+    /// The group datagrams handed with a destination no open group link kept, dropped since the
+    /// last take ([`AppLinkTable::take_datagrams_for_no_link`]).
+    pub fn take_datagrams_for_no_link(&self) -> u32 {
+        self.with(AppLinkTable::take_datagrams_for_no_link)
+    }
+
     /// Whether the calling thread may call the program now: any thread for a transport that is
     /// not bound, else the drive thread alone.
     pub fn may_call(&self) -> bool {
@@ -324,6 +336,19 @@ impl AppTransport {
         Ok(())
     }
 
+    /// [`Self::received`] with what the program hands with the datagram: a group datagram with a
+    /// destination goes to the group links that keep it ([`AppLinkTable::received_meta`]).
+    pub fn received_meta(
+        &self,
+        link: LinkHandle,
+        bytes: &[u8],
+        meta: DatagramMeta<'_>,
+    ) -> Result<(), InboundRefusal> {
+        let effects = self.with(|table| table.received_meta(link, bytes, meta))?;
+        self.perform(effects);
+        Ok(())
+    }
+
     /// The program says `event` happened to `link`.
     pub fn event(&self, link: LinkHandle, event: ProgramEvent) -> Result<(), InboundRefusal> {
         let effects = self.with(|table| table.event(link, event))?;
@@ -364,7 +389,13 @@ impl AppTransport {
     /// engine names it: a port then holds every locator it is handed in a row of
     /// [`AppLinkKind::LONGEST_LOCATOR`] bytes.
     pub fn begin_open(&self, kind: AppLinkKind, locator: &str, queue: Quota) -> LinkHandle {
-        let handle = self.with(|table| table.reserve_open(kind, queue));
+        // A group keeps its destinations before the program is asked, which may hand it datagrams
+        // from its own thread before its open returns.
+        let handle = self.with(|table| {
+            let handle = table.reserve_open(kind, queue);
+            table.aim_group(handle, locator);
+            handle
+        });
         let answer = if locator.len() > kind.longest_locator() {
             ProgramOpen::Refused
         } else if self.may_call() {

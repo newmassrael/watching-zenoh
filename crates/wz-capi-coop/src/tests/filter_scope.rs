@@ -40,9 +40,9 @@ fn under(scope: WriteFilterScope) -> SessionPolicy {
 /// and waits for both links to complete their handshakes.
 fn on_two_faces(first: &Router, second: &Router, policy: SessionPolicy) -> EngineHold<Engine> {
     let engine = Engine::open_with_policy(
-        host_links(LOOPBACK, wz_runtime_posix::stream::PosixTcpDial::DEFAULT).waited_by_owner(),
-        wz_runtime_posix::PosixClock,
-        wz_runtime_posix::PosixEntropy,
+        host_links(LOOPBACK, wz_runtime_posix::host::TcpDial::DEFAULT).waited_by_owner(),
+        wz_runtime_posix::host::Clock,
+        wz_runtime_posix::host::Entropy,
         config(first),
         policy,
     )
@@ -190,9 +190,9 @@ fn under_off_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_put() {
         let policy = under(scope);
         let router = Router::start(CatchAll::None);
         let engine = Engine::open_with_policy(
-            host_links(LOOPBACK, wz_runtime_posix::stream::PosixTcpDial::DEFAULT).waited_by_owner(),
-            wz_runtime_posix::PosixClock,
-            wz_runtime_posix::PosixEntropy,
+            host_links(LOOPBACK, wz_runtime_posix::host::TcpDial::DEFAULT).waited_by_owner(),
+            wz_runtime_posix::host::Clock,
+            wz_runtime_posix::host::Entropy,
             config(&router),
             policy,
         )
@@ -248,9 +248,9 @@ fn under_fixed_keys_nothing_is_asked_and_a_peer_that_declares_nothing_gets_the_p
         let dictionary =
             std::sync::Arc::new(KeyIds::new([(40, "demo/fixed")]).expect("a valid dictionary"));
         let engine = Engine::open_with_key_ids(
-            host_links(LOOPBACK, wz_runtime_posix::stream::PosixTcpDial::DEFAULT).waited_by_owner(),
-            wz_runtime_posix::PosixClock,
-            wz_runtime_posix::PosixEntropy,
+            host_links(LOOPBACK, wz_runtime_posix::host::TcpDial::DEFAULT).waited_by_owner(),
+            wz_runtime_posix::host::Clock,
+            wz_runtime_posix::host::Entropy,
             config(&router),
             policy,
             crate::OpenKeyIds::shared(dictionary),

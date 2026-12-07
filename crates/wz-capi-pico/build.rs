@@ -27,10 +27,13 @@ fn main() {
     // (`src/session.rs`, `PRESET_OPEN`): a build of the cooperative engine whose config states no
     // limit. One whose config may (`config-limits`, `config-document`) lays the rows of every
     // session out from its config at the open, one config making one plan by one path, and its
-    // library holds no region.
+    // library holds no region. So does one whose config may state group rows (`session-groups`):
+    // the regions are laid out for a session of one group, and the rows a config states shape the
+    // session as a limit does.
     println!("cargo:rustc-check-cfg=cfg(wz_preset_regions)");
     if std::env::var_os("CARGO_FEATURE_CONFIG_LIMITS").is_none()
         && std::env::var_os("CARGO_FEATURE_CONFIG_DOCUMENT").is_none()
+        && std::env::var_os("CARGO_FEATURE_SESSION_GROUPS").is_none()
     {
         println!("cargo:rustc-cfg=wz_preset_regions");
     }

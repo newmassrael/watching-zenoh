@@ -56,6 +56,28 @@ pub struct SessionDefaults {
     /// the zid `zid-derivation = address-ports` derives in place of the address of a listener.
     /// `None` for a configuration that states none.
     pub owned_address: Option<[u8; 4]>,
+    /// `queries_default_timeout`, in milliseconds: how long a query whose call states no timeout
+    /// waits, as upstream's session gives such a query
+    /// (`zenoh/src/api/session.rs` @ `Duration::from_millis(self.0.runtime.get_config().queries_default_timeout_ms())`).
+    /// `None` when the document states none, which is upstream's ten seconds
+    /// ([`Self::query_timeout_ms`]).
+    pub queries_default_timeout_ms: Option<u64>,
+}
+
+impl SessionDefaults {
+    /// Upstream's `queries_default_timeout` when the configuration states none
+    /// (`commons/zenoh-config/src/defaults.rs` @ `pub const queries_default_timeout: u64 = 10000;`).
+    pub const UPSTREAM_QUERY_TIMEOUT_MS: u64 = 10_000;
+
+    /// How long a query whose call states no timeout waits, in milliseconds: the configuration's
+    /// `queries_default_timeout`, held to the 32 bits a query's deadline is counted in, so a
+    /// larger one waits as long as a deadline can.
+    pub fn query_timeout_ms(&self) -> u32 {
+        let stated = self
+            .queries_default_timeout_ms
+            .unwrap_or(Self::UPSTREAM_QUERY_TIMEOUT_MS);
+        u32::try_from(stated).unwrap_or(u32::MAX)
+    }
 }
 
 /// What a `qos/publication` rule sets on a publication: each field stated replaces what the

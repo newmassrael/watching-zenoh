@@ -532,7 +532,7 @@ pub unsafe extern "C" fn wz_capi_c_declare_queryable_ext(
 
 /// `z_liveliness_declare_token`, limited to the links `ext` names (null for no limit): the token
 /// is announced to the nodes behind those links only, a link that comes up later is told of it
-/// only if its slot is named, and a multicast group, which no slot names, is not told. A
+/// only if its slot is named, and so is a multicast group, by its group slot. A
 /// subscriber on the session's own liveliness hears it whatever the restriction says. A refused
 /// declaration leaves `token` in its gravestone state; refused as [`wz_capi_c_put_ext`] is.
 ///
@@ -579,7 +579,7 @@ pub unsafe extern "C" fn wz_capi_c_liveliness_declare_subscriber_ext(
 }
 
 /// `z_liveliness_get`, limited to the links `ext` names (null for no limit): the snapshot is asked
-/// of the nodes behind those links only, and a multicast group, which no slot names, is not asked.
+/// of the nodes behind those links only, and a multicast group is not asked.
 /// The tokens of the session itself are behind no link and answer it whatever the restriction
 /// says. The closure and the options' cancellation token are consumed on every path; refused as
 /// [`wz_capi_c_put_ext`] is.

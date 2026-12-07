@@ -99,6 +99,33 @@ typedef uint8_t zext_link_address_family_t;
  * ("udp/<address>:<port>"), which tells the members apart; leaving the group
  * is the link's close.
  *
+ * SEVERAL GROUPS. Each group of a session is a link of its own, opened with
+ * ZEXT_LINK_GROUP and its own locator. A transport that does not hand
+ * destinations must hand each group link only its own group's datagrams
+ * (recommended: a distinct port per group); z_open refuses two groups on one
+ * port, and one group on two interfaces, over it with
+ * ZEXT_ERR_GROUP_DESTINATION_UNKNOWN (-31). One that does may share a port
+ * among groups: its table states ZEXT_DATAGRAM_FACT_DESTINATION (and
+ * ZEXT_DATAGRAM_FACT_INTERFACE for one group on two interfaces), and it hands
+ * every group datagram with zext_transport_received_meta, naming the address
+ * it was sent to. Such a datagram goes to every open group link of the
+ * transport that keeps its destination, whichever group link it is handed
+ * on, so a program that reads one socket per port need not know which group
+ * a datagram is for. A link keeps "udp/<group>:<port>" of its group and of
+ * each #join= group, the address in its canonical text (IPv4 dotted decimal;
+ * IPv6 lower case with the longest run of zero groups compressed, in
+ * brackets), the port in decimal with no leading zero, compared byte for
+ * byte; a group named on port 0 keeps its address on whichever port the
+ * program's stack gave it. A datagram that no open group link keeps (another
+ * group, another text, a link not open yet or closing) is dropped and the call
+ * answers Z_OK. A #iface= value in a locator on a program's transport is the
+ * program's to interpret: the session passes it on unread, and compares it
+ * with the interface a datagram is handed with where both name one. A socket
+ * layer whose receive gives no destination can still hand one: a socket of
+ * each group link bound to the group's own address receives that group's
+ * datagrams alone, so the program hands that link's group as each datagram's
+ * destination, truthfully, and may then share a port among groups.
+ *
  * THE RECEIVE BOUND. A link queues at most APP_LINK_QUEUE_BYTES (a limit of
  * the build) of bytes the session has not read, in storage the link takes
  * when it is made, so nothing is allocated as bytes arrive. A call past the
@@ -184,10 +211,20 @@ typedef uint64_t zext_link_t;
 /* What the program's calls into the transport return beyond Z_OK,
  * ZEXT_ERR_NULL and Z_EINVAL (-75) is ZEXT_ERR_LINK_* (errors.h). */
 
+/* What the program hands with every group datagram (SEVERAL GROUPS), stated
+ * in its table's datagram_facts. */
+typedef uint32_t zext_datagram_facts_t;
+#define ZEXT_DATAGRAM_FACT_DESTINATION ((zext_datagram_facts_t)1) /* the address
+                                         each was sent to */
+#define ZEXT_DATAGRAM_FACT_INTERFACE ((zext_datagram_facts_t)2)   /* the
+                                         interface each arrived on */
+
 /* The calls the program supplies. open, send and close are required; drained
  * and drop may be NULL. struct_size is sizeof(zext_transport_t) as the
  * program's header declares it, and the table is read no further (THE SIZE
- * OF A TABLE, below). */
+ * OF A TABLE, below). datagram_facts, optional, is what the program hands
+ * with every group datagram, 0 (none) in a table built before it: with a fact
+ * stated, a group datagram handed without it is refused with Z_EINVAL. */
 typedef struct zext_transport_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   void *context;
@@ -200,6 +237,7 @@ typedef struct zext_transport_t {
   void (ZEXT_CALL *close)(void *context, zext_link_t link);
   void (ZEXT_CALL *drained)(void *context, zext_link_t link);
   void (ZEXT_CALL *drop)(void *context);
+  zext_datagram_facts_t datagram_facts; /* ZEXT_DATAGRAM_FACT_*, or 0 */
 } zext_transport_t;
 
 typedef struct zext_owned_transport_t {
@@ -215,7 +253,8 @@ typedef struct zext_moved_transport_t {
 /* A transport over the calls in transport, which is copied. this_ holds the
  * null state on every error. Z_OK; ZEXT_ERR_NULL for a NULL this_ or transport,
  * or a NULL open, send or close; Z_EINVAL for a struct_size short of the end
- * of close; ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table
+ * of close, or a datagram_facts bit no ZEXT_DATAGRAM_FACT_* names;
+ * ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table
  * whose bytes past it are not all zero.
  *
  * THE SIZE OF A TABLE. A table of the program's calls (this one and
@@ -252,6 +291,41 @@ ZEXT_API z_result_t ZEXT_CALL
 zext_transport_received(const zext_loaned_transport_t *transport,
                         zext_link_t link, const uint8_t *data, size_t len,
                         const char *source);
+
+/* What the program hands with one datagram: the locator it came from, the
+ * address it was sent to ("udp/<group>:<port>", SEVERAL GROUPS) and the
+ * interface it arrived on, named as the program reads #iface=; each
+ * NUL-terminated, or NULL. Sized by the program as every zext struct is:
+ * struct_size first, sizeof(zext_datagram_meta_t) when written; its base
+ * ends after source, and destination and iface read as NULL past a shorter
+ * struct_size. iface is not named interface, which a Windows SDK header
+ * defines as a macro. */
+typedef struct zext_datagram_meta_t {
+  size_t struct_size;
+  const char *source;      /* required on a group link */
+  const char *destination; /* or NULL */
+  const char *iface;       /* or NULL */
+} zext_datagram_meta_t;
+
+/* zext_transport_received with what meta (read no further than its
+ * struct_size) hands beside the bytes. On a group link a datagram with a
+ * destination goes to every open group link of the transport that keeps it,
+ * on the interface it arrived on where both name one, whichever group link
+ * it is handed on, and one that none keeps is dropped and answered Z_OK
+ * (SEVERAL GROUPS); on any other link destination and interface are not
+ * read. Z_OK; ZEXT_ERR_NULL for a NULL transport or meta, NULL data with a
+ * length, or a group's datagram with no source; Z_EINVAL for a struct_size
+ * short of source, a string that is not UTF-8, a group's datagram without a
+ * fact the table's datagram_facts states, or more than a link could ever hold
+ * at once; ZEXT_ERR_UNSUPPORTED for a longer struct with a byte set past this
+ * library's; ZEXT_ERR_LINK_UNKNOWN, _NOT_OPEN, _CLOSED or _KIND for the link
+ * it is handed on; ZEXT_ERR_LINK_FULL when a link that keeps it is past its
+ * receive bound, nothing taken by any. zext_transport_received on a group
+ * link of a table that states a fact is refused with Z_EINVAL. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_transport_received_meta(const zext_loaned_transport_t *transport,
+                             zext_link_t link, const uint8_t *data, size_t len,
+                             const zext_datagram_meta_t *meta);
 
 /* What happened to link: ZEXT_LINK_EVENT_CONNECTED, _CLOSED or _WRITABLE.
  * Z_OK; ZEXT_ERR_NULL for a NULL transport; Z_EINVAL for another event;

@@ -149,7 +149,7 @@ z_loaned_link_event_t *event, zext_link_cause_t *out)` answers the cause of the 
 link events listener is being handed, read inside the callback (a `PUT` event and a copy kept past
 the callback answer `UNSTATED`). A dial that never opened produces no link event in zenoh-pico; its
 cause goes to the log (item 3) and to the open's result where the open waits for it. With item 3
-every link that came up and ended is a record of the log (`WARN`, module `wz::link`: the peer's
+every link that came up and ended is a record of the log (`WARN`, module `link`: the peer's
 locator where the build keeps the link's row, the kind in words and the stack's number), and an
 endpoint that came to no link is one too, named by its row of the config (`endpoint 0 to dial`)
 with its refusal; a dial's refusal carries no stack number yet, as the open's refusal holds none.
@@ -210,8 +210,11 @@ So in application-driven mode no record is delivered on any thread but a drive t
 inside a transport call. A delivery hands on the records the ring held when it began; one written
 from inside `write` waits for the next. `write` may call any door but the two above; a step of the
 session it is delivering for answers `ZEXT_ERR_STEP_REENTERED`. A full ring drops the newest record
-and counts it: the next delivery hands on first one record of module `wz::log`, `N record(s)
-dropped`, its `dropped` the count.
+and counts it: the next delivery hands on first one record of module `log`, `N record(s)
+dropped`, its `dropped` the count. A record's module is one of a closed set of words, `session`
+(what a diagnostic that names no target writes), `link`, `log` and `sce` (the statecharts'
+runtime), never the path of the library's module that wrote it: a record carries no module path,
+source file or line, and neither does the image that writes it.
 
 **No heap, no `std`.** The ring and its messages are static, sized by the two limits; formatting is
 `core::fmt` into a record's bytes, cut and marked `truncated` at the bound. A build without

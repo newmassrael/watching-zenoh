@@ -119,6 +119,31 @@ pub struct SampleRef<'a> {
     /// plain Put still varies in ([`Self::plain_facts`]). `false` is always right.
     #[cfg(feature = "alloc")]
     pub plain: bool,
+    /// The verdict the session's judge gave the sample ([`SampleJudge`]), the one every subscriber
+    /// it is handed to reads; `None` for a sample no judge judged.
+    #[cfg(feature = "sample-verdict")]
+    pub verdict: Option<&'a crate::frame_verdict::Verdict>,
+}
+
+/// A session's judge of the samples it receives: asked once for each sample before the sample is
+/// handed to any subscriber, so every subscriber its key reaches, a wildcard's and a literal's
+/// alike, reads the one verdict, and a frame is never judged twice as two frames.
+#[cfg(feature = "sample-verdict")]
+pub trait SampleJudge: Send + Sync {
+    /// The verdict on `sample`, or `None` for a sample the judge does not judge.
+    fn judge(&self, sample: &SampleRef<'_>) -> Option<crate::frame_verdict::Verdict>;
+
+    /// Hand `send` what the session puts for `payload` on `keyexpr`: the frame that protects
+    /// it, on a key the judge protects, or `payload` as it is on any other. `send` is called
+    /// once, unless the judge refuses the put, when nothing is handed to it. The frame lives for
+    /// the call alone, and the judge's next frame on the key waits for `send` to return, so the
+    /// frames go out in the order of their counters.
+    fn protect(
+        &self,
+        keyexpr: &str,
+        payload: &[u8],
+        send: &mut dyn FnMut(&[u8]),
+    ) -> Result<(), crate::frame_verdict::ProtectRefused>;
 }
 
 /// The range of a received frame a payload is, as [`SampleRef::frame`] names it.
@@ -190,6 +215,8 @@ impl<'a> SampleRef<'a> {
             key_unchanged: false,
             #[cfg(feature = "alloc")]
             plain: false,
+            #[cfg(feature = "sample-verdict")]
+            verdict: None,
         }
     }
 
@@ -696,6 +723,14 @@ mod tests {
         (true, true, false) => 184,
         (true, false, true) => 192,
         (true, true, true) => 208,
+    } + VERDICT_BYTES;
+
+    /// The pointer to the verdict a judged record carries, in the one form that keeps it.
+    #[cfg(target_pointer_width = "64")]
+    const VERDICT_BYTES: usize = if cfg!(feature = "sample-verdict") {
+        8
+    } else {
+        0
     };
 
     /// A sample record is plain data no larger than its form's measured size: a copy of it is a
@@ -714,6 +749,16 @@ mod tests {
                 "a sample record owns nothing to drop"
             );
         }
+    }
+
+    /// A record made from its parts carries no verdict: only a session's judge gives one. Turned
+    /// red by a constructor that states a verdict.
+    #[cfg(feature = "sample-verdict")]
+    #[test]
+    fn a_record_made_from_its_parts_carries_no_verdict() {
+        let bare = SampleRef::new("k", b"", SampleKind::Put, Reliability::Reliable);
+        assert!(bare.verdict.is_none());
+        assert!(bare.without_timestamp().verdict.is_none());
     }
 
     /// The owned hints a keeper holds are made from the record's parts, and a record with no parts

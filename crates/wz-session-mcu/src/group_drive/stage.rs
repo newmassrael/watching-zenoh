@@ -369,6 +369,10 @@ impl<T: GroupTransport> GroupTransport for GroupLink<T> {
     fn group_addr(&self) -> Option<SocketAddr> {
         self.cell().transport.borrow().group_addr()
     }
+
+    fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        self.cell().transport.borrow().interfaces_of(address, each)
+    }
 }
 
 #[cfg(test)]

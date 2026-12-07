@@ -113,6 +113,14 @@ impl WindowsTcpSocket {
         this.peer = name_of(socket, ws::getpeername).map_err(WindowsNetError::PeerName)?;
         Ok(this)
     }
+
+    /// Hold what the system keeps of this stream for its reader to `bytes` (`SO_RCVBUF`), where
+    /// it grows that buffer as data arrives otherwise, as the POSIX half's stream does: a peer that
+    /// writes to an end that stopped reading then finds the stream full after that much and what
+    /// its own end holds. The Winsock code of a refusal.
+    pub fn hold_receive_buffer(&self, bytes: i32) -> Result<(), i32> {
+        super::set_option(self.socket, ws::SOL_SOCKET, ws::SO_RCVBUF, &bytes)
+    }
 }
 
 impl WindowsTcpSocket {
@@ -902,6 +910,40 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panic!("no connection arrived");
+    }
+
+    /// A stream's receive buffer held small is the one the system reports, where it began larger.
+    /// Turned red by a hold that sets another option or none.
+    #[test]
+    fn a_held_receive_buffer_is_the_one_the_system_reports() {
+        const ASKED: i32 = 4096;
+        let (near, _far) = pair();
+        let reported = |stream: &WindowsTcpSocket| {
+            let mut bytes: i32 = 0;
+            let mut len = core::mem::size_of::<i32>() as i32;
+            // SAFETY: `bytes` and `len` are live and writable, and `len` is `bytes`'s size.
+            let rc = unsafe {
+                ws::getsockopt(
+                    stream.socket,
+                    ws::SOL_SOCKET,
+                    ws::SO_RCVBUF,
+                    (&mut bytes as *mut i32).cast(),
+                    &mut len,
+                )
+            };
+            assert_eq!(rc, 0, "the system reports the buffer");
+            bytes
+        };
+        assert!(
+            reported(&near) > ASKED,
+            "CONTROL: the stream began with a larger buffer"
+        );
+        assert_eq!(near.hold_receive_buffer(ASKED), Ok(()));
+        let held = reported(&near);
+        assert!(
+            (1..=2 * ASKED).contains(&held),
+            "the system holds {held} bytes for a buffer of {ASKED}"
+        );
     }
 
     #[test]

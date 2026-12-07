@@ -1384,22 +1384,6 @@ impl WzConfig {
         self
     }
 
-    /// Hold the node's multicast group to the interceptor pipeline too
-    /// (`InterceptorConfig::govern_multicast`), consumed at setup.
-    ///
-    /// A wz switch with no key in the zenoh document, on purpose: the document is read by stock
-    /// zenohd, whose structured sections refuse a field they do not know, so a key only wz reads
-    /// would stop the same file from starting there. It lives on this object instead, which is
-    /// what a wz host builds, and it survives every later key write: a write to one
-    /// `access_control/*` key replaces that slice of the interceptor config and leaves the rest,
-    /// this flag included. `false` is upstream's shape and the default.
-    #[cfg(all(feature = "routing-peer", feature = "access-acl-multicast"))]
-    #[must_use]
-    pub fn with_govern_multicast(mut self, govern: bool) -> Self {
-        self.interceptors = self.interceptors.with_govern_multicast(govern);
-        self
-    }
-
     /// R311y213 (transport-multilink) — set the aggregated-link budget (the
     /// `unicast.max_links` analogue), consumed at setup. The builder twin of the
     /// `pub max_links` field, mirroring [`Self::with_interceptors`]: the reference

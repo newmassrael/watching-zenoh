@@ -40,6 +40,9 @@ crate-type = ["rlib"]
 # an MCU image links, and the token waits for the MCU host layer.
 default = ["std"]
 std = ["wz-platform/std"]
+# An in-memory network of multicast groups over the program's transport (`test_groups`), shared by
+# the tests of both engines: turned on by their dev-dependencies alone, never by a library build.
+test-groups = ["std", "wz-session-core/app-link"]
 # A publish that takes a buffer of shared memory some owner of a segment holds
 # (`Engine::publish_shm_on_wire_all`): the buffer's type is the session core's, behind its own
 # feature. An engine that has no shared memory answers the method with the bytes.

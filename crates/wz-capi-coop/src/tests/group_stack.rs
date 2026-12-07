@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
-use wz_runtime_posix::{PosixClock, PosixEntropy};
+use wz_runtime_posix::host;
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
 };
@@ -25,7 +25,7 @@ use crate::tests::{app_links, AppLinks};
 use crate::EngineHold;
 use crate::{CoopConfig, CoopEngine, OpenError};
 
-pub(super) type Engine = CoopEngine<AppLinks, PosixClock>;
+pub(super) type Engine = CoopEngine<AppLinks, host::Clock>;
 
 /// The group every member joins. Synthetic: no socket is opened for it.
 pub(super) const GROUP: &str = "udp/239.7.7.7:7447#iface=lan7";
@@ -220,6 +220,8 @@ pub(super) fn member_config(member: u8, endpoint: &str) -> CoopConfig {
             profile: profile(),
             is_shm: false,
             declarations: GroupDeclarations::Entities,
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback: None,
         }],
         ..client_config()
     }
@@ -232,7 +234,7 @@ pub(super) fn open_member(
     config: CoopConfig,
 ) -> Result<EngineHold<Engine>, OpenError> {
     let links = member_links(network, member, &config);
-    Engine::open(links, PosixClock, PosixEntropy, config)
+    Engine::open(links, host::Clock, host::Entropy, config)
 }
 
 /// [`open_member`] under `policy`, the session's policies in place of the build's defaults: what
@@ -246,7 +248,7 @@ pub(super) fn open_member_under(
     policy: wz_session_core::policy::SessionPolicy,
 ) -> Result<EngineHold<Engine>, OpenError> {
     let links = member_links(network, member, &config);
-    Engine::open_with_policy(links, PosixClock, PosixEntropy, config, policy)
+    Engine::open_with_policy(links, host::Clock, host::Entropy, config, policy)
 }
 
 /// The links of `member`'s session over a stack of `network`, held to `config`'s limits.

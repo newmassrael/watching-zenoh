@@ -255,9 +255,9 @@ fn a_session_replays_at_the_pace_of_the_snapshot_it_is_handed() {
     }
     let router = Router::start(CatchAll::None);
     let engine = Engine::open_with_policy(
-        super::host_links(super::LOOPBACK, super::PosixTcpDial::DEFAULT).waited_by_owner(),
-        super::PosixClock,
-        super::PosixEntropy,
+        super::host_links(super::LOOPBACK, super::host::TcpDial::DEFAULT).waited_by_owner(),
+        super::host::Clock,
+        super::host::Entropy,
         config(&router),
         handed,
     )
@@ -298,9 +298,9 @@ fn a_session_replays_at_the_pace_limits_of_the_snapshot_it_is_handed() {
     }
     let router = Router::start(CatchAll::None);
     let engine = Engine::open_with_policy(
-        super::host_links(super::LOOPBACK, super::PosixTcpDial::DEFAULT).waited_by_owner(),
-        super::PosixClock,
-        super::PosixEntropy,
+        super::host_links(super::LOOPBACK, super::host::TcpDial::DEFAULT).waited_by_owner(),
+        super::host::Clock,
+        super::host::Entropy,
         CoopConfig {
             limits,
             ..config(&router)
@@ -559,8 +559,7 @@ fn a_peer_face_is_sent_the_initial_final_once_after_its_replay() {
 #[test]
 fn a_session_declared_into_before_its_links_open_tells_its_first_peer_all_before_the_final() {
     use crate::open_source::OpenSource;
-    use wz_runtime_posix::stream::PosixTcpDial;
-    use wz_runtime_posix::{PosixClock, PosixEntropy};
+    use wz_runtime_posix::host;
     use wz_session_core::policy::SessionPolicy;
 
     let router = peer_on(router_port());
@@ -568,9 +567,9 @@ fn a_session_declared_into_before_its_links_open_tells_its_first_peer_all_before
     let engine = (|| config)
         .open_with(|input| {
             Engine::assemble(
-                super::host_links(super::LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-                PosixClock,
-                PosixEntropy,
+                super::host_links(super::LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+                host::Clock,
+                host::Entropy,
                 input,
                 SessionPolicy::defaults(),
                 crate::OpenKeyIds::none(),

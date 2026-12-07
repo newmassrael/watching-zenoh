@@ -30,11 +30,26 @@ could not. Then:
   * a file whose conflict is not of lines (modified on one side and removed on the other, a
     rename against a rename, a binary) is the resolution as a whole.
 
-R is made as `git merge` makes it in this clone, so a merge driver `.gitattributes` names
-(`merge=wz-derived`, `wz-row-table`, `wz-ratchet-table`) does in R what it did in M: the re-merge
-runs with a git directory of its own whose HEAD is P1 (objects, refs and config are the clone's,
-through `GIT_COMMON_DIR`), the attributes of P1's tree (`--attr-source`), and `GITHEAD_<P2>` in
-its environment, which is how a driver learns the one commit merged. A file the driver derives
+R is made as `git merge` makes it, so a merge driver `.gitattributes` names (`merge=wz-derived`,
+`wz-row-table`, `wz-ratchet-table`) does in R what it did in M: the re-merge runs with a git
+directory of its own whose HEAD is P1 (objects, refs and config are the clone's, through
+`GIT_COMMON_DIR`), the attributes of P1's tree (`--attr-source`), and `GITHEAD_<P2>` in its
+environment, which is how a driver learns the one commit merged.
+
+R is the same in every clone, the landing queue's integrator's among them, so a range that passes
+here passes where the queue judges it. What else of a clone shapes a merge is pinned:
+
+  * the drivers `[land.merge.<name>]` of this checkout's bx.toml declares are registered and
+    named for their paths after P1's own attributes, as the integrator's `info/attributes` names
+    them over every tree it merges; a merge made before a driver existed is judged with it, so a
+    conflict the driver resolves is no conflict, and an edit there is an adaptation;
+  * the conflict style is git's default (`merge`), whose regions hold only the lines the two
+    sides do not agree on: `diff3` and `zdiff3` regions also hold lines both sides carry alike,
+    and an edit of those is an adaptation too; the diff algorithm is merge-ort's own
+    (`histogram`), which sets where the regions fall.
+
+Both are set through the environment's configuration (`GIT_CONFIG_COUNT`), which outranks the
+clone's files and reaches the drivers' own `git merge-file`. A file the driver derives
 from the merged tree (a `Cargo.lock`, a file `wz_config.py` generates) is then, in R, what the
 driver wrote, and a merge that carries it passes; a merge that carries git's text merge of it
 instead is refused like any other change. The drivers are the ones the clone registers (`git
@@ -79,6 +94,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from git_tree import FIXTURE_DATES, Fixture, GitError, clean_env, git  # noqa: E402
+from wz_config import read_decl_toml  # noqa: E402
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -98,6 +114,13 @@ CLOSE = re.compile(r"^(>{7,})( |$)")
 #: The values of the `merge` attribute that name no driver of the clone's: git's own merges, and
 #: what check-attr says of a path that sets the attribute without a value, unsets it or says nothing.
 BUILTIN_MERGES = frozenset({"set", "unset", "unspecified", "text", "binary", "union"})
+#: The configuration every re-merge runs under, whatever the clone sets (the module's docstring).
+PINNED_CONFIG = (("merge.conflictStyle", "merge"), ("diff.algorithm", "histogram"))
+#: The landing queue's merge drivers, in bx.toml.
+BX_TOML = "bx.toml"
+#: The prefix of the name a driver of `[land.merge.<name>]` is registered under for a re-merge.
+LAND_DRIVER_PREFIX = "wz-land-"
+LAND_HEADER = re.compile(r"^\[land\.merge\.([A-Za-z0-9_-]+)\]$", re.M)
 POLICY = ("A merge carries its conflict resolution and nothing else; a fix the merged tree needs is "
           "a commit of its own right after the merge, with its own subject.")
 
@@ -151,18 +174,68 @@ def _out(root: Path, *args: str) -> str:
     return git(root, *args).decode("utf-8", "replace")
 
 
+#: The landing queue's merge drivers: each `[land.merge.<name>]`'s paths and its driver's command.
+LandMerges = dict[str, tuple[tuple[str, ...], str]]
+
+
+def land_merges(bx_text: str) -> LandMerges:
+    """Each `[land.merge.<name>]` of a bx.toml text, its paths and its driver's command;
+    ValueError where one does not read as a list of paths and a command."""
+    out: LandMerges = {}
+    for head in LAND_HEADER.finditer(bx_text):
+        name = head.group(1)
+        section = re.search(rf"(?ms)^\[land\.merge\.{re.escape(name)}\]$.*?(?=^\[|\Z)", bx_text[head.start():])
+        decl = read_decl_toml(section.group(0) if section else "").get("land", {}).get("merge", {}).get(name, {})
+        paths, driver = decl.get("paths"), decl.get("driver")
+        if not isinstance(paths, list) or not all(isinstance(p, str) and p for p in paths):
+            raise ValueError(f"[land.merge.{name}] paths is no list of paths")
+        if not isinstance(driver, str) or not driver:
+            raise ValueError(f"[land.merge.{name}] declares no driver")
+        out[name] = (tuple(paths), driver)
+    return out
+
+
+def checkout_land_merges(root: Path) -> LandMerges:
+    """The landing queue's drivers bx.toml of `root`'s checkout declares; none where it has none."""
+    top = Path(_out(root, "rev-parse", "--show-toplevel").strip())
+    try:
+        text = (top / BX_TOML).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    try:
+        return land_merges(text)
+    except ValueError as err:
+        raise GitError(f"{top / BX_TOML}: {err}") from err
+
+
+def pinned_config(env: dict[str, str], land: LandMerges) -> dict[str, str]:
+    """`env` with PINNED_CONFIG and the registration of each driver of `land` added to the
+    environment's configuration, after what it held, so they outrank it and every file."""
+    pairs = [*PINNED_CONFIG,
+             *((f"merge.{LAND_DRIVER_PREFIX}{name}.driver", driver) for name, (_, driver) in sorted(land.items()))]
+    held = env.get("GIT_CONFIG_COUNT", "")
+    count = int(held) if held.isdigit() else 0
+    out = dict(env)
+    for n, (key, value) in enumerate(pairs, count):
+        out[f"GIT_CONFIG_KEY_{n}"] = key
+        out[f"GIT_CONFIG_VALUE_{n}"] = value
+    out["GIT_CONFIG_COUNT"] = str(count + len(pairs))
+    return out
+
+
 @contextlib.contextmanager
-def as_git_merge(root: Path, p1: str, p2: str) -> Iterator[dict[str, str]]:
+def as_git_merge(root: Path, p1: str, p2: str, land: LandMerges) -> Iterator[dict[str, str]]:
     """The environment `git merge p2` gives its drivers in a checkout at `p1`: a git directory
     holding only a HEAD at `p1`, whose objects, refs and config are the clone's (`GIT_COMMON_DIR`),
-    the work tree of this checkout, where the drivers' programs are, and `GITHEAD_<p2>`. The
-    checkout's own HEAD, index and files are not touched."""
+    the work tree of this checkout, where the drivers' programs are, and `GITHEAD_<p2>`; under the
+    configuration every clone re-merges with (pinned_config). The checkout's own HEAD, index and
+    files are not touched."""
     top = _out(root, "rev-parse", "--show-toplevel").strip()
     common = _out(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
     with tempfile.TemporaryDirectory(prefix="wz-remerge-") as gitdir:
         Path(gitdir, "HEAD").write_text(p1 + "\n", encoding="ascii")
-        yield {**clean_env(), "GIT_DIR": gitdir, "GIT_COMMON_DIR": common, "GIT_WORK_TREE": top,
-               f"GITHEAD_{p2}": p2}
+        yield pinned_config({**clean_env(), "GIT_DIR": gitdir, "GIT_COMMON_DIR": common,
+                             "GIT_WORK_TREE": top, f"GITHEAD_{p2}": p2}, land)
 
 
 def _run(env: dict[str, str], *args: str, stdin: bytes | None = None) -> subprocess.CompletedProcess:
@@ -170,10 +243,38 @@ def _run(env: dict[str, str], *args: str, stdin: bytes | None = None) -> subproc
                           env=env, check=False)
 
 
-def remerge(env: dict[str, str], p1: str, p2: str) -> tuple[str, set[str], list[str]]:
+def _ok(env: dict[str, str], *args: str, stdin: bytes | None = None) -> bytes:
+    done = _run(env, *args, stdin=stdin)
+    if done.returncode != 0:
+        raise GitError(f"git {' '.join(args)} failed (rc={done.returncode}): "
+                       f"{done.stderr.decode('utf-8', 'replace').strip()}")
+    return done.stdout
+
+
+def attr_source(env: dict[str, str], p1: str, land: LandMerges) -> str:
+    """The tree a re-merge reads its attributes from: `p1`'s, its .gitattributes followed by a line
+    naming each driver of `land` for each of its paths, so those win where both name a path, as
+    the integrator's `info/attributes` does; `p1` itself where `land` is empty."""
+    if not land:
+        return p1
+    own = _run(env, "cat-file", "blob", f"{p1}:.gitattributes")
+    text = own.stdout if own.returncode == 0 else b""
+    if text and not text.endswith(b"\n"):
+        text += b"\n"
+    text += "".join(f"{path} merge={LAND_DRIVER_PREFIX}{name}\n"
+                    for name, (paths, _) in sorted(land.items()) for path in paths).encode("utf-8")
+    blob = _ok(env, "hash-object", "-w", "--stdin", stdin=text).strip()
+    entries = [e for e in _ok(env, "ls-tree", "-z", f"{p1}^{{tree}}").split(b"\0")
+               if e and e.split(b"\t", 1)[1] != b".gitattributes"]
+    entries.append(b"100644 blob " + blob + b"\t.gitattributes")
+    return _ok(env, "mktree", "-z", stdin=b"\0".join(entries) + b"\0").decode("ascii").strip()
+
+
+def remerge(env: dict[str, str], attrs: str, p1: str, p2: str) -> tuple[str, set[str], list[str]]:
     """git's merge of `p1` and `p2` made again in `env` (as_git_merge), with the attributes of
-    `p1`'s tree: its tree, the paths it left in conflict and what its drivers printed."""
-    done = _run(env, f"--attr-source={p1}", "merge-tree", "--write-tree", "--name-only", "-z", p1, p2)
+    the tree `attrs` (attr_source): its tree, the paths it left in conflict and what its drivers
+    printed."""
+    done = _run(env, f"--attr-source={attrs}", "merge-tree", "--write-tree", "--name-only", "-z", p1, p2)
     said = [ln for ln in done.stderr.decode("utf-8", "replace").splitlines() if ln.strip()]
     if done.returncode not in (0, 1):
         raise GitError(f"git merge-tree {p1} {p2} failed (rc={done.returncode}): "
@@ -187,13 +288,13 @@ def remerge(env: dict[str, str], p1: str, p2: str) -> tuple[str, set[str], list[
     return words[0].strip(), conflicted if done.returncode == 1 else set(), said
 
 
-def undriven(env: dict[str, str], p1: str, paths: list[str]) -> dict[str, str]:
-    """Each of `paths` whose `merge` attribute in `p1`'s tree names a driver this clone does not
-    register (`merge.<name>.driver`), with the name: git merged it as text, here and in a
+def undriven(env: dict[str, str], attrs: str, paths: list[str]) -> dict[str, str]:
+    """Each of `paths` whose `merge` attribute in the tree `attrs` names a driver this clone does
+    not register (`merge.<name>.driver`), with the name: git merged it as text, here and in a
     `git merge` of this clone, where the clone that made the merge may have run the driver."""
     if not paths:
         return {}
-    done = _run(env, "check-attr", f"--source={p1}", "-z", "--stdin", "merge",
+    done = _run(env, "check-attr", f"--source={attrs}", "-z", "--stdin", "merge",
                 stdin="\0".join(paths).encode("utf-8", "surrogateescape") + b"\0")
     if done.returncode != 0:
         raise GitError(f"git check-attr merge failed (rc={done.returncode}): "
@@ -227,18 +328,6 @@ def regions(text: str) -> list[tuple[int, int]]:
             out.append((start, n))
             width = 0
     return out
-
-
-def _land_driver(name: str) -> str | None:
-    """The command `[land.merge.<name>]` of bx.toml declares for its driver, which the landing
-    queue's integrator registers in its clone, or None where bx.toml declares none."""
-    try:
-        text = (REPO_ROOT / "bx.toml").read_text(encoding="utf-8")
-    except OSError:
-        return None
-    section = re.search(rf"^\[land\.merge\.{re.escape(name)}\]\n(.*?)(?=^\[|\Z)", text, re.M | re.S)
-    found = section and re.search(r'^driver\s*=\s*"((?:[^"\\]|\\.)*)"', section.group(1), re.M)
-    return found.group(1) if found else None
 
 
 def lost_blocks(remerged: str, merged: str) -> tuple[list[str], list[str]]:
@@ -345,7 +434,10 @@ def _bringers(root: Path, parents: list[str], bases: list[str], path: str, lines
     return out
 
 
-def judge(root: Path, merge: str, clock: Callable[[], float] = time.monotonic) -> Verdict:
+def judge(root: Path, merge: str, clock: Callable[[], float] = time.monotonic,
+          land: LandMerges | None = None) -> Verdict:
+    """One merge against its re-merge, with the drivers `land` declares (the checkout's bx.toml's
+    where it is None)."""
     started = clock()
     parents = _out(root, "rev-list", "--parents", "-n", "1", merge).split()[1:]
     verdict = Verdict(merge, parents)
@@ -353,11 +445,14 @@ def judge(root: Path, merge: str, clock: Callable[[], float] = time.monotonic) -
         verdict.unjudged = (f"a merge of {len(parents)} parents; git re-merges two"
                             if len(parents) > 2 else "not a merge")
         return verdict
+    if land is None:
+        land = checkout_land_merges(root)
     bases = _out(root, "merge-base", "--all", *parents).split()
-    with as_git_merge(root, *parents) as env:
-        tree, conflicted, verdict.said = remerge(env, *parents)
+    with as_git_merge(root, *parents, land) as env:
+        attrs = attr_source(env, parents[0], land)
+        tree, conflicted, verdict.said = remerge(env, attrs, *parents)
         paths = [p for p in _out(root, "diff", "--name-only", "-z", "--no-renames", tree, merge).split("\0") if p]
-        textual = undriven(env, parents[0], paths)
+        textual = undriven(env, attrs, paths)
     verdict.remerge = tree
     for path in paths:
         theirs, ours = _blob(root, tree, path), _blob(root, merge, path)
@@ -430,7 +525,8 @@ def refusal_lines(v: Verdict) -> list[str]:
 def run_range(root: Path, rev_range: str, clock: Callable[[], float] = time.monotonic) -> int:
     started = clock()
     try:
-        verdicts = [judge(root, m, clock) for m in merges(root, rev_range)]
+        land = checkout_land_merges(root)
+        verdicts = [judge(root, m, clock, land) for m in merges(root, rev_range)]
     except GitError as err:
         print(f"merge gate: {err}", file=sys.stderr)
         return EXIT_USAGE
@@ -458,9 +554,14 @@ def run_check(root: Path) -> int:
     except GitError as err:
         print(f"merge gate: {err}", file=sys.stderr)
         return EXIT_USAGE
+    try:
+        land = checkout_land_merges(root)
+    except GitError as err:
+        print(f"merge gate: {err}", file=sys.stderr)
+        return EXIT_USAGE
     refused = 0
     for m in found:
-        v = judge(root, m)
+        v = judge(root, m, land=land)
         subject = _out(root, "log", "-1", "--format=%s", m).strip()[:60]
         state = "unjudged" if v.unjudged else ("REFUSED" if v.findings else "ok")
         print(f"  {m[:12]} {state:8} {v.seconds:5.1f} s  {subject}")
@@ -673,21 +774,21 @@ def selftest() -> int:
     # A table merged by its rows (row_table.py), registered as the landing queue's integrator
     # registers it, on a history with two merge bases. git merges the two bases first, and hands
     # the driver the size of the markers that inner merge writes (%L, two more than the outer
-    # merge's); a row both bases changed differently is left as git's text merge, so the ancestor
-    # part of the outer conflict holds that inner region. The clones merge in the diff3 style,
-    # which shows the ancestor part. Red when the driver writes the inner markers at git's default
-    # size: the outer region then closes at the inner closing marker, and the resolution inside it
-    # reads as a change outside every conflict.
+    # merge's); a row both bases changed differently is left as git's text merge in the virtual
+    # base. This clone merges in the diff3 style, which would show that base as the ancestor part
+    # of the outer conflict; the re-merge's pinned style shows no ancestor part, so the inner
+    # region never reaches R. Red when the clone's style reaches the re-merge.
     def rows_text(first: str, last: str = "0") -> str:
         values = {"a": first, "h": last}
         return "# t\n\n" + "".join(f'"{k}" = "{values.get(k, "0")}"\n' for k in "abcdefgh")
 
-    registered = _land_driver("row-tables")
-    expect("bx.toml declares the driver of the row tables", registered is not None)
+    declared = land_merges((REPO_ROOT / BX_TOML).read_text(encoding="utf-8")).get("row-tables")
+    expect("bx.toml declares the driver of the row tables", declared is not None)
+    registered = declared[1] if declared else ""
     with Fixture() as fx:
         root = fx.root
         lib = (REPO_ROOT / "scripts" / "lib").as_posix()
-        git(root, "config", "merge.fx-rows.driver", (registered or "").replace("scripts/lib/", f"{lib}/"))
+        git(root, "config", "merge.fx-rows.driver", registered.replace("scripts/lib/", f"{lib}/"))
         git(root, "config", "merge.conflictStyle", "diff3")
 
         def at(rev: str) -> None:
@@ -718,12 +819,102 @@ def selftest() -> int:
                v.findings == [] and v.unjudged is None, refusal_lines(v))
         remerged = _blob(root, str(v.remerge), "t.toml") or ""
         widths = sorted({len(m.group(1)) for m in re.finditer(r"^(<{7,}|>{7,})", remerged, re.M)})
-        expect("the inner region's markers are two longer than the outer region's", widths == [7, 9],
-               widths)
+        expect("the re-merge shows no ancestor part, though the clone merges in the diff3 style",
+               widths == [7], widths)
         v = judge(root, beside, still)
         expect("CONTROL: a change of a clean row beside that region is still refused",
                [(f.path, f.dropped) for f in v.findings] == [("t.toml", ['"h" = "0"'])]
                and '"h" = "a fix"' in v.findings[0].added, refusal_lines(v))
+
+    # What a clone's own configuration would change in a re-merge is pinned. This clone merges in
+    # the diff3 style, whose region holds the lines both sides carry alike between their changes;
+    # git's default style leaves them outside, a region on each side (git joins two regions
+    # three lines apart or fewer, so four lie between). Red when the clone's style reaches the
+    # re-merge: an edit of a shared line then reads as part of the resolution.
+    with Fixture() as fx:
+        root = fx.root
+        git(root, "config", "merge.conflictStyle", "diff3")
+
+        def at(rev: str) -> None:
+            git(root, "reset", "-q", "--hard", rev)
+
+        def merge_of(tree_from: str, *parents: str) -> str:
+            args = ["commit-tree", f"{tree_from}^{{tree}}", "-m", "merge"]
+            for p in parents:
+                args += ["-p", p]
+            return git(root, "-c", "user.name=fixture", "-c", "user.email=fixture@invalid", *args,
+                       env=FIXTURE_DATES).decode().strip()
+
+        def sides(first: str, shared: str, last: str) -> str:
+            text = edit(edit(body, 5, first), 10, last)
+            for n in range(6, 10):
+                text = edit(text, n, shared if n == 7 else f"both {n}")
+            return text
+
+        base = fx.commit({"s.txt": body})
+        ours = fx.commit({"s.txt": sides("ours 5", "both 7", "ours 10")})
+        at(base)
+        theirs = fx.commit({"s.txt": sides("theirs 5", "both 7", "theirs 10")})
+        at(ours)
+        kept = merge_of(fx.commit({"s.txt": sides("ours 5", "both 7", "theirs 10")}), ours, theirs)
+        at(ours)
+        shared = merge_of(fx.commit({"s.txt": sides("ours 5", "a fix", "theirs 10")}), ours, theirs)
+        v = judge(root, shared, still)
+        expect("an edit of a line both sides carry alike is refused, though the clone's diff3 region holds it",
+               [(f.path, f.kind, f.dropped, f.added) for f in v.findings]
+               == [("s.txt", "conflicted", ["both 7"], ["a fix"])], refusal_lines(v))
+        v = judge(root, kept, still)
+        expect("CONTROL: the two regions resolved and the shared line kept passes", v.findings == [],
+               refusal_lines(v))
+
+        # The landing queue's drivers are named for their paths over P1's attributes. The driver
+        # takes their side, so where it runs t.txt merges clean; P1's tree names no driver, so
+        # without the declaration git leaves its text conflict, whose region holds the edit. Red
+        # when the declaration does not reach the re-merge: the edit then reads as a resolution.
+        driver = root / ".git" / "fx-take-theirs.sh"
+        driver.write_text('cp "$3" "$2"\n', encoding="utf-8")
+        land = {"fx-theirs": (("t.txt",), f"sh {driver.as_posix()} %O %A %B")}
+        at(base)
+        tbase = fx.commit({"t.txt": body})
+        tours = fx.commit({"t.txt": edit(body, 3, "ours 3")})
+        at(tbase)
+        ttheirs = fx.commit({"t.txt": edit(edit(body, 3, "theirs 3"), 4, "theirs 4")})
+        at(tours)
+        fixed = merge_of(fx.commit({"t.txt": edit(edit(body, 3, "theirs 3"), 4, "a fix")}), tours, ttheirs)
+        v = judge(root, fixed, still, {})
+        expect("CONTROL: with no declaration the edit is inside git's text conflict and passes",
+               v.findings == [], refusal_lines(v))
+        v = judge(root, fixed, still, land)
+        expect("with the landing queue's driver the same edit is outside every conflict and refused",
+               [(f.path, f.kind, f.dropped, f.added) for f in v.findings]
+               == [("t.txt", "clean", ["theirs 4"], ["a fix"])], refusal_lines(v))
+        at(tours)
+        took = merge_of(ttheirs, tours, ttheirs)
+        v = judge(root, took, still, land)
+        expect("CONTROL: the driver's own merge passes under the declaration", v.findings == [],
+               refusal_lines(v))
+
+    # bx.toml read as the landing queue reads it: each table's paths and driver; a table without
+    # either is refused rather than skipped.
+    text = ('[land]\nx = 1\n\n[land.merge.a]\npaths  = [\n    "p",\n    "q",\n]\ndriver = "da %O"\n\n'
+            '[land.merge.b]\npaths  = ["r"]\ndriver = "db"\n\n[other]\ny = 2\n')
+    got = land_merges(text)
+    expect("every [land.merge.<name>] is read with its paths and driver",
+           got == {"a": (("p", "q"), "da %O"), "b": (("r",), "db")}, got)
+    for bad in ('[land.merge.c]\npaths  = ["r"]\n', '[land.merge.c]\ndriver = "dc"\n'):
+        try:
+            land_merges(bad)
+            refused = False
+        except ValueError:
+            refused = True
+        expect(f"a table missing its {'driver' if 'paths' in bad else 'paths'} is refused", refused)
+    env = pinned_config({"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "k.a", "GIT_CONFIG_VALUE_0": "v"},
+                        {"x": (("p",), "dx")})
+    expect("the pins and the drivers follow the configuration the environment held",
+           env["GIT_CONFIG_COUNT"] == str(1 + len(PINNED_CONFIG) + 1)
+           and env["GIT_CONFIG_KEY_0"] == "k.a"
+           and env[f"GIT_CONFIG_KEY_{len(PINNED_CONFIG) + 1}"] == f"merge.{LAND_DRIVER_PREFIX}x.driver"
+           and env[f"GIT_CONFIG_VALUE_{len(PINNED_CONFIG) + 1}"] == "dx", env)
 
     # Red when a region is bounded by a marker of another length. The first text is what a
     # re-merge writes where a side is itself a recursive merge: the diff3 base is a virtual one

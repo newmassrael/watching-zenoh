@@ -29,7 +29,7 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::wire_id::ExprId;
 
-use super::{bare, open, CatchAll, Command, Engine, Router};
+use super::{bare, open, CatchAll, Command, Engine, Router, Stages};
 use crate::EngineHold;
 
 /// The key the client puts on.
@@ -158,6 +158,17 @@ fn declare(engine: &Engine) -> Ping {
 /// once. A put the engine refuses behind a send it found in flight is put again, as the program
 /// puts again one that failed. How many puts were so refused.
 fn rounds(told: Told, answers: Answers, count: usize) -> usize {
+    rounds_read_as(told, answers, count, |_| {})
+}
+
+/// [`rounds`] of a session that `read_as` set up before its read task starts.
+fn rounds_read_as(
+    told: Told,
+    answers: Answers,
+    count: usize,
+    read_as: impl FnOnce(&Engine),
+) -> usize {
+    let stages = Stages::begin("rounds", "the router's start");
     let router = Router::start(CatchAll::None);
     match told {
         Told::Unasked => {}
@@ -167,9 +178,12 @@ fn rounds(told: Told, answers: Answers, count: usize) -> usize {
         #[cfg(feature = "liveliness-get")]
         Told::Answered => router.send(Command::MuteInterests),
     }
+    stages.enter("the open and the declarations");
     let engine = open(&router);
     let client = declare(&engine);
+    read_as(&engine);
     SessionDrive::start_read_task(&*engine).expect("the session's read task starts");
+    stages.enter("the router hearing the Interest and the subscriber");
     within("the router to hear the Interest and the subscriber", || {
         router.seen(|s| s.interests > 0 && !s.subscribers.is_empty())
     });
@@ -191,11 +205,14 @@ fn rounds(told: Told, answers: Answers, count: usize) -> usize {
             client.ping,
         )),
     }
+    stages.enter("the publisher's write filter opening");
     within("the publisher's write filter to open", || {
         !engine.write_filter_active(client.filter)
     });
+    stages.enter("the rounds");
     let mut refused = 0;
     for round in 1..=count {
+        stages.at(round);
         loop {
             match engine.publish_filtered(client.filter, b"ping", bare()) {
                 FilteredPut::Sent(Ok(_)) => break,
@@ -233,6 +250,7 @@ fn rounds(told: Told, answers: Answers, count: usize) -> usize {
         count,
         "the router heard each round's put once"
     );
+    stages.enter("the close");
     SessionDrive::close(&*engine);
     refused
 }
@@ -287,6 +305,38 @@ fn a_client_puts_thousands_of_rounds_each_answered_at_once() {
         rounds(Told::Unasked, Answers::AtOnce, LONG),
         0,
         "no put found a send in flight: the read task sends nothing in these rounds"
+    );
+}
+
+/// The rounds of a session whose pool names owners and makes none, every thread it asks for
+/// refused: what a host whose waits say they make readiness sets and make none leaves a read task
+/// with. Each face stays with the seat, which reads it alone, and each answer is read as it comes.
+/// A round left to the seat's bound takes a third of the lease, the run ten of them. CONTROL: the
+/// same rounds read by the process's pool (`a_client_puts_each_round_whose_answer_came_before_its_put_returned`).
+/// Turned red by a seat that leaves a face it could not give an owner to its wait's bound.
+#[cfg(all(
+    wz_owners,
+    feature = "listen",
+    feature = "query",
+    feature = "queryable"
+))]
+#[test]
+fn a_client_whose_pool_makes_no_owner_has_each_round_read_at_once() {
+    const OWNERLESS: usize = 10;
+    let pool = Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
+    pool.name(core::num::NonZeroUsize::new(2));
+    pool.refuse_threads(true);
+    let begun = Instant::now();
+    assert_eq!(
+        rounds_read_as(Told::Unasked, Answers::AtOnce, OWNERLESS, |engine| {
+            engine.use_pool(pool)
+        }),
+        0
+    );
+    assert!(
+        begun.elapsed() < Duration::from_secs(10),
+        "{OWNERLESS} rounds took {:?}",
+        begun.elapsed()
     );
 }
 

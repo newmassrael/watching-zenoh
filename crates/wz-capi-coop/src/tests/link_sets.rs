@@ -80,13 +80,10 @@ fn subscriber_on(
 #[cfg(feature = "link-sets")]
 fn open_on_sets(router: &Router) -> crate::EngineHold<super::Engine> {
     super::Engine::open_with_policy(
-        super::host_links(
-            super::LOOPBACK,
-            wz_runtime_posix::stream::PosixTcpDial::DEFAULT,
-        )
-        .waited_by_owner(),
-        wz_runtime_posix::PosixClock,
-        wz_runtime_posix::PosixEntropy,
+        super::host_links(super::LOOPBACK, wz_runtime_posix::host::TcpDial::DEFAULT)
+            .waited_by_owner(),
+        wz_runtime_posix::host::Clock,
+        wz_runtime_posix::host::Entropy,
         crate::CoopConfig {
             redial_ms: Some(50),
             open_timeout_ms: 300,

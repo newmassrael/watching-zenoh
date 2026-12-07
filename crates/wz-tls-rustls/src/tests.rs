@@ -22,8 +22,8 @@ use wz_session_core::credential_identity::zid_from_spki_der;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::{
-    Clock, Identity, QuicTls, Roots, RustlsChannel, RustlsError, RustlsPolicy, RustlsTrust,
-    WALL_CLOCK,
+    chain_expiry, Clock, Identity, MaterialCause, MaterialError, MaterialPart, QuicTls, Roots,
+    RustlsChannel, RustlsError, RustlsPolicy, RustlsTrust, WALL_CLOCK,
 };
 
 /// A certificate authority: a P-256 key and its self-signed root.
@@ -347,6 +347,103 @@ fn the_dates_are_read_against_the_policys_clock() {
     assert!(matches!(stopped, Err(RustlsError::NoClock)));
 }
 
+/// 2001-01-01T00:00:00Z, when a certificate issued for the year 2000 ends.
+const ENDS_2001: u64 = 978_307_200;
+/// 4096-01-01T00:00:00Z, when a certificate the tests issue with no dates ends.
+const ENDS_4096: u64 = 67_090_118_400;
+
+/// A channel answers when the chain its peer presented expires, once its handshake is done: a
+/// dial reads the end of the listener's certificate off the encoding the listener sent, a
+/// listener that asked its client for no chain has none to read, and under mutual TLS it reads
+/// its client's; a chain's expiry is its first certificate's to end, the end certificate's here
+/// and not its authority's. CONTROL: the channel before its handshake, which has no chain.
+/// Turned red by a `peer_chain_expiry` left at the provided `None`, one that reads the
+/// channel's own chain, and a reader that misreads a certificate an issuer really writes.
+#[test]
+fn a_channel_answers_when_the_chain_its_peer_presented_expires() {
+    let ca = Authority::new();
+    let end = ca.issue(ExtendedKeyUsagePurpose::ServerAuth, Some((2000, 2001)));
+    // 2000-06-01T00:00:00Z, within the certificate's year.
+    let trust = |identity, roots| RustlsTrust {
+        identity,
+        roots,
+        mutual: false,
+        verify_name: true,
+        clock: Clock(|| Some((959_817_600, 0))),
+    };
+    let dial = RustlsPolicy::chain(trust(None, Some(ca.roots()))).expect("the dial's policy");
+    let listen = RustlsPolicy::chain(trust(Some(end.identity()), None)).expect("the listen's");
+    let client = open(&dial, Role::Client, Some(LOCALHOST));
+    let server = open(&listen, Role::Server, None);
+    assert_eq!(
+        client.peer_chain_expiry(),
+        Ok(None),
+        "CONTROL: no chain before the handshake"
+    );
+    assert_eq!(meet(&client, &server), (Some(Ok(())), Some(Ok(()))));
+    assert_eq!(client.peer_chain_expiry(), Ok(Some(ENDS_2001)));
+    assert_eq!(
+        server.peer_chain_expiry(),
+        Ok(None),
+        "a client that was asked for no chain"
+    );
+    assert_eq!(
+        chain_expiry(&[end.cert.der().clone(), ca.cert.der().clone()]),
+        Ok(Some(ENDS_2001)),
+        "the first to end, behind which the authority's stands"
+    );
+    assert_eq!(chain_expiry(&[ca.cert.der().clone()]), Ok(Some(ENDS_4096)));
+
+    let server_end = ca.server();
+    let client_end = ca.issue(ExtendedKeyUsagePurpose::ClientAuth, Some((2000, 2001)));
+    let mutual = |identity| {
+        RustlsPolicy::chain(RustlsTrust {
+            identity: Some(identity),
+            roots: Some(ca.roots()),
+            mutual: true,
+            verify_name: true,
+            clock: Clock(|| Some((959_817_600, 0))),
+        })
+        .expect("a mutual policy")
+    };
+    let client = open(
+        &mutual(client_end.identity()),
+        Role::Client,
+        Some(LOCALHOST),
+    );
+    let server = open(&mutual(server_end.identity()), Role::Server, None);
+    assert_eq!(meet(&client, &server), (Some(Ok(())), Some(Ok(()))));
+    assert_eq!(server.peer_chain_expiry(), Ok(Some(ENDS_2001)));
+    assert_eq!(client.peer_chain_expiry(), Ok(Some(ENDS_4096)));
+}
+
+/// The TLS of a QUIC stack keeps the wall clock it is told its connections close at their peers'
+/// expiry on, and its halves with it; told none, as it is made, it keeps none. Turned red by a
+/// `closing_at_expiry` that keeps no clock or another's.
+#[test]
+fn a_quic_stacks_tls_keeps_the_clock_its_connections_close_at_expiry_on() {
+    let ca = Authority::new();
+    let made = QuicTls::chain(RustlsTrust {
+        identity: None,
+        roots: Some(ca.roots()),
+        mutual: false,
+        verify_name: true,
+        clock: WALL_CLOCK,
+    })
+    .expect("a dial's TLS");
+    assert!(
+        made.expiry_clock().is_none(),
+        "CONTROL: a stack as it is made closes at no date"
+    );
+    let told = made.closing_at_expiry(Some(Clock(|| Some((7, 9)))));
+    assert_eq!(
+        told.expiry_clock().and_then(|clock| (clock.0)()),
+        Some((7, 9))
+    );
+    assert!(told.client().is_some(), "the halves are kept");
+    assert!(told.closing_at_expiry(None).expiry_clock().is_none());
+}
+
 /// Under mutual TLS each end names the other by its key, and a client whose chain reaches another
 /// authority is refused by the listener; a mutual policy missing a half refuses every session,
 /// either end. Turned red by a client config that does not present its chain (`client_config`'s
@@ -441,18 +538,163 @@ fn a_policy_opens_only_the_ends_its_material_makes() {
     let cert = end.cert.pem();
     assert!(matches!(
         Identity::from_pem(b"", key.as_bytes()),
-        Err(RustlsError::NoTrust)
+        Err(MaterialError {
+            part: MaterialPart::Chain,
+            cause: MaterialCause::Unusable(rustls::Error::NoCertificatesPresented)
+        })
     ));
     let other = ca.server().key.serialize_pem();
     assert!(matches!(
         Identity::from_pem(cert.as_bytes(), other.as_bytes()),
-        Err(RustlsError::NoTrust)
+        Err(MaterialError {
+            part: MaterialPart::Key,
+            cause: MaterialCause::Unusable(_)
+        })
     ));
     assert!(matches!(
         Roots::of(Some(b"no PEM here")),
-        Err(RustlsError::NoTrust)
+        Err(MaterialError {
+            part: MaterialPart::Roots,
+            cause: MaterialCause::Verifier(rustls::server::VerifierBuilderError::NoRootAnchors)
+        })
     ));
     assert!(Roots::of(None).is_ok());
+}
+
+/// Roots for a dial that hold no certificate are the public authorities alone, as zenoh's dial
+/// reads them, where the same PEM read as the roots a listener verifies clients by is refused (the
+/// CONTROL, `Roots::of`); a dial's roots that hold a certificate add it to the authorities, and a
+/// PEM that does not parse is refused for a dial too. Turned red by a dial's roots read as a
+/// listener's (`Roots::for_dial` asking for a client verifier), or a PEM error taken for roots
+/// that hold nothing.
+#[test]
+fn roots_for_a_dial_that_hold_no_certificate_are_the_public_authorities() {
+    use rustls::pki_types::pem::Error as PemError;
+
+    let public = webpki_roots::TLS_SERVER_ROOTS.len();
+    assert!(
+        matches!(
+            Roots::of(Some(b"no PEM here")),
+            Err(MaterialError {
+                part: MaterialPart::Roots,
+                cause: MaterialCause::Verifier(rustls::server::VerifierBuilderError::NoRootAnchors)
+            })
+        ),
+        "CONTROL: the roots a listener verifies clients by"
+    );
+    for empty in [&b""[..], b"no PEM here"] {
+        let roots = Roots::for_dial(empty).expect("roots that hold no certificate");
+        assert_eq!(roots.servers().roots.len(), public);
+        assert!(roots.clients().is_none());
+    }
+    let ca = Authority::new();
+    let pem = ca.cert.pem();
+    let rooted = Roots::for_dial(pem.as_bytes()).expect("roots of one authority");
+    assert_eq!(rooted.servers().roots.len(), public + 1);
+    let cut = &pem[..pem.rfind("-----END").expect("an end marker")];
+    assert!(matches!(
+        Roots::for_dial(cut.as_bytes()),
+        Err(MaterialError {
+            part: MaterialPart::Roots,
+            cause: MaterialCause::Pem(PemError::MissingSectionEnd { .. })
+        })
+    ));
+}
+
+/// A mutual dial whose roots are a dial's ([`Roots::for_dial`], which name no verifier of a client)
+/// presents its chain and meets a mutual listener, as one whose roots a listener could read does
+/// (the CONTROL); the accept of that policy is refused, having no roots to verify a client by, and
+/// a QUIC stack takes the dial from such a trust. Turned red by `configs` refusing the whole
+/// policy for the listener half a dial does not use.
+#[test]
+fn a_mutual_dial_over_a_dials_roots_meets_a_mutual_listener() {
+    let ca = Authority::new();
+    let server_end = ca.server();
+    let client_end = ca.client();
+    let mutual = |identity, roots| RustlsTrust {
+        identity: Some(identity),
+        roots: Some(roots),
+        mutual: true,
+        verify_name: true,
+        clock: WALL_CLOCK,
+    };
+    let listen = RustlsPolicy::chain(mutual(server_end.identity(), ca.roots())).expect("listen");
+    let dial_roots: &'static Roots =
+        leak(Roots::for_dial(ca.cert.pem().as_bytes()).expect("a dial's roots"));
+    for (roots, what) in [(ca.roots(), "CONTROL"), (dial_roots, "a dial's roots")] {
+        let dial = RustlsPolicy::chain(mutual(client_end.identity(), roots)).expect(what);
+        let client = open(&dial, Role::Client, Some(LOCALHOST));
+        let server = open(&listen, Role::Server, None);
+        assert_eq!(
+            meet(&client, &server),
+            (Some(Ok(())), Some(Ok(()))),
+            "{what}"
+        );
+        assert_eq!(server.peer_zid(), Ok(client_end.zid()), "{what}");
+    }
+    let dial = RustlsPolicy::chain(mutual(client_end.identity(), dial_roots)).expect("made");
+    assert!(matches!(
+        dial.open(Role::Server, None),
+        Err(Refused::Channel(RustlsError::NoTrust))
+    ));
+    let one_way = RustlsTrust {
+        identity: Some(server_end.identity()),
+        roots: None,
+        mutual: false,
+        verify_name: false,
+        clock: WALL_CLOCK,
+    };
+    let quic = QuicTls::of_roles(mutual(client_end.identity(), dial_roots), one_way)
+        .expect("a stack of a mutual dial");
+    assert!(quic.client().is_some() && quic.server().is_some());
+}
+
+/// Material that does not parse is refused with the PEM it was read from and the PEM reader's own
+/// error, kept whole: a chain cut before its end, a key PEM that holds no key and one cut before
+/// its end, and roots cut before their end; the whole material is the control. Turned red by a
+/// cause folded into one error (`Identity::from_pem`, `Roots::of`), or a PEM named for another.
+#[test]
+fn material_that_does_not_parse_names_its_pem_and_the_readers_error() {
+    use rustls::pki_types::pem::Error as PemError;
+
+    let ca = Authority::new();
+    let end = ca.server();
+    let cert = end.cert.pem();
+    let key = end.key.serialize_pem();
+    assert!(
+        Identity::from_pem(cert.as_bytes(), key.as_bytes()).is_ok(),
+        "CONTROL"
+    );
+    let cut = |pem: &str| String::from(&pem[..pem.rfind("-----END").expect("an end marker")]);
+    assert!(matches!(
+        Identity::from_pem(cut(&cert).as_bytes(), key.as_bytes()),
+        Err(MaterialError {
+            part: MaterialPart::Chain,
+            cause: MaterialCause::Pem(PemError::MissingSectionEnd { .. })
+        })
+    ));
+    assert!(matches!(
+        Identity::from_pem(cert.as_bytes(), cert.as_bytes()),
+        Err(MaterialError {
+            part: MaterialPart::Key,
+            cause: MaterialCause::Pem(PemError::NoItemsFound)
+        })
+    ));
+    assert!(matches!(
+        Identity::from_pem(cert.as_bytes(), cut(&key).as_bytes()),
+        Err(MaterialError {
+            part: MaterialPart::Key,
+            cause: MaterialCause::Pem(PemError::MissingSectionEnd { .. })
+        })
+    ));
+    assert!(Roots::of(Some(ca.cert.pem().as_bytes())).is_ok(), "CONTROL");
+    assert!(matches!(
+        Roots::of(Some(cut(&ca.cert.pem()).as_bytes())),
+        Err(MaterialError {
+            part: MaterialPart::Roots,
+            cause: MaterialCause::Pem(PemError::MissingSectionEnd { .. })
+        })
+    ));
 }
 
 /// A QUIC connection's TLS makes the halves its trust holds, as a policy does: a dial's client
@@ -512,6 +754,42 @@ fn a_quic_stacks_tls_takes_each_half_from_its_roles_trust() {
     )
     .expect("made");
     assert!(swapped.client().is_none() && swapped.server().is_none());
+}
+
+/// A stack's listener is refused as its trust is, and its dial is held only where its trust makes
+/// one: a dial with no trust, or with a clock that gives no time, holds none and the listener is
+/// still made; the dial and the listener of whole trusts are the control. Turned red by
+/// `QuicTls::of_listener_and_dial` refusing the stack for its dial, or keeping a dial of no trust.
+#[test]
+fn a_quic_stacks_dial_that_makes_no_config_leaves_the_listener() {
+    let ca = Authority::new();
+    let end = ca.server();
+    let trust = |identity, roots, clock| RustlsTrust {
+        identity,
+        roots,
+        mutual: false,
+        verify_name: true,
+        clock,
+    };
+    let listen = || trust(Some(end.identity()), None, WALL_CLOCK);
+    let both =
+        QuicTls::of_listener_and_dial(Some(trust(None, Some(ca.roots()), WALL_CLOCK)), listen())
+            .expect("CONTROL");
+    assert!(
+        both.client().is_some() && both.server().is_some(),
+        "CONTROL"
+    );
+    let listener_alone = QuicTls::of_listener_and_dial(None, listen()).expect("made");
+    assert!(listener_alone.client().is_none() && listener_alone.server().is_some());
+    let stopped = Clock(|| None);
+    let no_clock =
+        QuicTls::of_listener_and_dial(Some(trust(None, Some(ca.roots()), stopped)), listen())
+            .expect("made");
+    assert!(no_clock.client().is_none() && no_clock.server().is_some());
+    assert!(matches!(
+        QuicTls::of_listener_and_dial(None, trust(Some(end.identity()), None, stopped)),
+        Err(RustlsError::NoClock)
+    ));
 }
 
 /// The notice one end seals ends the other's reads; the stream below ending mid-handshake ends the

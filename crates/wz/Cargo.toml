@@ -1302,6 +1302,21 @@ zenoh-ext-advanced = ["zenoh-engine-coop", "dep:zenoh-ext", "zenoh-ext/unstable"
 # Upstream's `unstable` on the zenoh crate `zenoh_family` re-exports, for a program that reads that
 # crate's unstable surface (`info().locators()`); it selects no crate of the family by itself.
 zenoh-unstable = ["zenoh?/unstable"]
+# Upstream's `transport_tls` and `transport_quic` on that crate: its `tls/` and `quic/` links on
+# whichever engine it runs, their material read from the one `transport/link/tls` block. Each
+# selects no crate of the family by itself, so a program's TLS key turns them on beside the
+# engine's own links where it carries the zenoh crate.
+zenoh-transport-tls = ["zenoh?/transport_tls"]
+zenoh-transport-quic = ["zenoh?/transport_quic"]
+# Upstream's `transport_unixsock-stream` and `transport_vsock` on that crate: its links over the
+# host's Unix-domain stream sockets and vsock sockets, selected as the two above are.
+zenoh-transport-unixsock-stream = ["zenoh?/transport_unixsock-stream"]
+zenoh-transport-vsock = ["zenoh?/transport_vsock"]
+# Upstream's `transport_ws`, `transport_serial` and `transport_unixpipe` on that crate, selected
+# as the four above are.
+zenoh-transport-ws = ["zenoh?/transport_ws"]
+zenoh-transport-serial = ["zenoh?/transport_serial"]
+zenoh-transport-unixpipe = ["zenoh?/transport_unixpipe"]
 # R311y498 — api-compat-c BUILT (slice 1: upstream's own z_put.c links and runs
 # against the wz cdylib). Pulls the wz-capi-c cdylib and the tokio runtime it
 # wraps, rather than the no-op `= []` facade it was — the
