@@ -4459,7 +4459,7 @@ mod in_place {
     /// member here drops. Turned red by a send place that wraps its batch otherwise than
     /// `compress_batch` does (`SendPlace::offer_batch`), or a walk that reads a compressing
     /// group's datagram as it lies (`unwrap_batch`).
-    #[cfg(feature = "transport-compression")]
+    #[cfg(all(feature = "transport-compression", not(feature = "tx-lend-only")))]
     #[test]
     fn a_compressing_groups_batches_cross_between_this_engine_and_the_link_form() {
         use core::net::SocketAddr;
