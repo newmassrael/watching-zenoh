@@ -1197,10 +1197,10 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("listen-in-background", Original::Zenoh, "on"),
     ("accept-pending-close", Original::ZenohC, "on"),
     ("accept-pending-close", Original::Zenoh, "on"),
-    ("tls-material-at-link", Original::Zenoh, "on"),
-    ("tls-empty-roots-refused", Original::ZenohPico, "on"),
     ("link-admission", Original::ZenohC, "on"),
     ("link-admission", Original::Zenoh, "on"),
+    ("tls-material-at-link", Original::Zenoh, "on"),
+    ("tls-empty-roots-refused", Original::ZenohPico, "on"),
     ("declare-qos-ext", Original::ZenohPico, "implied"),
 ];
 
@@ -1593,9 +1593,9 @@ impl SessionPolicy {
             interest_answer: Bound::inside(InterestAnswer::of_original(original)),
             listen_in_background: Bound::inside(ListenInBackground::of_original(original)),
             accept_pending_close: Bound::inside(AcceptPendingClose::of_original(original)),
+            link_admission: Bound::inside(LinkAdmission::of_original(original)),
             tls_material_at_link: Bound::inside(TlsMaterialAtLink::of_original(original)),
             tls_empty_roots_refused: Bound::inside(TlsEmptyRootsRefused::of_original(original)),
-            link_admission: Bound::inside(LinkAdmission::of_original(original)),
             declare_qos_ext: Bound::inside(DeclareQosExt::of_original(original)),
             ..Self::from_build()
         }
