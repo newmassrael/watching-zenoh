@@ -1021,6 +1021,16 @@ Debts of where the TLS and QUIC links read their material, left unassigned:
 | a root file that holds no certificate, for a dial | ruled: the zenoh preset follows upstream, whose dial trusts the public authorities alone (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),`), and so does the zenoh-c preset, whose TLS link is upstream's; the refusal is the default-off `tls-empty-roots-refused` policy, on in the zenoh-pico preset, whose Mbed TLS makes nothing of such a file (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @ `int ret = mbedtls_x509_crt_parse_file(&ctx->_ca_cert, ca_cert_str);`); a listener under mutual TLS refuses such roots under either value, as upstream's does | nothing |
 | a dial's half that does not parse, read at the link | the dial is left unmade and each secure dial is refused with no words of why; upstream's dial fails in its client config's words (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @ `let client_config = TlsClientConfig::new(&epconf)`), which its connect logs | the dial's refusal kept with its words where the connect reports it |
 
+### 3.9 T8, the rows it is done by
+
+T8 is done when each row below holds on the build T8 lands. A row names the test that judges it;
+the test builds the cells the row speaks of and leaves them out of its matrix until T8 lands, when
+the step turns them on in the same commit series.
+
+| # | row | judged by |
+|---|---|---|
+| 1 | the routed differential's four combinations with a wz router, of clients and of peers, give the lines two upstream nodes give through an upstream router | `conformance/differential-coop/tests/routed/mod.rs` (`ROUTERS`), run by `zenoh_routed` and `zenoh_routed_peers` |
+
 ## 4. Interlocks: rows of other lanes that close by deletion
 
 | lane, row | the work left there | closes at |
@@ -1080,11 +1090,16 @@ The steps the exit waits on:
 
 ### 5.2 Windows
 
-- **The host layer waits on Winsock with `WSAPoll`** (`docs/c-abi-engine-and-memory.md:264-267`). The
-  pico DLL ships on it. A wait is linear in the faces, where the tokio engine waits through mio on IOCP.
-  A router or a zenoh-c node with many faces on Windows is the cell most likely to lose, and only
-  pico's cells are measured on Windows today (`deploy/pico_perf_ceiling_windows.json`,
-  `deploy/pico_perf_ceiling_windows_x86.json`).
+- **The host layer waits on a session's I/O completion port** (`crates/wz-runtime-posix/src/windows/posted.rs`,
+  `docs/win-budget/win-io-structure.md` step W5). Each socket a session's waits hold is associated
+  with the port once and keeps one overlapped operation standing: a receive into its link's buffer,
+  a listener's `AcceptEx`, or a receive of no bytes behind a read made in the call. The wait is one
+  dequeue whatever the count of faces, with no 64-socket set, and the wake is a posted packet, as the
+  tokio engine waits through mio on IOCP. A thread's own wait on one socket still polls it
+  (`WSAPoll`), and a wait for room on a link that owes its stack the rest of a frame bounds the
+  dequeue at a look of a millisecond until W8 posts the send. The faces-scaling cells are to measure
+  on pc3-win (`win-io-structure.md` section 6); only pico's cells are measured on Windows today
+  (`deploy/pico_perf_ceiling_windows.json`, `deploy/pico_perf_ceiling_windows_x86.json`).
 - **zenoh-c's shared-memory arm is built and tested on Windows** (`platform.yml:792-809`). T4's shared
   memory must map on Windows before T6.
 - **Links with no Windows form.** Unix sockets, vsock and unixpipe have none. Their zenoh-c features

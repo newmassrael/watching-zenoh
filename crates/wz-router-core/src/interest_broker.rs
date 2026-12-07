@@ -247,6 +247,11 @@ impl PendingCurrentInterests {
         self.pending.len()
     }
 
+    /// Whether no propagated copy awaits an upstream answer.
+    pub fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
     /// Entries the GC has abandoned since this node started.
     pub fn timed_out(&self) -> usize {
         self.timed_out
@@ -292,6 +297,18 @@ mod tests {
             src_interest_id: id,
             current_future: false,
         }
+    }
+
+    /// A table is empty until a copy is propagated, and again once its upstream answered.
+    #[test]
+    fn a_table_is_empty_while_no_copy_awaits_its_upstream() {
+        let mut t = table();
+        assert!(t.is_empty());
+        let id = t.allocate_id();
+        t.insert(face(10), id, interest(face(1), 7), Tick(5));
+        assert!(!t.is_empty());
+        assert_eq!(t.resolve(face(10), id), Some(interest(face(1), 7)));
+        assert!(t.is_empty());
     }
 
     /// The FAN invariant: a client interest propagated to TWO upstreams unwinds

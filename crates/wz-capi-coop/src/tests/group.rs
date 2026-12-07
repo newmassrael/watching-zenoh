@@ -1977,7 +1977,7 @@ mod asked {
 
     /// The Final a member owes a get it has no queryable for, made by its read while another
     /// thread holds its group's row's send place, is kept in its query's row, and the walk after
-    /// the read's turn (`CoopEngine::send_finals_owed`) waits for the place to send it, so it is
+    /// the query's record (`CoopEngine::send_finals_owed`) waits for the place to send it, so it is
     /// neither sent nor dropped while the place is held, and leaves once that thread lets go of
     /// it: the get ends with it, long before its deadline would end it. The other member's
     /// beacons, read while the place is held, owe the read no send, so no step waits for the
@@ -2017,7 +2017,7 @@ mod asked {
                 let (issued, seen) = ask(&first, "demo/group/unserved");
                 assert_eq!(issued, Ok(1), "one leg: the group");
                 // The second reads the query and keeps the Final it owes in the query's row; the
-                // walk after its turn takes it out to send it and waits for the place this thread
+                // walk after the record takes it out to send it and waits for the place this thread
                 // holds: the take is the witness that the Final was made.
                 eventually(
                     "the second's walk to wait to send the Final it owes",

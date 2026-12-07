@@ -83,16 +83,20 @@ mod posix_host {
     type Made<N> = wz_runtime_posix::links::PosixLinks<N, TcpDial>;
     #[cfg(not(feature = "transport_udp"))]
     type Made<N> = wz_runtime_posix::links::PosixStreamLinks<N, TcpDial>;
-    pub(super) type Links = <Made<wz_capi_coop::LinkCount> as ComposedLinks>::Closed;
+    /// [`Made`], counted as the engine's sessions count the parts of a link.
+    pub(super) type Counted = Made<wz_capi_coop::LinkCount>;
+    pub(super) type Links = <super::group::Joined as ComposedLinks>::Closed;
     pub(super) type Clock = wz_runtime_posix::PosixClock;
     /// The host's datagram socket a scout asks and listens on.
     pub(super) type Multicast = wz_runtime_posix::net::PosixUdpSocket;
 
-    /// Links bound on every IPv4 interface of the host, their `tcp/` streams dialled by `dial`; a
-    /// dial to an IPv6 locator binds the unspecified IPv6 address, so both families are reached.
-    pub(super) fn links(dial: TcpDial) -> Links {
-        Made::new(core::net::Ipv4Addr::UNSPECIFIED, dial)
-            .counted_by::<wz_capi_coop::LinkCount>()
+    /// Links bound on every IPv4 interface of the host, their `tcp/` streams dialled by `dial`,
+    /// joining the session's groups under `policy`; a dial to an IPv6 locator binds the
+    /// unspecified IPv6 address, so both families are reached.
+    pub(super) fn links(dial: TcpDial, policy: &wz_session_core::policy::SessionPolicy) -> Links {
+        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, dial)
+            .counted_by::<wz_capi_coop::LinkCount>();
+        super::group::joined(counted, policy)
             .closed()
             .waited_by_owner()
     }
@@ -130,15 +134,17 @@ mod windows_host {
     type Made<N> = wz_runtime_posix::windows::links::WindowsLinks<N, TcpDial>;
     #[cfg(not(feature = "transport_udp"))]
     type Made<N> = wz_runtime_posix::windows::links::WindowsStreamLinks<N, TcpDial>;
-    pub(super) type Links = <Made<wz_capi_coop::LinkCount> as ComposedLinks>::Closed;
+    pub(super) type Counted = Made<wz_capi_coop::LinkCount>;
+    pub(super) type Links = <super::group::Joined as ComposedLinks>::Closed;
     pub(super) type Clock = wz_runtime_posix::windows::WindowsClock;
     /// The host's datagram socket a scout asks and listens on.
     pub(super) type Multicast = wz_runtime_posix::windows::net::WindowsUdpSocket;
 
     /// See the POSIX host's.
-    pub(super) fn links(dial: TcpDial) -> Links {
-        Made::new(core::net::Ipv4Addr::UNSPECIFIED, dial)
-            .counted_by::<wz_capi_coop::LinkCount>()
+    pub(super) fn links(dial: TcpDial, policy: &wz_session_core::policy::SessionPolicy) -> Links {
+        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, dial)
+            .counted_by::<wz_capi_coop::LinkCount>();
+        super::group::joined(counted, policy)
             .closed()
             .waited_by_owner()
     }
@@ -160,6 +166,7 @@ mod windows_host {
     }
 }
 
+mod group;
 mod links;
 
 /// The longest the read task waits for a link to have something to read before it steps the

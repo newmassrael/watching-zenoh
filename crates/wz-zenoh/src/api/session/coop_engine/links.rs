@@ -164,14 +164,17 @@ pub(super) type Links = Pipe;
 /// (`transport/unicast/accept_pending`), read as the open's config reads it.
 pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {
     let buffers = plan.link_socket_buffers;
-    let links = host::links(stream_dial(
-        plan,
-        "tcp",
-        SocketSizes {
-            send: buffers.tcp_so_sndbuf,
-            receive: buffers.tcp_so_rcvbuf,
-        },
-    ));
+    let links = host::links(
+        stream_dial(
+            plan,
+            "tcp",
+            SocketSizes {
+                send: buffers.tcp_so_sndbuf,
+                receive: buffers.tcp_so_rcvbuf,
+            },
+        ),
+        &plan.session_policy,
+    );
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
     let material = material(plan)?;
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]

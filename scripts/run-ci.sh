@@ -6667,6 +6667,10 @@ layer_c0f_lane_demo_feature_restore() {
 layer_c0e_inventory_tag_reader() {
     local script="scripts/lib/apfull_membership.py"
 
+    # The held-back table's judgment and its predicate over feature tables the script writes:
+    # what a declaration is refused for, with no manifest and no inventory read.
+    python3 "$script" --selftest || return 1
+
     # POSITIVE — the tag as the store actually spelled it when it had live
     # users. Read directly off the store at 5a67b235^, not recalled:
     # runtime-tokio-uring carried "UNBUILT: F=io_uring fixed-buf adapter; ...".
@@ -6746,6 +6750,20 @@ through a SINGLE unkeyed mapping_id-to-keyexpr peer alias space." >/dev/null 2>&
         return 1
     fi
 
+    # alt-engine reads the demo's, the facade's and the zenoh crate's manifests: the demo key that
+    # names the cooperative engine qualifies while the preset names the tokio one, and a key of
+    # the demo's preset, which names no engine, does not.
+    if ! python3 "$script" --classify-reason alt-engine engine-coop "" >/dev/null 2>&1; then
+        echo "  Layer C0e FAIL: the demo's engine-coop, which names the zenoh crate's cooperative" \
+            "engine beside a preset that names its tokio one, was not read as alt-engine" >&2
+        return 1
+    fi
+    if python3 "$script" --classify-reason alt-engine zenoh-config "" >/dev/null 2>&1; then
+        echo "  Layer C0e FAIL: the demo's zenoh-config was read as alt-engine -- a key of the" \
+            "demo's preset could then be held back from it" >&2
+        return 1
+    fi
+
     # An unknown category must be a hard error, not a silent False. A typo in
     # EXCLUSIONS is caught by main()'s own check; this pins that the probe seam
     # cannot report OK for a category that does not exist.
@@ -6757,7 +6775,8 @@ through a SINGLE unkeyed mapping_id-to-keyexpr peer alias space." >/dev/null 2>&
 
     echo "  inventory tag reader: OK (UNBUILT head accepted, R311y799's retraction refused;" \
         "OUT-OF-SCOPE head accepted, the same word in prose refused; empty refused;" \
-        "alt-platform/runtime/abi each refuse the preset's own member)"
+        "alt-platform/runtime/abi each refuse the preset's own member;" \
+        "alt-engine refuses a key of the demo's preset)"
     return 0
 }
 
@@ -29786,7 +29805,8 @@ layer_e17_stats_registry_writes_upstreams_document() {
 #
 #   1. DIFFERENTIAL: the same input to upstream's crate and to wz's gives equal outputs
 #      (`conformance/differential`, and for the `shared-memory` arm, whose types change the
-#      structs the tests build, `conformance/differential-shm`).
+#      structs the tests build, `conformance/differential-shm`; for the top crate on the
+#      cooperative engine, which its default build does not select, `conformance/differential-coop`).
 #   2. THE SWAP: with the patch, an UPSTREAM crate that depends on the family crate and this
 #      graph's own crate meet one type (`conformance/patch-scenario`).
 #   3. ITS CONTROL: the same graph without the patch holds two, so the probe of 2 is not blind
@@ -29994,6 +30014,39 @@ layer_e18_zenoh_family_conformance() {
     _runci_guarded_test "Layer E18 (differential, zenoh transport shared-memory)" "$shm_transport_count" \
         cargo test --locked --manifest-path ../conformance/differential-shm/Cargo.toml \
         --test zenoh_transport_shm -- "${shm_group_skip[@]}" || return 1
+    # The top crate on the cooperative engine is its own package (`conformance/differential-coop`):
+    # the engine is a feature of the one crate, and the default build `../differential` takes selects
+    # the tokio one. Two members of a group put to each other for every pair of crates, and a member
+    # that falls silent leaves an observer of either crate by its lease, each held to what upstream's
+    # members do. 2 = the file's tests; each fails, naming the host, where the host delivers no
+    # group on its loopback, since there both crates' members would be silent alike.
+    _runci_guarded_test "Layer E18 (differential, the cooperative engine's group)" 2 \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_group || return 1
+    # The same package, two peers over a TCP link on the loopback for every pair of crates: a put,
+    # the value of a get and its reply each way, and a liveliness token told, found and gone with
+    # the session that held it, each held to what two upstream peers do. 2 = the file's tests.
+    _runci_guarded_test "Layer E18 (differential, the cooperative engine's peer link)" 2 \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_unicast || return 1
+    # The same package at the edges of two peers' exchanges: a mebibyte in fragments, a slow
+    # subscriber under Block and under Drop, a get's timeout and its four consolidation modes, and a
+    # get in flight across a close of either session, each held to what two upstream peers do.
+    # 4 = the file's tests.
+    _runci_guarded_test "Layer E18 (differential, the cooperative engine's edges)" 4 \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_edges || return 1
+    # The same package across a router and a lost link: two clients through an upstream router for
+    # every pair of crates (a wz router waits for step T8 of docs/design/tokio-engine-exit.md, 3.9),
+    # and a dialler that loses its listener and links to a new one on the same endpoint, its
+    # declarations reaching it again. 1 test each. The peers through a router, which needs the
+    # cooperative engine's gossip, join with it.
+    _runci_guarded_test "Layer E18 (differential, the cooperative engine's clients through a router)" 1 \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_routed || return 1
+    _runci_guarded_test "Layer E18 (differential, the cooperative engine's relinked dialler)" 1 \
+        cargo test --locked --manifest-path ../conformance/differential-coop/Cargo.toml \
+        --test zenoh_relinked || return 1
     _runci_guarded_test "Layer E18 (differential, zenoh-buffers)" 5 \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
         --test zenoh_buffers || return 1

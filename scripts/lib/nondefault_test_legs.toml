@@ -1612,16 +1612,34 @@
 "wz-capi-coop:tests::router_role:::240be29a router" = ""
 "wz-capi-coop:tests::router_role:::240be29a routing-namespace" = ""
 
-# A node refused the key ids every node shares and a key-wire form other than `declared`.
-"wz-capi-coop:tests::router_role::a_node_handed_shared_key_ids_or_another_key_form_is_refused:0d4f52c6" = "wz-capi-coop|hook|tests::router_role::a_node_handed_shared_key_ids_or_another_key_form_is_refused|"
-"wz-capi-coop:tests::router_role::a_node_handed_shared_key_ids_or_another_key_form_is_refused:0d4f52c6 router" = ""
-"wz-capi-coop:tests::router_role::a_node_handed_shared_key_ids_or_another_key_form_is_refused:0d4f52c6 shared-key-ids" = ""
+# A node opened under every key-wire form, the session's or one endpoint's, with the dictionary
+# or without it.
+"wz-capi-coop:tests::router_role::a_node_opens_under_every_key_wire_form:0d4f52c6" = "wz-capi-coop|hook|tests::router_role::a_node_opens_under_every_key_wire_form|"
+"wz-capi-coop:tests::router_role::a_node_opens_under_every_key_wire_form:0d4f52c6 router" = ""
+"wz-capi-coop:tests::router_role::a_node_opens_under_every_key_wire_form:0d4f52c6 shared-key-ids" = ""
+
+# Two router nodes linked by a dial with what each router's faces counted (`resource-snapshot`):
+# the put one router routes to the other is read off the second router's count.
+"wz-capi-coop:tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other:95cd6010" = "wz-capi-coop|hook|tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other|"
+"wz-capi-coop:tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other:95cd6010 resource-snapshot" = ""
+"wz-capi-coop:tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other:95cd6010 router" = ""
 
 # A node's own gossip (`gossip`): the peers its router's link-state names, dialled as its
 # autoconnect admits, and its ports named in the lists it sends.
 "wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f" = "wz-capi-coop|hook|tests::router_role::node_autoconnect::|"
 "wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f gossip" = ""
 "wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f router" = ""
+
+# A node that holds the dictionary (`shared-key-ids`) reads a peer's put named by its ids, on a
+# face it took and on one it dialled, and one without the dictionary routes none of them; a node
+# under `shared` routes puts, gets and their replies (`query`, `queryable`) and tokens
+# (`liveliness`) between faces that read keys by the dictionary.
+"wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6" = "wz-capi-coop|hook|tests::router_role::node_shared_key_ids::|"
+"wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6 liveliness" = ""
+"wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6 query" = ""
+"wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6 queryable" = ""
+"wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6 router" = ""
+"wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6 shared-key-ids" = ""
 
 # A node's traffic policy installed on its router (`interceptors`): what a face reads judged by
 # the ingress rules before it is routed, what the router sends on a face by the egress rules.
@@ -3219,6 +3237,15 @@
 "wz-rest:*:8749a640 adminspace-plugins-handlers" = ""
 "wz-rest:*:8749a640 rest-sse-subscribe" = ""
 
+# The interceptor chain with its three enforcers and no router under it (`access-acl`,
+# `access-downsampling`, `access-quota`, without `routing-peer`): the session core is built there
+# with the admission of replies and no session's link, so nothing that only a link's send calls
+# may be compiled. No other leg builds that form. The whole crate at it.
+"wz-router-core:*:9f6de73e" = "wz-router-core|hook||"
+"wz-router-core:*:9f6de73e access-acl" = ""
+"wz-router-core:*:9f6de73e access-downsampling" = ""
+"wz-router-core:*:9f6de73e access-quota" = ""
+
 # The router itself (`router`, its tables, routes and egress over the test engine) with every
 # part an engine's features turn on in it: its unit tests, which no build without `router`
 # compiles. `lane`, as the engine's wide leg is: hundreds of tests, not one module. The whole
@@ -3249,6 +3276,7 @@
 "wz-router-core:*:b9786d2c routing-token-tables" = ""
 "wz-router-core:*:b9786d2c session-extauth" = ""
 "wz-router-core:*:b9786d2c session-extshm" = ""
+"wz-router-core:*:b9786d2c shared-key-ids" = ""
 "wz-router-core:*:b9786d2c time-hlc" = ""
 "wz-router-core:*:b9786d2c transport-batching" = ""
 "wz-router-core:*:b9786d2c transport-fragmentation" = ""
@@ -6094,6 +6122,23 @@
 "zenoh:api::session::coop_engine:::c7d90385 targeted-query" = ""
 "zenoh:api::session::coop_engine:::c7d90385 transport_tcp" = ""
 "zenoh:api::session::coop_engine:::c7d90385 transport_udp" = ""
+
+# The cooperative engine's groups (`coop_engine::group`) in a build without the UDP link, which
+# refuses a listened group by name and a group to dial in upstream's words. The wide legs of the
+# module build with `transport_udp` and run the members' tests.
+"zenoh:api::session::coop_engine::group::tests:::9aa07ca0" = "zenoh|hook|api::session::coop_engine::group::tests::|"
+"zenoh:api::session::coop_engine::group::tests:::9aa07ca0 -default" = ""
+"zenoh:api::session::coop_engine::group::tests:::9aa07ca0 engine-coop" = ""
+"zenoh:api::session::coop_engine::group::tests:::9aa07ca0 transport_tcp" = ""
+
+# The transports of a session that joined a group, a door of `unstable`: each member a multicast
+# transport from its beacon until its Close, after a unicast CONTROL.
+"zenoh:api::session::coop_engine::group::tests::transports:::e97f9cff" = "zenoh|hook|api::session::coop_engine::group::tests::transports::|"
+"zenoh:api::session::coop_engine::group::tests::transports:::e97f9cff -default" = ""
+"zenoh:api::session::coop_engine::group::tests::transports:::e97f9cff engine-coop" = ""
+"zenoh:api::session::coop_engine::group::tests::transports:::e97f9cff transport_tcp" = ""
+"zenoh:api::session::coop_engine::group::tests::transports:::e97f9cff transport_udp" = ""
+"zenoh:api::session::coop_engine::group::tests::transports:::e97f9cff unstable" = ""
 
 # The cooperative engine's tls/ and quic/ links made of the document's certificate material
 # (`coop_engine::links`): two sessions meet over each, and material that cannot make a channel
