@@ -194,6 +194,9 @@ pub enum WindowsNetError {
     PeerName(i32),
     /// A stream's `WSASend` failed with this code.
     Write(i32),
+    /// `setsockopt(SO_SNDBUF)` or `setsockopt(SO_RCVBUF)` of a buffer an endpoint states failed
+    /// with this code.
+    Buffer(i32),
 }
 
 impl WindowsNetError {
@@ -216,7 +219,8 @@ impl WindowsNetError {
             | Self::NoDelay(code)
             | Self::Buffer(code)
             | Self::PeerName(code)
-            | Self::Write(code) => Some(code),
+            | Self::Write(code)
+            | Self::Buffer(code) => Some(code),
             Self::InterfaceFamily | Self::NoPortChosen => None,
         }
     }

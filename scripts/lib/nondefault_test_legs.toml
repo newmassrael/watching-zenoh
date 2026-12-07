@@ -3739,6 +3739,12 @@
 "wz-runtime-coop:faces::tests::with_the_admission_links_that_both_ran:33cddaa7" = "wz-runtime-coop|hook|faces::tests::with_the_admission_links_that_both_ran|"
 "wz-runtime-coop:faces::tests::with_the_admission_links_that_both_ran:33cddaa7 link-admission" = ""
 "wz-runtime-coop:faces::tests::with_the_admission_links_that_both_ran:33cddaa7 transport-multilink" = ""
+
+# The buffers of a stream socket an endpoint states (`stream-socket-buffers`): a stack whose
+# dial sizes no socket refuses to listen on a `tcp/` or `tls/` endpoint that states one.
+"wz-runtime-coop:ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer:446353e1" = "wz-runtime-coop|hook|ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer|"
+"wz-runtime-coop:ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer:446353e1 alloc" = ""
+"wz-runtime-coop:ip_stack::tests::a_port_over_a_dial_that_sizes_nothing_refuses_a_stated_buffer:446353e1 stream-socket-buffers" = ""
 "wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b" = "wz-runtime-coop|hook|ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun|"
 "wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b -default" = ""
 "wz-runtime-coop:ip_stack::tests::a_stream_dial_without_dials_in_flight_is_made_where_it_is_begun:b2720d1b alloc" = ""
@@ -3825,6 +3831,19 @@
 "wz-runtime-coop:locator_text::tests::a_quic_text:709699b4 quic" = ""
 "wz-runtime-coop:locator_text::tests::a_quic_text:709699b4 session-extqos" = ""
 
+# The buffers of a stream socket an endpoint states (`stream-socket-buffers`): read by every
+# reader of a `tcp/` or `tls/` endpoint's text, a value upstream refuses and a key beside them
+# refused, and a QoS band refused where the build reads none.
+"wz-runtime-coop:locator_text::tests::a_stream_text_reads:446353e1" = "wz-runtime-coop|hook|locator_text::tests::a_stream_text_reads|"
+"wz-runtime-coop:locator_text::tests::a_stream_text_reads:446353e1 alloc" = ""
+"wz-runtime-coop:locator_text::tests::a_stream_text_reads:446353e1 stream-socket-buffers" = ""
+
+# A text that states a QoS band and a stream's buffers (`session-extqos` with
+# `stream-socket-buffers`): both parts read, each by its own reader.
+"wz-runtime-coop:locator_text::tests::a_stream_texts_band:68a9a88b" = "wz-runtime-coop|hook|locator_text::tests::a_stream_texts_band|"
+"wz-runtime-coop:locator_text::tests::a_stream_texts_band:68a9a88b session-extqos" = ""
+"wz-runtime-coop:locator_text::tests::a_stream_texts_band:68a9a88b stream-socket-buffers" = ""
+
 # The debug build's marks of the locks each thread holds (`std`): the lockset check's own cases
 # (`lockset::`), and the session's lock order read against the marks
 # (`sync::face_place_tests::`), whose verdicts a build without the marks does not reach. Two
@@ -3883,6 +3902,12 @@
 "wz-runtime-coop:stream_link::tests:::c4578ed0 alloc" = ""
 "wz-runtime-coop:stream_link::tests:::c4578ed0 session-unicast" = ""
 "wz-runtime-coop:stream_link::tests:::c4578ed0 transport-lowlatency" = ""
+
+# A dial and a listener that size no socket (`stream-socket-buffers`) refuse an endpoint that
+# states a buffer before they connect or bind.
+"wz-runtime-coop:stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer:446353e1" = "wz-runtime-coop|hook|stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer|"
+"wz-runtime-coop:stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer:446353e1 alloc" = ""
+"wz-runtime-coop:stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer:446353e1 stream-socket-buffers" = ""
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd" = "wz-runtime-coop|hook|sync::face_place_tests::|"
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd alloc" = ""
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd session-unicast" = ""
@@ -3948,6 +3973,11 @@
 "wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3" = "wz-runtime-posix|hook|multicast::tests::two_group_links_|"
 "wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3 group-destinations" = ""
 "wz-runtime-posix:multicast::tests::two_group_links_:cb51fec3 host-multicast" = ""
+
+# The host's TCP dial and listener size each socket as its endpoint states
+# (`stream-socket-buffers`), read back from the kernel against a socket set directly.
+"wz-runtime-posix:stream::tests::a_dial_and_a_port_size_their_sockets_as_the_endpoint_states:601e6680" = "wz-runtime-posix|hook|stream::tests::a_dial_and_a_port_size_their_sockets_as_the_endpoint_states|"
+"wz-runtime-posix:stream::tests::a_dial_and_a_port_size_their_sockets_as_the_endpoint_states:601e6680 stream-socket-buffers" = ""
 
 # The host's Unix-domain stream sockets (`unixsock-stream`): one listener holding a path by its
 # lock file and a dial reaching it, a stale socket file replaced, a path no address holds

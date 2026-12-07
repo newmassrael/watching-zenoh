@@ -946,6 +946,26 @@ where
         }
     }
 
+    fn open_listener_for(
+        &self,
+        at: Locator,
+        endpoint: &str,
+    ) -> Result<Self::Listener, LinkOpenError> {
+        match self {
+            Self::Left(links) => links
+                .open_listener_for(at, endpoint)
+                .map(EitherListener::Left),
+            Self::Right(links) => links
+                .open_listener_for(at, endpoint)
+                .map(EitherListener::Right),
+            #[cfg(feature = "link-settings")]
+            Self::Both(both) => both
+                .program
+                .open_listener_for(at, endpoint)
+                .map(EitherListener::Right),
+        }
+    }
+
     fn open_group(
         &self,
         endpoint: &str,
@@ -986,14 +1006,19 @@ where
     fn open_listener_on(
         &self,
         at: Locator,
+        endpoint: &str,
         carrier: LinkCarrier,
     ) -> Result<Self::Listener, LinkOpenError> {
         match self {
-            Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => {
-                both.program.open_listener(at).map(EitherListener::Right)
-            }
-            Self::Both(both) => both.system.open_listener(at).map(EitherListener::Left),
-            _ => self.open_listener(at),
+            Self::Both(both) if BothStacks::<A, B>::rides_program(carrier) => both
+                .program
+                .open_listener_for(at, endpoint)
+                .map(EitherListener::Right),
+            Self::Both(both) => both
+                .system
+                .open_listener_for(at, endpoint)
+                .map(EitherListener::Left),
+            _ => self.open_listener_for(at, endpoint),
         }
     }
 
@@ -1805,15 +1830,15 @@ mod tests {
             let links = both();
             let at = Locator::tcp(AT);
             assert!(matches!(
-                links.open_listener_on(at, LinkCarrier::Program),
+                links.open_listener_on(at, "", LinkCarrier::Program),
                 Ok(EitherListener::Right(_))
             ));
             assert!(matches!(
-                links.open_listener_on(at, LinkCarrier::Config),
+                links.open_listener_on(at, "", LinkCarrier::Config),
                 Ok(EitherListener::Right(_))
             ));
             assert!(matches!(
-                links.open_listener_on(at, LinkCarrier::System),
+                links.open_listener_on(at, "", LinkCarrier::System),
                 Err(LinkOpenError::Unsupported)
             ));
             assert!(matches!(
