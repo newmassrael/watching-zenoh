@@ -927,6 +927,23 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
         }
     }
 
+    // Out of line, as `each` is: every reader of a verdict asks this one walk.
+    #[inline(never)]
+    fn any_declares(&self, plane: Plane, keyexpr: &str, rule: KeyRule) -> bool {
+        self.held_places()
+            .filter(|(_, place)| !place.told.departed())
+            .any(|(_, place)| face_declares(&place.row, plane, keyexpr, rule))
+    }
+
+    #[cfg(feature = "liveliness")]
+    fn next_id(&self, above: Option<FaceId>) -> Option<FaceId> {
+        self.held_places()
+            .filter(|(_, place)| !place.told.departed())
+            .map(|(_, place)| place.row.id)
+            .filter(|&id| above.is_none_or(|above| id > above))
+            .min()
+    }
+
     #[cfg(feature = "liveliness")]
     fn retracting(&self) -> bool {
         self.taken()
@@ -988,6 +1005,17 @@ pub(super) trait FaceSets {
     /// Hand `each` the set of every face the table holds, with the face's id, in the order of
     /// their places, the dial role's first.
     fn each(&self, each: &mut dyn FnMut(FaceId, &FaceRow));
+
+    /// Whether the peer of any face the table holds declared what `plane` counts on `keyexpr`, its
+    /// key read as `rule` says ([`face_declares`]): the walk a write filter's verdict reads. A
+    /// walk of its own, not a closure handed to [`Self::each`]: a closure behind `each`'s
+    /// trait object is a body of its own and a second copy behind its vtable's `call_once`.
+    fn any_declares(&self, plane: Plane, keyexpr: &str, rule: KeyRule) -> bool;
+
+    /// The lowest id of a face the table holds above `above`, or of all of them for none: a walk
+    /// of its own, as [`Self::any_declares`] is.
+    #[cfg(feature = "liveliness")]
+    fn next_id(&self, above: Option<FaceId>) -> Option<FaceId>;
 
     /// Whether a set owes the liveliness subscribers the retraction of a lost link's tokens: a
     /// held face's, or one a departed face's place keeps until every one is handed.
@@ -1352,10 +1380,9 @@ impl<'a> Peers<'a> {
     /// [`PeerDeclarations::declares`] with each face's declarations read by `rule`: the one body
     /// both an ordinary filter and an aggregated one are read by. The router's own tables answer
     /// once it speaks for the session, by its rule for any filter.
-    // In line at each of its two callers, as each reader of a verdict holds them in line: there
-    // the face table's type is known, so its walk calls the face's closure directly, where out of
-    // line the walk goes through the closure's vtable and the build keeps a copy of each closure
-    // of the table's walk behind that vtable.
+    // In line at both of its callers, as each reader of a verdict holds the verdict in line: the
+    // read is a call of the face table's one walk (`FaceSets::any_declares`), not a body of its
+    // own between them.
     #[inline(always)]
     fn declares_by(&self, plane: Plane, key: &str, rule: KeyRule) -> bool {
         #[cfg(test)]
@@ -1364,7 +1391,7 @@ impl<'a> Peers<'a> {
         if let Some(routed) = self.routed {
             return routed.declares(plane, key);
         }
-        faces_declare(self.faces, plane, key, rule)
+        self.faces.any_declares(plane, key, rule)
     }
 }
 
@@ -1454,19 +1481,8 @@ fn face_includes(face: &FaceRow, keyexpr: &str, complete_required: bool) -> bool
     }
 }
 
-/// Whether any face `faces` holds has a peer that declared what `plane` counts on `keyexpr`: a
-/// subscriber, or a queryable (a complete one where the plane requires it), its key read as `rule`
-/// says. Asked from the borrowed key: a poll builds no criterion.
-fn faces_declare(faces: &dyn FaceSets, plane: Plane, keyexpr: &str, rule: KeyRule) -> bool {
-    let mut declared = false;
-    faces.each(&mut |_, face| {
-        declared = declared || face_declares(face, plane, keyexpr, rule);
-    });
-    declared
-}
-
 /// Whether the peer of the face whose row is `face` declared what `plane` counts on `keyexpr`,
-/// its key read as `rule` says, as [`faces_declare`] asks each face.
+/// its key read as `rule` says, as [`FaceSets::any_declares`] asks each face.
 fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str, rule: KeyRule) -> bool {
     match plane {
         Plane::Subscribers => face.peer.remote_subscribers().has_by(keyexpr, rule),
@@ -2607,7 +2623,7 @@ pub(super) fn next_history_token<'a, Abi: EngineCallbacks>(
 ) -> Option<(HistoryCursor, u64, &'a str)> {
     let mut face = match cursor.face {
         Some(face) => face,
-        None => next_face_id(faces, None)?,
+        None => faces.next_id(None)?,
     };
     let mut after = cursor.after;
     // A subscriber limited to a set is handed the tokens of the faces its links admit alone.
@@ -2637,7 +2653,7 @@ pub(super) fn next_history_token<'a, Abi: EngineCallbacks>(
                 return Some((next, token, key));
             }
         }
-        face = next_face_id(faces, Some(face))?;
+        face = faces.next_id(Some(face))?;
         after = None;
     }
 }
@@ -2691,18 +2707,6 @@ pub(super) fn next_history_or_own_token<'a, Abi: EngineCallbacks>(
         after: Some(token),
     };
     Some((next, token, key))
-}
-
-/// The lowest id of a face `faces` holds above `above`, or of all of them for none.
-#[cfg(feature = "liveliness")]
-fn next_face_id(faces: &dyn FaceSets, above: Option<FaceId>) -> Option<FaceId> {
-    let mut next: Option<FaceId> = None;
-    faces.each(&mut |id, _| {
-        if above.is_none_or(|above| id > above) && next.is_none_or(|next| id < next) {
-            next = Some(id);
-        }
-    });
-    next
 }
 
 /// Drop the application's tables: the one body every drop of their hold runs, whichever crate
@@ -3146,6 +3150,25 @@ pub(super) mod test_faces {
                     each(*id, unsafe { set.assume_init_ref() });
                 }
             }
+        }
+
+        fn any_declares(&self, plane: Plane, keyexpr: &str, rule: KeyRule) -> bool {
+            let mut declared = false;
+            self.each(&mut |_, face| {
+                declared = declared || super::face_declares(face, plane, keyexpr, rule);
+            });
+            declared
+        }
+
+        #[cfg(feature = "liveliness")]
+        fn next_id(&self, above: Option<FaceId>) -> Option<FaceId> {
+            let mut next: Option<FaceId> = None;
+            self.each(&mut |id, _| {
+                if above.is_none_or(|above| id > above) && next.is_none_or(|next| id < next) {
+                    next = Some(id);
+                }
+            });
+            next
         }
 
         #[cfg(feature = "liveliness")]
