@@ -35,6 +35,16 @@ pub enum PushOutcome {
     /// The message's body refused it (a key or a payload past its protocol bound), so nothing was
     /// framed or queued: the sender is told, as a session's own send refuses it.
     Refused(CodecError),
+    /// A blocking message's chain of fragments found no room for a fragment after its first
+    /// within the message's wait, so the rest of it did not leave, its stop fragment told the peer
+    /// to let go of what it staged where the build carries one, and its sequence numbers are
+    /// spent. Unlike [`Self::Congested`] some of it left, so it is never the caller's to send
+    /// again: it is the blocking message's expiry, as upstream's queue gives the message up once
+    /// no batch came for a fragment within its deadline
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @ `// Still no available batch.`) and its
+    /// transport answers a blocking message not pushed by closing
+    /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @ `if !pushed && !msg.is_droppable() {`).
+    ChainExpired,
 }
 
 /// What a BLOCKING message that found no room in its deadline costs: the one decision the
@@ -129,15 +139,16 @@ pub struct PushDeadline {
     window_us: Option<u64>,
     /// What is left of the window since the last fragment went out (blocking with a window only).
     window_left_us: u64,
-    /// Whether this is a sender that may not wait at all ([`Self::probe`]). A configured wait of
-    /// zero is not the same: it still sends a chain, and abandons it if the lane fills.
+    /// Whether the next ask is that of a sender that may not wait at all ([`Self::probe`]), which
+    /// holds until the first fragment of a chain leaves. A configured wait of zero is not the same:
+    /// it still sends a chain, and abandons it if the lane fills.
     #[cfg(feature = "alloc")]
     probing: bool,
     /// Whether the sender holds the room of every frame of the message ([`Self::covered`]), so a
     /// chain asks for no room after its first frame either.
     covered: bool,
-    /// Whether the message's chain draws on the session's fragment budget and ends with a stop
-    /// fragment when it is cut ([`TxQueueConf::fragment_credit`]).
+    /// Whether the message's chain draws on the session's fragment budget
+    /// ([`TxQueueConf::fragment_credit`]).
     #[cfg(feature = "tx-fragment-credit")]
     credits_fragments: bool,
 }
@@ -221,23 +232,36 @@ impl PushDeadline {
     /// not wait would do to it, so the sender is told to send it waiting. A chain the queue can
     /// hold whole is asked for like any frame.
     ///
+    /// Once its first fragment left, a blocking message's chain asks for the room of each next
+    /// one with [`Self::new`]'s waits, `wait_before_close` and the no-progress window: a chain
+    /// cut there is one its peer may never see the end of, and upstream's queue waits for each
+    /// fragment's batch until the message's deadline
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @ `// Wait for an available batch until deadline`).
+    /// A droppable one asks with no wait to the end, and one cut there ends with its stop
+    /// fragment where the build carries it.
+    ///
     /// What the deadline holds besides its waits is the queue's (`conf`), as [`Self::new`]'s.
     #[cfg(feature = "alloc")]
     pub fn probe(droppable: bool, conf: &TxQueueConf) -> Self {
-        Self {
-            left_us: 0,
-            step_us: 0,
-            extend_left_us: 0,
-            window_us: None,
-            window_left_us: 0,
-            probing: true,
-            ..Self::new(droppable, conf)
+        let waits = Self::new(droppable, conf);
+        if droppable {
+            Self {
+                left_us: 0,
+                step_us: 0,
+                extend_left_us: 0,
+                probing: true,
+                ..waits
+            }
+        } else {
+            Self {
+                probing: true,
+                ..waits
+            }
         }
     }
 
-    /// Whether the message's chain draws on the session's fragment budget and, cut short once
-    /// some of it left, ends with a stop fragment: the `tx-fragment-credit` policy of its queue
-    /// ([`TxQueueConf::fragment_credit`]).
+    /// Whether the message's chain draws on the session's fragment budget: the
+    /// `tx-fragment-credit` policy of its queue ([`TxQueueConf::fragment_credit`]).
     #[cfg(feature = "tx-fragment-credit")]
     pub fn credits_fragments(&self) -> bool {
         self.credits_fragments
@@ -265,6 +289,10 @@ impl PushDeadline {
     /// How long the next ask may wait: what is left of the total wait, and, under the
     /// `tx-no-progress-deadline` policy, no more than what is left of the window.
     fn wait_us(&self) -> u64 {
+        #[cfg(feature = "alloc")]
+        if self.probing {
+            return 0;
+        }
         match self.window_us {
             Some(_) => self.left_us.min(self.window_left_us),
             None => self.left_us,
@@ -295,8 +323,15 @@ impl PushDeadline {
     ///
     /// A blocking message has no cap to spend, so upstream leaves its deadline where it is. Under
     /// the `tx-no-progress-deadline` policy a fragment out is progress, and starts the window
-    /// again; the total wait is not touched, so the message is still bounded by it.
+    /// again; the total wait is not touched, so the message is still bounded by it. A probe's
+    /// chain asks with its own waits from here on ([`Self::probe`]), as upstream's deadline is
+    /// the message's for every fragment (`io/zenoh-transport/src/common/pipeline.rs` @
+    /// `deadline.on_next_fragment();`).
     pub fn next_fragment(&mut self) {
+        #[cfg(feature = "alloc")]
+        {
+            self.probing = false;
+        }
         if !self.droppable {
             if let Some(window_us) = self.window_us {
                 self.window_left_us = window_us;
@@ -558,13 +593,45 @@ mod tests {
         }
     }
 
-    /// A sender that may not wait never waits, whatever the policy says.
+    /// A sender that may not wait asks for a message's first frame with no wait, whatever the
+    /// policy says; once a blocking message's first fragment left, its chain asks with the
+    /// message's own waits, the total and the window, and a droppable one's with none. Turned red
+    /// by a probe's blocking chain that keeps asking with no wait past its first fragment, so a
+    /// full lane cuts it, or a probe that waits for its first frame.
     #[cfg(feature = "alloc")]
     #[test]
-    fn the_policy_does_not_touch_a_probe() {
-        let mut probe = PushDeadline::probe(false, &blocking_conf(Some(100)));
-        probe.next_fragment();
-        assert_eq!(probe.ask(), RoomWait::Block { wait_us: 0 });
+    fn a_probes_blocking_chain_waits_as_a_blocking_message_past_its_first_fragment() {
+        let conf = blocking_conf(Some(100));
+        let mut block = PushDeadline::probe(false, &conf);
+        assert!(block.is_probe());
+        assert_eq!(
+            block.ask(),
+            RoomWait::Block { wait_us: 0 },
+            "the first frame waits for nothing"
+        );
+        block.next_fragment();
+        assert!(!block.is_probe());
+        assert_eq!(block.ask(), PushDeadline::new(false, &conf).ask());
+        assert_eq!(
+            block.ask(),
+            RoomWait::Block { wait_us: 100 },
+            "the window bounds the next fragment's wait"
+        );
+        let mut whole = PushDeadline::probe(false, &blocking_conf(None));
+        whole.next_fragment();
+        assert_eq!(
+            whole.ask(),
+            RoomWait::Block { wait_us: 1_000 },
+            "without the window, the total wait"
+        );
+        let mut drop = PushDeadline::probe(true, &conf);
+        assert_eq!(drop.ask(), RoomWait::Drop { wait_us: 0 });
+        drop.next_fragment();
+        assert_eq!(
+            drop.ask(),
+            RoomWait::Drop { wait_us: 0 },
+            "CONTROL: a droppable chain still waits for nothing"
+        );
     }
 
     /// Every deadline of a message credits its fragments as the queue it was sent under does.

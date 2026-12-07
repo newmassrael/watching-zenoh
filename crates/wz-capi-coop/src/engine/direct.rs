@@ -9791,7 +9791,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "shared-key-ids")]
             limits: resolve_limits(&half.config),
             #[cfg(feature = "routing-namespace")]
-            namespace: half.config.namespace.as_ref(),
+            namespace: half.config.link_namespace(),
             #[cfg(feature = "interceptors")]
             traffic_policy: half.config.link_traffic_policy(),
         };

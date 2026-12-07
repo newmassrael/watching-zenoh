@@ -2625,7 +2625,11 @@ layer_c0_test_discipline() {
     # only shrink. MEASURED three ways: an undeclared new gate reds by name, a
     # baselined gate that gains its citation reds asking for the baseline to
     # shrink, and a stale baseline entry reds — each revert returns OK.
-    _runci_leg gate_provenance_lint -- python3 scripts/lib/gate_provenance_lint.py >/dev/null
+    # Its selftest holds the placeholder a gate cites before its landing: the filing numbers it,
+    # leaves a numbered header and a mention in prose alone, and the commit for main is refused
+    # while one is left (pre-push gate 1d).
+    _runci_leg gate_provenance_lint.selftest -- python3 scripts/lib/gate_provenance_lint.py --selftest
+    _runci_leg gate_provenance_lint --after gate_provenance_lint.selftest -- python3 scripts/lib/gate_provenance_lint.py >/dev/null
     # R2642 (no register item) — the RUNTIME-MUTABLE config surface. wz carries
     # two config surfaces, honoured-at-startup and mutable-at-runtime, and the
     # second had no declaration: its size lived as an English ordinal inside
@@ -3762,6 +3766,9 @@ layer_c0_test_discipline() {
     # table: three topology variants were unreachable through the closed door,
     # and R2300 widened the surface (an external-listener door) rather than
     # writing down why they did not count.
+    # The one path of the configuration reader every gate above reads it through, held to the
+    # checkout and to its Rust twin.
+    _runci_leg config_reader_source.selftest -- python3 scripts/lib/config_reader_source.py --selftest
     _runci_leg capi_c_config_verdict_population.selftest -- python3 scripts/lib/capi_c_config_verdict_population.py --selftest >/dev/null
     _runci_leg capi_c_config_verdict_population --after capi_c_config_verdict_population.selftest -- python3 scripts/lib/capi_c_config_verdict_population.py
     # HEADER: every wz-own door of that library is declared in its header, both
@@ -28881,8 +28888,9 @@ layer_c1cc_api_compat_c() {
     done
     # The zenoh-ext families (`ze_publication_cache`, `ze_querying_subscriber`) on the
     # cooperative engine. Layer C1ce runs the same three legs on the tokio build of the
-    # `unstable` arm; this lane's oracle declares `Z_FEATURE_UNSTABLE_API` too, so here they
-    # measure the library a Kconfig-derived zenoh-c build is against the published archive.
+    # `unstable` arm. This lane's oracle is the published archive, the `unstable-shm` arm, which
+    # declares `Z_FEATURE_UNSTABLE_API` too, so here the legs measure the library a
+    # Kconfig-derived zenoh-c build is.
     for leg in \
         the_zenoh_ext_families_behave_identically_on_wz_and_libzenohc \
         the_publication_cache_filters_by_the_querys_time_range_identically_on_wz_and_libzenohc \
