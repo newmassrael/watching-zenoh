@@ -9,9 +9,10 @@
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
+use std::time::Instant;
 
 use super::egress::{message_cost, EgressBudget};
-use super::test_engine::TestLocks;
+use super::test_engine::{clock_at, TestLocks};
 use super::test_session::fixture_session_init_params;
 use super::test_session::SessionLinkActions;
 use super::test_session::TestRouter as RouterForwarder;
@@ -266,13 +267,9 @@ impl Rig {
     }
 
     fn with_budget(full: bool, budget: EgressBudget) -> Self {
-        let base = Instant::now();
         let now = Arc::new(LockCell::<TestLocks, _>::new(Duration::ZERO));
-        let clock = {
-            let now = Arc::clone(&now);
-            Box::new(move || base + now.get())
-        };
-        let fwd = RouterForwarder::with_clock(zid(0x01), clock).with_egress_budget(budget);
+        let fwd = RouterForwarder::with_clock(zid(0x01), clock_at(Arc::clone(&now)))
+            .with_egress_budget(budget);
         let link = RoomLink::new(false);
         let dest = client_over(&link, zid(0xCC));
         let quiet = RoomLink::new(false);

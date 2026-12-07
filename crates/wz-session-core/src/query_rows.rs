@@ -14,6 +14,7 @@ use crate::limits::MaxPendingFinalsHeld;
 use crate::reply_acceptance::ReplyKeyExpr;
 use crate::reply_stage::RequestFinals;
 use crate::sample::QosLevel;
+use crate::wire_dialect::WireDialect;
 use crate::wire_id::RequestId;
 
 /// One query the session answers, from its Request's arrival until its Final leaves: held by the
@@ -248,6 +249,10 @@ pub struct FinalHolds<P: Storage, K: KeptAnswers = NoKeeps> {
     /// Whether a Final that leaves keeps its row until its sender says the link took it, for the
     /// length of a call of [`Self::keeping_finals`].
     keeps: bool,
+    /// The dialect each Final the table owes is written in, which decides whether it carries its
+    /// query's QoS ([`WireDialect::final_qos`]): as the session's creator states it
+    /// ([`Self::write_finals_in`]), zenoh's until then.
+    dialect: WireDialect,
     /// The answers of the queries programs keep, where the engine lets them keep one.
     kept: K,
 }
@@ -260,8 +265,8 @@ impl<P: Storage, K: KeptAnswers> Default for FinalHolds<P, K> {
 
 // SAFETY: the rows are a sequence of a policy whose sequences are empty at all zero bytes
 // (`ZeroSeqs`); no refusal is a zero count; the quota is `Limited` (`ZeroEmpty`), a quota of
-// nothing until the session states it (`FinalHolds::limit_to`); no Final is kept leaving; no
-// answer is kept.
+// nothing until the session states it (`FinalHolds::limit_to`); no Final is kept leaving; the
+// dialect is zenoh's, the zero discriminant, until the session states it; no answer is kept.
 unsafe impl<P: crate::bounded::ZeroSeqs> crate::bounded::ZeroEmpty for FinalHolds<P> {}
 
 /// The rows the queries answered lie in, of the policy `P`.
@@ -301,6 +306,7 @@ impl FinalHolds<Static> {
             forgotten: 0,
             quota,
             keeps: false,
+            dialect: WireDialect::Zenoh,
             kept: NoKeeps,
         }
     }
@@ -327,6 +333,7 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
             forgotten: 0,
             quota: MaxPendingFinalsHeld::build_default(),
             keeps: false,
+            dialect: WireDialect::Zenoh,
             kept,
         }
     }
@@ -336,6 +343,12 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
     /// already held are kept, as a lowered soft limit keeps what it holds.
     pub fn limit_to(&mut self, quota: MaxPendingFinalsHeld) {
         self.quota = quota;
+    }
+
+    /// Owe each Final from here on in `dialect`, as the session's creator states it: zenoh-pico's
+    /// writes none with its query's QoS ([`WireDialect::final_qos`]).
+    pub fn write_finals_in(&mut self, dialect: WireDialect) {
+        self.dialect = dialect;
     }
 
     /// The most queries the table answers at once, as its creator stated it.
@@ -423,6 +436,7 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
     /// The query of `rid` on link `generation` owes its Final, of `qos`: it leaves when the last
     /// hold lets go. A query that holds no row owes nothing here.
     pub fn owe(&mut self, generation: u64, rid: RequestId, qos: QosLevel) {
+        let qos = self.dialect.final_qos(qos);
         if let Some(row) = self.row(generation, rid) {
             row.due = Some(qos);
         }
@@ -521,7 +535,7 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
         qos: QosLevel,
     ) -> Option<QosLevel> {
         if self.at(generation, rid).is_none() {
-            return Some(qos);
+            return Some(self.dialect.final_qos(qos));
         }
         self.owe(generation, rid, qos);
         self.end_arrival(generation, rid)

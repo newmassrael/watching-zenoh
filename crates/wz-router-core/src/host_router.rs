@@ -256,11 +256,6 @@ impl<S: HostSide> RouterEngine for HostRouter<S> {
 
     const REASSEMBLY_CHAIN_CAP: usize = S::REASSEMBLY_CHAIN_CAP;
 
-    fn now() -> Duration {
-        static EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        EPOCH.get_or_init(std::time::Instant::now).elapsed()
-    }
-
     #[cfg(feature = "transport-shm")]
     fn shm_resolver() -> std::sync::Arc<dyn wz_session_core::extshm::ShmResolver + Send + Sync> {
         S::shm_resolver()

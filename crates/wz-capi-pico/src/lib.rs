@@ -117,17 +117,33 @@ mod prelude {
 }
 
 /// What the C library's artifact (`wz-capi-pico-lib`) defines in `std`'s place, named by
-/// [`c_library_runtime!`]: the host's heap, the report a panic writes and the abort it ends in.
+/// [`c_library_runtime!`]: the host's heap, the report a panic writes and the abort it ends in,
+/// which are the runtime crate's, shared with the library of the additional doors
+/// (`wz-cdylib-runtime`, docs/capi-pico-additional-library.md).
 #[cfg(feature = "os-host")]
 #[doc(hidden)]
-pub mod c_runtime {
-    pub use crate::os::{abort, panicked, Heap};
+pub use wz_cdylib_runtime as c_runtime;
+
+/// The items a program without `std` needs from its last Rust crate: the global allocator over the
+/// host's heap, a panic handler that writes the panic's report and aborts the process, and on a
+/// POSIX host the personality routine the prebuilt `core` names: the runtime crate's macro of
+/// this name, under the path the library's last crate (`wz-capi-pico-lib`, a pinning repository's
+/// own) names it by, so that crate depends on this one alone. Expanded once, in a build that does
+/// not unwind, never in this rlib, so a Rust program or test that links this crate keeps `std`'s
+/// own.
+#[cfg(all(feature = "os-host", not(feature = "host-std")))]
+#[macro_export]
+macro_rules! c_library_runtime {
+    () => {
+        $crate::c_runtime::c_library_runtime!();
+    };
 }
 
 /// The items a program without `std` needs from its last Rust crate: none in a build without
-/// `os-host` (the macro of that build is `src/os/no_std_host.rs`'s, beside the heap it names),
-/// nor in a host build with `std` (`host-std`), whose allocator, panic handler and C runtime are
-/// `std`'s.
+/// `os-host`, where the tokio engine's library links `std`, which defines every one of them (a
+/// second panic handler or C runtime beside its own is refused at the link), and a Zephyr image's
+/// C seams and board define them; nor in a host build with `std` (`host-std`), whose allocator,
+/// panic handler and C runtime are `std`'s.
 #[cfg(any(not(feature = "os-host"), feature = "host-std"))]
 #[macro_export]
 macro_rules! c_library_runtime {
@@ -277,7 +293,7 @@ compile_error!(
 );
 
 // And the host it names is one whose layer this crate has: a POSIX host, or Windows on an MSVC
-// target, whose C runtime the library links (`src/os/no_std_host.rs`); a GNU Windows target's
+// target, whose C runtime the library links (`wz-cdylib-runtime`, `wz-msvc-runtime`); a GNU Windows target's
 // runtime and unwinder are others, which no build has linked.
 #[cfg(all(feature = "os-host", not(any(unix, all(windows, target_env = "msvc")))))]
 compile_error!(

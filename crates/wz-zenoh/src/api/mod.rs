@@ -71,6 +71,9 @@ pub(crate) mod shm;
 // R3702: the selector's users, the builders of `get` and the querier, are slice Z3.
 #[allow(dead_code)]
 pub(crate) mod selector;
+// The plugins a node runs, which a change of their configuration is put to.
+#[cfg(feature = "plugins")]
+pub(crate) mod plugins;
 // A started node several sessions share, which `zenoh::internal::runtime` hands out.
 #[cfg(feature = "internal")]
 pub(crate) mod runtime;

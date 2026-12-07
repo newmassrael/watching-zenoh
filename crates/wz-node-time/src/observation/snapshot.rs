@@ -226,7 +226,7 @@ pub fn read_latest(out: &mut [u8]) -> Result<usize, Refusal> {
 pub fn latest_json() -> Option<String> {
     let doors = locked();
     let mut text = String::new();
-    doors.sampler.latest()?.write_json(&mut text).ok()?;
+    doors.sampler.latest()?.write_json(&mut text);
     Some(text)
 }
 

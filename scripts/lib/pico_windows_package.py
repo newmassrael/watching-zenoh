@@ -12,6 +12,7 @@ width of Windows: x64 and x86.
                             --spdx-id EXPRESSION --copyright TEXT
     pico_windows_package.py --build OUT --profile-file PATH [the options of --profile ID]
     pico_windows_package.py --build OUT --preset ORIGINAL [--with FEATURE] [--arch x64|x86] [--form single]
+    pico_windows_package.py --type-check ID [ID ...] [--arch x64|x86] [--form single|split]
     pico_windows_package.py --measure [--arch x64|x86]
     pico_windows_package.py --size-plan ZIP PLAN
     pico_windows_package.py --size-judge ZIP READING-DIR
@@ -38,6 +39,15 @@ The builds write in cargo's target directory of the building workspace (`CARGO_T
 is set), under `pico-nostd` and `pico-split`; one whose deepest path, a CMake check under the OUT_DIR
 of a crate that builds C with CMake, would pass Windows' limit of 260 characters is refused before
 it starts (`path_budget_refusal`), naming the directory: set `CARGO_TARGET_DIR` to a shorter one.
+
+`--type-check ID [ID ...]` compiles, without linking and on any host, what `--build` would build of
+each registered profile for each width `--arch` names in each form `--form` names (both when
+it names none): `cargo check` of each library of the form, for the debug and the release build, with
+the profile's features and environment, the library's profile and configuration, and every warning
+of the library's own crates an error (`type_check_commands`). A width is checked where the
+toolchain has its standard library (`rust-toolchain.toml` `targets`), so a Windows compile error
+of a package is found on a Linux host before a Windows runner builds it. One verdict line each;
+exit 1 when any failed.
 
 `--build OUT --preset ORIGINAL` makes the same package of ORIGINAL's own default build in wz in the
 place of a profile's: its defconfig alone (`configs/<ORIGINAL>_defconfig`, resolved by the same
@@ -99,8 +109,8 @@ configuration and, for the debug build, the dev profile with `panic = "abort"`, 
 it (owner, 2026-11-23: docs/c-abi-engine-and-memory.md, E7). A profile that turns on the
 library with `std` (`host-std`) is refused by name. Every package's name and its manifest's `stdlib` say `nostd`; a
 manifest that states another is refused. The split form's additional library is built by the same
-profile and configuration, and a release carries the one library alone. Each DLL's sizes are
-printed as it is packaged.
+profile and configuration, without `std` as the core is, and a release carries the one library
+alone. Each DLL's sizes are printed as it is packaged.
 
 `--measure` builds the size gate's client (`scripts/lib/capability_cost_gate.py`, case
 `pico-client-coop-nostd`: the same features, profile and configuration) for each width `--arch`
@@ -167,15 +177,17 @@ and prints every line its source states it prints (`expect-line:`, `expected_lin
 `scripts/pico-c-program.sh` reads them). A package of the single-threaded arm ships the one example of
 that arm (`package_examples`), a program of one session per process, which it runs as two processes
 on one port (`PAIRED_EXAMPLES`); the examples of the multi-threaded arm pair two sessions in one
-process, which a session of one thread that dials cannot answer. It holds each build's DLL to
-the imports and exports `--build` holds it to (`library_findings`). The check program holds the
+process, which a session of one thread that dials cannot answer. It holds every DLL of each build
+to the imports and exports `--build` holds it to (`library_findings`). The check program holds the
 DLL to the conformance digest of the package's `build-statement.json` and reads the configuration
 sample through it. Last, the no-heap reading of the release build (`no_heap_reading`): the DLL held
 to the imports a count can stand in front of (`allocator_import_findings`), then
-`crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c`, which counts every allocation the DLL asks
-of the system after a session opens through the slots of its import address table, run in its two
-roles, and its families of the package's threading arm judged against their rows of
-`deploy/no_heap_ratchet.json` as Layer C1nh judges the Linux reading.
+`crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c`, which counts every allocation a DLL of the
+package asks of the system after a session opens through the slots of that DLL's import address
+table, held to import from every DLL of the package (`unnamed_libraries`), run in its two roles, and
+its families of the package's threading arm judged against their rows of
+`deploy/no_heap_ratchet.json` as Layer C1nh judges the Linux reading: the split form against the
+rows of the one library, its two DLLs in one count.
 
 `--test ZIP --sanitizer address` runs the same programs compiled with MSVC's AddressSanitizer
 (`/fsanitize=address`, `program_args`) against each build's DLL as it ships, which is not
@@ -208,11 +220,14 @@ on a finding.
   refused, by name, before anything is built.
 * The C library's DLL is linked by the toolchain's own linker (`rust-lld`, `crates/.cargo/capi-nostd.toml`)
   with no library of Visual Studio or the Windows SDK, so it builds where Visual Studio is not
-  installed and imports no C runtime DLL of Visual Studio's. Each build's DLL is read back: a DLL it
-  imports that is not the system's own (`SYSTEM_IMPORTS`; `VCRUNTIME140.dll` above all, which a
-  machine has only with Visual Studio's redistributable), and a name of the C runtime it exports
-  (`RUNTIME_SYMBOLS`), refuse the package. The headers' build and `--test` still compile C with
-  MSVC's `cl`; the split form's additional library links `std` and the C runtime with it.
+  installed and imports no C runtime DLL of Visual Studio's. Every DLL of each build is read back:
+  a DLL it imports that is not the system's own (`SYSTEM_IMPORTS`; `VCRUNTIME140.dll` above all,
+  which a machine has only with Visual Studio's redistributable), and a name of the C runtime it
+  exports (`RUNTIME_SYMBOLS`), refuse the package. The split form's additional library is linked
+  and read back as the core is, and imports the core of its own package beside the system
+  (`package_imports`): a library that linked `std` would import the C runtime and a way to find a
+  function by name, which the no-heap reading cannot stand in front of. The headers' build and
+  `--test` still compile C with MSVC's `cl`.
 * What the compiler's own code asks of the C runtime is that runtime's (`wz-msvc-runtime`), so a
   call of a function it has no label of fails the DLL's link, and only on a Windows host.
   `--runtime-needs ARCHIVE` asks it on Linux of the static library of the same library's debug
@@ -1836,6 +1851,15 @@ def allocator_import_findings(image: bytes) -> list[str]:
     return findings
 
 
+def unnamed_libraries(program: bytes, files: tuple[str, ...]) -> list[str]:
+    """The DLLs of a package (`files`, each by the name it ships as) the no-heap program's image
+    `program` imports nothing from. The program stands in front of the DLLs it imports the open or
+    a door from (`NO_HEAP_PROGRAM`, `stand_in_front`), so what a library it names no function of
+    asks of the system is in no count, whatever the count says."""
+    named = {dll.lower() for dll in pe_imports(program)}
+    return [file for file in files if file.lower() not in named]
+
+
 def program_import_lists(source: str) -> dict[str, tuple[str, ...]]:
     """The names the no-heap program counts (its `HOOKS`) and refuses (`UNCOUNTED_ALLOCATORS`,
     `DYNAMIC_RESOLVERS`), read from its source; a list the reader finds no initializer of is
@@ -1948,15 +1972,25 @@ def library_name_findings(image: bytes, implib: bytes, dll: str) -> list[str]:
     return found
 
 
-def library_findings(image: bytes) -> list[str]:
+def package_imports(libraries: tuple[str, ...], library: str, major: int | None) -> tuple[str, ...]:
+    """The DLLs of its own package the DLL of `library` may import from, by the file each ships
+    as: the core's (the first of `libraries`) for the additional library, which runs over it, and
+    none for the core, which imports nothing of the library that needs it."""
+    return () if library == libraries[0] else (dll_file(libraries[0], major),)
+
+
+def library_findings(image: bytes, package: tuple[str, ...] = ()) -> list[str]:
     """What keeps the DLL `image` of the C library from loading on a machine that has the system
-    alone: a DLL it imports that is not one of `SYSTEM_IMPORTS` (Visual Studio's C runtime,
-    `VCRUNTIME140.dll`, above all, which a machine has only with Visual Studio's redistributable),
-    and a name of the C runtime it exports, which a program linking its import library would take
-    in place of its own C runtime's."""
+    and its own package alone: a DLL it imports that is neither one of `SYSTEM_IMPORTS` nor one of
+    `package`, the DLLs of its package it may import from (`package_imports`), Visual Studio's C
+    runtime, `VCRUNTIME140.dll`, above all, which a machine has only with Visual Studio's
+    redistributable; and a name of the C runtime it exports, which a program linking its import
+    library would take in place of its own C runtime's."""
+    beside = {dll.lower() for dll in package}
     findings = [f"imports {dll}, which is no DLL of the system a machine has without Visual Studio "
                 f"({', '.join(sorted(SYSTEM_IMPORTS))})"
-                for dll in pe_imports(image) if dll.lower() not in SYSTEM_IMPORTS]
+                + (f" and no DLL of its package it runs over ({', '.join(package)})" if package else "")
+                for dll in pe_imports(image) if dll.lower() not in SYSTEM_IMPORTS | beside]
     findings += [f"exports {name}, a name of the C runtime, which a program linking the library would "
                  f"take in place of its own" for name in pe_exports(image)
                  if name.lstrip("@").split("@")[0] in RUNTIME_SYMBOLS]
@@ -2831,6 +2865,106 @@ def merged_metadata(*metadatas: dict) -> dict:
     return {**metadatas[0], "packages": list(packages.values()), "workspace_members": members}
 
 
+# What `--type-check` adds to each build's configuration: every warning of the library's own crates
+# is an error. A key of the configuration's and not `RUSTFLAGS`: cargo joins the flags of every
+# table that matches the target, so these join the configuration's own (the split form's cfg
+# among them), where `RUSTFLAGS` would replace them all.
+TYPE_CHECK_CONFIG = "target.'cfg(windows)'.rustflags = ['-D', 'warnings']"
+# The directory under cargo's target directory the type checks write in, apart from the builds.
+TYPE_CHECK_DIR = "pico-type-check"
+# The native libraries a type check does not build, by package and by its `links` name: a check
+# links nothing, and each is C its build script compiles for the target (Mbed TLS through CMake),
+# which a host with no C compiler of that target cannot. Cargo runs no build script of a `links`
+# name the configuration overrides for the target (`target.<triple>.<links>`), so an override that
+# links nothing stands in for it. That holds the check to the build only while the build script's
+# output is link directives and metadata alone; a `rustc-cfg` or `rustc-env` would change what
+# the crate compiles to, and the selftest refuses one (`override_findings`). The C side itself is
+# compiled by the package's build on Windows.
+UNBUILT_LINKS = (("wz-tls-mbedtls", "wz_tls_mbedtls"),)
+
+
+def unbuilt_config(target: str, links: str) -> str:
+    """The configuration that stands in for the build script of the `links` name `links` for
+    `target`: no library linked."""
+    return f"target.{target}.{links}.rustc-link-lib = []"
+
+
+def override_findings(manifest: str, build_script: str, links: str) -> list[str]:
+    """Why a package whose manifest is `manifest` and build script `build_script` cannot have its
+    build script stood in for in a type check under the `links` name `links`: the manifest names
+    another, or the script prints what changes the crate's compile and not only its link."""
+    findings = []
+    if not re.search(rf'^links\s*=\s*"{re.escape(links)}"\s*$', manifest, re.MULTILINE):
+        findings.append(f"its manifest names no `links = \"{links}\"`")
+    for key in ("rustc-cfg", "rustc-env"):
+        if re.search(rf"cargo::?{key}=", build_script):
+            findings.append(f"its build script prints `{key}`, which a stand-in would not")
+    return findings
+
+
+def type_check_commands(features: list[str], env: dict[str, str], ext_declared: set[str], target: str,
+                        form: str, target_root: pathlib.Path) -> list[tuple[str, list[str], dict[str, str]]]:
+    """The cargo checks `--type-check` runs of a profile's build for `target` in `form`: each build
+    of `NOSTD_BUILDS` of each library of the form, composed as `build` composes that library's
+    link (`capi_library_build.cargo_command`: the profile, the configuration, the profile's feature
+    list and its environment `env`, the debug build's own beside it), with `cargo check` in the
+    place of the link, `TYPE_CHECK_CONFIG` after the configuration and the native libraries of
+    `UNBUILT_LINKS` stood in for (`unbuilt_config`); the additional library takes
+    the features of the list it declares (`ext_declared`). The ship rule's configuration is left
+    out: it maps the paths a build writes, which no check reads. Each check is (what it checks, the
+    command, its environment over the caller's)."""
+    lib_args = library_args(features)
+    ext_list = ext_features(features, ext_declared)
+    ext_args = ["--no-default-features"] + (["--features", ",".join(ext_list)] if ext_list else [])
+    crates = [(LIB_CRATE, lib_args)] + ([(EXT_CRATE, ext_args)] if form == "split" else [])
+    configs: list[pathlib.Path | str] = [capi_library_build.NOSTD_CONFIG,
+                                         *([APART_CONFIG] if form == "split" else []), TYPE_CHECK_CONFIG,
+                                         *(unbuilt_config(target, links) for _, links in UNBUILT_LINKS)]
+    checks = []
+    for where, profile_args in NOSTD_BUILDS:
+        profile = profile_args[profile_args.index("--profile") + 1] if "--profile" in profile_args else None
+        build_env = {**env, **NOSTD_DEBUG_ENV} if where == "debug" else dict(env)
+        for crate, args in crates:
+            checks.append((f"{crate} {where}", capi_library_build.cargo_command(
+                CRATES / "Cargo.toml", crate, target, list(configs), args, profile=profile, tool="check",
+                target_dir=target_root / TYPE_CHECK_DIR), build_env))
+    return checks
+
+
+def type_check(profiles: list[str], arches: list[str], forms: list[str]) -> int:
+    """`--type-check`: every check `type_check_commands` composes of each registered profile of
+    `profiles` for each width of `arches` in each form of `forms`, on any host the target's
+    standard library is installed on, each with its verdict line; 1 when any failed. The profile
+    is resolved as `build` resolves it, and an environment that states a limit or a policy is
+    refused as there."""
+    stated = stated_in_environment(dict(os.environ))
+    if stated:
+        raise Refusal(f"the environment states {', '.join(stated)}; the package's build is its profile's "
+                      "alone, so unset them")
+    decl = wz_config.load_decl()
+    table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
+    metadata = json.loads(run(["cargo", "metadata", "--format-version", "1", "--no-deps",
+                               "--manifest-path", str(CRATES / "Cargo.toml")], CRATES))
+    ext = next((p for p in metadata["packages"] if p["name"] == EXT_CRATE), None)
+    if ext is None:
+        raise Refusal(f"{EXT_CRATE} is no package of the crates workspace")
+    declared = set(ext["features"]) - {"default"}
+    target_root = pathlib.Path(metadata["target_directory"])
+    failed = 0
+    for name in profiles:
+        plan = resolve_build(decl, "--profile", name)
+        features = library_features(plan["features"], table)
+        for arch in arches:
+            for form in forms:
+                for what, cmd, env in type_check_commands(features, plan["env"], declared, ARCHES[arch][0],
+                                                          form, target_root):
+                    print("+ " + " ".join(cmd), flush=True)
+                    code = subprocess.run(cmd, cwd=CRATES, env={**os.environ, **env}).returncode
+                    failed += code != 0
+                    say(f"pico-type-check: {name} {arch} {form}: {what}: {'OK' if code == 0 else 'FAIL'}")
+    return 1 if failed else 0
+
+
 def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
           with_features: tuple[str, ...] = (), naming: Naming = Naming(), *,
           licensing: Licensing) -> pathlib.Path:
@@ -2961,16 +3095,15 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
 
     def packaged(linked: LinkedLibrary, library: str, where: str) -> None:
         """The library of the link `linked` into the package, and the sizes of the release build's
-        DLL printed. The C library's DLL that would not load without Visual Studio's C runtime is
-        refused, and so is one whose export directory or import library names another file than
-        the one it ships as."""
+        DLL printed. A DLL of the package, the core or the additional library, that would not load
+        without Visual Studio's C runtime is refused, and so is one whose export directory or
+        import library names another file than the one it ships as."""
         copy_library(linked, library, where, stage, symbols, major)
         dll = linked.dll
         file = dll_file(library, major)
-        if library != naming.ext_library:
-            findings = library_findings(dll.read_bytes())
-            if findings:
-                raise Refusal(f"the {where} build's {file} " + "; ".join(findings))
+        findings = library_findings(dll.read_bytes(), package_imports(libraries, library, major))
+        if findings:
+            raise Refusal(f"the {where} build's {file} " + "; ".join(findings))
         shipped = (stage / shipped_dll(where, library, major), stage / where / "lib" / f"{library}.lib")
         named = library_name_findings(shipped[0].read_bytes(), shipped[1].read_bytes(), file)
         if named:
@@ -3652,15 +3785,15 @@ def test(archive: pathlib.Path, sanitizer: str | None = None) -> int:
         say(f"pico-package-test on Windows {arch}: {LAYOUT_PINS.name}: {verdict}")
         major = manifest_major(manifest)
         for where, _ in NOSTD_BUILDS:
-            first = dll_file(libraries[0], major)
-            findings = library_findings((package / shipped_dll(where, libraries[0], major)).read_bytes())
-            for finding in findings:
-                say(f"pico-package-test on Windows {arch}: {where} {first} {finding}")
-            failed += bool(findings)
-            say(f"pico-package-test on Windows {arch}: {where} {first} imports and exports: "
-                f"{'FAIL' if findings else 'PASS'}")
             for library in libraries:
                 file = dll_file(library, major)
+                findings = library_findings((package / shipped_dll(where, library, major)).read_bytes(),
+                                            package_imports(libraries, library, major))
+                for finding in findings:
+                    say(f"pico-package-test on Windows {arch}: {where} {file} {finding}")
+                failed += bool(findings)
+                say(f"pico-package-test on Windows {arch}: {where} {file} imports and exports: "
+                    f"{'FAIL' if findings else 'PASS'}")
                 named = library_name_findings((package / shipped_dll(where, library, major)).read_bytes(),
                                               (package / where / "lib" / f"{library}.lib").read_bytes(), file)
                 for finding in named:
@@ -3713,10 +3846,12 @@ def no_heap_reading(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: p
                     libraries: tuple[str, ...], statement: dict, major: int | None) -> int:
     """1 when the no-heap reading of the package's release build failed, 0 when it held: each
     library held to the imports its count can stand in front of (`allocator_import_findings`),
-    then `NO_HEAP_PROGRAM` compiled against the package and run in its two roles, each appending
-    its family's line to a reading, and the families of the package's threading arm judged against
-    their rows (`no_heap_ratchet_gate`, `--check --arm`), a row not filled yet failing as
-    NOT-MEASURED fails Layer C1nh."""
+    then `NO_HEAP_PROGRAM` compiled against the package, held to import from every library of it
+    (`unnamed_libraries`), so the one count of its process is of them all, and run in its two
+    roles, each appending its family's line to a reading, and the families of the package's
+    threading arm judged against their rows (`no_heap_ratchet_gate`, `--check --arm`), a row not
+    filled yet failing as NOT-MEASURED fails Layer C1nh. A form of two libraries is judged against
+    the rows of the one library: what the two ask together is held to what the one may."""
     multi = statement_multi_threaded(statement)
     said = f"pico-package-test on Windows {arch}: {NO_HEAP_BUILD} {NO_HEAP_PROGRAM.name} ({THREAD_WORDS[multi]})"
     findings = [f"{dll_file(library, major)} {finding}" for library in libraries
@@ -3732,6 +3867,11 @@ def no_heap_reading(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: p
     exe = compile_program(vs, vcvars, package, NO_HEAP_BUILD, NO_HEAP_PROGRAM, work, libraries)
     if exe is None:
         say(f"{said}: did not compile or link: FAIL")
+        return 1
+    unnamed = unnamed_libraries(exe.read_bytes(), tuple(dll_file(library, major) for library in libraries))
+    if unnamed:
+        say(f"{said}: the program imports nothing from {', '.join(unnamed)}, so its count does not stand "
+            "in front of what that library allocates: FAIL")
         return 1
     reading = work / "reading.txt"
     env = {**os.environ, "PATH": os.pathsep.join([str(package / NO_HEAP_BUILD / "bin"), os.environ.get("PATH", "")]),
@@ -4548,6 +4688,55 @@ def selftest() -> int:
     except Refusal:
         pass
 
+    # A profile's type checks: each build of each library of the form, composed as its link is.
+    root = pathlib.Path("/t")
+    single = type_check_commands(["os-host", "door"], {"WZ_LIMIT_X": "3"}, {"door"}, "i686-pc-windows-msvc",
+                                 "single", root)
+    expect("the single form is checked once for each build, the core alone",
+           [what for what, _, _ in single] == [f"{LIB_CRATE} {where}" for where, _ in NOSTD_BUILDS])
+    checked = {what: (cmd, env) for what, cmd, env in single}
+    release_cmd, release_env = checked[f"{LIB_CRATE} release"]
+    debug_cmd, debug_env = checked[f"{LIB_CRATE} debug"]
+    expect("the release check is the library's build command with check in the place of the link",
+           release_cmd == capi_library_build.cargo_command(
+               CRATES / "Cargo.toml", LIB_CRATE, "i686-pc-windows-msvc",
+               [capi_library_build.NOSTD_CONFIG, TYPE_CHECK_CONFIG,
+                *(unbuilt_config("i686-pc-windows-msvc", links) for _, links in UNBUILT_LINKS)],
+               library_args(["os-host", "door"]),
+               profile=NOSTD_PROFILE, tool="check", target_dir=root / TYPE_CHECK_DIR))
+    expect("the debug check names no profile, the dev one, and aborts as the debug build does",
+           "--profile" not in debug_cmd and debug_cmd[1] == "check"
+           and debug_env == {"WZ_LIMIT_X": "3", **NOSTD_DEBUG_ENV})
+    expect("the release check carries the profile's environment and nothing of the debug build's",
+           release_env == {"WZ_LIMIT_X": "3"})
+    expect("a warning is an error by a configuration key, so no RUSTFLAGS replaces the configuration's flags",
+           all(TYPE_CHECK_CONFIG in cmd and "RUSTFLAGS" not in env for _, cmd, env in single)
+           and "'-D', 'warnings'" in TYPE_CHECK_CONFIG)
+    split = type_check_commands(["os-host", "door"], {}, {"door"}, "x86_64-pc-windows-msvc", "split", root)
+    expect("the split form checks the core and the additional library in each build",
+           [what for what, _, _ in split] == [f"{crate} {where}" for where, _ in NOSTD_BUILDS
+                                              for crate in (LIB_CRATE, EXT_CRATE)])
+    expect("the split form's core and additional library are checked with its cfg",
+           all(APART_CONFIG in cmd for _, cmd, _ in split) and all(APART_CONFIG not in cmd for _, cmd, _ in single))
+    ext_cmd = next(cmd for what, cmd, _ in split if what == f"{EXT_CRATE} release")
+    expect("the additional library is checked with the list's features it declares alone",
+           ext_cmd[ext_cmd.index("--features") + 1] == "door" and "--no-default-features" in ext_cmd)
+    bare = type_check_commands(["os-host"], {}, {"door"}, "x86_64-pc-windows-msvc", "split", root)
+    expect("an additional library that declares none of the list's features is checked with none",
+           "--features" not in next(cmd for what, cmd, _ in bare if what == f"{EXT_CRATE} release"))
+    expect("a type check that names no profile is refused", main(["p", "--type-check", "--arch", "x86"]) == 2)
+    expect("a native library a check does not build is stood in for for the check's own target",
+           all(unbuilt_config("x86_64-pc-windows-msvc", links) in cmd for _, cmd, _ in split for _, links in UNBUILT_LINKS)
+           and unbuilt_config("x86_64-pc-windows-msvc", "n") == "target.x86_64-pc-windows-msvc.n.rustc-link-lib = []")
+    for package, links in UNBUILT_LINKS:
+        found = override_findings((CRATES / package / "Cargo.toml").read_text(encoding="utf-8"),
+                                  (CRATES / package / "build.rs").read_text(encoding="utf-8"), links)
+        expect(f"{package}'s build script is stood in for by its links name and only links: {found}", not found)
+    expect("a manifest of another links name, and a script that sets a cfg or an env, are not stood in for",
+           len(override_findings('links = "b"\n', 'println!("cargo:rustc-cfg=x");\n'
+                                 'println!("cargo::rustc-env=Y=1");', "a")) == 3
+           and override_findings('links = "a"\n', 'println!("cargo:rustc-link-lib=static=a");', "a") == [])
+
     expect("a package is made as the preset of the original a bench measures, the pico ABI's alone",
            PRESETS == ("zenoh-pico",) and wz_config.PICO_BENCH_ORIGINAL in PRESETS
            and BUILD_OPTIONS == ("--profile", "--profile-file", "--preset"))
@@ -4819,6 +5008,26 @@ def selftest() -> int:
     exported = library_findings(pe_with_tables(system, ["z_open", "memcpy", "_DllMainCRTStartup", "__chkstk"]))
     expect("an export of a name of the C runtime is a finding, each one",
            len(exported) == 3 and all(f.startswith("exports ") for f in exported))
+    # The additional library is held as the core is, and imports the core of its own package.
+    split = FORMS["split"]
+    expect("the core imports no DLL of its package, and the additional library the core's, by its file",
+           package_imports(split, split[0], None) == ()
+           and package_imports(split, split[1], None) == (f"{LIBRARY}.dll",)
+           and package_imports(FORMS["single"], LIBRARY, 1) == ())
+    over_core = pe_with_tables(system + [f"{LIBRARY.upper()}.DLL"], ["zext_additional_interface"])
+    expect("an additional library that imports the system and its package's core, of any case, is no finding",
+           library_findings(over_core, package_imports(split, split[1], None)) == [])
+    alone = library_findings(over_core)
+    expect("the same import in a DLL that runs over no library of its package is a finding",
+           len(alone) == 1 and alone[0].startswith(f"imports {LIBRARY.upper()}.DLL"))
+    with_std = library_findings(pe_with_tables(system + [f"{LIBRARY}.dll", "VCRUNTIME140.dll",
+                                                         "api-ms-win-crt-runtime-l1-1-0.dll"],
+                                               ["zext_additional_interface"]),
+                                package_imports(split, split[1], None))
+    expect("an additional library that imports the C runtime, as one linked with std does, is a finding "
+           "that names what it runs over",
+           len(with_std) == 2 and with_std[0].startswith("imports VCRUNTIME140.dll")
+           and all(f"({LIBRARY}.dll)" in finding for finding in with_std))
 
     # The C runtime the DLL links in Visual Studio's place, read from its source: the names of each
     # width, every one of which the export check refuses, and the math functions the library's
@@ -4966,7 +5175,22 @@ def selftest() -> int:
     expect("the late imports are read from the delay-load directory as late",
            pe_import_functions(pe_with_functions([], [("KERNEL32.dll", ["HeapAlloc", 7])]))
            == [("KERNEL32.dll", "HeapAlloc", True), ("KERNEL32.dll", None, True)])
-    held_lists = program_import_lists(NO_HEAP_PROGRAM.read_text(encoding="utf-8"))
+    # The program counts the libraries it imports from: one of the package it names nothing of is
+    # outside its count.
+    both = (f"{LIBRARY}.dll", f"{EXT_LIBRARY}.dll")
+    expect("a program that imports from every library of its package, of any case, leaves none unnamed",
+           unnamed_libraries(pe_with_tables(["KERNEL32.dll", f"{LIBRARY.upper()}.DLL", both[1]], []), both) == []
+           and unnamed_libraries(pe_with_tables([f"{LIBRARY}-1.dll"], []), (f"{LIBRARY}-1.dll",)) == [])
+    expect("a program that imports from the core alone leaves the additional library unnamed",
+           unnamed_libraries(pe_with_tables(["KERNEL32.dll", both[0]], []), both) == [both[1]])
+    expect("a library imported under another major's file name is unnamed",
+           unnamed_libraries(pe_with_tables([f"{LIBRARY}-2.dll"], []), (f"{LIBRARY}-1.dll",)) == [f"{LIBRARY}-1.dll"])
+    no_heap_source = NO_HEAP_PROGRAM.read_text(encoding="utf-8")
+    expect("the no-heap program asks the doors' library its interface before it opens a session, which is "
+           "its import from that library",
+           re.search(r"in_front = stand_in_front\(\);\s*ask_additional\(\);", no_heap_source) is not None
+           and "zext_additional_interface(&needed)" in no_heap_source)
+    held_lists = program_import_lists(no_heap_source)
     expect(f"the no-heap program counts and refuses the names this script holds a DLL to ({held_lists})",
            held_lists == {"counted": COUNTED_ALLOCATORS, "uncounted": UNCOUNTED_ALLOCATORS,
                           "resolvers": DYNAMIC_RESOLVERS})
@@ -5471,15 +5695,19 @@ def selftest() -> int:
                    for case, (width, door) in FEATURE_CASES.items() if door in RELEASE_DOORS))
     # A door's row is a ratchet at its reading until the door reaches its budget: at that reading it
     # passes and prints its distance to the budget, grown past the tolerance it fails, and within
-    # its budget it is to be locked at it.
+    # its budget it is to be locked at it. The row is the one the measuring lane sets
+    # (`ceiling_row`) for a door's committed reading with the door over its budget, so the rule is
+    # held whichever of the committed doors have reached theirs.
     door_case = "pico-api-windows-x86-with-time-base"
-    door_row = committed_rows[door_case]
-    door_then = door_row["reading"]
+    door_then = committed_rows[door_case]["reading"]
+    door_budget = committed_rows[door_case]["budget"]
 
     def door_reading(wz_text: int, door_bytes: int | None) -> dict:
         return ceiling.ceiling_reading(wz_text, door_then["pico_text"], door_then["pico_pin"],
                                        door_then["toolchain"], "2026-11-28", door_bytes)
 
+    door_row = ceiling.ceiling_row(door_reading(door_then["wz_text"], 21_504), None, ceiling.TARGET_BUDGET,
+                                   door_budget)
     door_found, door_said = ceiling.grade_ceiling(door_case, door_row, door_reading(door_then["wz_text"], 21_504))
     door_grown, _ = ceiling.grade_ceiling(door_case, door_row,
                                           door_reading(door_then["wz_text"] * 103 // 100, 21_504))
@@ -5493,6 +5721,18 @@ def selftest() -> int:
            len(door_grown) == 1 and "budget of its own" in door_grown[0])
     expect("a door within its budget is to be locked at it",
            len(door_in) == 1 and '"verdict": "budget"' in door_in[0] and '"budget": 5000' in door_in[0])
+    # Locked, the row holds the door to its budget whatever the library under it reads.
+    door_locked = ceiling.ceiling_row(door_reading(door_then["wz_text"], 4_900), None, ceiling.TARGET_BUDGET,
+                                      door_budget)
+    held_found, held_said = ceiling.grade_ceiling(door_case, door_locked,
+                                                  door_reading(door_then["wz_text"] * 103 // 100, 5_000))
+    over_found, _ = ceiling.grade_ceiling(door_case, door_locked, door_reading(door_then["wz_text"], 5_001))
+    expect("a door that reached its budget is a locked row with no ratchet",
+           door_locked.get("verdict") == ceiling.LOCKED[ceiling.TARGET_BUDGET]
+           and door_locked.get("budget") == 5_000 and "ratio_at_most" not in door_locked)
+    expect("a locked door at its budget passes over a library that grew, and one byte over it fails",
+           held_found == [] and len(held_said) == 1 and "within its budget of 5000" in held_said[0]
+           and len(over_found) == 1 and "1 over its budget of 5000" in over_found[0])
     # The release DLL's row refuses growth and nothing more: read against its committed row, a DLL
     # over zenoh-pico at its ratchet passes with no note, one that grew past the tolerance fails,
     # and one that reads WIN passes with no lock asked of it.
@@ -6020,6 +6260,16 @@ def main(argv: list[str]) -> int:
                 for form in forms:
                     build(out, argv[3], argv[4], arch, form, added, naming, licensing=licensing)
             return 0
+        if len(argv) >= 3 and argv[1] == "--type-check":
+            names: list[str] = []
+            for word in argv[2:]:
+                if word.startswith("--"):
+                    break
+                names.append(word)
+            if not names:
+                raise Refusal("--type-check names at least one registered profile")
+            arches, forms = build_selection(argv[2 + len(names):])
+            return type_check(names, arches, forms)
         if len(argv) >= 2 and argv[1] == "--measure":
             for arch in measure_selection(argv[2:]):
                 measure(arch)

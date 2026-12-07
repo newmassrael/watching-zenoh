@@ -197,16 +197,14 @@ async fn wz_storage_applies_a_pico_wildcard_update_over_the_wire() {
     // ties. Synchronous + before the drive future runs, so the seed is present
     // when the wildcard materializes. The post-open pico Push is buffered in the
     // socket (not consumed by the open loop), so this ordering holds.
-    let _ = storage
-        .shared_state()
-        .lock()
-        .expect("seed lock")
-        .process_put(
+    let _ = storage.shared_state().with(|st| {
+        st.process_put(
             Some(SEED_KEY),
             SEED_VALUE.to_vec(),
             None,
             TimestampHint::new(1, &[0x02]).unwrap(),
-        );
+        )
+    });
 
     let timeouts = SessionTimeouts::spec_defaults();
     let session_drive = session.clone();

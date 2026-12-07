@@ -176,6 +176,11 @@ where
         self.0.message_reading()
     }
 
+    #[cfg(feature = "shared-key-ids")]
+    fn link_keys(&self) -> Option<wz_session_core::shared_key_ids::LinkKeys> {
+        Some(self.0.link_keys())
+    }
+
     #[cfg(feature = "transport-shm")]
     fn is_shm(&self) -> bool {
         self.0.is_shm()

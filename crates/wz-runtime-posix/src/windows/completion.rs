@@ -2,16 +2,16 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The I/O completion port a session's read task waits on (docs/win-budget/win-io-structure.md
-//! section 4.1): made once a read task, each socket the task reads associated with it under the key
-//! of the row that reads the socket, a wake posted to it as a packet no row's key names, and one
-//! dequeue taking every completion that is ready.
+//! section 4.1): made once a session, each socket the task reads associated with it under the
+//! socket's own handle, which is what a wait names the socket by, a wake posted to it as a packet no
+//! socket's key names, and one dequeue taking every completion that is ready.
 //!
 //! A receive posted on an associated socket that completes in the call that posts it queues a packet
 //! all the same, unless the socket is set to skip it (`FILE_SKIP_COMPLETION_PORT_ON_SUCCESS`); then
 //! its bytes are the caller's at once and the port is not asked for them. The skip is set only where
 //! every provider of the socket's protocol hands out handles of the file system
-//! (`XP1_IFS_HANDLES`): a layered provider that does not may still queue the packet, which a row that
-//! read its bytes in place would then read again.
+//! (`XP1_IFS_HANDLES`): a layered provider that does not may still queue the packet, so a socket not
+//! given the skip reads a completion in place as standing until its packet is dequeued.
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
@@ -26,8 +26,7 @@ use windows_sys::Win32::System::IO::{
     OVERLAPPED_ENTRY,
 };
 
-/// The key of a wake's packet. A row's key is its place in the session's table, which is far below
-/// it on either width.
+/// The key of a wake's packet: `INVALID_SOCKET`'s value, which no socket's handle is.
 pub const WAKE_KEY: usize = usize::MAX;
 
 /// The modes an associated socket is given where its providers allow: a completion in place
@@ -77,17 +76,24 @@ impl CompletionPort {
 
     /// Associate `socket`, of `protocol` (`IPPROTO_TCP` or `IPPROTO_UDP`), with the port: every
     /// overlapped call on it completes to the port under `key` from here on, for as long as the
-    /// socket lives. A completion in place is skipped where every provider of the protocol allows
-    /// it; where the system refuses the skip the socket is associated still and its completions in
-    /// place are queued. The system's error code when it refuses the association.
-    pub fn associate(&self, socket: ws::SOCKET, key: usize, protocol: i32) -> Result<InPlace, u32> {
+    /// socket lives. A completion in place is skipped where `skip` asks for it and every provider
+    /// of the protocol allows it; elsewhere, and where the system refuses the skip, the socket is
+    /// associated still and its completions in place are queued. The system's error code when it
+    /// refuses the association.
+    pub fn associate(
+        &self,
+        socket: ws::SOCKET,
+        key: usize,
+        protocol: i32,
+        skip: bool,
+    ) -> Result<InPlace, u32> {
         // SAFETY: a socket is a kernel handle the call takes by value, and the port is live.
         let joined = unsafe { CreateIoCompletionPort(socket as HANDLE, self.port, key, 0) };
         if joined.is_null() {
             // SAFETY: reads the calling thread's own error slot.
             return Err(unsafe { GetLastError() });
         }
-        if !skips_for(protocol) {
+        if !skip || !skips_for(protocol) {
             return Ok(InPlace::Queued);
         }
         // SAFETY: a socket is a kernel handle the call takes by value.
@@ -100,8 +106,14 @@ impl CompletionPort {
     /// Post a wake: the next dequeue, or the one waiting now, ends with a packet of [`WAKE_KEY`]
     /// that names no receive. `false` when the system refuses the packet.
     pub fn wake(&self) -> bool {
+        self.post(WAKE_KEY)
+    }
+
+    /// Post a packet of `key` that names no receive: the next dequeue, or the one waiting now,
+    /// takes it as a completion of that key. `false` when the system refuses the packet.
+    pub fn post(&self, key: usize) -> bool {
         // SAFETY: a packet with no `OVERLAPPED`, posted to a live port.
-        unsafe { PostQueuedCompletionStatus(self.port, 0, WAKE_KEY, core::ptr::null()) != 0 }
+        unsafe { PostQueuedCompletionStatus(self.port, 0, key, core::ptr::null()) != 0 }
     }
 
     /// Take every completion and wake that is ready, up to the length of `into`, in one call,
@@ -113,7 +125,7 @@ impl CompletionPort {
         timeout_ms: u32,
     ) -> &'e [OVERLAPPED_ENTRY] {
         #[cfg(test)]
-        DEQUEUES.with(|dequeues| dequeues.set(dequeues.get() + 1));
+        DEQUEUES.with(|dequeues| dequeues.borrow_mut().push(timeout_ms));
         let asked = u32::try_from(into.len()).unwrap_or(u32::MAX);
         let mut removed: u32 = 0;
         // SAFETY: `into` is live and writable for `asked` entries, and `removed` is a live `u32`
@@ -145,13 +157,22 @@ impl Drop for CompletionPort {
 
 /// The dequeues [`CompletionPort::dequeue`] made on this thread, which the tests count.
 #[cfg(test)]
-fn dequeues() -> usize {
-    DEQUEUES.with(core::cell::Cell::get)
+pub(crate) fn dequeues() -> usize {
+    DEQUEUES.with(|dequeues| dequeues.borrow().len())
+}
+
+/// The milliseconds each dequeue of this thread after its first `before` was asked to wait, in
+/// their order.
+#[cfg(test)]
+pub(crate) fn asked_since(before: usize) -> std::vec::Vec<u32> {
+    DEQUEUES.with(|dequeues| dequeues.borrow().get(before..).unwrap_or_default().to_vec())
 }
 
 #[cfg(test)]
 std::thread_local! {
-    static DEQUEUES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+    /// What each dequeue of the thread was asked to wait.
+    static DEQUEUES: core::cell::RefCell<std::vec::Vec<u32>> =
+        const { core::cell::RefCell::new(std::vec::Vec::new()) };
 }
 
 /// Whether the providers of a protocol have not been asked yet, all allow the skip, or not all do.
@@ -317,7 +338,7 @@ mod tests {
         let (socket, at) = bound_datagram_socket();
         let (sender, _) = bound_datagram_socket();
         let said = port
-            .associate(socket, 7, ws::IPPROTO_UDP)
+            .associate(socket, 7, ws::IPPROTO_UDP, true)
             .expect("the socket is associated");
         assert_eq!(
             said == InPlace::Skipped,

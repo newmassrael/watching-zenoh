@@ -105,7 +105,7 @@ tracing-instrument = ["dep:tracing"]
 # a feature. `AdminPlugin` is the record type the §5.23 admin space already
 # serves for statically composed subsystems, and reporting a dlopen'd plugin
 # beside them — with its REAL `.so` path where a static one carries
-# `"__static__"` — is the only wire-visible difference this atom has.
+# `"__static_lib__"` — is the only wire-visible difference this atom has.
 plugin-dynamic-loading = ["wz-open-plan/plugin-dynamic-loading", "dep:libloading", "dep:wz-plugin-abi", "adminspace-core"]
 # R311a1 — codec-init-body / codec-open-body forwards to the matching
 # wz-codecs feature. Forward-only (no force-ON): the wz-codecs dep
@@ -580,6 +580,8 @@ query-consolidation = ["query-get", "wz-session-core/query-consolidation"]
 # only loopback publishes works without them.
 storage-backend = [
     "dep:wz-storage",
+    # The host's lock under which the storage's capture, answer and drivers share its data.
+    "dep:wz-platform",
     "query-queryable",
     # The queryable's reply lifecycle ends in a terminating ResponseFinal
     # (the dispatch path stages `send_response_final` after the storage's
@@ -1999,10 +2001,14 @@ scouting-responder = [
 # simply yields the no_std synth alone (no open path, no build error).
 scouting-static = ["wz-session-core/scouting-static"]
 
-# R311y22b — no [build-dependencies]: the reassembly buffer-pool codegen moved
-# to the committed out/wz-runtime-tokio/reassembly_pool_ap.rs via the `xtask`
-# codegen SSOT, so its build script (build.rs, which reads the session core's
-# facts) generates nothing and the crate pulls no sce-codegen.
+# R311y22b — the reassembly buffer-pool codegen moved to the committed
+# out/wz-runtime-tokio/reassembly_pool_ap.rs via the `xtask` codegen SSOT, so the
+# build script (build.rs, which reads the session core's facts) generates nothing
+# and the crate pulls no sce-codegen. Its one build-dependency asks git for the
+# long version the compiled plugin registry states (`compiled_plugins`), in a
+# build with `adminspace-plugins-handlers` alone.
+[build-dependencies]
+wz-codegen-build = { path = "../wz-codegen-build" }
 
 [dependencies]
 # R311y492 — the host<->plugin C ABI contract, linked here and, INDEPENDENTLY,
@@ -2192,6 +2198,9 @@ wz-auth = { path = "../wz-auth", optional = true }
 # volume, the manager and the features of their names. Optional — pulled by `storage-backend`
 # and every storage feature that implements or drives the seam.
 wz-storage = { path = "../wz-storage", optional = true }
+# The host's lock a hosted storage's data is shared under. wz-storage takes the platform naming no
+# host; this engine runs on one, so it names the host's. Pulled by `storage-backend`.
+wz-platform = { path = "../wz-platform", optional = true }
 # R311a1 — `default-features = false` + explicit `alloc` so the codec
 # emit/include of every codec-* is governed strictly by the matching
 # `codec-*` forward above. Without disabling defaults the codec

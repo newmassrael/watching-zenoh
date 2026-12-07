@@ -57,9 +57,11 @@ expiry by at most MAX_TERM_DAYS from the day it was made, with a reason).
               renewal that does not extend the expiry, or one with no reason
   NAMELESS    a soft step with no `name:` (a declaration keys on it)
   UNREADABLE  a site the hosted half could not find: a job name that does not
-              render, a step name with an expression in it, a step log anchor
-              another step of the job shares, two soft steps of one job with one
-              name, an observe-only key that is not an instance of the job
+              render, a step name with an expression in it, a script's log anchor
+              another step of the job shares, a step that calls an action with a
+              step after it, or an earlier call of that action, that has no plain
+              name, two soft steps of one job with one name, an observe-only key
+              that is not an instance of the job
   READERS     the text scan and the YAML parse disagree on the soft sites
   EMPTY       no workflow was read
   OVERSIZE    a workflow file larger than WORKFLOW_SIZE_CEILING bytes
@@ -111,7 +113,11 @@ needs), through `gh api repos/<owner>/<repo>/actions/...` with the owner and rep
 read from `git remote get-url origin`. A job-level site is read from its job's
 conclusion; a step-level one from its section of the job log, from
 `##[group]Run <first line of its script>` to the next step: any `##[error]` line in
-it is red, and for a warning-swallow step any `##[warning]` line too.
+it is red, and for a warning-swallow step any `##[warning]` line too. A step that
+calls an action opens `##[group]Run <the action>` and the action's own steps open
+groups inside it, so its section runs to the group of the job's next step that ran,
+which the jobs API names; one action called twice in a job is told apart by which
+of the calls ran, and a count of groups those steps do not account for is unread.
 
 Per instance of the job (a matrix row), newest run first, leaving out the runs
 it did not run in: FAIL when the newest red streak is longer than
@@ -162,10 +168,13 @@ PUSH_MINUTES_CEILING = 60
 #: GitHub's `timeout-minutes` of a job that declares none.
 DEFAULT_JOB_MINUTES = 360
 #: How a job's `if` names its run in a workflow a push and a schedule both start, in the words
-#: `lanes_gate.py` (CADENCE) holds it to: a push job, a push-only job, a job of the scheduled run.
-PUSH_RUN = "github.event_name != 'schedule'"
+#: `lanes_gate.py` (CADENCE) holds it to: a push job (which the record run of main runs too), a
+#: push-only job, a job of the night. The same text as there, which the selftest holds.
+NIGHTLY_CRON = "13 12 * * *"
+RECORD_CRON = "47 */3 * * *"
+PUSH_RUN = f"(github.event_name != 'schedule' || github.event.schedule == '{RECORD_CRON}')"
 PUSH_ONLY = "github.event_name == 'push'"
-NIGHTLY_RUN = "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')"
+NIGHTLY_RUN = f"(github.event.schedule == '{NIGHTLY_CRON}' || github.event_name == 'workflow_dispatch')"
 SOON_DAYS = 14
 MIN_PROSE = 20
 GH_TIMEOUT_S = 120
@@ -231,6 +240,11 @@ class Site:
     line: int = 0
     instances: list[str] | None = None
     anchor: str | None = None
+    # A step that calls an action: the names of the job's earlier steps calling the same
+    # one, and (name, anchor) of every step after it, which bound its section of the log.
+    calls_action: bool = False
+    before: list = field(default_factory=list)
+    after: list = field(default_factory=list)
 
     @property
     def key(self) -> tuple:
@@ -441,6 +455,12 @@ def anchor_regex(anchor: str):
     return re.compile(".*?".join(re.escape(p) for p in ANY_EXPR.split(anchor)))
 
 
+def _plain_name(step: dict) -> bool:
+    """Whether the jobs API lists the step under the name the workflow spells."""
+    name = step.get("name")
+    return isinstance(name, str) and bool(name.strip()) and not ANY_EXPR.search(name)
+
+
 def scan_workflow(rel: str, text: str, scan: Scan) -> None:
     doc = _yaml_load(text, rel)
     scan.workflows += 1
@@ -477,15 +497,41 @@ def scan_workflow(rel: str, text: str, scan: Scan) -> None:
                         "step by its rendered name, which a declaration cannot spell"
                     )
                 anchor = anchors[idx]
-                if anchor is None or anchors.count(anchor) > 1:
+                calls_action = anchor is not None and not isinstance(step.get("run"), str)
+                twins = [i for i, a in enumerate(anchors) if a == anchor and i != idx]
+                before: list = []
+                after: list = []
+                if anchor is None or (twins and not calls_action):
                     why = "missing" if anchor is None else "shared by another step of the job"
                     scan.problems.append(
                         f"UNREADABLE {rel}: job {job_key}, step {name!r}: its log anchor "
                         f"{anchor!r} is {why}, so the hosted reading cannot find its section"
                     )
+                elif calls_action:
+                    earlier = [steps[i] for i in twins if i < idx]
+                    unnamed = sum(1 for s in earlier + steps[idx + 1:] if not _plain_name(s))
+                    if unnamed:
+                        scan.problems.append(
+                            f"UNREADABLE {rel}: job {job_key}, step {name!r} calls an action, "
+                            "whose log section ends at the job's next step that ran: "
+                            f"{unnamed} step(s) after it, or calling the same action before it, "
+                            "have no plain `name:`, so the jobs API cannot say which of them ran"
+                        )
+                    before = [s.get("name") for s in earlier]
+                    after = [(s.get("name"), anchors[i]) for i, s in enumerate(steps) if i > idx]
                 for kind in kinds:
                     job_sites.append(
-                        Site(rel, job_key, name, kind, instances=instances, anchor=anchor)
+                        Site(
+                            rel,
+                            job_key,
+                            name,
+                            kind,
+                            instances=instances,
+                            anchor=anchor,
+                            calls_action=calls_action,
+                            before=before,
+                            after=after,
+                        )
                     )
             if job_sites and instances is None:
                 scan.problems.append(
@@ -984,20 +1030,71 @@ def normalize_log(raw: bytes) -> list:
     return [LOG_STAMP.sub("", line.rstrip("\r")) for line in text.split("\n")]
 
 
+def _groups(lines: list, anchor: str, start: int = 0) -> list:
+    """Where the log opens `Run <anchor>`, from line `start` on."""
+    rx = anchor_regex(anchor)
+    return [
+        i
+        for i in range(start, len(lines))
+        if lines[i].startswith(GROUP_RUN) and rx.fullmatch(lines[i][len(GROUP_RUN):].strip())
+    ]
+
+
 def step_section(lines: list, anchor: str):
     """The lines of the one step whose group opens with `Run <anchor>`, or None."""
-    rx = anchor_regex(anchor)
-    starts = [
-        i
-        for i, line in enumerate(lines)
-        if line.startswith(GROUP_RUN) and rx.fullmatch(line[len(GROUP_RUN):].strip())
-    ]
+    starts = _groups(lines, anchor)
     if len(starts) != 1:
         return None
     end = starts[0] + 1
     while end < len(lines) and not lines[end].startswith(GROUP_RUN) and lines[end] not in SECTION_ENDS:
         end += 1
     return lines[starts[0]:end]
+
+
+def _ran(job: dict, name):
+    """Whether the job's one step of that name ran; None when the jobs API does not say."""
+    found = [s for s in job.get("steps") or [] if isinstance(s, dict) and s.get("name") == name]
+    if len(found) != 1 or found[0].get("conclusion") is None:
+        return None
+    return found[0]["conclusion"] != "skipped"
+
+
+def action_section(lines: list, site: Site, job: dict) -> tuple:
+    """(section, None) of a step that calls an action, or (None, why it cannot be told).
+
+    The action's own steps open groups of their own, so the section does not end at the
+    next group: it ends where the job's next step that ran opens its. Which steps ran is
+    the jobs API's answer. A step of an action can open the very group a step of the job
+    opens, so a count of groups the steps that ran do not account for is no reading.
+    """
+    earlier = [_ran(job, name) for name in site.before]
+    later = [(_ran(job, name), anchor) for name, anchor in site.after]
+    if None in earlier or any(ran is None for ran, _ in later):
+        return None, "the jobs API does not say which of the job's other steps ran"
+    calls = _groups(lines, site.anchor)
+    nth = sum(earlier)
+    want = nth + 1 + sum(1 for ran, anchor in later if ran and anchor == site.anchor)
+    if len(calls) != want:
+        return None, f"{len(calls)} log group(s) `Run {site.anchor}` for the {want} call(s) that ran"
+    begin = calls[nth]
+    end = len(lines)
+    following = [anchor for ran, anchor in later if ran]
+    if following:
+        nxt = following[0]
+        if nxt is None:
+            return None, "the job's next step that ran has no log anchor"
+        opens = _groups(lines, nxt, begin + 1)
+        if len(opens) != following.count(nxt):
+            return None, (
+                f"{len(opens)} log group(s) `Run {nxt}` after the step for the "
+                f"{following.count(nxt)} step(s) that ran"
+            )
+        end = opens[0]
+    for i in range(begin + 1, end):
+        if lines[i] in SECTION_ENDS:
+            end = i
+            break
+    return lines[begin:end], None
 
 
 def _ran_a_step(job: dict) -> bool:
@@ -1045,9 +1142,14 @@ def read_site(site: Site, job, log) -> tuple:
         lines = log(job["id"])
     except Unreadable as exc:
         return UNREAD, str(exc)
-    section = step_section(lines, site.anchor)
-    if section is None:
-        return UNREAD, f"no single log group `Run {site.anchor}`"
+    if site.calls_action:
+        section, why = action_section(lines, site, job)
+        if section is None:
+            return UNREAD, why
+    else:
+        section = step_section(lines, site.anchor)
+        if section is None:
+            return UNREAD, f"no single log group `Run {site.anchor}`"
     marks = ("##[error]",) if site.kind == KIND_COE else ("##[error]", "##[warning]")
     hits = [line for line in section if line.startswith(marks)]
     if hits:
@@ -1364,6 +1466,32 @@ jobs:
         run: cargo publish --dry-run || echo "::warning::dry run failed"
 """
 
+ACTION = "./.github/actions/programs"
+FIXTURE_CALLS = f"""\
+name: Calls
+on:
+  push:
+    branches: [main]
+jobs:
+  called:
+    runs-on: windows-latest
+    steps:
+      - name: build
+        run: cargo build
+      - name: first arm
+        continue-on-error: true
+        uses: {ACTION}
+        with:
+          arm: first
+      - name: second arm
+        continue-on-error: true
+        uses: {ACTION}
+        with:
+          arm: second
+      - name: sizes
+        run: bash sizes.sh
+"""
+
 
 def _fixture_decls() -> dict:
     def d(job, step, kind, **extra):
@@ -1494,6 +1622,23 @@ def _selftest_static(say) -> None:
     )
     got = run(_fixture_decls(), shared)
     say("UNREADABLE: two steps of a job share a log anchor", has(got, "UNREADABLE"), got)
+    calls = scan_tree({FX: FIXTURE_CALLS})
+    first = calls.sites.get((FX, "called", "first arm", KIND_COE))
+    second = calls.sites.get((FX, "called", "second arm", KIND_COE))
+    sizes = ("sizes", "bash sizes.sh")
+    say(
+        "one action called twice is two sites, each bounded by the steps around it",
+        not calls.problems
+        and first is not None
+        and second is not None
+        and (first.calls_action, first.before, first.after) == (True, [], [("second arm", ACTION), sizes])
+        and (second.calls_action, second.before, second.after) == (True, ["first arm"], [sizes]),
+        (calls.problems, first, second),
+    )
+    got = scan_tree(
+        {FX: FIXTURE_CALLS.replace("      - name: sizes\n        run:", "      - run:")}
+    ).problems
+    say("UNREADABLE: an unnamed step after a step that calls an action", has(got, "UNREADABLE"), got)
     doc = _fixture_decls()
     doc["sites"][1]["observe_only"] = {"plain (macos-latest)": "a row the job does not have, for the arm"}
     say("UNREADABLE: an observe-only key that is no instance", has(run(doc), "UNREADABLE"), run(doc))
@@ -1566,6 +1711,12 @@ def _selftest_static(say) -> None:
         got == ([], 6, 60),
         got,
     )
+    import lanes_gate  # the words of a run a job's `if` holds are lanes_gate's (CADENCE)
+
+    say("the words of each run are lanes_gate's, its crons too",
+        (PUSH_RUN, PUSH_ONLY, NIGHTLY_RUN, NIGHTLY_CRON, RECORD_CRON)
+        == (lanes_gate.PUSH_RUN, lanes_gate.PUSH_ONLY, lanes_gate.NIGHTLY_RUN, lanes_gate.NIGHTLY_CRON,
+            lanes_gate.RECORD_CRON))
     nightly_too = "  push:\n    branches: [main]\n  schedule:\n    - cron: \"13 12 * * *\"\n"
     got = push_load({px: _push_wf(base + [_push_job("h", 30, cond=NIGHTLY_RUN)], on=nightly_too)})
     say("control: a job of the scheduled run alone is not counted", got == ([], 6, 40), got)
@@ -1726,6 +1877,46 @@ def _selftest_hosted(say) -> None:
     )
     got = read_site(swallow, pjob, lambda _: warned)
     say("swallow: a warning in its section is red", got[0] == RED, got)
+
+    calls = scan_tree({FX: FIXTURE_CALLS})
+    first = calls.sites[(FX, "called", "first arm", KIND_COE)]
+    second = calls.sites[(FX, "called", "second arm", KIND_COE)]
+
+    def called(first_arm="success", sizes="success"):
+        steps = [("build", "success"), ("first arm", first_arm), ("second arm", "success"), ("sizes", sizes)]
+        return _api_job(4, "called", "success", steps)
+
+    inner = ("##[group]Run bash toolchain.sh", "ok", "##[endgroup]", "##[group]Run python programs.py")
+    exit_1 = "##[error]Process completed with exit code 1."
+    both = _log(
+        "##[group]Run cargo build",
+        f"##[group]Run {ACTION}",
+        *inner,
+        exit_1,
+        f"##[group]Run {ACTION}",
+        *inner,
+        "every line PASS",
+        "##[group]Run bash sizes.sh",
+        exit_1,
+        "Post job cleanup.",
+    )
+    got = read_site(first, called(), lambda _: both)
+    say("action step: a red behind the groups the action's own steps open is the step's", got[0] == RED, got)
+    got = read_site(second, called(), lambda _: both)
+    say("action step: the second call reads neither the first's red nor the next step's", got[0] == GREEN, got)
+    one = _log(f"##[group]Run {ACTION}", *inner, exit_1, "Post job cleanup.")
+    got = read_site(second, called(first_arm="skipped", sizes="skipped"), lambda _: one)
+    say("action step: with the first call skipped the one group is the second's", got[0] == RED, got)
+    got = read_site(first, called(sizes="skipped"), lambda _: one)
+    say("action step: fewer groups than the calls that ran is unread, never green", got[0] == UNREAD, got)
+    alone = _api_job(4, "called", "success", [("second arm", "success")])
+    got = read_site(second, alone, lambda _: one)
+    say("action step: a job whose other steps the API does not list is unread", got[0] == UNREAD, got)
+    nested = _log(
+        f"##[group]Run {ACTION}", "##[group]Run bash sizes.sh", exit_1, "##[group]Run bash sizes.sh", "ok"
+    )
+    got = read_site(second, called(first_arm="skipped"), lambda _: nested)
+    say("action step: an action's step that opens the next step's group is unread", got[0] == UNREAD, got)
 
     for readings, allowance, want in (
         ([RED, GREEN], 1, "OK"),

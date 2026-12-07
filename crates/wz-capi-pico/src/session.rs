@@ -192,7 +192,8 @@ pub(crate) const fn pico_unicast_batch(limits: &SessionLimits) -> u16 {
 }
 
 /// The batch size pico's Join advertises on a group: its `BATCH_MULTICAST_SIZE` as the open's
-/// snapshot `limits` holds it (`PICO_MULTICAST_BATCH_BYTES`).
+/// snapshot `limits` holds it (`PICO_MULTICAST_BATCH_BYTES`), pico's CMake default unless the
+/// config states another up to the build's capacity.
 #[cfg(feature = "multicast-transport")]
 const fn pico_multicast_batch(limits: &SessionLimits) -> u16 {
     pico_batch(limits.pico_multicast_batch_bytes())
@@ -288,7 +289,9 @@ fn pico_session_timeouts(
 /// switches of pico's (`BATCH_MULTICAST_SIZE`, `Z_TRANSPORT_LEASE` in its CMakeLists), so they are
 /// the numbers the open's snapshot `limits` holds for them (`PICO_LEASE_MS`,
 /// `PICO_MULTICAST_BATCH_BYTES`), pico's own by default: pico refuses a
-/// member whose Join states another batch size. The join interval and the two resolutions are
+/// member whose Join states another batch size, so a session opens at the batch of a pico built
+/// with its CMake defaults and a config states another, up to the build's capacity, for a group
+/// whose members are built with one. The join interval and the two resolutions are
 /// fixed in pico's config template, not switches; the open's `sn-resolution` policy
 /// ([`wz_session_core::policy::SnResolution`]) states another width of the sequence number for a
 /// group whose members are built with one, as pico refuses a Join that states another than its own.
@@ -428,6 +431,8 @@ pub(crate) fn resolve_open(
 /// allocation fails. A build that needs fewer, an MCU's, states fewer in its Kconfig; the pico
 /// preset's Kconfig (`CONFIG_WZ_LIMITS_ZENOH_PICO`) states zenoh-pico's own bounds, such as the
 /// ten peers of `Z_LISTEN_MAX_CONNECTION_NB`. A config only lowers them (`crate::config_limits`).
+/// A parameter with an opening is the one a session opens under the build's value, its capacity
+/// (the group batch, `PICO_MULTICAST_BATCH_BYTES`): its build value is that opening.
 /// The process pools are sized by the same (`crate::process_pool`).
 ///
 /// The bound is what a table holds, not what the open writes: where the session's tables take
@@ -2814,8 +2819,10 @@ pub(crate) struct OpenRequest {
 /// as a peer, accepted or opened, with that Final
 /// (`vendor/zenoh-pico/src/session/interest.c` @
 /// `_Z_RETURN_IF_ERR(_z_interest_send_declare_final(zn, 0, peer));`), and sends none in client
-/// mode, which the rule the flag turns on does not either. One value for both engines, so a
-/// session answers a peer alike whichever engine the build opens it on.
+/// mode, which the rule the flag turns on does not either. Its first transport, to which it
+/// pushes nothing, is told none by the session's wire dialect
+/// (`WireDialect::ends_a_push_with_the_initial_final`). The cooperative engine alone reads it:
+/// the tokio engine's runtime holds no wire dialect and tells every peer link the Final.
 const ENDS_PEER_PUSH_WITH_INITIAL_FINAL: bool = true;
 
 /// `links` whose opens wait on the clock of the session they are for: its time base's, for a
@@ -4536,11 +4543,16 @@ unsafe fn open_on_coop(
                 // The session limits the config states, which the engine's tables are held to.
                 limits,
                 // A peer this session meets as a peer is told the Final of the initial interest
-                // after its replay, as on the tokio engine.
+                // after its replay, but over its first transport (see the flag).
                 initial_interest: ENDS_PEER_PUSH_WITH_INITIAL_FINAL,
                 // The pico ABI reads which reply keys a query accepts as zenoh-pico does: only a
                 // bare `_anyke`, and each token of a liveliness get judged against its key.
                 reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
+                // zenoh-pico's wire where it and zenoh write an act apart: a get's consolidation
+                // in pico's numbers, a query's Final with no QoS of its query's, nothing asked of
+                // a peer's new link for its liveliness subscribers, and a close that tells the
+                // peers of its links nothing.
+                wire_dialect: wz_session_core::wire_dialect::WireDialect::Pico,
                 // A snapshot asks the session's peers alone, as zenoh-pico's get sends its
                 // Interest and reads no token of its own
                 // (`vendor/zenoh-pico/src/net/liveliness.c` @
@@ -6204,15 +6216,45 @@ mod build_numbers {
         );
     }
 
-    /// `PICO_MULTICAST_BATCH_BYTES` with nothing stated: a group's Join states the build's batch
-    /// size.
+    /// `PICO_MULTICAST_BATCH_BYTES` with nothing stated: a group's Join states zenoh-pico's CMake
+    /// default, 2048, or the build's capacity where that is less, so a session joins a group of
+    /// zenoh-pico built with its CMake defaults whatever capacity the build has. Turned red by a
+    /// session that opens at the capacity (a release's 8192), whose Join such a group refuses.
     #[cfg(feature = "multicast-transport")]
     #[test]
-    fn pico_multicast_batch_bytes_with_nothing_stated_holds_the_builds_value() {
+    fn pico_multicast_batch_bytes_with_nothing_stated_opens_at_picos_cmake_default() {
         let profile = pico_group(SnResolution::Bits32, &SessionLimits::defaults());
         assert_eq!(
             usize::from(profile.batch_size),
-            caps::PICO_MULTICAST_BATCH_BYTES
+            wz_session_core::limit_binding::opening_value(2048, caps::PICO_MULTICAST_BATCH_BYTES)
+        );
+    }
+
+    /// The shape a group's session is laid out by holds the session's group batch, which sizes
+    /// the buffer its group's datagrams are read into (`wz_capi_coop::arena`, the least of it and
+    /// the session's value), and not the build's capacity: zenoh-pico's CMake default with nothing
+    /// stated, the capacity once the config states it. Turned red by a group shape sized by the
+    /// capacity (`caps::PICO_MULTICAST_BATCH_BYTES`), which in a build whose capacity is past the
+    /// opening (the release's 8192) lays a session out with a buffer its batch never fills.
+    #[cfg(feature = "multicast-transport")]
+    #[test]
+    fn a_groups_receive_buffer_is_laid_out_at_the_sessions_batch() {
+        let policy = opening_policy();
+        let Ok(opened) = group_shape(&SessionLimits::BUILD, &policy) else {
+            panic!("a session that joins a group has a shape");
+        };
+        assert_eq!(
+            opened.group_batch,
+            wz_session_core::limit_binding::opening_value(2048, caps::PICO_MULTICAST_BATCH_BYTES)
+        );
+        stated(
+            |limits| limits.select_pico_multicast_batch_bytes(caps::PICO_MULTICAST_BATCH_BYTES),
+            |limits| {
+                let Ok(raised) = group_shape(&limits, &policy) else {
+                    panic!("a session that joins a group has a shape");
+                };
+                assert_eq!(raised.group_batch, caps::PICO_MULTICAST_BATCH_BYTES);
+            },
         );
     }
 

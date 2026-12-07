@@ -9,6 +9,7 @@ the package), which 'perf_matrix.py --gate' judges against that platform's table
 (deploy/pico_perf_ceiling_windows.json, deploy/pico_perf_ceiling_windows_x86.json).
 
   perf_matrix.ps1 -Mode all -Plan plan.json -PicoSource DIR|ZIP -Package ZIP -UdpPackage ZIP -Probe perf_probe.c -Work DIR
+                  [-BasePackage ZIP -BaseUdpPackage ZIP]
                   [-ClientCpus 4-7] [-ServerCpus 8-11] [-Reps 3] [-Sizes 8,64,1024] [-Transports tcp,udp,multicast]
                   [-Batching off,on] [-Workloads rtt,thr] [-Pings 20000] [-GroupInterface {GUID}]
   perf_matrix.ps1 -Mode count -Plan plan.json -Work DIR [-Xperf PATH] [-Sizes 8] [-Transports multicast] [-Batching off]
@@ -20,10 +21,17 @@ in -Work), all (both), count (one cell an arm of the selection over what build l
 from an elevated shell, see below), idle-cpus (each CPU's busy share and a pinning of two sides of whole
 cores, the least busy first, printed as the words -ClientCpus and -ServerCpus take).
 
-The plan ('perf_matrix.py windows-plan PACKAGE OUT', made on Linux from the package) names arm W's
-package by its digest, arm P's switches, the figures and the rules of a cell (the foreign-use limit,
-the runs a disturbed cell is given, the settle, the tail, the readiness bound), so nothing here
-restates them.
+The plan ('perf_matrix.py windows-plan PACKAGE UDP_PACKAGE OUT [BASE BASE_UDP]', made on Linux from the
+packages) names arm W's package by its digest, arm P's switches, the arms, the figures and the rules of a
+cell (the foreign-use limit, the runs a disturbed cell is given, the settle, the tail, the readiness
+bound), so nothing here restates them.
+
+A plan made with BASE and BASE_UDP carries the package before as arm B (-BasePackage, -BaseUdpPackage, each
+held to the plan's digest): arm W's build of another commit, its probe compiled from the same perf_probe.c
+against its own headers, its DLLs in directories of their own (they have arm W's names). Its cells run
+with arm P's and arm W's in every repetition, each repetition starting one arm later than the one before,
+so a step is read against the package it follows on one host in one run. 'perf_matrix.py --gate' reports
+W over B and judges none of its rows.
 
 Arm P is zenoh-pico from -PicoSource (an export of the pinned vendor/zenoh-pico), configured by
 CMake's generator of the newest Visual Studio vswhere names, on that installation (-Generator names
@@ -77,6 +85,8 @@ param(
     [string]$PicoSource = '',
     [string]$Package = '',
     [string]$UdpPackage = '',
+    [string]$BasePackage = '',
+    [string]$BaseUdpPackage = '',
     [string]$Probe = '',
     [string]$Work = '',
     [int]$Reps = 3,
@@ -1006,9 +1016,12 @@ function Get-NotApplicable([string]$arm, [string]$transport) {
 }
 
 # binary_name of perf_matrix.py, under the bin directory: arm W's udp cells run on its udp build, in a directory
-# of its own beside its own DLL (Invoke-Build). The program transport is not run on Windows.
+# of its own beside its own DLL (Invoke-Build), and arm B's two builds likewise, each beside its own DLL. The
+# program transport is not run on Windows.
 function Get-ProbeBinary([string]$arm, [string]$transport) {
     if ($arm -eq 'W' -and $transport -eq 'udp') { return 'udp\perf_probe_Wudp.exe' }
+    if ($arm -eq 'B' -and $transport -eq 'udp') { return 'base\udp\perf_probe_Budp.exe' }
+    if ($arm -eq 'B') { return 'base\perf_probe_B.exe' }
     return "perf_probe_$arm.exe"
 }
 
@@ -1051,6 +1064,18 @@ function Get-Median($values) {
 
 # A figure perf_matrix.numbers keeps: a number, not a flag and not a figure the cell could not give.
 function Test-Number($value) { return ($null -ne $value -and $value -isnot [bool] -and $value -is [ValueType]) }
+
+# median_ratios of perf_matrix.py: arm W's median over the other arm's, for each figure both have.
+function Get-MedianRatios($arms, [string]$other) {
+    $ratio = [ordered]@{}
+    if ($arms.Contains($other) -and $arms.Contains('W')) {
+        foreach ($figure in @($arms['W'].median.Keys)) {
+            $reference = $arms[$other].median[$figure]
+            if ($null -ne $reference -and $reference -ne 0) { $ratio[$figure] = $arms['W'].median[$figure] / $reference }
+        }
+    }
+    return $ratio
+}
 
 function Get-Summary($cells) {
     $order = @($script:PlanDoc.transports)
@@ -1097,15 +1122,10 @@ function Get-Summary($cells) {
                                        not_applicable = $arm.Status.ContainsKey('not-applicable'); median = $median;
                                        foreign_max = $arm.Foreign; irq_max = $arm.Irq }
         }
-        $ratio = [ordered]@{}
-        if ($arms.Contains('P') -and $arms.Contains('W')) {
-            foreach ($figure in @($arms['W'].median.Keys)) {
-                $reference = $arms['P'].median[$figure]
-                if ($null -ne $reference -and $reference -ne 0) { $ratio[$figure] = $arms['W'].median[$figure] / $reference }
-            }
-        }
-        [void]$rows.Add([ordered]@{ transport = $group.Transport; batching = $group.Batching; workload = $group.Workload;
-                                    size = $group.Size; arms = $arms; w_over_p = $ratio })
+        $row = [ordered]@{ transport = $group.Transport; batching = $group.Batching; workload = $group.Workload;
+                           size = $group.Size; arms = $arms; w_over_p = (Get-MedianRatios $arms 'P') }
+        if ($arms.Contains('B')) { $row['w_over_b'] = Get-MedianRatios $arms 'B' }
+        [void]$rows.Add($row)
     }
     return ,$rows
 }
@@ -1120,7 +1140,7 @@ function Get-ReportLines($rows) {
     foreach ($row in $rows) {
         $state = if ($row.batching) { 'on' } else { 'off' }
         $out.Add(("{0} batching={1} {2} {3} B" -f $row.transport, $state, $row.workload, $row.size))
-        foreach ($name in @('P', 'W')) {
+        foreach ($name in @('P', 'W', 'B')) {
             if ($row.arms.Contains($name)) {
                 $arm = $row.arms[$name]
                 $said = if ($arm.not_applicable) { 'not applicable' } else { "$($arm.measured) measured, $($arm.lost) lost" }
@@ -1136,7 +1156,12 @@ function Get-ReportLines($rows) {
             $r = Format-Figure $row.w_over_p[$figure] 'F3'
             $better = Get-Prop $script:PlanDoc.metrics $figure
             if ($null -eq $better) { $better = '?' }
-            $out.Add(("    {0,-22} P {1,12}  W {2,12}  W/P {3,7}  ({4} is better)" -f $figure, $p, $w, $r, $better))
+            $line = "    {0,-22} P {1,12}  W {2,12}  W/P {3,7}" -f $figure, $p, $w, $r
+            if ($row.Contains('w_over_b')) {
+                $b = if ($row.arms.Contains('B')) { Format-Figure $row.arms['B'].median[$figure] 'G4' } else { '-' }
+                $line += ("  B {0,12}  W/B {1,7}" -f $b, (Format-Figure $row.w_over_b[$figure] 'F3'))
+            }
+            $out.Add(("{0}  ({1} is better)" -f $line, $better))
         }
     }
     return ,$out
@@ -1251,9 +1276,36 @@ function Reset-Directory([string]$path) {
     [void](New-Item -ItemType Directory -Path $path)
 }
 
+# A package the plan names by its digest ($planned), and no other: unpacked afresh under the work directory
+# ($into), its DLLs copied to $bin, which is emptied first. Its top directory and its manifest.
+function Expand-PlannedPackage([string]$archive, $planned, [string]$said, [string]$into, [string]$bin) {
+    $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant()
+    if ($digest -ne $planned.sha256) {
+        Fail "$archive is not $said the plan was made from (sha256 $digest, the plan's $($planned.sha256))"
+    }
+    $unpacked = Join-Path $script:WorkDir $into
+    Reset-Directory $unpacked
+    Expand-Archive -LiteralPath $archive -DestinationPath $unpacked
+    $tops = @(Get-ChildItem -LiteralPath $unpacked -Directory)
+    if ($tops.Count -ne 1) { Fail "$archive is not one package directory" }
+    $top = $tops[0].FullName
+    $manifest = Get-Content -Raw -LiteralPath (Join-Path $top 'manifest.json') | ConvertFrom-Json
+    if ($manifest.target -ne $script:PlanDoc.package.target) { Fail "the target $($manifest.target) of $said is not the plan's" }
+    Reset-Directory $bin
+    foreach ($library in @($manifest.libraries)) {
+        Copy-Item -LiteralPath (Join-Path $top "release\bin\$(Get-PackageDll $manifest $library)") -Destination $bin
+    }
+    return @{ Top = $top; Manifest = $manifest }
+}
+
 function Invoke-Build {
-    foreach ($given in @(@('-PicoSource', $PicoSource), @('-Package', $Package), @('-UdpPackage', $UdpPackage),
-                         @('-Probe', $Probe))) {
+    $named = @(@('-PicoSource', $PicoSource), @('-Package', $Package), @('-UdpPackage', $UdpPackage), @('-Probe', $Probe))
+    if ($script:HasBase) {
+        $named += @(@('-BasePackage', $BasePackage), @('-BaseUdpPackage', $BaseUdpPackage))
+    } elseif ($BasePackage -or $BaseUdpPackage) {
+        Fail 'the plan carries no package before: make it with perf_matrix.py windows-plan PACKAGE UDP_PACKAGE OUT BASE BASE_UDP'
+    }
+    foreach ($given in $named) {
         if (-not $given[1] -or -not (Test-Path -LiteralPath $given[1])) { Fail "$($given[0]) names nothing ('$($given[1])')" }
     }
     $picoTree = (Resolve-Path -LiteralPath $PicoSource).Path
@@ -1283,42 +1335,26 @@ function Invoke-Build {
         $instance = ' ' + $Q + '-DCMAKE_GENERATOR_INSTANCE=' + $vsRoot.Replace('\', '/') + $Q
     }
 
-    # Arm W: the package the plan was made from, and no other.
-    $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $Package).Hash.ToLowerInvariant()
-    if ($digest -ne $script:PlanDoc.package.sha256) {
-        Fail "$Package is not the package the plan was made from (sha256 $digest, the plan's $($script:PlanDoc.package.sha256))"
-    }
-    $unpacked = Join-Path $script:WorkDir 'package'
-    Reset-Directory $unpacked
-    Expand-Archive -LiteralPath $Package -DestinationPath $unpacked
-    $tops = @(Get-ChildItem -LiteralPath $unpacked -Directory)
-    if ($tops.Count -ne 1) { Fail "$Package is not one package directory" }
-    $top = $tops[0].FullName
-    $manifest = Get-Content -Raw -LiteralPath (Join-Path $top 'manifest.json') | ConvertFrom-Json
-    if ($manifest.target -ne $script:PlanDoc.package.target) { Fail "the package's target $($manifest.target) is not the plan's" }
-    Reset-Directory $script:BinDir
-    foreach ($library in @($manifest.libraries)) {
-        Copy-Item -LiteralPath (Join-Path $top "release\bin\$(Get-PackageDll $manifest $library)") -Destination $script:BinDir
-    }
+    # Arm W: the package the plan was made from. The bin directory holds every other arm's below it, so it is
+    # emptied first and the others after it, each directory before the one inside it.
+    $wz = Expand-PlannedPackage $Package $script:PlanDoc.package 'the package' 'package' $script:BinDir
+    $top = $wz.Top
+    $manifest = $wz.Manifest
 
-    # Arm W's udp build: arm W's build with the udp/ listener, which the plan held to arm W's (windows_udp_plan),
-    # and no other. Its DLL has arm W's name, so its probe and its DLL lie in a directory of their own, where the
-    # probe loads the DLL beside it (perf_probe_Wudp on Linux, with its own run path).
-    $udpDigest = (Get-FileHash -Algorithm SHA256 -LiteralPath $UdpPackage).Hash.ToLowerInvariant()
-    if ($udpDigest -ne $script:PlanDoc.udp_package.sha256) {
-        Fail "$UdpPackage is not the udp package the plan was made from (sha256 $udpDigest, the plan's $($script:PlanDoc.udp_package.sha256))"
-    }
-    $udpUnpacked = Join-Path $script:WorkDir 'package-udp'
-    Reset-Directory $udpUnpacked
-    Expand-Archive -LiteralPath $UdpPackage -DestinationPath $udpUnpacked
-    $udpTops = @(Get-ChildItem -LiteralPath $udpUnpacked -Directory)
-    if ($udpTops.Count -ne 1) { Fail "$UdpPackage is not one package directory" }
-    $udpTop = $udpTops[0].FullName
-    $udpManifest = Get-Content -Raw -LiteralPath (Join-Path $udpTop 'manifest.json') | ConvertFrom-Json
-    if ($udpManifest.target -ne $script:PlanDoc.package.target) { Fail "the udp package's target $($udpManifest.target) is not the plan's" }
-    Reset-Directory $script:UdpBinDir
-    foreach ($library in @($udpManifest.libraries)) {
-        Copy-Item -LiteralPath (Join-Path $udpTop "release\bin\$(Get-PackageDll $udpManifest $library)") -Destination $script:UdpBinDir
+    # Arm W's udp build: arm W's build with the udp/ listener, which the plan held to arm W's (windows_udp_plan).
+    # Its DLL has arm W's name, so its probe and its DLL lie in a directory of their own, where the probe loads
+    # the DLL beside it (perf_probe_Wudp on Linux, with its own run path).
+    $wzUdp = Expand-PlannedPackage $UdpPackage $script:PlanDoc.udp_package 'the udp package' 'package-udp' $script:UdpBinDir
+    $udpTop = $wzUdp.Top
+    $udpManifest = $wzUdp.Manifest
+
+    # Arm B: the package before and its udp build, which the plan held to arm W's build (windows_base_plan).
+    # Their DLLs have arm W's names too, so each lies with its probe in a directory of its own.
+    $base = $null
+    $baseUdp = $null
+    if ($script:HasBase) {
+        $base = Expand-PlannedPackage $BasePackage $script:PlanDoc.base_package 'the package before' 'package-base' $script:BaseBinDir
+        $baseUdp = Expand-PlannedPackage $BaseUdpPackage $script:PlanDoc.base_udp_package 'the udp package before' 'package-base-udp' $script:BaseUdpBinDir
     }
 
     # Arm P: pico configured as capability_cost_gate.pico_reference_tree configures it, in a fresh tree, since
@@ -1349,7 +1385,8 @@ function Invoke-Build {
     Copy-Item -Recurse -Force -Path (Join-Path $build 'include\*') -Destination $includeP
 
     # The probe against each arm with the same words. /MD: both libraries link the C runtime as a DLL. Arm W's
-    # probe states the counts its roles hold (PERF_WZ_ARM, perf_probe.c), by the zext.h its package ships.
+    # probe states the counts its roles hold (PERF_WZ_ARM, perf_probe.c), by the zext.h its package ships, and
+    # arm B's by the zext.h of the package before.
     $cl = 'cl /nologo /std:c11 /experimental:c11atomics /O2 /MD /DZENOH_WINDOWS'
     $arms = @(
         @{ Arm = 'P'; Defines = ''; Include = $includeP; Libraries = @($implib[0].FullName); Dir = $script:BinDir },
@@ -1358,6 +1395,12 @@ function Invoke-Build {
         @{ Arm = 'Wudp'; Defines = ' /DPERF_WZ_ARM'; Include = (Join-Path $udpTop 'include'); Dir = $script:UdpBinDir;
            Libraries = @(@($udpManifest.libraries) | ForEach-Object { Join-Path $udpTop "release\lib\$_.lib" }) }
     )
+    if ($script:HasBase) {
+        $arms += @{ Arm = 'B'; Defines = ' /DPERF_WZ_ARM'; Include = (Join-Path $base.Top 'include'); Dir = $script:BaseBinDir;
+                    Libraries = @(@($base.Manifest.libraries) | ForEach-Object { Join-Path $base.Top "release\lib\$_.lib" }) }
+        $arms += @{ Arm = 'Budp'; Defines = ' /DPERF_WZ_ARM'; Include = (Join-Path $baseUdp.Top 'include'); Dir = $script:BaseUdpBinDir;
+                    Libraries = @(@($baseUdp.Manifest.libraries) | ForEach-Object { Join-Path $baseUdp.Top "release\lib\$_.lib" }) }
+    }
     foreach ($arm in $arms) {
         $objects = Join-Path $script:WorkDir "obj-$($arm.Arm)"
         Reset-Directory $objects
@@ -1393,6 +1436,9 @@ function Invoke-Build {
         wz_stdlib = $script:PlanDoc.wz_stdlib
         wz_preset = $script:PlanDoc.wz_preset
         wz_package = $script:PlanDoc.package
+        wz_base_features = $script:PlanDoc.wz_base_features
+        wz_base_package = $script:PlanDoc.base_package
+        wz_base_udp_package = $script:PlanDoc.base_udp_package
     }
     Write-Text (Join-Path $script:WorkDir 'reference.json') ($record | ConvertTo-Json -Depth 12)
     $pin = "$($script:PlanDoc.reference_pin)"
@@ -1402,6 +1448,10 @@ function Invoke-Build {
         Say "pico built $($refused -join ', ') otherwise than asked, so the two builds differ there (reference.json says so)"
     }
     Say "arm W: $($script:PlanDoc.package.name) on the $($script:PlanDoc.wz_engine) engine, $($script:PlanDoc.wz_stdlib)"
+    if ($script:HasBase) {
+        $before = "$($script:PlanDoc.base_package.commit)"
+        Say ('arm B: {0}, the package before ({1})' -f $script:PlanDoc.base_package.name, $before.Substring(0, [math]::Min(12, $before.Length)))
+    }
     if ($null -eq $script:PlanDoc.wz_preset) {
         Say ('arm W is not built as zenoh-pico''s preset (the package is of profile {0}; beyond it: {1}; short of it: {2}): the gate judges no row of this run against the table of the preset; its package is pico_windows_package.py --build OUT --preset zenoh-pico' -f
              $script:PlanDoc.package.profile, (@($script:PlanDoc.wz_beyond_preset) -join ', '), (@($script:PlanDoc.wz_short_of_preset) -join ', '))
@@ -1590,6 +1640,21 @@ function Invoke-Run {
     }
     $udpProbe = Join-Path $script:BinDir (Get-ProbeBinary 'W' 'udp')
     if (-not (Test-Path -LiteralPath $udpProbe)) { Fail "$udpProbe is not there: run -Mode build first" }
+    if ($script:HasBase) {
+        foreach ($transport in @('tcp', 'udp')) {
+            $baseProbe = Join-Path $script:BinDir (Get-ProbeBinary 'B' $transport)
+            if (-not (Test-Path -LiteralPath $baseProbe)) { Fail "$baseProbe is not there: run -Mode build with -BasePackage and -BaseUdpPackage first" }
+        }
+        # What build left in -Work is arm B of the plan it was given; a run reads it against this plan's.
+        $built = Get-Prop (Get-Prop $builds 'wz_base_package') 'sha256'
+        if ($built -ne $script:PlanDoc.base_package.sha256) {
+            Fail "arm B in $script:WorkDir was built from a package before that is not the plan's (sha256 $built, the plan's $($script:PlanDoc.base_package.sha256)): run -Mode build with this plan"
+        }
+    }
+    $known = @('P', 'W', 'B')
+    $arms = @($script:PlanDoc.arms)
+    $strange = @($arms | Where-Object { $known -notcontains $_ })
+    if ($arms.Count -lt 2 -or $strange.Count -gt 0) { Fail "the plan names the arms '$($arms -join ', ')', and this runner runs P and W, and B with them when the plan carries the package before" }
     $transportList = Get-Words $Transports
     $workloadList = Get-Words $Workloads
     $batchings = Get-Words $Batching
@@ -1682,6 +1747,7 @@ $sizeList = @(foreach ($w in (Get-Words $Sizes)) { [int]$w })
             engine = $builds.wz_engine
             stdlib = $builds.wz_stdlib
             preset = $builds.wz_preset
+            base_package = Get-Prop $builds 'wz_base_package'
             external = [ordered]@{ status = 'not-measured'; why = 'arm X, an external library of the pico API, is run by the Linux runner alone' }
             not_measured = $notMeasured
             group_interface = $groupRecord
@@ -1692,12 +1758,14 @@ $sizeList = @(foreach ($w in (Get-Words $Sizes)) { [int]$w })
             power_plan = Get-PowerPlan
             started = $started
         }
-        $arms = @('P', 'W')
+        # Each repetition starts one arm later than the one before (P W, W P with two arms; P W B, W B P, B P W
+        # with three), so over as many repetitions as there are arms each arm runs in each place once, and a
+        # drift of the host over a repetition falls on all alike.
         $schedule = New-Object System.Collections.ArrayList
         for ($rep = 1; $rep -le $repsRun; $rep++) {
+            $order = @(for ($place = 0; $place -lt $arms.Count; $place++) { $arms[($place + $rep - 1) % $arms.Count] })
             foreach ($transport in $transportList) { foreach ($batching in $batchings) { foreach ($size in $sizeList) {
                 foreach ($workload in $workloadList) {
-                    $order = if ($rep % 2 -eq 1) { $arms } else { @($arms[1], $arms[0]) }
                     foreach ($arm in $order) {
                         [void]$schedule.Add(@{ Rep = $rep; Transport = $transport; Batching = ($batching -eq 'on'); Size = $size;
                                            Workload = $workload; Arm = $arm })
@@ -1718,9 +1786,9 @@ $sizeList = @(foreach ($w in (Get-Words $Sizes)) { [int]$w })
             Say "$countsPath; divide it a message with perf_matrix.py windows-counts"
             return
         }
-        Say ('{0} repetition(s) of {1} x batching {2} x {3} x {4} B, arms P, W; client side on {5}, server side on {6}; arm W on the {7} engine, {8}' -f
+        Say ('{0} repetition(s) of {1} x batching {2} x {3} x {4} B, arms {9}; client side on {5}, server side on {6}; arm W on the {7} engine, {8}' -f
              $repsRun, ($transportList -join ', '), ($batchings -join ', '), ($workloadList -join ', '), ($sizeList -join ', '),
-             $ClientCpus, $ServerCpus, $record.engine, $record.stdlib)
+             $ClientCpus, $ServerCpus, $record.engine, $record.stdlib, ($arms -join ', '))
         $log = Join-Path $script:RunDir 'cells.jsonl'
         Write-Text $log ''
         $cells = New-Object System.Collections.ArrayList
@@ -1797,11 +1865,14 @@ if ($Mode -eq 'idle-cpus') {
 if (-not $Plan -or -not (Test-Path -LiteralPath $Plan)) { Fail "-Plan names no plan ('$Plan'); make one with perf_matrix.py windows-plan" }
 if (-not $Work) { Fail '-Work names no directory' }
 $script:PlanDoc = Get-Content -Raw -LiteralPath $Plan | ConvertFrom-Json
-if ($script:PlanDoc.schema -ne 'wz-pico-perf-windows-plan/7') { Fail "$Plan is not a plan of schema wz-pico-perf-windows-plan/7; make it again with perf_matrix.py windows-plan" }
+if ($script:PlanDoc.schema -ne 'wz-pico-perf-windows-plan/8') { Fail "$Plan is not a plan of schema wz-pico-perf-windows-plan/8; make it again with perf_matrix.py windows-plan" }
 if (-not (Test-Path -LiteralPath $Work)) { [void](New-Item -ItemType Directory -Path $Work) }
 $script:WorkDir = (Resolve-Path -LiteralPath $Work).Path
 $script:BinDir = Join-Path $script:WorkDir 'bin'
 $script:UdpBinDir = Join-Path $script:BinDir 'udp'
+$script:BaseBinDir = Join-Path $script:BinDir 'base'
+$script:BaseUdpBinDir = Join-Path $script:BaseBinDir 'udp'
+$script:HasBase = ($null -ne (Get-Prop $script:PlanDoc 'base_package'))
 if ($Mode -eq 'all' -or $Mode -eq 'build') { Invoke-Build }
 if ($Mode -eq 'all' -or $Mode -eq 'run' -or $Mode -eq 'count') { Invoke-Run }
 exit 0
