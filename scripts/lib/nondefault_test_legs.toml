@@ -240,12 +240,12 @@
 "wz-capi-c:config::tests::wz_member:::821ad718" = "wz-capi-c|hook|config::tests::wz_member::|"
 "wz-capi-c:config::tests::wz_member:::821ad718 shared-key-ids" = ""
 
-# The router on the cooperative engine: a router's plan that asks it for what its router does
-# not carry yet is refused by the key, a peer's not.
-"wz-capi-c:files::session_roles::a_cooperative_router_asked_to_aggregate_is_refused_and_a_peer_is_not:d2f84202" = "wz-capi-c|hook|files::session_roles::a_cooperative_router_asked_to_aggregate_is_refused_and_a_peer_is_not|"
-"wz-capi-c:files::session_roles::a_cooperative_router_asked_to_aggregate_is_refused_and_a_peer_is_not:d2f84202 -default" = ""
-"wz-capi-c:files::session_roles::a_cooperative_router_asked_to_aggregate_is_refused_and_a_peer_is_not:d2f84202 os-host" = ""
-"wz-capi-c:files::session_roles::a_cooperative_router_asked_to_aggregate_is_refused_and_a_peer_is_not:d2f84202 router-node" = ""
+# The router on the cooperative engine: a router asked to aggregate its session's declarations
+# opens through the C ABI and keeps them, as a peer does.
+"wz-capi-c:files::session_roles::a_cooperative_router_asked_to_aggregate_opens_as_a_peer_does:d2f84202" = "wz-capi-c|hook|files::session_roles::a_cooperative_router_asked_to_aggregate_opens_as_a_peer_does|"
+"wz-capi-c:files::session_roles::a_cooperative_router_asked_to_aggregate_opens_as_a_peer_does:d2f84202 -default" = ""
+"wz-capi-c:files::session_roles::a_cooperative_router_asked_to_aggregate_opens_as_a_peer_does:d2f84202 os-host" = ""
+"wz-capi-c:files::session_roles::a_cooperative_router_asked_to_aggregate_opens_as_a_peer_does:d2f84202 router-node" = ""
 
 # The router on the cooperative engine (`router-node` on `os-host`): the session itself routes
 # between the clients that dial it.
@@ -256,9 +256,12 @@
 
 # The offloaded subscriber on the cooperative engine (`rx-callback-offload` over `os-host`):
 # the lane's thread (`offload::tests`) and a callback that blocks while the session's read task
-# goes on (`coop_engine`'s offloaded test). The filter is the shared word.
+# goes on (`coop_engine`'s offloaded test), and the offloaded subscriber of a session that
+# delivers its own puts (`files::subscriber_offload`, `local-subscriber` on this engine). The
+# filter is the shared word.
 "wz-capi-c:offload:2d1e3ae4" = "wz-capi-c|hook|offload|"
 "wz-capi-c:offload:2d1e3ae4 -default" = ""
+"wz-capi-c:offload:2d1e3ae4 local-subscriber" = ""
 "wz-capi-c:offload:2d1e3ae4 os-host" = ""
 "wz-capi-c:offload:2d1e3ae4 peer" = ""
 "wz-capi-c:offload:2d1e3ae4 rx-callback-offload" = ""

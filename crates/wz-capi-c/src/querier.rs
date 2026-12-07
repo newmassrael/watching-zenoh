@@ -1102,7 +1102,7 @@ mod engine_tests {
     use crate::abi::{z_moved_querier_t, z_owned_session_t, z_view_keyexpr_t};
     use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
     use crate::publisher::zc_locality_t;
-    use crate::session::quiet_peer::{close, open, open_as};
+    use crate::session::quiet_peer::{close, open};
     use crate::session::z_session_loan;
 
     const KEY: &str = "wz/querier/engine";
@@ -1244,7 +1244,12 @@ mod engine_tests {
 
     /// A querier's matching status counts the queryables where it asks: a queryable of its own
     /// session matches a querier that asks both or the session alone, and not one that asks the
-    /// peers alone.
+    /// peers alone. The cooperative engine counts the session's own queryables under
+    /// `local-queryable`.
+    #[cfg(all(
+        feature = "queryable",
+        any(feature = "engine-tokio", feature = "local-queryable")
+    ))]
     #[test]
     fn a_querier_is_matched_only_where_it_asks() {
         matched_only_where_it_asks("peer");
@@ -1257,8 +1262,15 @@ mod engine_tests {
         matched_only_where_it_asks("router");
     }
 
+    // The session declares the queryable itself, through the port's order a build without
+    // `queryable` does not have.
+    #[cfg(all(
+        feature = "queryable",
+        any(feature = "engine-tokio", feature = "local-queryable")
+    ))]
     fn matched_only_where_it_asks(mode: &str) {
         use crate::matching::{z_matching_status_t, z_querier_get_matching_status};
+        use crate::session::quiet_peer::open_as;
         use wz_capi_port::{EntityOrder, QueryableSink, WireKey};
         use wz_session_core::link_restriction::LinkRestriction;
         use wz_session_core::locality::Locality;
