@@ -231,7 +231,8 @@ the register `docs/abi/capi-c/register.toml` has no `[[capability]]` row.
   reference form of the library, the features a reference `config.h` states,
   and Layers Epico, S and C1cc link the default form
   (`crates/wz-integration-tests/src/lib.rs:928`, `:931`); which of their tests
-  compare the wire with zenoh-pico's is not part of this census.
+  compare the wire with zenoh-pico's is not part of this census. Section 7 is
+  the design of the test that reads it.
 
 ## 5. What the census found
 
@@ -281,6 +282,11 @@ counts upstream's prefixes only: it holds the functions of `advanced`, which
 carry upstream's names, to the oracle library of the arm it is paired with, and
 reads no `wz_capi_c_*` name. No gate reads the `wz_capi_c_*` exports of a build
 against the capabilities it has.
+`crates/wz-integration-tests/tests/it/files/zenoh_c_abi_capability_doors.rs`,
+added after the census, is that gate: a table of the doors of each capability,
+held to the `cfg` each door stands under and to the register, with the default
+library exporting no door of the table and the library a lane builds with
+capabilities on exporting the doors of those and of no other.
 
 **(c) Shipped profiles.** 61 capabilities are on in both, `session-step`,
 `config-drive` in the multi-threaded one alone, and 38 in neither. Shipped with
@@ -326,3 +332,185 @@ around it, of its file and of its target. The reading is of the source text:
 
 A `none` is therefore a place to look, and a cell that is not `none` is a place
 to start reading, not a proof of coverage.
+
+## 7. Design: the wire of the default build against zenoh-pico, capability by capability
+
+Section 4 ends on what the census did not read. This section is the design of
+the test that reads it, written before the test. Its `file:line`s are of the
+tree the section was added to.
+
+### 7.1 The claim, and what holds it now
+
+The claim: a program written against zenoh-pico's API, run on the library a
+build that names nothing produces, puts on the wire what the same program puts
+there on zenoh-pico built with zenoh-pico's own defaults.
+
+Parts of it are held, and no test reads it:
+
+- **By construction.** The default build has no extension feature
+  (`scripts/lib/wz_config.py:7368`), declares and exports no door of one
+  (section 4), and a policy admits `on` only where the build carries its
+  capability (`crates/wz-session-core/src/policy.rs:528`). Each says the code
+  of a capability is absent. None reads a byte a peer receives.
+- **The compile-twice legs** (`pico_*_twice_and_diff.rs`, 12 files, and
+  `pico_connectivity_diff.rs`) compare what one program prints on the two
+  libraries. The wz side is the default form in the three lanes that state it
+  (`scripts/run-ci.sh:20351`, `:22751`, `:28189`) and the reference form in
+  the others. The zenoh-pico side is one library in every lane, built with five
+  switches over zenoh-pico's defaults
+  (`scripts/build-zenoh-pico-cli.sh:554`–`:559`: the unstable API, the
+  advanced publisher and subscriber, the serial and TLS links, connectivity).
+- **One test reads the wire**,
+  `crates/wz-integration-tests/tests/it/files/pico_additional_split_wire.rs`,
+  and it compares two forms of wz with each other.
+
+So the zenoh-pico of every comparison is a build zenoh-pico's defaults do not
+produce, the comparisons read a program's output and not the wire, and none is
+of one capability.
+
+### 7.2 Which capabilities the wire can tell
+
+A capability reaches the wire of a program that calls zenoh-pico's API alone
+only if it acts without a door of its own being called.
+
+- **57 rows have doors** (section 2, column (b)). The default library exports
+  none of them and the default headers declare none, so the program of the
+  claim calls none. Their off form is the export gate of section 4. A
+  capability with doors that also acts with no door called is not told apart
+  by the census column; 7.7 says what that leaves open.
+- **44 rows have no door**: the capability is a behaviour of the session.
+  - 24 carry a policy, and the policy's row of `deploy/wz-config.toml` states
+    `wire` (`:182`: what a peer sees when the value changes): 15 `visible`,
+    6 `timing`, 3 `none`.
+  - 20 carry none: `raweth-transport`, `advanced-number-after-time`,
+    `advanced-periodic-at-declare`, `panic-report-formatted`, `gossip`,
+    `unstable-api`, `admin-space`, `transmit-hold`, `link-tls`,
+    `tx-expiry-run`, `config-limits`, `multicast-locator-keys`,
+    `multicast-beside-unicast`, `group-shared-port`, `udp-listen`,
+    `accept-cookie`, `face-send-places`, `concurrent-reads`,
+    `reassembly-router`, `declaration-refusal-excludes`. Nothing in the
+    catalog says what a peer sees of them.
+
+The population of the test is the 44. For the 20 the first step is to state
+the word, with its reason, row by row; some are plainly `none` (a panic's
+message, the pool a fragment rejoins in) and some plainly `visible` (what a
+stateless acceptor seals into its InitAck), and the reading has to be of each
+capability's code, not of its name.
+
+**Decision asked (D1): where the word lives.** Either the capability's row of
+the catalog states `wire` in the words a policy uses, for a capability no
+policy is bound to, and `wz_config.py`, which already holds that vocabulary
+for policies and limits (`:2244`, `:2638`), refuses an extension capability
+with neither a bound policy nor a word; or the test's own table states it. The
+catalog is proposed: the word is a fact of the capability, a second table
+would have to be held to the first, and the generator can write the rows the
+test reads.
+
+### 7.3 The libraries, and the four readings of a row
+
+One C program per row, written against zenoh-pico's API, compiled once per
+library (`compile_pico_source`,
+`crates/wz-integration-tests/src/lib.rs:1972`):
+
+- **R**, zenoh-pico built with its own defaults: a new arm of
+  `scripts/build-zenoh-pico-cli.sh`, beside the arms it builds with one switch
+  changed (`:54`–`:66`), configured with no `-DZ_FEATURE_*`. Only its library
+  and headers are used.
+- **D**, wz's default form (`PicoLibraryForm::Default`,
+  `crates/wz-integration-tests/src/lib.rs:932`).
+- **X**, wz with every extension on: the features of
+  `configs/profiles/host-peer-all.conf`, the build the cost gate's
+  `pico-peer-all` case holds.
+
+Each row is read four times:
+
+1. **R against R.** Two runs of the reference give the same reading under the
+   row's rule. A rule that compares something the scheduler chooses fails
+   here, before it is used to judge wz.
+2. **D against R: the claim.**
+3. **X as built against R**, for a row with a policy: the policy is at its
+   default, which is upstream's, so the library that carries the capability
+   puts upstream's bytes on the wire. This is the claim of section 4's fourth
+   line, read on the wire, and it is the form a deployment with extensions
+   runs.
+4. **X with the capability acting against R: the control.** The two differ,
+   in the way the row states. Without it a program that never reaches the
+   capability passes reading 2 for every capability. For a row with a policy
+   the capability acts when the program sets that one policy
+   (`zext_config_set_policy`, `crates/wz-capi-pico/src/config_policy.rs:1424`,
+   which X has); that call is the only statement of the program outside
+   zenoh-pico's API, compiled into this reading alone. For a row without one,
+   X as built is the capability acting.
+
+**Decision asked (D2): one library with everything on, or one per
+capability.** With a policy, reading 4 attributes the difference to the
+capability by itself: one policy moved, in one library. Without one, X has 98
+capabilities on, and the build attributes nothing; the row does, by naming the
+message or the field its capability adds and asserting that one. A library per
+capability (the default and the capability with what it implies) attributes by
+the build and costs a build of the C library a row, 20 of them. Proposed: one
+X, and a library of its own only for a row whose difference cannot be named.
+
+### 7.4 What is read, and the rule of each word
+
+A unicast row runs its two sessions through the recording relay
+(`wire_tap::tap_relay`, `crates/wz-integration-tests/src/lib.rs:9788`) and
+reads the recording as `pico_additional_split_wire.rs:153` does
+(`synthesise_pcap`, `:10073`, into `wz_capture::Dissection`). A row of a group
+or of scouting has a recorder joined to the group, as
+`pico_peer_multicast_on_wz_capi.rs:277` has (`synthesise_multicast_pcap`,
+`:9917`). The zenoh ids are fixed in the program.
+
+- `visible`: the network messages each side sent, each with its channel, as a
+  multiset (the rule of `pico_additional_split_wire.rs`), and the messages of
+  the establishment (Init, Open, and a group's Join), field by field, with
+  what an end chooses for itself (a cookie's bytes, a nonce) compared by
+  length and presence and not by value. That test leaves the establishment
+  out; the rows of `accept-cookie`, `handshake-regions` and `link-admission`
+  are in it. Keep-alives are not compared: a timer sends them.
+- `timing`: the multiset of `visible`, which must be equal in every reading,
+  and one property of order or of batching the row names (which message
+  leaves in which frame, what goes out before a Final). Reading 1 refuses a
+  property the reference itself does not repeat.
+- `none`: the rule of `visible`, and reading 4 expects equality too. It holds
+  the catalog's word, and the row shows its program reached the capability by
+  what the program prints.
+
+### 7.5 The table, and its completeness
+
+The test file holds one row per capability of the population: the capability,
+its word, its program, and what reading 4 expects. A test that reads the
+sources alone holds the rows to the catalog: every extension capability of
+`wz-capi-pico` with no door has a row, or a stated reason for none (a link
+that needs a privilege or a secure channel the lane has not:
+`raweth-transport`, `link-tls`), and a row's word is the catalog's.
+
+### 7.6 Where it runs, and the order of the work
+
+The readings need three libraries. D is built by the lanes that state the
+default form. R is one more configuration of a script that builds five. X is
+built by no lane outside the cost gate, whose build is a release one in the
+gate's own directory, so the lane of this test builds it. The rows are timed
+programs between two sessions on one host, so the lane is of the postsubmit
+tier, and the `timing` rows are judged as a sample (`scripts/lib/lanes.toml`,
+`sample`). The script's arm and the lane's lines are outside this test's
+files.
+
+1. The R arm and its resolver; the harness; readings 1 and 2 of one program
+   that uses no capability (open, a subscriber, a publisher, a put, a get,
+   close). That one row is the first reading in the tree of the default wire
+   against zenoh-pico's default, before any capability has a row.
+2. The X build, and reading 3 of that program.
+3. D1, the table and its completeness test.
+4. The 15 `visible` rows with a policy, each with reading 4 by its one policy.
+5. The 20 rows without one, word by word; then the 6 `timing` rows.
+
+### 7.7 What it will not show
+
+- Equality of the programs' wires, not of every wire: a row is one program.
+- A capability with doors that acts with no door called: the 57 are outside
+  the population by the census column, which reads declarations. The
+  whole-default row of step 1 reads them together, with no control.
+- The zenoh-c ABI. Its default against zenoh-c's is the same question with
+  another reference library and is not designed here.
+- A row whose link the lane cannot open.
