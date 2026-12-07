@@ -504,6 +504,54 @@ fn roots_for_a_dial_that_hold_no_certificate_are_the_public_authorities() {
     ));
 }
 
+/// A mutual dial whose roots are a dial's ([`Roots::for_dial`], which name no verifier of a client)
+/// presents its chain and meets a mutual listener, as one whose roots a listener could read does
+/// (the CONTROL); the accept of that policy is refused, having no roots to verify a client by, and
+/// a QUIC stack takes the dial from such a trust. Turned red by `configs` refusing the whole
+/// policy for the listener half a dial does not use.
+#[test]
+fn a_mutual_dial_over_a_dials_roots_meets_a_mutual_listener() {
+    let ca = Authority::new();
+    let server_end = ca.server();
+    let client_end = ca.client();
+    let mutual = |identity, roots| RustlsTrust {
+        identity: Some(identity),
+        roots: Some(roots),
+        mutual: true,
+        verify_name: true,
+        clock: WALL_CLOCK,
+    };
+    let listen = RustlsPolicy::chain(mutual(server_end.identity(), ca.roots())).expect("listen");
+    let dial_roots: &'static Roots =
+        leak(Roots::for_dial(ca.cert.pem().as_bytes()).expect("a dial's roots"));
+    for (roots, what) in [(ca.roots(), "CONTROL"), (dial_roots, "a dial's roots")] {
+        let dial = RustlsPolicy::chain(mutual(client_end.identity(), roots)).expect(what);
+        let client = open(&dial, Role::Client, Some(LOCALHOST));
+        let server = open(&listen, Role::Server, None);
+        assert_eq!(
+            meet(&client, &server),
+            (Some(Ok(())), Some(Ok(()))),
+            "{what}"
+        );
+        assert_eq!(server.peer_zid(), Ok(client_end.zid()), "{what}");
+    }
+    let dial = RustlsPolicy::chain(mutual(client_end.identity(), dial_roots)).expect("made");
+    assert!(matches!(
+        dial.open(Role::Server, None),
+        Err(Refused::Channel(RustlsError::NoTrust))
+    ));
+    let one_way = RustlsTrust {
+        identity: Some(server_end.identity()),
+        roots: None,
+        mutual: false,
+        verify_name: false,
+        clock: WALL_CLOCK,
+    };
+    let quic = QuicTls::of_roles(mutual(client_end.identity(), dial_roots), one_way)
+        .expect("a stack of a mutual dial");
+    assert!(quic.client().is_some() && quic.server().is_some());
+}
+
 /// Material that does not parse is refused with the PEM it was read from and the PEM reader's own
 /// error, kept whole: a chain cut before its end, a key PEM that holds no key and one cut before
 /// its end, and roots cut before their end; the whole material is the control. Turned red by a

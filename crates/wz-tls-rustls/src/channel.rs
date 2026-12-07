@@ -17,6 +17,7 @@ use core::net::IpAddr;
 
 use rustls::client::UnbufferedClientConnection;
 use rustls::pki_types::{self, ServerName};
+use rustls::server::danger::ClientCertVerifier;
 use rustls::server::UnbufferedServerConnection;
 use rustls::time_provider::TimeProvider;
 use rustls::unbuffered::{ConnectionState, EncodeError, EncryptError, InsufficientSizeError};
@@ -525,7 +526,8 @@ impl RustlsPolicy {
     /// time is refused here rather than handshaking without them. Under mutual TLS without the
     /// identity or the roots, the policy refuses every session it is asked for
     /// ([`RustlsError::NoTrust`]), as an Mbed TLS one does: dropping the client certificate
-    /// silently would be a quiet downgrade.
+    /// silently would be a quiet downgrade. Roots that name no certificate of their own to verify a
+    /// client by (the public authorities alone, [`Roots::for_dial`] of none) make the dial alone.
     pub fn chain(trust: RustlsTrust) -> Result<Self, RustlsError> {
         let (client, server) = configs(trust, rustls::DEFAULT_VERSIONS)?;
         Ok(Self {
@@ -611,13 +613,18 @@ fn configs(
             client_config(&time, versions, roots, own, trust.verify_name)
         })
         .transpose()?;
-    let server = trust
-        .identity
-        .map(|identity| {
-            let clients = trust.roots.filter(|_| trust.mutual);
-            server_config(&time, versions, identity, clients)
-        })
-        .transpose()?;
+    // Under mutual TLS the listener verifies a client by the roots' own certificates; roots that
+    // name none (the public authorities, or a dial's roots that hold no certificate) make the dial
+    // alone, as a trust missing a half makes neither.
+    let server = match (trust.identity, trust.mutual) {
+        (Some(identity), false) => Some(server_config(&time, versions, identity, None)?),
+        (Some(identity), true) => trust
+            .roots
+            .and_then(Roots::clients)
+            .map(|clients| server_config(&time, versions, identity, Some(clients)))
+            .transpose()?,
+        (None, _) => None,
+    };
     Ok((client, server))
 }
 
@@ -654,21 +661,19 @@ fn client_config(
     Ok(config)
 }
 
-/// The listener's config: `identity` presented, and a client's chain required to reach the
-/// roots `clients` names when it is given.
+/// The listener's config: `identity` presented, and a client's chain required to pass
+/// `clients` when it is given.
 fn server_config(
     time: &Arc<dyn TimeProvider>,
     versions: &[&'static rustls::SupportedProtocolVersion],
     identity: &Identity,
-    clients: Option<&Roots>,
+    clients: Option<Arc<dyn ClientCertVerifier>>,
 ) -> Result<ServerConfig, RustlsError> {
     let builder = ServerConfig::builder_with_details(provider(), Arc::clone(time))
         .with_protocol_versions(versions)
         .map_err(|_| RustlsError::NoTrust)?;
     let builder = match clients {
-        Some(roots) => {
-            builder.with_client_cert_verifier(roots.clients().ok_or(RustlsError::NoTrust)?)
-        }
+        Some(verifier) => builder.with_client_cert_verifier(verifier),
         None => builder.with_no_client_auth(),
     };
     let mut config = builder
