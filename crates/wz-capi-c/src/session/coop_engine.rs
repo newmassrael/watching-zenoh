@@ -9489,7 +9489,7 @@ mod tests {
     ///
     /// # Safety
     /// `master` is the master of a pseudo-terminal that was granted and unlocked.
-    #[cfg(all(feature = "transport_serial", target_os = "linux"))]
+    #[cfg(all(feature = "peer", feature = "transport_serial", target_os = "linux"))]
     unsafe fn slave_name(master: libc::c_int) -> String {
         let mut name = [0 as libc::c_char; 128];
         // SAFETY: a buffer of its length, which `ptsname_r` writes a NUL-terminated path into.
@@ -9505,7 +9505,7 @@ mod tests {
     ///
     /// # Safety
     /// `master` is the master of a pseudo-terminal that was granted and unlocked.
-    #[cfg(all(feature = "transport_serial", target_os = "macos"))]
+    #[cfg(all(feature = "peer", feature = "transport_serial", target_os = "macos"))]
     unsafe fn slave_name(master: libc::c_int) -> String {
         // SAFETY: the caller's; `ptsname` answers a NUL-terminated path, read before it is reused.
         let path = unsafe {
@@ -9522,7 +9522,7 @@ mod tests {
     /// scheme's refusal is the build without serial links
     /// (`a_build_without_serial_refuses_a_serial_endpoint`). Turned red by links built without the
     /// host's serial lines on Windows, under which the scheme itself is refused.
-    #[cfg(all(feature = "transport_serial", windows))]
+    #[cfg(all(feature = "peer", feature = "transport_serial", windows))]
     #[test]
     fn a_serial_listener_on_a_port_the_host_has_not_is_refused_as_a_line() {
         use wz_session_core::transport_refusal::{EndpointRefusal, LinkOpenError, Refusal};
@@ -9549,6 +9549,7 @@ mod tests {
 
     /// A base path for a `unixpipe/` listener no other test of this process uses.
     #[cfg(all(
+        feature = "peer",
         feature = "transport_unixpipe",
         any(target_os = "linux", target_os = "macos")
     ))]
