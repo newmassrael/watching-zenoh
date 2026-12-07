@@ -6284,6 +6284,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.pool().turns_here(self.pooled_at())
     }
 
+    /// Mark the calling thread blocked where it is an owner in a turn of this session, for as
+    /// long as the mark is held (`OwnerPool::block_here`): an owner the pool makes for the
+    /// marked one waits on a set of this session's stack.
+    #[cfg(wz_owners)]
+    pub(super) fn block_owner_here(&self) -> Option<super::owners::Blocked> {
+        self.pool().block_here(self.pooled_at(), &|| {
+            wz_runtime_coop::session_drive::LinkWaits::ready_set(self.rooms.waits())
+        })
+    }
+
     /// Take the session's faces of the run `run`, of every run with `None`, back from the pool
     /// before a stop of the read task or the close goes on: returns once none is owned, those the
     /// calling thread owned let go of by it here, and each given back to the seat.

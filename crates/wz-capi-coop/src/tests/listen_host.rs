@@ -3043,6 +3043,97 @@ fn a_callback_on_any_thread_of_the_team_is_refused_the_read_tasks_doors() {
     assert!(SessionDrive::read_task_is_running(&*listener));
 }
 
+/// A callback that marks its wait (`CoopEngine::blocking_in_callback`) leaves the other face its
+/// owner holds to another thread at once, in a pool one owner wide: the first peer's callback
+/// waits for the second's, which runs on an owner the pool made past its width for the blocked
+/// one. CONTROL: both puts heard, and the mark holds nothing on the test's thread and an owner on
+/// the callback's. Turned red by a mark the pool does not read (`OwnerPool::take_stuck`) or a
+/// blocked owner counted in the width (`OwnerPool::active`): the second face then waits out the
+/// first callback's bound on the one owner.
+#[cfg(wz_owners)]
+#[test]
+fn a_callback_that_marks_its_wait_leaves_its_owners_other_face_to_another() {
+    const BOUND: Duration = Duration::from_secs(5);
+    let (listener, endpoint) = listening(|config| {
+        config.max_faces = 2;
+        config.lease_ms = 60_000;
+    });
+    in_pool(&listener, pool_of(1));
+    assert!(
+        !listener.blocking_in_callback().holds(),
+        "CONTROL: the test's thread is no owner"
+    );
+    // The engine outlives every callback: the close joins the owners' turns before it goes.
+    let at = &*listener as *const Engine as usize;
+    let inside = Arc::new(AtomicUsize::new(0));
+    let (most, heard, marked) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let (calls, highest, count, marks) =
+        (inside.clone(), most.clone(), heard.clone(), marked.clone());
+    listener
+        .declare_entity_on_wire(
+            QUIET,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: {
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                        // SAFETY: the listener's engine, alive while its faces are read.
+                        let engine = unsafe { &*(at as *const Engine) };
+                        let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                        highest.fetch_max(now, Ordering::SeqCst);
+                        let blocked = engine.blocking_in_callback();
+                        if blocked.holds() {
+                            marks.fetch_add(1, Ordering::SeqCst);
+                        }
+                        let bound = Instant::now() + BOUND;
+                        while highest.load(Ordering::SeqCst) < 2 && Instant::now() < bound {
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                        drop(blocked);
+                        calls.fetch_sub(1, Ordering::SeqCst);
+                        count.fetch_add(1, Ordering::SeqCst);
+                    })
+                },
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
+    for peer in &peers {
+        until_known(peer);
+    }
+    until("both faces owned", || {
+        listener.takes.faces_owned.load(Ordering::SeqCst) >= 2
+    });
+    put(&peers[0]);
+    until("the first callback running", || {
+        inside.load(Ordering::SeqCst) == 1
+    });
+    put(&peers[1]);
+    until_reporting("both puts heard", &[("listener", &*listener)], || {
+        heard.load(Ordering::SeqCst) == 2
+    });
+    drop(peers);
+    assert!(
+        marked.load(Ordering::SeqCst) >= 1,
+        "CONTROL: the callback's mark held its owner"
+    );
+    assert_eq!(
+        most.load(Ordering::SeqCst),
+        2,
+        "the second callback ran while the first waited"
+    );
+    assert_eq!(
+        listener.takes.rows_stepped_twice.load(Ordering::SeqCst),
+        0,
+        "no face stepped by two reads at once"
+    );
+}
+
 /// In the one-lock form `read-team` keeps the read correct and gives no parallel step: the
 /// session's lock is held across each step of a link, so the team's second thread waits for the
 /// reader's seat for the whole run of the first, and two peers' callbacks are handed out one

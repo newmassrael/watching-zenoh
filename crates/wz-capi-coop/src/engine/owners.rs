@@ -33,6 +33,12 @@
 //! are free, so a callback that blocks holds its own face and nothing else while fewer owners than
 //! the width are stuck. The time is the clock's, not a count of looks: an owner holding faces looks
 //! at every wake of its own, and two of those may come within a short turn.
+//!
+//! A callback that knows it is about to wait marks its owner blocked ([`OwnerPool::block_here`])
+//! for as long as it holds the mark: the owner's other faces are taken at once, with no time for
+//! the clock to judge, and the blocked owner is not counted in the width, so where every other
+//! owner is in a turn one more is made, as upstream's `block_in_place` hands a worker's other
+//! tasks to a thread of their own while the caller blocks.
 
 use alloc::boxed::Box;
 use alloc::sync::Arc;
@@ -327,6 +333,8 @@ pub(crate) struct OwnerPool {
     turns: [AtomicU64; MOST_OWNERS],
     /// The session an owner is in a turn of, `0` for none.
     turning: [AtomicUsize; MOST_OWNERS],
+    /// Whether a callback in each owner's turn marked it blocked (`Self::block_here`).
+    blocked: [AtomicBool; MOST_OWNERS],
     /// Each owner's thread as a word (`os::current_word`).
     words: [AtomicUsize; MOST_OWNERS],
     /// The width the program named, `0` for none.
@@ -338,6 +346,21 @@ pub(crate) struct OwnerPool {
 
 /// The process's pool, which every session gives its faces to.
 pub(crate) static PROCESS: OwnerPool = OwnerPool::new();
+
+/// An owner's turn marked blocked by a callback (`OwnerPool::block_here`), the mark let go of
+/// with it.
+pub(crate) struct Blocked {
+    pool: &'static OwnerPool,
+    member: usize,
+}
+
+impl Drop for Blocked {
+    fn drop(&mut self) {
+        if let Some(blocked) = self.pool.blocked.get(self.member) {
+            blocked.store(false, Ordering::Release);
+        }
+    }
+}
 
 impl OwnerPool {
     /// No owner and no face.
@@ -353,6 +376,7 @@ impl OwnerPool {
             shares: [const { AtomicUsize::new(0) }; MOST_OWNERS],
             turns: [const { AtomicU64::new(0) }; MOST_OWNERS],
             turning: [const { AtomicUsize::new(0) }; MOST_OWNERS],
+            blocked: [const { AtomicBool::new(false) }; MOST_OWNERS],
             words: [const { AtomicUsize::new(0) }; MOST_OWNERS],
             named: AtomicUsize::new(0),
             #[cfg(test)]
@@ -424,6 +448,63 @@ impl OwnerPool {
         self.live
             .get(member)
             .is_some_and(|live| live.load(Ordering::Acquire))
+    }
+
+    /// Whether a callback in the owner `member`'s turn marked it blocked.
+    fn blocked(&self, member: usize) -> bool {
+        self.blocked
+            .get(member)
+            .is_some_and(|blocked| blocked.load(Ordering::Acquire))
+    }
+
+    /// How many owners run that no callback marked blocked: the ones the width bounds.
+    fn active(&self) -> usize {
+        (0..MOST_OWNERS)
+            .filter(|&member| self.alive(member) && !self.blocked(member))
+            .count()
+    }
+
+    /// Mark the calling thread, an owner in a turn of `session`, blocked until the mark is let
+    /// go of: its other faces are taken by an owner not in a turn at once (`Self::take_stuck`),
+    /// every other owner woken to look, and where every other owner is in a turn and fewer than
+    /// the width run unblocked, one more is made, its set made by `made` where its place has
+    /// none. `None` on a thread that is no owner in a turn of `session`, and under a mark the
+    /// turn holds already, whose holder lets it go.
+    pub(crate) fn block_here(
+        &'static self,
+        session: usize,
+        made: &dyn Fn() -> Option<Box<dyn ReadySet>>,
+    ) -> Option<Blocked> {
+        let here = os::current_word();
+        let me = (0..MOST_OWNERS).find(|&member| {
+            self.alive(member)
+                && self
+                    .words
+                    .get(member)
+                    .is_some_and(|word| word.load(Ordering::Acquire) == here)
+                && self
+                    .turning
+                    .get(member)
+                    .is_some_and(|turning| turning.load(Ordering::Acquire) == session)
+        })?;
+        if self.blocked.get(me)?.swap(true, Ordering::AcqRel) {
+            return None;
+        }
+        let free = (0..MOST_OWNERS)
+            .any(|member| member != me && self.alive(member) && !self.in_turn(member));
+        if !free && self.active() < self.width() {
+            let mut state = self.state.get().lock();
+            if self.active() < self.width() {
+                let _ = self.spawn(&mut state, made);
+            }
+        }
+        for member in (0..MOST_OWNERS).filter(|&member| member != me && self.alive(member)) {
+            self.wake(member);
+        }
+        Some(Blocked {
+            pool: self,
+            member: me,
+        })
     }
 
     /// Tell the owner `member` its share changed, and end its wait.
@@ -542,25 +623,27 @@ impl OwnerPool {
         true
     }
 
-    /// The owner a face goes to: a new one where every owner running holds a face and the width
-    /// allows one more, else the one holding the fewest, those within the width first. A thread
-    /// the host refuses makes none, and the face goes to an owner that runs, if one does.
+    /// The owner a face goes to: a new one where every owner running unblocked holds a face and
+    /// the width allows one more, else the one holding the fewest, those unblocked and within the
+    /// width first. A thread the host refuses makes none, and the face goes to an owner that runs,
+    /// if one does.
     fn choose(
         &'static self,
         state: &mut State,
         made: &dyn Fn() -> Option<Box<dyn ReadySet>>,
     ) -> Option<usize> {
         let width = self.width();
-        let running = (0..MOST_OWNERS).filter(|&member| self.alive(member));
-        let full = running.clone().all(|member| held(state, member) > 0);
-        if running.count() < width && full {
+        let full = (0..MOST_OWNERS)
+            .filter(|&member| self.alive(member) && !self.blocked(member))
+            .all(|member| held(state, member) > 0);
+        if self.active() < width && full {
             if let Some(member) = self.spawn(state, made) {
                 return Some(member);
             }
         }
         (0..MOST_OWNERS)
             .filter(|&member| self.alive(member))
-            .min_by_key(|&member| (member >= width, held(state, member)))
+            .min_by_key(|&member| (self.blocked(member), member >= width, held(state, member)))
     }
 
     /// Make an owner in the first place with no thread, its set made by `made` where the place has
@@ -797,7 +880,7 @@ impl OwnerPool {
         let running = (0..MOST_OWNERS).filter(|&member| self.alive(member));
         let mine: usize = entries.iter().map(|entry| entry.mine.faces.len()).sum();
         // One owner of one face has nothing a watcher could take from it.
-        if running.clone().count() >= self.width()
+        if self.active() >= self.width()
             || (running.clone().count() < 2 && mine < 2)
             || running
                 .clone()
@@ -809,26 +892,23 @@ impl OwnerPool {
             return;
         };
         let mut state = self.state.get().lock();
-        let running = (0..MOST_OWNERS)
-            .filter(|&member| self.alive(member))
-            .count();
-        if running < self.width() {
+        if self.active() < self.width() {
             let _ = self.spawn(&mut state, &|| entry.reach.ready_set());
         }
     }
 
     /// Take the faces of every owner stuck in a turn by what the owner `me` has seen of it
-    /// (`seen`, [`Seen::look`]), each one whose read slot is free: into the set of the owner `me`
+    /// (`seen`, [`Seen::look`]) or marked blocked (`Self::block_here`), each one whose read
+    /// slot is free: into the set of the owner `me`
     /// and out of the stuck one's. Whether one was taken.
     fn take_stuck(&'static self, me: usize, seen: &mut [Seen; MOST_OWNERS]) -> bool {
         let mut stuck = [false; MOST_OWNERS];
         let mut any = false;
         let now_ns = wz_host_sync::monotonic_ns();
         for (member, (seen, turns)) in seen.iter_mut().zip(&self.turns).enumerate() {
-            if seen.look(turns.load(Ordering::Acquire), now_ns)
-                && member != me
-                && self.alive(member)
-            {
+            // A turn marked blocked is stuck at once; the look still records the count.
+            let looked = seen.look(turns.load(Ordering::Acquire), now_ns);
+            if (looked || self.blocked(member)) && member != me && self.alive(member) {
                 if let Some(stuck) = stuck.get_mut(member) {
                     *stuck = true;
                     any = true;
@@ -1460,6 +1540,77 @@ mod tests {
             !seen.look(6, 20 * STUCK_NS),
             "an owner between turns is never stuck"
         );
+    }
+
+    /// The set an owner the pool makes waits on.
+    fn fake_set() -> Option<Box<dyn ReadySet>> {
+        Some(Box::new(FakeSet::default()))
+    }
+
+    /// A callback that marks its owner blocked has the owner's other faces taken at once, by an
+    /// owner the pool makes past its width of one, while the face in its turn stays: the mark is
+    /// read with no time for the clock to judge, and the blocked owner is not counted in the
+    /// width. The mark is the calling owner's alone and held once: none on a thread that is no
+    /// owner, none from a turn of another session, none nested; and it is let go of with its
+    /// guard. CONTROL: before the mark one thread turns both sessions. Turned red by a mark that
+    /// `OwnerPool::take_stuck` does not read, or a blocked owner counted in the width
+    /// (`OwnerPool::active`): no owner more is made, and the other face never moves.
+    #[test]
+    fn a_callback_that_marks_its_owner_blocked_has_its_other_faces_taken_at_once() {
+        let pool = pool(1);
+        let (blocking, other) = (Fake::new(), Fake::new());
+        assert!(blocking.give(pool, 0, RUN));
+        assert!(other.give(pool, 0, RUN));
+        until("both turned", || other.passes.load(Ordering::SeqCst) > 0);
+        assert_eq!(
+            blocking.threads(),
+            other.threads(),
+            "CONTROL: one thread turns both"
+        );
+        let owner = blocking.owners.owner_of(0).expect("the face is owned");
+        assert!(
+            pool.block_here(blocking.at(), &fake_set).is_none(),
+            "the test's thread is no owner"
+        );
+        let seen = Arc::new(Mutex::new(None));
+        let (into, turning, moved) = (seen.clone(), blocking.clone(), other.clone());
+        *blocking.first.lock().unwrap() = Some(Box::new(move || {
+            turning.in_turn.store(0, Ordering::SeqCst);
+            let foreign = pool.block_here(moved.at(), &fake_set).is_some();
+            let guard = pool.block_here(turning.at(), &fake_set);
+            let nested = pool.block_here(turning.at(), &fake_set).is_some();
+            let marked = pool.blocked(owner);
+            let stalled = Instant::now() + STALL;
+            while moved.owners.owner_of(0) == Some(owner) && Instant::now() < stalled {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let before = moved.passes.load(Ordering::SeqCst);
+            while moved.passes.load(Ordering::SeqCst) <= before + 2 && Instant::now() < stalled {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let held = guard.is_some();
+            drop(guard);
+            *into.lock().unwrap() = Some((foreign, held, nested, marked, pool.blocked(owner)));
+            turning.in_turn.store(NONE, Ordering::SeqCst);
+        }));
+        until("the blocking turn ended", || seen.lock().unwrap().is_some());
+        let (foreign, held, nested, marked, after) = seen.lock().unwrap().unwrap();
+        assert!(!foreign, "no mark from a turn of another session");
+        assert!(held && marked, "the owner in the turn is marked");
+        assert!(!nested, "a mark the turn holds is not taken again");
+        assert!(!after, "the mark is let go of with its guard");
+        assert_ne!(
+            other.owners.owner_of(0),
+            Some(owner),
+            "the other face moved"
+        );
+        assert_eq!(
+            blocking.owners.owner_of(0),
+            Some(owner),
+            "the face in the turn stays"
+        );
+        assert!(other.threads().len() > 1, "turned on another thread");
+        stop_all(pool, &[&blocking, &other]);
     }
 
     /// A wait an owner counted for a session's faces ends once they left it for another owner,

@@ -6151,6 +6151,32 @@ pub fn name_read_team(owners: Option<core::num::NonZeroUsize>) {
     owners::PROCESS.name(owners);
 }
 
+/// A callback's mark that it is about to wait for what another thread brings
+/// ([`CoopEngine::blocking_in_callback`]), held for as long as it waits. Where the faces go to the
+/// pool's owners (`owners`) and the callback runs in an owner's turn of the session, the owner's
+/// other faces go to another owner at once, one made past the pool's width where every other is
+/// in a turn, as upstream's `block_in_place` hands a worker's other tasks on
+/// (`tokio::task::block_in_place`); a wait for one of those faces then finds it read. On any
+/// other thread, and in a build whose faces go to no owner, the mark holds nothing.
+#[must_use = "the owner is marked blocked only while the mark is held"]
+pub struct BlockedOwner {
+    #[cfg(wz_owners)]
+    _held: Option<owners::Blocked>,
+}
+
+impl BlockedOwner {
+    /// Whether the mark holds an owner blocked.
+    #[cfg(test)]
+    pub(crate) fn holds(&self) -> bool {
+        #[cfg(wz_owners)]
+        {
+            self._held.is_some()
+        }
+        #[cfg(not(wz_owners))]
+        false
+    }
+}
+
 /// What the write filters' verdicts are read off, as one hold leaves it (`Core::publish_verdicts`):
 /// the count of the faces' writes, which moves at every change of what a peer declared and as a
 /// face comes or goes; the count of the session's own declarations, which moves at every entity
@@ -20503,6 +20529,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(not(feature = "threads"))]
     pub fn stop_read_task(&self) -> Result<(), CalledFromReadTask> {
         Ok(())
+    }
+
+    /// Mark the calling thread, about to wait in a callback of this session for what another
+    /// thread brings, blocked for as long as the mark is held ([`BlockedOwner`]): what a wait
+    /// that blocks inside a callback asks before it waits.
+    pub fn blocking_in_callback(&self) -> BlockedOwner {
+        BlockedOwner {
+            #[cfg(wz_owners)]
+            _held: self.block_owner_here(),
+        }
     }
 
     /// The session's [`SessionDrive::read_task_is_running`].
