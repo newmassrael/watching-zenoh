@@ -5597,9 +5597,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ) || core.starts_alone()
             {
                 // A dial role that dials nothing has no link to look at and no time of its own:
-                // its face rests from the open on.
+                // its face rests from the open on, which is all the open waits for of it.
                 #[cfg(any(feature = "listen", feature = "group"))]
                 self.direct.set_rests(face, true);
+                self.dial_opened.store(true, Ordering::Release);
                 // What the open moved (each group's face placed and first stepped) is settled
                 // here, as the open's end settles it once a dialled link came up: a count the open
                 // left moved would bound the first read's wait at nothing (`Self::link_wait`).
@@ -8861,13 +8862,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         if let Some(pass) = pass.filter(|_| face.read.marks.kind() == RowKind::Face) {
-            // The dial role's face is looked at in every pass until the open's wait for it is over,
-            // whatever the clock reads: a dial under way is asked at a look, paced on the session's
-            // clock, and a clock the program moves does not move while the program waits in its
-            // open, so a pass that looked only at the life's time would ask the dial never again.
-            let opening = !self.dial_opened.load(Ordering::Acquire)
-                && core::ptr::eq(face, self.direct.dial());
-            let mut looked = opening || pass.now_us >= face.read.due.life_us() || face.end.over();
+            // Each face is looked at in every pass until the open's wait for the dial role is
+            // over, whatever the clock reads: a dial under way is asked at a look, paced on the
+            // session's clock, and a clock the program moves does not move while the program waits
+            // in its open, so a pass that looked only at the life's time would ask it never again.
+            let mut looked = !self.dial_opened.load(Ordering::Acquire)
+                || pass.now_us >= face.read.due.life_us()
+                || face.end.over();
             if looked {
                 self.face_look(
                     face,
