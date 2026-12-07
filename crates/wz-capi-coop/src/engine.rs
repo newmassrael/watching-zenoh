@@ -808,8 +808,7 @@ pub struct CoopConfig<E = Vec<String>> {
     /// `transport/unicast/max_links`), `None` for one, upstream's default: each link the session
     /// dials or takes then runs the multilink extension, presenting a key the open makes for the
     /// session and learning its peer's. A host that gives the open no entropy for the key refuses
-    /// it (`OpenError::MultiLinkKey`), and a build with the router role refuses any
-    /// (`OpenError::RouterMultiLink`). Always `None` in a build without `transport-multilink`,
+    /// it (`OpenError::MultiLinkKey`). Always `None` in a build without `transport-multilink`,
     /// whose [`SessionMaxLinks`] has no value.
     pub max_links: Option<SessionMaxLinks>,
     /// The traffic policy of the session's faces (zenoh's `access_control`, `downsampling`,
@@ -1658,11 +1657,6 @@ pub enum OpenError {
     /// gave no entropy for the key the multilink extension presents.
     #[cfg(feature = "transport-multilink")]
     MultiLinkKey,
-    /// The config asks for more than one link to a peer ([`CoopConfig::max_links`]) of a build
-    /// with the router role, whose faces each hold one link: a second link joins its face under
-    /// the session's one lock, which the router's writes of a face's legs are not made under.
-    #[cfg(all(feature = "router", feature = "transport-multilink"))]
-    RouterMultiLink,
     /// The config asks for shared memory ([`CoopConfig::shared_memory`]) and the host could not
     /// make the auth segment its links prove their reach through.
     #[cfg(feature = "transport-shm")]
@@ -12593,7 +12587,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // The tables go with the face's record, which is dropped where it lies.
         if let Some(id) = session.faces.get(at).map(|place| place.row.id) {
-            session.departed.remove_face::<Abi>(
+            session.departed.remove_face(
                 #[cfg(feature = "query")]
                 tables_mut(&mut session.app),
                 &session.matching,
@@ -13040,10 +13034,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let key_forms = key_ids.admit(&policy, resolve_limits(&config))?;
         #[cfg(not(feature = "shared-key-ids"))]
         key_ids.admit(&policy)?;
-        #[cfg(all(feature = "router", feature = "transport-multilink"))]
-        if config.max_links.is_some() {
-            return Err(OpenError::RouterMultiLink);
-        }
         // The session's multilink key, made after every refusal that costs nothing, as it costs a
         // key's generation.
         #[cfg(feature = "transport-multilink")]
@@ -18158,34 +18148,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A subscriber's origin, which the router hosts it by once it stands (`Self::host_in_router`).
         #[cfg(feature = "router")]
         let hosted = match unmade.as_ref() {
-            Some(RowOrder::Entity { order, .. }) => match order {
-                Order::Subscriber { allowed_origin, .. } => {
-                    Some((*allowed_origin, router_role::HostAs::Subscriber))
-                }
-                #[cfg(feature = "queryable")]
-                Order::Queryable {
-                    allowed_origin,
-                    complete,
-                    ..
-                } => Some((
-                    *allowed_origin,
-                    router_role::HostAs::Queryable {
-                        complete: *complete,
+            Some(RowOrder::Entity {
+                order: Order::Subscriber { allowed_origin, .. },
+                ..
+            }) => Some((*allowed_origin, router_role::HostAs::Subscriber)),
+            #[cfg(feature = "queryable")]
+            Some(RowOrder::Entity {
+                order:
+                    Order::Queryable {
+                        allowed_origin,
+                        complete,
+                        ..
                     },
-                )),
-                // A token and a liveliness subscriber take no origin: the router holds each.
-                #[cfg(feature = "liveliness")]
-                Order::Token => Some((Locality::Any, router_role::HostAs::Token)),
-                #[cfg(feature = "liveliness")]
-                Order::LivelinessSubscriber { history, .. } => Some((
-                    Locality::Any,
-                    router_role::HostAs::Liveliness {
-                        history: *history,
-                        heard: Default::default(),
-                    },
-                )),
-                _ => None,
-            },
+                ..
+            }) => Some((
+                *allowed_origin,
+                router_role::HostAs::Queryable {
+                    complete: *complete,
+                },
+            )),
+            // A token and a liveliness subscriber take no origin: the router holds each.
+            #[cfg(feature = "liveliness")]
+            Some(RowOrder::Entity {
+                order: Order::Token,
+                ..
+            }) => Some((Locality::Any, router_role::HostAs::Token)),
+            #[cfg(feature = "liveliness")]
+            Some(RowOrder::Entity {
+                order: Order::LivelinessSubscriber { history, .. },
+                ..
+            }) => Some((
+                Locality::Any,
+                router_role::HostAs::Liveliness {
+                    history: *history,
+                    heard: Default::default(),
+                },
+            )),
             _ => None,
         };
         // Whether the entity is a subscriber standing on an aggregate, which the router does not

@@ -1640,7 +1640,7 @@ impl Departed {
         feature = "listen",
         all(test, feature = "group", any(wz_face_spans, wz_on_use))
     ))]
-    pub(super) fn remove_face<Abi: EngineCallbacks>(
+    pub(super) fn remove_face<#[cfg(feature = "query")] Abi: EngineCallbacks>(
         &mut self,
         #[cfg(feature = "query")] tables: &mut super::CoopTables<Abi>,
         matching: &MatchingRead,
@@ -2946,7 +2946,7 @@ pub(super) mod test_faces {
         state: &mut super::super::SessionState<(), wz_capi_port::PortCallbacks>,
         face: HeldFace,
     ) {
-        state.departed.remove_face::<wz_capi_port::PortCallbacks>(
+        state.departed.remove_face(
             #[cfg(feature = "query")]
             &mut state.app.tables,
             &MatchingRead::default(),
@@ -2965,7 +2965,7 @@ pub(super) mod test_faces {
     ) {
         let owed = state.faces.get(face.at()).is_some_and(super::place_is_owed);
         assert!(owed, "a face still owed keeps its place");
-        state.departed.remove_face::<wz_capi_port::PortCallbacks>(
+        state.departed.remove_face(
             #[cfg(feature = "query")]
             &mut state.app.tables,
             &MatchingRead::default(),
@@ -3055,9 +3055,9 @@ pub(super) mod test_faces {
         #[cfg(any(feature = "listen", feature = "group"))]
         pub(in crate::engine) fn remove(&mut self, departed: &mut Departed, face: HeldFace) {
             // A test's gets are rows of tables of its own, apart from what its faces hold.
-            departed.remove_face::<wz_capi_port::PortCallbacks>(
+            departed.remove_face(
                 #[cfg(feature = "query")]
-                &mut super::super::CoopTables::new(),
+                &mut super::super::CoopTables::<wz_capi_port::PortCallbacks>::new(),
                 &MatchingRead::default(),
                 face,
             );

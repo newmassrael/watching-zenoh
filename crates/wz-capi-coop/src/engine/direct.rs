@@ -4213,6 +4213,11 @@ pub(super) struct DirectFace<L: CoopLinks + 'static, C: ClockSource + 'static, A
     /// go (`CoopEngine::gate_face`), its own time served all the same.
     #[cfg(feature = "router")]
     gated: AtomicBool,
+    /// Whether the router holds the row's link beside the face it joined, as that face's
+    /// (`CoopEngine::hold_in_router`), and not as a face of its own: written by the holder of the
+    /// row's read slot alone, as `routed` is, which it is set beside.
+    #[cfg(all(feature = "router", wz_face_joins))]
+    routed_joined: AtomicBool,
     /// What the link of a face the router holds counted, kept as the look that lost the link let
     /// go of it, for the router's retiring of the face after the look (`CoopFace::message_reading`):
     /// the row holds no link by then. Cleared when the router is handed the row's next link.
@@ -4589,6 +4594,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
         &self.gated
     }
 
+    /// Whether the engine's router holds the row's link as the face's it joined
+    /// (`Self::routed_joined`), written by the holder of the row's read slot alone.
+    #[cfg(all(feature = "router", wz_face_joins))]
+    pub(super) fn routed_joined(&self) -> &AtomicBool {
+        &self.routed_joined
+    }
+
+    /// The face whose kernel this row's link joined, which the router reads the link as; `None`
+    /// for a row whose link is its face's own.
+    #[cfg(all(feature = "router", wz_face_joins))]
+    pub(super) fn joined_face(&self) -> Option<&Self> {
+        self.joined().then(|| self.kernel_row())
+    }
+
     /// Keep `reading`, what the row's link counted, as the look that lost it lets go of it
     /// (`Self::last_reading`).
     #[cfg(all(feature = "router", wz_router_resource_snapshot))]
@@ -4725,6 +4744,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).routed).write(AtomicBool::new(false));
             #[cfg(feature = "router")]
             addr_of_mut!((*at).gated).write(AtomicBool::new(false));
+            #[cfg(all(feature = "router", wz_face_joins))]
+            addr_of_mut!((*at).routed_joined).write(AtomicBool::new(false));
             #[cfg(all(feature = "router", wz_router_resource_snapshot))]
             addr_of_mut!((*at).last_reading).write(std::sync::Mutex::new(None));
             addr_of_mut!((*at).session).write(RowRoom::empty());
@@ -5173,22 +5194,24 @@ struct SessionServed {
 impl LinkTurn {
     /// A turn no look has come to yet: where a look writes what it came to
     /// (`CoopEngine::look`), so no turn is moved out of the look that made it.
-    const UNSET: Self = Self {
-        #[cfg(feature = "liveliness")]
-        retracts: false,
-        gets_ended: false,
-        #[cfg(not(any(feature = "listen", feature = "group")))]
-        matching: false,
-        now_us: 0,
-        now_ms: 0,
-        #[cfg(not(any(feature = "listen", feature = "group")))]
-        jobs_due_ms: None,
-        replays: false,
-        brought_up: false,
-        ended: false,
-        #[cfg(feature = "router")]
-        up: core::cell::Cell::new(false),
-    };
+    const fn unset() -> Self {
+        Self {
+            #[cfg(feature = "liveliness")]
+            retracts: false,
+            gets_ended: false,
+            #[cfg(not(any(feature = "listen", feature = "group")))]
+            matching: false,
+            now_us: 0,
+            now_ms: 0,
+            #[cfg(not(any(feature = "listen", feature = "group")))]
+            jobs_due_ms: None,
+            replays: false,
+            brought_up: false,
+            ended: false,
+            #[cfg(feature = "router")]
+            up: core::cell::Cell::new(false),
+        }
+    }
 }
 
 /// The two halves of the session's state under its lock, each borrowed apart, handed to a call
@@ -5533,7 +5556,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     self.face
                         .joined_taken
                         .store(actions.link_accepted(), Ordering::Release);
-                    face_actions.register_first_link(face_actions.link.clone());
+                    face_actions.register_first_link(face_actions.link);
                     // The link's actions hold the face's kernel from here, and the kernel its
                     // handshake ran on goes.
                     face_row.kernel_holds.fetch_add(1, Ordering::AcqRel);
@@ -5553,7 +5576,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // SAFETY: the link held its row's kernel from its placing, and its actions
                     // hold the face's now.
                     unsafe { self.face.release_kernel() };
-                    face_actions.add_link(actions.link.clone(), bound);
+                    face_actions.add_link(actions.link, bound);
                     // The link joined last, so the face's actions walk it last.
                     #[cfg(feature = "connectivity")]
                     {
@@ -6483,7 +6506,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 read_us = Some(pass.now_us);
                 continue;
             }
-            let mut turn = LinkTurn::UNSET;
+            let mut turn = LinkTurn::unset();
             // The faces a read claimed were told by the pass that claimed them.
             let mut walk = RowWalk::new(
                 None,
@@ -6628,7 +6651,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let face: &DirectFace<L, C, Abi> = claim.face;
         #[cfg(test)]
         let _stepping = RowStepping::enter(&self.takes, face.at());
-        let mut turn = LinkTurn::UNSET;
+        let mut turn = LinkTurn::unset();
         let read = match self.row_turn(face, &mut claim.held.0, &mut RowWalk::new(None), &mut turn)
         {
             Some(_) if !turn.ended => Ok(()),
@@ -7523,7 +7546,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "listen", feature = "group"))]
         let read_us = core::cell::Cell::new(None::<u64>);
         // Where each face's look writes what it came to, read before the next face is turned.
-        let mut turn = LinkTurn::UNSET;
+        let mut turn = LinkTurn::unset();
         // What the wait found, until the first look tells it, and what the walk carries to the
         // groups' rows.
         let mut walk = RowWalk::new(

@@ -6029,9 +6029,8 @@ mod user_password;
 // The public-key authentication a session's links run, and the peers it refuses.
 #[cfg(feature = "auth-pubkey")]
 mod rsa_identity;
-// The multilink extension a session's links run when it holds more than one link to a peer, which
-// a build with the router role refuses (`OpenError::RouterMultiLink`).
-#[cfg(all(feature = "transport-multilink", not(feature = "router")))]
+// The multilink extension a session's links run when it holds more than one link to a peer.
+#[cfg(feature = "transport-multilink")]
 mod multilink_offer;
 // A second link to a peer a face is up to, joining that face or refused.
 #[cfg(wz_face_joins)]
@@ -6334,11 +6333,7 @@ fn the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_lock
             target_has_atomic = "8",
             target_has_atomic = "64"
         ));
-    let face_joins = cfg!(all(
-        feature = "transport-multilink",
-        feature = "listen",
-        not(feature = "router")
-    ));
+    let face_joins = cfg!(all(feature = "transport-multilink", feature = "listen"));
     assert_eq!(cfg!(wz_face_joins), face_joins);
     let one_lock = cfg!(feature = "threads") && !face_locks;
     assert_eq!(cfg!(wz_one_lock), one_lock);
