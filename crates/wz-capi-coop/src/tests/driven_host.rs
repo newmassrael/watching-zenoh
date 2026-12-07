@@ -26,6 +26,8 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
+#[cfg(wz_owners)]
+use super::open_with_policy;
 use super::{client_config, config_zid, open_with, Engine};
 use crate::{CoopConfig, EngineHold, ProgramTaskRefused};
 
@@ -129,12 +131,33 @@ fn poll_on(waits: &[DriveHandle], ms: u32, polled: &mut Vec<libc::pollfd>) {
 /// A session that listens on a loopback port the kernel picks and dials nothing, with no read
 /// task, and the endpoint it is bound to.
 fn listening() -> (EngineHold<Engine>, String) {
-    let engine = open_with(CoopConfig {
+    bound(open_with(listener_config()))
+}
+
+/// [`listening`], under the policies whose reads lead and follow each other (`concurrent-reads`
+/// on, which upstream leaves off): an owner reads a face beside the seat, which a session that has
+/// one reader does not admit (`CoopEngine::give_owner`).
+#[cfg(wz_owners)]
+fn listening_to_own() -> (EngineHold<Engine>, String) {
+    let mut policy = wz_session_core::policy::SessionPolicy::defaults();
+    policy
+        .select_concurrent_reads(wz_session_core::policy::ConcurrentReads::On)
+        .expect("a build carrying concurrent-reads admits it on");
+    bound(open_with_policy(listener_config(), policy))
+}
+
+/// The config of [`listening`]'s session.
+fn listener_config() -> CoopConfig {
+    CoopConfig {
         whatami: WhatAmI::Peer,
         zid: config_zid(0xa7),
         listen: vec!["tcp/127.0.0.1:0".to_owned()],
         ..client_config()
-    });
+    }
+}
+
+/// The listening `engine` with the endpoint it is bound to.
+fn bound(engine: EngineHold<Engine>) -> (EngineHold<Engine>, String) {
     let endpoint = engine.listening().pop().expect("one port is bound");
     (engine, endpoint)
 }
@@ -196,7 +219,7 @@ fn known(peer: &Engine) {
                 suffix: Some(KEY),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("the peer declares a write filter")
@@ -461,7 +484,7 @@ fn meeting_on(
         &*pool
     };
     let started = driven_pool(pool);
-    let (listener, endpoint) = listening();
+    let (listener, endpoint) = listening_to_own();
     listener.use_pool(pool);
     let meeting = Arc::new(Meeting::default());
     let met = meeting.clone();

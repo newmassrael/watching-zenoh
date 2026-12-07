@@ -18,7 +18,7 @@ use super::net::WindowsUdpSocket;
 use super::stream::WindowsTcpDial;
 
 /// The host's sockets as the session shell's links, on the heap profile, made with
-/// `WindowsLinks::new(local, WindowsTcpDial)`.
+/// `WindowsLinks::new(local, WindowsTcpDial::DEFAULT)`.
 pub type WindowsLinks<N = OneTask> =
     wz_runtime_coop::ip_stack::IpLinks<WindowsUdpSocket, WindowsTcpDial, NoDial, NoGroups, N>;
 
@@ -47,7 +47,7 @@ mod tests {
     fn a_dial_names_the_link_it_opens_over_the_hosts_sockets() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
         let port = listener.local_addr().expect("its port").port();
-        let links = WindowsLinks::new(LOOPBACK, WindowsTcpDial);
+        let links = WindowsLinks::new(LOOPBACK, WindowsTcpDial::DEFAULT);
         let tcp = links
             .open_initiator(Locator::tcp(SocketAddr::new(LOOPBACK, port)))
             .expect("a connection")
@@ -69,7 +69,7 @@ mod tests {
     fn links_waited_by_their_owner_give_a_wait_on_each_socket() {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
         let port = listener.local_addr().expect("its port").port();
-        let links = WindowsLinks::new(LOOPBACK, WindowsTcpDial).waited_by_owner();
+        let links = WindowsLinks::new(LOOPBACK, WindowsTcpDial::DEFAULT).waited_by_owner();
         // Each opened link is held whole: its sink owns the cell the pump reads through, so a
         // pump kept without its sink reads a link that is gone.
         let tcp = links

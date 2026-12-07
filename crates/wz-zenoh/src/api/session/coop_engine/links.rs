@@ -127,19 +127,25 @@ pub(super) type Links = Families;
 
 /// The links a session of `plan` opens over, whose timers read `clock`: the host's, over the
 /// secure channel and beside the links of other families and the QUIC connections the build
-/// carries, made of the plan's certificate material. An inbound `tls/` handshake is given the time
+/// carries, made of the plan's certificate material and of the socket buffers it states for each
+/// stream kind. An inbound `tls/` handshake is given the time
 /// the plan gives an accepted link's (`transport/unicast/accept_timeout`), as the session's own
 /// handshake is.
 pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {
-    let links = host::links(&plan.session_policy);
+    let links = host::links(&plan.session_policy, plan.link_socket_buffers.tcp());
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
     let material = material(plan)?;
     #[cfg(feature = "transport_tls")]
     let links = links.with_tls(
-        wz_capi_coop::tls::HostTls::from_config(TcpDial, &material, plan.accept.timeout_ms, clock)
-            .map_err(|refused| {
-                zerror!("`transport/link/tls` cannot make the `tls/` link's channel: {refused}")
-            })?,
+        wz_capi_coop::tls::HostTls::from_config(
+            TcpDial::of_layer(plan.link_socket_buffers.tls()),
+            &material,
+            plan.accept.timeout_ms,
+            clock,
+        )
+        .map_err(|refused| {
+            zerror!("`transport/link/tls` cannot make the `tls/` link's channel: {refused}")
+        })?,
     );
     // Every link the session reads is the one type the host's links are: a socket of another
     // family, or a QUIC connection, is placed as their variant where the build opens it.

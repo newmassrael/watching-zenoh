@@ -572,9 +572,11 @@ mod tests {
         carried!(DialAddressReader, "carries-dial-address-reader");
         carried!(ListenInBackground, "carries-listen-in-background");
         carried!(AcceptPendingClose, "carries-accept-pending-close");
+        carried!(ConcurrentReads, "carries-concurrent-reads");
         carried!(InterestFuture, "carries-interest-future");
         carried!(InterestAnswer, "carries-interest-answer");
         carried!(QueryRepliesWithFinal, "carries-query-replies-with-final");
+        carried!(ReassemblyRouter, "carries-reassembly-router");
         carried!(MulticastSendHold, "carries-multicast-send-hold");
         carried!(LinkAdmission, "carries-link-admission");
         carried!(HandshakeRegions, "carries-handshake-regions");

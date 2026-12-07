@@ -8942,6 +8942,125 @@ mod room_ask {
         }
     }
 
+    /// A put that may be dropped, long enough to be a chain, on a session that tries, names its
+    /// sender and drops nothing for room (`set_drops_for_room(false)`), is sent as a blocking one:
+    /// the fragment past its first that finds no room has the chain kept for that sender and the
+    /// put refused for want of room with nothing closed, and the same put once there is room goes
+    /// on with the chain at the number the first fragment left it. The CONTROL is the same on a
+    /// session that drops for room, as one starts, whose chain is not kept: the put made again
+    /// once there is room sends it from its first fragment. Turned red by a dispatch that reads
+    /// the message's own droppability past the session's word, which cuts the chain, or drops it
+    /// and answers it sent.
+    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    #[test]
+    fn a_droppable_chain_of_a_session_that_drops_nothing_is_kept_for_its_sender() {
+        let droppable = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Drop,
+            false,
+        );
+        for drops in [false, true] {
+            let link = RoomLink::first_only(false);
+            let actions = session(&link);
+            actions.set_room_ask(RoomAsk::Tries);
+            actions.set_chain_sender(7);
+            assert!(
+                actions.set_drops_for_room(drops),
+                "a session drops for room"
+            );
+            let (budget, _) = actions
+                .negotiated_tx_limits_for(Reliability::Reliable)
+                .expect("the limits are settled at establishment");
+            let payload = alloc::vec![0x5a; budget + 16];
+            let first = actions.send_plain_put_qos(key(), &payload, Some(droppable), SEND);
+            if !drops {
+                assert_eq!(
+                    first,
+                    Some(Err(SendWireError::NoRoom)),
+                    "kept: the probe's want of room"
+                );
+                assert!(actions.take_room_refused(), "the put is its sender's again");
+                assert_eq!(link.sent().len(), 1, "the first fragment alone");
+                assert!(!actions.congestion_close_ordered(), "nothing closed");
+            }
+            let before = link.sent().len();
+            link.free();
+            assert_eq!(
+                actions.send_plain_put_qos(key(), &payload, Some(droppable), SEND),
+                Some(Ok(()))
+            );
+            let sent = link.sent();
+            if drops {
+                assert_eq!(
+                    sent.len(),
+                    before + 2,
+                    "CONTROL: a session that drops for room keeps no chain, and the put made \
+                     again is a chain of its own"
+                );
+            } else {
+                assert_eq!(
+                    sent.len(),
+                    2,
+                    "the rest of the chain, not a chain begun again"
+                );
+                // The second byte of a fragment is its SN while it is below 128.
+                assert_eq!(sent[1][1], 1, "at the number the first fragment left it");
+                assert!(!actions.congestion_close_ordered(), "nothing closed");
+            }
+        }
+    }
+
+    /// A put long enough to be a chain, on a session that tries, names its sender and drops
+    /// nothing for room, whose link has no room for its first fragment, is refused for want of
+    /// room with nothing of it sent and nothing kept, BLOCK and DROP alike: zenoh-pico refuses a
+    /// message before its first fragment and never after it
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_Z_INFO("Dropping zenoh message because of congestion control");`).
+    /// The same put once there is room is a chain from its first fragment, at the first number.
+    /// The chain begun and cut past its first fragment is the case above. Turned red by a refused
+    /// chain that left a fragment, or one that took a number it did not send.
+    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    #[test]
+    fn a_chain_with_no_room_for_its_first_fragment_is_refused_whole() {
+        for congestion in [
+            crate::qos::CongestionControl::Block,
+            crate::qos::CongestionControl::Drop,
+        ] {
+            let qos = crate::sample::QosLevel::from_parts(Priority::DEFAULT, congestion, false);
+            let link = RoomLink::new(false);
+            let actions = session(&link);
+            actions.set_room_ask(RoomAsk::Tries);
+            actions.set_chain_sender(7);
+            actions.set_drops_for_room(false);
+            let (budget, _) = actions
+                .negotiated_tx_limits_for(Reliability::Reliable)
+                .expect("the limits are settled at establishment");
+            let payload = alloc::vec![0x5a; budget + 16];
+            assert_eq!(
+                actions.send_plain_put_qos(key(), &payload, Some(qos), SEND),
+                Some(Err(SendWireError::NoRoom)),
+                "refused for want of room ({congestion:?})"
+            );
+            assert!(actions.take_room_refused(), "the put is its sender's again");
+            assert!(
+                link.sent().is_empty(),
+                "nothing of it sent ({congestion:?})"
+            );
+            assert!(!actions.congestion_close_ordered(), "nothing closed");
+            link.free();
+            assert_eq!(
+                actions.send_plain_put_qos(key(), &payload, Some(qos), SEND),
+                Some(Ok(()))
+            );
+            let sent = link.sent();
+            assert_eq!(sent.len(), 2, "the whole chain ({congestion:?})");
+            // The second byte of a fragment is its SN while it is below 128.
+            assert_eq!(
+                sent[0][1], 0,
+                "from the first number: none was taken before"
+            );
+        }
+    }
+
     /// The session tells whether it keeps a chain for a sender (`keeps_chain_for`): for the
     /// sender whose chain's fragment past its first found no room, and for no other sender, nor
     /// for the name of none; and for none once that sender came back and the chain left whole.

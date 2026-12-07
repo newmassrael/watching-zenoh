@@ -229,6 +229,18 @@ def regions(text: str) -> list[tuple[int, int]]:
     return out
 
 
+def _land_driver(name: str) -> str | None:
+    """The command `[land.merge.<name>]` of bx.toml declares for its driver, which the landing
+    queue's integrator registers in its clone, or None where bx.toml declares none."""
+    try:
+        text = (REPO_ROOT / "bx.toml").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    section = re.search(rf"^\[land\.merge\.{re.escape(name)}\]\n(.*?)(?=^\[|\Z)", text, re.M | re.S)
+    found = section and re.search(r'^driver\s*=\s*"((?:[^"\\]|\\.)*)"', section.group(1), re.M)
+    return found.group(1) if found else None
+
+
 def lost_blocks(remerged: str, merged: str) -> tuple[list[str], list[str]]:
     """What a resolution in a file with conflict markers changed outside them: the file the
     re-merge wrote is its clean blocks with a conflict region between each two, and the merge must
@@ -657,6 +669,61 @@ def selftest() -> int:
         v = judge(root, bad, still)
         expect("CONTROL: a path whose driver is registered is named for no driver",
                [f.undriven for f in v.findings] == [None], refusal_lines(v))
+
+    # A table merged by its rows (row_table.py), registered as the landing queue's integrator
+    # registers it, on a history with two merge bases. git merges the two bases first, and hands
+    # the driver the size of the markers that inner merge writes (%L, two more than the outer
+    # merge's); a row both bases changed differently is left as git's text merge, so the ancestor
+    # part of the outer conflict holds that inner region. The clones merge in the diff3 style,
+    # which shows the ancestor part. Red when the driver writes the inner markers at git's default
+    # size: the outer region then closes at the inner closing marker, and the resolution inside it
+    # reads as a change outside every conflict.
+    def rows_text(first: str, last: str = "0") -> str:
+        values = {"a": first, "h": last}
+        return "# t\n\n" + "".join(f'"{k}" = "{values.get(k, "0")}"\n' for k in "abcdefgh")
+
+    registered = _land_driver("row-tables")
+    expect("bx.toml declares the driver of the row tables", registered is not None)
+    with Fixture() as fx:
+        root = fx.root
+        lib = (REPO_ROOT / "scripts" / "lib").as_posix()
+        git(root, "config", "merge.fx-rows.driver", (registered or "").replace("scripts/lib/", f"{lib}/"))
+        git(root, "config", "merge.conflictStyle", "diff3")
+
+        def at(rev: str) -> None:
+            git(root, "reset", "-q", "--hard", rev)
+
+        def merge_of(tree_from: str, *parents: str) -> str:
+            args = ["commit-tree", f"{tree_from}^{{tree}}", "-m", "merge"]
+            for p in parents:
+                args += ["-p", p]
+            return git(root, "-c", "user.name=fixture", "-c", "user.email=fixture@invalid", *args,
+                       env=FIXTURE_DATES).decode().strip()
+
+        tbase = fx.commit({".gitattributes": "t.toml merge=fx-rows\n", "t.toml": rows_text("0")})
+        x = fx.commit({"t.toml": rows_text("x")})
+        at(tbase)
+        y = fx.commit({"t.toml": rows_text("y")})
+        at(x)
+        m1 = merge_of(fx.commit({"t.toml": rows_text("m1")}), x, y)
+        at(y)
+        m2 = merge_of(fx.commit({"t.toml": rows_text("m2")}), y, x)
+        at(m1)
+        inside = merge_of(fx.commit({"t.toml": rows_text("both")}), m1, m2)
+        at(m1)
+        beside = merge_of(fx.commit({"t.toml": rows_text("both", "a fix")}), m1, m2)
+        at(tbase)
+        v = judge(root, inside, still)
+        expect("a resolution inside the region a row driver left over two merge bases passes",
+               v.findings == [] and v.unjudged is None, refusal_lines(v))
+        remerged = _blob(root, str(v.remerge), "t.toml") or ""
+        widths = sorted({len(m.group(1)) for m in re.finditer(r"^(<{7,}|>{7,})", remerged, re.M)})
+        expect("the inner region's markers are two longer than the outer region's", widths == [7, 9],
+               widths)
+        v = judge(root, beside, still)
+        expect("CONTROL: a change of a clean row beside that region is still refused",
+               [(f.path, f.dropped) for f in v.findings] == [("t.toml", ['"h" = "0"'])]
+               and '"h" = "a fix"' in v.findings[0].added, refusal_lines(v))
 
     # Red when a region is bounded by a marker of another length. The first text is what a
     # re-merge writes where a side is itself a recursive merge: the diff3 base is a virtual one
