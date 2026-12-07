@@ -3807,7 +3807,7 @@ mod tests {
     #[test]
     fn a_push_the_ring_has_no_room_for_is_answered_before_it_is_numbered() {
         let socket = Socket::with_room(8);
-        let mut bytes = [0u8; 24 + 2];
+        let mut bytes = [0u8; 24];
         let ring = TxRing::<Cell<bool>>::over(&mut bytes);
         let mut place = SendPlace::new(RingBatch::over(&ring), limits(24), false);
         assert_eq!(
@@ -3840,8 +3840,8 @@ mod tests {
 
     /// A batch a window holds open is the ring's reservation; a frame of another lane commits it
     /// before claiming its own, so the reader takes the batches in the order their frames opened.
-    /// Turned red by a claim of the second lane's batch while the first is held, which the ring
-    /// refuses, or by the first batch committed after the second.
+    /// Turned red by a claim of the second lane's batch while the first is held, which lets the
+    /// first go, or by the first batch committed after the second.
     #[test]
     fn a_frame_of_another_lane_commits_the_open_batch_first() {
         let socket = Socket::with_room(8);
