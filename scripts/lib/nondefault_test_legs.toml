@@ -1782,7 +1782,9 @@
 # built under, its queryables and gets (`local-queryable` brings both, and a get of the
 # session's own queryables), its tokens and liveliness, its matching and its faces, a put
 # addressed to one node (`publish-target`), and a node under a namespace (`routing-namespace`).
-# With `pubsub-ts-stack` the router records its routing on the stack of what it routes.
+# With `query` and `queryable` the routing session's gets and queryables go through the router
+# (`tests::router_role::routed_queries::`), and with `pubsub-ts-stack` the router records its
+# routing on the stack of what it routes.
 "wz-capi-coop:tests::router_role:::240be29a" = "wz-capi-coop|hook|tests::router_role::|"
 "wz-capi-coop:tests::router_role:::240be29a connectivity" = ""
 "wz-capi-coop:tests::router_role:::240be29a get-to-peer" = ""
@@ -1791,6 +1793,8 @@
 "wz-capi-coop:tests::router_role:::240be29a local-queryable" = ""
 "wz-capi-coop:tests::router_role:::240be29a publish-target" = ""
 "wz-capi-coop:tests::router_role:::240be29a pubsub-ts-stack" = ""
+"wz-capi-coop:tests::router_role:::240be29a query" = ""
+"wz-capi-coop:tests::router_role:::240be29a queryable" = ""
 "wz-capi-coop:tests::router_role:::240be29a router" = ""
 "wz-capi-coop:tests::router_role:::240be29a routing-namespace" = ""
 
@@ -1848,6 +1852,14 @@
 "wz-capi-coop:tests::rsa_identity:::adb02dca auth-usrpwd" = ""
 "wz-capi-coop:tests::rsa_identity:::adb02dca connectivity" = ""
 "wz-capi-coop:tests::rsa_identity:::adb02dca listen" = ""
+
+# A session's judge is asked once for each sample it hands out and every subscriber reads the one
+# verdict (`sample-verdict`), in the listener's simulated world (`tests::sample_verdict::`).
+"wz-capi-coop:tests::sample_verdict:::d095c54c" = "wz-capi-coop|hook|tests::sample_verdict::|"
+"wz-capi-coop:tests::sample_verdict:::d095c54c listen" = ""
+"wz-capi-coop:tests::sample_verdict:::d095c54c query" = ""
+"wz-capi-coop:tests::sample_verdict:::d095c54c queryable" = ""
+"wz-capi-coop:tests::sample_verdict:::d095c54c sample-verdict" = ""
 
 # A peer's autoconnect (`scout-autoconnect`): it scouts the group, finds the peer that answers
 # and opens a face to it (`tests::scout_autoconnect`).
@@ -2596,6 +2608,12 @@
 "wz-capi-pico:config::tests:::40fdf50b config-document" = ""
 "wz-capi-pico:config::tests:::40fdf50b config-limits" = ""
 
+# The table a session runs of its config's `zext/e2e` (`config-e2e`), with the supervisor of the
+# streams its catalog supervises (`e2e-supervision`): `config_e2e::tests::`.
+"wz-capi-pico:config_e2e::tests:::2fa46d4d" = "wz-capi-pico|hook|config_e2e::tests::|"
+"wz-capi-pico:config_e2e::tests:::2fa46d4d config-e2e" = ""
+"wz-capi-pico:config_e2e::tests:::2fa46d4d e2e-supervision" = ""
+
 # The same build is a library without the send's behaviours zenoh-pico's transport does not
 # have, as the zenoh-pico preset builds it: a count of `TX_EXPIRY_CLOSE_AFTER` its key states is
 # refused, the run of expiries being one of them (`config_limits::`). The key itself is a
@@ -2634,6 +2652,13 @@
 "wz-capi-pico:config_policy::tests::an_open_without_the_program_transport_its_document_asks_for_is_refused:bd15a510" = "wz-capi-pico|hook|config_policy::tests::an_open_without_the_program_transport_its_document_asks_for_is_refused|"
 "wz-capi-pico:config_policy::tests::an_open_without_the_program_transport_its_document_asks_for_is_refused:bd15a510 app-transport" = ""
 "wz-capi-pico:config_policy::tests::an_open_without_the_program_transport_its_document_asks_for_is_refused:bd15a510 config-document" = ""
+
+# The document door reads `zext/e2e` and answers each refusal by its kind (`config-e2e`), and a
+# build without the capability refuses the member.
+"wz-capi-pico:config_policy::tests::the_document_door_reads_e2e:5bd91ea8" = "wz-capi-pico|hook|config_policy::tests::the_document_door_reads_e2e|"
+"wz-capi-pico:config_policy::tests::the_document_door_reads_e2e:5bd91ea8 config-e2e" = ""
+"wz-capi-pico:config_policy::tests::the_document_door_refuses_e2e_without_the_capability:f5c1be69" = "wz-capi-pico|hook|config_policy::tests::the_document_door_refuses_e2e_without_the_capability|"
+"wz-capi-pico:config_policy::tests::the_document_door_refuses_e2e_without_the_capability:f5c1be69 config-document" = ""
 "wz-capi-pico:config_policy::tests::the_document_door_refuses_key_ids_without_the_capability:f5c1be69" = "wz-capi-pico|hook|config_policy::tests::the_document_door_refuses_key_ids_without_the_capability|"
 "wz-capi-pico:config_policy::tests::the_document_door_refuses_key_ids_without_the_capability:f5c1be69 config-document" = ""
 
@@ -5857,6 +5882,11 @@
 # MEASURED.
 "wz-session-core:signing_key::tests:::494c216b" = "wz-session-core|hook|signing_key::tests::|"
 "wz-session-core:signing_key::tests:::494c216b sha256-compact" = ""
+
+# A sample's record with room for its judge's verdict (`sample-verdict`): one made from its parts
+# carries none (`sink::tests::`).
+"wz-session-core:sink::tests:::22f5aa7d" = "wz-session-core|hook|sink::tests::|"
+"wz-session-core:sink::tests:::22f5aa7d sample-verdict" = ""
 
 # The one record view of the receive: the record fan that hands a lent record to the planes its
 # kind names (`slot_observer::tests::the_record_fan_*`), and a Declare read as its view, its two

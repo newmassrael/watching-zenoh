@@ -523,6 +523,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // without liveliness walks no row past it and keeps no such path.
         let past_close = cfg!(feature = "liveliness") && past_close;
         let mut reached: usize = 0;
+        // Judged once here, before the first call, so every subscriber the key reaches reads the
+        // one verdict and no frame is judged again as a second frame.
+        #[cfg(feature = "sample-verdict")]
+        let verdict = match (&walk, &self.sample_judge) {
+            (Walk::Sample(sample, _), Some(judge)) => judge.0.judge(sample),
+            _ => None,
+        };
         // A read a callback makes reads nothing, so no record is handed out inside another's call.
         self.deliveries.within(|_| {
             loop {
@@ -533,6 +540,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         ListenerCall::Samples(call) => {
                             let call = SubscriberCall::new(call);
                             if let (true, &Walk::Sample(sample, _)) = (open, &walk) {
+                                #[cfg(feature = "sample-verdict")]
+                                let judged;
+                                #[cfg(feature = "sample-verdict")]
+                                let sample = match &verdict {
+                                    Some(verdict) => {
+                                        judged = SampleRef {
+                                            verdict: Some(verdict),
+                                            ..*sample
+                                        };
+                                        &judged
+                                    }
+                                    None => sample,
+                                };
                                 // A side row is walked through the column its route names, and a
                                 // row whose callbacks share a machine through that machine.
                                 #[cfg(feature = "advanced")]

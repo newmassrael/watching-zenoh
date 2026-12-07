@@ -477,6 +477,22 @@ the layout capabilities.
 A change of break, approved by coordinator under owner delegation 2026-12-07 (owner ruling 2026-12-03; the layout split approved 2026-12-07): config.h states Z_FEATURE_MULTICAST_DECLARATIONS 0 in a build that carries the capability, the session's policy turning it on, and states local-subscriber, local-queryable and multicast-declarations by ZEXT_FEATURE_* macros
 '''
 
+[[revision]]
+revision = 33
+major = 1
+records = ["cfge2e-1207-config-e2e"]
+summary = '''
+`config-e2e`: the zenoh JSON5 document of `zext_config_apply_document` states `zext/e2e`, the
+deployment's message catalog and the node the session is, and the open protects each put on a key
+of a protected message the node publishes and judges each sample of one it subscribes to, once,
+before any subscriber is handed it. `zext_sample_get_e2e_verdict` reads a sample's verdict
+(`ZEXT_ERR_NOT_FOUND` for a sample no judge read) and, beside `e2e-supervision`,
+`zext_session_get_stream_supervisor` lends the supervisor of the streams the catalog supervises. A
+member of a form the catalog door refuses answers `ZEXT_ERR_CONFIG_INVALID_VALUE`, a shape this
+form does not take yet `ZEXT_ERR_UNSUPPORTED`, each with its member's path logged, and the config
+is left as it was; a put past the message's frame bound answers `Z_EINVAL`.
+'''
+
 [[capability]]
 id = 1
 name = "link-udp"
@@ -955,3 +971,8 @@ since = 32
 id = 116
 name = "locality-options-query"
 since = 32
+
+[[capability]]
+id = 117
+name = "config-e2e"
+since = 33

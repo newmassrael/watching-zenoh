@@ -147,10 +147,10 @@ fn join<S: MulticastSocket>(
 mod tests {
     use super::*;
     use wz_runtime_coop::group_transport::GroupTransport;
-    use wz_runtime_posix::net::PosixUdpSocket;
+    use wz_runtime_posix::host;
 
-    /// The joiner of a session under the build's policies, over the POSIX host's sockets.
-    fn groups() -> HostGroups<PosixUdpSocket> {
+    /// The joiner of a session under the build's policies, over the host's sockets.
+    fn groups() -> HostGroups<host::UdpSocket> {
         HostGroups::of_policy(&SessionPolicy::defaults())
     }
 
@@ -254,7 +254,7 @@ mod tests {
                 // A build that holds the policy at another value has no session that selects it.
                 continue;
             }
-            let joiner = HostGroups::<PosixUdpSocket>::of_policy(&policy);
+            let joiner = HostGroups::<host::UdpSocket>::of_policy(&policy);
             assert_eq!(joiner.loopback, on_the_socket, "{selected:?}");
             assert_eq!(
                 joiner.link_requires_iface,

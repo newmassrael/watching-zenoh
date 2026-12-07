@@ -423,7 +423,8 @@ ws = ["wz/locator-ws"]
 # the unixsock cross-impl legs can dial `--connect unixsock-stream/<path>`
 # against zenohd's `unixsock-stream/` listener (zenoh-pico has no unixsock link,
 # so pico dials TCP and zenohd routes between the two).
-unixsock = ["wz/locator-unixsock"]
+# The zenoh crate's `unixsock-stream/` link too, for the reason `tls` names it.
+unixsock = ["wz/locator-unixsock", "wz/zenoh-transport-unixsock-stream"]
 # R311y400 — opt-in `vsock/` (AF_VSOCK) transport, forwarding the wz facade's
 # `locator-vsock` (which pulls `transport-link-vsock`; the facade closure
 # `locator-vsock = ["transport-link-vsock"]` means eliding vsock needs BOTH dropped).
@@ -435,7 +436,8 @@ unixsock = ["wz/locator-unixsock"]
 # AF_VSOCK loopback is Linux + kernel-module-gated (vsock_loopback), so the leg
 # runs only on a vsock-capable host — unlike the ws/tls/unixsock/udp acceptor legs it
 # does NOT run on hosted CI (the runner has no vsock_loopback).
-vsock = ["wz/locator-vsock"]
+# The zenoh crate's `vsock/` link too, for the reason `tls` names it.
+vsock = ["wz/locator-vsock", "wz/zenoh-transport-vsock"]
 # R311y390 (CALLER fail-fast slice) — opt-in `unixpipe/` (Unix named-pipe)
 # ACCEPT transport, forwarding the wz facade's `transport-link-unixpipe`. Unlike
 # the dial-side `ws`/`unixsock`/`tls`/`quic` passthroughs above, its ONLY purpose
@@ -471,7 +473,9 @@ transport-link-serial = ["wz/transport-link-serial"]
 # builds a `TlsDialConfig` (root-CA + server-name `localhost`) via
 # `DialConfig::with_tls` — the cert-plumbing the tls cross-impl legs 12/13 dial
 # against zenohd's `tls/` listener with (zenoh-pico dials TCP; zenohd routes).
-tls = ["wz/locator-tls"]
+# The zenoh crate's `tls/` link too, for the run on the cooperative engine (`--coop-engine`), which
+# opens its links through that crate; a build without the crate takes nothing from it.
+tls = ["wz/locator-tls", "wz/zenoh-transport-tls"]
 # R311y366 — opt-in `quic/` (QUIC, TLS-1.3 + ALPN hq-29) DIAL transport,
 # forwarding the wz facade's `locator-quic` (which pulls `transport-link-quic`).
 # The mirror of `tls`: NOT in `default` (preset-ap-client is TCP-only), so the
@@ -481,7 +485,8 @@ tls = ["wz/locator-tls"]
 # builds a `QuicDialConfig` (root-CA + server-name `localhost`) via
 # `DialConfig::with_quic` — the cert-plumbing the quic cross-impl legs 14/15 dial
 # against zenohd's `quic/` listener with (zenoh-pico dials TCP; zenohd routes).
-quic = ["wz/locator-quic"]
+# The zenoh crate's `quic/` link too, for the reason `tls` names it.
+quic = ["wz/locator-quic", "wz/zenoh-transport-quic"]
 # R311y408 — opt-in `quic-datagram/` (QUIC unreliable-DATAGRAM, RFC9221) ACCEPTOR
 # transport, forwarding the wz facade's `transport-link-quic-datagram` (which
 # implies `transport-link-quic`). Composes `quic` for the shared --quic-cert/--quic-

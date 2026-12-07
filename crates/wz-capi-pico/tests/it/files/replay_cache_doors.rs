@@ -32,9 +32,9 @@ use wz_capi_pico::closures::{
     zext_owned_closure_replay_sample_t, zext_replay_sample_t as SampleEvent,
 };
 use wz_capi_pico::e2e_receiver::{
-    zext_e2e_receiver_move, zext_e2e_receiver_new, zext_owned_e2e_receiver_t, ZEXT_E2E_FIRST,
-    ZEXT_E2E_OK,
+    zext_e2e_receiver_move, zext_e2e_receiver_new, zext_owned_e2e_receiver_t,
 };
+use wz_capi_pico::e2e_verdict::{ZEXT_E2E_FIRST, ZEXT_E2E_OK};
 use wz_capi_pico::replay_publisher::*;
 use wz_capi_pico::replay_subscriber::*;
 use wz_capi_pico::result::{Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE};

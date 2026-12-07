@@ -23,7 +23,8 @@
 //! host's wait (zenoh-pico's `_z_link_send_wbuf`). A link with no room for the batch either waits
 //! until it takes it, as zenoh-pico's send blocks on its socket, or, under the `multicast-send-hold` policy, keeps
 //! it in the buffer and answers the message sent; while it is kept a message waits for room within
-//! its own wait, and is dropped as congested past it. The bytes the batch is written into are
+//! its own wait, and is dropped as congested past it. A link's place keeps the batch its link
+//! cannot begin yet, as a stream link still writing the rest of an earlier frame cannot. The bytes the batch is written into are
 //! lent by the place's [`BatchLend`], one batch at a time: a buffer the place holds itself
 //! ([`OwnBatch`]), or bytes its link lends.
 //!
@@ -119,6 +120,17 @@ use crate::tx_buf::{EncodeBuf, TxSink, WireWrite};
     feature = "liveliness-token",
 ))]
 use crate::tx_deadline::{PushDeadline, PushOutcome};
+use crate::tx_ring::{Reservation, TxRing};
+
+/// How many batches a send place holds at once, the one open or the one kept: one, as
+/// zenoh-pico's transport holds one write buffer. Upstream zenoh's transmission pipeline fills a
+/// queue of batches ahead of its link for each priority
+/// (`io/zenoh-transport/src/common/pipeline.rs` @ `for _ in 0..*num {`), two by default
+/// (`commons/zenoh-config/src/defaults.rs` @ `impl Default for QueueSizeConf {`). The place's
+/// state holds one, so this is one for every preset until it holds more.
+pub const PLACE_BATCHES: usize = 1;
+
+const _: () = assert!(PLACE_BATCHES == 1, "a send place's state holds one batch");
 
 /// What the link made of a datagram offered to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -412,6 +424,78 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>, W: PlaceWire + ?Sized> BatchLend<W> for OwnBa
     fn release(&mut self, _wire: &W) {}
 }
 
+/// The bytes of a place over its transport's transmit ring (`docs/design/link-tx-ring.md`):
+/// each batch is the ring's one reservation, claimed before its frame is numbered, written in
+/// place and committed as the place sends it. A ring with no room refuses the claim, so a push
+/// it has no room for is answered before anything of it is numbered or written; a commit cannot
+/// fail, so a batch that held a pushed message always leaves. The ring's reader, the link,
+/// writes the committed batches to the wire on its own steps.
+///
+/// One place sends every conduit's frames over the ring, as a group's does, so a frame of another
+/// lane sends the open batch before it claims its own and the records leave in the order the
+/// batches were committed, as zenoh-pico's one buffer per transport orders them
+/// (`vendor/zenoh-pico/src/transport/common/tx.c` @
+/// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`).
+#[derive(Debug)]
+pub struct RingBatch<'r, 'a, C: WordCell> {
+    ring: &'r TxRing<'a, C>,
+    held: Option<Reservation>,
+}
+
+impl<'r, 'a, C: WordCell> RingBatch<'r, 'a, C> {
+    /// The batches of a place written over `ring`.
+    pub const fn over(ring: &'r TxRing<'a, C>) -> Self {
+        Self { ring, held: None }
+    }
+}
+
+impl<C: WordCell> BatchBytes for RingBatch<'_, '_, C> {
+    fn capacity(&self) -> usize {
+        self.ring.max_record()
+    }
+
+    fn bytes(&mut self) -> &mut [u8] {
+        match self.held.as_mut() {
+            Some(held) => self.ring.bytes_mut(held),
+            None => &mut [],
+        }
+    }
+
+    fn written(&self, len: usize) -> &[u8] {
+        self.held.as_ref().map_or(&[], |held| {
+            self.ring.bytes(held).get(..len).unwrap_or_default()
+        })
+    }
+}
+
+impl<C: WordCell, W: PlaceWire + ?Sized> BatchLend<W> for RingBatch<'_, '_, C> {
+    /// A reservation of `want` bytes, or none where the ring has no room for them now.
+    fn claim(&mut self, _wire: &W, want: usize, _what: BatchFor) -> bool {
+        if let Some(stale) = self.held.take() {
+            self.ring.abort(stale);
+        }
+        self.held = self.ring.reserve(want);
+        self.held.is_some()
+    }
+
+    /// The batch committed to the ring, which never refuses it: the link takes it from there.
+    fn offer(&mut self, _wire: &W, len: usize, _priority: Priority, _reliable: bool) -> PlaceOffer {
+        match self.held.take() {
+            Some(held) => {
+                self.ring.commit(held, len);
+                PlaceOffer::Sent
+            }
+            None => PlaceOffer::Closed,
+        }
+    }
+
+    fn release(&mut self, _wire: &W) {
+        if let Some(held) = self.held.take() {
+            self.ring.abort(held);
+        }
+    }
+}
+
 /// What the place reads of a message: the lane it asks for, and how it waits and leaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlaceMessage {
@@ -497,9 +581,10 @@ struct PlaceState {
     /// Whether the lender's bytes are claimed for the batch.
     claimed: bool,
     limits: GroupTxLimits,
-    /// Whether a datagram the socket refuses is kept rather than waited on. Only a group's place
-    /// keeps one, a link's waits for its room, so a build with no group holds nothing.
-    #[cfg(feature = "session-multicast")]
+    /// Whether a datagram the socket refuses is kept rather than waited on: a group's under the
+    /// `multicast-send-hold` policy, and a link's, whose link refuses a batch it cannot begin
+    /// yet. A build with neither holds nothing.
+    #[cfg(wz_place_keeps)]
     keeps_refused: bool,
     /// How many bytes of the batch are written.
     len: usize,
@@ -507,8 +592,12 @@ struct PlaceState {
     head: Option<FrameHead>,
     /// Whether a message of the head's lane may join the batch: a frame is open at its end.
     open: bool,
+    /// The lane of the batch where it is one message of the lean transport, which nothing joins:
+    /// a lean peer reads one message a batch.
+    #[cfg(feature = "transport-lowlatency")]
+    lean: Option<Lane>,
     /// Whether the batch is a datagram the socket refused, kept for the next write.
-    #[cfg(feature = "session-multicast")]
+    #[cfg(wz_place_keeps)]
     held: bool,
     /// Whether the batch window is open.
     #[cfg(feature = "transport-batching")]
@@ -516,7 +605,7 @@ struct PlaceState {
     /// The stop fragment owed for a chain cut behind the kept datagram, sent once that leaves.
     #[cfg(all(
         feature = "tx-fragment-credit",
-        feature = "session-multicast",
+        wz_place_keeps,
         all(
             feature = "transport-fragmentation",
             any(feature = "transport-tx-lend", feature = "alloc")
@@ -1022,7 +1111,7 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     /// The place framed by `limits` whose frames take their numbers from `sns`, its batch
     /// written where `lend` lends, a refused datagram kept where `keeps_refused` says so.
     pub fn numbered(lend: L, sns: N, limits: GroupTxLimits, keeps_refused: bool) -> Self {
-        #[cfg(not(feature = "session-multicast"))]
+        #[cfg(not(wz_place_keeps))]
         let _ = keeps_refused;
         Self {
             lend,
@@ -1030,18 +1119,20 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
             state: PlaceState {
                 claimed: false,
                 limits,
-                #[cfg(feature = "session-multicast")]
+                #[cfg(wz_place_keeps)]
                 keeps_refused,
                 len: 0,
                 head: None,
                 open: false,
-                #[cfg(feature = "session-multicast")]
+                #[cfg(feature = "transport-lowlatency")]
+                lean: None,
+                #[cfg(wz_place_keeps)]
                 held: false,
                 #[cfg(feature = "transport-batching")]
                 window: false,
                 #[cfg(all(
                     feature = "tx-fragment-credit",
-                    feature = "session-multicast",
+                    wz_place_keeps,
                     all(
                         feature = "transport-fragmentation",
                         any(feature = "transport-tx-lend", feature = "alloc")
@@ -1190,8 +1281,8 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
     }
 
     /// Offer the kept datagram to the socket again, without waiting: whether it is still
-    /// refused. A datagram the socket took, or lost, is let go. Only a group's place keeps one.
-    #[cfg(feature = "session-multicast")]
+    /// refused. A datagram the socket took, or lost, is let go.
+    #[cfg(wz_place_keeps)]
     pub fn offer_held<W: PlaceWire + ?Sized>(&mut self, wire: &W) -> bool
     where
         L: BatchLend<W>,
@@ -1245,13 +1336,13 @@ impl PlaceState {
     }
 
     /// Whether the batch is a datagram the socket refused, kept for the next write: never in a
-    /// build with no group.
+    /// build whose places keep nothing.
     fn held(&self) -> bool {
-        #[cfg(feature = "session-multicast")]
+        #[cfg(wz_place_keeps)]
         {
             self.held
         }
-        #[cfg(not(feature = "session-multicast"))]
+        #[cfg(not(wz_place_keeps))]
         {
             false
         }
@@ -1271,13 +1362,17 @@ impl PlaceState {
         self.len = 0;
         self.head = None;
         self.open = false;
-        #[cfg(feature = "session-multicast")]
+        #[cfg(feature = "transport-lowlatency")]
+        {
+            self.lean = None;
+        }
+        #[cfg(wz_place_keeps)]
         {
             self.held = false;
         }
         #[cfg(all(
             feature = "tx-fragment-credit",
-            feature = "session-multicast",
+            wz_place_keeps,
             all(
                 feature = "transport-fragmentation",
                 any(feature = "transport-tx-lend", feature = "alloc")
@@ -1307,7 +1402,7 @@ impl PlaceState {
     /// [`SendPlace::flush`].
     #[cfg_attr(wz_place_one_body, inline(never))]
     fn flush<I: Io + ?Sized>(&mut self, io: &mut I) {
-        #[cfg(feature = "session-multicast")]
+        #[cfg(wz_place_keeps)]
         if self.held() {
             let _ = self.offer_held(io);
             return;
@@ -1316,8 +1411,10 @@ impl PlaceState {
     }
 
     /// [`SendPlace::offer_held`].
-    #[cfg(feature = "session-multicast")]
-    #[cfg_attr(wz_place_one_body, inline(never))]
+    // Out of line in every build that keeps: the flush, the walk of the kept batches and the room
+    // behind a kept batch each offer it again, and one copy serves the three.
+    #[cfg(wz_place_keeps)]
+    #[inline(never)]
     fn offer_held<I: Io + ?Sized>(&mut self, io: &mut I) -> bool {
         if !self.held() {
             return false;
@@ -1333,7 +1430,7 @@ impl PlaceState {
     }
 
     /// Send the stop fragment owed behind the kept datagram, which has just left.
-    #[cfg(feature = "session-multicast")]
+    #[cfg(wz_place_keeps)]
     fn pay_stop<I: Io + ?Sized>(&mut self, io: &mut I) {
         #[cfg(all(
             feature = "tx-fragment-credit",
@@ -1404,6 +1501,8 @@ impl PlaceState {
             },
             |head| head.lane,
         );
+        #[cfg(feature = "transport-lowlatency")]
+        let lane = self.lean.unwrap_or(lane);
         #[cfg(feature = "transport-compression")]
         if self.limits.compresses {
             let batch = crate::compression::compress_batch(io.written(self.len));
@@ -1431,7 +1530,7 @@ impl PlaceState {
             if offered != PlaceOffer::Full {
                 break offered;
             }
-            #[cfg(feature = "session-multicast")]
+            #[cfg(wz_place_keeps)]
             if self.keeps_refused {
                 self.held = true;
                 self.open = false;
@@ -1460,7 +1559,11 @@ impl PlaceState {
         self.len = 0;
         self.head = None;
         self.open = false;
-        #[cfg(feature = "session-multicast")]
+        #[cfg(feature = "transport-lowlatency")]
+        {
+            self.lean = None;
+        }
+        #[cfg(wz_place_keeps)]
         {
             self.held = false;
         }
@@ -1535,6 +1638,33 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
             ride,
             deadline,
         )
+    }
+
+    /// Write `body`, a network message of the lean transport, as a batch of its own and send it,
+    /// within `deadline`: no frame carries it and no message joins it, as upstream's lean link
+    /// writes each message as one unit (`io/zenoh-transport/src/unicast/lowlatency/link.rs` @
+    /// `pub(super) async fn send_with_link(`). It waits for room as a frame does, and a batch its
+    /// link has no room to begin yet is kept as a frame's is, where the place keeps one.
+    /// `reserved` says the sender holds the link's room for it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::push_riding`]'s.
+    #[cfg(feature = "transport-lowlatency")]
+    pub fn push_lean<W: PlaceWire + ?Sized>(
+        &mut self,
+        wire: &W,
+        message: PlaceMessage,
+        body: &dyn WireWrite,
+        reserved: bool,
+        deadline: PushDeadline,
+    ) -> Result<PushOutcome, SendWireError>
+    where
+        L: BatchLend<W>,
+    {
+        let Self { lend, state, .. } = self;
+        let mut io = IoOf { lend, wire };
+        state.push_lean(as_body(&mut io), message, body, reserved, deadline)
     }
 
     /// [`Self::push`] with no wait for room, whatever `tx_queue` gives the message: what a group
@@ -1737,6 +1867,63 @@ impl PlaceState {
         }
     }
 
+    /// [`SendPlace::push_lean`].
+    #[cfg(feature = "transport-lowlatency")]
+    #[cfg_attr(wz_place_one_body, inline(never))]
+    fn push_lean<I: Io + ?Sized>(
+        &mut self,
+        io: &mut I,
+        message: PlaceMessage,
+        body: &dyn WireWrite,
+        reserved: bool,
+        mut deadline: PushDeadline,
+    ) -> Result<PushOutcome, SendWireError> {
+        let lane = Lane {
+            priority: self.limits.conduit_of(message.priority),
+            reliable: message.reliable,
+        };
+        // What the place holds leaves first: a kept batch, then an open one.
+        if !self.room(io, &mut deadline) {
+            return Ok(PushOutcome::Congested);
+        }
+        let may_wait = deadline.ask().wait_us() > 0;
+        self.send_batch(io, may_wait);
+        if !self.room(io, &mut deadline) {
+            return Ok(PushOutcome::Congested);
+        }
+        if !reserved {
+            match frame_room(io, lane, &mut deadline) {
+                LinkRoom::Free => {}
+                LinkRoom::Congested => return Ok(PushOutcome::Congested),
+                LinkRoom::Gone => return Err(writer_gone()),
+            }
+        }
+        if !self.claim(io, lane, BatchKind::Frame) {
+            return io.unlent();
+        }
+        match self.write_at(io, 0, |buf| body.write_body(&mut TxSink::new(buf))) {
+            Ok(((), written)) => {
+                self.len = written;
+                self.head = None;
+                self.lean = Some(lane);
+                self.open = false;
+                io.began();
+                self.send_batch(io, may_wait);
+                Ok(PushOutcome::Pushed)
+            }
+            // A lean message is never cut: one past bytes that end before the batch does is the
+            // lender's to answer, and one past the batch is refused.
+            Err(CodecError::BufferOverflow) if !self.spans_batch(io) => {
+                self.release(io);
+                io.fell_short()
+            }
+            Err(error) => {
+                self.release(io);
+                Ok(PushOutcome::Refused(error))
+            }
+        }
+    }
+
     /// Whether a message of `lane` riding a window where `in_window` says so joins the frame open
     /// at the end of the batch.
     fn joins(&self, lane: Lane, in_window: bool) -> bool {
@@ -1762,13 +1949,13 @@ impl PlaceState {
     /// offered again, at once or after one wait of the host within the message's wait, which the
     /// wait spends.
     fn room<I: Io + ?Sized>(&mut self, io: &mut I, deadline: &mut PushDeadline) -> bool {
-        // Only a group's place keeps a datagram.
-        #[cfg(not(feature = "session-multicast"))]
+        // A build whose places keep nothing has nothing to offer first.
+        #[cfg(not(wz_place_keeps))]
         {
             let _ = (io, deadline);
             true
         }
-        #[cfg(feature = "session-multicast")]
+        #[cfg(wz_place_keeps)]
         {
             !self.held() || self.room_behind_held(io, deadline)
         }
@@ -1778,7 +1965,7 @@ impl PlaceState {
     // Out of line: a push asks before and after the batch it sends, and a chain before each
     // fragment, and the offer and the wait inlined at each of them cost more than the call, which
     // a place that keeps nothing never makes.
-    #[cfg(feature = "session-multicast")]
+    #[cfg(wz_place_keeps)]
     #[inline(never)]
     fn room_behind_held<I: Io + ?Sized>(
         &mut self,
@@ -2092,7 +2279,7 @@ impl PlaceState {
         sn: Sn,
     ) {
         let stop = FrameHead { lane, sn };
-        #[cfg(feature = "session-multicast")]
+        #[cfg(wz_place_keeps)]
         if self.held() {
             let _ = sns.mint(lane.priority, lane.reliable);
             self.stop = Some(stop);
@@ -2329,7 +2516,7 @@ mod tests {
 
     use super::{
         BatchBytes, BatchFor, BatchKind, BatchLend, OwnBatch, PlaceMessage, PlaceOffer, PlaceRide,
-        PlaceWire, SendCell, SendPlace, Waited,
+        PlaceWire, RingBatch, SendCell, SendPlace, Waited,
     };
     use crate::limits::SessionLimits;
     use crate::link::{LinkRoom, RoomAnswer, RoomWait};
@@ -2342,6 +2529,7 @@ mod tests {
     use crate::tx_buf::{TxSink, WireWrite};
     use crate::tx_deadline::PushDeadline;
     use crate::tx_deadline::PushOutcome;
+    use crate::tx_ring::TxRing;
     #[cfg(feature = "transport-fragmentation")]
     use crate::wire_const::T_MID_FRAGMENT;
     use crate::wire_const::{FLAG_T_FRAME_R, T_MID_FRAME};
@@ -3598,6 +3786,92 @@ mod tests {
         );
         assert!(socket.seen().is_empty());
         assert_eq!(place.next_sn(Priority::DEFAULT, true), 0);
+    }
+
+    /// The records a ring's reader takes, each a batch, in the order they were committed.
+    fn drain(ring: &TxRing<'_, Cell<u64>>) -> Vec<Vec<u8>> {
+        let mut records = Vec::new();
+        while ring.take_record(|batch| {
+            records.push(batch.to_vec());
+            true
+        }) > 0
+        {}
+        records
+    }
+
+    /// A push the ring has no room for is answered before its frame is numbered, and the batch
+    /// that holds the pushed message before it stays in the ring until its reader takes it; the
+    /// push after that is numbered where the refused one would have been. Turned red by a number
+    /// minted before the reservation, or a committed batch given back to make room.
+    #[test]
+    fn a_push_the_ring_has_no_room_for_is_answered_before_it_is_numbered() {
+        let socket = Socket::with_room(8);
+        let mut bytes = [0u8; 24 + 2];
+        let ring = TxRing::<Cell<u64>>::over(&mut bytes);
+        let mut place = SendPlace::new(RingBatch::over(&ring), limits(24), false);
+        assert_eq!(
+            push(&mut place, &socket, message(true, false), b"a"),
+            PushOutcome::Pushed
+        );
+        assert_eq!(place.next_sn(Priority::DEFAULT, true), 1);
+        assert_eq!(
+            push(&mut place, &socket, message(true, false), b"b"),
+            PushOutcome::Congested,
+            "the ring holds one batch, not yet taken"
+        );
+        assert_eq!(
+            place.next_sn(Priority::DEFAULT, true),
+            1,
+            "nothing numbered"
+        );
+        assert!(!ring.holds_reservation(), "the refused claim holds nothing");
+        assert_eq!(drain(&ring), [frame(true, 0, &[b"a"])]);
+        assert_eq!(
+            push(&mut place, &socket, message(true, false), b"b"),
+            PushOutcome::Pushed
+        );
+        assert_eq!(drain(&ring), [frame(true, 1, &[b"b"])]);
+        assert!(
+            socket.seen().is_empty(),
+            "nothing goes by the wire's own offer"
+        );
+    }
+
+    /// A batch a window holds open is the ring's reservation; a frame of another lane commits it
+    /// before claiming its own, so the reader takes the batches in the order their frames opened.
+    /// Turned red by a claim of the second lane's batch while the first is held, which the ring
+    /// refuses, or by the first batch committed after the second.
+    #[test]
+    fn a_frame_of_another_lane_commits_the_open_batch_first() {
+        let socket = Socket::with_room(8);
+        let mut bytes = [0u8; 128];
+        let ring = TxRing::<Cell<u64>>::over(&mut bytes);
+        let mut place = SendPlace::new(RingBatch::over(&ring), limits(24), false);
+        let windowed = PlaceRide {
+            in_window: true,
+            ..ALONE
+        };
+        for (reliable, bytes) in [(false, &b"a"[..]), (false, &b"b"[..]), (true, &b"c"[..])] {
+            let body = body(bytes);
+            let deadline = PushDeadline::new(!reliable, &waits(0));
+            assert_eq!(
+                place.push_riding(
+                    &socket,
+                    message(reliable, !reliable),
+                    &body as &dyn WireWrite,
+                    windowed,
+                    deadline
+                ),
+                Ok(PushOutcome::Pushed)
+            );
+        }
+        assert!(ring.holds_reservation(), "the second lane's batch is open");
+        place.flush(&socket);
+        assert!(!ring.holds_reservation());
+        assert_eq!(
+            drain(&ring),
+            [frame(false, 0, &[b"a", b"b"]), frame(true, 0, &[b"c"])]
+        );
     }
 
     /// A lender over a buffer of its own that lends it only while `lends` says so, and checks

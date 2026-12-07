@@ -749,8 +749,9 @@ pub unsafe extern "C" fn zext_instance_keyer_judge(
     len: usize,
     now_ms: u64,
     key: *mut zext_instance_key_t,
-    verdict: *mut crate::e2e_receiver::zext_e2e_verdict_t,
+    verdict: *mut crate::e2e_verdict::zext_e2e_verdict_t,
 ) -> ZResult {
+    use crate::e2e_verdict::zext_e2e_verdict_t;
     use wz_app_frame::e2e_receiver::Receiver;
     use wz_app_frame::instance_key::{judge, JudgeError, Judged, LastOutcome};
 
@@ -760,7 +761,7 @@ pub unsafe extern "C" fn zext_instance_keyer_judge(
             (Err(code), _) | (_, Err(code)) => return code,
         };
         key.put(&zext_instance_key_t::default());
-        verdict.put(&crate::e2e_receiver::zext_e2e_verdict_t::default());
+        verdict.put(&zext_e2e_verdict_t::default());
         let Some(held) = behind::<Held>(word(this_)) else {
             return Z_ERR_NULL;
         };
@@ -792,7 +793,7 @@ pub unsafe extern "C" fn zext_instance_keyer_judge(
                     LastOutcome::NotKept => ZEXT_INSTANCE_KEY_LAST_NOT_KEPT,
                 };
                 key.put(&indexed(instance, last));
-                verdict.put(&crate::e2e_receiver::to_c(&judged));
+                verdict.put(&crate::e2e_verdict::to_c(&judged));
                 Z_OK
             }
             Ok(Judged::Dropped(drop)) => {
@@ -1043,7 +1044,7 @@ mod tests {
     #[cfg(feature = "e2e-receiver")]
     #[test]
     fn a_judgement_with_a_short_struct_writes_neither() {
-        use crate::e2e_receiver::zext_e2e_verdict_t;
+        use crate::e2e_verdict::zext_e2e_verdict_t;
         let mut verdict = zext_e2e_verdict_t {
             reserved_tail: [0; 8 - core::mem::size_of::<usize>()],
             reserved_size: [0; 8 - core::mem::size_of::<usize>()],

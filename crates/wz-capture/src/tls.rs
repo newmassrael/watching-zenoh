@@ -1253,6 +1253,12 @@ impl TlsFlowState {
             .map_or(self.stream_at[index], |record| record.stream_offset)
     }
 
+    /// Where direction `index`'s record still being assembled began in its
+    /// stream, or `None` when the last byte pushed completed a record.
+    pub(crate) fn partial_record_from(&self, index: usize) -> Option<usize> {
+        (!self.pending[index].is_empty()).then_some(self.stream_at[index])
+    }
+
     /// Fold one run of a direction's bytes, keeping whatever tail did not
     /// complete a record so the next run continues the chain rather than
     /// restarting it.

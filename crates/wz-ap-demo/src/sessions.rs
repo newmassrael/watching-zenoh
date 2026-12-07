@@ -226,7 +226,7 @@ impl BuildCapabilities {
     }
 
     /// The same build on the cooperative engine: the roles it plays there, and the links the
-    /// zenoh crate's host links carry, tcp always and udp with its `transport_udp`.
+    /// zenoh crate carries ([`coop_schemes`]).
     #[cfg(feature = "engine-coop")]
     fn on_the_cooperative_engine(self) -> Self {
         BuildCapabilities {
@@ -239,15 +239,41 @@ impl BuildCapabilities {
 }
 
 /// The unicast link schemes the cooperative engine's host links carry, read off the zenoh crate's
-/// `FEATURES` (`wz-zenoh`'s `api::session::coop_engine`, `mod host`).
+/// `FEATURES` (`wz-zenoh`'s `api::session::coop_engine`, `mod links`): tcp always, and each other
+/// where the crate carries its link and the host has the sockets it is made of.
 #[cfg(feature = "engine-coop")]
 fn coop_schemes(features: &str) -> Vec<&'static str> {
+    let carries = |feature: &str| {
+        features
+            .split_whitespace()
+            .any(|word| word.strip_prefix("zenoh/") == Some(feature))
+    };
     let mut schemes = vec!["tcp"];
-    if features
-        .split_whitespace()
-        .any(|word| word == "zenoh/transport_udp")
-    {
-        schemes.push("udp");
+    for (feature, scheme, host) in [
+        ("transport_udp", "udp", true),
+        ("transport_tls", "tls", true),
+        ("transport_quic", "quic", true),
+        ("transport_ws", "ws", true),
+        ("transport_serial", "serial", true),
+        (
+            "transport_unixpipe",
+            "unixpipe",
+            cfg!(any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "macos"
+            )),
+        ),
+        (
+            "transport_unixsock-stream",
+            "unixsock-stream",
+            cfg!(not(windows)),
+        ),
+        ("transport_vsock", "vsock", cfg!(target_os = "linux")),
+    ] {
+        if host && carries(feature) {
+            schemes.push(scheme);
+        }
     }
     schemes
 }
@@ -1501,8 +1527,9 @@ mod reader_tests {
         assert!(err.ends_with("(also given: --zid a1)"), "{err}");
     }
 
-    /// The cooperative engine's links are tcp, and udp where the zenoh crate carries it. Turned
-    /// red by a scheme granted that its host links do not open.
+    /// The cooperative engine's links are tcp, and each other where the zenoh crate carries it
+    /// and the host has its sockets. Turned red by a scheme granted that its host links do not
+    /// open, or one the crate carries left out.
     #[cfg(feature = "engine-coop")]
     #[test]
     fn the_cooperative_schemes_follow_the_zenoh_features() {
@@ -1510,6 +1537,67 @@ mod reader_tests {
         assert_eq!(
             coop_schemes(" zenoh/transport_udp zenoh/engine-coop"),
             vec!["tcp", "udp"]
+        );
+        assert_eq!(
+            coop_schemes(" zenoh/transport_quic zenoh/transport_tls zenoh/engine-coop"),
+            vec!["tcp", "tls", "quic"]
+        );
+        let families = coop_schemes(
+            " zenoh/transport_unixsock-stream zenoh/transport_vsock zenoh/engine-coop",
+        );
+        assert_eq!(
+            families.contains(&"unixsock-stream"),
+            cfg!(not(windows)),
+            "{families:?}"
+        );
+        assert_eq!(
+            families.contains(&"vsock"),
+            cfg!(target_os = "linux"),
+            "{families:?}"
+        );
+        assert_eq!(
+            coop_schemes(" zenoh/transport_serial zenoh/transport_ws zenoh/engine-coop"),
+            vec!["tcp", "ws", "serial"]
+        );
+        let pipes = coop_schemes(" zenoh/transport_unixpipe zenoh/engine-coop");
+        assert_eq!(
+            pipes.contains(&"unixpipe"),
+            cfg!(any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "macos"
+            )),
+            "{pipes:?}"
+        );
+        assert!(!coop_schemes(" zenoh/transport_udpx").contains(&"udp"));
+    }
+
+    /// The schemes this build's zenoh crate carries are the ones it was built with. Turned red by
+    /// a demo key that no longer reaches the zenoh crate's link, or a word of `FEATURES` the
+    /// crate does not write for it.
+    #[cfg(feature = "engine-coop")]
+    #[test]
+    fn the_cooperative_schemes_of_this_build_are_its_links() {
+        let schemes = coop_schemes(wz::zenoh_family::zenoh::FEATURES);
+        assert_eq!(
+            schemes.contains(&"tls"),
+            cfg!(feature = "tls"),
+            "{schemes:?}"
+        );
+        assert_eq!(
+            schemes.contains(&"quic"),
+            cfg!(feature = "quic"),
+            "{schemes:?}"
+        );
+        assert_eq!(
+            schemes.contains(&"unixsock-stream"),
+            cfg!(all(feature = "unixsock", not(windows))),
+            "{schemes:?}"
+        );
+        assert_eq!(
+            schemes.contains(&"vsock"),
+            cfg!(all(feature = "vsock", target_os = "linux")),
+            "{schemes:?}"
         );
     }
 }

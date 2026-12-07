@@ -101,6 +101,10 @@ pub(crate) struct PicoSessionExt {
     /// set of links its set (`crate::link_table`).
     #[cfg(feature = "entity-link-table")]
     pub(crate) entity_links: crate::link_table::LinkTable,
+    /// What the session runs of its config's `zext/e2e`, whose supervisor
+    /// `zext_session_get_stream_supervisor` hands out; the engine holds it too, as its judge.
+    #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
+    pub(crate) e2e: Option<alloc::sync::Arc<crate::config_e2e::SessionE2e>>,
     /// Whether the session's advanced subscribers sweep the sources that went away, as its
     /// `advanced-source-retention` policy says ([`crate::advanced::sweeps_sources`]).
     #[cfg(feature = "advanced")]
@@ -258,6 +262,8 @@ impl PicoSessionExt {
             limits,
             #[cfg(feature = "entity-link-table")]
             entity_links: crate::link_table::LinkTable::EMPTY,
+            #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
+            e2e: None,
             #[cfg(feature = "advanced")]
             sweeps_sources,
             #[cfg(feature = "advanced")]
@@ -286,6 +292,16 @@ impl PicoSessionExt {
     #[cfg(feature = "entity-link-table")]
     pub(crate) fn with_entity_links(mut self, table: crate::link_table::LinkTable) -> Self {
         self.entity_links = table;
+        self
+    }
+
+    /// The same session, which runs `e2e` of its config's `zext/e2e`.
+    #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
+    pub(crate) fn with_e2e(
+        mut self,
+        e2e: Option<alloc::sync::Arc<crate::config_e2e::SessionE2e>>,
+    ) -> Self {
+        self.e2e = e2e;
         self
     }
 

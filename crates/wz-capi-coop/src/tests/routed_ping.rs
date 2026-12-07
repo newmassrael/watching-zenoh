@@ -29,7 +29,7 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::wire_id::ExprId;
 
-use super::{bare, open, CatchAll, Command, Engine, Router};
+use super::{bare, open, CatchAll, Command, Engine, Router, Stages};
 use crate::EngineHold;
 
 /// The key the client puts on.
@@ -158,6 +158,7 @@ fn declare(engine: &Engine) -> Ping {
 /// once. A put the engine refuses behind a send it found in flight is put again, as the program
 /// puts again one that failed. How many puts were so refused.
 fn rounds(told: Told, answers: Answers, count: usize) -> usize {
+    let stages = Stages::begin("rounds", "the router's start");
     let router = Router::start(CatchAll::None);
     match told {
         Told::Unasked => {}
@@ -167,9 +168,11 @@ fn rounds(told: Told, answers: Answers, count: usize) -> usize {
         #[cfg(feature = "liveliness-get")]
         Told::Answered => router.send(Command::MuteInterests),
     }
+    stages.enter("the open and the declarations");
     let engine = open(&router);
     let client = declare(&engine);
     SessionDrive::start_read_task(&*engine).expect("the session's read task starts");
+    stages.enter("the router hearing the Interest and the subscriber");
     within("the router to hear the Interest and the subscriber", || {
         router.seen(|s| s.interests > 0 && !s.subscribers.is_empty())
     });
@@ -191,11 +194,14 @@ fn rounds(told: Told, answers: Answers, count: usize) -> usize {
             client.ping,
         )),
     }
+    stages.enter("the publisher's write filter opening");
     within("the publisher's write filter to open", || {
         !engine.write_filter_active(client.filter)
     });
+    stages.enter("the rounds");
     let mut refused = 0;
     for round in 1..=count {
+        stages.at(round);
         loop {
             match engine.publish_filtered(client.filter, b"ping", bare()) {
                 FilteredPut::Sent(Ok(_)) => break,
@@ -233,6 +239,7 @@ fn rounds(told: Told, answers: Answers, count: usize) -> usize {
         count,
         "the router heard each round's put once"
     );
+    stages.enter("the close");
     SessionDrive::close(&*engine);
     refused
 }
