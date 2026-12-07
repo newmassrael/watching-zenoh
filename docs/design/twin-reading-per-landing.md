@@ -1,6 +1,7 @@
 # The twin read at every landed prefix
 
-Status: design, 2026-12-07, on `origin/main` `9e8d1920fc`, branch `twin-per-landing-1207`.
+Status: design, 2026-12-07, on `origin/main` `9e8d1920fc`, branch `twin-per-landing-1207`;
+D1 to D5 decided by the coordinator the same day (section 5).
 Nothing here was built or measured by this note; a figure is cited where it lies, and one no
 reading holds is named an estimate. It implements `api-one-body-per-job.md` section 5.1, rules 1,
 3, 4 and 5 for the case `pico-api-coop-nostd` (the twin).
@@ -66,8 +67,9 @@ again) and fails on:
 - what makes the reading no figure: a build or reference that cannot be read, unclassified or
   unattributed bytes over the ledger's limits, a frames record that cannot be written (the
   findings `run_case` already has);
-- a job, a family or `other` over its ceiling in the tree (`grade_jobs`), and the total, the sum of
-  the jobs, over the sum of their ceilings.
+- a job, a family or `other` over its ceiling in the tree (`grade_jobs`). The total, the sum of
+  the jobs, is printed beside the sum of their ceilings and not graded on its own: every job under
+  its ceiling keeps it under that sum.
 
 It does not grade the case's area rows: those carry the area ratchet's tolerance and stay C1cs's.
 It prints the explain tables (rule 1 reads by `--explain`), so the log of two consecutive prefixes
@@ -75,8 +77,8 @@ names the modules that moved, and one machine line:
 
     size-ledger-landing: {"case": ..., "library_sha256": ..., "total": N, "jobs": {...}}
 
-which the sheriff reads (3.3). The log is kept by the receipt store by its SHA-256, so the line
-needs no artifact channel bx does not have.
+which the sheriff reads (3.3). bx keeps a passing unit's log with its verdict and hands it back to
+`bx --checks --show-passing` (bx RFC 0020), so the line needs no artifact channel bx does not have.
 
 Its entry in `scripts/lib/lanes.toml`: `class = "D"` (as C1cs: a release build under the pinned
 toolchain, the reference from the submodule), `tier = "postsubmit"`, `packages =
@@ -111,10 +113,12 @@ After `postsubmit.sh` closes a tip at which `C1tw` passed and read a job under i
 sheriff's clone (`wz.postsubmit-sheriff`, as for the red rows) writes the lower ceilings and lands
 them:
 
-- `postsubmit.py ceilings --head <tip> --write deploy/size_ledger.json`: reads the
-  `size-ledger-landing` line from the log of the `C1tw` receipt at the tip's digest and writes, per
-  key, the lower of the tree's ceiling and the reading (`size_ledger_gate.lowered`, the one rule
-  `grade_jobs` prints), with the tip's date; a clone that is not the sheriff's writes nothing.
+- `postsubmit.sh` asks bx for the passing `C1tw` unit's kept log at the tip
+  (`bx --checks ci --show-passing` over that one unit, which runs nothing when bx holds its pass);
+- `postsubmit.py ceilings --head <tip> --log <it> --write deploy/size_ledger.json` reads the
+  `size-ledger-landing` line from it and writes, per key, the lower of the tree's ceiling and the
+  reading (`size_ledger_gate.lowered`, the one rule `grade_jobs` prints), with the reading's date; a
+  clone that is not the sheriff's, or a tip at which `C1tw` did not pass, writes nothing.
 - `postsubmit.sh` commits it with the red rows of the same tip (one commit, one landing) through
   `scripts/land.sh`.
 - Gate 0t holds no landing that changes `deploy/red-lanes.json` alone; it is widened to a landing
@@ -136,11 +140,16 @@ records a change of the twin's profile with both sides' bytes. Both raise a ceil
 3a, beside `Repays:`):
 
 - `Size-Move: <case> <from> -> <to> <bytes>`: the change raises `<to>` by at most `<bytes>` and
-  lowers `<from>` by at least `<bytes>`, both keys of `<case>`'s ceilings, families of one job
-  moving with their job;
-- `Size-Profile: <case> <why>`: the change raises `<case>`'s ceilings to a reading under a new
-  profile; it must change a file the case's build reads its profile from, and the commit's body
-  states both sides' bytes (rule 5).
+  lowers `<from>` by at least `<bytes>`, both keys of `<case>`'s ceilings; a family's bytes are its
+  job's too, so a move out of `doors/payload` lowers `doors` as well, unless it goes to another
+  family of `doors`;
+- `Size-Profile: <case>`: the change raises `<case>`'s ceilings to a reading under a new profile;
+  it must change a file the case's features are read from (its registered profile and the preset
+  its `base` line names, `profile_paths`), and the commit's body states both sides' bytes
+  (rule 5);
+- `Size-Rebase: <case>`: section 3.7.
+
+The commit-msg hook takes the three in the trailer paragraph, as it takes `Repays:`.
 
 `raised_ceilings` reads the trailers of the commits between the base and the tip, and refuses a
 raise no trailer accounts for, a trailer whose keys are no ceilings, and a move whose two keys do not
@@ -149,10 +158,9 @@ the usual place of a move is the repay round of a red `C1tw`: its reading names 
 and its commit carries `Repays: C1tw` and the `Size-Move` that accounts for them.
 
 The check of the trailers against the ledger needs no build. It runs where a ceiling can move:
-in `--check` and `--landing` (after the landing), and as a static mode
-`size_ledger_gate.py --ceilings BASE..HEAD` that the landing judge can run in milliseconds (a new
-gate of the pre-push hook, beside 0t), so a raise no trailer accounts for is refused before it
-lands rather than read red after.
+in `--check` (after the landing), and as a static mode
+`size_ledger_gate.py --ceilings BASE..HEAD` that the landing judge runs (pre-push gate 0s, beside
+0t, D4), so a raise no trailer accounts for is refused before it lands rather than read red after.
 
 ### 3.5 Per landed prefix, and what holds the queue
 
@@ -178,14 +186,24 @@ as `wz-size-ledger` in `.gitattributes`, as the other row tables are:
 - each ceiling key merges by itself: a key one side changed takes that side; a key both sides lowered
   takes the lower; a key both sides changed otherwise refuses, which returns the item as a conflict.
 
-### 3.7 Once: the twin's ceilings start at a reading
+### 3.7 Two numbers per job: the target, and the ratchet that starts once at a reading
 
-The twin's ceilings of 2026-11-30 are under reading O in at least six jobs (section 1), so `C1tw`
-would be red at its first tip, and its row would close the queue to nearly every landing. Before
-the lane is declared, the ceilings are set to the reading of `--landing` at the tip it is declared
-on: lowered where that reading is under them, raised where it is over. The raise is a
-`Size-Profile`-like exception that names no profile, so it is a decision (section 5, D3), and it
-carries its own trailer, `Size-Rebase: pico-api-coop-nostd <why>`, accepted once.
+Each job of the twin has two numbers (D3):
+
+- the **target**, zenoh-pico's bytes for the job (`api-one-body-per-job.md` section 1, reading O),
+  in the case's `targets`. It does not move with wz's readings, and it is never graded: a job
+  whose ratchet reaches it prints `met`, and its steps are done. The doors families keep the
+  targets `edge-parity.md` gave them.
+- the **ratchet**, `wz_at_most`, which only moves down to each reading (3.3), up only by the
+  trailers of 3.4.
+
+The twin's ratchet of 2026-11-30 is under reading O in at least six jobs (section 1), so `C1tw`
+would be red at its first tip, and its row would close the queue to nearly every landing. Once,
+before the lane counts, the ratchet is set to the reading of `--landing` at the tip it is declared
+on: lowered where that reading is under it, raised where it is over. The commit carries
+`Size-Rebase: pico-api-coop-nostd` and writes the case's `rebase` record in the ledger (`date`,
+the `tip` read and `why`); `raised_ceilings` takes a rebase only for a case whose ceilings at the
+change's base hold no such record, so it is taken once. The targets are untouched by it.
 
 ## 4. Steps
 
@@ -196,14 +214,17 @@ carries its own trailer, `Size-Rebase: pico-api-coop-nostd <why>`, accepted once
 | S3 | `--merge` and its declarations | `size_ledger_gate.py`, `bx.toml`, `.gitattributes` |
 | S4 | the lane `C1tw` | `scripts/run-ci.sh`, `scripts/lib/lanes.toml` |
 | S5 | the sheriff's `ceilings` step, gate 0t's widening | `scripts/lib/postsubmit.py`, `scripts/postsubmit.sh`, `scripts/lib/red_lanes.py` |
-| S6 | the landing judge's ceiling gate | `.githooks/pre-push` (if D4 says so) |
-| S7 | the twin's ceilings set to a reading | `deploy/size_ledger.json`, by the main session from a run of S1 |
+| S6 | the landing judge's ceiling gate 0s | `.githooks/pre-push`, `scripts/lib/hook_default_region_gate.py` and its port |
+| S7 | the twin's ratchet set to a reading, the targets of section 1 | `deploy/size_ledger.json`: the targets on this branch, the ratchet by the main session from a run of S1 |
 
 Each step carries its selftest cases in `--selftest` of the module it changes. S7 needs a build of
 the twin, which this lane does not run: it is the main session's, from `bash scripts/run-ci.sh
 --layer C1tw` (or `--landing` alone) in the fleet, after S1 to S5 landed.
 
-## 5. Decisions asked
+## 5. Decisions (asked, then decided by the coordinator on 2026-12-07)
+
+All five were approved; D3 with the split of section 3.7 (target and ratchet), D4 with the gate in
+the landing judge.
 
 - **D1.** The reading runs after the landing, as the postsubmit lane `C1tw`, not in `[land]`
   (section 2). Recommended.
