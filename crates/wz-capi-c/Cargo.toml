@@ -104,8 +104,6 @@ default = [
     "queryable",
     "liveliness",
     "liveliness-get",
-    "advanced",
-    "group",
     "gossip",
     "transport_tls",
     "transport_quic",
@@ -114,8 +112,6 @@ default = [
     "transport_unixsock-stream",
     "transport_multilink",
     "auth_pubkey",
-    "e2e-sender",
-    "config-verdict",
     "transport_compression",
     "auth_usrpwd",
     "interceptors",
@@ -123,9 +119,6 @@ default = [
     # The router data plane behind a session: zenoh-c opens a router as one by default, so the
     # default build does (`deploy/wz-config.toml`, `router-node`).
     "router-node",
-    # wz's periodic gets of an advanced subscriber, one job from its declaration; off in the
-    # zenoh-c preset (`deploy/wz-config.toml`, `advanced-periodic-at-declare`).
-    "advanced-periodic-at-declare",
     # The scout's ask socket on the family wildcard where the host lists no multicast interface,
     # as zenoh-c's `z_scout` asks (`deploy/wz-config.toml`, `scout-wildcard-ask`).
     "scout-wildcard-ask",
@@ -341,6 +334,8 @@ advanced = [
     "dep:wz-ext-pubsub",
     "wz-ext-pubsub/engine-host",
     "wz-ext-pubsub/advanced-publisher",
+    # The publisher's `@adv` entities, declared on the session's engine by the one host of them.
+    "wz-ext-pubsub/publisher-host",
     # The contract this door hands, zenoh's.
     "wz-ext-pubsub/contract-zenoh",
     # The periodic jobs this door hands without `advanced-periodic-at-declare`, one for each
@@ -402,7 +397,9 @@ multicast-transport = [
 # run it, so it selects neither: on the tokio engine the node is `wz-capi-core`'s `router-node`,
 # whose handle answers an operation it does not carry yet `Z_EUNAVAILABLE`; on the cooperative
 # one (`os-host`) the session itself routes between its faces (`wz-capi-coop`'s `router`), and
-# a plan that asks its router for what it does not carry yet is refused with `Z_EINVAL`.
+# a plan that asks its router for what it does not carry yet is refused with `Z_EINVAL`. The
+# reader of `gateway/south` (`wz-open-plan`'s `routing-router-hat`) is the node's on either
+# engine, so the partition reaches the plan whichever engine runs the node.
 router-node = [
     "peer",
     "multicast-transport",
@@ -410,6 +407,7 @@ router-node = [
     "queryable",
     "liveliness",
     "liveliness-get",
+    "wz-open-plan/routing-router-hat",
     "wz-capi-core?/router-node",
     "wz-capi-coop?/router",
 ]
@@ -718,8 +716,9 @@ wz-capi-core = { path = "../wz-capi-core", optional = true, default-features = f
 # the doors of `src/lifecycle.rs`. Already in the graph through `wz-capi-core`; named here because
 # those doors are this crate's own and use it directly. The statements of a publish its doors make
 # (`statement`: a set of links, a retry, the all-or-none form) are `publish-statements`, which
-# `wz-capi-core`'s runtime already turns on.
-wz-session-core = { path = "../wz-session-core", default-features = false, features = ["publish-statements"] }
+# `wz-capi-core`'s runtime already turns on. `original-zenoh-c` in every build: a session of
+# this ABI opens at zenoh-c's own value of each policy the build states nothing of.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["publish-statements", "original-zenoh-c"] }
 # The engine's port and the advanced plane's rules, for the advanced subscriber's host
 # (`advanced`), and for the counts a cancellation token
 # and a get's registration on it are shared by (`lodge::Strong`). Already in the graph through

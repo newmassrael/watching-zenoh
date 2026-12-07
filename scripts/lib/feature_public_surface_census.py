@@ -753,6 +753,7 @@ FAMILY_GRADED: dict[str, frozenset[str]] = {
     "zenoh-shm": frozenset({"test"}),
     "zenoh-util": frozenset({"test"}),
     "zenoh": frozenset({"internal", "plugins", "shared-memory", "unstable"}),
+    "zenoh-ext": frozenset({"internal", "unstable"}),
 }
 
 # The features of a family member that are wz's OWN additions, the other half of such a row.
@@ -767,9 +768,11 @@ FAMILY_GRADED: dict[str, frozenset[str]] = {
 # not only compiled. Each is a default-off switch of the policy catalogue, stated through
 # the Rust API of the crate; the policy decides what a build does with a statement. One is the
 # door of the open's own layer of policies (`open-policies`), whose statements the build's
-# domains decide in the same way. One is no policy's door: `program-driver`, the open that hands
-# its session to a driver of the program's, which the cooperative engine alone carries and a
-# build that runs the tokio engine refuses by name.
+# domains decide in the same way. `advanced-host` is no policy's door: it is what the ecosystem
+# crate `zenoh-ext` hosts its advanced entities through (`internal::advanced_host`), the engine a
+# session runs on and its node clock, which upstream's `zenoh-ext` reaches by paths of its own.
+# Nor is `program-driver`, the open that hands its session to a driver of the program's, which
+# the cooperative engine alone carries and a build that runs the tokio engine refuses by name.
 #
 # A row covered half by `FAMILY_GRADED` and half by this table is covered ENTIRELY: the row is
 # exactly the union, so neither predicate leaves a feature excused by prose.
@@ -777,6 +780,7 @@ WZ_EXTENSION: dict[str, frozenset[str]] = {
     "zenoh": frozenset(
         {
             "admission-retry",
+            "advanced-host",
             "atomic-publish",
             "link-restriction",
             "open-policies",

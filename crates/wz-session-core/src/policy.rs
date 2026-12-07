@@ -714,4 +714,50 @@ mod tests {
             P::DEFAULT
         }
     }
+
+    /// A build that serves the ABI standing in for an original (`original-<original>`) holds that
+    /// original's own value of each policy it gives one, and opens its sessions at it, where the
+    /// build states neither the policy nor the value's allowance, though its domains keep only the
+    /// defaults: the leg with those features and `WZ_POLICY_DOMAINS=defaults` reads it where nothing
+    /// else holds the value, a carried policy where the build carries it. Turned red by a domain
+    /// that leaves the kept value out (`Domain::keeping`): a build of the pico ABI that keeps only
+    /// its defaults would open at zenoh's `off` and `stateless`, not zenoh-pico's `on` and `fixed`.
+    #[test]
+    fn a_build_that_serves_an_original_holds_its_own_values_in_a_domain_of_the_defaults() {
+        let pico = Original::ZenohPico;
+        if cfg!(feature = "original-zenoh-pico") {
+            if !TxExpiryKeepsSession::STATED && !TxExpiryKeepsSession::own_allowance_stated(pico) {
+                assert!(TxExpiryKeepsSession::DOMAIN.contains(TxExpiryKeepsSession::On));
+                assert!(SessionPolicy::of_original(pico).tx_expiry_keeps_session());
+            }
+            if !HandshakeCookie::STATED && !HandshakeCookie::own_allowance_stated(pico) {
+                assert!(HandshakeCookie::DOMAIN.contains(HandshakeCookie::Fixed));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).handshake_cookie(),
+                    HandshakeCookie::Fixed
+                );
+            }
+        }
+        for (original, serves) in [
+            (Original::ZenohC, cfg!(feature = "original-zenoh-c")),
+            (Original::Zenoh, cfg!(feature = "original-zenoh")),
+        ] {
+            if serves
+                && cfg!(feature = "carries-local-subscriber")
+                && !LocalSubscriber::STATED
+                && !LocalSubscriber::own_allowance_stated(original)
+            {
+                assert!(
+                    LocalSubscriber::DOMAIN.contains(LocalSubscriber::On),
+                    "{}",
+                    original.id()
+                );
+                assert!(
+                    SessionPolicy::of_original(original).local_subscriber(),
+                    "{}",
+                    original.id()
+                );
+            }
+        }
+    }
 }

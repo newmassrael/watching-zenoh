@@ -11663,10 +11663,11 @@ layer_c1pc_capi_pico_engines() {
     # policies keep their defaults alone (`WZ_POLICY_DOMAINS=defaults`) and whose tables are fixed
     # (`wz-session-core/bounded-heapless`), where each reads its refusal. That build
     # changes what every test selecting a policy value reads, so only these five run, in a target
-    # directory of their own.
+    # directory of their own. Their doors are extensions a build names (`config-limits`,
+    # `config-policy`, `device-requires`), off in the default build as in zenoh-pico's own.
     _runci_guarded_test "C1pc wz-capi-pico, what a build refuses" 5 \
         env WZ_POLICY_DOMAINS=defaults cargo test -p wz-capi-pico \
-        --lib --features wz-session-core/bounded-heapless \
+        --lib --features wz-session-core/bounded-heapless,config-limits,config-policy,device-requires \
         --target-dir "$WZ_ARTIFACTS/crates/target/policy-defaults" -- \
         a_count_past_the_builds_value_is_refused \
         the_open_resolves_the_snapshots_the_record_of_origins_resolves \
@@ -13485,9 +13486,10 @@ layer_c1ch_capi_c_config_surface() {
     # door behind a feature that no lane turned on would be graded by nothing. `identity-make` (the
     # identity a client makes, off by default for its size) is one more such door, and so are the
     # lifecycle doors (`lifecycle-doors`), the statement doors (`switch-doors`), the segment
-    # sender (`segment-sender`), the offloaded subscriber (`rx-callback-offload`) and the time
-    # base a program supplies (`time-base`).
-    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base"
+    # sender (`segment-sender`), the offloaded subscriber (`rx-callback-offload`), the time
+    # base a program supplies (`time-base`), and the end-to-end sender, config verdict and group
+    # doors (`e2e-sender`, `config-verdict`, `group`), off by default as in zenoh-c's own build.
+    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group"
     # A leg ledger (open-debt item 938): the two gates read different builds,
     # so a red debug build does not hide what the release pin says, and each
     # build is a function defined here so the lane's text stays the lane's.
@@ -20239,7 +20241,7 @@ layer_epico_library_oracles() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         || return 1
     wz_test_args wz-integration-tests pico_abi_symbol_census
-    _runci_guarded_test "Epico ABI symbol census" 4 \
+    _runci_guarded_test "Epico ABI symbol census" 6 \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         || return 1
@@ -28014,9 +28016,10 @@ _runci_build_capi_c_for_oracle() {
     # of the doors (`c_observation_plane_consumer.c`) links the very library the arm selected.
     # `identity-make`, `lifecycle-doors` and `switch-doors` likewise: their C consumers
     # (`c_identity_consumer.c`, `c_lifecycle_consumer.c`, `c_switch_doors_consumer.c`) link this
-    # library. `segment-sender`, `rx-callback-offload` and `time-base` are in the plane for the
-    # same reason, so their doors are in the library the arm graded.
-    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base"
+    # library. `segment-sender`, `rx-callback-offload`, `time-base`, `e2e-sender`,
+    # `config-verdict` and `group` are in the plane for the same reason, so their doors are in the
+    # library the arm graded.
+    local plane="clock-source,event-ring,supervision,resource-snapshot,identity-make,lifecycle-doors,switch-doors,segment-sender,rx-callback-offload,time-base,e2e-sender,config-verdict,group"
     if [[ "$engine" == coop ]]; then
         engine_args="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
         echo "  Layer $lane: the drop-in on the cooperative engine ($engine_args)"
@@ -29809,6 +29812,11 @@ layer_e18_zenoh_family_conformance() {
     _runci_guarded_test "Layer E18 (differential, zenoh ext body extent)" 4 \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
         --test zenoh_ext_body_extent || return 1
+    # zenoh-ext's serialization: the bytes both crates write for the same values, the lengths
+    # `internal` exposes, each crate reading the other's bytes, and the payloads both refuse.
+    _runci_guarded_test "Layer E18 (differential, zenoh-ext serialization)" 5 \
+        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
+        --test zenoh_ext_serialization || return 1
     # A batch of several transport messages (Frames of both reliabilities, a KeepAlive behind a
     # Frame), written by upstream's codec: the observer's reader and the participant's read the
     # same messages, in the same Frames and order, as upstream's reader. Two tests, one a reader.

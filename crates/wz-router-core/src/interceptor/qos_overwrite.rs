@@ -502,8 +502,13 @@ mod tests {
     #[test]
     fn nothing_but_a_push_or_a_request_carries_a_qos_a_rule_may_set() {
         let declare = NetworkMessage::Declare(Box::new(
-            wz_session_core::declare_build::build_declare_queryable(0, 0, Some("a/q"))
-                .expect("build declare"),
+            wz_session_core::declare_build::build_declare_queryable(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                0,
+                0,
+                Some("a/q"),
+            )
+            .expect("build declare"),
         ));
         assert!(JudgedFacts::of_message(&declare, true).qos().is_none());
         assert!(clone_for_rewrite(&declare).is_none());

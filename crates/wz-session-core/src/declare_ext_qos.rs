@@ -3,7 +3,7 @@
 
 //! Declare-envelope `ext_qos` — the QoS class zenoh stamps on the Declare
 //! network message, and the SSOT for the one extension every
-//! `declare_build` envelope now carries.
+//! `declare_build` envelope of a `stamped` session carries.
 //!
 //! zenoh types the field as `pub type QoS = zextz64!(0x1, false)`
 //! (`commons/zenoh-protocol/src/network/declare.rs:67`) — extension id `0x1`,
@@ -25,21 +25,28 @@
 //! than by `path:line` on purpose: they were counted in `49c8a53`, which is no
 //! longer the pin, and `p2p_peer` is not a directory 1.10.0 has — a path written
 //! here would look like a claim about the pinned tree and could never resolve
-//! against it.) wz stamps `DECLARE` on every
+//! against it.) A `stamped` session stamps `DECLARE` on every
 //! envelope: it is upstream's rule, the three outliers read as upstream drift
 //! against itself rather than a second class, and a Declare that says
 //! "Control priority, do not drop" is the one that survives a congested link.
 //!
-//! ## Why this is a gap and not a divergence
+//! ## Two forms, one policy
 //!
 //! zenoh-pico does NOT write this ext: `_z_n_msg_make_declare` sets
 //! `_ext_qos = _Z_N_QOS_DEFAULT` unconditionally
 //! (`vendor/zenoh-pico/src/protocol/definitions/network.c:178`), so its encoder's
-//! `has_qos_ext` gate (`src/protocol/codec/network.c:390`) is never taken. wz's
-//! previous `extensions: None` therefore matched pico exactly while diverging
-//! from zenoh — and pico's DECODER accepts the ext regardless
-//! (`_z_declare_decode_extensions`, `network.c:422-425`), so stamping it costs
-//! nothing on the pico leg and buys the zenoh one.
+//! `has_qos_ext` gate (`src/protocol/codec/network.c:390`) is never taken, and it
+//! sends every Declare blocking on its own side instead
+//! (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_send_declare`). Its DECODER
+//! accepts the ext regardless (`_z_declare_decode_extensions`, `network.c:422-425`).
+//!
+//! Each preset's bytes are its contract, so the session's `declare-qos-ext` policy
+//! ([`DeclareQosExt`]) picks the form: `stamped`, zenoh's, writes the ext on every
+//! Declare; `implied`, zenoh-pico's, writes none. wz takes a Declare's own send class
+//! from its chain ([`read_declare_qos`]), so the policy is read on both sides: a
+//! Declare without the ext reads as [`QOS_DECLARE`] under `implied`, which keeps the
+//! session's own Declares at Control and blocking as zenoh-pico keeps its, and as
+//! `QosLevel::DEFAULT` under `stamped`, as zenoh's decoder leaves it.
 //!
 //! ## Why the Interest arm lives in a module named for the Declare
 //!
@@ -96,6 +103,8 @@ use wz_codecs::ext_zint::ExtZint;
 #[cfg(feature = "alloc")]
 use crate::ext_nodeid;
 use crate::ext_nodeid::EXT_ENC_Z64;
+use crate::policy::DeclareQosExt;
+use crate::policy_binding::PolicyValue;
 use crate::qos::{CongestionControl, Priority};
 use crate::sample::QosLevel;
 
@@ -119,18 +128,61 @@ pub const QOS_EXT_HEADER: u8 = QOS_EXT_ID | EXT_ENC_Z64;
 pub const QOS_DECLARE: QosLevel =
     QosLevel::from_parts(Priority::Control, CongestionControl::Block, false);
 
-/// R311y801 — the Declare ENVELOPE header every Declare writer emits:
-/// `N_MID_DECLARE` with the `Z` chain bit, because every Declare carries the
-/// `ext_qos` extension of [`QOS_DECLARE`]. The bit and the chain are two halves of
-/// one fact, so they are named together here and the owned builders
-/// (`declare_build`) and the borrowed writers (`lent_control`) both read this one
-/// constant: a writer that set one without the other would emit a header promising
-/// extensions that are not there, which the peer reads as a truncated message
-/// rather than as a missing field. Here and not in `declare_build` because that
-/// module builds owned records and so needs the heap, while the writers do not.
+/// `form` as a writer or a reader of this build takes it: the build's one form where its
+/// domain allows one (the generated policy's own fold, `Bound::get`), so such a build is
+/// compiled for that form alone and keeps no branch for the other, whatever reaches it at run
+/// time; `form` itself where the domain allows both.
+pub(crate) const fn written_form(form: DeclareQosExt) -> DeclareQosExt {
+    DeclareForm::of(form).get()
+}
+
+/// The form of a session's Declares as a holder keeps it between calls: as a snapshot holds a
+/// policy's value (`policy_binding::Bound`), in no byte where the build's domain is one form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeclareForm(
+    crate::policy_binding::Bound<DeclareQosExt, { <DeclareQosExt as PolicyValue>::HELD }>,
+);
+
+impl DeclareForm {
+    /// `form`, read off a snapshot (`SessionPolicy::declare_qos_ext`), so inside the build's
+    /// domain; a build of one form keeps nothing and answers that form.
+    pub const fn of(form: DeclareQosExt) -> Self {
+        Self(crate::policy_binding::Bound::inside(form))
+    }
+
+    /// The form held: the build's one form where its domain allows one.
+    pub const fn get(self) -> DeclareQosExt {
+        self.0.get()
+    }
+}
+
+/// The Declare ENVELOPE header a writer of `form` emits: `N_MID_DECLARE`, with the `Z`
+/// chain bit exactly when `form` stamps the `ext_qos` of [`QOS_DECLARE`]. The bit and the
+/// chain are two halves of one fact, so they are named together here and the owned builders
+/// (`declare_build`) and the borrowed writers (`lent_control`) both read this one function: a
+/// writer that set one without the other would emit a header promising extensions that are not
+/// there, which the peer reads as a truncated message rather than as a missing field. Here and
+/// not in `declare_build` because that module builds owned records and so needs the heap,
+/// while the writers do not.
 #[cfg(feature = "codec-declare")]
-pub(crate) const DECLARE_ENVELOPE_HEADER: u8 =
-    wz_codecs::wire_const::N_MID_DECLARE | crate::ext_nodeid::MESSAGE_FLAG_Z;
+pub(crate) const fn declare_envelope_header(form: DeclareQosExt) -> u8 {
+    match written_form(form) {
+        DeclareQosExt::Stamped => {
+            wz_codecs::wire_const::N_MID_DECLARE | crate::ext_nodeid::MESSAGE_FLAG_Z
+        }
+        DeclareQosExt::Implied => wz_codecs::wire_const::N_MID_DECLARE,
+    }
+}
+
+/// The QoS a Declare that carries no `ext_qos` is read at by a session of `form`: what
+/// zenoh's decoder leaves under `stamped`, and under `implied` the declaration's QoS
+/// zenoh-pico sends its own Declares at, which is what a Declare of that form means.
+pub const fn unstamped_declare_qos(form: DeclareQosExt) -> QosLevel {
+    match written_form(form) {
+        DeclareQosExt::Stamped => QosLevel::DEFAULT,
+        DeclareQosExt::Implied => QOS_DECLARE,
+    }
+}
 
 /// Build the `ext_qos` extension entry carrying `qos`. Terminal header (the
 /// caller's chain normalisation via `ext_nodeid::apply_chain_z_bits` sets the
@@ -145,10 +197,10 @@ pub fn qos_ext<S: ExtEntryStorage>(qos: QosLevel) -> ExtEntryOwned<S> {
 }
 
 /// The Declare envelope's extension chain as every
-/// `declare_build` builder emits it: exactly one entry,
-/// the `ext_qos` carrying [`QOS_DECLARE`]. The single place the "what does a
-/// freshly built Declare carry" question is answered, so a new builder cannot
-/// forget it by copying a stale literal.
+/// `declare_build` builder of `form` emits it: under `stamped` exactly one entry,
+/// the `ext_qos` carrying [`QOS_DECLARE`], and under `implied` none. The single place
+/// the "what does a freshly built Declare carry" question is answered, so a new builder
+/// cannot forget it by copying a stale literal.
 ///
 /// R311y802 — `#[inline(never)]` is load-bearing, and it is a FOOTPRINT
 /// decision rather than a style one. R311y801 shipped this function inlinable
@@ -174,8 +226,14 @@ pub fn declare_envelope_extensions<
     L: sce_forge_runtime::codec::FromEntries<ExtEntryOwned>,
     const MAX: usize,
     const MIN: usize,
->() -> Bounded<L, MAX, MIN> {
-    crate::held_list::one_entry(qos_ext(QOS_DECLARE))
+>(
+    form: DeclareQosExt,
+) -> Maybe<Bounded<L, MAX, MIN>> {
+    match written_form(form) {
+        DeclareQosExt::Stamped => Some(crate::held_list::one_entry(qos_ext(QOS_DECLARE))),
+        DeclareQosExt::Implied => None,
+    }
+    .into()
 }
 
 /// Read the `ext_qos` out of a message's extension chain. `QosLevel::DEFAULT`
@@ -273,12 +331,34 @@ pub fn set_interest_qos(interest: &mut InterestOwned, qos: QosLevel) -> Result<(
     set_qos_chain(&mut interest.extensions, &mut interest.header, qos)
 }
 
-/// Read a Declare's `ext_qos`. Absent means `QosLevel::DEFAULT` — the state
-/// every Declare wz emitted before R311y801, and every Declare a pico peer
-/// emits at all.
+/// Read a Declare's `ext_qos` as a session of `form` reads it: the value its chain
+/// carries, or [`unstamped_declare_qos`] when it carries none, as every Declare an
+/// `implied` writer (a zenoh-pico peer, or a session of that form) emits.
 #[cfg(all(feature = "alloc", feature = "codec-declare"))]
-pub fn read_declare_qos(declare: &DeclareOwned) -> QosLevel {
+pub fn read_declare_qos(declare: &DeclareOwned, form: DeclareQosExt) -> QosLevel {
+    use crate::held_list::HeldList;
+    read_declare_qos_in(declare.extensions.entries(), form)
+}
+
+/// The QoS a Declare's chain carries, the default where it carries none, as upstream's decoder
+/// leaves it and its stats read it: the band a received Declare is counted under. Not the class
+/// a session of the `implied` form takes a Declare at, which is [`read_declare_qos`].
+#[cfg(all(feature = "alloc", feature = "codec-declare"))]
+pub fn carried_declare_qos(declare: &DeclareOwned) -> QosLevel {
     read_qos_chain(&declare.extensions)
+}
+
+/// [`read_declare_qos`] over any chain a reader can ask, the owned one or one read where
+/// its message lies.
+#[cfg(all(feature = "alloc", feature = "codec-declare"))]
+pub(crate) fn read_declare_qos_in<E: crate::ext_view::ExtEntryView>(
+    exts: Option<&[E]>,
+    form: DeclareQosExt,
+) -> QosLevel {
+    exts.and_then(|exts| ext_nodeid::read_z64_of(exts, QOS_EXT_HEADER))
+        .map_or(unstamped_declare_qos(form), |raw| {
+            QosLevel::from_raw(raw as u8)
+        })
 }
 
 /// Set a Declare's `ext_qos` (`QosLevel::DEFAULT` REMOVES it).
@@ -578,8 +658,8 @@ mod tests {
 
     #[test]
     fn a_built_declare_carries_the_declare_qos() {
-        let d = build_declare_kexpr(3, "demo/example").expect("build");
-        assert_eq!(read_declare_qos(&d), QOS_DECLARE);
+        let d = build_declare_kexpr(DeclareQosExt::Stamped, 3, "demo/example").expect("build");
+        assert_eq!(read_declare_qos(&d, DeclareQosExt::Stamped), QOS_DECLARE);
         assert_eq!(
             d.header & MESSAGE_FLAG_Z,
             MESSAGE_FLAG_Z,
@@ -587,28 +667,96 @@ mod tests {
         );
     }
 
+    /// A session of the `implied` form builds a Declare with no `ext_qos` and no `Z` bit, as
+    /// zenoh-pico writes one, and reads a Declare that carries none at the declare QoS, where a
+    /// `stamped` session reads it at the default as zenoh does; a stamped Declare reads the same
+    /// in both forms, and what the wire carries (`carried_declare_qos`) is the default. A build
+    /// whose domain holds only `stamped` stamps whatever form it is asked. Turned red by a reader
+    /// that ignores the form (`read_declare_qos_in`) or a builder that stamps under `implied`.
+    #[test]
+    fn an_unstamped_declare_is_read_by_the_sessions_form() {
+        let stamped = build_declare_kexpr(DeclareQosExt::Stamped, 3, "demo/k").expect("build");
+        let implied = build_declare_kexpr(DeclareQosExt::Implied, 3, "demo/k").expect("build");
+        assert_eq!(
+            read_declare_qos(&stamped, DeclareQosExt::Implied),
+            QOS_DECLARE
+        );
+        assert_eq!(
+            read_declare_qos(&stamped, DeclareQosExt::Stamped),
+            QOS_DECLARE
+        );
+        if !<DeclareQosExt as PolicyValue>::DOMAIN.contains(DeclareQosExt::Implied) {
+            assert_eq!(implied.header, stamped.header, "folded to the one form");
+            assert_eq!(
+                read_declare_qos(&implied, DeclareQosExt::Implied),
+                QOS_DECLARE
+            );
+            return;
+        }
+        assert_eq!(implied.header, wz_codecs::wire_const::N_MID_DECLARE);
+        assert_eq!(implied.header & MESSAGE_FLAG_Z, 0, "no chain to flag");
+        assert!(implied.extensions.is_none(), "no ext_qos under implied");
+        assert_eq!(
+            read_declare_qos(&implied, DeclareQosExt::Implied),
+            QOS_DECLARE
+        );
+        assert_eq!(
+            read_declare_qos(&implied, DeclareQosExt::Stamped),
+            QosLevel::DEFAULT
+        );
+        assert_eq!(carried_declare_qos(&implied), QosLevel::DEFAULT);
+        assert_eq!(carried_declare_qos(&stamped), QOS_DECLARE);
+    }
+
+    /// A session of an ABI that stands in for zenoh-pico opens at the `implied` form where the
+    /// build's domain holds it and the environment states no form, and one that stands in for
+    /// zenoh or zenoh-c at the build default. Turned red by an original value of
+    /// `declare-qos-ext` other than `implied` for zenoh-pico (`deploy/wz-config.toml`).
+    #[test]
+    fn a_pico_session_opens_at_the_implied_form() {
+        use crate::policy::{Original, SessionPolicy};
+        let pico = SessionPolicy::of_original(Original::ZenohPico).declare_qos_ext();
+        if !DeclareQosExt::STATED
+            && <DeclareQosExt as PolicyValue>::DOMAIN.contains(DeclareQosExt::Implied)
+        {
+            assert_eq!(pico, DeclareQosExt::Implied);
+        } else {
+            assert_eq!(pico, <DeclareQosExt as PolicyValue>::DEFAULT);
+        }
+        for original in [Original::Zenoh, Original::ZenohC] {
+            assert_eq!(
+                SessionPolicy::of_original(original).declare_qos_ext(),
+                <DeclareQosExt as PolicyValue>::DEFAULT
+            );
+        }
+    }
+
     #[test]
     fn setting_the_default_removes_the_ext_and_clears_the_header_bit() {
-        let mut d = build_declare_kexpr(3, "demo/example").expect("build");
+        let mut d = build_declare_kexpr(DeclareQosExt::Stamped, 3, "demo/example").expect("build");
         set_declare_qos(&mut d, QosLevel::DEFAULT).unwrap();
         assert!(d.extensions.is_none(), "omit-on-DEFAULT drops the sole ext");
         assert_eq!(d.header & MESSAGE_FLAG_Z, 0);
         // Reading it back still answers DEFAULT — the encode gate and the read
         // are two halves of the same convention.
-        assert_eq!(read_declare_qos(&d), QosLevel::DEFAULT);
+        assert_eq!(
+            read_declare_qos(&d, DeclareQosExt::Stamped),
+            QosLevel::DEFAULT
+        );
     }
 
     /// The production chain order: qos is stamped by the builder, nodeid is
     /// appended by the forward seam, and zenoh writes them in that order.
     #[test]
     fn qos_precedes_nodeid_in_the_production_chain() {
-        let mut d = build_declare_subscriber(0, 0, Some("demo/sub")).expect("build");
+        let mut d = build_declare_subscriber(DeclareQosExt::Stamped, 0, 0, Some("demo/sub"))
+            .expect("build");
         set_declare_source(&mut d, 7).unwrap();
         let exts = d.extensions.as_option().expect("chain present");
         assert_eq!(exts.len(), 2);
         assert_eq!(exts[0].header, QOS_EXT_HEADER | EXT_FLAG_Z, "qos leads");
         assert_eq!(exts[1].header, 0x33, "nodeid terminates");
-        assert_eq!(read_declare_qos(&d), QOS_DECLARE);
+        assert_eq!(read_declare_qos(&d, DeclareQosExt::Stamped), QOS_DECLARE);
         assert_eq!(crate::declare_routing_context::read_declare_source(&d), 7);
     }
 
@@ -620,7 +768,7 @@ mod tests {
     fn declare_kexpr_with_qos_matches_the_zenoh_golden_bytes() {
         use wz_codecs_test_support::TestWire;
 
-        let d = build_declare_kexpr(3, "demo/example").expect("build");
+        let d = build_declare_kexpr(DeclareQosExt::Stamped, 3, "demo/example").expect("build");
         let mut expected = alloc::vec![
             0x9E, // Declare header: N_MID_DECLARE 0x1E | Z 0x80 (ext chain)
             0x21, // ext_qos header: id 0x01 | ENC_Z64 0x20 (terminal, no M)
@@ -643,13 +791,17 @@ mod tests {
         use wz_codecs::lent::Declare;
         use wz_codecs_test_support::TestWire;
 
-        let d = build_declare_subscriber(9, 0, Some("demo/sub")).expect("build");
+        let d = build_declare_subscriber(DeclareQosExt::Stamped, 9, 0, Some("demo/sub"))
+            .expect("build");
         let bytes = d.wire();
         let mut cursor = SceCursor::new(&bytes);
         let decoded = Declare::decode(&mut cursor)
             .and_then(|x| x.try_into_owned_in::<crate::transport_profile::TransportStorage>())
             .expect("decode declare");
-        assert_eq!(read_declare_qos(&decoded), QOS_DECLARE);
+        assert_eq!(
+            read_declare_qos(&decoded, DeclareQosExt::Stamped),
+            QOS_DECLARE
+        );
         assert!(matches!(
             decoded.body,
             wz_codecs::declare::DeclareOwnedVariant::CodecZenohDeclSubscriber(_)

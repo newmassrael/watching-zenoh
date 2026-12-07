@@ -206,6 +206,14 @@ UNRESOLVED_DECLARED: dict[tuple[str, str, str], str] = {
     ),
     (
         "arrow",
+        "crates/wz-integration-tests/src/lib.rs",
+        "zenoh_ext_example_binary->zenoh-ext",
+    ): (
+        "the subject is a resolver function and the arrow names the foreign class its name "
+        "carries (upstream's zenoh-ext), which shares its name with a package in this graph"
+    ),
+    (
+        "arrow",
         "crates/wz-integration-tests/tests/wz_router_routes_pico_interop.rs",
         "z_pub->wz",
     ): (

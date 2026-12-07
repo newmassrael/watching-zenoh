@@ -1316,7 +1316,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
             Command::AnswerSubscriberByAlias(interest, id, key) => {
                 let mut subscriber =
                     wz_session_core::declare_build::build_declare_subscriber_nonlocal(
-                        id, key, None,
+                        wz_session_core::policy::DeclareQosExt::Stamped,
+                        id,
+                        key,
+                        None,
                     )
                     .expect("a declaration naming an id");
                 // The Interest's id and the envelope's flag that says it is there go together.
@@ -1330,7 +1333,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 );
                 let _ = self.actions.send_network_message(
                     NetworkMessage::Declare(Box::new(
-                        wz_session_core::declare_build::build_declare_final_reply(interest),
+                        wz_session_core::declare_build::build_declare_final_reply(
+                            wz_session_core::policy::DeclareQosExt::Stamped,
+                            interest,
+                        ),
                     )),
                     true,
                     false,
@@ -1338,8 +1344,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self.actions.batch_stop();
             }
             Command::DeclareKeyexpr(id, key) => {
-                let declare = wz_session_core::declare_build::build_declare_kexpr(id, key)
-                    .expect("a declaration");
+                let declare = wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                    key,
+                )
+                .expect("a declaration");
                 let _ = self.actions.send_network_message(
                     NetworkMessage::Declare(Box::new(declare)),
                     true,
@@ -1359,8 +1369,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             .expect("a Push naming an id"),
                     ))
                 };
-                let declare = wz_session_core::declare_build::build_declare_kexpr(id, key)
-                    .expect("a declaration");
+                let declare = wz_session_core::declare_build::build_declare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                    key,
+                )
+                .expect("a declaration");
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_network_message(
                     NetworkMessage::Declare(Box::new(declare)),
@@ -1383,7 +1397,10 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             .expect("a Push naming an id"),
                     ))
                 };
-                let undeclare = wz_session_core::declare_build::build_undeclare_kexpr(id);
+                let undeclare = wz_session_core::declare_build::build_undeclare_kexpr(
+                    wz_session_core::policy::DeclareQosExt::Stamped,
+                    id,
+                );
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_network_message(aliased(), true, false);
                 let _ = self.actions.send_network_message(
@@ -4134,8 +4151,9 @@ fn a_start_given_no_thread_is_refused_and_a_later_start_runs_the_task() {
 /// and leaves no thread of the team running: the thread made already is stopped and joined, the
 /// session stays open, and a start once the system gives every thread runs the team. CONTROL: the
 /// start asked a second thread. Turned red by a team kept short, or a refusal that leaves the
-/// thread made already stepping the session.
-#[cfg(feature = "read-team")]
+/// thread made already stepping the session. Where the faces go to the pool's owners the task is
+/// its seat alone, and the pool's own refusal is the owners' tests' (`owners`).
+#[cfg(all(feature = "read-team", not(wz_owners)))]
 #[test]
 fn a_team_the_system_gives_too_few_threads_is_stopped_whole_and_refused() {
     use std::sync::atomic::{AtomicBool, Ordering};

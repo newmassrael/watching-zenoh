@@ -262,6 +262,7 @@ mod wz_vsock_acceptor_zenohd_interop;
 mod wz_ws_acceptor_zenohd_interop;
 mod wz_zenohd_storage_replication;
 mod zenoh_auth_body_foreign_witness;
+mod zenoh_c_abi_capability_doors;
 mod zenoh_c_abi_symbol_census;
 mod zenoh_c_advanced_publisher_declare_twice_and_diff;
 mod zenoh_c_bytes_to_string_twice_and_diff;

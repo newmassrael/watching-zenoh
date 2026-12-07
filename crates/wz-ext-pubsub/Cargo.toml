@@ -132,6 +132,20 @@ engine-host = [
     "wz-session-core/reply-source-info",
     "wz-session-core/ext-pubsub-serde-codec",
 ]
+# The publisher's `@adv` entities hosted on an engine's port (`advanced_publisher::host`): the
+# cache's queryable, the token and the beacon's job, over `SessionApi` alone, so every host that
+# holds a session's engine declares them with one body. Its cache lies on the heap, and its beacon is
+# the engine's periodic job.
+publisher-host = [
+    "advanced-publisher",
+    "cache-heap",
+    "ext-pubsub-sample-miss-detection",
+    "dep:wz-capi-port",
+    # The cache's queryable answers through a closure, and the beacon's job is one.
+    "wz-capi-port/shared-sinks",
+    "wz-capi-port/queryable",
+    "wz-capi-port/liveliness",
+]
 # zenoh-ext's group membership (`group`): the publish options of a group's events, which every
 # host of a group sends them with. The tokio runtime's `ext-pubsub-group-membership` forwards here.
 group-events = ["wz-session-core/ext-pubsub-group-membership"]
