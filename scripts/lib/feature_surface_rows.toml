@@ -1192,6 +1192,11 @@
 "off_axis zenoh-codec" = "a crate of the zenoh compatibility family: `shared-memory` is an arm of upstream's own public surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and holds it to (it adds the codec of a buffer that is sliced). Held to `FAMILY_GRADED` below rather than to this sentence"
 "off_axis zenoh-codec shared-memory" = ""
 
+# The ecosystem crate of the family, with features of its own.
+"off_axis zenoh-ext" = "the ecosystem crate of the zenoh compatibility family: `unstable` and `internal` are arms of upstream's own public surface that `scripts/lib/rust_api_surface.py` emits the wz crate with and holds it to (`unstable`, the advanced publisher and subscriber and what configures them, hosted on the session's engine; `internal`, the re-export of `VarInt` for the language bindings, read with its hidden items), `conformance/differential` enables both on both crates and a leg of the non-default tests gate runs the crate's tests with `unstable` on. Held to `FAMILY_GRADED` below rather than to this sentence"
+"off_axis zenoh-ext internal" = ""
+"off_axis zenoh-ext unstable" = ""
+
 # R3059 -- `transport-shm` gates `SharedSession::publish_shm_all` and
 # `publish_shm_aliased_all`, the model's shared-memory publish, which exists only where
 # the runtime's own `transport-shm` does. The row is PROSE and sits in `PROSE_ONLY`

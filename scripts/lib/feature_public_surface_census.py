@@ -732,6 +732,7 @@ FAMILY_GRADED: dict[str, frozenset[str]] = {
     "zenoh-shm": frozenset({"test"}),
     "zenoh-util": frozenset({"test"}),
     "zenoh": frozenset({"internal", "plugins", "shared-memory", "unstable"}),
+    "zenoh-ext": frozenset({"internal", "unstable"}),
 }
 
 # The features of a family member that are wz's OWN additions, the other half of such a row.
