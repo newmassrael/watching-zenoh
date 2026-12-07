@@ -1596,6 +1596,15 @@
 "wz-capi-coop:tests::redial_heap:::5d9aa174" = "wz-capi-coop|hook|tests::redial_heap::|"
 "wz-capi-coop:tests::redial_heap:::5d9aa174 link-settings" = ""
 
+# The router role over each link of the host a node listens on (`tests::router_links::`): a node
+# holds the two clients that dial it and routes a put between them, over `tcp/`, a
+# `unixsock-stream/` path, `udp/` (`udp-listen`) and `quic/`, streamed and of datagrams alone
+# (`quic-datagram`), each session stepped by its read task.
+"wz-capi-coop:tests::router_links:::5751e1c4" = "wz-capi-coop|hook|tests::router_links::|"
+"wz-capi-coop:tests::router_links:::5751e1c4 quic-datagram" = ""
+"wz-capi-coop:tests::router_links:::5751e1c4 router" = ""
+"wz-capi-coop:tests::router_links:::5751e1c4 udp-listen" = ""
+
 # The router role (`router`, which brings `listen` and `threads`): the engine's router over the
 # faces clients dial a hub on in the simulated world, with the program's session as its local
 # face (`tests::router_role::`): its puts and subscribers, and, with the planes each module is
