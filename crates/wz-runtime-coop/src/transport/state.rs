@@ -1035,8 +1035,8 @@ impl<T: TransportFaces> TransportState<T> {
         FaceStep { role, effects }
     }
 
-    /// End the handshake of the face at `at` that is over, and say why: the Close its peer sent,
-    /// its task's end, or its deadline. Its task is told to stop, and ends in the session's next
+    /// End the handshake of the face at `at` that is over, and say why: the Close this end staged
+    /// for it, its task's end, or its deadline. Its task is told to stop, and ends in the session's next
     /// pass of its tasks; the link is let go of then by the caller.
     pub fn end_handshake(&self, faces: &FaceRowsOf<T>, at: usize) -> Refusal {
         let why = Refusal::from(self.links.handshake_end(faces, at));

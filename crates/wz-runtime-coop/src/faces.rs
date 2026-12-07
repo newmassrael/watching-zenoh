@@ -101,7 +101,8 @@ pub trait FaceSession {
     /// The link ends: an established peer is told so.
     fn end(&self);
 
-    /// The reason of the Close the link's peer sent, once it sent one.
+    /// The reason this end staged for the link's Close, once it staged one
+    /// (`SessionLinkActions::close_reason`): a Close its peer sent stages none.
     fn close_reason(&self) -> Option<CloseReason>;
 
     /// Why the link's session ended, once it was told why (`SessionLinkActions::end_cause`). The
@@ -2294,9 +2295,11 @@ pub struct FaceRead {
 /// Why the handshake of a face ended ([`LinkSupervisor::handshake_end`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandshakeEnd {
-    /// The peer sent a Close, with this reason.
+    /// This end closed the link, with this reason. A Close its peer sent names none here: it
+    /// ends the link's task ([`Self::Ended`]).
     Closed(CloseReason),
-    /// The link's task ended with no Close.
+    /// The link's task ended, this end having staged no Close: a link lost, or one its peer
+    /// closed.
     Ended,
     /// The handshake was still under way when it was given up.
     NoAnswerInTime,
@@ -4226,8 +4229,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         Some(node)
     }
 
-    /// Why the handshake of the face at `at` ended: the Close its peer sent, its task's end, or
-    /// its deadline. A face that holds no link ended with it.
+    /// Why the handshake of the face at `at` ended: the Close this end staged for it, its task's
+    /// end, or its deadline. A face that holds no link ended with it.
     pub fn handshake_end<P: FacePlaces<F, N>>(&self, faces: &P, at: usize) -> HandshakeEnd {
         match faces.face(at).and_then(|face| face.link().wire()) {
             Some(wire) => match (wire.close_reason(), wire.finished()) {
@@ -9518,8 +9521,8 @@ mod tests {
         }
     }
 
-    /// A handshake that ended names the Close its peer sent, else the end of its task, else the
-    /// deadline it is given up at; ending the link's task is what makes it the second.
+    /// A handshake that ended names the Close this end staged, else the end of its task, else
+    /// the deadline it is given up at; ending the link's task is what makes it the second.
     #[test]
     fn a_handshake_end_names_the_close_the_task_end_or_the_deadline() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
