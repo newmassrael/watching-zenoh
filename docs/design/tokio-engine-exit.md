@@ -1082,7 +1082,8 @@ This is read off the cooperative `SessionApi` arm (`crates/wz-zenoh/src/api/sess
 `Engine::Coop`) and off the features that still reach `wz-capi-core`. `ENGINE_DOORS` in
 `crates/wz-zenoh/build.rs` holds no door that only the tokio engine carries. The default moves to
 `engine-coop` when every row but the router's is done. Rows are listed largest first. Each row
-lands alone.
+lands alone. A row added now takes a name, lowercase words joined by `-`, not the next number,
+which another lane takes in parallel (`scripts/lib/doc_rows.py`).
 
 | # | what | on the cooperative arm today | owner | state |
 |---|---|---|---|---|

@@ -2670,12 +2670,13 @@ kconfig = "WZ_CAP_LINK_ADMISSION"
 # accepts or dials is a peer of its own (`vendor/zenoh-pico/src/transport/peer.c` @
 # `z_result_t _z_transport_peer_unicast_add(`), so two of its peers that dial each other hold two
 # links. It changes which links a peer of the session keeps and is off in that preset all the same,
-# the preset's contract being zenoh-pico's. On in a c build that names nothing: zenoh holds one
-# transport to a node and refuses an inbound link past it (`io/zenoh-transport/src/unicast/manager.rs`
-# @ `self.init_existing_transport_unicast(`), and zenoh-c's session is zenoh's. A behaviour of the
+# the preset's contract being zenoh-pico's. zenoh holds one transport to a node and refuses an
+# inbound link past it (`io/zenoh-transport/src/unicast/manager.rs` @
+# `self.init_existing_transport_unicast(`), and zenoh-c's session is zenoh's. A behaviour of the
 # cooperative engine (wz-capi-coop's feature of the same name, over wz-runtime-coop's), decided in
 # each link's handshake and never on a message: the tokio engine's runtime admits its links
-# whatever is named.
+# whatever is named. On in a core and a c build that names nothing, as zenoh's and zenoh-c's
+# sessions hold one transport to a node.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 upstream_on = ["zenoh", "zenoh-c"]

@@ -161,8 +161,8 @@ unsafe fn crosses(from: &z_owned_session_t, to: &z_owned_session_t, key: &str) -
 #[test]
 fn a_peer_that_dials_two_ports_of_one_listener_holds_one_transport_to_it() {
     let ports = [
-        wz_runtime_tokio_test_support::free_port(),
-        wz_runtime_tokio_test_support::free_port(),
+        wz_host_test_support::free_port(),
+        wz_host_test_support::free_port(),
     ];
     // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
     unsafe {

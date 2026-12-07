@@ -79,6 +79,8 @@ void wz_ethif_remove_all(void);
 
 /* R2841 — a link's two ends: the routed source address, the bound port. */
 u32_t wz_lwip_route_src(u32_t dst);
+/* The name of the nth netif that holds an address, every netif's for 0. */
+int wz_lwip_netif_name_of(u32_t addr, u8_t nth, u8_t *name);
 u16_t wz_lwip_udp_local_port(const struct udp_pcb *pcb);
 
 /* ARCHITECTURE section 9.1 -- a pbuf whose memory is one transmit pool slot. The
