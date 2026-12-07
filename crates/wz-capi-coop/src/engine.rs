@@ -6442,6 +6442,8 @@ impl ReadTask {
     /// on the program's thread, or one its own driver makes, reads its faces alone.
     #[cfg(wz_owners)]
     fn gives_faces(&self, now: usize) -> bool {
+        #[cfg(not(feature = "driven-reader"))]
+        let _ = now;
         match self {
             Self::Own { .. } => true,
             Self::Armed { .. } | Self::Running { .. } => false,
