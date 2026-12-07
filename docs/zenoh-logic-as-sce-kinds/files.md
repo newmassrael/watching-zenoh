@@ -687,7 +687,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-platform/src/sync.rs` | S7 | |
 | `crates/wz-platform/src/tls_material.rs` | S7 | |
 | `crates/wz-plugin-abi/src/lib.rs` | S10 | |
-| `crates/wz-quic/src/conformance.rs` | excluded: test | The vectors of RFC 9001 appendix A as a check of whatever fills the crypto trait, reached only by `#[cfg(test)] mod conformance` (`lib.rs:21`). |
+| `crates/wz-quic/src/conformance.rs` | excluded: test | The vectors of RFC 9001 appendix A as a check of whatever fills the crypto trait, compiled under `cfg(any(test, feature = "conformance"))` (`lib.rs:21`); the feature's only consumer is a dev-dependency (`wz-tls-mbedtls`'s tests). |
 | `crates/wz-quic/src/crypto.rs` | S9 | |
 | `crates/wz-quic/src/keys.rs` | S9 | |
 | `crates/wz-quic/src/lib.rs` | S9 | |
@@ -1510,6 +1510,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-tls-mbedtls/src/ffi.rs` | S9 | |
 | `crates/wz-tls-mbedtls/src/lib.rs` | S9 | |
 | `crates/wz-tls-mbedtls/src/lock.rs` | S9 | |
+| `crates/wz-tls-mbedtls/src/quic.rs` | S9 | |
 | `crates/wz-tls-mbedtls/src/stream.rs` | S9 | |
 | `crates/wz-tls-mbedtls/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-tls-mbedtls/src/windows_entropy.rs` | excluded: test | Test-only: its one `mod` is under `cfg(all(test, windows, feature = "vendored"))` (`lib.rs:58`). |

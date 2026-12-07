@@ -6225,6 +6225,15 @@
 "wz-tls-mbedtls:*:9a3212b4 host-lock" = ""
 "wz-tls-mbedtls:*:9a3212b4 vendored" = ""
 
+# QUIC's packet protection over the library's PSA Crypto (`quic`): RFC 9001 appendix A, a
+# forged payload, the refused lengths, the key store given back (`tests::quic::`), and every
+# call refused before the library started (`tests/quic_before_start.rs`), which only that
+# feature compiles. The filter `quic` names both.
+"wz-tls-mbedtls:quic:8d8d19a5" = "wz-tls-mbedtls|hook|quic|"
+"wz-tls-mbedtls:quic:8d8d19a5 host-lock" = ""
+"wz-tls-mbedtls:quic:8d8d19a5 quic" = ""
+"wz-tls-mbedtls:quic:8d8d19a5 vendored" = ""
+
 # ES256 over the library's PSA Crypto (`es256`, decision D17): a signature `ring` made verifies
 # and any change does not, two echoes drawn differ, and an identity's signer signs under the key
 # of its zid (`tests::es256::`), which only that feature compiles. The build of the first row
