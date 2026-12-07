@@ -1083,7 +1083,7 @@ the step turns them on in the same commit series.
 
 ### 3.10 T4r, the socket keys of an endpoint and of a link kind on the cooperative engine
 
-A capability of T4, the row 21 of 1.2 and of 3.8. An endpoint's `#config` part states how the
+A capability of T4, the row 21 of 1.2 and the row 22 of 3.8. An endpoint's `#config` part states how the
 socket of its link is made, and a document states the same keys once for every link of a kind
 (`transport/link/tcp`, `transport/link/tls`). They are keys of the zenoh preset, read by upstream's
 own links, and only the tokio runtime acts on them, so the tokio engine cannot leave while a session
@@ -1228,7 +1228,7 @@ Kconfig switch over the same seam, added when one asks.
 | r1 | the grammar's reading of the two buffers; `parse_socket_options` reads through it | unit tests of the reading and of each refused value; the tokio locator tests unchanged |
 | r2 | the feature in the two runtimes: the reader's acceptance, the listener's endpoint, the stack's constant, the sizing dials on POSIX and on Windows | the reader's table with and without the feature (a key alone, both, with `prio`, a bad value, another key, another scheme, a dial's host, a listener); a dialled and an accepted socket's two sizes read back from the kernel against a socket set directly; the endpoint's over the layer; a dial that sizes nothing refusing the key |
 | r3 | the plan's field, `EngineCarries`, `key_state`; the tokio open's two `with_link_defaults` | the plan's tests per engine build; `config-key-effect-witnesses.tsv` unchanged |
-| r4 | `wz-zenoh`'s and `wz-capi-c`'s cooperative opens make their dials of the plan; the forwards; row 21 of 1.2 and of 3.8 closes | a session of each opened with an endpoint's keys, with the document's, and with both, its socket's sizes read from the kernel; a build without the feature refusing the endpoint |
+| r4 | `wz-zenoh`'s and `wz-capi-c`'s cooperative opens make their dials of the plan; the forwards; row 21 of 1.2 and row 22 of 3.8 close | a session of each opened with an endpoint's keys, with the document's, and with both, its socket's sizes read from the kernel; a build without the feature refusing the endpoint |
 
 **Left after r4**, each a row of the table above: the demo's cooperative run writing
 `--link-config` into its configuration, with the differential's cooperative leg (section 3, the list of what that run refuses);
