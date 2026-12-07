@@ -163,7 +163,7 @@ use wz_runtime_core::TimeSource;
 use wz_session_core::driver_loop::IterationEvent;
 #[cfg(not(feature = "reassembly"))]
 use wz_session_core::group_step::NoChains;
-use wz_session_core::group_step::{GroupHost, GroupStep, StepInput, StepParts};
+use wz_session_core::group_step::{GroupHost, GroupStep, OwnSends, StepInput, StepParts};
 use wz_session_core::link::LostCause;
 #[cfg(not(feature = "session-slot"))]
 use wz_session_core::multicast_dispatch::MulticastConfig;
@@ -1357,24 +1357,20 @@ where
     // The beacon advertises the numbers the transmit state handed its driver, on the lane of a
     // frame the driver holds that frame's own, so a member that reads it still takes the frame
     // when it leaves; it is written into an array on the stack, so it takes nothing from an
-    // allocator on either profile.
-    fn write_join<R: MulticastStatsRecorder + ?Sized>(
+    // allocator on either profile. The KeepAlive leaves through the transmit state too, which
+    // judges the tick by what left through it, the beacon among it.
+    fn write_own<R: MulticastStatsRecorder + ?Sized>(
         &mut self,
         link: &mut PumpLink<'_, T>,
-        _params: &MulticastParams,
-        _stats: &R,
-    ) {
-        self.tx.beacon(&mut *link.0);
-    }
-
-    // The KeepAlive leaves through the transmit state, which judges the tick by what left through
-    // it, the beacon among it.
-    fn end_keep_alive_tick<R: MulticastStatsRecorder + ?Sized>(
-        &mut self,
-        link: &mut PumpLink<'_, T>,
+        sends: OwnSends<'_>,
         _stats: &R,
     ) -> bool {
-        self.tx.end_keep_alive_tick(&mut *link.0);
+        if sends.join.is_some() {
+            self.tx.beacon(&mut *link.0);
+        }
+        if sends.end_tick {
+            self.tx.end_keep_alive_tick(&mut *link.0);
+        }
         true
     }
 

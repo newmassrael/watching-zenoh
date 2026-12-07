@@ -393,6 +393,9 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
     /// Sent as the group's Close is ([`Self::send_unframed`]), one body for both: the column is
     /// read with no hold of the send place, as zenoh-pico's keep-alive task reads its flag, and a
     /// sender found inside the place sends no KeepAlive beside its own speech.
+    // One body for a holder that reaches the stage through a lent closure, whose vtable's two
+    // entries would each inline it.
+    #[inline(never)]
     pub fn end_keep_alive_tick(&self) {
         let _ = self.counts.transmitted.end_tick(|| {
             let _ = self.send_unframed(&[wz_session_core::wire_const::T_MID_KEEP_ALIVE]);

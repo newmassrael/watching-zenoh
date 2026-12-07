@@ -42,8 +42,8 @@ fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 /// A pico group that sends nothing between its JOINs keeps itself alive with a KeepAlive at the
 /// end of each keep-alive tick it was quiet in, a third of its lease, and a zenoh group sends its
 /// JOINs alone. CONTROL: each sent its first JOIN and no other while the test waited. Turned red
-/// by a group step that ends no keep-alive tick (`GroupStep::keep_alive`), a step's own sends
-/// that leave the tick's end out (`SendsHost::end_keep_alive_tick`), or a wait that is not woken
+/// by a group step that ends no keep-alive tick (`GroupStep::alive_tick`), a step's own sends
+/// that leave the tick's end out (`SendsHost::write_own`), or a wait that is not woken
 /// at the tick's end (`GroupStep::sends_due_ms`).
 #[test]
 fn a_quiet_pico_group_keeps_alive_between_its_joins_and_a_zenoh_group_does_not() {
