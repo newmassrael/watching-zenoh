@@ -7567,19 +7567,22 @@ fn a_rows_word_names_its_handle_in_its_own_table_alone() {
     assert_eq!(read.handle::<kind::LivelinessSubscriber>(), Some(live));
     assert_eq!(read.handle::<kind::Subscriber>(), None);
     assert_eq!(DeclaredRow::from_bits(0), None, "no handle's bits");
+    // The last table of this build: the aggregates' where the build keeps them.
+    #[cfg(feature = "declaration-aggregation")]
+    let last = DeclaredTable::Aggregates;
+    #[cfg(not(feature = "declaration-aggregation"))]
+    let last = DeclaredTable::MatchingListeners;
     assert_eq!(
         DeclaredRow::from_bits(
-            (u64::from(DeclaredTable::MatchingListeners as u8) << 32)
-                | u64::from(DeclaredRow::of(subscriber).row.get())
+            (u64::from(last as u8) << 32) | u64::from(DeclaredRow::of(subscriber).row.get())
         )
         .map(|read| read.table),
-        Some(DeclaredTable::MatchingListeners),
+        Some(last),
         "CONTROL: the last table's code names it"
     );
     assert_eq!(
         DeclaredRow::from_bits(
-            ((u64::from(DeclaredTable::MatchingListeners as u8) + 1) << 32)
-                | u64::from(DeclaredRow::of(subscriber).row.get())
+            ((u64::from(last as u8) + 1) << 32) | u64::from(DeclaredRow::of(subscriber).row.get())
         ),
         None,
         "a code past the last table's"
