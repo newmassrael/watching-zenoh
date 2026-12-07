@@ -10,6 +10,18 @@ with the note it is in), or a cell to measure (**M**, with the method of section
 lock) and `docs/win-budget/ir-receive.md` (the instructions of a receive on Linux); it changes
 none of them. The resident set rows are `win-perf.md`'s R1 to R4 and are not repeated here.
 
+W5's host half is written (2026-12-07, `crates/wz-runtime-posix/src/windows/posted.rs`): the port
+is made once a session, each socket a wait names is associated once and keeps one operation
+standing (the receive into its link's buffer, a listener's `AcceptEx`, a receive of no bytes that
+peeks for a reader that reads in the call), the wake is a packet, and `SocketEvent`,
+`WSAEventSelect` and the event wake are gone. A completion's key stays ready until the socket's
+next read finds its operation standing, as a poll's readiness is level. W9 is retired on Windows:
+the group's joined socket reads through the receive posted into the half's buffer and never waits
+in its `recvfrom`. Not yet: the generation check of 4.1 (a stale completion is dropped by its key
+leaving the port's held set as the socket closes), the read team's own readiness set (a read
+thread waits with the session's reader), and W8 (room is a look). None of it was run on Windows by
+the lane that wrote it; the commands of section 6.4 judge it.
+
 ## 1. The structure in one paragraph
 
 One I/O completion port per session's read task. Every socket the read task reads (a dialled or
@@ -214,7 +226,10 @@ poll before the read.
 - **Truncation, close and errors.** A datagram longer than the buffer completes with
   `WSAEMSGSIZE` and the buffer's length, read as the receive reads it now. A socket closed with a
   receive posted completes it as aborted; the row's link is dropped only once that completion is
-  dequeued or the generation has moved, so the kernel never writes a buffer a new link holds.
+  dequeued or the generation has moved, so the kernel never writes a buffer a new link holds. The
+  status in the `OVERLAPPED` of a socket associated with a port may be written only as its packet
+  is dequeued, so a socket's drop dequeues the port, or waits for the thread that does, rather than
+  look at that status alone.
   `SIO_UDP_CONNRESET` stays off on every datagram socket.
 - **The receive pool.** A posted receive holds one buffer of the session's pool from post to
   completion. The pool holds one a socket the read task reads, plus the spares a kept payload uses
@@ -243,7 +258,10 @@ poll before the read.
 - **Locks.** `RawLock` stays. After W1, W3 and W7 the session's lock is taken by the read task once a
   record it hands out and by a put once to decide: no path takes it once a datagram or once a wake.
 - **Timers.** No change: the dequeue's timeout is the rows' earliest due time in milliseconds,
-  rounded up as the wait rounds it now.
+  rounded up as the wait rounds it now. The wait reads its time on the performance counter, as the
+  rows' due times are read; a dequeue the system's timer ends before that time, by part of a tick,
+  is followed by one for what is left, so a wait that ran out has lasted the time it was asked for
+  on that counter.
 
 ### 4.4 Per message after the structure (estimates, R for the calls, M for the time)
 
