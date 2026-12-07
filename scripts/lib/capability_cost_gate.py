@@ -3935,14 +3935,16 @@ def cmd_selftest() -> int:
            and config_rustflags(linked, win, windows_msvc) == ["-C", "linker-flavor=lld-link"]
            and config_linker(linked, win) == "rust-lld"
            and config_linker(sample, win) is None)
+    expect("a flag array that spans lines is read as the array on one line is",
+           config_rustflags("[target.'cfg(unix)']\nrustflags = [\n  \"x\",\n  \"y\",\n]\n",
+                            "x86_64-unknown-linux-gnu", linux_gnu) == ["x", "y"])
     for shape in ("[build]\nrustflags = [\"x\"]\n", "[target.'cfg(unix)']\nlinker = \"cc\"\n",
                   "rustflags = [\"x\"]\n", "[target.'cfg(unix)']\nrustflags = \"-C x\"\n",
                   "[target.'cfg(unix)']\nrustflags = [\"x\"]\nrustflags = [\"y\"]\n",
                   f'[target.{win}]\nrunner = "wine"\n', f'[target.{win}]\nlinker = "bin/lld"\n',
                   f'[target.{win}]\nlinker = 1\n', f'[target.{win}]\nlinker = ""\n',
                   '[env]\nX = "1"\n', '[target]\nrustflags = ["x"]\n',
-                  '[[target]]\nrustflags = ["x"]\n', 'target = "x"\n',
-                  "[target.'cfg(unix)']\nrustflags = [\n  \"x\",\n]\n"):
+                  '[[target]]\nrustflags = ["x"]\n', 'target = "x"\n'):
         try:
             read_config_tables(shape)
             expect(f"the configuration {shape!r} is refused", False)
