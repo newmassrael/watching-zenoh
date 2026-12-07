@@ -1627,12 +1627,39 @@ impl Advanced {
             Z_OK,
             "the advanced publisher is declared"
         );
-        let mut advanced = Self {
+        let advanced = Self {
             publisher,
             subscriber: Self::subscriber(pair),
         };
-        advanced.put_and_hear(&pair.counts);
+        advanced.converge(&pair.counts);
         advanced
+    }
+
+    /// Put through the advanced publisher until the advanced subscriber hears one. The publisher's
+    /// write filter sends nothing until the dialler has heard the subscriber's declaration, which
+    /// crosses the pipe after the declaration returns: a put made before then is taken (`Z_OK`)
+    /// and sent nowhere, as pico's is, and the history the subscriber asked for as it was declared
+    /// held nothing yet. Each put is given a moment to cross before the next, so one in flight is
+    /// not followed by another the round would hear later.
+    unsafe fn converge(&self, counts: &pipe_pair::Counts) {
+        use wz_capi_pico::advanced::{ze_advanced_publisher_loan, ze_advanced_publisher_put};
+        const EACH: Duration = Duration::from_millis(50);
+        let heard = counts.heard.load(Ordering::SeqCst);
+        let tries = WAIT_BOUND.as_millis() / EACH.as_millis();
+        let crossed = (0..tries).any(|_| {
+            let mut bytes = payload();
+            assert_eq!(
+                ze_advanced_publisher_put(
+                    ze_advanced_publisher_loan(&self.publisher),
+                    z_bytes_move(&mut bytes),
+                    std::ptr::null_mut(),
+                ),
+                Z_OK,
+                "an advanced put is taken"
+            );
+            wait_for(EACH, || counts.heard.load(Ordering::SeqCst) > heard)
+        });
+        assert!(crossed, "no advanced put crossed within {WAIT_BOUND:?}");
     }
 
     /// An advanced subscriber of the listening session on `ADVANCED_KEY`, its history on, which
