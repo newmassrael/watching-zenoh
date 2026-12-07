@@ -948,7 +948,7 @@ fn a_span_holds_a_queue_and_a_chain_of_chunks_for_each_sample() {
     assert_eq!(chunks::CHUNK_BYTES, 96);
     // What the reason of `ADVANCED_CACHE_BYTES` (deploy/wz-config.toml) counts a span's head as.
     #[cfg(all(not(feature = "transport-shm"), target_pointer_width = "64"))]
-    assert_eq!(chunks::span_bytes(0), Some(64));
+    assert_eq!(chunks::span_bytes(0), Some(40));
     let stream = chunks::CHUNK_BYTES - LINK_BYTES;
     assert_eq!(chunks::chunks_of_sample(0), Some(1));
     assert_eq!(

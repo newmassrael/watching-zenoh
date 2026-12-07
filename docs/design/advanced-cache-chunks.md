@@ -154,7 +154,7 @@ one of its records (`RecordRing::place_parts`) before it is handed on.
 - `ADVANCED_CACHE_BYTES` keeps its name and meaning, the bytes a session reserves for its
   caches at its open. Its reason's arithmetic is restated in chunks. Ten samples of the
   reference (a 15-byte payload, no key stored) take one chunk each: with the queue's chunk, 11
-  chunks of 96 bytes and the table's 64-byte head, 1,120 bytes. The default stays 1,712, which
+  chunks of 96 bytes and the table's 40-byte head, 1,096 bytes. The default stays 1,712, which
   holds the head and 17 chunks.
 - `zext_history_storage_size(samples, sample_bytes, out)` keeps its contract (the coordinator
   agreed): the bytes lent storage takes for `samples` samples of at most `sample_bytes` each.
