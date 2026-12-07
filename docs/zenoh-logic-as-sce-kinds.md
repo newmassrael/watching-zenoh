@@ -114,6 +114,11 @@ image.
   §4.12 records); only algorithms are called from an algorithm body; `sce:extern`
   appears nowhere in SCE's documents (it is a proposal in this repository's
   `docs/rfc-sce-protocol-synthesis.md` §5.I).
+- **Row ids.** A row is cited by its slice and id (`S7 row 216`). The ids the slices held
+  on 2026-12-07 stay; a row added after takes a name, lowercase words joined by `-`
+  (`S7 row driven-reader`), because the next number on a lane's base is the number another
+  lane takes in parallel. `scripts/lib/doc_rows.py` holds the ids and merges the slices by
+  their rows, so two lanes' new rows at the end of one table merge with no conflict.
 - **Counting.** Line counts are approximate. S2 counts code lines only; the
   other slices count production lines including comments. One G row may carry
   several gap codes, so lines are not summed per gap; rows are counted.
