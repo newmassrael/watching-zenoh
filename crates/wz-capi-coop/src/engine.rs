@@ -11325,9 +11325,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let told = facts.row.is_some() && session.faces_watched();
         #[cfg(wz_initial_final)]
         let peer_hat = facts.peer_hat;
-        // What the gossip of the session is told of the face, read before the facts are kept.
+        // What the gossip of the session is told of the face, read before the facts are kept:
+        // nothing for a session that does not gossip or a face its gossip does not take.
         #[cfg(feature = "gossip")]
-        let gossip_identity = facts.gossip_identity();
+        let gossip_identity = self.gossip.as_ref().and_then(|_| facts.gossip_identity());
         if let Some(place) = self.transport.links.place_mut(&mut session.faces, at) {
             // The names the row names are the face's from here on, kept with its place.
             #[cfg(feature = "connectivity")]
@@ -11341,8 +11342,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "listen")]
         self.note_besides_up(session, at);
         #[cfg(feature = "gossip")]
-        if let Some(id) = session.faces.get(at).map(|place| place.row.id) {
-            self.gossip_face_up(id, &gossip_identity);
+        if let (Some(id), Some(who)) = (
+            session.faces.get(at).map(|place| place.row.id),
+            gossip_identity,
+        ) {
+            self.gossip_face_up(id, &who);
         }
         #[cfg(wz_initial_final)]
         self.owe_link_initial_final(session, at, peer_hat);
