@@ -143,12 +143,16 @@ pub(crate) trait FacePeer {
 /// judge by a claim; no name it authenticated as; the link the group runs over as the subject; and
 /// one chain of rate limits for the whole group, as upstream's group transport is one face and
 /// keeps nothing per member, and a limit per member would be one its sender chooses. Made at each
-/// join of the group, as each link makes its own subject.
+/// join of the group, as each link makes its own subject and its own egress chain.
 #[cfg(feature = "access-acl-multicast")]
 pub(super) struct GroupPeer {
     subject: LinkSubject,
     #[cfg(feature = "access-downsampling")]
     rate: core::cell::OnceCell<InterceptorChain>,
+    /// The chain of the egress rules every send of the group asks (`super::egress::group_verdict`),
+    /// the group's own as a link's gate is the link's; `None` where no rule judges what the session
+    /// sends.
+    egress: Option<InterceptorChain>,
 }
 
 #[cfg(feature = "access-acl-multicast")]
@@ -156,10 +160,12 @@ impl GroupPeer {
     /// The group a join over `transport` of the group `locator` names: a UDP group on the NIC its
     /// `#iface=` names (`group_subject`); a raw Ethernet group, which no link kind names, on a link
     /// its rules read as undetermined (`LinkSubject::UNKNOWN`), so a rule narrowed by protocol or
-    /// NIC holds it as one it cannot tell.
+    /// NIC holds it as one it cannot tell. Its sends are judged by the egress rules of `policy`,
+    /// the policy a link of the session judges its own by.
     pub(super) fn of<T: wz_runtime_coop::group_transport::GroupTransport + ?Sized>(
         transport: &T,
         locator: &wz_session_core::group_locator::GroupLocator,
+        policy: Option<&SessionTrafficPolicy>,
     ) -> Self {
         let subject = match locator.udp() {
             Some(udp) => wz_runtime_coop::group_transport::group_subject(
@@ -173,7 +179,15 @@ impl GroupPeer {
             subject,
             #[cfg(feature = "access-downsampling")]
             rate: core::cell::OnceCell::new(),
+            egress: policy
+                .map(|policy| policy.build_chain(InterceptorFlow::Egress))
+                .filter(|chain| !chain.is_empty()),
         }
+    }
+
+    /// The chain of the egress rules the group's sends ask, `None` where none judges them.
+    pub(super) fn egress(&self) -> Option<&InterceptorChain> {
+        self.egress.as_ref()
     }
 }
 

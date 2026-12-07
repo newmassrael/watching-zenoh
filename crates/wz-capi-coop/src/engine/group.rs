@@ -103,6 +103,11 @@ use {
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+#[cfg(feature = "access-acl-multicast")]
+use wz_session_core::judged::{JudgedFacts, JudgedKey, JudgedKind};
+#[cfg(feature = "access-acl-multicast")]
+use wz_session_core::session_actions::EgressVerdict;
+
 use super::registry::{FaceId, HeldFace};
 use super::replay::{Delta, MemberAsk, MemberReplies, OwedAsk};
 
@@ -1497,7 +1502,11 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
                 .row()
                 .cells()
                 .governed
-                .set(super::ingress::GroupPeer::of(&link, plan.locator()));
+                .set(super::ingress::GroupPeer::of(
+                    &link,
+                    plan.locator(),
+                    self.engine.config.link_traffic_policy(),
+                ));
         }
         #[cfg(feature = "transport-stats")]
         let stats = tx.part(Stage::<L, C>::stats);
@@ -1783,6 +1792,29 @@ impl<
         query: QueryParts<'_>,
         #[cfg(feature = "transport-shm")] shm: super::InShm<'_>,
     ) -> bool {
+        // A query the egress rules of a governed group refuse is not written, and is refused as a
+        // link's refused query is; one they give a QoS of its own leaves with it.
+        #[cfg(feature = "access-acl-multicast")]
+        let query = {
+            let verdict = push.egress(
+                &JudgedFacts::of_sent(
+                    JudgedKind::Request(wz_session_core::judged::RequestArm::Query),
+                    Some(sent_literal(keyexpr)),
+                    true,
+                )
+                .carrying(
+                    query.qos,
+                    query.value.map_or(0, |(_, payload)| payload.len()),
+                    query.attachment,
+                ),
+            );
+            match verdict {
+                EgressVerdict::Refuse => return false,
+                #[cfg(feature = "access-qos-overwrite")]
+                EgressVerdict::AdmitWith(qos) => QueryParts { qos, ..query },
+                _ => query,
+            }
+        };
         let key = self.declarations.names(keyexpr, wire.names_in(keyexpr));
         let Some(key) = wz_session_core::wire_key::WireKey::from_parts(key.mapping_id, key.suffix)
         else {
@@ -2256,6 +2288,26 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         self.stage.holds()
     }
 
+    /// Whether the session governs the group and some egress rule judges what it sends, so a
+    /// reply is held whole for the rules to read before it is written (`StageReplies`).
+    #[cfg(feature = "access-acl-multicast")]
+    fn judges_egress(&self) -> bool {
+        self.cells
+            .governed
+            .get()
+            .is_some_and(|peer| peer.egress().is_some())
+    }
+
+    /// Whether the egress rules of a governed group admit the owned reply `send`, read off the
+    /// message as a link's gate of replies reads it; a send that is no message (a relayed Push,
+    /// which no reply is) is not theirs to judge.
+    #[cfg(feature = "access-acl-multicast")]
+    fn admits_reply(&self, send: &OwnedSend) -> bool {
+        send.message().is_none_or(|message| {
+            self.egress(&JudgedFacts::of_message(message, send.reliable)) != EgressVerdict::Refuse
+        })
+    }
+
     /// Put a publication on the group, naming its key by the declaration the group was told when
     /// it is told the session's keyexprs (`GroupDeclarations::declares_keyexprs`), and in full
     /// otherwise, as a group whose session tells it its entities, or less, is. Written from its
@@ -2267,6 +2319,45 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
         if !self.is_live() {
             return Ok(0);
         }
+        // A put the egress rules of a governed group refuse is not written, and answers as one
+        // that was, as a link's refused put does; one they give a QoS of its own leaves with it.
+        #[cfg(feature = "access-acl-multicast")]
+        let verdict = self.egress(
+            &JudgedFacts::of_sent(
+                JudgedKind::Push(match put.kind {
+                    SampleKind::Put => wz_session_core::judged::DataArm::Put,
+                    SampleKind::Del => wz_session_core::judged::DataArm::Delete,
+                }),
+                Some(sent_literal(put.keyexpr)),
+                put.reliable,
+            )
+            .carrying(
+                put.meta.qos.unwrap_or_default(),
+                put.payload.len(),
+                put.meta.attachment.unwrap_or_default(),
+            ),
+        );
+        #[cfg(feature = "access-acl-multicast")]
+        if verdict == EgressVerdict::Refuse {
+            return Ok(0);
+        }
+        #[cfg(all(feature = "access-acl-multicast", feature = "access-qos-overwrite"))]
+        let overwritten;
+        #[cfg(all(feature = "access-acl-multicast", feature = "access-qos-overwrite"))]
+        let put = match verdict {
+            EgressVerdict::AdmitWith(qos) => {
+                overwritten = PushMetadata {
+                    qos: Some(qos),
+                    ..put.meta.clone()
+                };
+                GroupPut {
+                    meta: &overwritten,
+                    priority: qos.priority(),
+                    ..put
+                }
+            }
+            _ => put,
+        };
         // A group told the session's keyexprs is sent the key by its declaration, as the tokio
         // engine's group is; any other by its literal.
         let key = self
@@ -2455,6 +2546,12 @@ pub(super) trait GroupPush {
     /// (`GroupTxCore::declare_form`).
     fn declare_form(&self) -> DeclareQosExt;
 
+    /// What the session's egress rules answer of the message of `facts` the group is about to
+    /// send, where the session governs its groups (`govern-multicast`): admitted where it does not,
+    /// or where no rule judges what it sends (`egress::group_verdict`).
+    #[cfg(feature = "access-acl-multicast")]
+    fn egress(&self, facts: &JudgedFacts<'_>) -> EgressVerdict;
+
     /// Whether the group is one of shared memory, which a query whose value lies in a buffer of
     /// shared memory is sent the descriptor of (`GroupFace::ask_shm`); a put reads its group's own
     /// mark where it is sent (`GroupTx::publish_shm`).
@@ -2484,6 +2581,17 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     fn declare_form(&self) -> DeclareQosExt {
         self.stage.declare_form()
+    }
+
+    // Judged at the group's clock, the one its driver paces its waits with.
+    #[cfg(feature = "access-acl-multicast")]
+    fn egress(&self, facts: &JudgedFacts<'_>) -> EgressVerdict {
+        match self.cells.governed.get() {
+            Some(peer) => {
+                super::egress::group_verdict(peer, facts, self.stage.driver().pace().now_us())
+            }
+            None => EgressVerdict::Admit,
+        }
     }
 
     #[cfg(all(feature = "transport-shm", feature = "query"))]
@@ -2523,6 +2631,22 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Mem
     // the reply comes by.
     #[inline(never)]
     fn offer(&self, reply: MulticastReply<'_>) -> ReplyOffer {
+        // A governed group's egress rules read a reply held whole, as a link's gate of replies
+        // does (`SessionLinkActions::reply_egress_verdict`): one they refuse is written nowhere,
+        // and an offer of it again is refused the same.
+        #[cfg(feature = "access-acl-multicast")]
+        if self.0.judges_egress() {
+            let Some(send) = reply.owned() else {
+                return ReplyOffer::Unwritten;
+            };
+            if !self.0.admits_reply(&send) {
+                return ReplyOffer::Unwritten;
+            }
+            return with_send(&send, self.0.declare_form(), |message| {
+                self.0.stage.offer_reply(&message)
+            })
+            .unwrap_or(ReplyOffer::Unwritten);
+        }
         reply
             .encoded(|message| self.0.stage.offer_reply(message))
             .unwrap_or(ReplyOffer::Unwritten)
@@ -2533,6 +2657,10 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Mul
     for StageReplies<'_, K, C, G>
 {
     fn enqueue(&self, send: OwnedSend) {
+        #[cfg(feature = "access-acl-multicast")]
+        if !self.0.admits_reply(&send) {
+            return;
+        }
         self.0.stage.enqueue(send);
     }
 
@@ -3881,13 +4009,21 @@ impl<
         self.slot.row().cells().governed.get()
     }
 
-    /// Send `message`, an owned reply framed for the call, through a try of the row's send place,
-    /// or drop it and count it where another holder has the place.
-    fn admit(&self, message: &OutboundMessage<'_>) {
-        let tried = self
-            .slot
-            .row_place()
-            .is_some_and(|row| row.try_tx(&mut |tx| tx.stage.admit_reply(message)));
+    /// Send `message`, the owned reply `send` framed for the call, through a try of the row's send
+    /// place, or drop it and count it where another holder has the place. One the egress rules of
+    /// a governed group refuse is dropped and counted nowhere, as a link's refused reply is.
+    fn admit(&self, message: &OutboundMessage<'_>, send: &OwnedSend) {
+        #[cfg(not(feature = "access-acl-multicast"))]
+        let _ = send;
+        let tried = self.slot.row_place().is_some_and(|row| {
+            row.try_tx(&mut |tx| {
+                #[cfg(feature = "access-acl-multicast")]
+                if !tx.admits_reply(send) {
+                    return;
+                }
+                tx.stage.admit_reply(message)
+            })
+        });
         if !tried {
             self.counts.count_reply_drop();
         }
@@ -3902,7 +4038,9 @@ impl<
     > MulticastReplyEnqueue for RowReplies<K, C, G, Abi>
 {
     fn enqueue(&self, send: OwnedSend) {
-        let _ = with_send(&send, self.form.get(), |message| self.admit(&message));
+        let _ = with_send(&send, self.form.get(), |message| {
+            self.admit(&message, &send)
+        });
     }
 
     // Out of line: tried through the row's send place, the reply is written by the one body
@@ -3929,6 +4067,26 @@ pub(super) struct Answering {
     /// The form the group's session writes its Declares in, which each declaration of the answer
     /// is written in: no byte in a build of one form.
     pub(super) form: DeclareForm,
+}
+
+/// The key a group's send names as its egress rules read it: the literal, which the group names
+/// by whatever id it was told, so a rule reads the same key a link's send of it would.
+#[cfg(feature = "access-acl-multicast")]
+fn sent_literal(key: &str) -> JudgedKey<'_> {
+    JudgedKey::Wire {
+        id: 0,
+        suffix: Some(key),
+        senders: true,
+    }
+}
+
+/// Whether the egress rules of a governed group refuse a message of `kind` on `key` that the
+/// group is told of the session's declarations, read as a link reads its own
+/// (`SessionLinkActions`'s `declaration_refused`, `interest_refused`): a refused one is told
+/// nowhere, as a link's is not sent.
+#[cfg(feature = "access-acl-multicast")]
+fn told_refused<P: GroupPush + ?Sized>(push: &P, kind: JudgedKind, key: Option<&str>) -> bool {
+    push.egress(&JudgedFacts::of_sent(kind, key.map(sent_literal), true)) == EgressVerdict::Refuse
 }
 
 /// Ask the group by `interest_id` for its members' declarations of `kinds` on `key`: the ones
@@ -4014,6 +4172,17 @@ fn tell_group<P: GroupPush + ?Sized>(told: GroupDeclarations, push: &P, change: 
             let Some(announced) = told.announced_id(what, id, origin) else {
                 return;
             };
+            #[cfg(feature = "access-acl-multicast")]
+            if told_refused(
+                push,
+                JudgedKind::Declare {
+                    arm: kind.judged_arm(),
+                    undeclare: false,
+                },
+                Some(key.text()),
+            ) {
+                return;
+            }
             let wire = key.wire();
             let key = told.names(key.text(), (wire.id(), wire.suffix()));
             let _ =
@@ -4028,6 +4197,18 @@ fn tell_group<P: GroupPush + ?Sized>(told: GroupDeclarations, push: &P, change: 
             form,
             history,
         } if told.asks_for_liveliness() => {
+            #[cfg(feature = "access-acl-multicast")]
+            if told_refused(
+                push,
+                JudgedKind::Interest {
+                    current: history,
+                    future: true,
+                    tokens: true,
+                },
+                Some(key),
+            ) {
+                return;
+            }
             let key = told.names(key, (form.mapping, Some(form.suffix)));
             ask(
                 push,
@@ -4046,6 +4227,18 @@ fn tell_group<P: GroupPush + ?Sized>(told: GroupDeclarations, push: &P, change: 
                 FilterPlane::Subscribers => InterestKinds::SUBSCRIBERS,
                 FilterPlane::Queryables { .. } => InterestKinds::QUERYABLES,
             };
+            #[cfg(feature = "access-acl-multicast")]
+            if told_refused(
+                push,
+                JudgedKind::Interest {
+                    current: true,
+                    future: false,
+                    tokens: false,
+                },
+                Some(filter.keyexpr),
+            ) {
+                return;
+            }
             let key = told.names(filter.keyexpr, filter.names);
             ask(push, filter.id, kinds, true, false, key);
         }
@@ -4054,6 +4247,18 @@ fn tell_group<P: GroupPush + ?Sized>(told: GroupDeclarations, push: &P, change: 
             groups: Some(asked),
             ..
         } if asked.asked_on(told) => {
+            #[cfg(feature = "access-acl-multicast")]
+            if told_refused(
+                push,
+                JudgedKind::Interest {
+                    current: false,
+                    future: false,
+                    tokens: false,
+                },
+                None,
+            ) {
+                return;
+            }
             multicast_tx_interest(&interest_final(id), |message| push.push(message));
         }
         // A member told the retraction of an entity it was not announced (one declared before
@@ -4072,6 +4277,18 @@ fn tell_group<P: GroupPush + ?Sized>(told: GroupDeclarations, push: &P, change: 
             let Some(announced) = told.announced_id(what, id, gone.origin) else {
                 return;
             };
+            // Judged by the whole key it was announced on, which the group was told it by.
+            #[cfg(feature = "access-acl-multicast")]
+            if told_refused(
+                push,
+                JudgedKind::Declare {
+                    arm: kind.judged_arm(),
+                    undeclare: true,
+                },
+                Some(gone.key),
+            ) {
+                return;
+            }
             // The key a link's retraction names, and the key as it was announced where a link
             // is told the id alone: a group's retraction always names one.
             let named = match names {
