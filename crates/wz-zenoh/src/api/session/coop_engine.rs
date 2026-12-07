@@ -1755,10 +1755,11 @@ mod tests {
             .wait()
             .expect("a socket buffer the engine gives opens");
         drop(opened);
-        const NOT_ACTED_ON: &str = "routing/interests/timeout";
+        // A key no engine of this build acts on (`NODE_KEYS_THE_ENGINE_DOES_NOT_ACT_ON`).
+        const NOT_ACTED_ON: &str = "plugins_loading/search_dirs";
         let mut config = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
         config
-            .insert_json5(NOT_ACTED_ON, "5000")
+            .insert_json5(NOT_ACTED_ON, r#"["plugins"]"#)
             .expect("a key zenoh reads");
         let refused = crate::open(config)
             .wait()
