@@ -6667,6 +6667,10 @@ layer_c0f_lane_demo_feature_restore() {
 layer_c0e_inventory_tag_reader() {
     local script="scripts/lib/apfull_membership.py"
 
+    # The held-back table's judgment and its predicate over feature tables the script writes:
+    # what a declaration is refused for, with no manifest and no inventory read.
+    python3 "$script" --selftest || return 1
+
     # POSITIVE — the tag as the store actually spelled it when it had live
     # users. Read directly off the store at 5a67b235^, not recalled:
     # runtime-tokio-uring carried "UNBUILT: F=io_uring fixed-buf adapter; ...".
@@ -6746,6 +6750,20 @@ through a SINGLE unkeyed mapping_id-to-keyexpr peer alias space." >/dev/null 2>&
         return 1
     fi
 
+    # alt-engine reads the demo's, the facade's and the zenoh crate's manifests: the demo key that
+    # names the cooperative engine qualifies while the preset names the tokio one, and a key of
+    # the demo's preset, which names no engine, does not.
+    if ! python3 "$script" --classify-reason alt-engine engine-coop "" >/dev/null 2>&1; then
+        echo "  Layer C0e FAIL: the demo's engine-coop, which names the zenoh crate's cooperative" \
+            "engine beside a preset that names its tokio one, was not read as alt-engine" >&2
+        return 1
+    fi
+    if python3 "$script" --classify-reason alt-engine zenoh-config "" >/dev/null 2>&1; then
+        echo "  Layer C0e FAIL: the demo's zenoh-config was read as alt-engine -- a key of the" \
+            "demo's preset could then be held back from it" >&2
+        return 1
+    fi
+
     # An unknown category must be a hard error, not a silent False. A typo in
     # EXCLUSIONS is caught by main()'s own check; this pins that the probe seam
     # cannot report OK for a category that does not exist.
@@ -6757,7 +6775,8 @@ through a SINGLE unkeyed mapping_id-to-keyexpr peer alias space." >/dev/null 2>&
 
     echo "  inventory tag reader: OK (UNBUILT head accepted, R311y799's retraction refused;" \
         "OUT-OF-SCOPE head accepted, the same word in prose refused; empty refused;" \
-        "alt-platform/runtime/abi each refuse the preset's own member)"
+        "alt-platform/runtime/abi each refuse the preset's own member;" \
+        "alt-engine refuses a key of the demo's preset)"
     return 0
 }
 
