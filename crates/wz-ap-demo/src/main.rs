@@ -1623,13 +1623,18 @@ fn demo_main() -> ExitCode {
     } else {
         "--connect"
     };
-    let admin_host = match crate::args::session_admin_spec(rest, single_session_flag, metadata) {
-        Ok(spec) => spec,
-        Err(message) => {
-            eprintln!("wz-ap-demo: {message}");
-            return ExitCode::from(2);
-        }
-    };
+    #[cfg(feature = "engine-coop")]
+    let admin_on_coop = coop_engine;
+    #[cfg(not(feature = "engine-coop"))]
+    let admin_on_coop = false;
+    let admin_host =
+        match crate::args::session_admin_spec(rest, single_session_flag, metadata, admin_on_coop) {
+            Ok(spec) => spec,
+            Err(message) => {
+                eprintln!("wz-ap-demo: {message}");
+                return ExitCode::from(2);
+            }
+        };
 
     // env_logger reads RUST_LOG (defaults to off). The integration
     // test fixture (R121c) sets RUST_LOG=info to surface subscriber-
@@ -2969,7 +2974,7 @@ fn demo_main() -> ExitCode {
                     timeout: connect_timeout,
                 },
                 scout_listen: scout_listen_requested,
-                admin_host: admin_host.is_some(),
+                admin: admin_host,
             })
             .await;
         }

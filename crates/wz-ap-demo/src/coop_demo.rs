@@ -30,7 +30,7 @@ use crate::args::AdvancedPublishSpec;
 use crate::args::{
     DeclareEmitSpec, LivelinessGetSpec, NodeTimestamping, PublisherSpec, PushOperation,
     QueryEmitSpec, QueryRoleSpec, QueryableReply, QueryableSpec, RemoteLogSpec, ReplyConsumerSpec,
-    Role, TransportTuning,
+    Role, SessionAdminSpec, TransportTuning,
 };
 
 /// The Puts or Deletes a one-shot publisher sends, as the tokio run's burst does.
@@ -84,7 +84,7 @@ pub(crate) struct CoopRun {
     pub(crate) timestamping: NodeTimestamping,
     pub(crate) connect: ConnectPhase,
     pub(crate) scout_listen: bool,
-    pub(crate) admin_host: bool,
+    pub(crate) admin: Option<SessionAdminSpec>,
 }
 
 impl CoopRun {
@@ -124,7 +124,6 @@ impl CoopRun {
             "--link-config, --stats-filters, and wz's policies and runtime limits",
         );
         refuse(self.scout_listen, "--scout-listen");
-        refuse(self.admin_host, "--config-queryable");
         refused
     }
 }
@@ -572,12 +571,32 @@ impl<'a> RoleAsks<'a> {
     }
 }
 
+/// The members of the configuration that state the admin space `admin` hosts: enabled, under the
+/// permits the flags state, serving the metadata, as upstream's `adminspace` block and `metadata`
+/// hold them. A run that hosts none states nothing and keeps upstream's, which enables none.
+fn admin_members(admin: Option<&SessionAdminSpec>) -> Vec<(&'static str, String)> {
+    let Some(admin) = admin else {
+        return Vec::new();
+    };
+    let mut members = vec![
+        ("adminspace/enabled", "true".to_owned()),
+        ("adminspace/permissions/read", admin.read.to_string()),
+        ("adminspace/permissions/write", admin.write.to_string()),
+    ];
+    if let Some(metadata) = &admin.metadata {
+        members.push(("metadata", metadata.to_json5_text()));
+    }
+    members
+}
+
 /// The configuration a session of the run opens with: a peer that listens or a client that dials,
 /// named `zid`, scouting for nobody, with the lease and the batch size of `tuning` where they are
-/// not the build's, the timestamping the arguments stated and what its role asks (`asks`).
+/// not the build's, the timestamping the arguments stated, what its role asks (`asks`) and the
+/// admin space it hosts.
 fn config_of(
     endpoints: Endpoints<'_>,
     asks: RoleAsks<'_>,
+    admin: Option<&SessionAdminSpec>,
     connect: ConnectPhase,
     zid: &[u8],
     tuning: &TransportTuning,
@@ -611,6 +630,7 @@ fn config_of(
         members.push(("timestamping/enabled", on.to_string()));
     }
     members.extend(asks.members());
+    members.extend(admin_members(admin));
     let mut config = Config::default();
     for (key, value) in members {
         config.insert_json5(key, &value).map_err(|e| {
@@ -687,6 +707,7 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
         tuning,
         timestamping,
         connect,
+        admin,
         ..
     } = run;
     let (endpoints, reconnect) = match &role {
@@ -698,6 +719,7 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
     let config = config_of(
         endpoints,
         RoleAsks::of(&role)?,
+        admin.as_ref(),
         connect,
         &zid,
         &tuning,
@@ -1686,6 +1708,7 @@ mod tests {
         let listen = config_of(
             Endpoints::Listen("tcp/127.0.0.1:7447"),
             RoleAsks::default(),
+            None,
             ConnectPhase::default(),
             &zid,
             &tuning,
@@ -1714,6 +1737,7 @@ mod tests {
         let dial = config_of(
             Endpoints::Connect(&connect),
             RoleAsks::default(),
+            None,
             ConnectPhase::default(),
             &zid,
             &tuning,
@@ -1741,6 +1765,7 @@ mod tests {
         let config = config_of(
             Endpoints::Listen("tcp/127.0.0.1:7447"),
             RoleAsks::default(),
+            None,
             ConnectPhase::default(),
             &[0x0a],
             &tuning,
@@ -1782,6 +1807,7 @@ mod tests {
         let Err(refused) = config_of(
             Endpoints::Listen("tcp/127.0.0.1:7447"),
             RoleAsks::default(),
+            None,
             ConnectPhase::default(),
             &[0u8; 17],
             &tuning,
@@ -1853,6 +1879,7 @@ mod tests {
             let config = config_of(
                 endpoints,
                 asks,
+                None,
                 ConnectPhase::default(),
                 &[0x10],
                 &TransportTuning::default(),
@@ -1868,6 +1895,7 @@ mod tests {
             let config = config_of(
                 Endpoints::Connect(&connect),
                 asks,
+                None,
                 ConnectPhase::default(),
                 &[0x11],
                 &TransportTuning::default(),
@@ -1875,6 +1903,49 @@ mod tests {
             )
             .expect("configures");
             assert_eq!(read(&config, "transport/shared_memory/enabled"), "false");
+        }
+    }
+
+    /// The admin space a run hosts (`--config-queryable`) is enabled in its configuration under
+    /// the permits the flags state, with the metadata it serves; a run that hosts none keeps
+    /// upstream's block. Turned red by a permit written under another key or dropped, by the
+    /// metadata not written, or by an admin space stated for a run that hosts none.
+    #[test]
+    fn the_admin_space_a_run_hosts_is_stated_in_its_configuration() {
+        let metadata = wz::runtime_tokio::json5::parse("{ name: 'node-a' }").expect("JSON5");
+        let spec = SessionAdminSpec {
+            read: false,
+            write: true,
+            metadata: Some(metadata),
+        };
+        let connect = ["tcp/127.0.0.1:7447".to_owned()];
+        let hosting = |admin: Option<&SessionAdminSpec>| {
+            config_of(
+                Endpoints::Connect(&connect),
+                RoleAsks::default(),
+                admin,
+                ConnectPhase::default(),
+                &[0x12],
+                &TransportTuning::default(),
+                None,
+            )
+            .expect("configures")
+        };
+        let config = hosting(Some(&spec));
+        assert_eq!(read(&config, "adminspace/enabled"), "true");
+        assert_eq!(read(&config, "adminspace/permissions/read"), "false");
+        assert_eq!(read(&config, "adminspace/permissions/write"), "true");
+        assert_eq!(read(&config, "metadata"), r#"{"name":"node-a"}"#);
+
+        let unhosted = hosting(None);
+        let default = Config::default();
+        for key in [
+            "adminspace/enabled",
+            "adminspace/permissions/read",
+            "adminspace/permissions/write",
+            "metadata",
+        ] {
+            assert_eq!(read(&unhosted, key), read(&default, key), "{key}");
         }
     }
 
@@ -1915,6 +1986,7 @@ mod tests {
                 dial,
                 ..RoleAsks::default()
             },
+            None,
             ConnectPhase::default(),
             &zid,
             &tuning,
@@ -1936,6 +2008,7 @@ mod tests {
                 dial: DialTransport::of(&qos),
                 ..RoleAsks::default()
             },
+            None,
             ConnectPhase::default(),
             &zid,
             &tuning,
@@ -1968,6 +2041,7 @@ mod tests {
                 dial: DialTransport::of(&listener),
                 ..RoleAsks::default()
             },
+            None,
             ConnectPhase::default(),
             &zid,
             &tuning,
@@ -1997,6 +2071,7 @@ mod tests {
                 dial: DialTransport::of(&asked),
                 ..RoleAsks::default()
             },
+            None,
             ConnectPhase::default(),
             &[0x0c],
             &TransportTuning::default(),
@@ -2109,6 +2184,7 @@ mod tests {
                 material,
                 ..RoleAsks::default()
             },
+            None,
             ConnectPhase::default(),
             &[0x0d],
             &TransportTuning::default(),
@@ -2179,6 +2255,7 @@ mod tests {
         let config = config_of(
             Endpoints::Listen("tcp/127.0.0.1:7447"),
             RoleAsks::default(),
+            None,
             ConnectPhase::default(),
             &[0x0e],
             &tuning,
@@ -2257,6 +2334,7 @@ mod tests {
         let config = config_of(
             Endpoints::Connect(&endpoints),
             RoleAsks::default(),
+            None,
             connect,
             &[0x0f],
             &TransportTuning::default(),
@@ -2283,6 +2361,7 @@ mod tests {
         let unstated = config_of(
             Endpoints::Connect(&endpoints),
             RoleAsks::default(),
+            None,
             ConnectPhase::default(),
             &[0x0f],
             &TransportTuning::default(),
@@ -2385,6 +2464,7 @@ mod tests {
             config_of(
                 Endpoints::Listen("tcp/127.0.0.1:0"),
                 RoleAsks::default(),
+                None,
                 ConnectPhase::default(),
                 &[0x31],
                 &TransportTuning::default(),
@@ -2407,6 +2487,7 @@ mod tests {
             config_of(
                 Endpoints::Connect(&connect),
                 RoleAsks::default(),
+                None,
                 ConnectPhase::default(),
                 &[0x32],
                 &TransportTuning::default(),
