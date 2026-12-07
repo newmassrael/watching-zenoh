@@ -12191,6 +12191,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Run `f` on the reassembly Router of the face at row `row` of the face table, with the time
     /// now on the epoch its chains are staged on, as `Self::with_chain_router` does on the dial
     /// role's: uncounted as a take and as a reading of the session's clock. `None` past the table.
+    /// Where `f` brought the chains' deadline nearer, the face's pump is made due at once and its
+    /// reader woken, the seat's or its owner's, as a fragment its link brought would leave it: the
+    /// walk that steps it counts the deadline in the pump's due (`Self::walk`), which an owner
+    /// of a quiet face reads in no other way.
     #[cfg(all(
         test,
         feature = "std",
@@ -12210,7 +12214,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .session_time
                 .ms_at(core.0.engine.clock.now_us())
         };
-        Some(self.with_slot(face, |slot| f(&mut slot.rx_mut().router, now_ms)))
+        let (out, staged) = self.with_slot(face, |slot| {
+            let before_ms = slot.rx().chains_due_ms();
+            let out = f(&mut slot.rx_mut().router, now_ms);
+            (out, slot.rx().chains_due_ms() < before_ms)
+        });
+        if staged {
+            self.timers.0.arm_earlier(&face.read.due.pump, 0);
+            #[cfg(feature = "threads")]
+            if let Some(waker) = &self.reader_wake {
+                waker.wake_by_ref();
+            }
+            #[cfg(wz_owners)]
+            self.wake_owner(row);
+        }
+        Some(out)
     }
 
     /// The row each face of the face table answers it lies at, in the table's order, read with
