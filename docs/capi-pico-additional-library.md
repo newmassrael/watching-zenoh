@@ -241,6 +241,43 @@ The hourglass is unchanged; what each side of it holds is now stated without `st
 Item 3 of "What crosses between the two" then reads: each library defines its own allocator and
 panic handler and links no `std` in the build that ships.
 
+### Which reading counts the additional library after the open
+
+Today none does, in the split form on Windows:
+
+- the no-heap program (`crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c`) redirects the
+  import slots of one module, the DLL the program imports `z_open` from (`library_module`), so
+  an allocation `zext_pico.dll` asks of the system is in no count;
+- the package's check before it (`allocator_import_findings`) reads the imports of every library
+  of the form, but it counts nothing: it says whether a count could stand in front of the
+  library, and that is the check the `std` build fails;
+- the program's families (the open, a subscriber's puts, a client's puts) call no door, and the
+  program imports nothing of the additional library, so that library is not loaded into the
+  process the reading is taken in.
+
+On a POSIX host the program defines `malloc` and its kin itself, which every shared object of the
+process binds to, so there the count is the process's and the form does not enter.
+
+After this change the reading of the split form is taken in two halves, and a third is named as
+not yet held:
+
+1. **What may be imported.** `zext_pico.dll` without `std` imports the process heap's four
+   calls and no way to find a function by name, so the check of every library's imports passes
+   for it by the rule the core passes by, and stays asked of both.
+2. **What is counted.** The program redirects the slots of every library of the package the
+   process has loaded, not of one: each DLL its own import table names for `z_open` or for a
+   `zext_` function, held to the same lists (an uncounted allocator, a resolver by name, an
+   import by ordinal or delayed). The program names `zext_additional_interface` where the
+   build's header declares it, before the open, so the additional library of the split form is
+   loaded and its slots are redirected when the window opens. The count is one for the process:
+   a family's row reads the allocations of both libraries as one number, the number the one
+   library is held to, so the split form takes no row of its own.
+3. **Not held by this change: a door's own round.** No family runs a door after the open in
+   either form (an end-to-end sender's protect, a receiver's judge), so what a door allocates
+   in a round is read by no row, in the one library as in the split one. That is a family to
+   add to the ratchet, one row for both forms, and until it is added D12 is read for the
+   families the program runs and not for the doors.
+
 ### What the package and the gates hold after it
 
 - `pico_windows_package.py`: `library_findings` (system DLLs alone imported, no name of the C
@@ -281,3 +318,4 @@ same commit:
 2. `wz-capi-pico-ext` without `std`: its features, crate root and build script.
 3. The package's check of every library's imports, the forms script, the configuration's comment,
    and this document's statements of the second form.
+4. The no-heap program's count of every library of the package (half 2 above).
