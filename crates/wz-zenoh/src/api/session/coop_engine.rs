@@ -353,7 +353,7 @@ impl CoopSession {
         refuse_unrouted_router(mode, CoopBuild::CARRIES.router_node)?;
         plan.refuse_uncarried_south(role, CoopBuild::CARRIES.router_node)
             .map_err(open_document::refusal_error)?;
-        open_document::refuse_unmapped::<CoopBuild>(&plan.ignored, &document, SESSION_REACH)?;
+        open_document::refuse_unmapped::<ZenohCoop>(&plan.ignored, &document, SESSION_REACH)?;
         plan.admit_process_limits()
             .map_err(open_document::refusal_error)?;
         // The engine says which endpoint did not answer by its row, and upstream names the list
@@ -1803,6 +1803,75 @@ mod tests {
             Some(Origin::Profile("standard"))
         );
         assert_eq!(resolved.policy, *session.0.engine.session_policy());
+    }
+
+    /// Every key this engine acts on (`key_state` of what `ZenohCoop` carries), driven alone
+    /// off its default, moves the plan of its open: none is read and then left undone. Turned red by
+    /// a capability stated carried whose key the plan does not hold.
+    #[test]
+    fn every_key_this_engine_acts_on_reaches_its_plan() {
+        use wz_open_plan::open_plan::mapped_keys_the_plan_does_not_read;
+
+        assert_eq!(
+            mapped_keys_the_plan_does_not_read::<super::ZenohCoop>(super::SESSION_REACH),
+            Vec::<&str>::new()
+        );
+    }
+
+    /// A document that states a key this engine does not act on is refused by the key, where the
+    /// same peer without it opens (the CONTROL). Turned red by an open that reads a key and leaves
+    /// it undone (`refuse_unmapped` handed another engine's carriage, or `resolve` leaving the key
+    /// out of `ignored`).
+    #[test]
+    fn a_key_the_engine_does_not_act_on_refuses_the_open() {
+        let opened = crate::open(peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), ""))
+            .wait()
+            .expect("CONTROL: the peer opens");
+        drop(opened);
+        const NOT_ACTED_ON: &str = "routing/interests/timeout";
+        let mut config = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
+        config
+            .insert_json5(NOT_ACTED_ON, "5000")
+            .expect("a key zenoh reads");
+        let refused = crate::open(config)
+            .wait()
+            .err()
+            .expect("a key the engine does not act on refuses the open");
+        assert!(refused.to_string().contains(NOT_ACTED_ON), "{refused}");
+    }
+
+    /// Two sessions whose endpoints state connection keys in their `#` config, which the open
+    /// reads, open over them and see each other, as the same pair without the config does (the
+    /// CONTROL, `two_sessions_of_the_engine_open_and_see_each_other`); an endpoint key upstream's
+    /// link acts on and this engine's links do not refuses the open by its name. Turned red by a
+    /// key the open reads handed to the engine, whose reader refuses the endpoint, or a key the
+    /// links would drop let through.
+    #[test]
+    fn an_endpoints_connection_keys_open_and_a_key_its_links_drop_refuses_the_open() {
+        let port = free_port();
+        let listener = crate::open(peer(
+            &format!(r#""tcp/127.0.0.1:{port}#retry_period_init_ms=250""#),
+            "",
+        ))
+        .wait()
+        .expect("a listener whose endpoint states connection keys opens");
+        let dialler = crate::open(peer(
+            "",
+            &format!(r#""tcp/127.0.0.1:{port}#retry_period_max_ms=4000""#),
+        ))
+        .wait()
+        .expect("a dial whose endpoint states connection keys opens");
+        assert_eq!(peers_of(&dialler).len(), 1, "the dial reaches the listener");
+        drop(dialler);
+        drop(listener);
+        let refused = crate::open(peer(
+            &format!(r#""tcp/127.0.0.1:{}#iface=lo""#, free_port()),
+            "",
+        ))
+        .wait()
+        .err()
+        .expect("a key the links drop refuses the open");
+        assert!(refused.to_string().contains("iface"), "{refused}");
     }
 
     /// A document that states a key this engine does not act on is refused by the key, where the

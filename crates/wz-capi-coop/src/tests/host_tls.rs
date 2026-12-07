@@ -208,3 +208,91 @@ fn a_tls_handshake_under_way_is_waited_on_by_its_socket() {
         "{gathered} passes gathered in 500 ms with a handshake waiting for its peer"
     );
 }
+
+/// How long the listener's certificate of the expiry test is valid past the second it is made in:
+/// room for both sessions to open and exchange a put with the expiry still ahead, and the one
+/// wall-clock wait of the test, its subject.
+#[cfg(all(feature = "link-expiry", not(feature = "tls-mbedtls")))]
+const LIFETIME_SECS: u64 = 5;
+
+/// The host's wall clock, in whole seconds since the Unix epoch.
+#[cfg(all(feature = "link-expiry", not(feature = "tls-mbedtls")))]
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .expect("a wall clock past the epoch")
+        .as_secs()
+}
+
+/// A dial whose config closes its links at their peer's expiry
+/// (`CapiTlsConfig::close_link_on_expiration`) ends its `tls/` link once the certificate the
+/// listener presented is no longer valid, and not before, and its session, which dials no other,
+/// ends with it. CONTROL: a dial of the same listener under the same material that was not told,
+/// whose link outlives the certificate and carries a put after it, as upstream's does by
+/// default. Turned red by a `HostTls` that hands its dial no clock, a secure stream that keeps
+/// no date, a link's session that does not count the date into its deadline or end at it, and a
+/// link ended by the switch before its peer's chain did.
+#[cfg(all(feature = "link-expiry", not(feature = "tls-mbedtls")))]
+#[test]
+fn a_dial_told_to_close_at_expiry_ends_its_tls_link_when_the_listeners_chain_does() {
+    let ends_at = unix_now() + LIFETIME_SECS;
+    let material = super::tls_material_ending(Some(ends_at));
+    let closing = CapiTlsConfig {
+        close_link_on_expiration: true,
+        ..material.clone()
+    };
+    let listener = Stepped::new(open_on(
+        CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xa1),
+            listen: vec!["tls/127.0.0.1:0".to_owned()],
+            lease_ms: 60_000,
+            ..client_config()
+        },
+        &material,
+    ));
+    let endpoint = listener.listening().pop().expect("one port is bound");
+    let at_lab = hear(&listener, "lab/**");
+    let dial = |zid: u8, material: &CapiTlsConfig| {
+        Stepped::new(open_on(
+            CoopConfig {
+                endpoints: vec![endpoint.clone()],
+                zid: config_zid(zid),
+                lease_ms: 60_000,
+                ..client_config()
+            },
+            material,
+        ))
+    };
+    let kept = dial(0xc1, &material);
+    let told = dial(0xc2, &closing);
+    put_until_heard(&kept, "lab/kept", b"before", &at_lab);
+    put_until_heard(&told, "lab/told", b"before", &at_lab);
+    assert!(
+        unix_now() < ends_at,
+        "HARNESS: the links were not up within the certificate's lifetime"
+    );
+    assert!(
+        !SessionDrive::is_closed(&*told),
+        "the link stands while its peer's chain is valid"
+    );
+
+    let stalled = Instant::now() + STALL;
+    while !SessionDrive::is_closed(&*told) {
+        assert!(
+            Instant::now() < stalled,
+            "STALL: the link outlived its peer's chain"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let ended_at = unix_now();
+    assert!(
+        ended_at >= ends_at,
+        "the link ended at {ended_at}, before its peer's chain did at {ends_at}"
+    );
+    assert!(
+        !SessionDrive::is_closed(&*kept),
+        "CONTROL: a dial not told keeps its link past the expiry"
+    );
+    put_until_heard(&kept, "lab/kept", b"after", &at_lab);
+}
