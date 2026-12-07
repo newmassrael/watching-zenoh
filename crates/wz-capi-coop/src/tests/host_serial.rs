@@ -20,8 +20,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
-use wz_runtime_posix::stream::PosixTcpDial;
-use wz_runtime_posix::{PosixClock, PosixEntropy};
+use wz_runtime_posix::host;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
@@ -37,7 +36,7 @@ type Place = SerialPlace<<HostLinks as ComposedLinks>::Place>;
 /// The host's links placed in [`Place`], with `serial/` links beside them.
 type Links = WithSerial<<HostLinks as ComposedLinks>::PlacedIn<Place>>;
 
-type Engine = CoopEngine<Links, PosixClock>;
+type Engine = CoopEngine<Links, host::Clock>;
 
 /// How long a wait for an event of the sessions may take before the test calls the run stalled: a
 /// guard against a hang, never a verdict.
@@ -46,13 +45,13 @@ const STALL: Duration = Duration::from_secs(20);
 /// The open of a session over the host's links and its ttys, under `config`.
 fn open_on(config: CoopConfig) -> Result<EngineHold<Engine>, OpenError> {
     let policy = crate::engine::resolve_policy(&config);
-    let links = host_links(LOOPBACK, PosixTcpDial)
+    let links = host_links(LOOPBACK, host::TcpDial::DEFAULT)
         .waited_by_owner()
         .placed_in::<Place>();
     Engine::open_with_policy(
         with_serial(links).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host::Clock,
+        host::Entropy,
         config,
         policy,
     )

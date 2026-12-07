@@ -54,6 +54,17 @@
  * block is kept outside the count and grown is 0. A host this program cannot stand in front of
  * the allocator on prints its family as not-built.
  *
+ * With WZ_NO_HEAP_SITES set, each counted allocation also records its size and its stack, which
+ * neither allocates nor reaches a counted slot, and each role prints them after its line, the
+ * first SITE_RECORDS of them:
+ *
+ *   no-heap-site: <family> #<i> size=<n>
+ *   no-heap-site: <family> #<i>   <module>+0x<rva>        (Windows, a frame each)
+ *
+ * On Windows a frame is its module's file name and its address relative to the module's base,
+ * which llvm-symbolizer --relative-address reads against the DLL and its PDB; on Linux glibc's
+ * backtrace_symbols_fd prints each frame after the record's line. The gate reads no site line.
+ *
  * Exit status 0 means every check of the role held. Each role gives up after a bound of its own,
  * so a run never hangs its caller.
  */
@@ -64,6 +75,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if defined(__GLIBC__)
+#include <execinfo.h>
+#endif
 
 #include <zenoh-pico.h>
 
@@ -121,10 +136,45 @@ static shared_wide counted_bytes;
 /* Whether this process stands in front of the allocator, so that a count means what it says. */
 static int in_front;
 
+/* Where the counted allocations are made, when WZ_NO_HEAP_SITES asks: the first SITE_RECORDS,
+ * each its size and the innermost SITE_FRAMES frames of its stack, in memory the program holds
+ * from its start, so a record allocates nothing a count would read. */
+#define SITE_RECORDS 64
+#define SITE_FRAMES 24
+struct site {
+    size_t size;
+    int frames;
+    void *frame[SITE_FRAMES];
+};
+static struct site sites[SITE_RECORDS];
+static shared_wide sites_taken;
+static int sites_asked;
+
+/* The return addresses of the calling stack, at most most of them, innermost first. */
+static int capture_frames(void **frame, int most) {
+#if defined(_WIN32)
+    return (int)RtlCaptureStackBackTrace(0, (DWORD)most, frame, NULL);
+#elif defined(__GLIBC__)
+    return backtrace(frame, most);
+#else
+    (void)frame;
+    (void)most;
+    return 0;
+#endif
+}
+
+static void record_site(size_t size) {
+    unsigned long long at = (unsigned long long)WIDE_ADD(&sites_taken, 1);
+    if (at >= SITE_RECORDS) return;
+    sites[at].size = size;
+    sites[at].frames = capture_frames(sites[at].frame, SITE_FRAMES);
+}
+
 static void count(size_t size) {
     if (SHARED_GET(&counting)) {
         WIDE_ADD(&counted_allocs, 1);
         WIDE_ADD(&counted_bytes, size);
+        if (sites_asked) record_site(size);
     }
 }
 
@@ -523,6 +573,39 @@ static void ask_additional(void) {
 
 static void start_counting(void) { SHARED_SET(&counting, 1); }
 
+/* One frame of a recorded stack, as its module's file name and its address in that module. */
+#if defined(_WIN32)
+static void print_frame(const char *family, size_t record, void *at) {
+    HMODULE module = NULL;
+    char path[MAX_PATH] = "?";
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCSTR)at, &module)) {
+        GetModuleFileNameA(module, path, (DWORD)sizeof path);
+    }
+    const char *name = strrchr(path, '\\');
+    name = name != NULL ? name + 1 : path;
+    size_t offset = module != NULL ? (size_t)((const BYTE *)at - (const BYTE *)module) : (size_t)at;
+    printf("no-heap-site: %s #%zu   %s+0x%zx\n", family, record, name, offset);
+}
+#endif
+
+/* The sites recorded since the count started, when they were asked for; printed once the count
+ * stopped, as printing allocates. */
+static void print_sites(const char *family) {
+    if (!sites_asked) return;
+    unsigned long long taken = (unsigned long long)WIDE_GET(&sites_taken);
+    size_t kept = taken < SITE_RECORDS ? (size_t)taken : SITE_RECORDS;
+    printf("no-heap-site: %s %llu recorded, %zu kept\n", family, taken, kept);
+    for (size_t i = 0; i < kept; i++) {
+        printf("no-heap-site: %s #%zu size=%zu\n", family, i, sites[i].size);
+#if defined(_WIN32)
+        for (int f = 0; f < sites[i].frames; f++) print_frame(family, i, sites[i].frame[f]);
+#elif defined(__GLIBC__)
+        backtrace_symbols_fd(sites[i].frame, sites[i].frames, fileno(stdout));
+#endif
+    }
+}
+
 /* Stop counting, and print the family's line, appended to the reading when one is named; the
  * line is written after the count ends, as writing it allocates. */
 static void report(const char *family, int rounds) {
@@ -538,6 +621,7 @@ static void report(const char *family, int rounds) {
         snprintf(line, sizeof line, "no-heap: %s not-built", family);
     }
     printf("%s\n", line);
+    print_sites(family);
     const char *path = getenv("WZ_NO_HEAP_READING");
     if (path != NULL && path[0] != '\0') {
         FILE *reading = fopen(path, "a");
@@ -685,6 +769,14 @@ int main(int argc, char **argv) {
     if (port <= 0 || port > 65535) {
         printf("pico-no-heap-after-open: the port '%s' is not one\n", argv[2]);
         return 2;
+    }
+    /* The first capture of a stack may load what it unwinds with, which allocates: taken here,
+     * before any count, when the sites are asked for. */
+    const char *asked = getenv("WZ_NO_HEAP_SITES");
+    sites_asked = asked != NULL && asked[0] != '\0';
+    if (sites_asked) {
+        void *warm[2];
+        (void)capture_frames(warm, 2);
     }
     /* Before the library runs anything, so no call of it is under way while a slot changes. */
     in_front = stand_in_front();

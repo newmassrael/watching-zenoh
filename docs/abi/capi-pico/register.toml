@@ -426,6 +426,126 @@ than `null` and a scouting interface other than `auto` answer `ZEXT_ERR_CONFIG_I
 A change of meaning, approved by coordinator under owner delegation 2026-12-05 (config document applies every zenoh member, as upstream): Until now the door read the zext member alone and stepped over every other member without a word, so a program whose document states its mode, endpoints or scouting opened a session on values the document did not state; that program's document is now applied, or refused where it names a member zenoh's config does not have. zenoh reads the same document so: its Config is #[serde(deny_unknown_fields)] (zenoh-config 1.10.2 commons/zenoh-config/src/lib.rs:496, the Config of validated_struct::validator! at lib.rs:491-498), refusing a name it does not know and applying the rest; its json5 deserializer hands null to a struct's visitor as a unit (json5 0.4.1 src/de.rs:53, structs forwarded at :245-248), which a struct refuses, so scouting: null is refused there too.
 '''
 
+[[revision]]
+revision = 30
+major = 1
+records = ["release-carries-behaviours"]
+summary = '''
+The pico C ABI library a host program links with wz's extension doors (`host-peer-ext`), and the
+Windows release library over it in both of zenoh-pico's threading arms (`host-peer-ext-admin`,
+`host-peer-ext-admin-st`), carry each of wz's own behaviours a session's policy chooses at the
+open, so their `config.h` states its `ZEXT_FEATURE_*` macro 1 where it stated 0. Each behaviour
+stays off until a session's document or policies turn it on, its policy's default being what
+zenoh-pico's session does, so a program that states no policy sees no change; one that asks
+`zext_capability_present` for such a capability, or reads its macro, is now told it is there.
+`concurrent-reads` is in the multi-threaded arms alone, which it implies. No signature, type or
+layout changes.
+A change of break, approved by coordinator under owner delegation 2026-12-07 (owner rulings 2026-12-03, 2026-12-06): the release arms carry each behaviour capability, off until a session's policy turns it on, so their config.h states its ZEXT_FEATURE_ macro 1
+'''
+
+[[revision]]
+revision = 31
+major = 1
+records = ["zextlog-1207"]
+summary = '''
+The library's own log handed to the program (capability `log-sink`): `zext_log_set_callback` sets
+the sink a record goes to, `zext_log_set_level` the least serious level handed on, with the types
+`zext_log_level_t`, `zext_log_record_t` and `zext_log_sink_t`, the `ZEXT_LOG_LEVEL_*` values and
+the code `ZEXT_ERR_LOG_REENTERED`. A record is formatted where it is written into a ring of the
+process, with no heap, and handed on where no lock of the library is held; a link's end and an
+endpoint that came to no link are told with their cause.
+'''
+
+[[revision]]
+revision = 32
+major = 1
+records = ["local-delivery-policy"]
+summary = '''
+The option fields zenoh-pico's local delivery switches lay out took capabilities of their own,
+apart from the delivery they filter: `locality-options-sub` (`allowed_origin` of the subscriber
+options, `allowed_destination` of the publisher, put and delete options) and
+`locality-options-query` (`allowed_origin` of the queryable options, `allowed_destination` of
+the get and querier options), each numbered by a `ZEXT_CAP_*` constant and stated by
+`Z_FEATURE_LOCAL_SUBSCRIBER` and `Z_FEATURE_LOCAL_QUERYABLE`, which no longer state
+`local-subscriber` and `local-queryable`. Those two are the delivery alone, which the session's
+policy of the same name turns on: a build may carry it with upstream's default layout, an entity
+then taking every locality, and `config.h` states each by its `ZEXT_FEATURE_*` macro. So is
+`multicast-declarations`, a behaviour the session's policy turns on: `config.h` states
+`Z_FEATURE_MULTICAST_DECLARATIONS` 0, as a session that states nothing behaves, where a build
+that carried it stated 1. No option struct changes in any arm: a build that had the fields has
+the layout capabilities.
+A change of break, approved by coordinator under owner delegation 2026-12-07 (owner ruling 2026-12-03; the layout split approved 2026-12-07): config.h states Z_FEATURE_MULTICAST_DECLARATIONS 0 in a build that carries the capability, the session's policy turning it on, and states local-subscriber, local-queryable and multicast-declarations by ZEXT_FEATURE_* macros
+'''
+
+[[revision]]
+revision = 33
+major = 1
+records = ["cfge2e-1207-config-e2e"]
+summary = '''
+`config-e2e`: the zenoh JSON5 document of `zext_config_apply_document` states `zext/e2e`, the
+deployment's message catalog and the node the session is, and the open protects each put on a key
+of a protected message the node publishes and judges each sample of one it subscribes to, once,
+before any subscriber is handed it. `zext_sample_get_e2e_verdict` reads a sample's verdict
+(`ZEXT_ERR_NOT_FOUND` for a sample no judge read) and, beside `e2e-supervision`,
+`zext_session_get_stream_supervisor` lends the supervisor of the streams the catalog supervises. A
+member of a form the catalog door refuses answers `ZEXT_ERR_CONFIG_INVALID_VALUE`, a shape this
+form does not take yet `ZEXT_ERR_UNSUPPORTED`, each with its member's path logged, and the config
+is left as it was; a put past the message's frame bound answers `Z_EINVAL`.
+'''
+
+[[revision]]
+revision = 34
+major = 1
+records = ["logname-1207"]
+summary = '''
+The module a log record names (`zext_log_record_t.module`, capability `log-sink`) is one of a
+closed set of words: "session" for the library's own work, "link" for a link's end and an endpoint
+that came to no link (was "wz::link"), "log" for the record of how many records a full ring
+dropped (was "wz::log"), and "sce" for the statecharts' runtime. A record the library writes with
+no target of its own names "session" where it named the path of the module that wrote it. No
+symbol, layout or value of the header changes.
+A change of meaning, approved by owner 2026-12-07: a record names the part of the library a program can filter by, from a set the header states, and never an internal module path or the name of the library's core
+'''
+
+[[revision]]
+revision = 35
+major = 1
+records = ["datagram-meta", "session-groups"]
+summary = '''
+Group datagrams told apart by destination over the program's transport (the app-transport
+capability): the door zext_transport_received_meta and its struct zext_datagram_meta_t, the
+optional datagram_facts member at the end of zext_transport_t with the ZEXT_DATAGRAM_FACT_*
+constants, and the code ZEXT_ERR_GROUP_DESTINATION_UNKNOWN (-31), which z_open answers for two
+groups on one port, or one group on two interfaces, whose links cannot tell their datagrams apart,
+where it answered Z_ERR_CONFIG_INVALID_VALUE.
+A change of meaning, approved by owner 2026-12-07: The refusal is not a wrong value: each group's locator and options are valid alone, and the same
+config opens in a library with the group-shared-port capability or over a transport whose table
+states each datagram's destination. Its cause is what the session's receive can read, and its
+remedies (state the datagram fact, give each group a port of its own, a library that reads
+destinations) are not those of a malformed value. Under Z_ERR_CONFIG_INVALID_VALUE a program could
+not tell it from a value to correct; a code of its own names the cause, as ZEXT_ERR_LINK_* name
+the link's. A table that states no fact is refused in the same cases as before; only the code
+changes. Symbols and struct layouts are unchanged: not a break.
+
+One session in several multicast groups (the session-groups capability): the door
+zext_config_group, its options struct zext_group_options_t with zext_group_options_default and the
+ZEXT_GROUP_LOOPBACK_* constants, and the zext/groups member of the config document, beside the
+group the listen key names.
+'''
+
+[[revision]]
+revision = 36
+major = 1
+records = ["tls-material-policies"]
+summary = '''
+Two capabilities of the pico ABI, each off in its default build and in the zenoh-pico preset and
+on wherever a tls/ or quic/ link is built (`tls-mbedtls`, `transport-link-tls`,
+`transport-link-quic`): `tls-material-at-link` and `tls-empty-roots-refused`, each carrying the
+session policy of its name over the certificate material of those links. A build with no TLS link
+carries neither policy, as before it carried them and could select only off. Nothing a program
+built against the revision before calls changes.
+'''
+
 [[capability]]
 id = 1
 name = "link-udp"
@@ -889,3 +1009,38 @@ since = 24
 id = 113
 name = "group-shared-port"
 since = 25
+
+[[capability]]
+id = 114
+name = "log-sink"
+since = 31
+
+[[capability]]
+id = 115
+name = "locality-options-sub"
+since = 32
+
+[[capability]]
+id = 116
+name = "locality-options-query"
+since = 32
+
+[[capability]]
+id = 117
+name = "config-e2e"
+since = 33
+
+[[capability]]
+id = 118
+name = "session-groups"
+since = 35
+
+[[capability]]
+id = 119
+name = "tls-material-at-link"
+since = 36
+
+[[capability]]
+id = 120
+name = "tls-empty-roots-refused"
+since = 36

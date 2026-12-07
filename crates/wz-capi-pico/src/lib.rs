@@ -164,6 +164,14 @@ compile_error!(
      Windows host, `os-zephyr` for a Zephyr image"
 );
 
+// The library's log is handed to the program through the one logger of the process, which the
+// session core installs by comparing and swapping a pointer; a target without that has none.
+#[cfg(all(feature = "log-sink", not(target_has_atomic = "ptr")))]
+compile_error!(
+    "wz-capi-pico: `log-sink` installs the process's one logger, which needs a target that \
+     compares and swaps a pointer"
+);
+
 // The cooperative engine's `reth/` groups run over the host's raw packet sockets
 // (`wz-runtime-posix`'s `raweth`), which it opens on Linux, where pico has the transport; another
 // host, and a Zephyr image, which has no raw packet socket, are refused by name rather than by the
@@ -225,6 +233,21 @@ compile_error!(
 compile_error!(
     "wz-capi-pico: `link-tls` is the tls/ link a secure channel provides, and this build names \
      none: add `tls-mbedtls` (Mbed TLS) or `transport-link-tls` (rustls), or drop `link-tls`"
+);
+// The policies over a TLS link's certificate material are read only where a tls/ or quic/ link
+// is: a build that names them with neither would let a document select a value nothing reads.
+#[cfg(all(
+    any(feature = "tls-material-at-link", feature = "tls-empty-roots-refused"),
+    not(any(
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "transport-link-quic"
+    ))
+))]
+compile_error!(
+    "wz-capi-pico: `tls-material-at-link` and `tls-empty-roots-refused` are what a TLS link \
+     provides, and this build names none: add `tls-mbedtls`, `transport-link-tls` or \
+     `transport-link-quic`, or drop them"
 );
 // A library has one tls/ link: two secure channels would each claim the scheme.
 #[cfg(all(feature = "transport-link-tls", feature = "tls-mbedtls"))]
@@ -355,8 +378,8 @@ compile_error!(
 );
 
 pub mod abi;
-// The doors of the additional features (end-to-end protection, stream supervision, instance keys, the
-// replay cache, the message catalog) are a layer over this core that names it only through its C
+// The doors of the additional features (end-to-end protection, instance keys, the replay cache, the
+// message catalog) are a layer over this core that names it only through its C
 // ABI and the extension interface (`ext_interface`). The default build links them into this library.
 // The same sources also build as two: this crate compiled with `--cfg wz_additional_apart` is the
 // core alone, and `wz-capi-pico-ext` compiles the doors' files again as a library of its own that
@@ -422,6 +445,10 @@ pub mod config;
 // (`zext.h`) in a build with `config-policy`, which the zenoh-pico preset leaves out; without
 // them the open runs a session under the build's policies and limits.
 pub mod config_policy;
+// `zext/e2e` of a config's document and the table a session opened from it runs: the session's
+// own state, so the core's in either form of the library.
+#[cfg(feature = "config-e2e")]
+pub mod config_e2e;
 // The members of a zenoh document other than `zext` that a config takes, each to a numbered key:
 // read by the document doors of `config_policy`, in a build with `config-document`.
 #[cfg(feature = "config-document")]
@@ -568,8 +595,12 @@ pub mod link_cause;
 // (`zext.h`) of the unstable surface, read beside pico's link through the session.
 #[cfg(feature = "link-facts")]
 pub mod link_facts;
+// The library's own log handed to a sink the program sets: wz doors (`zext.h`) of the unstable
+// surface, the one sink the process installs under the session core's diagnostics.
 #[cfg(any(feature = "connectivity", feature = "admin-space"))]
 mod link_properties;
+#[cfg(feature = "log-sink")]
+pub mod log_sink;
 // What one link is opened with apart from the session's: a wz door (`zext.h`) of the unstable
 // surface.
 #[cfg(feature = "link-settings")]
@@ -688,6 +719,10 @@ pub mod session;
 // The callbacks the cooperative engine's rows hold of the program, typed by this ABI.
 mod callbacks;
 mod session_ext;
+// One session in several groups, each a row of the config: wz doors (`zext.h`) of the unstable
+// surface.
+#[cfg(feature = "session-groups")]
+pub mod session_groups;
 // The place a session's handle lies in, and what stays in it once the handle is let go of.
 mod session_place;
 // The most memory a session holds, computed from the limits it opened under: wz doors
@@ -730,6 +765,28 @@ pub mod transmit_hold;
     feature = "connectivity"
 ))]
 mod sim_world;
+// A judge's verdict as C reads it, with its writer: the receiving doors' and, for the verdict a
+// session's judge gave a received sample, the core's.
+#[cfg(any(
+    feature = "config-e2e",
+    all(not(wz_additional_apart), feature = "e2e-receiver")
+))]
+pub mod e2e_verdict;
+// What a machine of the additional features reads of the core through the extension interface:
+// the runtime's rows and the program's time base as a clock. The stream supervisor's in the core
+// alone, and the doors' too where they are linked in.
+#[cfg(any(
+    feature = "e2e-supervision",
+    all(
+        not(wz_additional_apart),
+        any(
+            feature = "message-catalog",
+            feature = "replay-cache",
+            feature = "transfer-receiver"
+        )
+    )
+))]
+mod door_reads;
 // The structs the doors write into memory the program sized: each starts with its size. Every
 // build has one such door, `zext_version_info`.
 mod sized;
@@ -741,8 +798,10 @@ mod sized;
     feature = "publisher-settings",
     feature = "key-set-closed",
     feature = "link-event-cause",
+    feature = "log-sink",
     feature = "placed-channels",
     feature = "link-settings",
+    feature = "session-groups",
     feature = "time-base",
     feature = "segment-sender",
     feature = "publish-retry",
@@ -769,6 +828,7 @@ mod sized_in;
     feature = "advanced",
     feature = "placed-channels",
     feature = "link-settings",
+    feature = "session-groups",
     feature = "segment-sender",
     feature = "get-options",
     feature = "get-to-peer",
@@ -793,9 +853,9 @@ mod sized_options;
 #[cfg(feature = "resource-snapshot")]
 pub mod snapshot;
 // Reception supervision per stream: wz doors (`zext.h`) of the unstable surface, over the
-// supervisor of `wz-session-core`.
+// supervisor of `wz-session-core`. The core's own in both forms: a session runs the supervisor its
+// config states, and the message catalog's door adds its rows through the C door.
 #[cfg(feature = "e2e-supervision")]
-#[cfg(not(wz_additional_apart))]
 pub mod stream_supervision;
 pub mod string_array;
 #[cfg(feature = "supervision")]
@@ -902,7 +962,7 @@ const _: () = {
     assert!(size_of::<query::z_owned_closure_query_t>() == 24);
     assert!(
         size_of::<query::z_queryable_options_t>()
-            == if cfg!(feature = "local-queryable") {
+            == if cfg!(feature = "locality-options-query") {
                 8
             } else {
                 1

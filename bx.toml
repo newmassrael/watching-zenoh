@@ -275,7 +275,7 @@ check = "rustc {version}"
 prefix_link = "~/.rustup/toolchains/{version}-x86_64-unknown-linux-gnu"
 install = "RUSTUP_HOME={scratch}/rh CARGO_HOME={scratch}/ch bash scripts/install-rust-toolchain.sh {version} {prefix}"
 install_inputs = ["scripts/install-rust-toolchain.sh"]
-needed_by = ["--layer C1bp", "--layer C1cc", "--layer C1cd", "--layer C1ce", "--layer C1sp", "--layer C1st", "--layer E10", "--layer E11", "--layer E12", "--layer E13", "--layer E14", "--layer E15", "--layer E16", "--layer E17", "--layer E18", "--layer E2", "--layer E5z", "--layer E6", "--layer E6b", "--layer E6e", "--layer E6f", "--layer E6g", "--layer E6h", "--layer E6i", "--layer E6j", "--layer E7", "--layer E7b", "--layer E7b2", "--layer E7c", "--layer E7g", "--layer E8", "--layer E8t", "--layer E9", "--layer Epico", "--layer Ero", "--layer Ewire", "--layer Ewirez", "--layer M", "--layer P", "--layer Qa", "--layer Qza", "--layer Qzp", "--layer Z"]
+needed_by = ["--layer C1bp", "--layer C1cc", "--layer C1cd", "--layer C1ce", "--layer C1cq", "--layer C1sp", "--layer C1st", "--layer E10", "--layer E11", "--layer E12", "--layer E13", "--layer E14", "--layer E15", "--layer E16", "--layer E17", "--layer E18", "--layer E2", "--layer E5z", "--layer E6", "--layer E6b", "--layer E6e", "--layer E6f", "--layer E6g", "--layer E6h", "--layer E6i", "--layer E6j", "--layer E7", "--layer E7b", "--layer E7b2", "--layer E7c", "--layer E7g", "--layer E8", "--layer E8t", "--layer E9", "--layer Epico", "--layer Ero", "--layer Ewire", "--layer Ewirez", "--layer M", "--layer P", "--layer Qa", "--layer Qza", "--layer Qzp", "--layer Z"]
 
 [tools.mnemosyne-cli]
 version_file    = "mnemosyne.toml"
@@ -726,7 +726,20 @@ driver = "python3 scripts/lib/atomic_store_merge.py %O %A %B %P"
 # integrator's `info/attributes` line, which bx writes from this section, outranks it.
 [land.merge.ratchet-table]
 paths  = ["deploy/tokio_exit_ratchet.json"]
-driver = "python3 scripts/lib/tokio_exit_ratchet.py --merge %O %A %B"
+driver = "python3 scripts/lib/tokio_exit_ratchet.py --merge %O %A %B --marker-size=%L"
+
+# THE SIZE LEDGER'S JOB CEILINGS ARE MERGED KEY BY KEY. The postsubmit sheriff lands each case's
+# ceilings lowered to the API twin's reading, and a repay raises one by a size trailer
+# (docs/design/twin-reading-per-landing.md); a case's ceilings are one line of
+# deploy/size_ledger.json, so an item and the sheriff's landing meet there as a text conflict
+# though they moved different keys. scripts/lib/size_ledger_gate.py --merge merges the rest of the
+# file as git's text merge and each ceiling by itself: a key one side changed takes that side, a
+# ceiling both sides lowered the lower, and any other key both sides changed differently refuses,
+# which returns the item as a conflict. Pre-push gate 0s judges the merged ceilings against the
+# tip. .gitattributes names the same driver as `wz-size-ledger` for a session's own clone.
+[land.merge.size-ledger]
+paths  = ["deploy/size_ledger.json"]
+driver = "python3 scripts/lib/size_ledger_gate.py --merge %O %A %B %P --marker-size=%L"
 
 # THE LEG AND OFF-AXIS REGISTRIES ARE MERGED BY THEIR ROWS. The legs of the non-default tests gate
 # and the census's off-axis rows were the most common shared text two items met in at landing. They
@@ -740,7 +753,7 @@ driver = "python3 scripts/lib/tokio_exit_ratchet.py --merge %O %A %B"
 # .gitattributes names the same driver as `wz-row-table` for a session's own clone.
 [land.merge.row-tables]
 paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_rows.toml"]
-driver = "python3 scripts/lib/row_table.py --merge %O %A %B %P"
+driver = "python3 scripts/lib/row_table.py --merge %O %A %B %P --marker-size=%L"
 
 # THE ROW TABLES OF THE LOGIC CENSUS AND OF THE TOKIO EXIT'S NOTE ARE MERGED BY THEIR ROWS. Lanes
 # that each add a row to a slice of docs/zenoh-logic-as-sce-kinds or to a table of
@@ -769,7 +782,7 @@ paths  = [
     "docs/zenoh-logic-as-sce-kinds/crates.md",
     "docs/zenoh-logic-as-sce-kinds/files.md",
 ]
-driver = "python3 scripts/lib/doc_rows.py --merge %O %A %B %P"
+driver = "python3 scripts/lib/doc_rows.py --merge %O %A %B %P --marker-size=%L"
 
 # THE DERIVED FILES ARE DERIVED AGAIN (scripts/lib/derived_merge.py). Every Cargo.lock and every file
 # scripts/lib/wz_config.py generates is a function of other files, and two items that each add a
@@ -798,6 +811,7 @@ paths  = [
     "crates/wz-conformance-build/statement_vectors.json",
     "crates/wz-fuzz/Cargo.lock",
     "crates/wz-host-sync/src/limits_generated.rs",
+    "crates/wz-quic/src/limits_generated.rs",
     "crates/wz-session-core/src/caps_binding_generated.rs",
     "crates/wz-session-core/src/caps_generated.rs",
     "crates/wz-session-core/src/feature_bits_generated.rs",
@@ -831,4 +845,4 @@ paths  = [
     "tools/wz-verify/Cargo.lock",
     "xtask/Cargo.lock",
 ]
-driver = "python3 scripts/lib/derived_merge.py --merge %O %A %B %P"
+driver = "python3 scripts/lib/derived_merge.py --merge %O %A %B %P --marker-size=%L"

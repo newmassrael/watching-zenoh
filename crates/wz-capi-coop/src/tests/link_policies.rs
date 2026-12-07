@@ -11,8 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use wz_runtime_coop::link_cells::CountKind;
 use wz_runtime_coop::session_drive::{Locator, OpenedLink, SessionLinks};
-use wz_runtime_posix::stream::PosixTcpDial;
-use wz_runtime_posix::{PosixClock, PosixEntropy};
+use wz_runtime_posix::host;
 #[cfg(feature = "dial-address-reader")]
 use wz_session_core::policy::DialAddressReader;
 #[cfg(feature = "dial-in-flight")]
@@ -20,7 +19,7 @@ use wz_session_core::policy::DialInFlight;
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::transport_refusal::LinkOpenError;
 
-use super::{client_config, host_links, PosixLinks, LOOPBACK};
+use super::{client_config, host_links, HostLinks, LOOPBACK};
 use crate::{CoopConfig, CoopEngine, LinkCount, OpenError};
 
 /// What a session told its links of each policy, in the order told.
@@ -34,20 +33,20 @@ struct Heard {
 
 /// The host's links, whose every dial is refused at once, keeping what the session tells them.
 struct Told {
-    inner: PosixLinks,
+    inner: HostLinks,
     heard: Arc<Mutex<Heard>>,
 }
 
 impl SessionLinks<LinkCount> for Told {
-    type Pump = <PosixLinks as SessionLinks<LinkCount>>::Pump;
+    type Pump = <HostLinks as SessionLinks<LinkCount>>::Pump;
 
-    type Dial = <PosixLinks as SessionLinks<LinkCount>>::Dial;
+    type Dial = <HostLinks as SessionLinks<LinkCount>>::Dial;
 
-    type Group = <PosixLinks as SessionLinks<LinkCount>>::Group;
+    type Group = <HostLinks as SessionLinks<LinkCount>>::Group;
 
-    type Listener = <PosixLinks as SessionLinks<LinkCount>>::Listener;
+    type Listener = <HostLinks as SessionLinks<LinkCount>>::Listener;
 
-    type Waits = <PosixLinks as SessionLinks<LinkCount>>::Waits;
+    type Waits = <HostLinks as SessionLinks<LinkCount>>::Waits;
 
     fn waits(&self) -> Self::Waits {
         self.inner.waits()
@@ -61,7 +60,7 @@ impl SessionLinks<LinkCount> for Told {
         self.inner.lend_buffers(tables);
     }
 
-    const LINK_CELL_BYTES: usize = <PosixLinks as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
+    const LINK_CELL_BYTES: usize = <HostLinks as SessionLinks<LinkCount>>::LINK_CELL_BYTES;
 
     fn link_cell_bytes(&self) -> usize {
         self.inner.link_cell_bytes()
@@ -109,13 +108,13 @@ impl SessionLinks<LinkCount> for Told {
 fn told_under(policy: SessionPolicy) -> Heard {
     let heard = Arc::new(Mutex::new(Heard::default()));
     let links = Told {
-        inner: host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        inner: host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         heard: heard.clone(),
     };
     let refused = CoopEngine::<_, _>::open_with_policy(
         links,
-        PosixClock,
-        PosixEntropy,
+        host::Clock,
+        host::Entropy,
         CoopConfig {
             endpoints: vec!["tcp/127.0.0.1:1".into()],
             ..client_config()

@@ -13,9 +13,7 @@ use std::net::{IpAddr, UdpSocket};
 use std::time::{Duration, Instant};
 
 use wz_capi_port::{ScoutAsk, SessionDrive};
-use wz_runtime_posix::net::PosixUdpSocket;
-use wz_runtime_posix::stream::PosixTcpDial;
-use wz_runtime_posix::{PosixClock, PosixEntropy};
+use wz_runtime_posix::host;
 use wz_session_core::ext_admit::{ChainRules, ScoutingExtRule};
 use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::scouting_host::SCOUT_INITIAL_PERIOD_MS;
@@ -68,9 +66,9 @@ fn open_answering(
     };
     let policy = crate::engine::resolve_policy(&config);
     Engine::open_with_policy(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         config,
         policy,
     )
@@ -126,7 +124,7 @@ fn heard(
     };
     let mut buffer = vec![0u8; 65_507];
     let mut found = None;
-    survey::<PosixUdpSocket, _>(&PosixClock, ask, sockets, &mut buffer, |hello| {
+    survey::<host::UdpSocket, _>(&host::Clock, ask, sockets, &mut buffer, |hello| {
         if hello.zid != answering {
             return true;
         }
@@ -186,9 +184,9 @@ fn open_dialling(endpoint: &str) -> EngineHold<Engine> {
     };
     let policy = crate::engine::resolve_policy(&config);
     Engine::open_with_policy(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         config,
         policy,
     )
@@ -282,9 +280,9 @@ fn a_session_not_asked_to_answer_holds_no_answering() {
     };
     let policy = crate::engine::resolve_policy(&config);
     let engine = Engine::open_with_policy(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         config,
         policy,
     )

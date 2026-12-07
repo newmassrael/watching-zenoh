@@ -12,10 +12,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
+use wz_runtime_posix::host;
 use wz_runtime_posix::sock_stream::PosixSockStream;
-use wz_runtime_posix::stream::PosixTcpDial;
 use wz_runtime_posix::unixsock::{PosixUnixsockLinks, PosixUnixsockOpen};
-use wz_runtime_posix::{PosixClock, PosixEntropy};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
@@ -30,7 +29,7 @@ type Place = crate::OneOf<<HostLinks as ComposedLinks>::Place, PosixSockStream>;
 /// The host's links placed in [`Place`], with `unixsock-stream/` links beside them.
 type Links = PosixUnixsockLinks<<HostLinks as ComposedLinks>::PlacedIn<Place>, crate::LinkCount>;
 
-type Engine = CoopEngine<Links, PosixClock>;
+type Engine = CoopEngine<Links, host::Clock>;
 
 /// How long a wait for an event of the sessions may take before the test calls the run stalled: a
 /// guard against a hang, never a verdict.
@@ -40,13 +39,13 @@ const STALL: Duration = Duration::from_secs(20);
 /// `config`.
 fn open_on(config: CoopConfig) -> EngineHold<Engine> {
     let policy = crate::engine::resolve_policy(&config);
-    let links = host_links(LOOPBACK, PosixTcpDial)
+    let links = host_links(LOOPBACK, host::TcpDial::DEFAULT)
         .waited_by_owner()
         .placed_in::<Place>();
     let links = PosixUnixsockLinks::<()>::new((), PosixUnixsockOpen)
         .counted_by::<crate::LinkCount, _>(links)
         .waited_by_owner();
-    Engine::open_with_policy(links, PosixClock, PosixEntropy, config, policy)
+    Engine::open_with_policy(links, host::Clock, host::Entropy, config, policy)
         .expect("the session opens")
 }
 

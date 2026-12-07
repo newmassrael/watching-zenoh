@@ -1243,8 +1243,13 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("listen-in-background", Original::Zenoh, "on"),
     ("accept-pending-close", Original::ZenohC, "on"),
     ("accept-pending-close", Original::Zenoh, "on"),
+    ("concurrent-reads", Original::ZenohC, "on"),
+    ("concurrent-reads", Original::Zenoh, "on"),
     ("link-admission", Original::ZenohC, "on"),
     ("link-admission", Original::Zenoh, "on"),
+    ("tls-material-at-link", Original::ZenohC, "on"),
+    ("tls-material-at-link", Original::Zenoh, "on"),
+    ("tls-empty-roots-refused", Original::ZenohPico, "on"),
     ("declare-qos-ext", Original::ZenohPico, "implied"),
 ];
 
@@ -1498,14 +1503,31 @@ pub struct SessionPolicy {
     /// (`vendor/zenoh-pico/src/transport/unicast/accept.c` @
     /// `ret = _z_unicast_handshake_listen(&param, ztu->_common._link,`).
     accept_pending_close: AcceptPendingCloseBound,
+    /// `concurrent-reads`. Upstream: zenoh-pico runs one read task a session and reads its
+    /// transport's buffer under no lock (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+    /// `z_result_t _zp_unicast_read(`), so a program's read beside the task is the
+    /// program's to order.
+    concurrent_reads: ConcurrentReadsBound,
     /// `query-replies-with-final`. Upstream: zenoh-pico sends each reply as its queryable's
     /// callback makes it and the Final after the callbacks, each a send of its own.
     query_replies_with_final: QueryRepliesWithFinalBound,
+    /// `reassembly-router`. Upstream: zenoh-pico rejoins a peer's fragmented messages in
+    /// one buffer for each reliability, allocated at a message's first fragment, with no
+    /// quota, no deadline and no wait for a buffer, and drops the peer whose buffer it
+    /// cannot allocate (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+    /// `static z_result_t _z_unicast_handle_fragment_inner(`).
+    reassembly_router: ReassemblyRouterBound,
     /// `multicast-send-hold`. Upstream: zenoh-pico's group send writes each datagram on its
     /// blocking socket and returns once the socket took it
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `static z_result_t _z_transport_tx_send_n_msg_inner(`).
     multicast_send_hold: MulticastSendHoldBound,
+    /// `govern-multicast`. Upstream: Installs no access control, downsampling, low-pass or
+    /// QoS overwrite on a multicast group, in either direction
+    /// (`zenoh/src/net/routing/interceptor/access_control.rs` @
+    /// `fn new_transport_multicast`), so a policy written for a node's unicast sessions
+    /// leaves its groups alone.
+    govern_multicast: GovernMulticastBound,
     /// `link-admission`. Upstream: Each link zenoh-pico's peer accepts or dials is a peer
     /// of its own (`vendor/zenoh-pico/src/transport/peer.c` @
     /// `z_result_t _z_transport_peer_unicast_add(`), so two of its peers that dial each
@@ -1528,6 +1550,18 @@ pub struct SessionPolicy {
     /// `_z_wireexpr_t wireexpr = _z_declared_keyexpr_alias_to_wire(keyexpr, zn);`) and
     /// checks canon form only where its view of a key is made.
     outbound_key_canon: OutboundKeyCanonBound,
+    /// `tls-material-at-link`. Upstream: zenoh reads a TLS link's files as it makes the
+    /// link: a listener's as it is added, failing the open where the listener must be added
+    /// (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
+    /// `let tls_server_config = TlsServerConfig::new(&epconf)`), a dial's as it dials,
+    /// failing that dial alone (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
+    /// `let client_config = TlsClientConfig::new(&epconf)`).
+    tls_material_at_link: TlsMaterialAtLinkBound,
+    /// `tls-empty-roots-refused`. Upstream: zenoh's dial verifies a server against the
+    /// public authorities and the certificates its roots hold, so roots that hold none
+    /// leave it the public authorities alone (`io/zenoh-links/zenoh-link-tls/src/utils.rs`
+    /// @ `roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),`).
+    tls_empty_roots_refused: TlsEmptyRootsRefusedBound,
     /// `declare-qos-ext`. Upstream: Makes each Declare with the QoS of a declaration,
     /// control priority and blocking, which its codec writes as the QoS extension because
     /// it is not the default (`commons/zenoh-codec/src/network/declare.rs` @
@@ -1596,12 +1630,17 @@ impl SessionPolicy {
             interest_answer: Bound::build_default(),
             listen_in_background: Bound::build_default(),
             accept_pending_close: Bound::build_default(),
+            concurrent_reads: Bound::build_default(),
             query_replies_with_final: Bound::build_default(),
+            reassembly_router: Bound::build_default(),
             multicast_send_hold: Bound::build_default(),
+            govern_multicast: Bound::build_default(),
             link_admission: Bound::build_default(),
             handshake_regions: Bound::build_default(),
             ext_body_rules: Bound::build_default(),
             outbound_key_canon: Bound::build_default(),
+            tls_material_at_link: Bound::build_default(),
+            tls_empty_roots_refused: Bound::build_default(),
             declare_qos_ext: Bound::build_default(),
         }
     }
@@ -1630,7 +1669,10 @@ impl SessionPolicy {
             interest_answer: Bound::inside(InterestAnswer::of_original(original)),
             listen_in_background: Bound::inside(ListenInBackground::of_original(original)),
             accept_pending_close: Bound::inside(AcceptPendingClose::of_original(original)),
+            concurrent_reads: Bound::inside(ConcurrentReads::of_original(original)),
             link_admission: Bound::inside(LinkAdmission::of_original(original)),
+            tls_material_at_link: Bound::inside(TlsMaterialAtLink::of_original(original)),
+            tls_empty_roots_refused: Bound::inside(TlsEmptyRootsRefused::of_original(original)),
             declare_qos_ext: Bound::inside(DeclareQosExt::of_original(original)),
             ..Self::from_build()
         }
@@ -2417,6 +2459,20 @@ impl SessionPolicy {
         Ok(())
     }
 
+    /// `concurrent-reads` as this snapshot holds it: `true` for `on`.
+    pub const fn concurrent_reads(&self) -> bool {
+        self.concurrent_reads.get().is_on()
+    }
+
+    /// Selects `concurrent-reads`, when the build's domain holds `value`.
+    pub fn select_concurrent_reads(
+        &mut self,
+        value: ConcurrentReads,
+    ) -> Result<(), OutsideDomain<ConcurrentReads>> {
+        self.concurrent_reads = Bound::select(value)?;
+        Ok(())
+    }
+
     /// `query-replies-with-final` as this snapshot holds it: `true` for `on`.
     pub const fn query_replies_with_final(&self) -> bool {
         self.query_replies_with_final.get().is_on()
@@ -2431,6 +2487,20 @@ impl SessionPolicy {
         Ok(())
     }
 
+    /// `reassembly-router` as this snapshot holds it: `true` for `on`.
+    pub const fn reassembly_router(&self) -> bool {
+        self.reassembly_router.get().is_on()
+    }
+
+    /// Selects `reassembly-router`, when the build's domain holds `value`.
+    pub fn select_reassembly_router(
+        &mut self,
+        value: ReassemblyRouter,
+    ) -> Result<(), OutsideDomain<ReassemblyRouter>> {
+        self.reassembly_router = Bound::select(value)?;
+        Ok(())
+    }
+
     /// `multicast-send-hold` as this snapshot holds it: `true` for `on`.
     pub const fn multicast_send_hold(&self) -> bool {
         self.multicast_send_hold.get().is_on()
@@ -2442,6 +2512,20 @@ impl SessionPolicy {
         value: MulticastSendHold,
     ) -> Result<(), OutsideDomain<MulticastSendHold>> {
         self.multicast_send_hold = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `govern-multicast` as this snapshot holds it: `true` for `on`.
+    pub const fn govern_multicast(&self) -> bool {
+        self.govern_multicast.get().is_on()
+    }
+
+    /// Selects `govern-multicast`, when the build's domain holds `value`.
+    pub fn select_govern_multicast(
+        &mut self,
+        value: GovernMulticast,
+    ) -> Result<(), OutsideDomain<GovernMulticast>> {
+        self.govern_multicast = Bound::select(value)?;
         Ok(())
     }
 
@@ -2498,6 +2582,34 @@ impl SessionPolicy {
         value: OutboundKeyCanon,
     ) -> Result<(), OutsideDomain<OutboundKeyCanon>> {
         self.outbound_key_canon = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `tls-material-at-link` as this snapshot holds it: `true` for `on`.
+    pub const fn tls_material_at_link(&self) -> bool {
+        self.tls_material_at_link.get().is_on()
+    }
+
+    /// Selects `tls-material-at-link`, when the build's domain holds `value`.
+    pub fn select_tls_material_at_link(
+        &mut self,
+        value: TlsMaterialAtLink,
+    ) -> Result<(), OutsideDomain<TlsMaterialAtLink>> {
+        self.tls_material_at_link = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `tls-empty-roots-refused` as this snapshot holds it: `true` for `on`.
+    pub const fn tls_empty_roots_refused(&self) -> bool {
+        self.tls_empty_roots_refused.get().is_on()
+    }
+
+    /// Selects `tls-empty-roots-refused`, when the build's domain holds `value`.
+    pub fn select_tls_empty_roots_refused(
+        &mut self,
+        value: TlsEmptyRootsRefused,
+    ) -> Result<(), OutsideDomain<TlsEmptyRootsRefused>> {
+        self.tls_empty_roots_refused = Bound::select(value)?;
         Ok(())
     }
 
@@ -8019,6 +8131,175 @@ impl PolicyField for AcceptPendingClose {
     }
 }
 
+/// `concurrent-reads` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConcurrentReads {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl ConcurrentReads {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_CONCURRENT_READS");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for ConcurrentReads {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<ConcurrentReads> for bool {
+    fn from(value: ConcurrentReads) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for ConcurrentReads {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `concurrent-reads` is held: in no byte when its domain is one value.
+type ConcurrentReadsBound = Bound<ConcurrentReads, { ConcurrentReads::HELD }>;
+
+impl PolicyValue for ConcurrentReads {
+    const POLICY: &'static str = "concurrent-reads";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "concurrent-reads\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_CONCURRENT_READS_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_CONCURRENT_READS_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-concurrent-reads"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_CONCURRENT_READS_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-concurrent-reads"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_CONCURRENT_READS_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-concurrent-reads"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Timing;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl ConcurrentReads {
+    /// The domain the build states of `concurrent-reads`, read as though it carried
+    /// `carries-concurrent-reads`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_CONCURRENT_READS_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_CONCURRENT_READS_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+impl ConcurrentReads {
+    /// Whether the build's environment states `concurrent-reads` (`WZ_POLICY_CONCURRENT_READS`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_CONCURRENT_READS").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_CONCURRENT_READS_ALLOWS_ON"),
+            Original::Zenoh => option_env!("WZ_POLICY_CONCURRENT_READS_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    ConcurrentReads::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<ConcurrentReads>(ConcurrentReads::DEFAULT as usize),
+    "the default of concurrent-reads is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for ConcurrentReads {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_concurrent_reads(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.concurrent_reads.get()
+    }
+}
+
 /// `query-replies-with-final` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QueryRepliesWithFinal {
@@ -8141,6 +8422,128 @@ impl PolicyField for QueryRepliesWithFinal {
     }
 }
 
+/// `reassembly-router` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReassemblyRouter {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl ReassemblyRouter {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_REASSEMBLY_ROUTER");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for ReassemblyRouter {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<ReassemblyRouter> for bool {
+    fn from(value: ReassemblyRouter) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for ReassemblyRouter {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `reassembly-router` is held: in no byte when its domain is one value.
+type ReassemblyRouterBound = Bound<ReassemblyRouter, { ReassemblyRouter::HELD }>;
+
+impl PolicyValue for ReassemblyRouter {
+    const POLICY: &'static str = "reassembly-router";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "reassembly-router\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_REASSEMBLY_ROUTER_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_REASSEMBLY_ROUTER_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-reassembly-router"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl ReassemblyRouter {
+    /// The domain the build states of `reassembly-router`, read as though it carried
+    /// `carries-reassembly-router`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_REASSEMBLY_ROUTER_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_REASSEMBLY_ROUTER_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    ReassemblyRouter::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<ReassemblyRouter>(ReassemblyRouter::DEFAULT as usize),
+    "the default of reassembly-router is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for ReassemblyRouter {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_reassembly_router(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.reassembly_router.get()
+    }
+}
+
 /// `multicast-send-hold` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MulticastSendHold {
@@ -8260,6 +8663,128 @@ impl PolicyField for MulticastSendHold {
 
     fn held_in(policy: &SessionPolicy) -> Self {
         policy.multicast_send_hold.get()
+    }
+}
+
+/// `govern-multicast` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GovernMulticast {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl GovernMulticast {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_GOVERN_MULTICAST");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for GovernMulticast {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<GovernMulticast> for bool {
+    fn from(value: GovernMulticast) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for GovernMulticast {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `govern-multicast` is held: in no byte when its domain is one value.
+type GovernMulticastBound = Bound<GovernMulticast, { GovernMulticast::HELD }>;
+
+impl PolicyValue for GovernMulticast {
+    const POLICY: &'static str = "govern-multicast";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "govern-multicast\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_GOVERN_MULTICAST_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_GOVERN_MULTICAST_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-access-acl-multicast"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl GovernMulticast {
+    /// The domain the build states of `govern-multicast`, read as though it carried
+    /// `carries-access-acl-multicast`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_GOVERN_MULTICAST_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_GOVERN_MULTICAST_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    GovernMulticast::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<GovernMulticast>(GovernMulticast::DEFAULT as usize),
+    "the default of govern-multicast is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for GovernMulticast {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_govern_multicast(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.govern_multicast.get()
     }
 }
 
@@ -8798,6 +9323,335 @@ impl PolicyField for OutboundKeyCanon {
     }
 }
 
+/// `tls-material-at-link` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TlsMaterialAtLink {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl TlsMaterialAtLink {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for TlsMaterialAtLink {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<TlsMaterialAtLink> for bool {
+    fn from(value: TlsMaterialAtLink) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for TlsMaterialAtLink {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `tls-material-at-link` is held: in no byte when its domain is one value.
+type TlsMaterialAtLinkBound = Bound<TlsMaterialAtLink, { TlsMaterialAtLink::HELD }>;
+
+impl PolicyValue for TlsMaterialAtLink {
+    const POLICY: &'static str = "tls-material-at-link";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "tls-material-at-link\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-tls-material-at-link"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-tls-material-at-link"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-tls-material-at-link"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl TlsMaterialAtLink {
+    /// The domain the build states of `tls-material-at-link`, read as though it carried
+    /// `carries-tls-material-at-link`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+impl TlsMaterialAtLink {
+    /// Whether the build's environment states `tls-material-at-link` (`WZ_POLICY_TLS_MATERIAL_AT_LINK`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON"),
+            Original::Zenoh => option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    TlsMaterialAtLink::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<TlsMaterialAtLink>(TlsMaterialAtLink::DEFAULT as usize),
+    "the default of tls-material-at-link is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for TlsMaterialAtLink {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_tls_material_at_link(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.tls_material_at_link.get()
+    }
+}
+
+/// `tls-empty-roots-refused` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TlsEmptyRootsRefused {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl TlsEmptyRootsRefused {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for TlsEmptyRootsRefused {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<TlsEmptyRootsRefused> for bool {
+    fn from(value: TlsEmptyRootsRefused) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for TlsEmptyRootsRefused {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `tls-empty-roots-refused` is held: in no byte when its domain is one value.
+type TlsEmptyRootsRefusedBound = Bound<TlsEmptyRootsRefused, { TlsEmptyRootsRefused::HELD }>;
+
+impl PolicyValue for TlsEmptyRootsRefused {
+    const POLICY: &'static str = "tls-empty-roots-refused";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "tls-empty-roots-refused\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-tls-empty-roots-refused"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-pico")
+            && cfg!(feature = "carries-tls-empty-roots-refused"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl TlsEmptyRootsRefused {
+    /// The domain the build states of `tls-empty-roots-refused`, read as though it carried
+    /// `carries-tls-empty-roots-refused`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+impl TlsEmptyRootsRefused {
+    /// Whether the build's environment states `tls-empty-roots-refused` (`WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohPico => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohPico => option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    TlsEmptyRootsRefused::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<TlsEmptyRootsRefused>(TlsEmptyRootsRefused::DEFAULT as usize),
+    "the default of tls-empty-roots-refused is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for TlsEmptyRootsRefused {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_tls_empty_roots_refused(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.tls_empty_roots_refused.get()
+    }
+}
+
 /// How `declare-qos-ext` is held: in no byte when its domain is one value.
 type DeclareQosExtBound = Bound<DeclareQosExt, { DeclareQosExt::HELD }>;
 
@@ -8887,7 +9741,7 @@ impl PolicyField for DeclareQosExt {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 25] = [
+const CARRIED: [bool; 30] = [
     cfg!(feature = "carries-multicast-declarations"),
     cfg!(feature = "carries-local-subscriber"),
     cfg!(feature = "carries-local-queryable"),
@@ -8907,12 +9761,17 @@ const CARRIED: [bool; 25] = [
     cfg!(feature = "carries-interest-answer"),
     cfg!(feature = "carries-listen-in-background"),
     cfg!(feature = "carries-accept-pending-close"),
+    cfg!(feature = "carries-concurrent-reads"),
     cfg!(feature = "carries-query-replies-with-final"),
+    cfg!(feature = "carries-reassembly-router"),
     cfg!(feature = "carries-multicast-send-hold"),
+    cfg!(feature = "carries-access-acl-multicast"),
     cfg!(feature = "carries-link-admission"),
     cfg!(feature = "carries-handshake-regions"),
     cfg!(feature = "carries-ext-body-rules"),
     cfg!(feature = "carries-outbound-key-canon"),
+    cfg!(feature = "carries-tls-material-at-link"),
+    cfg!(feature = "carries-tls-empty-roots-refused"),
 ];
 
 /// How many of `flags` are set.
@@ -9011,10 +9870,16 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<ListenInBackground>(),
     #[cfg(feature = "carries-accept-pending-close")]
     PolicyEntry::of::<AcceptPendingClose>(),
+    #[cfg(feature = "carries-concurrent-reads")]
+    PolicyEntry::of::<ConcurrentReads>(),
     #[cfg(feature = "carries-query-replies-with-final")]
     PolicyEntry::of::<QueryRepliesWithFinal>(),
+    #[cfg(feature = "carries-reassembly-router")]
+    PolicyEntry::of::<ReassemblyRouter>(),
     #[cfg(feature = "carries-multicast-send-hold")]
     PolicyEntry::of::<MulticastSendHold>(),
+    #[cfg(feature = "carries-access-acl-multicast")]
+    PolicyEntry::of::<GovernMulticast>(),
     #[cfg(feature = "carries-link-admission")]
     PolicyEntry::of::<LinkAdmission>(),
     #[cfg(feature = "carries-handshake-regions")]
@@ -9023,6 +9888,10 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<ExtBodyRules>(),
     #[cfg(feature = "carries-outbound-key-canon")]
     PolicyEntry::of::<OutboundKeyCanon>(),
+    #[cfg(feature = "carries-tls-material-at-link")]
+    PolicyEntry::of::<TlsMaterialAtLink>(),
+    #[cfg(feature = "carries-tls-empty-roots-refused")]
+    PolicyEntry::of::<TlsEmptyRootsRefused>(),
     PolicyEntry::of::<DeclareQosExt>(),
 ];
 
@@ -9108,10 +9977,16 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("listen-in-background", "off"),
         #[cfg(feature = "carries-accept-pending-close")]
         Statement::new("accept-pending-close", "off"),
+        #[cfg(feature = "carries-concurrent-reads")]
+        Statement::new("concurrent-reads", "off"),
         #[cfg(feature = "carries-query-replies-with-final")]
         Statement::new("query-replies-with-final", "off"),
+        #[cfg(feature = "carries-reassembly-router")]
+        Statement::new("reassembly-router", "off"),
         #[cfg(feature = "carries-multicast-send-hold")]
         Statement::new("multicast-send-hold", "off"),
+        #[cfg(feature = "carries-access-acl-multicast")]
+        Statement::new("govern-multicast", "off"),
         #[cfg(feature = "carries-link-admission")]
         Statement::new("link-admission", "off"),
         #[cfg(feature = "carries-handshake-regions")]
@@ -9120,6 +9995,10 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("ext-body-rules", "off"),
         #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "off"),
+        #[cfg(feature = "carries-tls-material-at-link")]
+        Statement::new("tls-material-at-link", "off"),
+        #[cfg(feature = "carries-tls-empty-roots-refused")]
+        Statement::new("tls-empty-roots-refused", "off"),
         Statement::new("declare-qos-ext", "stamped"),
     ]),
 };
@@ -9212,10 +10091,16 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("listen-in-background", "off"),
         #[cfg(feature = "carries-accept-pending-close")]
         Statement::new("accept-pending-close", "off"),
+        #[cfg(feature = "carries-concurrent-reads")]
+        Statement::new("concurrent-reads", "off"),
         #[cfg(feature = "carries-query-replies-with-final")]
         Statement::new("query-replies-with-final", "off"),
+        #[cfg(feature = "carries-reassembly-router")]
+        Statement::new("reassembly-router", "off"),
         #[cfg(feature = "carries-multicast-send-hold")]
         Statement::new("multicast-send-hold", "off"),
+        #[cfg(feature = "carries-access-acl-multicast")]
+        Statement::new("govern-multicast", "off"),
         #[cfg(feature = "carries-link-admission")]
         Statement::new("link-admission", "off"),
         #[cfg(feature = "carries-handshake-regions")]
@@ -9224,6 +10109,10 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("ext-body-rules", "off"),
         #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "off"),
+        #[cfg(feature = "carries-tls-material-at-link")]
+        Statement::new("tls-material-at-link", "off"),
+        #[cfg(feature = "carries-tls-empty-roots-refused")]
+        Statement::new("tls-empty-roots-refused", "off"),
         Statement::new("declare-qos-ext", "stamped"),
     ]),
 };
@@ -9312,10 +10201,16 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("listen-in-background", "on"),
         #[cfg(feature = "carries-accept-pending-close")]
         Statement::new("accept-pending-close", "on"),
+        #[cfg(feature = "carries-concurrent-reads")]
+        Statement::new("concurrent-reads", "on"),
         #[cfg(feature = "carries-query-replies-with-final")]
         Statement::new("query-replies-with-final", "on"),
+        #[cfg(feature = "carries-reassembly-router")]
+        Statement::new("reassembly-router", "on"),
         #[cfg(feature = "carries-multicast-send-hold")]
         Statement::new("multicast-send-hold", "on"),
+        #[cfg(feature = "carries-access-acl-multicast")]
+        Statement::new("govern-multicast", "on"),
         #[cfg(feature = "carries-link-admission")]
         Statement::new("link-admission", "on"),
         #[cfg(feature = "carries-handshake-regions")]
@@ -9324,6 +10219,10 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("ext-body-rules", "on"),
         #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "on"),
+        #[cfg(feature = "carries-tls-material-at-link")]
+        Statement::new("tls-material-at-link", "off"),
+        #[cfg(feature = "carries-tls-empty-roots-refused")]
+        Statement::new("tls-empty-roots-refused", "off"),
         Statement::new("declare-qos-ext", "stamped"),
     ]),
 };

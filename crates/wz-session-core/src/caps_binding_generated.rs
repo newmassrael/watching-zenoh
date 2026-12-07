@@ -874,6 +874,18 @@ pub const MAX_GROUP_MEMBERS: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
+/// Where [`super::MAX_SESSION_GROUPS`] is bound.
+pub const MAX_SESSION_GROUPS: LimitBinding = LimitBinding {
+    kind: LimitKind::Bound,
+    driven: Some(Driven::Local),
+    range: None,
+    storage: Storage::Both,
+    scope: &[Scope::Session],
+    binding_heap: Some(Binding::Open),
+    binding_fixed: Some(Binding::Open),
+    wire: Wire::None,
+};
+
 /// Where [`super::MAX_MEMBER_KEYEXPRS`] is bound.
 pub const MAX_MEMBER_KEYEXPRS: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
@@ -1227,6 +1239,30 @@ pub const EVENT_RECORD_ARGS: LimitBinding = LimitBinding {
     kind: LimitKind::Parameter,
     driven: None,
     range: Some((0, 255)),
+    storage: Storage::Capacity,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: None,
+    wire: Wire::None,
+};
+
+/// Where [`super::LOG_RECORDS_HELD`] is bound.
+pub const LOG_RECORDS_HELD: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((1, 65535)),
+    storage: Storage::Capacity,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: None,
+    wire: Wire::None,
+};
+
+/// Where [`super::LOG_MESSAGE_BYTES`] is bound.
+pub const LOG_MESSAGE_BYTES: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((16, 4096)),
     storage: Storage::Capacity,
     scope: &[Scope::Runtime],
     binding_heap: Some(Binding::Build),

@@ -800,6 +800,28 @@ const _: LimitDomain = MaxLocatorLen::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type MaxLocatorLenHeld = Limited<MaxLocatorLen, { MaxLocatorLen::HELD }>;
 
+/// `MAX_SESSION_GROUPS`: The multicast groups a session joins at once: the group its listen
+/// key names and the rows its config states beside it (the pico ABI's zext_config_group,
+/// zext/groups and the group entries of listen/endpoints).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MaxSessionGroups;
+
+impl LimitSpec for MaxSessionGroups {
+    type Value = Quota;
+    const LIMIT: &'static str = "MAX_SESSION_GROUPS";
+    const DRIVEN: Option<Driven> = Some(Driven::Local);
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = lent_capacity(caps::MAX_SESSION_GROUPS);
+    const DOMAIN: LimitDomain = LimitDomain::of_count(Self::CAPACITY, Self::DEFAULT);
+    const DEFAULT: Quota = Quota::of_build(Self::CAPACITY, Quota::UNBOUNDED);
+}
+
+const _: LimitDomain = MaxSessionGroups::DOMAIN;
+
+/// How `MAX_SESSION_GROUPS` is held: in no byte when its domain is one value.
+/// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+pub type MaxSessionGroupsHeld = Limited<MaxSessionGroups, { MaxSessionGroups::HELD }>;
+
 /// `MAX_STATIC_CONNECT`: The locators a node is told to connect to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaxStaticConnect;
@@ -884,9 +906,11 @@ const _: LimitDomain = RxPoolBuffers::DOMAIN;
 /// How `RX_POOL_BUFFERS` is held: in no byte when its domain is one value.
 pub type RxPoolBuffersHeld = Limited<RxPoolBuffers, { RxPoolBuffers::HELD }>;
 
-/// `TX_POOL_SLOTS`: How many outbound slots, each of the batch a session advertises, the
-/// links of a session share when its engine lends their buffers from the session's memory
-/// at open.
+/// `TX_POOL_SLOTS`: How many spare outbound slots, each of the batch a session advertises,
+/// the links of a session share beyond the place each link holds of its own, when its
+/// engine lends their buffers from the session's memory at open: the pool is the links and
+/// the fewer of this and the links, as a spare slot no link can borrow is memory nothing
+/// uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TxPoolSlots;
 
@@ -1884,6 +1908,7 @@ impl SessionLimits {
         limits.keep(&GroupReadsPerMoveHeld::build_default());
         limits.keep(&MaxAdvancedPublishersHeld::build_default());
         limits.keep(&MaxAdvancedSubscribersHeld::build_default());
+        limits.keep(&MaxSessionGroupsHeld::build_default());
         limits.keep(&MaxFacesHeld::build_default());
         limits.keep(&MaxAcceptPendingHeld::build_default());
         limits.keep(&RxPoolBuffersHeld::build_default());
@@ -2555,6 +2580,23 @@ impl SessionLimits {
         value: Quota,
     ) -> Result<(), OutsideLimitDomain> {
         self.keep(&MaxAdvancedSubscribersHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `MAX_SESSION_GROUPS` as this snapshot holds it.
+    pub const fn max_session_groups(&self) -> Quota {
+        self.max_session_groups_held().get()
+    }
+
+    /// `MAX_SESSION_GROUPS` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn max_session_groups_held(&self) -> MaxSessionGroupsHeld {
+        self.limit()
+    }
+
+    /// Selects `MAX_SESSION_GROUPS`, when the build's domain holds `value`.
+    pub fn select_max_session_groups(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
+        self.keep(&MaxSessionGroupsHeld::select(value)?);
         Ok(())
     }
 
@@ -3480,8 +3522,14 @@ unsafe impl LimitField<SessionLimits> for MaxAdvancedSubscribers {
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `SESSION_LIMIT_WORDS`.
-unsafe impl LimitField<SessionLimits> for MaxFaces {
+unsafe impl LimitField<SessionLimits> for MaxSessionGroups {
     const WORD: usize = word_after::<MaxAdvancedSubscribers, SessionLimits>();
+}
+
+// SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `SESSION_LIMIT_WORDS`.
+unsafe impl LimitField<SessionLimits> for MaxFaces {
+    const WORD: usize = word_after::<MaxSessionGroups, SessionLimits>();
 }
 
 // SAFETY: `SessionLimits` is transparent over its words, and this limit's word follows
@@ -3701,7 +3749,7 @@ unsafe impl LimitField<SessionLimits> for PicoKeepalivesPerLease {
 }
 
 /// How many limits [`SessionLimits`] holds: the length of [`SESSION_LIMITS`].
-pub const SESSION_LIMIT_COUNT: usize = 71;
+pub const SESSION_LIMIT_COUNT: usize = 72;
 
 /// The id of every limit of [`SessionLimits`], in the order of [`SESSION_LIMITS`]: the text
 /// each row of the table finds its id in is joined from them when the build is compiled, so
@@ -3741,6 +3789,7 @@ pub const SESSION_LIMIT_IDS: [&str; SESSION_LIMIT_COUNT] = [
     "GROUP_READS_PER_MOVE",
     "MAX_ADVANCED_PUBLISHERS",
     "MAX_ADVANCED_SUBSCRIBERS",
+    "MAX_SESSION_GROUPS",
     "MAX_FACES",
     "MAX_ACCEPT_PENDING",
     "RX_POOL_BUFFERS",
@@ -3817,6 +3866,7 @@ pub static SESSION_LIMITS: [LimitEntry<SessionLimits>; SESSION_LIMIT_COUNT] = [
     LimitEntry::of::<GroupReadsPerMove>(),
     LimitEntry::of::<MaxAdvancedPublishers>(),
     LimitEntry::of::<MaxAdvancedSubscribers>(),
+    LimitEntry::of::<MaxSessionGroups>(),
     LimitEntry::of::<MaxFaces>(),
     LimitEntry::of::<MaxAcceptPending>(),
     LimitEntry::of::<RxPoolBuffers>(),
@@ -4211,7 +4261,7 @@ pub static RUNTIME_LIMITS: [LimitEntry<RuntimeLimits>; RUNTIME_LIMIT_COUNT] = [
 /// snapshot holds it and a document that states it is refused by name. The build's value is
 /// the storage itself, except for those in [`PROCESS_OPEN_COUNTS`], whose build value is the
 /// most the process reserves.
-pub static CAPACITY_LIMITS: [&str; 48] = [
+pub static CAPACITY_LIMITS: [&str; 50] = [
     "MATCH_MEMO_FIXED_SLOTS",
     "MATCH_MEMO_KEY_BYTES",
     "HELD_SESSIONS",
@@ -4256,6 +4306,8 @@ pub static CAPACITY_LIMITS: [&str; 48] = [
     "MAX_PEER_NODES",
     "HANDSHAKE_COOKIE_BYTES",
     "EVENT_RECORD_ARGS",
+    "LOG_RECORDS_HELD",
+    "LOG_MESSAGE_BYTES",
     "QUIC_SENT_ROWS",
     "QUIC_RANGE_ROWS",
     "QUIC_SEND_RING_BYTES",

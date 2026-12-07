@@ -697,7 +697,7 @@ fn a_table_made_without_rows_on_the_lent_policy_refuses_every_insert() {
     assert!(map.lend_for_insert(SetHandle::default()).insert(1).is_err());
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn a_growable_table_takes_its_bound_from_its_limit_not_from_the_build() {
     let mut map = SlotMap::<Test, u32, 2, crate::bounded::Heap>::new();
@@ -755,7 +755,7 @@ fn dropping_a_fixed_table_drops_its_live_and_retired_rows_once() {
 /// The growable policy drops each of its rows once too, from the chunks it made them in. Turned red
 /// by a drop of `Chunked` that skips a written row, drops a retired row twice, or drops a place no
 /// row was written to.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn dropping_a_growable_table_drops_its_live_and_retired_rows_once() {
     let drops = Cell::new(0);
@@ -1100,7 +1100,7 @@ fn a_raw_walk_hands_each_live_row_where_its_handle_finds_it() {
 /// and stay there as more rows come: the untyped core finds a row through the list of the chunks'
 /// places. Turned red by a row found in another chunk than the one it was written in, or a chunk
 /// that moves when one is added.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn a_growable_tables_rows_are_found_where_they_were_put_past_its_first_chunk() {
     let mut map = SlotMap::<Test, u32, 2, crate::bounded::Heap>::new();
@@ -1311,7 +1311,7 @@ fn a_fixed_id_map_of_zero_bytes_is_empty() {
 /// second chunk there.
 const CONTRACT_ROWS: usize = 40;
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 const _: () = assert!(CONTRACT_ROWS > CHUNK_ROWS);
 
 /// A table made to hold `CONTRACT_ROWS` rows.
@@ -1480,7 +1480,7 @@ fn a_zeroed_on_use_table_counted_where_it_lies_holds_its_count() {
 /// The growable policy keeps the table contract once a limit holds it to the count, its rows in
 /// chunks made as they are needed. Turned red by a column of that policy that moves its rows when
 /// it grows, or that a limit does not bound.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn a_growable_table_held_to_a_count_keeps_the_table_contract() {
     let mut map = ContractMap::<crate::bounded::Heap>::new();
@@ -1908,7 +1908,7 @@ fn a_retired_row_is_given_back_from_an_address_inside_it() {
 }
 
 /// See [`a_row_is_found_from_an_address_inside_it`], for a growable table of several chunks.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn a_row_of_a_growable_table_is_found_from_an_address_inside_it() {
     let rows = CHUNK_ROWS + 3;
@@ -1982,4 +1982,17 @@ fn a_column_takes_its_room_from_its_span() {
     assert!(map.insert(2).is_ok());
     assert!(map.insert(3).is_err(), "two rows are all it was lent");
     assert_eq!(map.len(), 2);
+}
+
+/// Where a column's rows lie is one place in a build without the growable policy's chunked column
+/// (no `alloc`, or `heap-tables-refused`), so the row access every table inlines carries no chunk
+/// flag there, and the flag beside the place where the build keeps that column. Turned red by a
+/// chunk flag left in a build that refuses the growable policy's tables, or one dropped where
+/// they are kept.
+#[test]
+fn rows_lie_at_one_place_unless_the_build_keeps_chunked_columns() {
+    let one_place = core::mem::size_of::<RowsAt>() == core::mem::size_of::<NonNull<u8>>();
+    let chunked = cfg!(all(feature = "alloc", not(feature = "heap-tables-refused")));
+    assert_eq!(one_place, !chunked);
+    assert_eq!(HEAP_TABLES_REFUSED, cfg!(feature = "heap-tables-refused"));
 }

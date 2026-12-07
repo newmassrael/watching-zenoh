@@ -31,8 +31,10 @@
 //! sockets of this crate do. On the heap profile the owner of a session's links waits on the
 //! completion port of its session (one dequeue in `WindowsWaits`, whatever the count of sockets),
 //! each socket keeping one overlapped receive standing into the buffer its link owns, and a
-//! thread's own wait on one socket polls it (`WSAPoll`). Winsock is started on the first socket
-//! the process asks for and stays started for the life of the process.
+//! thread's own wait on one socket polls it (`WSAPoll`). With `owner-ports` each owner of the
+//! process's pool waits on a port of its own, its faces' sockets moved there from their sessions'.
+//! Winsock is started on the first socket the process asks for and stays started for the life of
+//! the process.
 //!
 //! What the POSIX half has and this one does not: the console and panic glue of a `#![no_std]`
 //! `#![no_main]` program, the control line, the file reads, and the interface lookup a group
@@ -687,10 +689,12 @@ wz_runtime_coop::with_heap_link_seams! {
 /// the same port (a send that waits for a face's input with nothing held) is answered from what the
 /// dequeuing thread took, never by taking it from that thread. What the port cannot tell (room on a
 /// link that owes its stack the rest of a frame, a link of the program's, a socket the system
-/// refused to associate) bounds the wait at a look of a millisecond. A socket belongs to one port,
-/// so a thread of a session's read team waits on its links with the session's reader: the stack
-/// makes no readiness set of its own (`LinkWaits::ready_set` answers none). A clone is the same
-/// port.
+/// refused to associate) bounds the wait at a look of a millisecond. A socket's completions go to
+/// the one port it is associated with: with `owner-ports` each owner of the process's pool has a
+/// port of its own (`LinkWaits::ready_set`, `posted::OwnerSet`), each face's socket moved onto it
+/// from its session's port as the face is given and back as it leaves; without it, or on a system
+/// that does not move a socket between ports, the stack makes no readiness set and the team's
+/// threads wait on their links with the session's reader. A clone is the same port.
 #[derive(Clone)]
 pub struct WindowsWaits {
     /// The session's port; `None` where the system made none, every wait then a look.
@@ -731,13 +735,13 @@ impl WindowsWaits {
     /// The key the port answers `wait` by: a socket it holds, or the wake of the port whose wake
     /// is named `wake`; `None` for an entry the port cannot tell of.
     fn key_of(
+        port: &posted::Port,
         wake: usize,
-        held: &alloc::collections::BTreeSet<usize>,
         wait: &wz_runtime_coop::session_drive::LinkWait,
     ) -> Option<usize> {
         use wz_runtime_coop::session_drive::WaitOn;
         match wait.on {
-            WaitOn::Socket(socket) if held.contains(&socket) => Some(socket),
+            WaitOn::Socket(socket) if port.holds(socket) => Some(socket),
             WaitOn::Wake(id) if id == wake => Some(completion::WAKE_KEY),
             WaitOn::Socket(_) | WaitOn::Wake(_) | WaitOn::AppLink(_) | WaitOn::Event(_) => None,
         }
@@ -762,34 +766,30 @@ impl WindowsWaits {
         let mut fresh = [0usize; FRESH_SOCKETS];
         let mut fresh_count = 0usize;
         let mut look = false;
-        port.with_state(|state| {
-            for wait in on {
-                // Room is not a completion the port is told of.
-                look |= wait.room;
-                match wait.on {
-                    WaitOn::Socket(socket) if state.held.contains(&socket) => {}
-                    WaitOn::Socket(socket) => match fresh.get_mut(fresh_count) {
-                        Some(place) => {
-                            *place = socket;
-                            fresh_count += 1;
-                        }
-                        None => look = true,
-                    },
-                    WaitOn::Wake(id) if id == wake => {}
-                    WaitOn::Wake(_) | WaitOn::AppLink(_) | WaitOn::Event(_) => look = true,
-                }
+        for wait in on {
+            // Room is not a completion the port is told of.
+            look |= wait.room;
+            match wait.on {
+                WaitOn::Socket(socket) if port.holds(socket) => {}
+                WaitOn::Socket(socket) => match fresh.get_mut(fresh_count) {
+                    Some(place) => {
+                        *place = socket;
+                        fresh_count += 1;
+                    }
+                    None => look = true,
+                },
+                WaitOn::Wake(id) if id == wake => {}
+                WaitOn::Wake(_) | WaitOn::AppLink(_) | WaitOn::Event(_) => look = true,
             }
-        });
+        }
         for socket in fresh.iter().take(fresh_count) {
             look |= !port.hold(*socket);
         }
         let timeout_ms = if look { timeout_ms.min(1) } else { timeout_ms };
         port.wait_for(timeout_ms, |state| {
-            !state.ready.is_empty()
-                && on.iter().any(|wait| {
-                    Self::key_of(wake, &state.held, wait)
-                        .is_some_and(|key| state.ready.contains(&key))
-                })
+            on.iter().any(|wait| {
+                Self::key_of(port, wake, wait).is_some_and(|key| port.ready(state, key))
+            })
         });
         Some(port)
     }
@@ -808,7 +808,7 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
         // The wake is taken by the wait that names it, as the step after it reads what it woke for.
         let wake = port.wake_id();
         if on.iter().any(|wait| matches!(wait.on, WaitOn::Wake(id) if id == wake)) {
-            port.with_state(|state| state.ready.remove(&completion::WAKE_KEY));
+            port.with_state(posted::Ready::take_wake);
         }
     }
 
@@ -831,17 +831,17 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
         port.with_state(|state| {
             let mut took_wake = false;
             let found = crate::front_the_ready(on, |wait| {
-                let Some(key) = Self::key_of(wake, &state.held, wait) else {
+                let Some(key) = Self::key_of(port, wake, wait) else {
                     return true;
                 };
-                let ready = state.ready.contains(&key);
+                let ready = port.ready(state, key);
                 took_wake |= ready && key == completion::WAKE_KEY;
                 ready
                     || (wait.room
                         && matches!(wait.on, WaitOn::Socket(socket) if poll_writable(socket, 0)))
             });
             if took_wake {
-                state.ready.remove(&completion::WAKE_KEY);
+                state.take_wake();
             }
             found
         })
@@ -879,11 +879,35 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
         })
     }
 
-    // Every set of events is made; one the system refuses answers no set then, and the link stays
-    // with the seat.
+    // A port of its own for each owner of the process's pool, where the system moves a socket
+    // between ports (docs/win-budget/win-io-structure.md section 4.5). A session with no port of
+    // its own associates no socket, so none of its links could be moved to one.
+    #[cfg(feature = "owner-ports")]
+    fn ready_set(
+        &self,
+    ) -> Option<alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>> {
+        if self.port.is_none() {
+            return None;
+        }
+        posted::OwnerSet::made().map(|set| {
+            alloc::boxed::Box::new(set)
+                as alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>
+        })
+    }
+
+    // Told without taking a place of the owners' ports: a set asked for once every place is held
+    // is not made, and its face stays with its seat. A build without `owner-ports` makes none, so
+    // its read team leads and follows on the seat.
     #[cfg(feature = "alloc")]
     fn makes_ready_sets(&self) -> bool {
-        true
+        #[cfg(feature = "owner-ports")]
+        {
+            self.port.is_some() && completion::moves_sockets()
+        }
+        #[cfg(not(feature = "owner-ports"))]
+        {
+            false
+        }
     }
 }
 }
@@ -1289,6 +1313,26 @@ mod tests {
             let started = Instant::now();
             assert_eq!(waits.wait_ready(&mut set, 5_000), 1);
             assert!(started.elapsed() < Duration::from_secs(1));
+        }
+
+        /// The stack tells it makes readiness sets exactly where it makes one: with `owner-ports`
+        /// on a system that moves a socket between ports, none in a build without it, whose read
+        /// team then leads and follows on the seat. A session with no port of its own makes none.
+        /// Turned red by a stack that tells of sets it never makes, which leaves every face of a
+        /// read team with its seat.
+        #[test]
+        fn the_stack_makes_sets_where_it_tells_it_does() {
+            let waits = WindowsWaits::default();
+            assert!(waits.port.is_some(), "CONTROL: the system made a port");
+            #[cfg(feature = "owner-ports")]
+            let makes = completion::moves_sockets();
+            #[cfg(not(feature = "owner-ports"))]
+            let makes = false;
+            assert_eq!(waits.makes_ready_sets(), makes);
+            assert_eq!(waits.ready_set().is_some(), makes);
+            let portless = WindowsWaits { port: None };
+            assert!(!portless.makes_ready_sets());
+            assert!(portless.ready_set().is_none());
         }
     }
 

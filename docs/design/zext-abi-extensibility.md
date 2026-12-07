@@ -149,8 +149,10 @@ z_loaned_link_event_t *event, zext_link_cause_t *out)` answers the cause of the 
 link events listener is being handed, read inside the callback (a `PUT` event and a copy kept past
 the callback answer `UNSTATED`). A dial that never opened produces no link event in zenoh-pico; its
 cause goes to the log (item 3) and to the open's result where the open waits for it. With item 3
-every recorded cause is also a record of the log (`WARN`, the link's locator, the kind, the
-number).
+every link that came up and ended is a record of the log (`WARN`, module `link`: the peer's
+locator where the build keeps the link's row, the kind in words and the stack's number), and an
+endpoint that came to no link is one too, named by its row of the config (`endpoint 0 to dial`)
+with its refusal; a dial's refusal carries no stack number yet, as the open's refusal holds none.
 
 **Tests.** Over the program's transport (the pipe pair of the existing transport tests): each kind
 stated from inside `send`, from inside `open`, and before a `CLOSED` event reaches the listener with
@@ -172,11 +174,12 @@ typedef uint8_t zext_log_level_t;   /* 0 OFF, 1 ERROR, 2 WARN, 3 INFO, 4 DEBUG, 
 typedef struct zext_log_record_t {
   size_t struct_size;     /* written by the library: the members it filled */
   zext_log_level_t level;
-  const char *module;     /* the module that wrote it, NUL-terminated, static */
-  const char *message;    /* NUL-terminated, valid during the call only */
-  uint32_t dropped;       /* records lost before this one since the last delivered */
-  bool truncated;         /* the message was cut at ZEXT_LOG_MESSAGE_BYTES */
-} zext_log_record_t;
+  bool truncated;         /* the message was cut at LOG_MESSAGE_BYTES */
+  uint16_t reserved;      /* zero */
+  uint32_t dropped;       /* on the record that tells a full ring's drops: how many */
+  const char *module;     /* the module that wrote it, NUL-terminated, valid during the call */
+  const char *message;    /* NUL-terminated, valid during the call */
+} zext_log_record_t;      /* 32 bytes on a 64-bit target, 20 on a 32-bit one */
 
 typedef struct zext_log_sink_t {
   size_t struct_size;     /* section 1 */
@@ -189,19 +192,29 @@ z_result_t zext_log_set_callback(const zext_log_sink_t *sink);   /* NULL: no sin
 z_result_t zext_log_set_level(zext_log_level_t level);
 ```
 
-The sink and the level are the process's, as the library's log is. A second sink replaces the first
-(the first's `drop` runs once its last record is delivered). The level is checked before a record is
-formatted, so a record below it costs one comparison; the level starts at `WARN`.
+The sink and the level are the process's, as the library's log is. A second sink replaces the first:
+a set waits for a `write` under way on another thread, the first sink is handed nothing after it,
+its `drop` runs once before the set returns, and the records the ring holds go to the second. The
+level is checked before a record is formatted, so a record below it costs one comparison, and with
+no sink set no record is formatted at all; the level starts at `WARN`. The two doors answer
+`ZEXT_ERR_LOG_REENTERED` from inside the sink's `write` or `drop`.
 
 **The thread a record is delivered on.** A record is formatted where it is written, into a ring of
-the process (`LOG_RECORDS_HELD` records of `ZEXT_LOG_MESSAGE_BYTES`, both Kconfig limits), and
-delivered later, by a thread that holds no lock of the library: at the end of each step of a
-session (in a session the application drives, on its drive thread, as the application-driven lane
-defines it: `zext_session_step`, `zp_read`, `zp_spin_once`; in a session the library drives, on its
-read task's thread at each pass) and at the return of `z_open` and `z_close` on the calling thread.
+the process (`LOG_RECORDS_HELD` records of `LOG_MESSAGE_BYTES`, both Kconfig limits), and
+delivered later, by a thread that holds no lock of the library, one thread at a time: at the end of
+each step of a session (in a session the application drives, on its drive thread, as the
+application-driven lane defines it: `zext_session_step`, `zp_read`, `zp_spin_once`; in a session the
+library drives, on its read task's thread at each pass, so a `write` that blocks stops that
+session's reading) and at the return of `z_open`, `z_close` and `z_scout` on the calling thread.
 So in application-driven mode no record is delivered on any thread but a drive thread, and never
-inside a transport call. `write` may call any door but the two above; it must not block for long. A
-full ring drops the newest record and counts it in the next delivered one's `dropped`.
+inside a transport call. A delivery hands on the records the ring held when it began; one written
+from inside `write` waits for the next. `write` may call any door but the two above; a step of the
+session it is delivering for answers `ZEXT_ERR_STEP_REENTERED`. A full ring drops the newest record
+and counts it: the next delivery hands on first one record of module `log`, `N record(s)
+dropped`, its `dropped` the count. A record's module is one of a closed set of words, `session`
+(what a diagnostic that names no target writes), `link`, `log` and `sce` (the statecharts'
+runtime), never the path of the library's module that wrote it: a record carries no module path,
+source file or line, and neither does the image that writes it.
 
 **No heap, no `std`.** The ring and its messages are static, sized by the two limits; formatting is
 `core::fmt` into a record's bytes, cut and marked `truncated` at the bound. A build without
@@ -212,7 +225,11 @@ today (`wz_session_core::diag`), which the size lanes hold to zero bytes.
 formatted (a counting `Display`, as `diag`'s tests do); a message past the bound is cut and marked;
 a full ring counts what it dropped; a sink replaced mid-run drops its context once; in an
 application-driven session no record is delivered off the drive thread (the sink records its
-thread); a build without the capability exports neither door.
+thread); a build without the capability exports neither door. Unit tests of `log_sink.rs`, and
+`tests/log_sink.rs` through the doors. The zero allocation of a delivery is read by the no-heap
+program's subscriber with a sink set (`pico_no_heap_after_open.c`), once a release form carries the
+capability. The tokio engine carries no `log-sink`: the capability's ABIs are the core's and the
+pico ABI's, which `the_tokio_engine_build_advertises_no_log_sink` of `wz-capi-c` holds.
 
 ## 4. Order with the lanes that touch `zext.h`
 

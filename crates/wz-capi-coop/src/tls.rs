@@ -17,7 +17,8 @@
 
 #[cfg(feature = "event-ring")]
 use core::cell::Cell;
-use core::fmt::Debug;
+use core::convert::Infallible;
+use core::fmt::{Debug, Display};
 use core::net::SocketAddr;
 
 use alloc::boxed::Box;
@@ -27,6 +28,8 @@ use alloc::vec::Vec;
 use wz_platform::tls_material::{CapiTlsConfig, SessionTls, TlsRole};
 use wz_runtime_coop::locator_text::parse_listen_locator;
 use wz_runtime_coop::session_drive::{Locator, WaitOn};
+#[cfg(feature = "link-expiry")]
+use wz_runtime_coop::stream_link::WallClock;
 use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen, StreamSocket};
 use wz_runtime_coop::tls_stream::{ChannelPolicy, ClockedAccept, TlsDial, TlsListener, TlsStream};
 use wz_runtime_coop::ClockSource;
@@ -40,6 +43,10 @@ pub use mbedtls::{place_arena, release_arena, ArenaRefused, MbedTls, HOST_ARENA}
 mod rustls;
 #[cfg(feature = "tls-rustls")]
 pub use rustls::RustlsTls;
+/// What a rustls channel's material error ([`HostTlsError::Material`]) says, for a caller that
+/// words it as its original does.
+#[cfg(feature = "tls-rustls")]
+pub use wz_tls_rustls::{MaterialCause, MaterialError, MaterialPart, PemError};
 
 /// The channel a [`HostTls`] names when it is not told one: Mbed TLS where the build has it,
 /// else rustls.
@@ -49,27 +56,40 @@ pub type DefaultChannel = MbedTls;
 #[cfg(all(feature = "tls-rustls", not(feature = "tls-mbedtls")))]
 pub type DefaultChannel = RustlsTls;
 
-/// Why a [`HostTls`] could not be made.
+/// The wall clock a link of `config` reads its peer's expiry against, for a config that closes its
+/// links at it (`CapiTlsConfig::close_link_on_expiration`): the host's, which each channel verifies
+/// its certificates' dates on. None for a config that does not, whose links keep no date.
+#[cfg(feature = "link-expiry")]
+fn expiry_clock(config: &CapiTlsConfig) -> Option<WallClock> {
+    let host: WallClock = wz_host_sync::wall_clock;
+    config.close_link_on_expiration.then_some(host)
+}
+
+/// Why a [`HostTls`] could not be made: `E` the library's error, `M` why a PEM made nothing where
+/// the library says so apart from `E` ([`HostChannel::Material`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HostTlsError<E> {
+pub enum HostTlsError<E, M = Infallible> {
     /// The config states material that cannot make a channel, for this reason.
     Config(&'static str),
     /// The library refused the material or could not start.
     Tls(E),
+    /// A PEM of the material made nothing, which PEM and why as the library's reader found it.
+    Material(M),
 }
 
-impl<E: Debug> core::fmt::Display for HostTlsError<E> {
+impl<E: Debug, M: Display> Display for HostTlsError<E, M> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Config(why) => write!(f, "tls config: {why}"),
             Self::Tls(e) => write!(f, "tls library: {e:?}"),
+            Self::Material(m) => write!(f, "tls material: {m}"),
         }
     }
 }
 
-impl<E: Debug> core::error::Error for HostTlsError<E> {}
+impl<E: Debug, M: Debug + Display> core::error::Error for HostTlsError<E, M> {}
 
-impl<E> From<E> for HostTlsError<E> {
+impl<E, M> From<E> for HostTlsError<E, M> {
     fn from(e: E) -> Self {
         Self::Tls(e)
     }
@@ -79,6 +99,10 @@ impl<E> From<E> for HostTlsError<E> {
 pub trait HostChannel: 'static {
     /// Why the library refused material or could not start.
     type Error: Copy + Debug;
+    /// Why a PEM of the material made nothing, where the library tells it apart from [`Self::Error`]
+    /// (which PEM and its reader's own error), so that a caller can say what its original says of
+    /// it; `Infallible` for a library that does not.
+    type Material: Debug + Display;
     /// A certificate chain and its key, as the library holds them.
     type Identity: Sync + 'static;
     /// The roots a peer's chain verifies against, as the library holds them.
@@ -94,15 +118,28 @@ pub trait HostChannel: 'static {
     fn identity(
         chain: &[u8],
         key: &[u8],
-    ) -> Result<&'static Self::Identity, HostTlsError<Self::Error>>;
+    ) -> Result<&'static Self::Identity, HostTlsError<Self::Error, Self::Material>>;
 
     /// The roots made from the PEM bundle `roots`, made once for each distinct bundle and lent
     /// for the program.
-    fn roots(roots: &[u8]) -> Result<&'static Self::Roots, HostTlsError<Self::Error>>;
+    fn roots(
+        roots: &[u8],
+    ) -> Result<&'static Self::Roots, HostTlsError<Self::Error, Self::Material>>;
+
+    /// The roots a dial verifies a server against when its config names the PEM bundle `roots` and
+    /// leaves a bundle that holds no certificate to the library (`CapiTlsConfig::refuse_empty_roots`
+    /// off): those of [`Self::roots`], unless the library seeds a dial with public authorities and
+    /// takes such a bundle for those alone, as zenoh's dial does.
+    fn dial_roots(
+        roots: &[u8],
+    ) -> Result<&'static Self::Roots, HostTlsError<Self::Error, Self::Material>> {
+        Self::roots(roots)
+    }
 
     /// The roots a dial verifies a server against when its config names none: `None` for a
     /// library that trusts only what a config names, so such a dial is refused.
-    fn public_roots() -> Result<Option<&'static Self::Roots>, HostTlsError<Self::Error>>;
+    fn public_roots(
+    ) -> Result<Option<&'static Self::Roots>, HostTlsError<Self::Error, Self::Material>>;
 
     /// The chain-verified policy that presents `identity` and verifies the peer against `roots`:
     /// under `mutual` both ends present a chain, and a dialer under `verify_name` checks the
@@ -114,7 +151,7 @@ pub trait HostChannel: 'static {
         roots: Option<&'static Self::Roots>,
         mutual: bool,
         verify_name: bool,
-    ) -> Result<Self::Policy, HostTlsError<Self::Error>>;
+    ) -> Result<Self::Policy, HostTlsError<Self::Error, Self::Material>>;
 
     /// State the time of a dial or an accept about to verify a chain against `roots`.
     fn state_the_time(roots: &'static Self::Roots);
@@ -226,7 +263,7 @@ fn has_material(config: &CapiTlsConfig) -> bool {
 }
 
 /// Start the library `H`, once.
-fn ensure_started<H: HostChannel>() -> Result<(), HostTlsError<H::Error>> {
+fn ensure_started<H: HostChannel>() -> Result<(), HostTlsError<H::Error, H::Material>> {
     H::start().map_err(HostTlsError::Tls)
 }
 
@@ -237,7 +274,7 @@ fn state_the_time<H: HostChannel>(roots: Option<&'static H::Roots>) {
     }
 }
 
-impl<D: StreamDial + Copy, C: ClockSource + Clone, H: HostChannel> HostTls<D, C, H>
+impl<D: StreamDial + Clone, C: ClockSource + Clone, H: HostChannel> HostTls<D, C, H>
 where
     D::Stream: 'static,
 {
@@ -250,11 +287,45 @@ where
         config: &CapiTlsConfig,
         accept_timeout_ms: u64,
         clock: &C,
-    ) -> Result<Self, HostTlsError<H::Error>> {
+    ) -> Result<Self, HostTlsError<H::Error, H::Material>> {
         if has_material(config) {
             ensure_started::<H>()?;
         }
-        let (dialer, dial_roots) = Self::dial_of(inner, config)?;
+        let (dialer, dial_roots) = Self::dial_of(inner.clone(), config)?;
+        let (listener, listen_roots) = Self::listen_of(inner, config, accept_timeout_ms, clock)?
+            .map_or((None, None), |(l, r)| (Some(l), r));
+        Ok(Self {
+            dialer,
+            dial_roots,
+            listener,
+            listen_roots,
+            own_dials: Vec::new(),
+            own_listens: Vec::new(),
+        })
+    }
+
+    /// [`Self::from_config`] for links that read their material where each is made, as zenoh's
+    /// TLS link reads it: a dial whose half the material cannot make, or one told `dials` is
+    /// false because its files could not be read, leaves the value without a dial, so each
+    /// `tls/` dial is refused as [`LinkOpenError::Unsupported`] when it is made and the value
+    /// still is; a listener's half that cannot be made refuses the value, as it refuses
+    /// upstream's listener where it is added. A dial is never made of other material in place of
+    /// what could not be read.
+    pub fn from_config_at_link(
+        inner: D,
+        config: &CapiTlsConfig,
+        accept_timeout_ms: u64,
+        clock: &C,
+        dials: bool,
+    ) -> Result<Self, HostTlsError<H::Error, H::Material>> {
+        if has_material(config) {
+            ensure_started::<H>()?;
+        }
+        let (dialer, dial_roots) = if dials {
+            Self::dial_of(inner.clone(), config).unwrap_or_default()
+        } else {
+            (None, None)
+        };
         let (listener, listen_roots) = Self::listen_of(inner, config, accept_timeout_ms, clock)?
             .map_or((None, None), |(l, r)| (Some(l), r));
         Ok(Self {
@@ -277,8 +348,8 @@ where
         tls: &SessionTls,
         accept_timeout_ms: u64,
         clock: &C,
-    ) -> Result<Self, HostTlsError<H::Error>> {
-        let mut made = Self::from_config(inner, &tls.session, accept_timeout_ms, clock)?;
+    ) -> Result<Self, HostTlsError<H::Error, H::Material>> {
+        let mut made = Self::from_config(inner.clone(), &tls.session, accept_timeout_ms, clock)?;
         for own in &tls.endpoints {
             if has_material(&own.tls) {
                 ensure_started::<H>()?;
@@ -287,7 +358,7 @@ where
                 TlsRole::Dial => {
                     // An endpoint with no roots has no dial, as a session without them has none:
                     // its dial is refused, never made with another endpoint's roots.
-                    let dial = match Self::dial_of(inner, &own.tls)? {
+                    let dial = match Self::dial_of(inner.clone(), &own.tls)? {
                         (Some(dial), Some(roots)) => Some((dial, roots)),
                         _ => None,
                     };
@@ -301,7 +372,8 @@ where
                     let Ok(Locator::Ip(at)) = parse_listen_locator(&own.endpoint) else {
                         continue;
                     };
-                    let listen = Self::listen_of(inner, &own.tls, accept_timeout_ms, clock)?;
+                    let listen =
+                        Self::listen_of(inner.clone(), &own.tls, accept_timeout_ms, clock)?;
                     made.own_listens.push((at.at, listen));
                 }
             }
@@ -310,7 +382,10 @@ where
     }
 
     /// The dial `config` states and the roots it verifies against; none without roots.
-    fn dial_of(inner: D, config: &CapiTlsConfig) -> Result<DialHalf<D, H>, HostTlsError<H::Error>> {
+    fn dial_of(
+        inner: D,
+        config: &CapiTlsConfig,
+    ) -> Result<DialHalf<D, H>, HostTlsError<H::Error, H::Material>> {
         let mutual = config.require_client_auth;
 
         // The dial verifies the server against the roots the config names, or the library's own
@@ -318,7 +393,8 @@ where
         // is not whole is not presented, which the channel refuses (a mutual policy missing its
         // identity never connects).
         let roots = match config.root_ca_pem.as_deref() {
-            Some(bundle) => H::roots(bundle)?,
+            Some(bundle) if config.refuse_empty_roots => H::roots(bundle)?,
+            Some(bundle) => H::dial_roots(bundle)?,
             None => match H::public_roots()? {
                 Some(roots) => roots,
                 None => return Ok((None, None)),
@@ -332,6 +408,8 @@ where
             inner,
             H::chain(own, Some(roots), mutual, config.verify_name_on_connect)?,
         );
+        #[cfg(feature = "link-expiry")]
+        let dial = dial.closing_at_expiry(expiry_clock(config));
         Ok((Some(dial), Some(roots)))
     }
 
@@ -342,7 +420,7 @@ where
         config: &CapiTlsConfig,
         accept_timeout_ms: u64,
         clock: &C,
-    ) -> Result<Option<OwnListen<D, C, H>>, HostTlsError<H::Error>> {
+    ) -> Result<Option<OwnListen<D, C, H>>, HostTlsError<H::Error, H::Material>> {
         let mutual = config.require_client_auth;
 
         // The listen presents the `listen_*` pair; under mutual TLS it also requires a client
@@ -367,6 +445,8 @@ where
                     clock: clock.clone(),
                     timeout_ms: accept_timeout_ms,
                 });
+                #[cfg(feature = "link-expiry")]
+                let dial = dial.closing_at_expiry(expiry_clock(config));
                 Ok(Some((dial, roots)))
             }
             _ => Err(HostTlsError::Config(
@@ -411,7 +491,7 @@ where
     }
 }
 
-impl<D: StreamDial + Copy, C: ClockSource + Clone + 'static, H: HostChannel> StreamDial
+impl<D: StreamDial + Clone, C: ClockSource + Clone + 'static, H: HostChannel> StreamDial
     for HostTls<D, C, H>
 where
     D::Stream: 'static,

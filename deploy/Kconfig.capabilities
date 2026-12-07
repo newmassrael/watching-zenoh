@@ -298,6 +298,14 @@ config WZ_CAP_LINK_EVENT_CAUSE
 	  A link events listener whose events tell why a link left, kind and number (zext_declare_link_events_listener, zext_link_event_*, wz-own doors).
 	  Exported by: pico.
 
+config WZ_CAP_LOG_SINK
+	bool "log-sink"
+	default n
+	select WZ_CAP_UNSTABLE_API
+	help
+	  Hand the library's own log to a sink the program sets, at a level it sets, with no heap (zext_log_set_callback, zext_log_set_level, wz-own doors).
+	  Exported by: pico.
+
 config WZ_CAP_LINK_FACTS
 	bool "link-facts"
 	default n
@@ -321,7 +329,6 @@ config WZ_CAP_LOCAL_SUBSCRIBER
 	default n
 	help
 	  Session-local subscriptions: a session's own put reaches its own subscribers, as zenoh's does and zenoh-pico's with its local subscriber switch.
-	  zenoh-pico's switch for it: Z_FEATURE_LOCAL_SUBSCRIBER.
 	  Exported by: pico, c.
 
 config WZ_CAP_LOCAL_QUERYABLE
@@ -329,8 +336,25 @@ config WZ_CAP_LOCAL_QUERYABLE
 	default n
 	help
 	  Session-local queryables: a session's own get reaches its own queryables, as zenoh's does and zenoh-pico's with its local queryable switch.
-	  zenoh-pico's switch for it: Z_FEATURE_LOCAL_QUERYABLE.
 	  Exported by: pico, c.
+
+config WZ_CAP_LOCALITY_OPTIONS_SUB
+	bool "locality-options-sub"
+	default n
+	select WZ_CAP_LOCAL_SUBSCRIBER
+	help
+	  The locality fields of pico's subscriber, publisher, put and delete options, as its local subscriber switch lays them out.
+	  zenoh-pico's switch for it: Z_FEATURE_LOCAL_SUBSCRIBER.
+	  Exported by: pico.
+
+config WZ_CAP_LOCALITY_OPTIONS_QUERY
+	bool "locality-options-query"
+	default n
+	select WZ_CAP_LOCAL_QUERYABLE
+	help
+	  The locality fields of pico's queryable, get and querier options, as its local queryable switch lays them out.
+	  zenoh-pico's switch for it: Z_FEATURE_LOCAL_QUERYABLE.
+	  Exported by: pico.
 
 config WZ_CAP_MULTI_THREAD
 	bool "multi-thread"
@@ -455,6 +479,8 @@ config WZ_CAP_LINK_TLS
 	bool "link-tls"
 	default n
 	depends on WZ_CAP_TLS_MBEDTLS
+	select WZ_CAP_TLS_MATERIAL_AT_LINK
+	select WZ_CAP_TLS_EMPTY_ROOTS_REFUSED
 	help
 	  The tls/ link, dial and accept, as zenoh-pico's Z_FEATURE_LINK_TLS names it; a secure channel provides it (tls-mbedtls).
 	  zenoh-pico's switch for it: Z_FEATURE_LINK_TLS.
@@ -471,6 +497,8 @@ config WZ_CAP_TLS_MBEDTLS
 config WZ_CAP_TRANSPORT_TLS
 	bool "transport_tls"
 	default n
+	select WZ_CAP_TLS_MATERIAL_AT_LINK
+	select WZ_CAP_TLS_EMPTY_ROOTS_REFUSED
 	help
 	  The tls/ link, dial and accept, with the certificate material of transport/link/tls.
 	  Exported by: c.
@@ -478,9 +506,27 @@ config WZ_CAP_TRANSPORT_TLS
 config WZ_CAP_TRANSPORT_QUIC
 	bool "transport_quic"
 	default n
+	select WZ_CAP_TLS_MATERIAL_AT_LINK
+	select WZ_CAP_TLS_EMPTY_ROOTS_REFUSED
 	help
 	  The quic/ link, dial and accept, with the certificate material of transport/link/tls.
 	  Exported by: c.
+
+config WZ_CAP_TLS_MATERIAL_AT_LINK
+	bool "tls-material-at-link"
+	default n
+	depends on WZ_CAP_LINK_TLS || WZ_CAP_TRANSPORT_TLS || WZ_CAP_TRANSPORT_QUIC
+	help
+	  A TLS link's certificate files read where the link is made, as the session's tls-material-at-link policy decides; no code of its own, a TLS link provides it (link-tls, transport_tls, transport_quic).
+	  Exported by: pico, c.
+
+config WZ_CAP_TLS_EMPTY_ROOTS_REFUSED
+	bool "tls-empty-roots-refused"
+	default n
+	depends on WZ_CAP_LINK_TLS || WZ_CAP_TRANSPORT_TLS || WZ_CAP_TRANSPORT_QUIC
+	help
+	  A dial's roots that hold no certificate refused, as the session's tls-empty-roots-refused policy decides; no code of its own, a TLS link provides it (link-tls, transport_tls, transport_quic).
+	  Exported by: pico, c.
 
 config WZ_CAP_TRANSPORT_QUIC_DATAGRAM
 	bool "transport_quic_datagram"
@@ -805,6 +851,17 @@ config WZ_CAP_CONFIG_DOCUMENT
 	  zext_config_apply_document and, on a host, zext_config_apply_file: a pico config is handed the zenoh JSON5 document the zenoh-c ABI reads, as text or as a file; its mode, endpoints, scouting and timestamping go to pico's config keys and its zext member states the session's profile and policies (wz-own).
 	  Exported by: pico.
 
+config WZ_CAP_CONFIG_E2E
+	bool "config-e2e"
+	default n
+	select WZ_CAP_CONFIG_DOCUMENT
+	select WZ_CAP_MESSAGE_CATALOG
+	select WZ_CAP_E2E_SENDER
+	select WZ_CAP_E2E_RECEIVER
+	help
+	  zext/e2e of a pico config's document: the message catalog and the node, from which each session the config opens protects its puts on the node's protected messages and judges its receptions on them, the verdict read with zext_sample_get_e2e_verdict (wz-own).
+	  Exported by: pico.
+
 config WZ_CAP_DEVICE_REQUIRES
 	bool "device-requires"
 	default n
@@ -909,6 +966,15 @@ config WZ_CAP_INTERCEPTORS
 	  The traffic policy a node's config states: access_control, low_pass_filter, downsampling and the qos/network overwrite, enforced on every face; a build without it refuses a config that states one, by its key.
 	  Exported by: c.
 
+config WZ_CAP_ACCESS_ACL_MULTICAST
+	bool "access-acl-multicast"
+	default n
+	select WZ_CAP_INTERCEPTORS
+	select WZ_CAP_MULTICAST_TRANSPORT
+	help
+	  The traffic policy held to a session's multicast groups too, by the link a group runs over and its keys, when the govern-multicast policy is on (wz-own). Without it a group's traffic is judged by no rule, as upstream's.
+	  Exported by: c.
+
 config WZ_CAP_MULTICAST_LOCATOR_KEYS
 	bool "multicast-locator-keys"
 	default n
@@ -943,6 +1009,16 @@ config WZ_CAP_GROUP_SHARED_PORT
 	select WZ_CAP_MULTICAST_BESIDE_UNICAST
 	help
 	  Two groups of a session on one port, each group's link keeping the datagrams sent to its own group by the address the host tells it each was sent to (wz-own). Off, a group on the port of an earlier group of the session is refused by its row before it is joined, and no reading of a datagram's destination is linked.
+	  Exported by: pico.
+
+config WZ_CAP_SESSION_GROUPS
+	bool "session-groups"
+	default n
+	select WZ_CAP_UNSTABLE_API
+	select WZ_CAP_MULTICAST_TRANSPORT
+	select WZ_CAP_MULTICAST_BESIDE_UNICAST
+	help
+	  One session in several multicast groups: each a row of the config, with its own loopback, member cap and batch, beside the group the listen key names, stated by zext_config_group, the zext/groups member of the config document or a group entry of its listen/endpoints (zext_config_group and zext_group_options_default, wz-own doors).
 	  Exported by: pico.
 
 config WZ_CAP_UDP_LISTEN
@@ -982,14 +1058,14 @@ config WZ_CAP_CONCURRENT_READS
 	default n
 	select WZ_CAP_MULTI_THREAD
 	help
-	  Reads of one session from several threads at once, each leading in turn: the read that leads waits on every face no other read is reading, claims the faces with input, and reads them after the next read has taken the lead, so faces are read in parallel, each by one thread at a time (wz-own). Off, as zenoh-pico runs one read task a session, the session has one reader, the read task for its whole run or one program read at a time, and a read beside it reads nothing and answers at once.
-	  Exported by: pico.
+	  Reads of one session from several threads at once, each leading in turn: the read that leads waits on every face no other read is reading, claims the faces with input, and reads them after the next read has taken the lead, so faces are read in parallel, each by one thread at a time, for a session whose policy of the same name is on, as zenoh reads each link of a transport on a task of its own. Off, or with the policy off, as zenoh-pico runs one read task a session, the session has one reader, the read task for its whole run or one program read at a time, and a read beside it reads nothing and answers at once.
+	  Exported by: pico, c.
 
 config WZ_CAP_REASSEMBLY_ROUTER
 	bool "reassembly-router"
 	default n
 	help
-	  A link's fragmented messages rejoin in its face's reassembly Router: the session's pool of chain buffers shared by its faces, a quota of chains a face, a deadline a chain, and a reliable first fragment that finds no buffer free left unread on its link until one is given back (wz-own). Off, as zenoh-pico, a link rejoins its messages in one buffer for each reliability, claimed of the session's chain buffers at a message's first fragment, with no quota and no deadline, and a first fragment that finds none free closes the session.
+	  A link's fragmented messages rejoin in its face's reassembly Router: the session's pool of chain buffers shared by its faces, a quota of chains a face, a deadline a chain, and a reliable first fragment that finds no buffer free left unread on its link until one is given back, for a session whose policy of the same name is on (wz-own). Off, or with the policy off, as zenoh-pico, a link rejoins its messages in one buffer for each reliability, claimed of the session's chain buffers at a message's first fragment, with no quota and no deadline, and a first fragment that finds none free closes the session.
 	  Exported by: pico.
 
 config WZ_CAP_HANDSHAKE_REGIONS

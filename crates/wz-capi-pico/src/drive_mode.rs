@@ -185,7 +185,12 @@ impl DriveThread {
         }
         self.stepping.store(true, Ordering::Release);
         let _stepping = Stepping(&self.stepping);
-        step()
+        let stepped = step();
+        // The step is over and the drive thread holds nothing of the session: what it told the
+        // library's log is handed on here, inside the step's mark, so a sink that steps the
+        // session from its `write` is refused as a step inside a step.
+        wz_session_core::diag::flush();
+        stepped
     }
 }
 
@@ -869,6 +874,81 @@ mod world_tests {
                 );
             }
             world.turns_to_rest();
+            assert_eq!(
+                faces_up(&driven),
+                1,
+                "under {congestion:?} the link stays up"
+            );
+            // SAFETY: the subscriber declared above, let go of once, before its counter.
+            unsafe { z_subscriber_drop(z_subscriber_move(&mut subscriber)) };
+            world.end([driven, listening]);
+        }
+    }
+
+    /// A put of a chain its link cannot take at once, made again once the world rests each time
+    /// it is refused, is taken whole once, BLOCK and DROP alike. The link's bound is the least a
+    /// link holds (`APP_LINK_QUEUE_BYTES`), so what the program does not take of a put's frames
+    /// is held up to a batch and owed in the link's slots past it: the chain is cut at the first
+    /// fragment that finds no room, the put refused, and the put made again goes on with the chain
+    /// from that fragment (`CoopEngine::program_sender`), so the program takes its bytes once,
+    /// with the frames' heads. The subscribing session reassembles no sample past its fragment
+    /// bound (`PICO_FRAG_MAX_BYTES`), so the chain is judged by the bytes the program takes.
+    /// CONTROL: a put of one byte is heard over the link; the first put of the chain is refused.
+    /// Turned red by a program-driven send that names no sender, whose chain begins again from
+    /// its first fragment on each put and is cut at the same fragment each time, so the put is
+    /// never taken.
+    #[cfg(feature = "config-limits")]
+    #[test]
+    fn a_chain_its_link_cannot_take_at_once_is_taken_once_put_again_after_steps() {
+        /// The puts of the chain refused past which it never went on.
+        const PUTS: usize = 16;
+        let least = wz_session_core::caps::PICO_UNICAST_BATCH_BYTES
+            .max(wz_session_core::caps::PICO_MULTICAST_BATCH_BYTES)
+            + 2;
+        let chain = LARGE_PAYLOAD.len();
+        for congestion in [Z_CONGESTION_CONTROL_BLOCK, Z_CONGESTION_CONTROL_DROP] {
+            let heard = AtomicUsize::new(0);
+            let world = World::new();
+            world.cap_sends(SEND_CAP);
+            let listening = world.listening();
+            world.limit_next_open(&format!("APP_LINK_QUEUE_BYTES={least}"));
+            let driven = world.driven();
+            world.turns_until("the driven session's link to come up", || {
+                faces_up(&driven) == 1
+            });
+            let mut subscriber = subscribe(&listening, &heard);
+            world.turns_until("CONTROL: a put of one byte heard", || {
+                put(&driven);
+                heard.load(Ordering::SeqCst) > 0
+            });
+            world.turns_to_rest();
+            let _ = world.take_carried();
+            let mut refused = 0_usize;
+            loop {
+                match put_static(&driven, &LARGE_PAYLOAD, congestion) {
+                    Z_OK => break,
+                    Z_ERR_TRANSPORT_TX_FAILED => refused += 1,
+                    other => panic!("a put of the chain under {congestion:?} answered {other}"),
+                }
+                assert!(
+                    refused < PUTS,
+                    "under {congestion:?} {refused} puts of the chain refused, each made with the \
+                     world at rest: the chain never went on where it was cut"
+                );
+                world.turns_to_rest();
+            }
+            assert!(
+                refused > 0,
+                "CONTROL: under {congestion:?} the first put is refused, its chain cut"
+            );
+            world.turns_to_rest();
+            let carried = world.take_carried();
+            assert!(
+                (chain..chain + chain / 8).contains(&carried),
+                "under {congestion:?} the program took {carried} bytes for a chain of {chain} \
+                 put {} times: the chain was not sent once",
+                refused + 1
+            );
             assert_eq!(
                 faces_up(&driven),
                 1,

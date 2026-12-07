@@ -1,7 +1,8 @@
 # The cooperative engine's fan-in: where each message's cost goes (design draft)
 
 Status: design draft, 2026-12-06, on origin/main `eb6b065edd`. Nothing here is built or measured
-by this note but 4.1's **Measured**. Section 1 is the one reading it starts from; sections 2 to 4
+by this note but 4.1's **Measured**; 4.2 has landed since the reading (its **Landed**), so section 1
+reads a tree without it. Section 1 is the one reading it starts from; sections 2 to 4
 are read off the code, file:line on that commit; the effects in section 4 are estimates marked
 [estimate], which the measurements of section 5 judge before any code is written.
 
@@ -189,6 +190,33 @@ on the publisher from 1 to far below 1; about 1.3 us per message gone at the sub
 of 4.3's per-pass cost amortized over the messages a batch carries [estimate]. With 4.1, about a
 tie (4.5): not adopted short of 4.3 and 4.4.
 
+**Landed (2026-12-07, `399ba7eefa`, after section 1's reading).** The thread that sends the
+keep-alives beside the read is the writer of the windows the session's senders pace
+(`CoopEngine::pace_batches`, `crates/wz-capi-coop/src/engine/lease_turn.rs`): each face that is up,
+and each brought up after (`DirectIo::bring_up`, `engine/direct.rs`), is given the window; a put
+made while its link was written within the quiet floor (`SENDER_QUIET_FLOOR_US`, 8 us,
+`wz-session-core/src/link.rs`) joins the open batch, which the next put past the floor, a full
+batch, or the thread at the batching time limit (`run_turns`, `engine/lease_task.rs`) writes.
+Whether arm W's programs are paced, followed through the code from `z_open`:
+
+- `wz-capi-c`'s `z_open` on the cooperative engine opens by `open_config`, which asks for the
+  keep-alives beside the read whatever the document says (`open_keeping(.., Some(LeaseBesideRead))`,
+  `crates/wz-capi-c/src/session/coop_engine.rs`), so `CoopChoices::lease_beside_read` is set and
+  the open starts the lease task (`drive.start_lease_task()`); the build carries it (`os-host`
+  pulls in `wz-capi-coop/lease-beside-read`, `crates/wz-capi-c/Cargo.toml`).
+- `pace_batches` paces nothing where the read sends the keep-alives (`LeaseTurnRefused::InRead`)
+  or where the queue does not batch. The queue is the document's keys laid over the ABI's choice
+  (`plan.tx_queue.over(choices.tx_queue)`, `crates/wz-capi-coop/src/open_plan.rs`); the choice
+  is `TxQueueConf::of_snapshot`, upstream's queue with `batching: true` and a limit of
+  `BATCHING_TIME_LIMIT_US` (200 us). A document that states neither
+  `transport/link/tx/batching/enabled` nor its `time_limit`, as `z_pub_thr`'s and `work_sub`'s
+  do not, keeps both, so every session of arm W is paced.
+- The pico C ABI's sessions send their keep-alives from the read (`lease_beside_read: None`,
+  `crates/wz-capi-pico/src/session.rs`), as zenoh-pico's do, and keep writing each put at once.
+
+Not measured here: section 1's cells are read again on a tree with this commit (M0, the
+`c-engines` fan-in) before 4.3 is taken up.
+
 ### 4.3 The read team's pass machinery
 
 **What.** Each pass rebuilds its wait under the session's lock and polls every face not lent
@@ -210,6 +238,16 @@ read thread is the same structure with one owner of every face.
 **Expected.** Per pass, from a `poll`, a `recv`, four to five lock takes and up to two futex
 pairs to one `epoll_wait` and one `recv`; what is left of the pass's cost after 4.2, about
 0.4 us per message, gone [estimate].
+
+**Landed (2026-12-07, `5c1a82dd1c`, then one pool for the process with 4.4, `2e806792bd`;
+after section 1's reading).** The owners of `crates/wz-capi-coop/src/engine/owners.rs` are this
+structure: each owner waits in a readiness set of its own, registered once
+(`LinkWaits::ready_set`), on the faces it was given, and steps a face its wait found ready under
+that face's session alone; the session's seat waits only on what no owner owns (its ports, faces
+not yet up or given back, its groups, its own entry and timers). Arm W's build has them: `os-host`
+turns on `read-team` and `peer` turns on `listen`, the terms on which
+`crates/wz-capi-coop/build.rs` sets `wz_owners` on a host's stack. So the re-read of section 1
+(M0) reads 4.2, 4.3 and 4.4 at once, and what it leaves is read against the 4.5 row of all four.
 
 ### 4.4 One pool of owners for the process, as wide as its CPUs
 
@@ -467,3 +505,90 @@ messages.
 - That arm W loses on the 1 publisher cells as well: this note reads the 4 publisher cells only.
 - Anything about the pico C ABI's one-thread builds, which have no team, no hand-over between
   reading threads and, per 4.2, the same one frame per put as zenoh-pico.
+
+## 7. The re-read after 4.2 to 4.4 (M0, 2026-12-07)
+
+`scripts/pico-compare.sh parity c-engines`, run `host-c-engines-20261207T140552-2188552`, tree
+`c7c018e604` (4.2, 4.3 and 4.4 in it), 24 boots of each arm on one Linux host, the arms of
+section 1. W / P (P = the tokio engine):
+
+| cell | W / P | verdict |
+|---|---:|---|
+| `fanin_1p_0us_8B` throughput | 0.235 | LOSS |
+| `fanin_4p_0us_8B` throughput | 0.338 | LOSS |
+| `fanin_4p_1us_8B` throughput | 0.418 | LOSS |
+| `fanin_1p_0us_8B` subscriber CPU per message | 3.77 (1,611 against 427 ns) | LOSS |
+| `fanin_4p_0us_8B` subscriber CPU per message | 0.80 | WIN |
+| `fanin_4p_1us_8B` subscriber CPU per message | 0.60 | WIN |
+| `rtt_us` | 1.19 | LOSS |
+
+The product of the two per boot reads the cores each subscriber used: arm W 0.88 (1p) and 1.00 (4p,
+both work cells), arm P 1.0 (1p) and 3.9 to 4.0 (4p). Arm W does less work per message than arm P
+with four publishers and still loses their throughput: it reads on one core where arm P reads on
+four.
+
+### 7.1 What the programs do, read off the processes
+
+The same binaries (`target/pico-compare/parity/c-engines/bin` of the run), run on one host with
+the subscriber on 4 CPUs and the publishers on 4 others, read by each thread's CPU ticks over 3 s
+and by 40 stacks of every thread taken 150 ms apart (`gdb` stopping the process; the host's
+`perf` is closed to the user, `perf_event_paranoid` 4). The host was shared, so the shares below
+are of samples, not times.
+
+- **Threads.** Arm W's subscriber has three threads: the program's, one read task and the
+  keep-alive thread (`wz-lease`); every tick of the read is on the read task, with one publisher
+  and with four. Arm P's has one face thread per publisher (`wz-capi-face`), each busy.
+- **Why one reader.** The faces go to the pool's owners only where the session admits more than one
+  reader (`CoopEngine::give_owner`, `engine/direct.rs`: `sole_reader`), which is the
+  `concurrent-reads` policy; its default is `off` (`ConcurrentReads::DEFAULT`,
+  `wz-session-core/src/policy_generated.rs`), as in the profiles `standard` and `fixed-keys` of
+  `deploy/wz-config.toml` (`on` in `extended`), and the zenoh-c ABI's open selects nothing else. So 4.3 and 4.4 are built into arm W and never reached:
+  its read is the seat's pass (`lead_read`) over every face.
+- **The subscriber's read task, one publisher** (40 stacks): `recv` 10, `poll` 9, `memcpy` 5 and
+  `memset` 3 directly in `lead_read`, the walk of the records and their delivery 13. The two copies
+  are the pass's own: `lead_read` makes its `Claims` (a `BoundedVec` of `MAX_FACE_SETS` claims,
+  inline) and `ReadyRun` anew at each pass, zeroing 48,056 bytes (`memset` of `0xbbb8`) and then
+  moving 48,048 (`memcpy` of `0xbbb0`), about 96 KB written per pass whatever it read.
+- **The publisher's put loop** (40 stacks): `send` 19, each of 21 to 77 bytes, one to five puts of
+  8 bytes; `face_table::next_held` 12, the put's walk of the face table to the faces it sends on;
+  the keep-alive thread waits on a contended lock (`lock_contended`) in 23 of its 40. The publisher's thread runs
+  at a whole CPU (arm P's at 0.8) to put about as fast as the subscriber reads.
+- **Why the batches are small.** A sender writes the paced window itself once the quiet floor
+  (8 us) has passed since the link's last write (`paced_quiet`, `wz-session-core/src/transport_tx.rs`),
+  so a publisher that puts every 2 us writes one batch per 8 us, a few puts each. The tokio
+  writer's rule asks one thing more past the floor: that the link heard something since the last
+  flush, or was quiet for the batching time limit (`a_sender_may_write`,
+  `wz-runtime-tokio/src/writer_queue.rs`); a one-way stream has neither, so its puts are the
+  writer's and leave in full batches. The paced window has the floor and not the second half.
+
+### 7.2 The replacements, largest first [estimate]
+
+- **R1, the zenoh-c preset reads its faces on the pool's owners.** Upstream reads each link on its
+  receive runtime (`io/zenoh-transport/src/unicast/universal/link.rs` @
+  `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`), so the preset's contract is concurrent
+  reads; the zenoh-c ABI's open selects `concurrent-reads` `on`, as the profile `extended` does,
+  the pico C ABI's keeps zenoh-pico's one reader. Moves the 4p cells: from one core to as many as
+  the faces and the pool's width (4 here), at 0.8 of arm P's CPU per message. Made so in the
+  preset's definition alone: zenoh's and zenoh-c's own value of the policy is `on`
+  (`[policy.original_default]` of `concurrent-reads`, `deploy/wz-config.toml`, citing the
+  line above), so `SessionPolicy::of_original` opens a session of either at it; the capability is
+  the zenoh-c ABI's, in its default build (`wz-capi-c`'s `concurrent-reads`, which carries the
+  read team `os-host` named before), and zenoh-pico's value stays the default `off`.
+- **R2, the paced window keeps the writer's rule whole.** A sender past the floor writes the window
+  only where the link heard something since the last write or the batching time limit passed, as
+  the tokio writer's `a_sender_may_write`; otherwise the keep-alive thread writes it at the limit
+  or when it fills. A one-way stream's batches then fill; a conversation's turn still leaves at
+  once. Moves the publisher's `send` (half its samples) to a few per thousand puts, and the
+  subscriber's `poll` and `recv` per message with it.
+- **R3, the pass keeps its claims.** `Claims` and the ready run held by the seat across passes
+  (`ReaderOwn`), cleared by length, lent by reference to the turn and the give-back, as the ready
+  run of the pump already is (`ReadyRun`, `engine/direct.rs`): no 96 KB per pass. Moves the 1p
+  CPU per message by the copies' share (8 of 40) and the round trip, which pays a pass on each side.
+- **R4, a put reaches its faces without walking the table.** The put's faces from a list of the
+  held places kept as they are taken and let go, not a walk of every place
+  (`face_table::next_held`, 12 of 40 of the put loop); or, with AP-9, from the publisher's held
+  route.
+
+R1 to R4 are each read again on the c-engines family before the next. The pico C ABI is held to its
+size and to no allocation after its open: it paces no window (its keep-alives go from the read), so
+R2 leaves it as it is; R3 and R4 run on its path, and their reports name its pico tests.

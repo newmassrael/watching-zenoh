@@ -152,6 +152,17 @@ impl PolicyStatements {
     pub(crate) fn document_gossip(&self) -> crate::gossip::DocumentGossip {
         Default::default()
     }
+    /// No group row: a config handed no document states none.
+    #[cfg(feature = "session-groups")]
+    pub(crate) fn document_groups(&self) -> &[crate::session_groups::GroupRow] {
+        &[]
+    }
+
+    /// No group to listen on: a config handed no document lists none.
+    #[cfg(feature = "session-groups")]
+    pub(crate) fn document_listened_groups(&self) -> &[crate::session_groups::GroupRow] {
+        &[]
+    }
 }
 
 /// What a config's doors stated about its policies, as they stated it: the open judges and
@@ -276,11 +287,46 @@ impl PolicyStatements {
         &self.document.entity_links
     }
 
+    /// The group rows the `zext/groups` of the document `zext_config_apply_document` was handed
+    /// states, which its door read, in its order.
+    #[cfg(all(feature = "config-document", feature = "session-groups"))]
+    pub(crate) fn document_groups(&self) -> &[crate::session_groups::GroupRow] {
+        self.document.groups.rows()
+    }
+
+    /// The groups the `listen/endpoints` of the document `zext_config_apply_document` was handed
+    /// names beside the one its listen key takes, each an unnamed row, in the list's order.
+    #[cfg(all(feature = "config-document", feature = "session-groups"))]
+    pub(crate) fn document_listened_groups(&self) -> &[crate::session_groups::GroupRow] {
+        self.document.listened_groups.rows()
+    }
+
+    /// See the twin with the document door: a build without it hands no document, so it states
+    /// no group row.
+    #[cfg(all(not(feature = "config-document"), feature = "session-groups"))]
+    pub(crate) fn document_groups(&self) -> &[crate::session_groups::GroupRow] {
+        &[]
+    }
+
+    /// See the twin with the document door: a build without it hands no document, so it lists
+    /// no group to listen on.
+    #[cfg(all(not(feature = "config-document"), feature = "session-groups"))]
+    pub(crate) fn document_listened_groups(&self) -> &[crate::session_groups::GroupRow] {
+        &[]
+    }
+
     /// The node's own address the `zext/owned-address` of the document `zext_config_apply_document` was
     /// handed states, which its door read, or none when the config was handed no document.
     #[cfg(feature = "config-document")]
     pub(crate) fn document_owned_address(&self) -> Option<[u8; 4]> {
         self.document.owned_address
+    }
+
+    /// What the `zext/e2e` of the document `zext_config_apply_document` was handed states, which
+    /// its door read and judged, or none when the config was handed no document or one without it.
+    #[cfg(feature = "config-e2e")]
+    pub(crate) fn document_e2e(&self) -> Option<&crate::config_e2e::E2eStatement> {
+        self.document.e2e.as_deref()
     }
 
     /// See the twin with the document door: a build without it hands no document, so it states
@@ -419,6 +465,17 @@ struct DocumentRows {
     /// What `scouting/gossip` states, which the open resolves for the session's role.
     #[cfg(feature = "gossip")]
     gossip: crate::gossip::DocumentGossip,
+    /// The rows `zext/groups` states, in its order: what `zext_config_group` adds.
+    #[cfg(feature = "session-groups")]
+    groups: crate::session_groups::GroupRows,
+    /// The groups `listen/endpoints` names beside the one the listen key takes, each an unnamed
+    /// row, in the list's order: set by `apply_document` once the keys are resolved for the mode.
+    #[cfg(feature = "session-groups")]
+    listened_groups: crate::session_groups::GroupRows,
+    /// What `zext/e2e` states, read and judged once (`crate::config_e2e`), which the config's
+    /// clones share.
+    #[cfg(feature = "config-e2e")]
+    e2e: Option<alloc::sync::Arc<crate::config_e2e::E2eStatement>>,
 }
 
 /// A document the reader refuses: `Z_ERR_CONFIG_INVALID_VALUE` at the door.
@@ -509,6 +566,8 @@ struct Seen {
     key_ids: bool,
     owned_address: bool,
     entity_links: bool,
+    groups: bool,
+    e2e: bool,
 }
 
 /// The longest text an IPv4 address is written in, `255.255.255.255`.
@@ -618,7 +677,11 @@ pub(crate) fn next_member<'t>(lex: &mut Lexer<'t>) -> Result<Option<Json5Str<'t>
 /// Into a list whose `[` is next, when `depth` admits one more level, or `Refused`.
 #[cfg(all(
     feature = "config-document",
-    any(feature = "entity-link-table", feature = "gossip")
+    any(
+        feature = "entity-link-table",
+        feature = "gossip",
+        feature = "session-groups"
+    )
 ))]
 fn open_list(lex: &mut Lexer<'_>, depth: usize) -> Result<(), Refused> {
     if depth == 0 || lex.peek() != Some(b'[') {
@@ -631,7 +694,11 @@ fn open_list(lex: &mut Lexer<'_>, depth: usize) -> Result<(), Refused> {
 /// Whether an open list has another element, `false` past its `]`.
 #[cfg(all(
     feature = "config-document",
-    any(feature = "entity-link-table", feature = "gossip")
+    any(
+        feature = "entity-link-table",
+        feature = "gossip",
+        feature = "session-groups"
+    )
 ))]
 fn next_element(lex: &mut Lexer<'_>) -> Result<bool, Refused> {
     lex.skip_trivia()?;
@@ -648,7 +715,11 @@ fn next_element(lex: &mut Lexer<'_>) -> Result<bool, Refused> {
 /// Past an element's value: its `,`, or the list's `]`, which the next [`next_element`] reads.
 #[cfg(all(
     feature = "config-document",
-    any(feature = "entity-link-table", feature = "gossip")
+    any(
+        feature = "entity-link-table",
+        feature = "gossip",
+        feature = "session-groups"
+    )
 ))]
 fn after_element(lex: &mut Lexer<'_>) -> Result<(), Refused> {
     lex.skip_trivia()?;
@@ -988,6 +1059,125 @@ impl DocumentRows {
     }
 }
 
+/// A string of the document, decoded, or `Refused` for a value that is none.
+#[cfg(all(feature = "config-document", feature = "session-groups"))]
+fn read_text(lex: &mut Lexer<'_>) -> Result<alloc::string::String, Refused> {
+    if !lex.at_string() {
+        return Err(Refused);
+    }
+    let mut text = alloc::string::String::new();
+    lex.string()?.decode_into(&mut text)?;
+    Ok(text)
+}
+
+/// The rows of the group entries a document's listen list names beside the one its listen key
+/// takes, each unnamed and judged as `zext_config_group` judges a locator, in the list's order:
+/// `Z_ERR_CONFIG_INVALID_VALUE` for one it refuses, `Z_ERR_CONFIG_FAILED_INSERT` past the rows a
+/// config holds.
+#[cfg(all(feature = "config-document", feature = "session-groups"))]
+fn listened_rows<'t>(
+    entries: impl Iterator<Item = Json5Str<'t>>,
+) -> Result<crate::session_groups::GroupRows, ZResult> {
+    use crate::session_groups::{GroupOptions, GroupRow, GroupRows};
+    let mut rows = GroupRows::default();
+    for entry in entries {
+        let mut text = alloc::string::String::new();
+        entry
+            .decode_into(&mut text)
+            .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+        let row = GroupRow::judged(None, &text, GroupOptions::default())
+            .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+        rows.state(row)?;
+    }
+    Ok(rows)
+}
+
+/// A whole number of two bytes, or `Refused`.
+#[cfg(all(feature = "config-document", feature = "session-groups"))]
+fn read_u16(lex: &mut Lexer<'_>) -> Result<u16, Refused> {
+    if !lex.at_number() {
+        return Err(Refused);
+    }
+    number_as_u64(lex.number()?)
+        .and_then(|value| u16::try_from(value).ok())
+        .ok_or(Refused)
+}
+
+/// A group row's `loopback`: `"session"`, which states none, `"os-default"`, `"on"` or
+/// `"off"`, the names `zext_config_group`'s constants stand for.
+#[cfg(all(feature = "config-document", feature = "session-groups"))]
+fn read_loopback(
+    lex: &mut Lexer<'_>,
+) -> Result<Option<wz_session_core::policy::MulticastLoopback>, Refused> {
+    use wz_session_core::policy::MulticastLoopback;
+    if !lex.at_string() {
+        return Err(Refused);
+    }
+    let name = KnownText::of(&lex.string()?).ok_or(Refused)?;
+    match name.as_bytes() {
+        b"session" => Ok(None),
+        b"os-default" => Ok(Some(MulticastLoopback::OsDefault)),
+        b"on" => Ok(Some(MulticastLoopback::On)),
+        b"off" => Ok(Some(MulticastLoopback::Off)),
+        _ => Err(Refused),
+    }
+}
+
+#[cfg(all(feature = "config-document", feature = "session-groups"))]
+impl DocumentRows {
+    /// `zext/groups`: a list of rows, each `{ endpoint, id, loopback, members, batch_bytes }`,
+    /// the arguments of `zext_config_group` written as members: `endpoint` required, each member
+    /// at most once, `loopback` a name [`read_loopback`] reads. A row is judged as the door judges
+    /// its arguments (`crate::session_groups::GroupRow::judged`); a member a row does not have, an
+    /// id an earlier row has, more rows than the group slots and a list nested deeper than the
+    /// document's depth are refused too. A list of no row states none.
+    fn read_groups(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
+        use crate::session_groups::{GroupOptions, GroupRow, GroupRows};
+        // The list and each row: two levels from the member down.
+        open_list(lex, Self::EXT_MEMBER_DEPTH)?;
+        let mut rows = GroupRows::default();
+        while next_element(lex)? {
+            if Self::EXT_MEMBER_DEPTH < 2 {
+                return Err(Refused);
+            }
+            open_object(lex)?;
+            let (mut id, mut endpoint) = (None, None);
+            let mut options = GroupOptions::default();
+            let (mut loopback, mut members, mut batch) = (false, false, false);
+            while let Some(field) = next_member(lex)? {
+                let field = KnownText::of(&field).ok_or(Refused)?;
+                match field.as_bytes() {
+                    b"endpoint" if endpoint.is_none() => endpoint = Some(read_text(lex)?),
+                    b"id" if id.is_none() => id = Some(read_text(lex)?),
+                    b"loopback" => {
+                        first(&mut loopback)?;
+                        options.loopback = read_loopback(lex)?;
+                    }
+                    b"members" => {
+                        first(&mut members)?;
+                        options.members = Some(read_u16(lex)?);
+                    }
+                    b"batch_bytes" => {
+                        first(&mut batch)?;
+                        options.batch_bytes = Some(read_u16(lex)?);
+                    }
+                    _ => return Err(Refused),
+                }
+                after_member(lex)?;
+            }
+            let endpoint = endpoint.ok_or(Refused)?;
+            let row = GroupRow::judged(id.as_deref(), &endpoint, options).map_err(|_| Refused)?;
+            if row.id.is_some() && rows.rows().iter().any(|held| held.id == row.id) {
+                return Err(Refused);
+            }
+            rows.state(row).map_err(|_| Refused)?;
+            after_element(lex)?;
+        }
+        self.groups = rows;
+        Ok(())
+    }
+}
+
 #[cfg(feature = "config-document")]
 impl DocumentRows {
     /// How deep a member of the document's object may nest, the object being the first level: a
@@ -998,9 +1188,14 @@ impl DocumentRows {
     #[cfg(any(
         feature = "shared-key-ids",
         feature = "entity-link-table",
-        feature = "gossip"
+        feature = "gossip",
+        feature = "session-groups"
     ))]
     const EXT_MEMBER_DEPTH: usize = caps::CONFIG_DOCUMENT_DEPTH - 2;
+
+    /// How deep `zext/e2e/catalog` may nest, three levels below the document's object.
+    #[cfg(feature = "config-e2e")]
+    const E2E_CATALOG_DEPTH: usize = caps::CONFIG_DOCUMENT_DEPTH - 3;
 
     /// Whether the document states nothing, so a config resolves as one handed none.
     fn states_nothing(&self) -> bool {
@@ -1014,6 +1209,12 @@ impl DocumentRows {
             stated || self.key_ids != wz_session_core::shared_key_ids::KeyIdsAtOpen::default();
         #[cfg(feature = "entity-link-table")]
         let stated = stated || !self.entity_links.is_empty();
+        // A group a session joins: a runtime's document that states one is refused by it. The
+        // entries of `listen/endpoints` are zenoh's key, which a runtime's document steps over.
+        #[cfg(feature = "session-groups")]
+        let stated = stated || !self.groups.is_empty();
+        #[cfg(feature = "config-e2e")]
+        let stated = stated || self.e2e.is_some();
         !stated
     }
 
@@ -1091,6 +1292,15 @@ impl DocumentRows {
         #[cfg(feature = "gossip")]
         {
             self.gossip = Default::default();
+        }
+        #[cfg(feature = "session-groups")]
+        {
+            self.groups = Default::default();
+            self.listened_groups = Default::default();
+        }
+        #[cfg(feature = "config-e2e")]
+        {
+            self.e2e = None;
         }
         self.read_document(&mut Lexer::new(text), runtime, keys)
             .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)
@@ -1215,6 +1425,26 @@ impl DocumentRows {
                     #[cfg(not(feature = "entity-link-table"))]
                     return Err(Refused);
                 }
+                b"groups" => {
+                    first(&mut seen.groups)?;
+                    #[cfg(feature = "session-groups")]
+                    self.read_groups(lex)?;
+                    // A build that joins one group a session refuses the rows of more by name.
+                    #[cfg(not(feature = "session-groups"))]
+                    return Err(Refused);
+                }
+                b"e2e" => {
+                    first(&mut seen.e2e)?;
+                    // A session's statement, which a runtime's document does not make.
+                    if runtime.is_some() {
+                        return Err(Refused);
+                    }
+                    #[cfg(feature = "config-e2e")]
+                    self.read_e2e(lex)?;
+                    // A build without the capability refuses it by name.
+                    #[cfg(not(feature = "config-e2e"))]
+                    return Err(Refused);
+                }
                 _ => return Err(Refused),
             }
             after_member(lex)?;
@@ -1261,6 +1491,43 @@ impl DocumentRows {
             after_element(lex)?;
         }
         self.entity_links = rows;
+        Ok(())
+    }
+
+    /// `zext/e2e`: `node`, the name of the node the program runs as, and `catalog`, the
+    /// deployment's message catalog, each once and nothing else. The catalog is stepped over as a
+    /// value of the document, within its depth, and its text handed whole to the catalog's reader,
+    /// which judges it as `zext_message_catalog_new` does (`crate::config_e2e::E2eStatement`).
+    #[cfg(feature = "config-e2e")]
+    fn read_e2e(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
+        open_object(lex)?;
+        let (mut node, mut catalog) = (None, None);
+        while let Some(field) = next_member(lex)? {
+            if field.eq_str("node") && node.is_none() {
+                if !lex.at_string() {
+                    return Err(Refused);
+                }
+                let mut text = alloc::string::String::new();
+                lex.string()?.decode_into(&mut text)?;
+                node = Some(text);
+            } else if field.eq_str("catalog") && catalog.is_none() {
+                if lex.peek() != Some(b'{') {
+                    return Err(Refused);
+                }
+                let start = lex.pos();
+                lex.skip_value(Self::E2E_CATALOG_DEPTH)?;
+                catalog = Some(lex.since(start));
+            } else {
+                return Err(Refused);
+            }
+            after_member(lex)?;
+        }
+        let (Some(node), Some(catalog)) = (node, catalog) else {
+            return Err(Refused);
+        };
+        let catalog = core::str::from_utf8(catalog).map_err(|_| Refused)?;
+        let statement = crate::config_e2e::E2eStatement::read(&node, catalog).ok_or(Refused)?;
+        self.e2e = Some(alloc::sync::Arc::new(statement));
         Ok(())
     }
 
@@ -1494,7 +1761,9 @@ pub unsafe extern "C" fn zext_config_set_profile(
 /// no counterpart of is stepped over, so the document a zenoh-c program opens with configures
 /// these sessions alike. A name zenoh's config does not have, a value of a form it does not take
 /// (`null` for an object such as `connect` or `scouting` among them), a member stated twice, `mode`
-/// `router`, more than one locator of `listen/endpoints` for the session's mode, an `id` or a `namespace` other than
+/// `router`, more than one locator of `listen/endpoints` for the session's mode (in a build with
+/// `session-groups`, more than one unicast locator: the key takes it, else the first group, and
+/// each other group is an unnamed row), an `id` or a `namespace` other than
 /// `null` and a scouting interface other than `auto` are refused with
 /// `Z_ERR_CONFIG_INVALID_VALUE`; values the config's keys have no room for are refused with
 /// `Z_ERR_CONFIG_FAILED_INSERT`. Text that is no JSON5 object, a `zext` member whose shape is
@@ -1548,6 +1817,15 @@ fn apply_document(state: &mut ConfigState, text: &str) -> ZResult {
     if let Err(code) = candidate.document.read(text, None, Some(&mut keys)) {
         return code;
     }
+    // What `zext/e2e` asks of the node, judged by making the session's table of it once: a shape
+    // this form does not take yet is `ZEXT_ERR_UNSUPPORTED`, apart from one that is wrong.
+    #[cfg(feature = "config-e2e")]
+    if let Some(Err(code)) = candidate
+        .document_e2e()
+        .map(crate::config_e2e::E2eStatement::judged)
+    {
+        return code;
+    }
     if let Err(code) = crate::session::resolve_snapshots(&candidate) {
         return code;
     }
@@ -1555,6 +1833,11 @@ fn apply_document(state: &mut ConfigState, text: &str) -> ZResult {
         Ok(written) => written,
         Err(code) => return code,
     };
+    #[cfg(feature = "session-groups")]
+    match listened_rows(written.listened_beside()) {
+        Ok(rows) => candidate.document.listened_groups = rows,
+        Err(code) => return code,
+    }
     let code = state.insert_each(written.values());
     if code == Z_OK {
         state.policies = candidate;
@@ -1608,7 +1891,7 @@ pub unsafe extern "C" fn zext_config_apply_file(
     path: *const c_char,
 ) -> ZResult {
     use crate::os::ReadRefused;
-    use crate::sync::Z_ERR_SYSTEM_GENERIC;
+    use crate::result::Z_ERR_SYSTEM_GENERIC;
     guarded(|| {
         if config.is_null() || (*config).handle.is_null() || path.is_null() {
             return Z_ERR_NULL;
@@ -2136,6 +2419,31 @@ mod tests {
         assert_eq!(config.state().policies.api.len(), 1, "only the kept one");
     }
 
+    /// A behaviour's policy is admitted where the build carries the behaviour, whatever layout it
+    /// has, and refused by its key, whatever the value, where it does not. Turned red by a domain
+    /// that follows the option fields' layout rather than the delivery, or by a build that admits
+    /// a policy of a behaviour it has no code of.
+    #[test]
+    fn a_behaviours_policy_is_admitted_on_where_the_build_carries_it() {
+        let mut config = Config::new();
+        for (policy, carried) in [
+            ("local-subscriber", cfg!(feature = "local-subscriber")),
+            ("local-queryable", cfg!(feature = "local-queryable")),
+            (
+                "multicast-declarations",
+                cfg!(feature = "multicast-declarations"),
+            ),
+        ] {
+            let want = if carried {
+                Z_OK
+            } else {
+                Z_ERR_CONFIG_INVALID_VALUE
+            };
+            assert_eq!(config.policy(policy, "on"), want, "{policy} on");
+            assert_eq!(config.policy(policy, "off"), want, "{policy} off");
+        }
+    }
+
     #[test]
     fn a_door_refuses_a_null_config_or_argument() {
         let (entry, value) = one_allowed();
@@ -2525,6 +2833,94 @@ mod tests {
         );
     }
 
+    /// `zext/e2e` states the node and the deployment's catalog, which the door reads and judges
+    /// once and the config keeps: it states no policy. A shape the member does not have, a node the
+    /// catalog does not name and a catalog its reader refuses are `Z_ERR_CONFIG_INVALID_VALUE`; a
+    /// protected message of the node whose profile states no `frame.max_bytes` is
+    /// `ZEXT_ERR_UNSUPPORTED`, a shape this form does not take yet; either keeps the config as it
+    /// was. A runtime's document states no member of a session. Turned red by a walker that drops
+    /// the member (`read_e2e`), takes a second one or a member it does not have, or a door that
+    /// keeps a refused statement or answers the form it does not take as a wrong one.
+    #[cfg(feature = "config-e2e")]
+    #[test]
+    fn the_document_door_reads_e2e_and_answers_each_refusal_by_its_kind() {
+        use crate::config_e2e::SYNTHETIC_CATALOG;
+        use crate::result::ZEXT_ERR_UNSUPPORTED;
+        let document = |member: &str| format!("{{ mode: \"peer\", zext: {{ e2e: {member} }} }}");
+        let of = |node: &str, catalog: &str| {
+            document(&format!("{{ node: '{node}', catalog: {catalog} }}"))
+        };
+        let mut config = Config::new();
+        assert!(config.state().policies.document_e2e().is_none());
+        assert_eq!(config.document(&of("dst", SYNTHETIC_CATALOG)), Z_OK);
+        assert!(config.state().policies.document_e2e().is_some());
+        assert_eq!(
+            config.resolved(),
+            stating_nothing(),
+            "the member states no policy"
+        );
+        for refused in [
+            document(&format!("{{ catalog: {SYNTHETIC_CATALOG} }}")),
+            document("{ node: 'dst' }"),
+            document(&format!("{{ node: 5, catalog: {SYNTHETIC_CATALOG} }}")),
+            document("{ node: 'dst', catalog: [] }"),
+            document(&format!(
+                "{{ node: 'dst', catalog: {SYNTHETIC_CATALOG}, colour: 1 }}"
+            )),
+            document(&format!(
+                "{{ node: 'dst', node: 'src', catalog: {SYNTHETIC_CATALOG} }}"
+            )),
+            document("[]"),
+            of("nowhere", SYNTHETIC_CATALOG),
+            of("dst", "{ nodes: 1 }"),
+            format!(
+                "{{ zext: {{ e2e: {{ node: 'dst', catalog: {SYNTHETIC_CATALOG} }}, \
+                 e2e: {{ node: 'dst', catalog: {SYNTHETIC_CATALOG} }} }} }}"
+            ),
+        ] {
+            assert_eq!(
+                config.document(&refused),
+                Z_ERR_CONFIG_INVALID_VALUE,
+                "{refused}"
+            );
+            assert!(
+                config.state().policies.document_e2e().is_some(),
+                "a refused document keeps the statement the config held: {refused}"
+            );
+        }
+        let unbounded =
+            SYNTHETIC_CATALOG.replace("frame: {max_bytes: 16}", "frame: {min_bytes: 3}");
+        assert_ne!(unbounded, SYNTHETIC_CATALOG);
+        assert_eq!(
+            config.document(&of("dst", &unbounded)),
+            ZEXT_ERR_UNSUPPORTED
+        );
+        assert!(config.state().policies.document_e2e().is_some());
+        assert_eq!(config.document("{ mode: \"peer\" }"), Z_OK);
+        assert!(
+            config.state().policies.document_e2e().is_none(),
+            "a document without the member keeps no protection the one before stated"
+        );
+        assert_eq!(
+            runtime_limits_of(&of("dst", SYNTHETIC_CATALOG)).err(),
+            Some(Z_ERR_CONFIG_INVALID_VALUE),
+            "a runtime's document states no member of a session"
+        );
+    }
+
+    /// A build without `config-e2e` refuses a document that states `zext/e2e`, by name, and
+    /// keeps the config as it was.
+    #[cfg(all(feature = "config-document", not(feature = "config-e2e")))]
+    #[test]
+    fn the_document_door_refuses_e2e_without_the_capability() {
+        let mut config = Config::new();
+        assert_eq!(
+            config.document(r#"{ zext: { e2e: { node: "a", catalog: {} } } }"#),
+            Z_ERR_CONFIG_INVALID_VALUE
+        );
+        assert_eq!(config.resolved(), stating_nothing());
+    }
+
     /// A build without the doors that give an entity its set refuses a document that states
     /// `zext/entity-links`, by name, and keeps the config as it was.
     #[cfg(all(feature = "config-document", not(feature = "entity-link-table")))]
@@ -2537,6 +2933,213 @@ mod tests {
         );
         assert_eq!(config.resolved(), stating_nothing());
     }
+
+    /// The door reads `zext/groups` into rows judged as `zext_config_group` judges its arguments,
+    /// in the document's order. Of the listen list for the session's mode, the listen key takes
+    /// the one unicast locator, else the first group, and each other group is an unnamed row, in
+    /// the list's order. The rows state no policy. Each refused shape or row refuses the document
+    /// with the config left as it was, a list of no row states none, and a runtime's document
+    /// states no row, which is a session's, while its listen list is stepped over. Turned red by a
+    /// door that drops `zext/groups` (`read_groups`) or the groups beside the key's
+    /// (`listened_beside`), takes a row the C door refuses (`GroupRow::judged`), hands the key a
+    /// group where the list names a unicast locator (`listen_kept`), or keeps what a refused
+    /// document stated.
+    #[cfg(all(feature = "config-document", feature = "session-groups"))]
+    #[test]
+    fn the_document_door_reads_group_rows_and_the_groups_of_the_listen_list() {
+        use crate::session_groups::{GroupOptions, GroupRow};
+        use wz_session_core::policy::MulticastLoopback;
+        type Seen = (Option<String>, String, GroupOptions);
+        fn seen(rows: &[GroupRow]) -> Vec<Seen> {
+            rows.iter()
+                .map(|row| {
+                    let id = row.id.map(|id| String::from(id.as_str()));
+                    (id, row.endpoint.clone(), row.options)
+                })
+                .collect()
+        }
+        let text = r#"{ mode: "peer",
+            listen: { endpoints: ["udp/239.10.0.1:7450#iface=lo", "tcp/192.0.2.1:7447",
+                                  "udp/239.10.0.2:7451#iface=lo"], timeout_ms: 0 },
+            zext: { groups: [
+                { id: "cell", endpoint: "udp/239.10.0.3:7452#iface=lo", loopback: "off",
+                  members: 8, batch_bytes: 1024 },
+                { loopback: "session", endpoint: 'udp/239.10.0.4:7453#iface=lo' },
+            ] } }"#;
+        let groups = [
+            (
+                Some(String::from("cell")),
+                String::from("udp/239.10.0.3:7452#iface=lo"),
+                GroupOptions {
+                    loopback: Some(MulticastLoopback::Off),
+                    members: Some(8),
+                    batch_bytes: Some(1024),
+                },
+            ),
+            (
+                None,
+                String::from("udp/239.10.0.4:7453#iface=lo"),
+                GroupOptions::default(),
+            ),
+        ];
+        let listened = [
+            (
+                None,
+                String::from("udp/239.10.0.1:7450#iface=lo"),
+                GroupOptions::default(),
+            ),
+            (
+                None,
+                String::from("udp/239.10.0.2:7451#iface=lo"),
+                GroupOptions::default(),
+            ),
+        ];
+        let mut config = Config::new();
+        assert!(config.state().policies.document_groups().is_empty());
+        assert_eq!(config.document(text), Z_OK);
+        assert_eq!(
+            config.state().get(crate::config::Z_CONFIG_LISTEN_KEY),
+            Some("tcp/192.0.2.1:7447"),
+            "the key takes the list's unicast locator"
+        );
+        assert_eq!(seen(config.state().policies.document_groups()), groups);
+        assert_eq!(
+            seen(config.state().policies.document_listened_groups()),
+            listened
+        );
+        assert_eq!(
+            config.resolved(),
+            stating_nothing(),
+            "the rows state no policy"
+        );
+        let row = |members: &str| {
+            alloc::format!(
+                r#"{{ zext: {{ groups: [ {{ endpoint: "udp/239.10.0.3:7452#iface=lo"{members} }} ] }} }}"#
+            )
+        };
+        for refused in [
+            String::from(r#"{ zext: { groups: [ { endpoint: "tcp/192.0.2.1:7447" } ] } }"#),
+            String::from(r#"{ zext: { groups: [ { endpoint: "udp/239.10.0.3:7452" } ] } }"#),
+            String::from(r#"{ zext: { groups: [ { id: "cell" } ] } }"#),
+            String::from(r#"{ zext: { groups: [ { endpoint: 5 } ] } }"#),
+            row(", colour: 1"),
+            row(r#", endpoint: "udp/239.10.0.5:7454#iface=lo""#),
+            row(r#", loopback: "maybe""#),
+            row(", loopback: 1"),
+            row(r#", loopback: "off", loopback: "on""#),
+            row(", members: 0"),
+            row(", members: 70000"),
+            row(", members: -1"),
+            row(", batch_bytes: 63"),
+            row(r#", id: "1cell""#),
+            String::from(
+                r#"{ zext: { groups: [ { id: "a", endpoint: "udp/239.10.0.3:7452#iface=lo" },
+                                       { id: "a", endpoint: "udp/239.10.0.4:7453#iface=lo" } ] } }"#,
+            ),
+            String::from(r#"{ zext: { groups: { endpoint: "udp/239.10.0.3:7452#iface=lo" } } }"#),
+            String::from(r#"{ zext: { groups: [], groups: [] } }"#),
+            String::from(
+                r#"{ listen: { endpoints: ["udp/239.10.0.1:7450#iface=lo",
+                                           "udp/239.10.0.9:7459?rel=1#iface=lo"] } }"#,
+            ),
+            String::from(
+                r#"{ listen: { endpoints: ["tcp/192.0.2.1:7447", "udp/239.10.0.1:7450#iface=lo",
+                                           "tcp/192.0.2.2:7447"] } }"#,
+            ),
+            String::from(r#"{ listen: { endpoints: [] }, listen: { endpoints: [] } }"#),
+        ] {
+            assert_eq!(
+                config.document(&refused),
+                Z_ERR_CONFIG_INVALID_VALUE,
+                "{refused}"
+            );
+            assert_eq!(
+                seen(config.state().policies.document_groups()),
+                groups,
+                "a refused document keeps the rows the config held: {refused}"
+            );
+            assert_eq!(
+                seen(config.state().policies.document_listened_groups()),
+                listened,
+                "and the listen list's: {refused}"
+            );
+        }
+        let by_mode = r#"{ mode: "peer",
+            listen: { endpoints: { peer: ["udp/239.10.0.5:7454#iface=lo",
+                                          "udp/239.10.0.6:7455#iface=lo"],
+                                   client: ["tcp/192.0.2.1:7447"] } },
+            zext: { groups: [] } }"#;
+        assert_eq!(config.document(by_mode), Z_OK);
+        assert!(
+            config.state().policies.document_groups().is_empty(),
+            "a list of no row states none, in place of the rows stated before"
+        );
+        assert_eq!(
+            config.state().get(crate::config::Z_CONFIG_LISTEN_KEY),
+            Some("udp/239.10.0.5:7454#iface=lo"),
+            "with no unicast locator the key takes the mode's first group"
+        );
+        assert_eq!(
+            seen(config.state().policies.document_listened_groups()),
+            [(
+                None,
+                String::from("udp/239.10.0.6:7455#iface=lo"),
+                GroupOptions::default()
+            )],
+            "a list by mode is read for the session's mode"
+        );
+        assert_eq!(config.document(r#"{ mode: "peer" }"#), Z_OK);
+        assert!(
+            config
+                .state()
+                .policies
+                .document_listened_groups()
+                .is_empty(),
+            "a document with no listen list states no group beside the key"
+        );
+        assert_eq!(
+            runtime_limits_of(
+                r#"{ zext: { groups: [ { endpoint: "udp/239.10.0.3:7452#iface=lo" } ] } }"#
+            )
+            .err(),
+            Some(Z_ERR_CONFIG_INVALID_VALUE),
+            "a runtime's document states no row of a session"
+        );
+        assert!(
+            runtime_limits_of(r#"{ listen: { endpoints: ["udp/239.10.0.1:7450#iface=lo"] } }"#)
+                .is_ok(),
+            "and steps over the session's listen list"
+        );
+    }
+
+    /// A build without the capability refuses a document that states `zext/groups`, by name,
+    /// and keeps the config as it was; its listen list names one locator, the key's, however many
+    /// of them are groups, as the key holds one.
+    #[cfg(all(feature = "config-document", not(feature = "session-groups")))]
+    #[test]
+    fn the_document_door_refuses_group_rows_without_the_capability() {
+        let mut config = Config::new();
+        assert_eq!(
+            config.document(
+                r#"{ zext: { groups: [ { endpoint: "udp/239.10.0.3:7452#iface=lo" } ] } }"#
+            ),
+            Z_ERR_CONFIG_INVALID_VALUE
+        );
+        assert_eq!(config.resolved(), stating_nothing());
+        assert_eq!(
+            config.document(
+                r#"{ listen: { endpoints: ["udp/239.10.0.1:7450#iface=lo",
+                                           "udp/239.10.0.2:7451#iface=lo"] } }"#
+            ),
+            Z_ERR_CONFIG_INVALID_VALUE
+        );
+        assert_eq!(
+            config.document(r#"{ listen: { endpoints: ["udp/239.10.0.1:7450#iface=lo"] } }"#),
+            Z_OK,
+            "the CONTROL: one group is the key's"
+        );
+    }
+
     /// A document with no `zext` member, or a `zext: null`, states no layer: the config resolves as
     /// one handed no document, over the limits a session of this ABI opens under, and the
     /// document's `mode` is the config's key. Turned red by a door that keeps such a document as a
@@ -3811,8 +4414,7 @@ mod tests {
     #[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
     #[test]
     fn the_file_door_refuses_each_file_it_cannot_take() {
-        use crate::result::Z_EINVAL;
-        use crate::sync::Z_ERR_SYSTEM_GENERIC;
+        use crate::result::{Z_EINVAL, Z_ERR_SYSTEM_GENERIC};
         let mut config = Config::new();
         assert_eq!(config.document("{ mode: \"peer\" }"), Z_OK);
         let keys = config.keys();
@@ -3902,7 +4504,9 @@ mod tests {
 #[cfg(test)]
 mod build_default_tests {
     use super::PolicyStatements;
-    use wz_session_core::policy::{HandshakeCookie, Original, SessionPolicy, TxExpiryKeepsSession};
+    use wz_session_core::policy::{
+        ConcurrentReads, HandshakeCookie, Original, SessionPolicy, TxExpiryKeepsSession,
+    };
     use wz_session_core::policy_binding::PolicyValue;
 
     /// A config that states nothing opens under the policies and the limits a session of this ABI
@@ -3923,6 +4527,10 @@ mod build_default_tests {
         assert!(build
             .select_tx_expiry_keeps_session(opened.tx_expiry_keeps_session().into())
             .is_ok());
+        // zenoh-pico's Declares carry no QoS extension, its own value of `declare-qos-ext`.
+        assert!(build
+            .select_declare_qos_ext(opened.declare_qos_ext())
+            .is_ok());
         assert_eq!(opened, build, "every other policy is the build's");
         if HandshakeCookie::DOMAIN.contains(HandshakeCookie::Fixed) && !HandshakeCookie::STATED {
             assert_eq!(opened.handshake_cookie(), HandshakeCookie::Fixed);
@@ -3934,6 +4542,11 @@ mod build_default_tests {
                 opened.tx_expiry_keeps_session(),
                 "zenoh-pico keeps its session through an expiry"
             );
+        }
+        // zenoh-pico runs one read task a session, so its preset keeps one reader in a build that
+        // carries the reads that lead and follow each other.
+        if !ConcurrentReads::STATED {
+            assert!(!opened.concurrent_reads(), "zenoh-pico has one reader");
         }
     }
 

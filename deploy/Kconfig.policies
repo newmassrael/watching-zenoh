@@ -197,7 +197,9 @@ config WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE
 	  exists, and so is a link whose iface key this build cannot honour, so a node
 	  never joins a group or sends to it on an interface nobody named. The refusal
 	  is an invalid-input error from the link's open. Scouting is not a link and is
-	  not refused. Only the tokio engine reads this policy.
+	  not refused. The tokio engine reads this policy, and so does the cooperative
+	  engine for a group it joins on the host's sockets; a group an image joins on its
+	  own stack does not read it.
 	  Upstream: Opens a multicast link whose locator names no interface on the first
 	  interface that can carry multicast, or on the kernel's choice when the host
 	  has none, so the link may sit on an interface nobody chose.
@@ -2217,6 +2219,41 @@ config WZ_POLICY_ACCEPT_PENDING_CLOSE_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+config WZ_POLICY_CONCURRENT_READS
+	bool "concurrent-reads"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_CONCURRENT_READS
+	help
+	  Whether reads of the session from several threads lead and follow each other. Off,
+	  as zenoh-pico runs one read task a session, the session has one reader: the read
+	  task, its threads all, for its whole run, or one read of the program's at a time;
+	  a read of the program's beside it reads nothing and answers at once, and the read
+	  task begins its run once a read of the program's under way has returned. On, each
+	  read waits for the reader's seat, leads a pass, claims the faces with input and
+	  reads them while the next read leads, so faces are read in parallel, each by one
+	  thread at a time. A build without the concurrent-reads capability has only off.
+	  Upstream: zenoh-pico runs one read task a session and reads its transport's
+	  buffer under no lock (`vendor/zenoh-pico/src/transport/unicast/read.c` @
+	  `z_result_t _zp_unicast_read(`), so a program's read beside the task is the
+	  program's to order.
+
+config WZ_POLICY_CONCURRENT_READS_ALLOWS_OFF
+	bool "concurrent-reads allows off" if WZ_POLICY_CONCURRENT_READS
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_CONCURRENT_READS_ALLOWS_ON
+	bool "concurrent-reads allows on" if !WZ_POLICY_CONCURRENT_READS
+	default y
+	depends on WZ_CAP_CONCURRENT_READS
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_QUERY_REPLIES_WITH_FINAL
 	bool "query-replies-with-final"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
@@ -2242,6 +2279,43 @@ config WZ_POLICY_QUERY_REPLIES_WITH_FINAL_ALLOWS_ON
 	bool "query-replies-with-final allows on" if !WZ_POLICY_QUERY_REPLIES_WITH_FINAL
 	default y
 	depends on WZ_CAP_QUERY_REPLIES_WITH_FINAL
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_REASSEMBLY_ROUTER
+	bool "reassembly-router"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_REASSEMBLY_ROUTER
+	help
+	  Where a session's links rejoin their fragmented messages. Off, as zenoh-pico,
+	  each link rejoins its messages in one buffer for each reliability, claimed of
+	  the session's chain buffers at a message's first fragment, with no quota and no
+	  deadline, and a first fragment that finds none free closes the session; a
+	  group's members rejoin theirs in buffers of their own in the group's row. On,
+	  each face's reassembly Router rejoins them: the session's chain buffers shared
+	  by its faces, a quota of chains a face, a deadline a chain, and a reliable first
+	  fragment that finds no buffer free left unread on its link until one is given
+	  back. A build without the reassembly-router capability has only off.
+	  Upstream: zenoh-pico rejoins a peer's fragmented messages in one buffer for
+	  each reliability, allocated at a message's first fragment, with no quota, no
+	  deadline and no wait for a buffer, and drops the peer whose buffer it cannot
+	  allocate (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
+	  `static z_result_t _z_unicast_handle_fragment_inner(`).
+
+config WZ_POLICY_REASSEMBLY_ROUTER_ALLOWS_OFF
+	bool "reassembly-router allows off" if WZ_POLICY_REASSEMBLY_ROUTER
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_REASSEMBLY_ROUTER_ALLOWS_ON
+	bool "reassembly-router allows on" if !WZ_POLICY_REASSEMBLY_ROUTER
+	default y
+	depends on WZ_CAP_REASSEMBLY_ROUTER
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
@@ -2274,6 +2348,43 @@ config WZ_POLICY_MULTICAST_SEND_HOLD_ALLOWS_ON
 	bool "multicast-send-hold allows on" if !WZ_POLICY_MULTICAST_SEND_HOLD
 	default y
 	depends on WZ_CAP_MULTICAST_SEND_HOLD
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_GOVERN_MULTICAST
+	bool "govern-multicast"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_ACCESS_ACL_MULTICAST
+	help
+	  Whether the session's traffic policy holds its multicast groups too. Off, as
+	  upstream, a group's records are handed unjudged and what the session sends to a
+	  group asks no rule. On, the access control, the rate and size limits and the
+	  QoS overwrite judge a group's traffic in both directions, with the link the
+	  group runs over as its subject: its protocol, and the interface its iface key
+	  names. A rule scoped by a zid, a user or a certificate never matches a group,
+	  whose members are not authenticated. A node refuses to open with it on and a
+	  group until its router holds group faces. A build without the
+	  access-acl-multicast capability has only off.
+	  Upstream: Installs no access control, downsampling, low-pass or QoS overwrite
+	  on a multicast group, in either direction
+	  (`zenoh/src/net/routing/interceptor/access_control.rs` @
+	  `fn new_transport_multicast`), so a policy written for a node's unicast
+	  sessions leaves its groups alone.
+
+config WZ_POLICY_GOVERN_MULTICAST_ALLOWS_OFF
+	bool "govern-multicast allows off" if WZ_POLICY_GOVERN_MULTICAST
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_GOVERN_MULTICAST_ALLOWS_ON
+	bool "govern-multicast allows on" if !WZ_POLICY_GOVERN_MULTICAST
+	default y
+	depends on WZ_CAP_ACCESS_ACL_MULTICAST
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,
@@ -2411,6 +2522,77 @@ config WZ_POLICY_OUTBOUND_KEY_CANON_ALLOWS_ON
 	bool "outbound-key-canon allows on" if !WZ_POLICY_OUTBOUND_KEY_CANON
 	default y
 	depends on WZ_CAP_OUTBOUND_KEY_CANON
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_TLS_MATERIAL_AT_LINK
+	bool "tls-material-at-link"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_TLS_MATERIAL_AT_LINK
+	help
+	  When the certificate files of the tls/ and quic/ links are read. Off, the open
+	  reads every file the config names, and a file it cannot read fails the open,
+	  whichever link would have used it. On, as zenoh, a file is read where its link
+	  is made: a listener's files fail the open where the listener is required to be
+	  added, in zenoh's words, and a dial's files fail that dial alone, so a peer
+	  whose roots cannot be read opens and its tls/ dials are refused. A file that is
+	  read and holds what no channel can be made of fails the open either way. A
+	  build without the tls-material-at-link capability has only off.
+	  Upstream: zenoh reads a TLS link's files as it makes the link: a listener's as
+	  it is added, failing the open where the listener must be added
+	  (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
+	  `let tls_server_config = TlsServerConfig::new(&epconf)`), a dial's as it
+	  dials, failing that dial alone (`io/zenoh-links/zenoh-link-tls/src/unicast.rs`
+	  @ `let client_config = TlsClientConfig::new(&epconf)`).
+
+config WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_OFF
+	bool "tls-material-at-link allows off" if WZ_POLICY_TLS_MATERIAL_AT_LINK
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON
+	bool "tls-material-at-link allows on" if !WZ_POLICY_TLS_MATERIAL_AT_LINK
+	default y
+	depends on WZ_CAP_TLS_MATERIAL_AT_LINK
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED
+	bool "tls-empty-roots-refused"
+	default y if !WZ_POLICY_RUN_TIME_SELECTION
+	depends on WZ_CAP_TLS_EMPTY_ROOTS_REFUSED
+	help
+	  Whether a dial refuses roots that hold no certificate: a root_ca_certificate
+	  file, or its base64 form, with no PEM certificate in it. Off, as zenoh, such a
+	  dial verifies the server against the public authorities alone, as one whose
+	  config names no roots does. On, as zenoh-pico, each such dial is refused: roots
+	  named and none got are taken for a mistake. A listener under mutual TLS refuses
+	  such roots either way, as it has nothing to verify a client by. A build
+	  without the tls-empty-roots-refused capability has only off.
+	  Upstream: zenoh's dial verifies a server against the public authorities and
+	  the certificates its roots hold, so roots that hold none leave it the public
+	  authorities alone (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @
+	  `roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),`).
+
+config WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_OFF
+	bool "tls-empty-roots-refused allows off" if WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_ON
+	bool "tls-empty-roots-refused allows on" if !WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED
+	default y
+	depends on WZ_CAP_TLS_EMPTY_ROOTS_REFUSED
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,

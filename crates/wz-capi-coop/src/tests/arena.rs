@@ -25,7 +25,7 @@ use wz_session_core::limits::{SessionLimits, CAPACITY_LIMITS, SESSION_LIMITS};
 use wz_session_core::policy::SessionPolicy;
 
 use super::entity_tables::lowered;
-#[cfg(any(feature = "liveliness", feature = "reassembly-router"))]
+#[cfg(feature = "liveliness")]
 use super::entity_tables::open_under;
 use super::sim::{each_seed, SetClock, Sim, SimEngine, SimLinks, STAND_IN_AT};
 use super::{client_config, CatchAll, Command};
@@ -514,6 +514,8 @@ fn the_faces_a_config_opens_with_fit_the_sets_the_arena_lends() {
         },
         is_shm: false,
         declarations: GroupDeclarations::Entities,
+        slot: wz_session_core::link_restriction::LinkSlot::group(0),
+        loopback: None,
     };
     let most = admitted_faces(&SessionLimits::defaults()).expect("the build's limits");
     let groups = crate::arena::GROUP_FACES;
@@ -1003,6 +1005,8 @@ pub(super) fn group_join(batch_size: u16) -> wz_capi_port::group::GroupJoin {
         },
         is_shm: false,
         declarations: GroupDeclarations::Entities,
+        slot: wz_session_core::link_restriction::LinkSlot::group(0),
+        loopback: None,
     }
 }
 
@@ -1653,14 +1657,22 @@ fn a_session_rejoins_as_many_chains_at_once_as_its_config_states() {
     fn refused(engine: &SimEngine) -> u64 {
         engine.with_chain_router(|reassembly, _| reassembly.staging().refused())
     }
+    /// The session `config` opens on `sim`, rejoining in its faces' Routers.
+    fn routed(sim: &Sim, config: CoopConfig) -> EngineHold<SimEngine> {
+        let policy = super::in_routers(crate::engine::resolve_policy(&config));
+        sim.open_under(config, policy)
+    }
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
         // A router stand-in serves one session, so each session below dials one of its own.
         let router = sim.stand_in(CatchAll::None);
-        let one = open_under(
+        let one = routed(
             &sim,
-            lowered(|l| l.select_reassembly_chains(Quota::at_most(1))),
+            CoopConfig {
+                limits: lowered(|l| l.select_reassembly_chains(Quota::at_most(1))),
+                ..sim.config()
+            },
         );
         assert_eq!(ingest(&one, true, 1, 1), IngestOutcome::Begun);
         assert_eq!(
@@ -1680,7 +1692,7 @@ fn a_session_rejoins_as_many_chains_at_once_as_its_config_states() {
         drop(router);
         if caps::REASSEMBLY_CHAINS >= 2 {
             let _router = sim.stand_in(CatchAll::None);
-            let built = sim.open(sim.config());
+            let built = routed(&sim, sim.config());
             assert_eq!(ingest(&built, true, 1, 1), IngestOutcome::Begun);
             assert_eq!(
                 ingest(&built, false, 1, 1),
@@ -2418,8 +2430,8 @@ const RX_PARTS: [&str; 3] = [
     "link receive heads",
 ];
 
-/// The parts of the pool of outbound slots the links share (`TX_POOL_SLOTS`, at most one for each
-/// link).
+/// The parts of the spare outbound slots the links share beyond each link's place
+/// (`TX_POOL_SLOTS`, at most one for each link).
 #[cfg(feature = "listen")]
 const TX_PARTS: [&str; 2] = ["link transmit flags", "link transmit slots"];
 
@@ -2866,6 +2878,8 @@ fn a_plan_with_every_row_holds_exactly_arena_rows() {
         },
         is_shm: false,
         declarations: GroupDeclarations::Entities,
+        slot: wz_session_core::link_restriction::LinkSlot::group(0),
+        loopback: None,
     };
     let groups = usize::from(cfg!(feature = "group"));
     let place = core::alloc::Layout::new::<u64>();
@@ -2951,6 +2965,8 @@ fn the_arena_lays_no_span_of_queued_replies_for_the_groups() {
         },
         is_shm: false,
         declarations: GroupDeclarations::Entities,
+        slot: wz_session_core::link_restriction::LinkSlot::group(0),
+        loopback: None,
     };
     let mut plan = ArenaPlan::of(
         &CoopConfig {

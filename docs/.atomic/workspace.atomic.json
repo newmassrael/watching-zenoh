@@ -14166,6 +14166,22 @@
       "carry_forward_bullets": [
         "The driver path git calls (--merge) was run only inside the selftest's scratch repository; its first real use is the next conflicting landing."
       ]
+    },
+    "Round 4977": {
+      "decision_summary": "A publish that states an admission retry is retried on each face apart. A face that took the frame is not offered it again and no longer ends the retry of a face that had no room, as upstream's router sends each face its own push and judges congestion on that face's queue alone (`zenoh/src/net/routing/dispatcher/pubsub.rs` @ `if dst_face.primitives.send_push(msg, reliability) {`). Round 4423 ended the publish once any face took the frame, to avoid a second send to it; every engine already offers a later pass only to the faces that had no room, so that rule bought nothing and made one face's congestion decide another's. An all-or-none publish keeps retrying every face together: an aborted pass sends nothing, so nothing can arrive twice. Decided by the coordinator under owner delegation 2026-12-05.",
+      "changes_bullets": [
+        "RetryPasses::after_pass asks only whether some link had no room. The cooperative engine's retry_on_faces and retry_on_links docs, the C registry's admission_passes doc and its two pass tests, design note publish-retry-and-group-gap section 3 and the zext retry docs follow. A new cooperative-engine test of two faces, one full."
+      ],
+      "verification_bullets": [
+        "The two-face test was red before the rule changed (no pause on either lock form) and green after; the retried module 7/7 on both lock forms, admission_retry 10/10, the registry's pass tests 4/4."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/8-sce-feature-gate-mechanism",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-8-pubsub"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {
@@ -14973,6 +14989,26 @@
       "status": "active",
       "source": "open-debt register",
       "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the entity-link-restriction policy was read by the tokio engine alone; the release DLL runs the cooperative engine. PAID: the cooperative engine honours a set on unicast faces (d7be0aec5a) and on groups, slot 32 + the group's configured row (108c0910c6); the pico ABI states a set by slot through zext_link_set_from_slots and the zext_*_on_links doors on both engines, a publisher's set kept by its write filter; the release profile carries them (configs/profiles/host-peer-ext.conf, CONFIG_WZ_CAP_SWITCH_DOORS; size budget 9,086 and 11,357 bytes, owner 2026-12-01). OWED, all three waiting for the multicast group work (branch mgroup-1201, not on main on 2026-12-02), which brings LinkNames, GroupJoin::slot and the zext member reader of crates/wz-capi-pico/src/config_policy.rs: (1) links named by configured id: zext_link_set_from_ids, zext_config_link_name and the member zext/link_names; (2) the configuration rows zext/entity-links, read as one more zext member with its own document field and policy accessor; (3) the cooperative engine taking a group's slot from GroupJoin::slot instead of computing 32 + row in wz-capi-coop engine/link_sets.rs group(), so one place numbers a group for both engines. Closes when the three are on main with tests on both engines."
+    },
+    "debt-coop-interest-timeout": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, preset parity PARTIAL: the coop engine waits on no interest's answers, so routing/interests/timeout is refused on it (EngineCarries::interest_timeout false, crates/wz-capi-coop/src/open_plan.rs:82, key map crates/wz-open-plan/src/open_plan.rs:305). Upstream times out a propagated interest (zenoh/src/net/routing/dispatcher/interests.rs:149). Closes when the coop engine times out a propagated interest as upstream's tables do."
+    },
+    "debt-coop-link-weights": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, preset parity PARTIAL: the coop router keeps no weights of its links, so routing/router/linkstate/transport_weights is refused on it (crates/wz-capi-coop/src/open_plan.rs:83, crates/wz-open-plan/src/open_plan.rs:306). Upstream's router hat reads them (zenoh/src/net/routing/hat/router/mod.rs:307). Closes when the coop router weights its links as upstream's router hat does."
+    },
+    "debt-coop-peer-linkstate": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, preset parity PARTIAL: the coop engine routes a peer peer-to-peer only, so routing/peer/mode linkstate is refused on it (crates/wz-capi-coop/src/open_plan.rs:84, crates/wz-open-plan/src/open_plan.rs:307; the key's reader crates/wz-open-plan/src/zenoh_config.rs:8580). Closes when a coop peer routes by the linkstate graph."
+    },
+    "debt-coop-plugin-host": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, preset parity PARTIAL: the coop engine hosts no plugin, so a document's plugins section is refused on it (crates/wz-capi-coop/src/open_plan.rs:85, crates/wz-open-plan/src/open_plan.rs:308). Upstream starts the plugins its section configures (zenoh/src/api/loader.rs:75). Closes when a coop session hosts the plugins its section configures."
     },
     "debt-coop-reads-no-retry-or-gap-reconnect": {
       "status": "active",

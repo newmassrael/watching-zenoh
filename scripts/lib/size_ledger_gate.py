@@ -226,6 +226,34 @@ this run reads. The ceilings this run reads are printed in every mode, never abo
 (`raised_ceilings`), so a ceiling only moves down; a base git cannot read is said and compares
 nothing. `targets` are a design's bytes for a job or family, printed beside and never graded.
 
+## The ratchet at every landing
+
+`--landing ID...` reads the named cases as `--explain` does and grades their jobs alone, not their
+area rows: each job, family and `other` at most its ceiling, and the reading valid (unclassified and
+unattributed bytes within their limits, the frames record kept). It prints the reading on one line,
+`size-ledger-landing: {...}` (the case, the day, the digest of its library and its wz bytes by
+job), and the total of the jobs beside the sum of their ceilings and of their targets. Layer C1tw
+runs it on the API twin at every tip of main the postsubmit tier judges
+(docs/design/twin-reading-per-landing.md), so the landing that grows a job is the one its reading
+fails at.
+
+A case's ceilings are the last landed reading: the postsubmit sheriff reads that line from the
+lane's log and commits each ceiling lowered to it (`lowered_text`, the one rule `lowered`, which the
+printed ceilings follow too), and gate 0t takes that landing while a unit is red, since it lowers
+ceilings and does nothing else (`lowers_only`). Its `targets` are zenoh-pico's bytes for each job,
+which do not move; a job whose ceiling reaches its target prints `met`.
+
+A ceiling moves up only as a commit's trailer says (COMMIT_FORMAT.md 3a; `raised_ceilings`):
+`Size-Move: CASE FROM -> TO BYTES` raises TO by at most BYTES and asks FROM to fall by at least
+BYTES (a family's bytes are its job's too); `Size-Profile: CASE` raises the case's ceilings when the
+change moves the profile its features are read from (`profile_paths`); `Size-Rebase: CASE` sets
+them to a reading once, with the record `rebase` (its date, the tip it was read at and why), and a
+case rebased before is not rebased again. `--ceilings BASE..HEAD` reads that from git at both ends
+with no build; pre-push gate 0s runs it on every landing. `--merge` is the ledger's merge driver
+(`[land.merge.size-ledger]` in bx.toml): the text merges as git merges it, and each ceiling key by
+itself, a ceiling both sides lowered taking the lower and any other value both sides changed
+differently refusing.
+
 ## The ratchet
 
 Each area of each case has a row, with the rule of a row of the pico ceiling (pico_host_ceiling.py,
@@ -321,8 +349,20 @@ Usage:
                                read each case (or the named ones), grade every area against its row
     size_ledger_gate.py --measure [--shards N --shard K | --part P] [ID...]
                                read the same and print each table and the rows to commit
-    size_ledger_gate.py --explain [--shards N --shard K | --part P] [ID...]
-                               --measure, then what holds each area's bytes, kept as JSON
+    size_ledger_gate.py --explain [--shards N --shard K | --part P] [--bodies RE] [--lines RE]
+                               [ID...]
+                               --measure, then what holds each area's bytes, kept as JSON; with
+                               --bodies, every body an owner or the demangled name of matches,
+                               whole: its bytes, its owners' and its name uncut; with --lines,
+                               each body the demangled name of matches, its bytes by the file and
+                               line each owner is read from (the case's lines read for this run)
+    size_ledger_gate.py --landing ID...
+                               --explain of the named cases, each job graded against its ceiling
+                               and the reading printed on one line
+    size_ledger_gate.py --ceilings BASE..HEAD
+                               the job ceilings the change raises beyond its size trailers
+    size_ledger_gate.py --merge BASE OURS THEIRS PATH [--marker-size=N]
+                               the ledger's merge driver
     size_ledger_gate.py --explain --dll DLL [--pdb PDB] [--twin JSON] CASE
                                a Windows DLL of CASE by area, from its PDB, against its Linux twin
     size_ledger_gate.py --per-feature [ID...]
@@ -446,7 +486,7 @@ COMMIT_ID = re.compile(r"[0-9a-f]{40}")
 JOB_OTHER = "other"
 JOBS_KEYS = frozenset(("about", "ids", "families", "wz", "pico", "ceilings"))
 JOB_ROW_KEYS = frozenset(("job", "family", "owner", "name"))
-CEILING_KEYS = frozenset(("date", "wz_at_most", "targets"))
+CEILING_KEYS = frozenset(("date", "wz_at_most", "targets", "rebase"))
 LEDGER_BASE_VARIABLE = "WZ_SIZE_LEDGER_BASE"
 LEDGER_BASE_DEFAULT = "origin/main"
 # How a source file's owner was read (module doc, "Who wrote a byte").
@@ -1359,6 +1399,11 @@ class Span:
     source: str | None
     inlined: str | None = None
     framed: bool = False
+    # The line of `source` the bytes are read from, in a reading that asked for lines
+    # (`dwarf_reading`, `--lines`): the row's line, or for runtime code `inlined` the line of
+    # the call that gave it to `source` (`caller_line`); None in every other reading, for
+    # `framed` bytes, and where no call states one.
+    line: int | None = None
 
 
 LiveRow = tuple[int, int, LineRow]
@@ -1732,6 +1777,19 @@ def caller_file(homes: Iterable[str | None]) -> str | None:
     return None
 
 
+def caller_line(chain: Chain) -> int | None:
+    """The line of `caller_file`'s file that runtime code held by `chain` (innermost first) is
+    called at: the call line of the innermost inlined call written outside the language runtime;
+    None when that file is a function's own (no call states a line in it) or none is found."""
+    for frame in chain:
+        home = frame.call if frame.depth else frame.origin
+        if home is None:
+            return None
+        if not language_runtime_file(home):
+            return frame.call_line if frame.depth else None
+    return None
+
+
 def frame_file(chain: Chain) -> str | None:
     """The file of a byte the line table names no source for, held by `chain` (innermost first):
     the file the innermost frame's function is declared in, the compiler's code in a function
@@ -1751,10 +1809,13 @@ def _framed(start: int, stop: int, span: Span | None, chain: Chain | None) -> Sp
     (`caller_file`), and bytes of no source go to their frame's (`frame_file`)."""
     if span is not None and span.source is not None:
         if chain is None or not language_runtime_file(span.source):
-            return Span(start, stop, span.source)
+            return Span(start, stop, span.source, line=span.line)
         caller = caller_file(frame_homes(chain))
-        return (Span(start, stop, caller, span.source) if caller is not None
-                else Span(start, stop, span.source))
+        if caller is None:
+            return Span(start, stop, span.source, line=span.line)
+        # A reading that asked for no lines carries none, so its spans join as they did.
+        return Span(start, stop, caller, span.source,
+                    line=None if span.line is None else caller_line(chain))
     home = frame_file(chain) if chain is not None else None
     if home is not None:
         return Span(start, stop, home, framed=True)
@@ -1789,8 +1850,10 @@ def to_frames(spans: list[Span], frames: Iterable[Frame]) -> list[Span]:
             continue
         last = out[-1] if out else None
         if (last is not None and last.end == piece.start and last.source == piece.source
-                and last.inlined == piece.inlined and last.framed == piece.framed):
-            out[-1] = Span(last.start, piece.end, last.source, last.inlined, last.framed)
+                and last.inlined == piece.inlined and last.framed == piece.framed
+                and last.line == piece.line):
+            out[-1] = Span(last.start, piece.end, last.source, last.inlined, last.framed,
+                           last.line)
         else:
             out.append(piece)
     return out
@@ -1857,16 +1920,21 @@ def placed_frames(frames: list[Frame], rows: list[LiveRow]) -> list[Frame]:
 
 
 def dwarf_reading(dwarf: Mapping[str, bytes], little: bool, code: list[tuple[int, int]],
-                  names: build_normalization.ShipNames | None = None) -> tuple[list[Span], list[Frame]]:
+                  names: build_normalization.ShipNames | None = None,
+                  lines: bool = False) -> tuple[list[Span], list[Frame]]:
     """The line spans of a library's code (`live_spans`) read with the frames of its functions
     (`to_frames`): inlined language runtime code goes to its caller's file and code of no source
     line to its frame's, on either side by the same rule; and the frames themselves, each placed
     in its source (`placed_frames`), which the inline copies gate reads (`frames_bytes`), so a
     library's `.debug_info` and line tables are read once. A library built by the ship rule is
-    read through its inverse (`names`), so its paths are the ones a build by the gate's rule holds."""
+    read through its inverse (`names`), so its paths are the ones a build by the gate's rule holds.
+    With `lines` each span also carries its line (`Span.line`), so a span holds one line and the
+    reading takes more spans for the same bytes: only `--lines` asks for it."""
     tables = line_tables(dwarf, little, names)
     rows = live_rows([sequence for found, _ in tables.values() for sequence in found], code)
-    spans = [Span(start, stop, row.source) for start, stop, row in rows]
+    spans = [Span(start, stop, row.source,
+                  line=row.line if lines and row.source is not None else None)
+             for start, stop, row in rows]
     files = {at: names for at, (_, names) in tables.items()}
     frames = placed_frames(code_frames(dwarf, little, code, files), rows)
     return to_frames(spans, frames), frames
@@ -1913,11 +1981,12 @@ def library_dwarf(lib: pathlib.Path) -> tuple[dict[str, bytes], bool, list[tuple
     return dwarf, data[5] == 1, code_ranges(sections)
 
 
-def read_library(lib: pathlib.Path, names: build_normalization.ShipNames | None = None
-                 ) -> tuple[list[Span], list[Frame]]:
+def read_library(lib: pathlib.Path, names: build_normalization.ShipNames | None = None,
+                 lines: bool = False) -> tuple[list[Span], list[Frame]]:
     """The line spans and the frames of a library's code (`dwarf_reading`, under `names` for a
-    library built by the ship rule), or a DwarfError saying why none."""
-    return dwarf_reading(*library_dwarf(lib), names)
+    library built by the ship rule, each with its line when `lines`), or a DwarfError saying why
+    none."""
+    return dwarf_reading(*library_dwarf(lib), names, lines)
 
 
 def library_digest(lib: pathlib.Path) -> str:
@@ -3141,37 +3210,45 @@ def job_bytes(pieces: Iterable[Piece], rows: tuple[JobRow, ...],
     return out
 
 
+def lowered(at_most: Mapping[str, object], reading: Mapping[str, int]) -> dict[str, int]:
+    """Each key of `reading` at the lower of its ceiling and its reading, the reading where the
+    ceiling is unfilled: the one rule a ceiling moves down by, which a run prints and the
+    postsubmit sheriff commits (module doc, "The ratchet at every landing")."""
+    out: dict[str, int] = {}
+    for key, value in reading.items():
+        bound = at_most.get(key)
+        out[key] = min(bound, value) if type(bound) is int else value
+    return out
+
+
 def grade_jobs(case_id: str, ceiling: Mapping[str, object], wz: Mapping[str, int],
                date: str) -> tuple[list[str], list[str], dict]:
     """The findings and the notes of a case's wz job bytes against its ceilings, and the ceilings
-    this reading sets: each key at the lower of its ceiling and its reading, the reading where the
-    ceiling is unfilled, so a printed ceiling is never above the ledger's."""
+    this reading sets (`lowered`), so a printed ceiling is never above the ledger's."""
     at_most = ceiling.get("wz_at_most")
     assert isinstance(at_most, dict)
     where = LEDGER.relative_to(ROOT)
     findings: list[str] = []
     lower: list[str] = []
-    tighter: dict[str, int] = {}
     for key, reading in wz.items():
         bound = at_most.get(key)
         if type(bound) is not int:
             findings.append(f"{case_id}: job {key}: wz reads {reading} B and its ceiling in "
                             f"{where} is unfilled; commit the ceilings this run prints")
-            tighter[key] = reading
         elif reading > bound:
             findings.append(f"{case_id}: job {key}: wz reads {reading} B, {reading - bound} "
                             f"over its ceiling {bound} (set {ceiling.get('date')}): the job's work "
                             f"was written again larger, or grew; take the bytes back in the job, "
-                            f"as a ceiling only moves down")
-            tighter[key] = bound
-        else:
-            if reading < bound:
-                lower.append(f"{key} {bound} -> {reading}")
-            tighter[key] = reading
+                            f"or name the job they moved from (`Size-Move`), as a ceiling only "
+                            f"moves down")
+        elif reading < bound:
+            lower.append(f"{key} {bound} -> {reading}")
+    tighter = lowered(at_most, wz)
     changed = tighter != {key: at_most.get(key) for key in wz}
     row: dict = {"date": date if changed else ceiling.get("date"), "wz_at_most": tighter}
-    if "targets" in ceiling:
-        row["targets"] = ceiling["targets"]
+    for kept in ("targets", "rebase"):
+        if kept in ceiling:
+            row[kept] = ceiling[kept]
     notes = ([f"{case_id}: jobs under their ceilings ({', '.join(lower)}); commit the lower "
               f"ceilings this run prints"] if lower else [])
     return findings, notes, row
@@ -3179,7 +3256,8 @@ def grade_jobs(case_id: str, ceiling: Mapping[str, object], wz: Mapping[str, int
 
 def job_lines(keys: list[str], wz: Mapping[str, int], pico: Mapping[str, int],
               ceiling: Mapping[str, object] | None) -> list[str]:
-    """A case's jobs on both sides, each family under its job, with its ceiling and target."""
+    """A case's jobs on both sides, each family under its job, with its ceiling and target; a
+    job whose ceiling has reached its target is `met`, the end of its steps."""
     at_most = ceiling.get("wz_at_most", {}) if isinstance(ceiling, Mapping) else {}
     targets = ceiling.get("targets", {}) if isinstance(ceiling, Mapping) else {}
     assert isinstance(at_most, dict) and isinstance(targets, dict)
@@ -3190,38 +3268,388 @@ def job_lines(keys: list[str], wz: Mapping[str, int], pico: Mapping[str, int],
         ratio = f"{wz[key] / pico[key]:.4f}" if pico[key] else "-"
         bound = at_most.get(key)
         target = targets.get(key)
+        met = " met" if type(bound) is int and type(target) is int and bound <= target else ""
         lines.append(f"  size-ledger:   {shown:<24} {wz[key]:>9} {pico[key]:>11} {ratio:>8} "
-                     f"{'-' if bound is None else bound:>9} {'-' if target is None else target:>9}")
+                     f"{'-' if bound is None else bound:>9} {'-' if target is None else target:>9}"
+                     f"{met}")
     return lines
 
 
-def raised_ceilings(before: object, table: object) -> list[str]:
-    """Each job ceiling of `before` (the ledger a change starts from) that `table` raises, leaves
-    unfilled or drops: a ceiling only moves down."""
-    def ceilings(of: object) -> dict:
-        jobs = of.get("jobs") if isinstance(of, dict) else None
-        found = jobs.get("ceilings") if isinstance(jobs, dict) else None
-        return found if isinstance(found, dict) else {}
+# ── the ratchet at every landing ──────────────────────────────────────────────────────────────
 
+# The trailers of a commit that account for a ceiling moved up (COMMIT_FORMAT.md 3a): bytes moved
+# from one job or family to another of one case, a move of the case's profile, and the one rebase
+# of a case's ceilings to a reading.
+SIZE_MOVE = re.compile(r"Size-Move: (?P<case>[a-z0-9-]+) (?P<src>[a-z0-9-]+(?:/[a-z0-9-]+)?) -> "
+                       r"(?P<dst>[a-z0-9-]+(?:/[a-z0-9-]+)?) (?P<bytes>[1-9][0-9]*)")
+SIZE_PROFILE = re.compile(r"Size-Profile: (?P<case>[a-z0-9-]+)")
+SIZE_REBASE = re.compile(r"Size-Rebase: (?P<case>[a-z0-9-]+)")
+# The keys of a case's rebase record, and the line `--landing` prints its reading on.
+REBASE_KEYS = frozenset(("date", "tip", "why"))
+LANDING_LINE = "size-ledger-landing: "
+# Where the registered profiles are, and the line of one that names the preset it starts from.
+PROFILES_DIR = "configs/profiles"
+PROFILE_BASE = re.compile(r"#\s*base:\s*(?P<base>[A-Za-z0-9_.-]+)\s*$", re.M)
+
+
+@dataclass(frozen=True)
+class SizeTrailers:
+    """What the size trailers of a change's commits say: each move (case, from, to, bytes), the
+    cases whose profile it moves, and the cases whose ceilings it rebases."""
+    moves: tuple[tuple[str, str, str, int], ...] = ()
+    profiles: frozenset[str] = frozenset()
+    rebases: frozenset[str] = frozenset()
+
+
+def size_trailers(messages: Iterable[str]) -> SizeTrailers:
+    """The size trailers of commit messages, read from each one's last paragraph alone, as the
+    commit-msg hook reads a trailer paragraph."""
+    moves: list[tuple[str, str, str, int]] = []
+    profiles: set[str] = set()
+    rebases: set[str] = set()
+    for message in messages:
+        paragraphs = [p for p in message.strip().split("\n\n") if p.strip()]
+        if len(paragraphs) < 2:
+            continue
+        for line in paragraphs[-1].splitlines():
+            line = line.strip()
+            if (m := SIZE_MOVE.fullmatch(line)) is not None:
+                moves.append((m["case"], m["src"], m["dst"], int(m["bytes"])))
+            elif (m := SIZE_PROFILE.fullmatch(line)) is not None:
+                profiles.add(m["case"])
+            elif (m := SIZE_REBASE.fullmatch(line)) is not None:
+                rebases.add(m["case"])
+    return SizeTrailers(tuple(moves), frozenset(profiles), frozenset(rebases))
+
+
+def _worktree_text(path: str) -> str | None:
+    try:
+        return (ROOT / path).read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def profile_paths(case_id: str,
+                  read: Callable[[str], str | None] = _worktree_text) -> list[str]:
+    """The tracked files a case's features are read from, a change of which is a move of its
+    profile: its registered profile and the preset that profile starts from (its `base` line,
+    the profile's text read by `read`), or the cost gate's table, where a case with no profile
+    states its features."""
+    case = next((c for c in cost.CASES if c.id == case_id), None)
+    if case is None or case.features_from is None:
+        return ["scripts/lib/capability_cost_gate.py"]
+    profile = f"{PROFILES_DIR}/{case.features_from}.conf"
+    out = [profile]
+    text = read(profile)
+    found = PROFILE_BASE.search(text) if text is not None else None
+    if found is not None:
+        out.append(f"configs/{found['base']}_defconfig")
+    return out
+
+
+def _ceilings_of(of: object) -> dict:
+    jobs = of.get("jobs") if isinstance(of, dict) else None
+    found = jobs.get("ceilings") if isinstance(jobs, dict) else None
+    return found if isinstance(found, dict) else {}
+
+
+def _family_and_job(key: str) -> set[str]:
+    """The keys a byte of `key` is counted in: a family's are the family and its job."""
+    return {key, key.split("/", 1)[0]}
+
+
+def raised_ceilings(before: object, table: object, trailers: SizeTrailers = SizeTrailers(),
+                    profiled: Iterable[str] = ()) -> list[str]:
+    """Each job ceiling of `before` (the ledger a change starts from) that `table` raises, leaves
+    unfilled or drops, beyond what the change's size trailers account for: a ceiling only moves
+    down, but by a move between two keys of one case that nets to 0 or less (`Size-Move`), a move
+    of the case's profile (`Size-Profile`, valid for the cases of `profiled`, whose profile the
+    change moves) and the case's one rebase (`Size-Rebase`, with the rebase record it adds)."""
     where = LEDGER.relative_to(ROOT)
-    now = ceilings(table)
+    then_all, now_all = _ceilings_of(before), _ceilings_of(table)
+    profiled = set(profiled)
     out: list[str] = []
-    for case_id, then in sorted(ceilings(before).items()):
+    named = {move[0] for move in trailers.moves} | trailers.profiles | trailers.rebases
+    out += [f"{case_id}: a size trailer names it, and {where} at the change's base holds no "
+            f"ceilings of it" for case_id in sorted(named - set(then_all))]
+    for case_id, then in sorted(then_all.items()):
         was = then.get("wz_at_most") if isinstance(then, dict) else None
-        held = now.get(case_id)
+        was = was if isinstance(was, dict) else {}
+        held = now_all.get(case_id)
+        record = held.get("rebase") if isinstance(held, dict) else None
         held = held.get("wz_at_most") if isinstance(held, dict) else None
         held = held if isinstance(held, dict) else {}
-        for key, bound in sorted(was.items() if isinstance(was, dict) else []):
+        free = False
+        if case_id in trailers.rebases:
+            if isinstance(then, dict) and "rebase" in then:
+                out.append(f"{case_id}: `Size-Rebase` names it, and its ceilings were rebased "
+                           f"already ({then['rebase']}); a case's ceilings are rebased once")
+            elif not isinstance(record, dict):
+                out.append(f"{case_id}: `Size-Rebase` names it, and its ceilings in {where} hold "
+                           f"no rebase record (its date, tip and why)")
+            else:
+                free = True
+        if case_id in trailers.profiles:
+            if case_id not in profiled:
+                out.append(f"{case_id}: `Size-Profile` names it, and the change moves none of "
+                           f"{', '.join(profile_paths(case_id))}")
+            else:
+                free = True
+        flow: dict[str, int] = {}
+        for _, src, dst, size in (m for m in trailers.moves if m[0] == case_id):
+            unknown = [key for key in (src, dst) if key not in was]
+            if unknown or src == dst:
+                out.append(f"{case_id}: `Size-Move` {src} -> {dst} names "
+                           f"{'no move' if not unknown else ', '.join(unknown)}; a move is "
+                           f"between two keys of the case's ceilings")
+                continue
+            for key in _family_and_job(src) - _family_and_job(dst):
+                flow[key] = flow.get(key, 0) - size
+            for key in _family_and_job(dst) - _family_and_job(src):
+                flow[key] = flow.get(key, 0) + size
+        for key, bound in sorted(was.items()):
             if type(bound) is not int:
                 continue
             new = held.get(key)
             if type(new) is not int:
                 out.append(f"{case_id}: job {key}: its ceiling of {bound} B is gone or unfilled in "
                            f"{where}; a ceiling only moves down")
-            elif new > bound:
-                out.append(f"{case_id}: job {key}: its ceiling moved up from {bound} to {new} B in "
-                           f"{where}; a ceiling only moves down")
+                continue
+            if free:
+                continue
+            allowed = flow.get(key, 0)
+            if new - bound > allowed:
+                if key not in flow:
+                    out.append(f"{case_id}: job {key}: its ceiling moved up from {bound} to {new} B "
+                               f"in {where}; a ceiling only moves down")
+                elif allowed >= 0:
+                    out.append(f"{case_id}: job {key}: its ceiling moved up by {new - bound} B, "
+                               f"more than the {allowed} B the `Size-Move` trailers move into it")
+                else:
+                    out.append(f"{case_id}: job {key}: the `Size-Move` trailers move {-allowed} B "
+                               f"out of it, and its ceiling moved {new - bound:+d} B; a move lowers "
+                               f"the key it moves from by at least its bytes")
     return out
+
+
+def range_facts(base: str, head: str = "HEAD") -> tuple[list[str], list[str]]:
+    """The commit messages of `base..head` and the paths it changes; ValueError when git cannot
+    read them."""
+    def git(*args: str) -> str:
+        done = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
+        if done.returncode != 0:
+            raise ValueError(f"git {' '.join(args)}: {done.stderr.strip()}")
+        return done.stdout
+    messages = [m for m in git("log", "--format=%B%x00", f"{base}..{head}").split("\0") if m.strip()]
+    changed = [p for p in git("diff", "--name-only", "-z", base, head).split("\0") if p]
+    return messages, changed
+
+
+def range_findings(before: object, table: object, base: str, head: str = "HEAD") -> list[str]:
+    """`raised_ceilings` of the change `base..head`, its trailers and the profiles it moves read
+    from git."""
+    try:
+        messages, changed = range_facts(base, head)
+    except ValueError as e:
+        return [f"the change {base}..{head} could not be read: {e}"]
+    def at_head(path: str) -> str | None:
+        done = subprocess.run(["git", "-C", str(ROOT), "show", f"{head}:{path}"],
+                              capture_output=True, text=True)
+        return done.stdout if done.returncode == 0 else None
+
+    moved = set(changed)
+    profiled = [case_id for case_id in _ceilings_of(table)
+                if moved & set(profile_paths(case_id, at_head))]
+    return raised_ceilings(before, table, size_trailers(messages), profiled)
+
+
+def ceilings_span(text: str) -> tuple[int, int, str]:
+    """Where the value of the ledger's `jobs.ceilings` lies in its text, and the indent of its
+    key's line; ValueError when the text holds no one such key."""
+    found = list(re.finditer(r'^(?P<indent>[ ]*)"ceilings": ', text, re.M))
+    if len(found) != 1:
+        raise ValueError(f"the ledger's text names \"ceilings\" {len(found)} times, not once")
+    start = found[0].end()
+    _, length = json.JSONDecoder().raw_decode(text[start:])
+    return start, start + length, found[0]["indent"]
+
+
+def ceilings_text(ceilings: Mapping[str, Mapping[str, object]], indent: str) -> str:
+    """The ledger's `jobs.ceilings` written as the ledger writes it: a case an object, each of its
+    fields on a line of its own and the field's value on that line."""
+    if not ceilings:
+        return "{}"
+    inner = indent + "  "
+    cases = []
+    for case_id, ceiling in ceilings.items():
+        fields = ",\n".join(f"{inner}  {json.dumps(key)}: {json.dumps(value)}"
+                            for key, value in ceiling.items())
+        cases.append(f"{inner}{json.dumps(case_id)}: {{\n{fields}\n{inner}}}")
+    return "{\n" + ",\n".join(cases) + f"\n{indent}}}"
+
+
+def with_ceilings(text: str, ceilings: Mapping[str, Mapping[str, object]]) -> str:
+    """The ledger's text with its `jobs.ceilings` written again as `ceilings`, the rest as it is."""
+    start, stop, indent = ceilings_span(text)
+    return text[:start] + ceilings_text(ceilings, indent) + text[stop:]
+
+
+def landing_readings(log: str) -> dict[str, dict]:
+    """Each case's reading in a log of `--landing` (its last `LANDING_LINE`): its date, library
+    digest and wz bytes by job."""
+    out: dict[str, dict] = {}
+    for line in log.splitlines():
+        at = line.find(LANDING_LINE)
+        if at < 0:
+            continue
+        try:
+            reading = json.loads(line[at + len(LANDING_LINE):])
+        except ValueError:
+            continue
+        jobs = reading.get("jobs") if isinstance(reading, dict) else None
+        if (isinstance(jobs, dict) and isinstance(reading.get("case"), str)
+                and isinstance(reading.get("date"), str)
+                and all(type(v) is int and v >= 0 for v in jobs.values())):
+            out[reading["case"]] = reading
+    return out
+
+
+def lowered_text(text: str, readings: Mapping[str, dict]) -> tuple[str, list[str]]:
+    """The ledger's text with each case's ceilings lowered to its reading (`lowered`), and a line
+    per key moved; the text unchanged when no reading is under a ceiling. A reading whose keys are
+    not its case's ceilings' lowers nothing (ValueError): the reading is of another ledger."""
+    table = json.loads(text)
+    ceilings = json.loads(json.dumps(_ceilings_of(table)))
+    said: list[str] = []
+    for case_id, reading in sorted(readings.items()):
+        ceiling = ceilings.get(case_id)
+        if not isinstance(ceiling, dict) or not isinstance(ceiling.get("wz_at_most"), dict):
+            continue
+        at_most = ceiling["wz_at_most"]
+        if set(reading["jobs"]) != set(at_most):
+            raise ValueError(f"{case_id}: the reading's jobs are not the keys of its ceilings")
+        tighter = lowered(at_most, reading["jobs"])
+        moved = [f"{case_id}: job {key} {at_most[key]} -> {tighter[key]}"
+                 for key in at_most if tighter[key] != at_most[key]]
+        if moved:
+            ceiling["wz_at_most"] = {key: tighter[key] for key in at_most}
+            ceiling["date"] = reading["date"]
+            said += moved
+    return (with_ceilings(text, ceilings) if said else text), said
+
+
+def lowers_only(before: str, after: str) -> bool:
+    """Whether the ledger's text `after` differs from `before` only in ceilings each at most
+    the one before, and the dates of the cases that moved: the sheriff's lowering."""
+    try:
+        then, now = json.loads(before), json.loads(after)
+        ceilings_then, ceilings_now = _ceilings_of(then), _ceilings_of(now)
+        if with_ceilings(after, ceilings_then) != before or set(ceilings_then) != set(ceilings_now):
+            return False
+    except ValueError:
+        return False
+    for case_id, ceiling in ceilings_then.items():
+        moved = ceilings_now[case_id]
+        if (not isinstance(ceiling, dict) or not isinstance(moved, dict)
+                or set(ceiling) != set(moved)
+                or any(moved[k] != ceiling[k] for k in ceiling if k not in ("date", "wz_at_most"))):
+            return False
+        was, held = ceiling.get("wz_at_most"), moved.get("wz_at_most")
+        if not isinstance(was, dict) or not isinstance(held, dict) or set(was) != set(held):
+            return False
+        for key, bound in was.items():
+            new = held[key]
+            if new != bound and (type(bound) is not int or type(new) is not int or new > bound):
+                return False
+    return True
+
+
+def merged_ceilings(base: Mapping, ours: Mapping, theirs: Mapping) -> tuple[dict, list[str]]:
+    """The three-way merge of the ledger's `jobs.ceilings`, key by key: a value one side changed
+    is that side's; a ceiling both sides lowered is the lower, and its case's date the later; any
+    other value both sides changed differently is a conflict, named."""
+    def pick(path: str, o: object, a: object, b: object) -> tuple[object, list[str]]:
+        if a == b:
+            return a, []
+        if a == o:
+            return b, []
+        if b == o:
+            return a, []
+        if isinstance(o, dict) and isinstance(a, dict) and isinstance(b, dict):
+            out: dict = {}
+            said: list[str] = []
+            for key in [*a, *(k for k in b if k not in a)]:
+                if key in a and key in b:
+                    value, why = pick(f"{path}.{key}", o.get(key), a[key], b[key])
+                    out[key] = value
+                    said += why
+                    continue
+                kept = a if key in a else b
+                if key not in o:
+                    out[key] = kept[key]
+                elif kept[key] != o[key]:
+                    said.append(f"{path}.{key}: one side removed it and the other changed it")
+            return out, said
+        if path.split(".")[-2:-1] == ["wz_at_most"] and all(type(v) is int for v in (o, a, b)):
+            assert isinstance(a, int) and isinstance(b, int) and isinstance(o, int)
+            if a < o and b < o:
+                return min(a, b), []
+        if path.endswith(".date") and all(isinstance(v, str) for v in (a, b)):
+            assert isinstance(a, str) and isinstance(b, str)
+            return max(a, b), []
+        return a, [f"{path}: both sides changed it differently ({o!r}: {a!r}, {b!r})"]
+
+    merged, said = pick("ceilings", dict(base), dict(ours), dict(theirs))
+    assert isinstance(merged, dict)
+    return merged, said
+
+
+def merge_files(base: pathlib.Path, ours: pathlib.Path, theirs: pathlib.Path, label: str,
+                marker_size: int) -> int:
+    """The ledger's merge driver (`[land.merge.size-ledger]`): everything but `jobs.ceilings`
+    by git's text merge, the ceilings by `merged_ceilings`, the result written to `ours`; 0 when
+    it merged, 1 when a conflict is left in `ours` for its reader."""
+    texts = [path.read_text(encoding="utf-8") for path in (base, ours, theirs)]
+
+    def text_merge(o: str, a: str, b: str) -> tuple[str, int]:
+        with tempfile.TemporaryDirectory(prefix="wz-size-ledger-") as held:
+            paths = []
+            for name, text in (("ours", a), ("base", o), ("theirs", b)):
+                path = pathlib.Path(held) / name
+                path.write_text(text, encoding="utf-8")
+                paths.append(str(path))
+            done = subprocess.run(["git", "merge-file", "-p", f"--marker-size={marker_size}",
+                                   "-L", label, "-L", "base", "-L", "theirs", *paths],
+                                  capture_output=True, text=True)
+        return done.stdout, done.returncode
+
+    try:
+        tables = [json.loads(text) for text in texts]
+        o_ceil, a_ceil, b_ceil = (_ceilings_of(table) for table in tables)
+        neutral = [with_ceilings(text, o_ceil) for text in texts]
+    except ValueError as e:
+        merged, _ = text_merge(*texts)
+        ours.write_text(merged, encoding="utf-8")
+        print(f"size-ledger merge: {label}: a side does not read as the ledger ({e}); git's text "
+              f"merge is left for its reader", file=sys.stderr)
+        return 1
+    merged, rc = text_merge(*neutral)
+    ceilings, said = merged_ceilings(o_ceil, a_ceil, b_ceil)
+    if rc != 0 or said:
+        conflict, _ = text_merge(*texts)
+        ours.write_text(conflict, encoding="utf-8")
+        for why in said or ["a region outside the ceilings both sides changed"]:
+            print(f"size-ledger merge: {label}: {why}", file=sys.stderr)
+        return 1
+    try:
+        result = with_ceilings(merged, ceilings)
+        json.loads(result)
+    except ValueError as e:
+        ours.write_text(text_merge(*texts)[0], encoding="utf-8")
+        print(f"size-ledger merge: {label}: the merged text does not read ({e})", file=sys.stderr)
+        return 1
+    ours.write_text(result, encoding="utf-8")
+    return 0
 
 
 def base_ledger(ref: str) -> tuple[object, str]:
@@ -3339,6 +3767,13 @@ def jobs_findings(table: dict, case_ids: Iterable[str]) -> list[str]:
         if (not isinstance(targets, dict) or not set(targets) <= keys
                 or not all(type(t) is int and t >= 0 for t in targets.values())):
             out.append(f"{where}: the targets of {case_id} are no byte counts of its jobs")
+        rebase = ceiling.get("rebase")
+        if rebase is not None and (
+                not isinstance(rebase, dict) or set(rebase) != REBASE_KEYS
+                or not all(isinstance(v, str) and v.strip() for v in rebase.values())
+                or not COMMIT_ID.fullmatch(rebase["tip"])):
+            out.append(f"{where}: the rebase of {case_id} states its date, the tip it was read at "
+                       f"(a commit id) and why")
     return out
 
 
@@ -3912,13 +4347,15 @@ def object_symbols(objects_dir: pathlib.Path) -> dict[str, set[str]]:
 def read_case(case: cost.Case, env: Mapping[str, str],
               prefixes: build_normalization.Prefixes,
               target_dir: pathlib.Path | None = None,
-              allocator: Mapping[str, object] | None = None) -> tuple[CaseRead | None, list[str]]:
+              allocator: Mapping[str, object] | None = None,
+              lines: bool = False) -> tuple[CaseRead | None, list[str]]:
     """Build the case and its zenoh-pico reference as Layer C1cs does (both are the cost gate's
     builds, so a run after it builds nothing again) and read the symbols and the line spans of
     each build, whose file without debug information is the one the cost gate measured; or say
     why a figure read from them would be none. The case is built in `target_dir`, its own
     directory (`capability_cost_gate.case_target`) when not given. `allocator` is the ledger's
-    allocator, read beside the reference as the code its image links (`read_allocator`)."""
+    allocator, read beside the reference as the code its image links (`read_allocator`).
+    `lines` reads each library's spans with their lines (`dwarf_reading`)."""
     got = cost.build(case, env, prefixes, target_dir=target_dir)
     asked = wz_config.pico_reference(wz_config.load_decl(), cost.case_features(case))
     link, cflags = cost.reference_build(got.link_args)
@@ -3940,7 +4377,7 @@ def read_case(case: cost.Case, env: Mapping[str, str],
     for side, subject, lib, names in (("wz", case.id, wz_lib, wz_plan.names),
                                       ("pico", reference, work / PICO_LIBRARY, None)):
         try:
-            spans[side], frames[side] = read_library(lib, names)
+            spans[side], frames[side] = read_library(lib, names, lines)
         except (DwarfError, elf_facts.ElfError) as e:
             findings.append(f"{subject}: the line tables of {lib} could not be read: {e}")
     held: AllocatorRead | None = None
@@ -4020,9 +4457,19 @@ def count_case(read: CaseRead, table: dict, prefixes: build_normalization.Prefix
                    wz_source_origins(sources["wz"], reader))
 
 
-def cmd_run(mode: str, shard: tuple[int, int] | None, only: Iterable[str] = ()) -> int:
+@dataclass(frozen=True)
+class Listings:
+    """What --explain lists whole beside its tables: each body an owner or the name of matches
+    `bodies` (`--bodies`, `matching_bodies`), and the bytes of each body whose name matches
+    `lines` by the file and line they are read from (`--lines`, `body_line_bytes`)."""
+    bodies: re.Pattern[str] | None = None
+    lines: re.Pattern[str] | None = None
+
+
+def cmd_run(mode: str, shard: tuple[int, int] | None, only: Iterable[str] = (),
+            listed: Listings | None = None) -> int:
     """`mode` is check, measure or explain; only check grades the rows. `only` names the cases
-    of the ledger to read, every case when it names none."""
+    of the ledger to read, every case when it names none; `listed` what explain lists whole."""
     measure_only = mode != "check"
     table = load_ledger()
     blocking = rule_findings(table, pico_case_ids())
@@ -4045,7 +4492,7 @@ def cmd_run(mode: str, shard: tuple[int, int] | None, only: Iterable[str] = ()) 
               f"({unread_base}), so no job ceiling was compared with it; set "
               f"{LEDGER_BASE_VARIABLE} to the ref a change starts from")
     else:
-        rows_found += raised_ceilings(before, table)
+        rows_found += range_findings(before, table, base_ref)
     for finding in rows_found:
         if measure_only:
             print(f"  size-ledger: note: {finding}")
@@ -4077,18 +4524,23 @@ def cmd_run(mode: str, shard: tuple[int, int] | None, only: Iterable[str] = ()) 
     by_id = {c.id: c for c in cost.CASES}
     for case_id in chosen:
         rows = cases[case_id] if isinstance(cases[case_id], dict) else {}
-        rc = max(rc, run_case(mode, by_id[case_id], rows, table, env, prefixes, linker, today))
+        rc = max(rc, run_case(mode, by_id[case_id], rows, table, env, prefixes, linker, today,
+                              listed))
     return rc
 
 
 def run_case(mode: str, case: cost.Case, rows: Mapping[str, object], table: dict,
              env: Mapping[str, str], prefixes: build_normalization.Prefixes, linker: str,
-             today: str) -> int:
+             today: str, listed: Listings | None = None) -> int:
     """Read one case of the ledger and print its areas and the rows it reads; in check mode grade
-    each area against its row of `rows`, and in explain mode say what holds each area's bytes."""
+    each area against its row of `rows` and each job against its ceiling, in landing mode each job
+    alone, printing the reading on one line (`LANDING_LINE`), and in explain and landing mode say
+    what holds each area's bytes."""
     measure_only = mode != "check"
+    grading = mode in ("check", "landing")
     try:
-        read, refused = read_case(case, env, prefixes, allocator=table.get("allocator"))
+        read, refused = read_case(case, env, prefixes, allocator=table.get("allocator"),
+                                  lines=listed is not None and listed.lines is not None)
     except READ_ERRORS as e:
         print(f"  size-ledger FAIL: {case.id}: the case or its reference could not be read: {e}",
               file=sys.stderr)
@@ -4135,7 +4587,11 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object], table: dict
                 + unattributed_findings("zenoh-pico", pico, unlined)
                 + keep_frames(case.id, read.wz_digest, read.frames))
     readings, missing = area_readings(areas, wz, pico, read.pin, read.toolchain, today)
-    findings += missing
+    # An area with no ratio is the area rows' finding, which landing mode does not grade.
+    if mode == "landing":
+        notes += missing
+    else:
+        findings += missing
     if not measure_only:
         graded, said = grade_areas(rows, readings, measure_command(case.id))
         findings += graded
@@ -4150,8 +4606,8 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object], table: dict
     for line in job_lines(keys, by_job["wz"], by_job["pico"], ceiling):
         print(line)
     if isinstance(ceiling, dict):
-        graded, said, ceiling_set = grade_jobs(case.id, ceiling, by_job["wz"], today)
-        findings += graded
+        over, said, ceiling_set = grade_jobs(case.id, ceiling, by_job["wz"], today)
+        findings += over
         notes += said
     else:
         ceiling_set = {"date": today, "wz_at_most": by_job["wz"]}
@@ -4169,28 +4625,75 @@ def run_case(mode: str, case: cost.Case, rows: Mapping[str, object], table: dict
     print(f"  size-ledger: {case.id}: the job ceilings this run reads (`jobs`, `ceilings`, "
           f"{json.dumps(case.id)}; never above the ledger's):")
     print(f"    {json.dumps(case.id)}: {json.dumps(ceiling_set)}")
+    if mode == "landing":
+        print(landing_total_line(case.id, by_job["wz"], ceiling))
+        print(LANDING_LINE + json.dumps({"case": case.id, "date": today,
+                                         "library_sha256": read.wz_digest,
+                                         "jobs": by_job["wz"]}, sort_keys=True))
     rc = 0
     for finding in findings:
-        if measure_only:
+        if not grading:
             print(f"  size-ledger: {case.id}: note: {finding}")
         else:
             print(f"  size-ledger FAIL: {case.id}: {finding}", file=sys.stderr)
             rc = 1
+    if rc == 0 and mode == "landing":
+        print(f"  size-ledger: {case.id}: every job and family under its ceiling, unclassified "
+              f"text within {limit} bytes and text of no source line within {unlined} bytes on "
+              f"each side")
     if rc == 0 and not measure_only:
         print(f"  size-ledger: {case.id}: {len(readings)} area(s) under their rows against "
               f"zenoh-pico, unclassified text within {limit} bytes and text of no source line "
               f"within {unlined} bytes on each side")
-    if mode == "explain":
+    if mode in ("explain", "landing"):
         rc = max(rc, explain_case(case.id, read, areas, counted.pieces, counted.by_symbol,
-                                  counted.sources, counted.origins, today))
+                                  counted.sources, counted.origins, today, listed))
     return rc
+
+
+def landing_total_line(case_id: str, wz: Mapping[str, int], ceiling: object) -> str:
+    """The total of a case's jobs beside the sum of their ceilings and of their targets: a job
+    each under its ceiling keeps the total under the sum, so the total is printed, not graded."""
+    jobs = [key for key in wz if "/" not in key]
+    total = sum(wz[key] for key in jobs)
+    at_most = ceiling.get("wz_at_most", {}) if isinstance(ceiling, dict) else {}
+    targets = ceiling.get("targets", {}) if isinstance(ceiling, dict) else {}
+    bounds = [at_most.get(key) for key in jobs]
+    aims = [targets.get(key) for key in jobs]
+    bound = sum(b for b in bounds if type(b) is int) if all(type(b) is int for b in bounds) else None
+    aim = sum(t for t in aims if type(t) is int) if all(type(t) is int for t in aims) else None
+    return (f"  size-ledger: {case_id}: total {total} B of wz's jobs, their ceilings "
+            f"{'unfilled' if bound is None else f'{bound} B'}, their targets "
+            f"{'not all stated' if aim is None else f'{aim} B'}")
+
+
+def cmd_ceilings(base: str, head: str) -> int:
+    """`--ceilings BASE..HEAD`: the job ceilings the change raises beyond what its size trailers
+    account for (`range_findings`), read from git at both ends; no build."""
+    before, unread = base_ledger(base)
+    after, unread_after = base_ledger(head)
+    if after is None:
+        print(f"  size-ledger FAIL: the ledger at {head} could not be read ({unread_after})",
+              file=sys.stderr)
+        return 1
+    if before is None:
+        print(f"  size-ledger: the ledger at {base} could not be read ({unread}); no ceiling of "
+              f"{head} is compared with it")
+        return 0
+    found = range_findings(before, after, base, head)
+    for finding in found:
+        print(f"  size-ledger FAIL: {finding}", file=sys.stderr)
+    if not found:
+        print(f"  size-ledger: no job ceiling of {base}..{head} moved up beyond its size trailers")
+    return 1 if found else 0
 
 
 def explain_case(case_id: str, read: CaseRead, areas: list[str],
                  pieces: Mapping[str, list[Piece]], by_symbol: Mapping[str, Tally],
                  sources: Mapping[str, Mapping[str, tuple[str | None, str | None]]],
-                 origins: Mapping[str, str], date: str) -> int:
-    """Print what holds each area's bytes and keep the whole report as JSON (`--explain`)."""
+                 origins: Mapping[str, str], date: str, listed: Listings | None = None) -> int:
+    """Print what holds each area's bytes and keep the whole report as JSON (`--explain`), and
+    what `listed` asks for, whole (`--bodies`, `--lines`)."""
     demangled, notes = demangle_names(p.body.lead.name for p in pieces["wz"])
     for note in notes:
         print(f"  size-ledger: note: {note}")
@@ -4208,7 +4711,101 @@ def explain_case(case_id: str, read: CaseRead, areas: list[str],
     kept = (f", the one it replaced at {path.with_suffix('.previous.json')}"
             if previous is not None else "")
     print(f"  size-ledger: every row of these lists is at {path}{kept}")
+    if listed is not None and listed.bodies is not None:
+        for side in SIDES:
+            for line in body_lines(side, listed.bodies,
+                                   matching_bodies(pieces[side], demangled, listed.bodies)):
+                print(line)
+    if listed is not None and listed.lines is not None:
+        for side in SIDES:
+            for line in line_lines(side, listed.lines, pieces[side], read.spans[side],
+                                   sources[side], demangled):
+                print(line)
     return 0
+
+
+def matching_bodies(pieces: Iterable[Piece], demangled: Mapping[str, str],
+                    pattern: re.Pattern[str]) -> list[dict]:
+    """Each body of a side whose demangled name or one of whose owner labels `pattern` matches,
+    over every area: its bytes, its owners by their bytes in it (`piece_label`), largest first,
+    and its demangled name, largest body first. What a function's work costs, its own and what
+    was inlined into it, is read from here whole, as the area tables cut each list and name."""
+    held: dict[int, tuple[Body, dict[str, int]]] = {}
+    for piece in pieces:
+        by_owner = held.setdefault(piece.body.address, (piece.body, {}))[1]
+        label = piece_label(piece)
+        by_owner[label] = by_owner.get(label, 0) + piece.size
+    rows = []
+    for body, by_owner in held.values():
+        name = demangled.get(body.lead.name, body.lead.name)
+        if pattern.search(name) or any(pattern.search(owner) for owner in by_owner):
+            rows.append({"bytes": sum(by_owner.values()), "name": name,
+                         "owners": sorted(by_owner.items(), key=lambda kv: (-kv[1], kv[0]))})
+    rows.sort(key=lambda row: (-row["bytes"], row["name"]))
+    return rows
+
+
+def body_line_bytes(body: Body, spans: list[Span],
+                    starts: list[int]) -> dict[tuple[str | None, int | None], int]:
+    """The bytes of `body` by the file and line the spans of a reading with lines give them
+    (`dwarf_reading`), walked as `attribute` walks them, so each file's lines add up to the
+    bytes `attribute` gives that file: a file with no line holds bytes of no source line its
+    frame's file holds, or runtime code inlined at a call no line states; (None, None) the bytes
+    no span gives a source, which `attribute` places by the body's symbols."""
+    low, high = body.address, body.address + body.size
+    out: dict[tuple[str | None, int | None], int] = {}
+    covered = 0
+    at = max(bisect.bisect_right(starts, low) - 1, 0)
+    while at < len(spans) and spans[at].start < high:
+        span = spans[at]
+        at += 1
+        count = min(span.end, high) - max(span.start, low)
+        if count <= 0:
+            continue
+        covered += count
+        key = (span.source, span.line) if span.source is not None else (None, None)
+        out[key] = out.get(key, 0) + count
+    if body.size > covered:
+        out[(None, None)] = out.get((None, None), 0) + body.size - covered
+    return out
+
+
+def line_lines(side: str, pattern: re.Pattern[str], pieces: Iterable[Piece], spans: list[Span],
+               sources: Mapping[str, tuple[str | None, str | None]],
+               demangled: Mapping[str, str]) -> list[str]:
+    """Each body of a side whose demangled name `pattern` matches, largest first, and its bytes
+    by file and line (`body_line_bytes`), largest first, each with the owner of its file: one
+    line a row, nothing cut."""
+    found: dict[int, Body] = {}
+    for piece in pieces:
+        if pattern.search(demangled.get(piece.body.lead.name, piece.body.lead.name)):
+            found.setdefault(piece.body.address, piece.body)
+    starts = [span.start for span in spans]
+    held = sorted(((body, demangled.get(body.lead.name, body.lead.name))
+                   for body in found.values()), key=lambda pair: (-pair[0].size, pair[1]))
+    lines = [f"  size-ledger lines: {side}: {len(held)} bodies whose name matches "
+             f"{pattern.pattern!r}, each byte by the file and line its owner is read from"]
+    for body, name in held:
+        lines.append(f"    {body.size:>8} B  {name}")
+        rows = sorted(body_line_bytes(body, spans, starts).items(),
+                      key=lambda kv: (-kv[1], kv[0][0] or "", kv[0][1] or 0))
+        for (source, line), size in rows:
+            if source is None:
+                lines.append(f"      {size:>8}  (no source line or frame: by the body's symbols)")
+                continue
+            owner = sources.get(source, (None, None))[0] or NO_OWNER
+            lines.append(f"      {size:>8}  {owner}  {source}:{'-' if line is None else line}")
+    return lines
+
+
+def body_lines(side: str, pattern: re.Pattern[str], rows: list[dict]) -> list[str]:
+    """`matching_bodies` of a side, one line a body, nothing cut."""
+    lines = [f"  size-ledger bodies: {side}: {len(rows)} bodies whose owner or name matches "
+             f"{pattern.pattern!r}, {sum(row['bytes'] for row in rows)} B"]
+    for row in rows:
+        owners = " + ".join(f"{owner} {size}" for owner, size in row["owners"])
+        lines.append(f"    {row['bytes']:>8}  {owners}  {row['name']}")
+    return lines
 
 
 # ── a Windows DLL by area: --explain --dll ──────────────────────────────────────────────────────
@@ -6378,6 +6975,23 @@ def cmd_selftest() -> int:
            == [(0x1000, 0x1010, wz_rs, None, False), (0x1010, 0x1018, wz_rs, ptr_rs, False),
                (0x1018, 0x1020, wz_rs, None, False), (0x1020, 0x1028, wz_rs, None, True),
                (0x1030, 0x1038, wz_rs, None, True)])
+    lined_ = dwarf_reading(read_tree, True, [(0x1000, 0x1200)], None, True)[0]
+    plain_ = dwarf_spans(read_tree, True, [(0x1000, 0x1200)])
+
+    def by_source_(spans_: list[Span]) -> dict[str | None, int]:
+        out_: dict[str | None, int] = {}
+        for s in spans_:
+            out_[s.source] = out_.get(s.source, 0) + s.end - s.start
+        return out_
+
+    expect("a reading with lines gives each span its row names a source for its line and a framed "
+           "one none, and holds each file's bytes as the reading without, whose spans carry no "
+           "line",
+           all(s.line is not None for s in lined_
+               if s.source is not None and s.inlined is None and not s.framed)
+           and all(s.line is None for s in lined_ if s.framed)
+           and by_source_(lined_) == by_source_(plain_)
+           and all(s.line is None for s in plain_))
     # A unit whose entries after its first the frame reader refuses (an unknown abbreviation).
     broken = {**dwarf, ".debug_info": struct.pack("<I", len(unit4) + 1) + unit4 + b"\x7f"
               + struct.pack("<I", len(unit5)) + unit5}
@@ -6987,6 +7601,65 @@ def cmd_selftest() -> int:
         symbol = Symbol(0, size, name, (owner_,))
         return Piece(Body(0, size, (symbol,), "doors", symbol), size, "/x.rs", owner_, "doors")
 
+    def body_piece(address: int, owner_: str, name: str, size: int) -> Piece:
+        symbol = Symbol(address, size, name, (owner_,))
+        return Piece(Body(address, size, (symbol,), "driver", symbol), size, "/x.rs", owner_,
+                     "driver")
+
+    long_ = "<a::State<" + "b::Face<c::Links>, " * 20 + ">>::open_group"
+    found_ = matching_bodies(
+        [body_piece(1, "a::state", "_Rx", 30), body_piece(1, "b::other", "_Rx", 50),
+         body_piece(2, "a::faces", "_Ry", 7), body_piece(3, "c::codec", "_Rz", 9)],
+        {"_Rx": long_, "_Ry": "a::faces::step"}, re.compile(r"open_group|^a::faces$"))
+    shown_ = body_lines("wz", re.compile("x"), found_)
+    expect("--bodies lists every body an owner or its demangled name matches, its bytes over "
+           "every owner, its owners largest first, and its name uncut",
+           [(row["bytes"], row["owners"], row["name"]) for row in found_]
+           == [(80, [("b::other", 50), ("a::state", 30)], long_),
+               (7, [("a::faces", 7)], "a::faces::step")]
+           and shown_[0].endswith("2 bodies whose owner or name matches 'x', 87 B")
+           and shown_[1] == f"          80  b::other 50 + a::state 30  {long_}")
+    expect("--bodies goes with --explain of a case's library alone, and as a regular expression",
+           main(["g", "--check", "--bodies", "a"]) == 2
+           and main(["g", "--explain", "--bodies", "("]) == 2
+           and main(["g", "--explain", "--dll", "x.dll", "--bodies", "a", "c"]) == 2)
+    expect("--lines goes with --explain of a case's library alone, and as a regular expression",
+           main(["g", "--measure", "--lines", "a"]) == 2
+           and main(["g", "--explain", "--lines", "["]) == 2
+           and main(["g", "--explain", "--dll", "x.dll", "--lines", "a", "c"]) == 2)
+
+    # --lines: a body's bytes by file and line, read as the owners are. The body holds its own
+    # lines, runtime code inlined at line 8, bytes of no line its frame holds, and bytes past
+    # every span and frame.
+    lrules_ = Rules((), {"wz_x": "x"}, "::")
+    lbodies_, _ = place_bodies([Symbol(0x10, 0x34, "_Rl", ("wz_x::lib",))], lrules_, ["x"])
+    lspans_ = to_frames(
+        [Span(0x10, 0x18, wz_rs, line=5), Span(0x18, 0x20, wz_rs, line=7),
+         Span(0x20, 0x28, ptr_rs, line=900), Span(0x28, 0x2C, None),
+         Span(0x2C, 0x30, wz_rs, line=5)],
+        [Frame(0x10, 0x40, 0, None, wz_rs), Frame(0x20, 0x28, 1, wz_rs, ptr_rs, call_line=8)])
+    lsources_ = {wz_rs: ("wz_x::lib", BY_PATH)}
+    lpieces_, _ = attribute(lbodies_, lspans_, lsources_, lrules_, ["x"])
+    by_line_ = body_line_bytes(lbodies_[0], lspans_, [s.start for s in lspans_])
+    by_file_: dict[str | None, int] = {}
+    for (source_, _), size_ in by_line_.items():
+        by_file_[source_] = by_file_.get(source_, 0) + size_
+    by_piece_: dict[str | None, int] = {}
+    for piece_ in lpieces_:
+        by_piece_[piece_.source] = by_piece_.get(piece_.source, 0) + piece_.size
+    shown_lines_ = line_lines("wz", re.compile("lib"), lpieces_, lspans_, lsources_,
+                              {"_Rl": "wz_x::lib::run"})
+    expect("--lines gives a body's bytes by file and line, runtime code inlined at its call's "
+           "line, bytes of no line its frame holds the file alone, and each file's lines add up "
+           "to the bytes its owner is given",
+           by_line_ == {(wz_rs, 5): 12, (wz_rs, 7): 8, (wz_rs, 8): 8, (wz_rs, None): 20,
+                        (None, None): 4}
+           and by_file_ == by_piece_ == {wz_rs: 48, None: 4}
+           and shown_lines_[1] == "          52 B  wz_x::lib::run"
+           and shown_lines_[2] == f"            20  wz_x::lib  {wz_rs}:-"
+           and shown_lines_[-1]
+           == "             4  (no source line or frame: by the body's symbols)")
+
     by_job_ = job_bytes([job_piece("a::cells", "c", 4), job_piece("a::b", "z_bytes_len", 5),
                          job_piece("a::b", "z_put", 6), job_piece("b::c", "y", 7)],
                         job_rows_, families_, job_keys_)
@@ -7014,18 +7687,155 @@ def cmd_selftest() -> int:
            and any(line.split()[1] == "payload"
                    for line in job_lines(job_keys_, by_job_, dict.fromkeys(job_keys_, 0), None)))
 
-    def with_ceilings(values: dict) -> dict:
+    def ceilings_table(values: dict) -> dict:
         return {"jobs": {"ceilings": {"c": {"date": "d", "wz_at_most": values}}}}
 
     expect("a ceiling moved down or filled passes, and one moved up, unfilled or dropped fails",
-           raised_ceilings(with_ceilings({"doors": 10, "heap": 4, "x": None}),
-                           with_ceilings({"doors": 9, "heap": 4, "x": 3})) == []
-           and len(raised_ceilings(with_ceilings({"doors": 10}),
-                                   with_ceilings({"doors": 11}))) == 1
-           and len(raised_ceilings(with_ceilings({"doors": 10}),
-                                   with_ceilings({"doors": None}))) == 1
-           and len(raised_ceilings(with_ceilings({"doors": 10}), with_ceilings({}))) == 1
-           and raised_ceilings(None, with_ceilings({"doors": 10})) == [])
+           raised_ceilings(ceilings_table({"doors": 10, "heap": 4, "x": None}),
+                           ceilings_table({"doors": 9, "heap": 4, "x": 3})) == []
+           and len(raised_ceilings(ceilings_table({"doors": 10}),
+                                   ceilings_table({"doors": 11}))) == 1
+           and len(raised_ceilings(ceilings_table({"doors": 10}),
+                                   ceilings_table({"doors": None}))) == 1
+           and len(raised_ceilings(ceilings_table({"doors": 10}), ceilings_table({}))) == 1
+           and raised_ceilings(None, ceilings_table({"doors": 10})) == [])
+
+    # The ratchet at every landing (module doc).
+    expect("a ceiling is lowered to its reading, filled where unfilled, and never raised",
+           lowered({"a": 10, "b": None, "c": 5}, {"a": 8, "b": 3, "c": 7})
+           == {"a": 8, "b": 3, "c": 5})
+    change_id = "Change-Id: I" + "0" * 40
+    said_ = size_trailers([
+        f"feat: x\n\n- y\n\nSize-Move: c doors/payload -> session 40\nSize-Profile: c\n{change_id}\n",
+        "fix: y\n\nSize-Rebase: d\n\n- z\n\nRepays: C1tw\n",
+        "fix: z\n\nSize-Move: c a -> b 0\n"])
+    expect("the size trailers are read from the last paragraph alone, and a move of no bytes is "
+           "no move",
+           said_.moves == (("c", "doors/payload", "session", 40),)
+           and said_.profiles == frozenset({"c"}) and said_.rebases == frozenset())
+    moved_base = ceilings_table({"session": 100, "doors": 60, "doors/payload": 50, "heap": 5})
+
+    def raised(after: dict, trailers: SizeTrailers, profiled: Iterable[str] = ()) -> list[str]:
+        return raised_ceilings(moved_base, ceilings_table(after), trailers, profiled)
+
+    move_ = SizeTrailers(moves=(("c", "doors/payload", "session", 40),))
+    expect("a move raises its key by at most its bytes and lowers the family it leaves and the "
+           "family's job by at least them",
+           raised({"session": 140, "doors": 20, "doors/payload": 10, "heap": 5}, move_) == []
+           and raised({"session": 120, "doors": 10, "doors/payload": 5, "heap": 4}, move_) == [])
+    expect("a raise past a move's bytes, a key it leaves that falls by less, a raise of a key no "
+           "move names and a move between keys the case has not are each refused",
+           len(raised({"session": 141, "doors": 20, "doors/payload": 10, "heap": 5}, move_)) == 1
+           and len(raised({"session": 140, "doors": 20, "doors/payload": 15, "heap": 5}, move_))
+           == 1
+           and len(raised({"session": 140, "doors": 20, "doors/payload": 10, "heap": 6}, move_))
+           == 1
+           and any("names ghost" in f for f in raised(
+               {"session": 100, "doors": 60, "doors/payload": 50, "heap": 5},
+               SizeTrailers(moves=(("c", "ghost", "session", 1),)))))
+    expect("a move of the case's profile raises its ceilings only when the change moves the "
+           "profile",
+           raised({"session": 300, "doors": 60, "doors/payload": 50, "heap": 9},
+                  SizeTrailers(profiles=frozenset({"c"})), ["c"]) == []
+           and len(raised({"session": 300, "doors": 60, "doors/payload": 50, "heap": 5},
+                          SizeTrailers(profiles=frozenset({"c"})))) == 2)
+    record_ = {"date": "2026-12-08", "tip": "a" * 40, "why": "w"}
+    rebased_ = {"jobs": {"ceilings": {"c": {"date": "d", "rebase": record_, "wz_at_most": {
+        "session": 300, "doors": 60, "doors/payload": 50, "heap": 5}}}}}
+    rebase_ = SizeTrailers(rebases=frozenset({"c"}))
+    expect("a rebase raises a case's ceilings once, with its record, and a trailer naming a case "
+           "the base holds no ceilings of is refused",
+           raised_ceilings(moved_base, rebased_, rebase_) == []
+           and len(raised({"session": 300, "doors": 60, "doors/payload": 50, "heap": 5},
+                          rebase_)) == 2
+           and any("rebased already" in f for f in raised_ceilings(rebased_, rebased_, rebase_))
+           and any(f.startswith("ghost:") for f in raised_ceilings(
+               moved_base, moved_base, SizeTrailers(rebases=frozenset({"ghost"})))))
+    expect("a case's profile is its registered profile and the preset it starts from",
+           profile_paths("pico-api-coop-nostd",
+                         lambda path: "# base: zenoh-pico\n" if path.endswith(".conf") else None)
+           == [f"{PROFILES_DIR}/{pico_windows_package.LIKE_PROFILE}.conf",
+               "configs/zenoh-pico_defconfig"]
+           and profile_paths("ghost") == ["scripts/lib/capability_cost_gate.py"])
+    blank_ledger = '{\n  "about": "x",\n  "jobs": {\n    "ceilings": {}\n  }\n}\n'
+    small = with_ceilings(blank_ledger, {"c": {"date": "2026-12-01", "wz_at_most": {"a": 10, "b": 10},
+                                              "targets": {"a": 4}}})
+    lower_text_, lower_said_ = lowered_text(small, {"c": {"case": "c", "date": "2026-12-08",
+                                                          "jobs": {"a": 8, "b": 12}}})
+    expect("the sheriff's lowering writes each ceiling at the lower of it and the reading, with "
+           "the reading's day, and changes nothing else; a reading under none changes nothing",
+           lower_said_ == ["c: job a 10 -> 8"]
+           and _ceilings_of(json.loads(lower_text_)) == {"c": {
+               "date": "2026-12-08", "wz_at_most": {"a": 8, "b": 10}, "targets": {"a": 4}}}
+           and lower_text_.startswith('{\n  "about": "x",\n  "jobs": {\n    "ceilings": {\n')
+           and lowered_text(small, {"c": {"case": "c", "date": "2026-12-08",
+                                          "jobs": {"a": 10, "b": 11}}}) == (small, []))
+    expect("a landing that lowers ceilings and changes nothing else lowers only; a raise, a target "
+           "moved or a line outside the ceilings does not",
+           lowers_only(small, lower_text_) and not lowers_only(lower_text_, small)
+           and not lowers_only(small, small.replace('"about": "x"', '"about": "y"'))
+           and not lowers_only(small, small.replace('"targets": {"a": 4}', '"targets": {"a": 3}')))
+    expect("the reading of a log is the last landing line of each case, other lines ignored",
+           landing_readings(
+               "noise\n  size-ledger-landing: {\"case\": \"c\", \"date\": \"d\", \"jobs\": {\"a\": 1}}\n"
+               "x size-ledger-landing: {\"case\": \"c\", \"date\": \"e\", \"jobs\": {\"a\": 2}}\n"
+               "size-ledger-landing: not json\n")
+           == {"c": {"case": "c", "date": "e", "jobs": {"a": 2}}})
+    o_ = {"c": {"date": "2026-12-01", "wz_at_most": {"a": 10, "b": 10, "d": 10}}}
+    a_ = {"c": {"date": "2026-12-02", "wz_at_most": {"a": 8, "b": 9, "d": 10}}}
+    b_ = {"c": {"date": "2026-12-03", "wz_at_most": {"a": 9, "b": 10, "d": 12}}}
+    merged_, merge_said_ = merged_ceilings(o_, a_, b_)
+    expect("ceilings merge key by key: a key one side moved is that side's, a key both lowered "
+           "the lower, the date the later",
+           merge_said_ == [] and merged_ == {"c": {"date": "2026-12-03",
+                                                   "wz_at_most": {"a": 8, "b": 9, "d": 12}}})
+    expect("a ceiling one side lowered and the other raised, or both raised, is a conflict",
+           len(merged_ceilings(o_, a_, {"c": {"date": "2026-12-01", "wz_at_most": {
+               "a": 11, "b": 10, "d": 10}}})[1]) == 1
+           and len(merged_ceilings(o_, {"c": {"date": "2026-12-01", "wz_at_most": {
+               "a": 10, "b": 10, "d": 13}}}, b_)[1]) == 1)
+    with tempfile.TemporaryDirectory(prefix="wz-size-ledger-selftest-") as held_:
+        held_path = pathlib.Path(held_)
+
+        def merge_of(ours_text: str, theirs_text: str) -> tuple[int, str]:
+            for name, text in (("o", small), ("a", ours_text), ("b", theirs_text)):
+                (held_path / name).write_text(text, encoding="utf-8")
+            rc_ = merge_files(held_path / "o", held_path / "a", held_path / "b", "ledger", 7)
+            return rc_, (held_path / "a").read_text(encoding="utf-8")
+
+        theirs_ = with_ceilings(small.replace('"about": "x"', '"about": "y"'), {"c": {
+            "date": "2026-12-09", "wz_at_most": {"a": 10, "b": 7}, "targets": {"a": 4}}})
+        rc_merged, text_merged = merge_of(lower_text_, theirs_)
+        expect("the ledger's driver merges the text as git does and the ceilings key by key",
+               rc_merged == 0 and json.loads(text_merged)["about"] == "y"
+               and _ceilings_of(json.loads(text_merged))["c"]["wz_at_most"] == {"a": 8, "b": 7}
+               and _ceilings_of(json.loads(text_merged))["c"]["date"] == "2026-12-09")
+        rc_refused, _ = merge_of(with_ceilings(small, {"c": {
+            "date": "2026-12-01", "wz_at_most": {"a": 12, "b": 10}, "targets": {"a": 4}}}),
+            lower_text_)
+        expect("the ledger's driver refuses a ceiling both sides changed otherwise than down",
+               rc_refused == 1)
+    kept_ = grade_jobs("c", {"date": "d", "rebase": record_, "wz_at_most": {"a": 3}},
+                       {"a": 2}, "2026-12-08")[2]
+    expect("the ceilings a run prints keep the case's rebase record and its targets",
+           kept_ == {"date": "2026-12-08", "wz_at_most": {"a": 2}, "rebase": record_})
+    expect("a job whose ceiling reached its target prints met, one above it does not",
+           job_lines(["a", "b"], {"a": 1, "b": 1}, {"a": 1, "b": 1},
+                     {"wz_at_most": {"a": 4, "b": 9}, "targets": {"a": 4, "b": 5}})[1]
+           .endswith(" met")
+           and not job_lines(["a", "b"], {"a": 1, "b": 1}, {"a": 1, "b": 1},
+                             {"wz_at_most": {"a": 4, "b": 9}, "targets": {"a": 4, "b": 5}})[2]
+           .endswith(" met"))
+    expect("the total is the sum of the jobs, families left out, beside their ceilings' sum",
+           "total 7 B of wz's jobs, their ceilings 12 B, their targets not all stated"
+           in landing_total_line("c", {"a": 3, "a/x": 2, "b": 4},
+                                 {"wz_at_most": {"a": 5, "a/x": 2, "b": 7}, "targets": {"a": 1}}))
+    try:
+        ledger_text = LEDGER.read_text(encoding="utf-8")
+        expect("the committed ledger's ceilings are written as the ledger writer writes them",
+               with_ceilings(ledger_text, _ceilings_of(json.loads(ledger_text))) == ledger_text)
+    except (OSError, ValueError) as e:
+        expect(f"the committed ledger reads ({e})", False)
     if isinstance(committed, dict) and isinstance(committed.get("jobs"), dict):
         def jobs_refused(change: Callable[[dict], object], said: str) -> bool:
             table = json.loads(json.dumps(committed))
@@ -7057,7 +7867,14 @@ def cmd_selftest() -> int:
                and all(type(held_ceilings[c]["wz_at_most"][key]) is int
                        for c in (twin, "pico-client-coop-nostd")
                        for key in job_keys(committed) if "/" not in key)
-               and sum(held_ceilings[twin]["targets"].values()) == 31_798)
+               and sum(t for key, t in held_ceilings[twin]["targets"].items()
+                       if key.startswith("doors/")) == 31_798)
+        expect("the twin's job targets are zenoh-pico's bytes of each job, which sum to its "
+               "reading of 302,040 B, a target for every job",
+               all(key in held_ceilings[twin]["targets"]
+                   for key in job_keys(committed) if "/" not in key)
+               and sum(t for key, t in held_ceilings[twin]["targets"].items() if "/" not in key)
+               == 302_040)
 
     dll_selftest(expect)
 
@@ -7066,12 +7883,30 @@ def cmd_selftest() -> int:
 
 
 def main(argv: list[str]) -> int:
-    modes = ("--check", "--measure", "--explain", "--per-feature", "--selftest")
+    modes = ("--check", "--measure", "--explain", "--landing", "--per-feature", "--selftest",
+             "--ceilings", "--merge")
     if len(argv) < 2 or argv[1] not in modes or (argv[1] == "--selftest" and len(argv) != 2):
         print(__doc__, file=sys.stderr)
         return 2
     if argv[1] == "--selftest":
         return cmd_selftest()
+    if argv[1] == "--ceilings":
+        ends = argv[2].split("..") if len(argv) == 3 else []
+        if len(ends) != 2 or not all(ends):
+            print("  size-ledger: --ceilings takes one range, BASE..HEAD", file=sys.stderr)
+            return 2
+        return cmd_ceilings(ends[0], ends[1])
+    if argv[1] == "--merge":
+        marker = [a for a in argv[2:] if a.startswith("--marker-size=")]
+        paths = [a for a in argv[2:] if not a.startswith("--marker-size=")]
+        if len(paths) != 4 or len(marker) > 1 or not all(
+                m.removeprefix("--marker-size=").isdigit() for m in marker):
+            print("  size-ledger: --merge takes BASE OURS THEIRS PATH [--marker-size=N]",
+                  file=sys.stderr)
+            return 2
+        size = int(marker[0].removeprefix("--marker-size=")) if marker else 7
+        return merge_files(pathlib.Path(paths[0]), pathlib.Path(paths[1]),
+                           pathlib.Path(paths[2]), paths[3], size)
     parser = argparse.ArgumentParser(prog=f"size_ledger_gate.py {argv[1]}", add_help=False)
     parser.add_argument("--shards", type=int)
     parser.add_argument("--shard", type=int)
@@ -7079,11 +7914,27 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--dll")
     parser.add_argument("--pdb")
     parser.add_argument("--twin")
+    parser.add_argument("--bodies")
+    parser.add_argument("--lines")
     parser.add_argument("ids", nargs="*")
     try:
         args = parser.parse_intermixed_args(argv[2:])
     except SystemExit:
         return 2
+    patterns: dict[str, re.Pattern[str]] = {}
+    for flag, given in (("--bodies", args.bodies), ("--lines", args.lines)):
+        if given is None:
+            continue
+        if argv[1] != "--explain" or args.dll is not None:
+            print(f"  size-ledger: {flag} is read by --explain of a case's library",
+                  file=sys.stderr)
+            return 2
+        try:
+            patterns[flag] = re.compile(given)
+        except re.error as e:
+            print(f"  size-ledger: {flag} is no regular expression ({e})", file=sys.stderr)
+            return 2
+    listed = Listings(patterns.get("--bodies"), patterns.get("--lines"))
     if args.dll is None and (args.pdb is not None or args.twin is not None):
         print("  size-ledger: --pdb and --twin go with --dll", file=sys.stderr)
         return 2
@@ -7117,10 +7968,13 @@ def main(argv: list[str]) -> int:
             print("  size-ledger: give --shards N and --shard K with 0 <= K < N", file=sys.stderr)
             return 2
         shard = (args.shards, args.shard)
+    if argv[1] == "--landing" and (not args.ids or shard is not None):
+        print("  size-ledger: --landing reads the cases it names, on no shard", file=sys.stderr)
+        return 2
     sys.stdout.reconfigure(line_buffering=True)
     if argv[1] == "--per-feature":
         return cmd_per_feature(args.ids)
-    return cmd_run(mode=argv[1][2:], shard=shard, only=args.ids)
+    return cmd_run(mode=argv[1][2:], shard=shard, only=args.ids, listed=listed)
 
 
 if __name__ == "__main__":

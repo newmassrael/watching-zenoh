@@ -144,7 +144,10 @@ pub struct SocketOps {
     ms_since_apart: unsafe fn(&SocketPlace) -> Option<u64>,
     #[cfg(all(feature = "quic", not(feature = "session-slot")))]
     step_due_ms: unsafe fn(&SocketPlace) -> Option<u64>,
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    expiry_left_ms: unsafe fn(&SocketPlace) -> Option<u64>,
     wait_writable: unsafe fn(&SocketPlace, u64) -> (bool, u64),
+    set_send_low_water: unsafe fn(&SocketPlace, usize),
     try_read: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<usize>, SocketFault>,
     #[cfg(feature = "posted-reads")]
     read_posted: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<usize>, SocketFault>,
@@ -246,7 +249,10 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             ms_since_apart: stream_ms_since_apart::<S>,
             #[cfg(all(feature = "quic", not(feature = "session-slot")))]
             step_due_ms: stream_step_due_ms::<S>,
+            #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+            expiry_left_ms: stream_expiry_left_ms::<S>,
             wait_writable: stream_wait_writable::<S>,
+            set_send_low_water: stream_set_send_low_water::<S>,
             try_read: stream_try_read::<S>,
             #[cfg(feature = "posted-reads")]
             read_posted: stream_read_posted::<S>,
@@ -319,7 +325,10 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             ms_since_apart: no_ms,
             #[cfg(all(feature = "quic", not(feature = "session-slot")))]
             step_due_ms: no_ms,
+            #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+            expiry_left_ms: no_expiry,
             wait_writable: no_room,
+            set_send_low_water: no_low_water,
             try_read: no_read,
             #[cfg(feature = "posted-reads")]
             read_posted: no_read,
@@ -396,7 +405,11 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         ms_since_apart: no_ms,
         #[cfg(all(feature = "quic", not(feature = "session-slot")))]
         step_due_ms: no_ms,
+        #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+        expiry_left_ms: no_expiry,
         wait_writable: line_wait_writable::<S>,
+        // A line's frame grows with the bytes it stuffs: its link states no mark for it.
+        set_send_low_water: no_low_water,
         try_read: line_try_read::<S>,
         #[cfg(feature = "posted-reads")]
         read_posted: line_try_read::<S>,
@@ -676,10 +689,24 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
         unsafe { (self.ops.step_due_ms)(self.place()) }
     }
 
+    /// How long until the stream closes at its peer's expiry (`StreamSocket::expiry_left_ms`).
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    pub fn expiry_left_ms(&self) -> Option<u64> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.expiry_left_ms)(self.place()) }
+    }
+
     /// Wait up to `timeout_us` for room on the stream (`StreamSocket::wait_writable`).
     pub fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         // SAFETY: as in `Self::wait_readable`.
         unsafe { (self.ops.wait_writable)(self.place(), timeout_us) }
+    }
+
+    /// Have the stream answer room only while it can take `bytes` more
+    /// (`StreamSocket::set_send_low_water`); a socket of another flow keeps nothing.
+    pub fn set_send_low_water(&self, bytes: usize) {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.set_send_low_water)(self.place(), bytes) }
     }
 
     /// Read what the stream holds into `buf` without waiting (`StreamSocket::try_read`).
@@ -983,12 +1010,23 @@ unsafe fn stream_step_due_ms<S: StreamSocket>(place: &SocketPlace) -> Option<u64
     unsafe { socket::<S>(place) }.step_due_ms()
 }
 
+#[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+unsafe fn stream_expiry_left_ms<S: StreamSocket>(place: &SocketPlace) -> Option<u64> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.expiry_left_ms()
+}
+
 unsafe fn stream_wait_writable<S: StreamSocket>(
     place: &SocketPlace,
     timeout_us: u64,
 ) -> (bool, u64) {
     // SAFETY: the caller's contract.
     unsafe { socket::<S>(place) }.wait_writable(timeout_us)
+}
+
+unsafe fn stream_set_send_low_water<S: StreamSocket>(place: &SocketPlace, bytes: usize) {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.set_send_low_water(bytes)
 }
 
 unsafe fn stream_try_read<S: StreamSocket>(
@@ -1242,6 +1280,12 @@ unsafe fn no_ms(_: &SocketPlace) -> Option<u64> {
     None
 }
 
+// No date of a socket that is no secure channel's.
+#[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+unsafe fn no_expiry(_: &SocketPlace) -> Option<u64> {
+    None
+}
+
 unsafe fn no_room(_: &SocketPlace, _: u64) -> (bool, u64) {
     (true, 0)
 }
@@ -1260,6 +1304,8 @@ unsafe fn no_connection(_: &mut SocketPlace) -> Result<bool, SocketFault> {
 }
 
 unsafe fn no_shutdown(_: &SocketPlace) {}
+
+unsafe fn no_low_water(_: &SocketPlace, _: usize) {}
 
 unsafe fn no_ends(_: &SocketPlace) -> Option<StreamEnds<'_>> {
     None

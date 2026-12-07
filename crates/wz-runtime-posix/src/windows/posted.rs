@@ -18,16 +18,27 @@
 //! never associated and posts nothing: its reads are made in the call, and its own loop waits in
 //! `WSAPoll`.
 //!
+//! With `owner-ports` each thread of the process's pool that owns faces waits on a port of its
+//! own ([`OwnerSet`], its readiness set), whatever the sessions of the faces it holds: a face's
+//! socket is moved from its session's port onto its owner's as the face is given, from one owner's to
+//! another's as a face is taken from a stuck owner, and back to its session's as the face leaves,
+//! with nothing standing on it at any move, so each owned message is one dequeue of its owner's port
+//! (docs/win-budget/win-io-structure.md section 4.5).
+//!
 //! One thread dequeues a port at a time. Another thread's wait on it (a send that waits for a
 //! face's input with nothing held) sleeps on the port's condition until the dequeuing thread has put
 //! what it took in the ready set, and dequeues itself once that thread is done, so no completion one
 //! thread takes is lost to the other.
 
-use alloc::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "owner-ports")]
+use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::cell::UnsafeCell;
-use core::mem::size_of;
+use core::mem::{size_of, ManuallyDrop};
 use core::net::SocketAddr;
+#[cfg(feature = "owner-ports")]
+use core::sync::atomic::AtomicPtr;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
 use windows_sys::Win32::Foundation::{HANDLE, STATUS_PENDING};
@@ -59,19 +70,204 @@ const SETTLE_MS: u32 = 5_000;
 /// stay queued for the next.
 const DEQUEUED: usize = 64;
 
+/// The owners' ports the process keeps ([`OWNERS`]): the process's pool of owners and those a test
+/// makes beside it. A set asked past them is not made, and the face it was asked for stays with its
+/// session's seat.
+#[cfg(feature = "owner-ports")]
+const OWNER_PORTS: usize = 64;
+
+/// The owners' ports, each made the first time a set takes its place and kept for the process's
+/// life, so a socket moved to one never names a port that went, whichever set holds the place now.
+#[cfg(feature = "owner-ports")]
+static OWNERS: [wz_host_sync::OnceLock<Arc<Port>>; OWNER_PORTS] =
+    [const { wz_host_sync::OnceLock::new() }; OWNER_PORTS];
+
+/// Whether a set holds each of [`OWNERS`] now.
+#[cfg(feature = "owner-ports")]
+static OWNERS_TAKEN: [AtomicBool; OWNER_PORTS] = [const { AtomicBool::new(false) }; OWNER_PORTS];
+
 /// The room `AcceptEx` writes each of its two addresses into: the largest address and the sixteen
 /// bytes the call asks for beyond it.
 const ACCEPT_NAME: usize = size_of::<ws::SOCKADDR_STORAGE>() + 16;
 
-/// The sockets of this module a session's waits may hold, by handle. A socket's drop takes it out
+/// The sockets of this module a session's waits may hold, by handle, and the cells kept for the
+/// links of the sessions that lent their stacks tables ([`reserve`]). A socket's drop takes it out
 /// before the handle is closed, so a handle the system hands out again is never read as the one
-/// that went, and an association is made with the lock held, so it never names a closed handle.
-static SOCKETS: wz_host_sync::Mutex<BTreeMap<usize, Arc<Cell>>> =
-    wz_host_sync::Mutex::new(BTreeMap::new());
+/// that went, and an association is made with the lock held, so it never names a closed handle. A
+/// port's lock may be held while this one is taken, and never the other way round.
+static SOCKETS: wz_host_sync::Mutex<Sockets> = wz_host_sync::Mutex::new(Sockets::new());
+
+/// The cells of the sockets by handle, and the kept cells: a session that lends its stack the
+/// tables of its links keeps a cell for each of them when it opens, so a socket of a link taken off
+/// a port or dialled after the open takes a kept one, and its room among the handles, with nothing
+/// of the heap; a socket that finds none kept is made on the heap, as every socket of a session that
+/// takes its memory on use is.
+struct Sockets {
+    /// Each socket's cell, in the order of the handles.
+    by_handle: Vec<(usize, Arc<Cell>)>,
+    /// The kept cells no socket holds now.
+    spare: Vec<Arc<Cell>>,
+    /// The cells the sessions keep ([`reserve`]).
+    kept: usize,
+    /// The kept cells there are, a socket's or spare: more than `kept` only while a session that
+    /// gave its cells back still has sockets over them.
+    made: usize,
+    /// The kept cells `by_handle` does not hold now: it keeps room for each, so a kept cell's socket
+    /// is put among the handles with no allocation.
+    owed: usize,
+}
+
+impl Sockets {
+    const fn new() -> Self {
+        Self {
+            by_handle: Vec::new(),
+            spare: Vec::new(),
+            kept: 0,
+            made: 0,
+            owed: 0,
+        }
+    }
+
+    /// The cell of `socket`.
+    fn find(&self, socket: usize) -> Option<&Arc<Cell>> {
+        let at = self
+            .by_handle
+            .binary_search_by_key(&socket, |(handle, _)| *handle)
+            .ok()?;
+        self.by_handle.get(at).map(|(_, cell)| cell)
+    }
+
+    /// Keep `links` cells more: made now, as the room among the handles each takes.
+    fn keep(&mut self, links: usize) {
+        self.kept = self.kept.saturating_add(links);
+        while self.made < self.kept {
+            self.spare.push(Arc::new(Cell::spare()));
+            self.made += 1;
+            self.owed += 1;
+        }
+        // A cell given back is spare again with no allocation, and its socket's room is kept.
+        self.spare
+            .reserve(self.made.saturating_sub(self.spare.len()));
+        self.by_handle.reserve(self.owed);
+    }
+
+    /// Keep `links` cells fewer: the spare ones past what is kept go now, those sockets hold as
+    /// they are given back.
+    fn keep_fewer(&mut self, links: usize) {
+        self.kept = self.kept.saturating_sub(links);
+        while self.made > self.kept {
+            let Some(cell) = self.spare.pop() else {
+                break;
+            };
+            drop(cell);
+            self.made -= 1;
+            self.owed = self.owed.saturating_sub(1);
+        }
+    }
+
+    /// The cell of a new socket, `fresh` written into a kept one where one is spare; `fresh` back
+    /// where none is.
+    fn take(&mut self, fresh: Cell) -> Result<Arc<Cell>, Cell> {
+        let Some(mut spare) = self.spare.pop() else {
+            return Err(fresh);
+        };
+        match Arc::get_mut(&mut spare) {
+            Some(cell) => {
+                *cell = Cell {
+                    kept: true,
+                    ..fresh
+                };
+                Ok(spare)
+            }
+            // A spare cell is this table's alone; one held elsewhere is not written.
+            None => {
+                self.spare.push(spare);
+                Err(fresh)
+            }
+        }
+    }
+
+    /// Put `cell`, `socket`'s, among the handles: a kept cell in the room kept for it, any other
+    /// with room made now, as the cell itself was.
+    fn insert(&mut self, socket: usize, cell: Arc<Cell>) {
+        if cell.kept {
+            self.owed = self.owed.saturating_sub(1);
+        } else {
+            self.by_handle.reserve(self.owed + 1);
+        }
+        match self
+            .by_handle
+            .binary_search_by_key(&socket, |(handle, _)| *handle)
+        {
+            Ok(at) => {
+                if let Some(entry) = self.by_handle.get_mut(at) {
+                    let gone = core::mem::replace(&mut entry.1, cell);
+                    if gone.kept {
+                        self.owed += 1;
+                    }
+                }
+            }
+            Err(at) => self.by_handle.insert(at, (socket, cell)),
+        }
+    }
+
+    /// Take `socket` out from among the handles.
+    fn remove(&mut self, socket: usize) {
+        if let Ok(at) = self
+            .by_handle
+            .binary_search_by_key(&socket, |(handle, _)| *handle)
+        {
+            let (_, cell) = self.by_handle.remove(at);
+            if cell.kept {
+                self.owed += 1;
+            }
+        }
+    }
+
+    /// Count a kept cell out of the stock for good: its socket was abandoned
+    /// ([`Posted::abandon`]), out from among the handles, and the system may still write it. The
+    /// stock is one short until the sessions keep cells again.
+    fn lose(&mut self) {
+        self.made = self.made.saturating_sub(1);
+        self.owed = self.owed.saturating_sub(1);
+    }
+
+    /// Give back the kept cell `cell` as its socket's value goes: spare again, cleared, or gone
+    /// where the sessions keep fewer cells than there are. One held elsewhere still (kept for good
+    /// by an abandon) is not given back.
+    fn give_back(&mut self, mut cell: Arc<Cell>) {
+        if !cell.kept || Arc::strong_count(&cell) != 1 {
+            return;
+        }
+        if self.made > self.kept {
+            self.made -= 1;
+            self.owed = self.owed.saturating_sub(1);
+            return;
+        }
+        if let Some(spare) = Arc::get_mut(&mut cell) {
+            *spare = Cell::spare();
+        }
+        self.spare.push(cell);
+    }
+}
+
+/// Keep a cell, and its room among the handles, for each of `links` links of a session's lent
+/// tables, until the answer is dropped with the session's stack
+/// (`wz_runtime_coop::udp_link::DatagramSocket::reserve_links`).
+pub(crate) fn reserve(links: usize) -> wz_runtime_coop::udp_link::LinkReserve {
+    SOCKETS.lock().keep(links);
+    wz_runtime_coop::udp_link::LinkReserve::new(links, give_back_links)
+}
+
+/// What [`reserve`] kept for `links` links, given back.
+fn give_back_links(links: usize) {
+    SOCKETS.lock().keep_fewer(links);
+}
 
 /// A socket's standing operation and its port: the side of a socket a session's waits reach. The
-/// heap profile's form of `super::Standing`.
-pub(crate) struct Posted(Arc<Cell>);
+/// heap profile's form of `super::Standing`. Its cell is given back as it goes, where it is a
+/// kept one.
+pub(crate) struct Posted(ManuallyDrop<Arc<Cell>>);
 
 /// What a post found.
 enum Posting {
@@ -95,8 +291,16 @@ struct Cell {
     flags: UnsafeCell<u32>,
     /// The source of the datagram a receive standing on a datagram socket takes, and its length.
     from: UnsafeCell<RawAddr>,
-    /// The port the socket is associated with, once.
+    /// The port of the session whose waits hold the socket, associated with it once.
     port: wz_host_sync::OnceLock<Arc<Port>>,
+    /// The owner's port the socket was moved to, one of [`OWNERS`] ([`move_socket`]); null while
+    /// it is on its session's own.
+    #[cfg(feature = "owner-ports")]
+    away: AtomicPtr<Port>,
+    /// Held across a move, so two sets that move the socket at once (one taking it from a stuck
+    /// owner while that owner's set lets it go) each see where the other left it.
+    #[cfg(feature = "owner-ports")]
+    moving: wz_host_sync::Mutex<()>,
     /// Whether the system refused the association, or the socket has none to make: waits look at
     /// it.
     refused: AtomicBool,
@@ -110,6 +314,24 @@ struct Cell {
     stuck: AtomicBool,
     /// A listener's: the socket `AcceptEx` is handed, and what it writes the two addresses to.
     accept: Option<Accepting>,
+    /// Whether it is one of the kept cells ([`Sockets`]), given back as its socket goes.
+    kept: bool,
+    /// Whether its port holds it now: from its association ([`Port::hold`]) to its drop
+    /// ([`Port::release`]).
+    held: AtomicBool,
+    /// Whether a completion of its operation, or a mark, was taken off its port and not yet read:
+    /// until its next read finds its operation standing.
+    ready: AtomicBool,
+    /// Whether a mark was posted for the socket ([`Port::mark`]) that no read has looked at since.
+    /// A mark asks for the socket's next read; one the port gives back after that read was made
+    /// asks for nothing, so it readies nothing, and a wait is not answered for a socket whose
+    /// receive stands.
+    marked: AtomicBool,
+    /// Whether its port associated it without the skip of a completion in place: until its drop
+    /// has ended what stands ([`Port::let_go`]).
+    unskipped: AtomicBool,
+    /// Of a socket `unskipped`, whether its operation's packet was dequeued since it was posted.
+    landed: AtomicBool,
 }
 
 // SAFETY: the structures the system writes (`op`, `flags`, `from`, `Accepting::names`) are written
@@ -149,12 +371,12 @@ impl Posted {
 
     /// The standing side of `socket`, a connected stream.
     pub(crate) fn stream(socket: ws::SOCKET) -> Self {
-        Self::of(socket, ws::IPPROTO_TCP, None, false)
+        Self::of(socket, ws::IPPROTO_TCP, None, false, true)
     }
 
     /// The standing side of `socket`, a datagram socket.
     pub(crate) fn datagram(socket: ws::SOCKET) -> Self {
-        Self::of(socket, ws::IPPROTO_UDP, None, false)
+        Self::of(socket, ws::IPPROTO_UDP, None, false, true)
     }
 
     /// The standing side of `socket`, a listener of `at`'s family. A provider that gives no
@@ -167,25 +389,28 @@ impl Posted {
             names: UnsafeCell::new([0; 2 * ACCEPT_NAME]),
         });
         let refused = accept.is_none();
-        Self::of(socket, ws::IPPROTO_TCP, accept, refused)
+        // A port is listened on as its session opens, and is no link of its tables: its cell is
+        // made then, and none kept for a link is taken.
+        Self::of(socket, ws::IPPROTO_TCP, accept, refused, false)
     }
 
-    fn of(socket: ws::SOCKET, protocol: i32, accept: Option<Accepting>, refused: bool) -> Self {
-        let cell = Arc::new(Cell {
-            socket,
-            protocol,
-            op: UnsafeCell::new(OVERLAPPED::default()),
-            standing: AtomicU8::new(IDLE),
-            flags: UnsafeCell::new(0),
-            from: UnsafeCell::new(RawAddr::empty()),
-            port: wz_host_sync::OnceLock::new(),
-            refused: AtomicBool::new(refused),
-            skips: AtomicBool::new(false),
-            stuck: AtomicBool::new(false),
-            accept,
-        });
-        SOCKETS.lock().insert(socket, Arc::clone(&cell));
-        Self(cell)
+    /// The standing side of `socket`, over a kept cell where `keeps` and one is spare.
+    fn of(
+        socket: ws::SOCKET,
+        protocol: i32,
+        accept: Option<Accepting>,
+        refused: bool,
+        keeps: bool,
+    ) -> Self {
+        let fresh = Cell::new(socket, protocol, accept, refused);
+        let mut sockets = SOCKETS.lock();
+        let cell = if keeps {
+            sockets.take(fresh).unwrap_or_else(Arc::new)
+        } else {
+            Arc::new(fresh)
+        };
+        sockets.insert(socket, Arc::clone(&cell));
+        Self(ManuallyDrop::new(cell))
     }
 
     /// Take what the receive standing into `buf` completed with, or post one, where a session's
@@ -202,10 +427,10 @@ impl Posted {
     /// next call the same `buf`, touches none of it, and lets it go only after [`Self::end`].
     pub(crate) unsafe fn read(&self, buf: &mut [u8]) -> Option<Result<Option<usize>, i32>> {
         let cell = &*self.0;
-        let port = cell.port.get()?;
+        let port = cell.port()?;
         let read = loop {
             // Forgotten before the look, so a completion after the look is marked again.
-            port.forget(cell.socket);
+            port.forget(cell);
             if cell.stuck.load(Ordering::Relaxed) {
                 break Err(ws::WSAETIMEDOUT);
             }
@@ -240,7 +465,7 @@ impl Posted {
                 Posting::Failed(code) => break Err(code),
             }
         };
-        port.keep(cell.socket);
+        port.keep(cell);
         Some(read)
     }
 
@@ -299,10 +524,10 @@ impl Posted {
     ) -> Result<Option<T>, E> {
         let got = read();
         let cell = &*self.0;
-        let Some(port) = cell.port.get() else {
+        let Some(port) = cell.port() else {
             return got;
         };
-        port.forget(cell.socket);
+        port.forget(cell);
         match cell.standing.load(Ordering::Relaxed) {
             ARM if !cell.done() => return got,
             // A receive or an accept standing tells of input as an armed one does.
@@ -328,7 +553,7 @@ impl Posted {
                     Ok(None) => read(),
                     other => other,
                 };
-                port.mark(cell.socket);
+                port.mark(cell);
                 got
             }
         }
@@ -341,13 +566,13 @@ impl Posted {
     /// the listener, or it has no `AcceptEx`: the caller accepts in the call.
     pub(crate) fn accept(&self) -> Option<Result<Option<ws::SOCKET>, i32>> {
         let cell = &*self.0;
-        let port = cell.port.get()?;
+        let port = cell.port()?;
         let accepting = cell.accept.as_ref()?;
-        port.forget(cell.socket);
+        port.forget(cell);
         if cell.standing.load(Ordering::Relaxed) == IDLE {
             if let Err(code) = cell.post_accept(accepting) {
                 // Nothing stands for a later connection to complete: the next wait looks again.
-                port.mark(cell.socket);
+                port.mark(cell);
                 return Some(Err(code));
             }
         }
@@ -359,9 +584,9 @@ impl Posted {
         let result = cell.result();
         // The next, so a connection that comes while this one is set up completes to the port.
         match cell.post_accept(accepting) {
-            Ok(()) if cell.done() => port.mark(cell.socket),
+            Ok(()) if cell.done() => port.mark(cell),
             Ok(()) => {}
-            Err(_) => port.mark(cell.socket),
+            Err(_) => port.mark(cell),
         }
         Some(match result {
             Ok(_) => Ok(Some(taken)),
@@ -377,14 +602,16 @@ impl Posted {
     /// within [`SETTLE_MS`] of its cancel made this close it ([`Self::abandon`]).
     #[must_use]
     pub(crate) fn end(&self) -> bool {
-        let cell = &*self.0;
-        SOCKETS.lock().remove(&cell.socket);
-        if let Some(port) = cell.port.get() {
-            port.release(cell.socket);
+        let cell = &**self.0;
+        if let Some(port) = cell.port() {
+            port.release(cell);
         }
+        // Still among the handles while what stands ends, so its packet is told to have landed;
+        // taken out before the handle is closed.
         let ended = cell.end_standing();
-        if let Some(port) = cell.port.get() {
-            port.let_go(cell.socket);
+        SOCKETS.lock().remove(cell.socket);
+        if let Some(port) = cell.port() {
+            port.let_go(cell);
         }
         if !ended {
             self.abandon();
@@ -405,10 +632,81 @@ impl Posted {
     fn abandon(&self) {
         close(self.0.socket);
         core::mem::forget(Arc::clone(&self.0));
+        if self.0.kept {
+            SOCKETS.lock().lose();
+        }
+    }
+}
+
+// The cell goes back where it came from as the socket's value goes: what its socket's drop ended
+// first (`Posted::end`) is no longer the system's to write.
+impl Drop for Posted {
+    fn drop(&mut self) {
+        // SAFETY: taken once, here, as the value goes; nothing reads it after.
+        let cell = unsafe { ManuallyDrop::take(&mut self.0) };
+        if cell.kept {
+            SOCKETS.lock().give_back(cell);
+        }
     }
 }
 
 impl Cell {
+    /// The port the socket's completions go to: its session's, or the owner's port it was moved
+    /// to. `None` for a socket no session's waits hold.
+    fn port(&self) -> Option<&Port> {
+        let home = self.port.get()?;
+        #[cfg(feature = "owner-ports")]
+        {
+            let away = self.away.load(Ordering::Acquire);
+            if !away.is_null() {
+                // SAFETY: an owner's port is made once and kept for the process's life
+                // (`OWNERS`).
+                return Some(unsafe { &*away });
+            }
+        }
+        Some(home)
+    }
+
+    /// The cell of `socket`, a socket of `protocol` with nothing standing and no port.
+    fn new(socket: ws::SOCKET, protocol: i32, accept: Option<Accepting>, refused: bool) -> Self {
+        Self {
+            socket,
+            protocol,
+            op: UnsafeCell::new(OVERLAPPED::default()),
+            standing: AtomicU8::new(IDLE),
+            flags: UnsafeCell::new(0),
+            from: UnsafeCell::new(RawAddr::empty()),
+            port: wz_host_sync::OnceLock::new(),
+            #[cfg(feature = "owner-ports")]
+            away: AtomicPtr::new(core::ptr::null_mut()),
+            #[cfg(feature = "owner-ports")]
+            moving: wz_host_sync::Mutex::new(()),
+            refused: AtomicBool::new(refused),
+            skips: AtomicBool::new(false),
+            stuck: AtomicBool::new(false),
+            accept,
+            kept: false,
+            held: AtomicBool::new(false),
+            ready: AtomicBool::new(false),
+            marked: AtomicBool::new(false),
+            unskipped: AtomicBool::new(false),
+            landed: AtomicBool::new(false),
+        }
+    }
+
+    /// A kept cell no socket holds.
+    fn spare() -> Self {
+        Self {
+            kept: true,
+            ..Self::new(ws::INVALID_SOCKET, 0, None, true)
+        }
+    }
+
+    /// Whether `port` is the port the socket's completions go to now ([`Self::port`]).
+    fn on(&self, port: &Port) -> bool {
+        self.port().is_some_and(|now| core::ptr::eq(now, port))
+    }
+
     /// Whether the operation posted last has completed: a volatile read of its status word.
     fn completed(&self) -> bool {
         // SAFETY: the structure lies in this cell for its life; the system writes the word when the
@@ -444,16 +742,16 @@ impl Cell {
         if self.skips.load(Ordering::Relaxed) {
             return self.completed();
         }
-        match self.port.get() {
-            Some(port) => port.with_state(|state| self.done_in(state)),
+        match self.port() {
+            Some(port) => port.with_state(|_| self.done_in()),
             None => self.completed(),
         }
     }
 
     /// [`Self::done`], read with the port's lock held.
-    fn done_in(&self, state: &Ready) -> bool {
+    fn done_in(&self) -> bool {
         self.completed()
-            && (self.skips.load(Ordering::Relaxed) || state.landed.contains(&self.socket))
+            && (self.skips.load(Ordering::Relaxed) || self.landed.load(Ordering::Relaxed))
     }
 
     /// Cancel the operation standing, which completes as aborted unless it completed first. A
@@ -473,8 +771,8 @@ impl Cell {
     /// is. Whether it completed.
     fn settle(&self, bound_ms: u32) -> bool {
         // An operation stands only on a socket a port holds.
-        if let Some(port) = self.port.get() {
-            port.wait_for(bound_ms, |state| self.done_in(state));
+        if let Some(port) = self.port() {
+            port.wait_for(bound_ms, |_| self.done_in());
         }
         self.done()
     }
@@ -507,8 +805,8 @@ impl Cell {
             });
         }
         if !self.skips.load(Ordering::Relaxed) {
-            if let Some(port) = self.port.get() {
-                port.unland(self.socket);
+            if let Some(port) = self.port() {
+                port.unland(self);
             }
         }
     }
@@ -650,20 +948,19 @@ pub(crate) struct Port {
     wake_posted: AtomicBool,
 }
 
-/// What a port knows of its sockets.
+/// What a port knows beside its sockets' cells, read with its lock held.
 pub(crate) struct Ready {
-    /// The sockets associated with the port.
-    pub(crate) held: BTreeSet<usize>,
-    /// The keys whose completion was taken off the port and not yet read: a socket's until its
-    /// next read finds its operation standing, the wake's until a wait that names it finds it.
-    pub(crate) ready: BTreeSet<usize>,
-    /// The sockets associated without the skip of a completion in place, kept until their drop
-    /// has ended what stands.
-    unskipped: BTreeSet<usize>,
-    /// Of those, the ones whose operation's packet was dequeued since it was posted.
-    landed: BTreeSet<usize>,
+    /// Whether the port's wake was taken off it and not yet read by a wait that names it.
+    wake: bool,
     /// Whether a thread is in the port's dequeue.
     dequeuing: bool,
+}
+
+impl Ready {
+    /// Read the wake: a wait that names it took it.
+    pub(crate) fn take_wake(&mut self) {
+        self.wake = false;
+    }
 }
 
 impl Port {
@@ -673,10 +970,7 @@ impl Port {
         Some(Arc::new(Self {
             port,
             state: wz_host_sync::Mutex::new(Ready {
-                held: BTreeSet::new(),
-                ready: BTreeSet::new(),
-                unskipped: BTreeSet::new(),
-                landed: BTreeSet::new(),
+                wake: false,
                 dequeuing: false,
             }),
             turn: wz_host_sync::Condvar::new(),
@@ -696,41 +990,71 @@ impl Port {
         }
     }
 
-    /// Have the next wait answer `key`, through the port, so a dequeue under way ends for it. A
-    /// packet the system refuses leaves the key to the next completion or the wait's bound.
-    fn mark(&self, key: usize) {
-        self.port.post(key);
+    /// Have the next wait answer `cell`'s socket, through the port, so a dequeue under way ends
+    /// for it, unless the socket's read looks at it first ([`Cell::marked`]). A packet the system
+    /// refuses leaves the socket to the next completion or the wait's bound.
+    fn mark(&self, cell: &Cell) {
+        {
+            let _state = self.state.lock();
+            cell.marked.store(true, Ordering::Relaxed);
+        }
+        self.port.post(cell.socket);
     }
 
-    /// Take `key` out of the ready set.
-    fn forget(&self, key: usize) {
-        self.state.lock().ready.remove(&key);
+    /// Whether the port holds `socket`: one of this module's it associated, whose value is not
+    /// dropped.
+    pub(crate) fn holds(&self, socket: usize) -> bool {
+        SOCKETS
+            .lock()
+            .find(socket)
+            .is_some_and(|cell| cell.held.load(Ordering::Relaxed) && cell.on(self))
     }
 
-    /// Put `key` in the ready set with no packet: the socket's own reader, the one thread that
-    /// waits on it next, finds it there before it dequeues.
-    fn keep(&self, key: usize) {
-        self.state.lock().ready.insert(key);
+    /// Whether `key` was taken off the port and not yet read: a socket's until its next read finds
+    /// its operation standing, the wake's until a wait that names it finds it.
+    pub(crate) fn ready(&self, state: &Ready, key: usize) -> bool {
+        if key == WAKE_KEY {
+            return state.wake;
+        }
+        SOCKETS.lock().find(key).is_some_and(|cell| {
+            cell.held.load(Ordering::Relaxed) && cell.ready.load(Ordering::Relaxed) && cell.on(self)
+        })
     }
 
-    /// Take `socket` out of the port: its value is dropped. Its operation's packet is still told
-    /// to have landed, which the drop's end of it waits for, until [`Self::let_go`].
-    fn release(&self, socket: usize) {
-        let mut state = self.state.lock();
-        state.held.remove(&socket);
-        state.ready.remove(&socket);
+    /// Take `cell`'s key out of the ready ones, and answer the marks posted for it: its read looks
+    /// at it now.
+    fn forget(&self, cell: &Cell) {
+        let _state = self.state.lock();
+        cell.ready.store(false, Ordering::Relaxed);
+        cell.marked.store(false, Ordering::Relaxed);
     }
 
-    /// Forget all of `socket`, whose drop has ended what stood, before its handle is closed.
-    fn let_go(&self, socket: usize) {
-        let mut state = self.state.lock();
-        state.unskipped.remove(&socket);
-        state.landed.remove(&socket);
+    /// Have `cell`'s key ready with no packet: the socket's own reader, the one thread that waits
+    /// on it next, finds it so before it dequeues.
+    fn keep(&self, cell: &Cell) {
+        let _state = self.state.lock();
+        cell.ready.store(true, Ordering::Relaxed);
     }
 
-    /// Forget that `socket`'s last operation landed, as the next is posted.
-    fn unland(&self, socket: usize) {
-        self.state.lock().landed.remove(&socket);
+    /// Take `cell`'s socket out of the port: its value is dropped. Its operation's packet is still
+    /// told to have landed, which the drop's end of it waits for, until [`Self::let_go`].
+    fn release(&self, cell: &Cell) {
+        let _state = self.state.lock();
+        cell.held.store(false, Ordering::Relaxed);
+        cell.ready.store(false, Ordering::Relaxed);
+    }
+
+    /// Forget all of `cell`'s socket, whose drop has ended what stood, before its handle is closed.
+    fn let_go(&self, cell: &Cell) {
+        let _state = self.state.lock();
+        cell.unskipped.store(false, Ordering::Relaxed);
+        cell.landed.store(false, Ordering::Relaxed);
+    }
+
+    /// Forget that `cell`'s last operation landed, as the next is posted.
+    fn unland(&self, cell: &Cell) {
+        let _state = self.state.lock();
+        cell.landed.store(false, Ordering::Relaxed);
     }
 
     /// Associate `socket`, one of this module's, with the port, once: whether the port holds it.
@@ -741,10 +1065,11 @@ impl Port {
     }
 
     /// [`Self::hold`], giving the socket the skip of a completion in place where `skip` and its
-    /// providers allow.
+    /// providers allow. All of it is written with the table's lock held, which a dequeue takes to
+    /// read a cell, so a packet is never read against half of it.
     fn hold_with(self: &Arc<Self>, socket: usize, skip: bool) -> bool {
         let sockets = SOCKETS.lock();
-        let Some(cell) = sockets.get(&socket) else {
+        let Some(cell) = sockets.find(socket).cloned() else {
             return false;
         };
         if let Some(port) = cell.port.get() {
@@ -760,14 +1085,12 @@ impl Port {
         let skips = in_place == InPlace::Skipped;
         cell.skips.store(skips, Ordering::Relaxed);
         cell.port.get_or_init(|| Arc::clone(self));
-        let mut state = self.state.lock();
-        state.held.insert(socket);
+        cell.held.store(true, Ordering::Relaxed);
         if !skips {
-            state.unskipped.insert(socket);
+            cell.unskipped.store(true, Ordering::Relaxed);
         }
-        drop(state);
         drop(sockets);
-        self.mark(socket);
+        self.mark(&cell);
         true
     }
 
@@ -778,7 +1101,7 @@ impl Port {
 
     /// Wait up to `timeout_ms` for `found` to answer yes of what the port knows: at once when it
     /// does already. The thread dequeues the port while no other does, and sleeps on the port's
-    /// condition while one does, so each completion is put in the ready set by whichever thread took
+    /// condition while one does, so each completion is marked on its cell by whichever thread took
     /// it. A wait of no time still takes what is queued. The time is read on the performance
     /// counter, as the session's timers are, and the system's timer may end a dequeue before it has
     /// passed there, by part of a tick: the wait then dequeues again for what is left, so a wait
@@ -813,22 +1136,234 @@ impl Port {
             let taken = self.port.dequeue(&mut entries, left_ms);
             state = self.state.lock();
             state.dequeuing = false;
-            for entry in taken {
-                let key = entry.lpCompletionKey;
-                if key == WAKE_KEY {
-                    self.wake_posted.store(false, Ordering::Release);
-                }
-                // A key no socket of the port's names is one whose socket went after its operation
-                // was cancelled: nothing reads it.
-                if key == WAKE_KEY || state.held.contains(&key) {
-                    state.ready.insert(key);
-                }
-                // A packet that names an operation, not a mark or a wake.
-                if !entry.lpOverlapped.is_null() && state.unskipped.contains(&key) {
-                    state.landed.insert(key);
+            self.mark_taken(&mut state, taken);
+            self.turn.notify_all();
+        }
+    }
+
+    /// Mark what was taken off the port, with its lock held: the wake, and each packet on the cell
+    /// of the socket its key names, a mark only while no read has looked at the socket since it was
+    /// posted. A key no socket of the port's names is one whose socket went after its operation was
+    /// cancelled: nothing reads it.
+    fn mark_taken(&self, state: &mut Ready, taken: &[OVERLAPPED_ENTRY]) {
+        let sockets = SOCKETS.lock();
+        for entry in taken {
+            let key = entry.lpCompletionKey;
+            if key == WAKE_KEY {
+                self.wake_posted.store(false, Ordering::Release);
+                state.wake = true;
+                continue;
+            }
+            let Some(cell) = sockets.find(key).filter(|cell| cell.on(self)) else {
+                continue;
+            };
+            // A packet that names an operation, not a mark.
+            let operation = !entry.lpOverlapped.is_null();
+            let tells = operation || cell.marked.swap(false, Ordering::Relaxed);
+            if tells && cell.held.load(Ordering::Relaxed) {
+                cell.ready.store(true, Ordering::Relaxed);
+            }
+            if operation && cell.unskipped.load(Ordering::Relaxed) {
+                cell.landed.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// Move `socket`, held by its session's port, to the owner's port `to`, or back to its session's
+/// for `None`: whether its completions go there from now on; with `leaving`, only where the socket
+/// is on that port now, so a set lets go of none another set took from it. Its caller holds what
+/// reads the socket (the face's read slot), so no read of it runs beside the move. What stands on
+/// it is ended first, on the port it leaves: a receive that completed keeps its bytes, and the
+/// landing of its packet, as the completed receive the next read takes; an armed receive of no
+/// bytes is ended, and the next read arms it again. A socket stuck, a listener's, one no session's
+/// port holds or one the system refuses to move stays where it is, `false`.
+#[cfg(feature = "owner-ports")]
+fn move_socket(socket: usize, to: Option<&'static Port>, leaving: Option<&Port>) -> bool {
+    let Some(cell) = SOCKETS.lock().find(socket).cloned() else {
+        return false;
+    };
+    let _moving = cell.moving.lock();
+    let (Some(home), Some(from)) = (cell.port.get(), cell.port()) else {
+        return false;
+    };
+    if leaving.is_some_and(|leaving| !core::ptr::eq(from, leaving)) {
+        return false;
+    }
+    let target: &Port = match to {
+        Some(owner) => owner,
+        None => home,
+    };
+    if core::ptr::eq(from, target) {
+        return true;
+    }
+    if cell.stuck.load(Ordering::Relaxed) {
+        return false;
+    }
+    match cell.standing.load(Ordering::Relaxed) {
+        IDLE => {}
+        READ => {
+            if !cell.done() {
+                cell.cancel();
+                if !cell.settle(SETTLE_MS) {
+                    cell.stuck.store(true, Ordering::Relaxed);
+                    return false;
                 }
             }
-            self.turn.notify_all();
+            if cell.result() == Err(ws::WSA_OPERATION_ABORTED) {
+                cell.standing.store(IDLE, Ordering::Relaxed);
+            }
+        }
+        ARM => {
+            if !cell.end_standing() {
+                return false;
+            }
+        }
+        // A listener's accept: no thread of the team owns a port.
+        _ => return false,
+    }
+    if target.port.take_over(cell.socket, socket).is_err() {
+        // What stood was ended: the next wait on the port it stays on looks at it again.
+        from.mark(&cell);
+        return false;
+    }
+    let away = match to {
+        None => core::ptr::null_mut(),
+        Some(_) => core::ptr::from_ref(target).cast_mut(),
+    };
+    // What the cell knows of its port (held, landed, the skip) goes with it. A dequeue reads a
+    // cell's port with the table's lock held, so none of the port it leaves marks it once moved.
+    {
+        let _sockets = SOCKETS.lock();
+        cell.ready.store(false, Ordering::Relaxed);
+        cell.away.store(away, Ordering::Release);
+    }
+    // Its first read on the new port is made at once, which posts what stands there next.
+    target.mark(&cell);
+    true
+}
+
+/// The readiness set of a thread of the process's pool that owns faces (`LinkWaits::ready_set`):
+/// a port of [`OWNERS`], which each held face's socket is moved to from wherever it is as it is
+/// held, whatever its session, and back to its session's port as it is let go of. Its wait is that
+/// port's dequeue, and what it answers stays ready until the socket's read finds its receive
+/// standing, so readiness is level as on a session's port. A link that asks for room bounds the
+/// wait at a look, as a session's wait bounds one.
+#[cfg(feature = "owner-ports")]
+pub(crate) struct OwnerSet {
+    /// This set's port, one of [`OWNERS`].
+    port: &'static Port,
+    /// The place of [`Self::port`] among [`OWNERS`].
+    place: usize,
+    /// The sockets held, each with the key its owner names it by and whether its room is waited
+    /// on as well.
+    held: wz_host_sync::Mutex<BTreeMap<usize, (usize, bool)>>,
+}
+
+#[cfg(feature = "owner-ports")]
+impl OwnerSet {
+    /// A set over a place of [`OWNERS`] no other set holds, its port made the first time the
+    /// place is taken. `None` where this host does not move a socket between ports
+    /// (`completion::moves_sockets`), every place is held, or the system makes no port.
+    pub(crate) fn made() -> Option<Self> {
+        if !super::completion::moves_sockets() {
+            return None;
+        }
+        let place = OWNERS_TAKEN
+            .iter()
+            .position(|taken| !taken.swap(true, Ordering::AcqRel))?;
+        let port = OWNERS.get(place).and_then(|owner| match owner.get() {
+            Some(port) => Some(port),
+            None => Port::made().map(|port| owner.get_or_init(|| port)),
+        });
+        let Some(port) = port else {
+            if let Some(taken) = OWNERS_TAKEN.get(place) {
+                taken.store(false, Ordering::Release);
+            }
+            return None;
+        };
+        Some(Self {
+            port,
+            place,
+            held: wz_host_sync::Mutex::new(BTreeMap::new()),
+        })
+    }
+}
+
+#[cfg(feature = "owner-ports")]
+impl wz_runtime_coop::session_drive::ReadySet for OwnerSet {
+    fn hold(&self, on: wz_runtime_coop::session_drive::WaitOn, key: usize, room: bool) -> bool {
+        let wz_runtime_coop::session_drive::WaitOn::Socket(socket) = on else {
+            return false;
+        };
+        if let Some(held) = self.held.lock().get_mut(&socket) {
+            *held = (key, room);
+            return true;
+        }
+        // Moved with the set's own lock let go: the move may wait for what stands to end.
+        if !move_socket(socket, Some(self.port), None) {
+            return false;
+        }
+        self.held.lock().insert(socket, (key, room));
+        true
+    }
+
+    fn let_go(&self, on: wz_runtime_coop::session_drive::WaitOn) {
+        let wz_runtime_coop::session_drive::WaitOn::Socket(socket) = on else {
+            return;
+        };
+        // Back only from this set's port: a set that took it from a stuck owner holds it now.
+        if self.held.lock().remove(&socket).is_some() {
+            move_socket(socket, None, Some(self.port));
+        }
+    }
+
+    fn wake(&self) {
+        self.port.post_wake();
+    }
+
+    fn wait(&self, keys: &mut [usize], timeout_ms: u32) -> usize {
+        let port = self.port;
+        // Room is not a completion the port is told of.
+        let look = self.held.lock().values().any(|&(_, room)| room);
+        let timeout_ms = if look { timeout_ms.min(1) } else { timeout_ms };
+        port.wait_for(timeout_ms, |state| {
+            port.ready(state, WAKE_KEY)
+                || self
+                    .held
+                    .lock()
+                    .keys()
+                    .any(|&socket| port.ready(state, socket))
+        });
+        port.with_state(|state| {
+            state.take_wake();
+            let held = self.held.lock();
+            let mut found = 0;
+            for (&socket, &(key, room)) in held.iter() {
+                let Some(place) = keys.get_mut(found) else {
+                    break;
+                };
+                if port.ready(state, socket) || (room && super::poll_writable(socket, 0)) {
+                    *place = key;
+                    found += 1;
+                }
+            }
+            found
+        })
+    }
+}
+
+// What the set still holds goes back to its session's port before the set's place is another's,
+// so a face given to a thread that ended before it took it is read where its seat waits.
+#[cfg(feature = "owner-ports")]
+impl Drop for OwnerSet {
+    fn drop(&mut self) {
+        let held = core::mem::take(&mut *self.held.lock());
+        for socket in held.into_keys() {
+            move_socket(socket, None, Some(self.port));
+        }
+        if let Some(taken) = OWNERS_TAKEN.get(self.place) {
+            taken.store(false, Ordering::Release);
         }
     }
 }
@@ -903,7 +1438,7 @@ mod tests {
             Some(Err(ws::WSAETIMEDOUT))
         );
         assert!(
-            port.with_state(|state| state.ready.contains(&socket)),
+            port.with_state(|state| port.ready(state, socket)),
             "ready, so the wait after answers"
         );
         posted.0.stuck.store(false, Ordering::Relaxed);
@@ -921,8 +1456,8 @@ mod tests {
         let mut buf = [0u8; 16];
         // SAFETY: `buf` outlives the receive, which completes before the test ends.
         assert_eq!(unsafe { posted.read(&mut buf) }, Some(Ok(None)), "CONTROL");
-        SOCKETS.lock().remove(&socket);
-        port.release(socket);
+        port.release(&posted.0);
+        SOCKETS.lock().remove(socket);
         let cell = Arc::clone(&posted.0);
         posted.abandon();
         assert_eq!(Arc::strong_count(&cell), 3, "the cell is kept for good");
@@ -947,7 +1482,7 @@ mod tests {
         let port = Port::made().expect("a port");
         assert!(port.hold_with(socket, false), "held, with no skip");
         assert!(!posted.0.skips.load(Ordering::Relaxed));
-        port.wait_for(0, |state| state.ready.contains(&socket));
+        port.wait_for(0, |state| port.ready(state, socket));
         let sender = open_socket(&at, ws::SOCK_DGRAM, ws::IPPROTO_UDP).expect("a sender");
         let to = RawAddr::of(bound);
         // SAFETY: the bytes and `to` are live for the call, lengths match.
@@ -964,8 +1499,8 @@ mod tests {
             Some(Ok(None)),
             "it stands until its packet"
         );
-        port.wait_for(5_000, |state| state.ready.contains(&socket));
-        assert!(port.with_state(|state| state.landed.contains(&socket)));
+        port.wait_for(5_000, |state| port.ready(state, socket));
+        assert!(posted.0.landed.load(Ordering::Relaxed));
         // SAFETY: as above.
         assert_eq!(unsafe { posted.read(&mut buf) }, Some(Ok(Some(3))));
         assert_eq!(buf.get(..3), Some(&b"one"[..]));
@@ -976,11 +1511,370 @@ mod tests {
             "posted again"
         );
         assert!(
-            !port.with_state(|state| state.landed.contains(&socket)),
+            !posted.0.landed.load(Ordering::Relaxed),
             "the new receive has not landed"
         );
         assert!(posted.end(), "the receive is ended in time");
         close(socket);
         close(sender);
+    }
+
+    /// A mark the port gives back after the socket's read found its receive standing readies
+    /// nothing, where one given back before any read readies the socket, as its first read is
+    /// asked for. CONTROL: the hold's mark, dequeued before a read, readies it. Turned red by a
+    /// dequeued mark that readies its socket whatever read came since (`Cell::marked` not asked
+    /// in `Port::mark_taken`), which answers a wait for a socket with nothing to read.
+    #[test]
+    fn a_mark_its_read_answered_first_readies_nothing() {
+        let (port, posted, socket) = held_datagram_socket();
+        port.wait_for(1_000, |state| port.ready(state, socket));
+        assert!(
+            port.with_state(|state| port.ready(state, socket)),
+            "CONTROL: the hold's mark"
+        );
+        let mut buf = [0u8; 16];
+        // SAFETY: `buf` outlives the receive, which is ended before the test ends.
+        assert_eq!(unsafe { posted.read(&mut buf) }, Some(Ok(None)));
+        port.mark(&posted.0);
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { posted.read(&mut buf) },
+            Some(Ok(None)),
+            "the receive still stands"
+        );
+        port.wait_for(50, |state| port.ready(state, socket));
+        assert!(
+            !port.with_state(|state| port.ready(state, socket)),
+            "the mark its read answered tells of nothing"
+        );
+        assert!(posted.end(), "the receive is ended in time");
+        close(socket);
+    }
+
+    /// A datagram socket bound to the loopback, held by a session's port: the port, the socket's
+    /// standing side, the socket and the address it is bound to, and an owner's set.
+    #[cfg(feature = "owner-ports")]
+    fn session_with_a_set() -> (Arc<Port>, Posted, ws::SOCKET, SocketAddr, OwnerSet) {
+        let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let socket = open_socket(&at, ws::SOCK_DGRAM, ws::IPPROTO_UDP).expect("a socket");
+        let local = RawAddr::of(at);
+        // SAFETY: `local` is a live socket address of the length passed.
+        assert_eq!(unsafe { ws::bind(socket, local.as_ptr(), local.size()) }, 0);
+        let bound = super::super::name_of(socket, ws::getsockname).expect("its address");
+        let posted = Posted::datagram(socket);
+        let port = Port::made().expect("a port");
+        assert!(port.hold(socket), "the session's port holds the socket");
+        let set = OwnerSet::made().expect("this host moves sockets between ports");
+        (port, posted, socket, bound, set)
+    }
+
+    /// Send one datagram to `to` from a socket made for it, closed after.
+    #[cfg(feature = "owner-ports")]
+    fn send_to(to: SocketAddr) {
+        let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let sender = open_socket(&at, ws::SOCK_DGRAM, ws::IPPROTO_UDP).expect("a sender");
+        let dest = RawAddr::of(to);
+        // SAFETY: the bytes and `dest` are live for the call, lengths match.
+        let sent = unsafe { ws::sendto(sender, b"one".as_ptr(), 3, 0, dest.as_ptr(), dest.size()) };
+        assert_eq!(sent, 3);
+        close(sender);
+    }
+
+    /// Whether the session's port's wait over `socket` finds it ready within `timeout_ms`.
+    #[cfg(feature = "owner-ports")]
+    fn session_finds(port: &Port, socket: ws::SOCKET, timeout_ms: u32) -> bool {
+        port.wait_for(timeout_ms, |state| port.ready(state, socket));
+        port.with_state(|state| port.ready(state, socket))
+    }
+
+    /// A socket the set holds answers the set's wait under the owner's key, its datagram read into
+    /// the buffer, and the session's port no longer holds it. CONTROL: the session's port held it
+    /// before. Turned red by a hold that leaves the socket on the session's port
+    /// (`Port::move_socket` left out), whose completion the set's wait never takes.
+    #[cfg(feature = "owner-ports")]
+    #[test]
+    fn a_held_socket_answers_the_sets_wait_and_not_the_sessions() {
+        use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
+        let (port, posted, socket, bound, set) = session_with_a_set();
+        assert!(port.holds(socket), "CONTROL: the session's port holds it");
+        assert!(
+            set.hold(WaitOn::Socket(socket), 41, false),
+            "the set holds it"
+        );
+        assert!(!port.holds(socket));
+        let mut keys = [0usize; 4];
+        // The move marks the socket, so the owner's first read is made at once.
+        assert_eq!(set.wait(&mut keys, 1_000), 1);
+        assert_eq!(keys.first(), Some(&41));
+        let mut buf = [0u8; 16];
+        // SAFETY: `buf` outlives the receive, which is ended before the test ends.
+        assert_eq!(
+            unsafe { posted.read(&mut buf) },
+            Some(Ok(None)),
+            "posted on the set's port"
+        );
+        send_to(bound);
+        assert_eq!(
+            set.wait(&mut keys, 5_000),
+            1,
+            "the set's wait takes the completion"
+        );
+        assert_eq!(keys.first(), Some(&41));
+        // SAFETY: as above.
+        assert_eq!(unsafe { posted.read(&mut buf) }, Some(Ok(Some(3))));
+        assert_eq!(buf.get(..3), Some(&b"one"[..]));
+        assert!(!session_finds(&port, socket, 50), "not the session's");
+        set.let_go(WaitOn::Socket(socket));
+        assert!(posted.end(), "the receive is ended in time");
+        close(socket);
+    }
+
+    /// A receive that completed on the session's port before the move keeps its bytes: the owner's
+    /// first read after the move takes the datagram whole. CONTROL: the datagram was queued and the
+    /// receive posted before the hold. Turned red by a move that ends what stands as a drop does
+    /// (`Cell::end_standing`), which drops the completed receive with its bytes.
+    #[cfg(feature = "owner-ports")]
+    #[test]
+    fn a_receive_that_completed_before_the_move_keeps_its_bytes() {
+        use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
+        let (port, posted, socket, bound, set) = session_with_a_set();
+        let mut buf = [0u8; 16];
+        // SAFETY: `buf` outlives the receive, which is ended before the test ends.
+        assert_eq!(
+            unsafe { posted.read(&mut buf) },
+            Some(Ok(None)),
+            "CONTROL: it stands"
+        );
+        send_to(bound);
+        assert!(session_finds(&port, socket, 5_000), "CONTROL: it completed");
+        assert!(set.hold(WaitOn::Socket(socket), 5, false));
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { posted.read(&mut buf) },
+            Some(Ok(Some(3))),
+            "the completed receive is read after the move"
+        );
+        assert_eq!(buf.get(..3), Some(&b"one"[..]));
+        set.let_go(WaitOn::Socket(socket));
+        assert!(posted.end(), "the receive is ended in time");
+        close(socket);
+    }
+
+    /// A socket let go of answers the session's port again, and the set's wait no longer: the
+    /// datagram after the let-go completes on the session's port. CONTROL: the set held it.
+    /// Turned red by a let-go that leaves the socket on the set's port, where the seat never
+    /// waits.
+    #[cfg(feature = "owner-ports")]
+    #[test]
+    fn a_let_go_socket_answers_the_sessions_wait_again() {
+        use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
+        let (port, posted, socket, bound, set) = session_with_a_set();
+        assert!(set.hold(WaitOn::Socket(socket), 5, false), "CONTROL: held");
+        set.let_go(WaitOn::Socket(socket));
+        assert!(port.holds(socket));
+        let mut buf = [0u8; 16];
+        // SAFETY: `buf` outlives the receive, which is ended before the test ends.
+        assert_eq!(unsafe { posted.read(&mut buf) }, Some(Ok(None)));
+        send_to(bound);
+        assert!(
+            session_finds(&port, socket, 5_000),
+            "the session's port takes it"
+        );
+        let mut keys = [0usize; 4];
+        assert_eq!(set.wait(&mut keys, 50), 0, "not the set's");
+        // SAFETY: as above.
+        assert_eq!(unsafe { posted.read(&mut buf) }, Some(Ok(Some(3))));
+        assert!(posted.end(), "the receive is ended in time");
+        close(socket);
+    }
+
+    /// One set holds the sockets of two sessions, each moved from its own session's port, and lets
+    /// each go back to its own: an owner of the process's pool waits on faces of any session.
+    /// CONTROL: each session's port held its socket. Turned red by a move that takes the set's
+    /// session for the socket's (a set made of one session's port, refusing another's socket), or a
+    /// let-go that sends a socket to a port not its session's.
+    #[cfg(feature = "owner-ports")]
+    #[test]
+    fn one_set_holds_the_sockets_of_two_sessions() {
+        use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
+        let (first, first_posted, first_socket, first_at, set) = session_with_a_set();
+        let (second, second_posted, second_socket, second_at, other) = session_with_a_set();
+        drop(other);
+        assert!(
+            second.holds(second_socket),
+            "CONTROL: the second session's port holds its socket"
+        );
+        assert!(set.hold(WaitOn::Socket(first_socket), 1, false));
+        assert!(
+            set.hold(WaitOn::Socket(second_socket), 2, false),
+            "a socket of another session"
+        );
+        let mut buf = [0u8; 16];
+        let mut other_buf = [0u8; 16];
+        // SAFETY: the buffers outlive the receives, which are ended before the test ends.
+        unsafe {
+            assert_eq!(first_posted.read(&mut buf), Some(Ok(None)));
+            assert_eq!(second_posted.read(&mut other_buf), Some(Ok(None)));
+        }
+        send_to(second_at);
+        let mut keys = [0usize; 4];
+        assert_eq!(set.wait(&mut keys, 5_000), 1, "the set's wait takes it");
+        assert_eq!(keys.first(), Some(&2));
+        set.let_go(WaitOn::Socket(first_socket));
+        set.let_go(WaitOn::Socket(second_socket));
+        assert!(first.holds(first_socket));
+        assert!(
+            second.holds(second_socket),
+            "back on its own session's port"
+        );
+        assert!(!first.holds(second_socket));
+        send_to(first_at);
+        assert!(session_finds(&first, first_socket, 5_000));
+        assert!(first_posted.end(), "the first receive is ended in time");
+        assert!(second_posted.end(), "the second receive is ended in time");
+        close(first_socket);
+        close(second_socket);
+    }
+
+    /// A socket one set took from another stays on the taker's port when the set it left lets go
+    /// of it, as the pool takes a face from a stuck owner: the taker holds it first, the stuck
+    /// owner's set lets go after. CONTROL: the first set held it. Turned red by a let-go that
+    /// moves the socket back to its session's port from wherever it is (`move_socket`'s
+    /// `leaving`), which takes it from the owner that holds it now.
+    #[cfg(feature = "owner-ports")]
+    #[test]
+    fn a_socket_another_set_took_stays_with_the_taker() {
+        use wz_runtime_coop::session_drive::{ReadySet, WaitOn};
+        let (port, posted, socket, bound, stuck) = session_with_a_set();
+        let taker = OwnerSet::made().expect("a second place");
+        assert!(
+            stuck.hold(WaitOn::Socket(socket), 3, false),
+            "CONTROL: held"
+        );
+        assert!(taker.hold(WaitOn::Socket(socket), 4, false), "taken over");
+        stuck.let_go(WaitOn::Socket(socket));
+        assert!(!port.holds(socket));
+        let mut buf = [0u8; 16];
+        // SAFETY: `buf` outlives the receive, which is ended before the test ends.
+        assert_eq!(unsafe { posted.read(&mut buf) }, Some(Ok(None)));
+        send_to(bound);
+        let mut keys = [0usize; 4];
+        assert_eq!(taker.wait(&mut keys, 5_000), 1, "the taker's wait takes it");
+        assert_eq!(keys.first(), Some(&4));
+        assert_eq!(stuck.wait(&mut keys, 50), 0, "not the stuck owner's");
+        assert!(!session_finds(&port, socket, 50), "not the session's");
+        drop(taker);
+        assert!(
+            port.holds(socket),
+            "the taker's drop sends it back to its session's port"
+        );
+        assert!(posted.end(), "the receive is ended in time");
+        close(socket);
+    }
+
+    /// A set's wake ends its own wait at once and answers no key, and not the session's wait.
+    /// Turned red by a wake posted to the session's port, which leaves the set's wait to its
+    /// bound.
+    #[cfg(feature = "owner-ports")]
+    #[test]
+    fn a_sets_wake_ends_its_wait_and_not_the_sessions() {
+        use wz_runtime_coop::session_drive::ReadySet;
+        let (port, posted, socket, _bound, set) = session_with_a_set();
+        set.wake();
+        let mut keys = [0usize; 4];
+        let started = Instant::now();
+        assert_eq!(set.wait(&mut keys, 10_000), 0, "a wake answers no key");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the wake ended it"
+        );
+        port.wait_for(50, |state| port.ready(state, WAKE_KEY));
+        assert!(
+            !port.with_state(|state| port.ready(state, WAKE_KEY)),
+            "the session's wait is not woken"
+        );
+        assert!(posted.end());
+        close(socket);
+    }
+
+    /// A cell of the kept ones for each socket taken, none past them, each back spare as its
+    /// socket's value goes, and those past what the sessions keep freed as they come back; the
+    /// sockets of kept cells take the room kept for them among the handles. Turned red by a take
+    /// that makes a cell where one is kept, a kept socket that grows the table, a give-back that
+    /// drops a cell still kept or keeps one past what is kept, or one that writes a cell held
+    /// elsewhere.
+    #[test]
+    fn kept_cells_are_taken_given_back_and_freed_past_what_is_kept() {
+        let mut sockets = Sockets::new();
+        sockets.keep(2);
+        assert_eq!((sockets.made, sockets.spare.len(), sockets.owed), (2, 2, 2));
+        let room = sockets.by_handle.capacity();
+        assert!(room >= 2, "room among the handles for each kept cell");
+        assert!(sockets.spare.capacity() >= 2);
+        let fresh = |socket: usize| Cell::new(socket, ws::IPPROTO_TCP, None, false);
+        let Ok(first) = sockets.take(fresh(11)) else {
+            panic!("a kept cell");
+        };
+        assert!(first.kept);
+        assert_eq!(first.socket, 11);
+        sockets.insert(11, Arc::clone(&first));
+        let Ok(second) = sockets.take(fresh(7)) else {
+            panic!("the second kept cell");
+        };
+        sockets.insert(7, Arc::clone(&second));
+        assert!(sockets.take(fresh(9)).is_err(), "none past what is kept");
+        assert_eq!(sockets.by_handle.capacity(), room, "the table did not grow");
+        assert_eq!(sockets.owed, 0);
+        let handles: Vec<usize> = sockets
+            .by_handle
+            .iter()
+            .map(|(handle, _)| *handle)
+            .collect();
+        assert_eq!(handles, [7, 11], "in the order of the handles");
+        assert!(sockets
+            .find(11)
+            .is_some_and(|cell| Arc::ptr_eq(cell, &first)));
+        assert!(sockets.find(9).is_none());
+
+        sockets.remove(11);
+        sockets.give_back(first);
+        assert_eq!((sockets.made, sockets.spare.len(), sockets.owed), (2, 1, 1));
+        assert!(
+            sockets
+                .spare
+                .first()
+                .is_some_and(|cell| cell.kept && cell.port.get().is_none()),
+            "spare again, cleared"
+        );
+
+        sockets.remove(7);
+        let elsewhere = Arc::clone(&second);
+        sockets.give_back(second);
+        assert_eq!(
+            sockets.spare.len(),
+            1,
+            "a cell held elsewhere is not given back"
+        );
+        sockets.lose();
+        drop(elsewhere);
+
+        sockets.keep_fewer(2);
+        assert_eq!((sockets.made, sockets.spare.len(), sockets.owed), (0, 0, 0));
+    }
+
+    /// A socket made while no cell is kept takes one of the heap, and its own room among the
+    /// handles, past the room kept for the kept cells out. Turned red by an insert that takes the
+    /// room owed to a kept cell.
+    #[test]
+    fn a_socket_with_no_kept_cell_takes_room_of_its_own() {
+        let mut sockets = Sockets::new();
+        sockets.keep(1);
+        sockets.insert(3, Arc::new(Cell::new(3, ws::IPPROTO_UDP, None, false)));
+        assert_eq!(sockets.owed, 1, "the kept cell's room is still owed");
+        assert!(sockets.by_handle.capacity() >= sockets.by_handle.len() + sockets.owed);
+        sockets.remove(3);
+        assert_eq!(sockets.owed, 1);
+        sockets.keep_fewer(1);
+        assert_eq!((sockets.made, sockets.owed), (0, 0));
     }
 }

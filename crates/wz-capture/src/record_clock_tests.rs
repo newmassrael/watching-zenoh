@@ -1254,3 +1254,169 @@ fn rows_behind_a_hole_are_in_capture_order_and_their_instants_agree_with_it() {
     assert_eq!(packets.len(), 19);
     assert!(packets.windows(2).all(|w| w[0] < w[1]), "{packets:?}");
 }
+
+/// A TLS record: content type, legacy version, big-endian length.
+fn tls_record(content_type: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = alloc::vec![content_type, 0x03, 0x03];
+    out.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// A ClientHello well formed enough for the recogniser that settles a flow as
+/// TLS.
+fn client_hello() -> Vec<u8> {
+    let mut body = alloc::vec![0x03u8, 0x03];
+    body.extend_from_slice(&[7u8; 32]);
+    body.resize(0x30, 0);
+    let mut handshake = alloc::vec![0x01u8, 0x00, 0x00, body.len() as u8];
+    handshake.extend_from_slice(&body);
+    tls_record(0x16, &handshake)
+}
+
+/// One RFC6455 BINARY frame carrying `payload`, masked with `key` as a
+/// client's is, or bare as a server's is.
+fn ws_binary(payload: &[u8], key: Option<[u8; 4]>) -> Vec<u8> {
+    let mut out = alloc::vec![0x82u8];
+    match key {
+        Some(key) => {
+            out.push(0x80 | payload.len() as u8);
+            out.extend_from_slice(&key);
+            out.extend(payload.iter().enumerate().map(|(i, b)| b ^ key[i & 3]));
+        }
+        None => {
+            out.push(payload.len() as u8);
+            out.extend_from_slice(payload);
+        }
+    }
+    out
+}
+
+/// THE SETTLED INSTANT waits on a unit still arriving: its first byte came in
+/// packet 0, so no message decoded later can be stamped earlier than packet 0,
+/// whatever arrived since. Once the unit completes nothing is in progress and
+/// the instant is the latest packet's.
+#[test]
+fn the_settled_instant_waits_on_a_unit_still_arriving_and_moves_on_when_it_completes() {
+    let units = units(2);
+    let (head, tail) = units[1].split_at(3);
+    let mut wire = Wire::new();
+    wire.send(&units[0]); // packet 0: one whole unit
+    assert_eq!(wire.d.settled_ns(), Some(at(0)), "nothing in progress");
+    wire.send(head); // packet 1: the first byte of unit 1
+    wire.reply(&framed_keepalive()); // packet 2, the other direction, whole
+    assert_eq!(
+        wire.d.settled_ns(),
+        Some(at(1)),
+        "unit 1 began in packet 1 and has not completed"
+    );
+    wire.send(tail); // packet 3: unit 1 completes
+    assert_eq!(wire.d.settled_ns(), Some(at(3)), "nothing in progress");
+    let stamps: Vec<Option<u64>> = wire.d.flows()[0]
+        .frames()
+        .iter()
+        .map(|f| f.observed_at_ns)
+        .collect();
+    assert_eq!(
+        stamps,
+        [Some(at(0)), Some(at(2)), Some(at(1))],
+        "the unit decoded after the reading carries the instant that was read"
+    );
+}
+
+/// A segment held ahead of a hole holds the settled instant at its OWN
+/// packet: a message read out of it when the hole fills is stamped by the
+/// packet that carried it, which is earlier than the one that filled the hole.
+#[test]
+fn a_segment_held_ahead_of_a_hole_holds_the_settled_instant_at_its_own_packet() {
+    let units = units(3);
+    let mut wire = Wire::new();
+    wire.send(&units[0]); // packet 0
+    let hole = wire.seq();
+    wire.put(hole + units[1].len() as u32, &units[2], false, true); // packet 1: held
+    wire.reply(&framed_keepalive()); // packet 2
+    assert_eq!(
+        wire.d.settled_ns(),
+        Some(at(1)),
+        "unit 2 waits ahead of the hole with packet 1's instant"
+    );
+    wire.put(hole, &units[1], false, true); // packet 3 fills the hole
+    wire.skip(units[1].len() + units[2].len());
+    assert_eq!(wire.d.settled_ns(), Some(at(3)), "nothing in progress");
+    let unit_two = wire.d.flows()[0]
+        .frames()
+        .iter()
+        .filter(|f| f.direction == Direction::A)
+        .find(|f| sn_of(f) == 2)
+        .expect("unit 2 was read when the hole filled")
+        .observed_at_ns;
+    assert_eq!(unit_two, Some(at(1)));
+}
+
+/// Bytes a flow holds while it cannot yet tell what it is are still to be read,
+/// so they hold the settled instant at the packet of the first of them.
+#[test]
+fn bytes_held_while_the_flow_is_undecided_hold_the_settled_instant() {
+    let mut wire = Wire::new();
+    wire.send(b"GE"); // packet 0: the start of an HTTP upgrade
+    wire.send(b"T"); // packet 1: still one
+    assert!(matches!(
+        wire.d.flows()[0].framing(),
+        crate::Framing::Undecided
+    ));
+    assert_eq!(wire.d.settled_ns(), Some(at(0)));
+}
+
+/// A WebSocket message whose frame is still arriving holds the settled instant
+/// at the packet of the frame's first byte, which is the instant the message is
+/// stamped with when it completes.
+#[test]
+fn a_websocket_message_still_arriving_holds_the_settled_instant() {
+    let client_open = b"GET / HTTP/1.1\r\nHost: h\r\nUpgrade: websocket\r\n\r\n";
+    let server_open = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n";
+    let keepalive = [wz_session_core::wire_const::T_MID_KEEP_ALIVE];
+    let message = ws_binary(&keepalive, None);
+    let mut wire = Wire::new();
+    wire.send(client_open); // packet 0
+    wire.reply(server_open); // packet 1
+    wire.reply(&message[..2]); // packet 2: the frame's header only
+    wire.send(&ws_binary(&keepalive, Some([0x37, 0xFA, 0x21, 0x3D]))); // packet 3
+    assert!(wire.d.flows()[0].framing().is_websocket());
+    assert_eq!(wire.d.settled_ns(), Some(at(2)));
+    wire.reply(&message[2..]); // packet 4: the message completes
+    assert_eq!(wire.d.settled_ns(), Some(at(4)));
+    let server: Vec<Option<u64>> = wire.d.flows()[0]
+        .frames()
+        .iter()
+        .filter(|f| f.direction == Direction::B)
+        .map(|f| f.observed_at_ns)
+        .collect();
+    assert_eq!(server, [Some(at(2))]);
+}
+
+/// A TLS record still arriving holds the settled instant at the packet of its
+/// first byte; a complete one does not.
+#[test]
+fn a_tls_record_still_arriving_holds_the_settled_instant() {
+    let record = tls_record(0x17, &[0x5A; 24]);
+    let mut wire = Wire::new();
+    wire.send(&client_hello()); // packet 0
+    wire.send(&record[..7]); // packet 1: a record begun
+    wire.reply(&record); // packet 2: a whole record the other way
+    assert!(wire.d.flows()[0].framing().is_encrypted());
+    assert_eq!(wire.d.settled_ns(), Some(at(1)));
+    wire.send(&record[7..]); // packet 3: the record completes
+    assert_eq!(wire.d.settled_ns(), Some(at(3)));
+}
+
+/// No instant is settled until a packet carries one: a packet with none moves
+/// nothing, and the first that has one is the answer.
+#[test]
+fn no_instant_is_settled_before_a_packet_carries_one() {
+    let mut wire = Wire::new();
+    assert_eq!(wire.d.settled_ns(), None, "no packet");
+    wire.send_untimed(&framed_keepalive()); // packet 0, no instant
+    assert_eq!(wire.d.settled_ns(), None, "a packet with no instant");
+    wire.send(&framed_keepalive()); // packet 1
+    assert_eq!(wire.d.settled_ns(), Some(at(1)));
+}

@@ -40,9 +40,13 @@
 //! engine copies a remainder: the tokio engine's writer keeps its own offset.
 //!
 //! The remainder is the stream's send buffer, so the stream's room is the room left in it: a
-//! frame has room while the remainder leaves room for the largest frame within the bound, whether
-//! or not the program takes bytes this moment, as a socket is writable while its send buffer has
-//! room ([`AppLinkTable::poll_stream_room`](wz_session_core::app_link_table::AppLinkTable::poll_stream_room)).
+//! frame has room while the remainder leaves room for one frame of the link's within the bound,
+//! whether or not the program takes bytes this moment, as a socket is writable while its send
+//! buffer has room ([`AppLinkTable::poll_stream_room`](wz_session_core::app_link_table::AppLinkTable::poll_stream_room)).
+//! A frame is the most one frame of the session's negotiated batch takes, which the link tells
+//! the stream once the session is established ([`StreamSocket::set_send_low_water`]), and the
+//! largest a stream carries before; a sender that waits for room from outside the link's loop
+//! ([`AppWaits`]) waits for the same room.
 //! A message that may be dropped is dropped only once that room is gone for its wait, and a
 //! blocking one waits only then, as zenoh drops and waits only on a queue that is full.
 //!
@@ -71,8 +75,8 @@ use core::marker::PhantomData;
 use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 use wz_session_core::app_link_table::{
-    AcceptRead, AppLinkKind, DatagramRead, InboundRefusal, LinkHandle, LinkInterest, OpenProgress,
-    SendGate, SendStep, StreamRead, DATAGRAM_MAX,
+    AcceptRead, AppLinkKind, DatagramFacts, DatagramRead, InboundRefusal, LinkHandle, LinkInterest,
+    OpenProgress, SendGate, SendStep, StreamRead, DATAGRAM_MAX,
 };
 use wz_session_core::app_transport::{AppTransport, SessionTransport};
 use wz_session_core::byte_cells::{ByteBuf, CellFlag};
@@ -105,10 +109,6 @@ use wz_session_core::transport_refusal::LinkOpenError;
 /// The longest an open waits for the program to report the link up, in milliseconds: the
 /// connect timeout of a zenoh-pico session, which this engine's dial is held to as a whole.
 const OPEN_WAIT_MS: u64 = 10_000;
-
-/// The most a stream link writes in one frame: a batch of the largest length its prefix states,
-/// with the prefix. A stream has room while what it holds for the program leaves room for one.
-const FRAME_MAX: usize = STREAM_RX_CAPACITY;
 
 /// Why a call on a link over the program's transport failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -769,20 +769,18 @@ impl Held {
         )
     }
 
-    /// Wait up to `timeout_ms` for a stream's room for a frame ([`FRAME_MAX`]), offering what is
-    /// held on the way: `true` once the table answers that the remainder leaves room for one within
-    /// the link's bound, or the link has ended, which the send that follows reports.
+    /// Wait up to `timeout_ms` for a stream's room for a frame of its link's ([`until_room`]),
+    /// offering what is held on the way.
     fn wait_room(&self, timeout_ms: u64) -> bool {
-        let mut room = false;
-        let timeout_ms = looked(&self.transport, timeout_ms);
-        self.waits.wait_while(timeout_ms, |waker| {
-            let _ = self.flush();
-            room = self
-                .transport
-                .with(|table| table.poll_stream_room(self.handle, FRAME_MAX, waker));
-            !room
-        });
-        room
+        until_room(
+            &self.transport,
+            self.handle,
+            &self.waits,
+            timeout_ms,
+            || {
+                let _ = self.flush();
+            },
+        )
     }
 
     /// The error a call fails with on a link the program's transport no longer carries: the cause
@@ -837,6 +835,27 @@ fn until_writable(
         !writable
     });
     writable
+}
+
+/// Wait up to `timeout_ms` for room on `handle` for a frame of its link's, calling `offer` before
+/// each look: `true` once the table answers that what the link holds leaves room for one within
+/// its bound (`AppLinkTable::poll_stream_room`), a link that is not a stream once it is writable,
+/// or once the link has ended, which the send that follows reports.
+fn until_room(
+    transport: &AppTransport,
+    handle: LinkHandle,
+    waits: &wait::Waits,
+    timeout_ms: u64,
+    mut offer: impl FnMut(),
+) -> bool {
+    let mut room = false;
+    let timeout_ms = looked(transport, timeout_ms);
+    waits.wait_while(timeout_ms, |waker| {
+        offer();
+        room = transport.with(|table| table.poll_stream_room(handle, waker));
+        !room
+    });
+    room
 }
 
 /// The waits of the links of one program's transport ([`LinkWaits`]): the transport, and its one
@@ -918,11 +937,13 @@ impl LinkWaits for AppWaits {
         });
     }
 
+    // The room a sender outside the link's loop waits for is the room the link's own write asks
+    // for (`Held::wait_room`): a frame behind what the link holds, not an empty remainder.
     fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
         let WaitOn::AppLink(handle) = on else {
             return true;
         };
-        until_writable(
+        until_room(
             &self.transport,
             handle,
             &self.wake,
@@ -1003,6 +1024,15 @@ impl StreamSocket for AppStreamSocket {
     fn wait_writable(&self, timeout_us: u64) -> (bool, u64) {
         let room = self.held.wait_room(timeout_us.div_ceil(1_000));
         (room, if room { 0 } else { timeout_us })
+    }
+
+    // The mark is kept in the link's row, beside the bound it is judged against, so a sender that
+    // waits for room from outside the link's loop (`AppWaits`) reads it too.
+    fn set_send_low_water(&self, bytes: usize) {
+        let handle = self.held.handle;
+        self.held
+            .transport
+            .with(|table| table.set_send_low_water(handle, bytes));
     }
 
     fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, AppLinkError> {
@@ -2067,16 +2097,40 @@ where
         self.group_rx = groups;
     }
 
+    // The table hands each group link the datagrams sent to its group alone where the program
+    // hands each group datagram's destination (`AppLinkTable::received_meta`).
+    fn tells_groups_apart(&self) -> bool {
+        self.transport
+            .transport
+            .datagram_facts()
+            .contains(DatagramFacts::DESTINATION)
+    }
+
     // A group the program joins names the interface it is joined on, as a listen on a group's
     // address that names none is a datagram listen (`kind_for_locator`).
     fn open_group(
         &self,
         endpoint: &str,
         group: &GroupLocator,
+        options: crate::group_transport::GroupOptions,
     ) -> Result<AppGroupTransport, LinkOpenError> {
         let Some(udp) = group.udp().filter(|udp| udp.iface().is_some()) else {
             return Err(LinkOpenError::Unsupported);
         };
+        // The program's stack owns the group's sockets: a loopback the session states of the
+        // group is a choice no call of the transport carries, so the group is not joined without it.
+        if options.loopback.is_some() {
+            return Err(LinkOpenError::Unsupported);
+        }
+        // A destination tells apart groups that share a port, but not one group joined on two
+        // interfaces: that takes the interface each datagram arrived on as well.
+        let facts = self.transport.transport.datagram_facts();
+        if facts.contains(DatagramFacts::DESTINATION)
+            && !facts.contains(DatagramFacts::INTERFACE)
+            && self.joined.joined_on_another_interface(udp)
+        {
+            return Err(LinkOpenError::GroupPortShared);
+        }
         let first = self
             .joined
             .port_of(udp, self.tells_groups_apart())?
@@ -2486,7 +2540,7 @@ mod tests {
         let (script, over) = transport();
         *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
         let stream = AppStreamDial {
-            transport: session(&over, 2 * FRAME_MAX),
+            transport: session(&over, 2 * wz_session_core::app_link_table::STREAM_FRAME_MAX),
             waits: AppWaits::new(Arc::clone(&over)),
             open_bound: None,
         }
@@ -2508,6 +2562,55 @@ mod tests {
         let mut buf = [0u8; 4];
         assert_eq!(stream.try_read(&mut buf), Ok(None));
         assert_eq!(script.sent.lock().unwrap().as_slice(), b"abcdef");
+    }
+
+    /// A stream told the frame of its session's batch has room for one behind what it holds while
+    /// its bound leaves room for it, where the largest frame a stream carries finds none, and a
+    /// sender that waits for room from outside the link's loop finds the same room. The CONTROL
+    /// is the stream before it is told, under the same bound and with the same bytes held, which
+    /// has none either way. Turned red by a room asked for the largest frame after the link told
+    /// its own, or a wait from outside that asks for an empty remainder.
+    #[test]
+    fn a_stream_has_room_for_a_frame_of_the_batch_its_link_states() {
+        const BATCH: usize = 1024;
+        let (script, over) = transport();
+        *script.answers.lock().unwrap() = vec![ProgramSend::WouldBlock];
+        let waits = AppWaits::new(Arc::clone(&over));
+        let stream = AppStreamDial {
+            transport: session(&over, 4 * BATCH),
+            waits: waits.clone(),
+            open_bound: None,
+        }
+        .dial(PEER)
+        .unwrap();
+        let outside = WaitOn::AppLink(stream.held.handle);
+        assert_eq!(stream.write(&[0x5a; BATCH]), Ok(BATCH), "held, not failed");
+        assert_eq!(
+            stream.wait_writable(0),
+            (false, 0),
+            "CONTROL: no room behind what is held for the largest frame"
+        );
+        assert!(!waits.wait_room(outside, 0), "CONTROL: nor from outside");
+        stream.set_send_low_water(BATCH);
+        assert_eq!(
+            stream.wait_writable(0),
+            (true, 0),
+            "room for a frame of the batch"
+        );
+        assert!(waits.wait_room(outside, 0), "and from outside");
+        assert_eq!(stream.write(&[0x5a; 2 * BATCH]), Ok(2 * BATCH));
+        assert_eq!(
+            stream.wait_writable(0),
+            (true, 0),
+            "three held, room for the fourth"
+        );
+        assert_eq!(stream.write(&[0x5a; 1]), Ok(1));
+        assert_eq!(
+            stream.wait_writable(0),
+            (false, 0),
+            "no room for a whole frame more"
+        );
+        assert!(!waits.wait_room(outside, 0), "nor from outside");
     }
 
     /// A write past the room the link's bound leaves takes what fits and no more, and the link
@@ -3390,13 +3493,21 @@ mod tests {
         links.lend_groups(Some(groups));
         let group = group_of(GROUP);
         let mut first = links
-            .open_group(GROUP, &group)
+            .open_group(
+                GROUP,
+                &group,
+                crate::group_transport::GroupOptions::default(),
+            )
             .expect("a group in the table's buffer");
         assert!(first.lends_until_next_receive());
         assert_eq!(groups.in_use(), 1, "the group took the table's buffer");
         assert!(
             matches!(
-                links.open_group(GROUP, &group),
+                links.open_group(
+                    GROUP,
+                    &group,
+                    crate::group_transport::GroupOptions::default()
+                ),
                 Err(LinkOpenError::Exhausted)
             ),
             "a second group finds the table held"
@@ -3411,6 +3522,47 @@ mod tests {
         assert_eq!(groups.in_use(), 0, "the table has its buffer again");
     }
 
+    /// Links tell groups apart where their transport states each group datagram's destination:
+    /// a group on another group's port is joined then and refused without; one group on two
+    /// interfaces takes the interface too, and a group on a port of its own is joined either way.
+    /// Turned red by a fact not read, or one group on two interfaces left to its destination.
+    #[test]
+    fn the_links_tell_groups_apart_by_the_facts_their_transport_states() {
+        use crate::group_transport::GroupOptions;
+        const FIRST: &str = "udp/239.7.7.1:7447#iface=lan7";
+        let join = |facts: u32, second: &str| {
+            let (_script, transport) = transport();
+            let facts = DatagramFacts::from_bits(facts).expect("facts this build reads");
+            transport.with(|table| table.state_datagram_facts(facts));
+            let links = AppLinks::new(session(&transport, 64));
+            let apart = links.tells_groups_apart();
+            let _first = links
+                .open_group(FIRST, &group_of(FIRST), GroupOptions::default())
+                .expect("the first group");
+            let second = links
+                .open_group(second, &group_of(second), GroupOptions::default())
+                .map(drop);
+            (apart, second)
+        };
+        let beside = "udp/239.7.7.2:7447#iface=lan7";
+        let other_iface = "udp/239.7.7.1:7447#iface=lan8";
+        let own_port = "udp/239.7.7.3:7448#iface=lan7";
+        let shared = Err(LinkOpenError::GroupPortShared);
+        assert_eq!(join(0, beside), (false, shared));
+        assert_eq!(join(1, beside), (true, Ok(())));
+        assert_eq!(
+            join(1, other_iface),
+            (true, shared),
+            "the interface is not told"
+        );
+        assert_eq!(join(3, other_iface), (true, Ok(())));
+        assert_eq!(
+            join(0, own_port),
+            (false, Ok(())),
+            "CONTROL: a port of its own"
+        );
+    }
+
     #[test]
     fn the_links_join_a_group_through_the_program_and_refuse_what_names_none() {
         let (script, transport) = transport();
@@ -3419,13 +3571,31 @@ mod tests {
         // group the program joins: refused, with nothing asked of the program.
         let unpinned = "udp/239.7.7.7:7447";
         assert!(matches!(
-            links.open_group(unpinned, &group_of(unpinned)),
+            links.open_group(
+                unpinned,
+                &group_of(unpinned),
+                crate::group_transport::GroupOptions::default()
+            ),
             Err(LinkOpenError::Unsupported)
         ));
         assert!(script.opens.lock().unwrap().is_empty());
         let pinned = "udp/239.7.7.7:7447#iface=lan7";
+        // A loopback stated of the group is a choice no call of the program's transport carries:
+        // refused, with nothing asked of the program.
+        let stated = crate::group_transport::GroupOptions {
+            loopback: Some(wz_session_core::policy::MulticastLoopback::Off),
+        };
+        assert!(matches!(
+            links.open_group(pinned, &group_of(pinned), stated),
+            Err(LinkOpenError::Unsupported)
+        ));
+        assert!(script.opens.lock().unwrap().is_empty());
         let mut group = links
-            .open_group(pinned, &group_of(pinned))
+            .open_group(
+                pinned,
+                &group_of(pinned),
+                crate::group_transport::GroupOptions::default(),
+            )
             .expect("a group the program joins");
         let (handle, kind, locator) = script.opens.lock().unwrap()[0].clone();
         assert_eq!(
@@ -3597,6 +3767,7 @@ mod tests {
                     .open_group(
                         "udp/239.7.7.7:7447#iface=lan7",
                         &group_of("udp/239.7.7.7:7447#iface=lan7"),
+                        crate::group_transport::GroupOptions::default(),
                     )
                     .is_err()
             };
@@ -4652,7 +4823,11 @@ mod tests {
         let endpoint = "udp/239.7.7.7:7447#iface=lan7";
         let (_, unbound) = transport();
         let mut joined = AppLinks::new(session(&unbound, 64))
-            .open_group(endpoint, &group_of(endpoint))
+            .open_group(
+                endpoint,
+                &group_of(endpoint),
+                crate::group_transport::GroupOptions::default(),
+            )
             .expect("CONTROL: a group joined at once");
         assert_eq!(
             joined.split_receive().map(|receive| receive.opening()),
@@ -4670,7 +4845,11 @@ mod tests {
             script.opens.lock().unwrap().clear();
             *script.open_answer.lock().unwrap() = Some(ProgramOpen::Pending);
             let mut group = links
-                .open_group(endpoint, &group_of(endpoint))
+                .open_group(
+                    endpoint,
+                    &group_of(endpoint),
+                    crate::group_transport::GroupOptions::default(),
+                )
                 .expect("a join under way is not refused");
             let receive = group.split_receive().expect("the group's receive");
             assert_eq!(receive.opening(), GroupOpen::UnderWay, "{report:?}");

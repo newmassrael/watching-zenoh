@@ -1,7 +1,7 @@
 # Gossip in the rows a session's open reserved
 
-Status: design, 2026-12-07, ruled on the same day (section 8). Not built. The readings of
-section 1 are committed and red.
+Status: built, 2026-12-07, ruled on the same day (section 8). Steps 1 to 4 landed; step 5 is
+written (section 6).
 
 ## 1. What is read
 
@@ -78,7 +78,7 @@ Single hop (the default, `scouting/gossip/multihop` off):
   node's own entry to that node, and only the entries of direct neighbours
   (`build_reflood_for`, `gossip_reflood_admits`).
 - A node that is new or updated, is not held by a face, advertised a locator and whose role the
-  policy admits is named to dial (`GossipCore::received`).
+  policy admits is named to dial (`GossipTable::received`).
 
 Multihop (`scouting/gossip/multihop` on) takes the other ingest (`process_linkstates`): links
 ride every entry, the entries of every node are passed on, a destination a link names and the
@@ -100,7 +100,7 @@ table takes the growth as a type, as `MulticastDispatcher` does.
 
 ### 4.2 The table
 
-In `wz-router-core`, beside `GossipCore`, with no I/O and no lock, as the core is.
+In `wz-router-core` (`gossip/rows.rs`), with no I/O, no lock and no `std`.
 
 - Node rows, the first the session's own: zid, role, sequence number, the sequence number that
   last set its links, the gateway bit, its locators in locator rows of `LocatorText`
@@ -143,7 +143,7 @@ In `wz-router-core`, beside `GossipCore`, with no I/O and no lock, as the core i
   reader at a time; once it is done, what was owed meanwhile moves to the span's start
   (`begin_carry`, `end_carry` of `crates/wz-capi-coop/src/engine/gossip/held.rs`).
 - Named to dial: a record of the same owed span, the node's zid and the locators it had when
-  it was named, in the order the core names them. Not a node row: a later list of the same
+  it was named, in the order the table names them. Not a node row: a later list of the same
   turn may let the row go, and the dial is of the node that was named.
   The dial reads those locators and dials the first the session begins a dial to
   (`dial_named`), as now.
@@ -175,7 +175,7 @@ nothing is cut short.
 | a locator past a node's locator rows | skipped whole, the rest kept | locators refused | a node is dialled at the first of its locators a dial begins to, so the first kept are the ones read |
 | a locator longer than a locator row | skipped whole, the rest kept | locators refused | `MAX_LOCATOR_LEN`'s own rule: skipped, never cut short |
 | a number of the far end past the face's rows | the entry is dropped | entries refused | as an entry with an unresolvable number is |
-| a list longer than the owed span, or the span full | not sent | lists unsent | the core's rule already: a node that cannot be told rather than one that is lied to (`GossipCore::built`) |
+| a list longer than the owed span, or the span full | not sent | lists unsent | a node that cannot be told rather than one that is lied to; the growing store's bytes grow instead |
 | a node named to dial, the span full | not dialled | dials unsent | the node is named again by the next list that changes it, and a dial cut short would be to nowhere |
 
 The counts are read as the answers to Scouts are (`ScoutAnswerCounts`,
@@ -204,21 +204,24 @@ What multihop changes in the table is the graph's link-state ingest and flood, e
   an updated one by its links, and to the face the list came on only the new.
 - Every node's locators ride its entries.
 
-The nodes one entry introduces take rows in the order the entry lists its links; the graph
-takes them in the order of its hash map, so the two number them differently and agree on the
-nodes. The multihop half of the test of 4.7 reads each number as the node it stands for.
+The nodes one entry introduces take rows in the order the entry lists its links, in both
+stores (4.7).
 
-### 4.7 The growing form moves last
+### 4.7 One body, two stores
 
-Until step 5, `grow-with-peers` keeps `GossipCore` over `LinkstateNetwork`. Two bodies of the
-same rules stand between those steps, which is the drift two engines are: the table is held to
-the core by a test
-that drives both with the same events (faces up and down, lists read, in the orders the
-existing meshes of `crates/wz-router-core/src/gossip.rs` and
-`crates/wz-capi-coop/src/engine/gossip.rs` use, and seeded ones) and compares what each
-answers, list bytes and nodes named. Step 5 ends the second body and is part of this change.
+Step 5 puts the growing form on the same table: the store of `grow-with-peers`
+(`GrowingGossipStore`) holds the same rows in vectors and owes into bytes that grow to hold
+every record (`Owed::growing`), so no list is unsent for want of room. Both stores number rows
+alike (the row freed last first, else the first fresh one, else a row added past the last), so
+the same events give the same records, byte for byte. A test drives the table over the fixed
+store and over the growing one with the same events (faces up and down, lists read, in seeded
+meshes of peers and a router, single hop and multihop, and a gateway that hears the session's
+links) and compares what each owes, list bytes and nodes named, and the rows each keeps once a
+link goes down (`gossip/rows.rs`, `the_growing_store_answers_what_the_fixed_store_answers_*`).
+It took the place of the test that held the table to the graph's body of the rules while the
+two stood.
 
-Where the two bodies differ on purpose, the test does not drive them:
+Where the table differs from the graph on purpose:
 
 - A node let go of forgets the sequence number that last set its links; the graph keeps it by
   zid, so a node that comes back is held to a number of a node that left.
@@ -226,12 +229,9 @@ Where the two bodies differ on purpose, the test does not drive them:
   resolves an entry before the restatement to the earlier one.
 - A node a list changes twice is passed on and named to dial once for each of new and updated;
   the graph lists it as often as it changed.
-- None of the three is driven by the test: a list the core writes names each node once, and a
-  node of the test never starts again, so its sequence number never goes back. Each needs a
-  list the core does not write or a node that restarts.
-
-The test compares each entry field by field, the links as a set: the graph writes a node's
-links in the order of its hash map, the table in the order of its rows.
+- The nodes one entry introduces take rows in the order the entry lists its links; the graph
+  takes them in the order of its hash map, and writes a node's links in that order, the table
+  in the order of its rows.
 
 ## 5. Sizing
 
@@ -266,13 +266,14 @@ that feature or one it turns on, so their target is no byte.
 4. Cooperative engine: `SessionGossip` over the table where `PeerGrowth` is fixed; the span in
    the plan; the two limits; the counts. The two readings of section 1 turn green here, and the
    program's leg with them. Steps 3 and 4 land as one (section 4.6).
-5. The growing form on the same table, the `Gossip` object's arms taken out of
-   `LinkstateNetwork`, the test of 4.7 retired with the body it compared against. The router's
-   regions keep `LinkstateNetwork` as their `Network`; the tokio engine's gossip plane is the
-   other holder of `GossipCore` while it stands (`docs/design/tokio-engine-exit.md`) and moves
-   with it.
+5. The growing form on the same table: the cooperative engine's session gossip of
+   `grow-with-peers` and the tokio engine's gossip plane each hold the table over the growing
+   store, and the graph's body of the session's rules (`GossipCore`) is gone with the test that
+   held the table to it, which the test of 4.7 replaces. `LinkstateNetwork` keeps its `Gossip`
+   arms: the router's north peer hat runs the pin's `Gossip` object of `hat/peer` in its own
+   graph (`router_forward`), as upstream's peer hat holds it beside the routing graph.
 
-Each step is a tip of its own, in that order. Steps 1 to 4 are written; step 5 is open.
+Each step is a tip of its own, in that order. Steps 1 to 5 are written.
 
 ## 7. What this leaves
 
@@ -292,4 +293,6 @@ Each step is a tip of its own, in that order. Steps 1 to 4 are written; step 5 i
 3. The two limits, 16 nodes and 4 locators a node. What is past either is a count a reader
    finds, never a silent drop (section 4.5). The sizes of section 5 are estimates until the
    landing of steps 3 and 4 measures the reservation.
-4. Step 5 is part of this change: two bodies of the rules are not left standing.
+4. Step 5 is part of this change: two bodies of the session's rules are not left standing. The
+   router's north peer hat keeps the `Gossip` arms of its graph, as upstream's `hat/peer` does:
+   that graph is the router's, read by its routes.

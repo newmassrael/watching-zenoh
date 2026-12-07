@@ -68,8 +68,8 @@ Every one of them is built on it, so it is built on none of them:
 
 ## The extension layer of the pico C ABI
 
-The doors of the additional features (end-to-end protection, reception
-supervision, instance keys, the replay cache, the message catalog) are modules of
+The doors of the additional features (end-to-end protection, instance keys, the
+replay cache, the message catalog) are modules of
 `crates/wz-capi-pico/src`, listed in `EXTENSION_DOORS`, layered over the pico
 ABI's core in the same crate. They are to be buildable as a library of their own
 that links the core through C, so a door may name the core only as that library
@@ -301,7 +301,6 @@ EXTENSION_DOORS: frozenset[str] = frozenset(
         "e2e",
         "e2e_sender",
         "e2e_receiver",
-        "stream_supervision",
         "instance_key",
         "replay_publisher",
         "replay_subscriber",
@@ -325,8 +324,10 @@ EXTENSION_INTERFACE = "ext_interface"
 # `Send`, the writer of a struct the program sized (`sized`, with its test of a short struct), the
 # reader of one (`sized_in`, with its test of the size rule), the one writer of an options
 # struct's defaults with the row a door hands it and the macro that names a row's field
-# (`option_defaults`), and the test that a sized struct's defaults stop at its size
-# (`sized_options`, whose file also gives a row the program's size).
+# (`option_defaults`), the test that a sized struct's defaults stop at its size
+# (`sized_options`, whose file also gives a row the program's size), the runtime's rows and the
+# program's time base held as a clock, each read through the interface (`door_reads`), and a
+# judge's verdict as C reads it with its writer (`e2e_verdict`).
 # Each library compiles them for itself (`wz-capi-pico-ext`'s crate root names their files);
 # `ffi`'s other items (the in-callback mark, the closures' release latches) are the core's state,
 # which the interface carries.
@@ -336,6 +337,10 @@ BOUNDARY_TOOLKIT: dict[str, frozenset[str]] = {
     "sized_in": frozenset({"SizedIn", "read_in", "the_size_rule_holds"}),
     "option_defaults": frozenset({"Defaults", "preset", "write_defaults"}),
     "sized_options": frozenset({"the_default_writes_no_further_than_its_size"}),
+    "door_reads": frozenset({"Clock", "TimeBaseLoan", "runtime_facts"}),
+    "e2e_verdict": frozenset(
+        {"to_c", "zext_e2e_verdict_t", "ZEXT_E2E_FIRST", "ZEXT_E2E_INTEGRITY"}
+    ),
 }
 # Re-exports of `alloc` for a build without `std`.
 TOOLKIT_MODULES = frozenset({"prelude"})
@@ -359,6 +364,8 @@ SESSION_CORE_LIBRARY = frozenset(
         "replay_subscriber",
         "session_zid",
         "stream_supervisor",
+        # The macro that builds a sentence of its pieces (`text_out`), exported at the crate's root.
+        "sentence",
     }
 )
 # The build limits of the additional features themselves; any other limit is the core's, which

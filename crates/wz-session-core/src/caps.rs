@@ -617,6 +617,10 @@ pub const MAX_RAWETH_ENDPOINT_LEN: usize = generated::MAX_RAWETH_ENDPOINT_LEN;
 /// A JOIN from one more is not admitted while every row is held.
 pub const MAX_GROUP_MEMBERS: usize = generated::MAX_GROUP_MEMBERS;
 
+/// The multicast groups a session joins at once, the one its listen key names among them; an
+/// open of more is refused. A session joins at most one a group slot of a set of links names.
+pub const MAX_SESSION_GROUPS: usize = generated::MAX_SESSION_GROUPS;
+
 /// The keyexpr ids one member of a multicast group may hold declared to a session whose group
 /// lends its records: the rows each member's are noted in, so that what it declared is unbound when
 /// it leaves. A declaration of one more new id is refused and counted as one past the alias table's
@@ -803,6 +807,15 @@ pub const EVENT_RING_SLOTS: usize = generated::EVENT_RING_SLOTS;
 /// How many integer arguments one event record carries (`event_ring::Record`). At most `255`:
 /// the count is one byte of a record's meta word.
 pub const EVENT_RECORD_ARGS: usize = generated::EVENT_RECORD_ARGS;
+
+/// How many records of the library's log the process holds until they are handed to the program's
+/// sink (`log-sink`). Each is a place of [`LOG_MESSAGE_BYTES`], so it sizes the ring's memory.
+/// At least `1`.
+pub const LOG_RECORDS_HELD: usize = generated::LOG_RECORDS_HELD;
+
+/// The most bytes of one message of the library's log (`log-sink`), before its NUL: a longer one
+/// is cut and marked. At least `16`.
+pub const LOG_MESSAGE_BYTES: usize = generated::LOG_MESSAGE_BYTES;
 
 /// How many clock sources an application can register with the node at once, when `clock-source` is
 /// on (`wz_node_time::clock_registry`). `0` registers none and leaves the system clock the only

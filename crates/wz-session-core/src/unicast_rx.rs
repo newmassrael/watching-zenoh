@@ -140,6 +140,56 @@ where
     }
 }
 
+/// What a receive stages its fragments in where its session chooses at its open between the two:
+/// the face's reassembly Router (`Router`, lent for each step through a `RouterLend`), or the
+/// link's own buffers, one for each reliability (`Own`, a `FaceRejoin`).
+/// A build that carries both makes every receive of a session the same choice, the one its
+/// session's policy states, so each delegates to the stage it holds.
+#[cfg(feature = "reassembly")]
+pub enum ChosenStage<R, O> {
+    /// The face's Router.
+    Router(R),
+    /// The link's own buffers.
+    Own(O),
+}
+
+#[cfg(feature = "reassembly")]
+impl<R: RxReassembly, O: RxReassembly> RxReassembly for ChosenStage<R, O> {
+    fn ready(&self) -> bool {
+        match self {
+            Self::Router(router) => router.ready(),
+            Self::Own(own) => own.ready(),
+        }
+    }
+
+    fn sweep_chains<F: EventSink + ?Sized>(&mut self, now_ms: u64, on_event: &mut F) {
+        match self {
+            Self::Router(router) => router.sweep_chains(now_ms, on_event),
+            Self::Own(own) => own.sweep_chains(now_ms, on_event),
+        }
+    }
+
+    #[cfg(feature = "rx-in-place")]
+    fn dispatch_in_place<R2: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
+        &mut self,
+        datagram: crate::drive::LentDatagram<'_>,
+        actions: &SessionLinkActions<R2, T>,
+        engine: &mut SessionEngine<R2, T>,
+        reader: &mut DatagramReader,
+        now_ms: u64,
+        on_event: &mut F,
+    ) -> DatagramPath {
+        match self {
+            Self::Router(router) => {
+                router.dispatch_in_place(datagram, actions, engine, reader, now_ms, on_event)
+            }
+            Self::Own(own) => {
+                own.dispatch_in_place(datagram, actions, engine, reader, now_ms, on_event)
+            }
+        }
+    }
+}
+
 /// A session's one reassembly Router, lent to its links' receives for the length of a step: the
 /// session owns the Router by value and keeps one table of chain slots, not one for each link, as
 /// its chains' buffers are one table already; the step that runs the links' tasks lends it
@@ -518,6 +568,62 @@ mod tests {
             UnicastRx::new(()).ready(),
             "a Router of its own is always there"
         );
+    }
+
+    /// A stage its session chose at its open answers as the stage it holds: a Router lent for each
+    /// step takes input only inside the lend, the link's own buffers always do. CONTROL: the
+    /// Router answers it takes input once lent. Turned red by a `ChosenStage` that answers either
+    /// arm with the trait's provided `ready`.
+    #[cfg(all(feature = "alloc", feature = "reassembly"))]
+    #[test]
+    fn a_chosen_stage_takes_input_as_the_stage_it_holds() {
+        let lend = RouterLend::<()>::new();
+        let router: ChosenStage<RouterLend<()>, ()> = ChosenStage::Router(lend.clone());
+        assert!(!router.ready(), "a Router not lent takes no input");
+        let mut held = ();
+        lend.lend_for(&mut held, || {
+            assert!(router.ready(), "CONTROL: lent, it does")
+        });
+        let own: ChosenStage<RouterLend<()>, ()> = ChosenStage::Own(());
+        assert!(own.ready(), "the link's own buffers always take input");
+    }
+
+    /// A stage its session chose at its open ends the chains of the stage it holds, and of no
+    /// other. Turned red by a `ChosenStage` whose sweep reaches the other arm or neither.
+    #[cfg(feature = "reassembly")]
+    #[test]
+    fn a_chosen_stage_sweeps_the_stage_it_holds() {
+        /// A stage that counts the sweeps it is asked for.
+        #[derive(Default)]
+        struct Swept(usize);
+
+        impl RxReassembly for Swept {
+            fn sweep_chains<F: EventSink + ?Sized>(&mut self, _now_ms: u64, _on_event: &mut F) {
+                self.0 += 1;
+            }
+
+            #[cfg(feature = "rx-in-place")]
+            fn dispatch_in_place<R: SessionRuntime, T: TimeSource, F: EventSink + ?Sized>(
+                &mut self,
+                datagram: crate::drive::LentDatagram<'_>,
+                actions: &SessionLinkActions<R, T>,
+                engine: &mut SessionEngine<R, T>,
+                reader: &mut DatagramReader,
+                now_ms: u64,
+                on_event: &mut F,
+            ) -> DatagramPath {
+                ().dispatch_in_place(datagram, actions, engine, reader, now_ms, on_event)
+            }
+        }
+
+        let mut sink = |_event: IterationEvent<'_, '_>| {};
+        let mut router: ChosenStage<Swept, Swept> = ChosenStage::Router(Swept::default());
+        router.sweep_chains(u64::MAX, &mut sink);
+        let mut own: ChosenStage<Swept, Swept> = ChosenStage::Own(Swept::default());
+        own.sweep_chains(u64::MAX, &mut sink);
+        own.sweep_chains(u64::MAX, &mut sink);
+        assert!(matches!(router, ChosenStage::Router(Swept(1))));
+        assert!(matches!(own, ChosenStage::Own(Swept(2))));
     }
 
     /// A receive built in its place holds the Router its maker wrote there, with nothing read.

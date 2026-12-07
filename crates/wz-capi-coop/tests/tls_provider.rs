@@ -35,8 +35,7 @@ use common::{library, Authority, End};
 use wz_capi_coop::tls::{HostTls, HostTlsError};
 use wz_platform::tls_material::CapiTlsConfig;
 use wz_runtime_coop::stream_link::{StreamDial, StreamListen, StreamSocket};
-use wz_runtime_posix::stream::PosixTcpDial;
-use wz_runtime_posix::PosixClock;
+use wz_runtime_posix::host;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 const LOOPBACK: [u8; 4] = [127, 0, 0, 1];
@@ -52,7 +51,7 @@ const STALL: Duration = Duration::from_secs(10);
 /// September 2020, inside the year the lapsed certificate below was valid for.
 const WITHIN_2020: i64 = 1_600_000_000;
 
-type Provider = HostTls<PosixTcpDial, PosixClock>;
+type Provider = HostTls<host::TcpDial, host::Clock>;
 type Stream = <Provider as StreamDial>::Stream;
 type Listener = Box<dyn StreamListen<Stream = Stream>>;
 
@@ -96,7 +95,7 @@ fn listen_config(server: &End, client_roots: Option<&Authority>) -> CapiTlsConfi
 }
 
 fn provider(config: &CapiTlsConfig) -> Provider {
-    Provider::from_config(PosixTcpDial, config, ACCEPT_MS, &PosixClock)
+    Provider::from_config(host::TcpDial::DEFAULT, config, ACCEPT_MS, &host::Clock)
         .unwrap_or_else(|e| panic!("the config makes a provider: {e}"))
 }
 
@@ -336,7 +335,8 @@ fn a_config_that_cannot_make_a_channel_is_a_typed_error() {
         listen_cert_pem: Some(bytes(server.chain_pem())),
         ..CapiTlsConfig::default()
     };
-    let refused = Provider::from_config(PosixTcpDial, &half, ACCEPT_MS, &PosixClock).err();
+    let refused =
+        Provider::from_config(host::TcpDial::DEFAULT, &half, ACCEPT_MS, &host::Clock).err();
     assert!(
         matches!(refused, Some(HostTlsError::Config(_))),
         "half a listener: {refused:?}"
@@ -347,7 +347,8 @@ fn a_config_that_cannot_make_a_channel_is_a_typed_error() {
         require_client_auth: true,
         ..listen_config(&server, None)
     };
-    let refused = Provider::from_config(PosixTcpDial, &no_roots, ACCEPT_MS, &PosixClock).err();
+    let refused =
+        Provider::from_config(host::TcpDial::DEFAULT, &no_roots, ACCEPT_MS, &host::Clock).err();
     assert!(
         matches!(refused, Some(HostTlsError::Config(_))),
         "a mutual listener without roots: {refused:?}"
@@ -359,7 +360,8 @@ fn a_config_that_cannot_make_a_channel_is_a_typed_error() {
         listen_key_pem: Some(bytes(other.key_pem())),
         ..listen_config(&server, None)
     };
-    let refused = Provider::from_config(PosixTcpDial, &crossed, ACCEPT_MS, &PosixClock).err();
+    let refused =
+        Provider::from_config(host::TcpDial::DEFAULT, &crossed, ACCEPT_MS, &host::Clock).err();
     assert!(
         matches!(refused, Some(HostTlsError::Tls(_))),
         "a key that is not the chain's: {refused:?}"
@@ -370,7 +372,8 @@ fn a_config_that_cannot_make_a_channel_is_a_typed_error() {
         root_ca_pem: Some(b"-----BEGIN CERTIFICATE-----\0".to_vec()),
         ..CapiTlsConfig::default()
     };
-    let refused = Provider::from_config(PosixTcpDial, &nul, ACCEPT_MS, &PosixClock).err();
+    let refused =
+        Provider::from_config(host::TcpDial::DEFAULT, &nul, ACCEPT_MS, &host::Clock).err();
     assert!(
         matches!(refused, Some(HostTlsError::Config(_))),
         "a PEM with a NUL: {refused:?}"

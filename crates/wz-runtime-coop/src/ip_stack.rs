@@ -36,7 +36,7 @@ use crate::erased_socket::OneOf;
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::erased_socket::{ErasedSocket, HoldsSocket};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-use crate::group_transport::{GroupJoiner, GroupSource, NoGroups};
+use crate::group_transport::{GroupJoiner, GroupOptions, GroupSource, NoGroups};
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 use crate::ip_link::{HeldKind, IpLink, NoLink, OwnedLink, PlacesStream};
 use crate::link_body::LinkBody;
@@ -46,6 +46,8 @@ use crate::link_cells::{CellClaim, CellRc, CellSource, CountKind, OneTask};
 use crate::link_storage::{BufferSource, LinkBuffers, RxOf, TxAsk, TxOf};
 #[cfg(feature = "session-slot")]
 use crate::link_storage::{RxRegion, TxRegion};
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use crate::session_drive::IpLocator;
 #[cfg(all(
     feature = "alloc",
     not(feature = "session-slot"),
@@ -293,6 +295,9 @@ pub struct IpLinks<
     datagrams: core::marker::PhantomData<fn() -> U>,
     /// The kind the composer holds, and the place the links' sockets are held in.
     added: core::marker::PhantomData<fn() -> (X, P)>,
+    /// What the platform's sockets keep for the links of the tables the session lent
+    /// ([`DatagramSocket::reserve_links`]), given back as these links are dropped with it.
+    reserved: crate::udp_link::LinkReserve,
 }
 
 /// What every link of a stack is given besides its socket: the buffers its frames are encoded
@@ -558,6 +563,7 @@ where
             group_rx: Default::default(),
             datagrams: core::marker::PhantomData,
             added: core::marker::PhantomData,
+            reserved: crate::udp_link::LinkReserve::NONE,
         }
     }
 }
@@ -617,6 +623,7 @@ where
             group_rx: Default::default(),
             datagrams: self.datagrams,
             added: core::marker::PhantomData,
+            reserved: self.reserved,
         }
     }
 
@@ -636,6 +643,7 @@ where
             group_rx: self.group_rx,
             datagrams: self.datagrams,
             added: core::marker::PhantomData,
+            reserved: self.reserved,
         }
     }
 
@@ -654,6 +662,7 @@ where
             group_rx: self.group_rx,
             datagrams: self.datagrams,
             added: self.added,
+            reserved: self.reserved,
         }
     }
 
@@ -685,6 +694,7 @@ where
             group_rx: self.group_rx,
             datagrams: self.datagrams,
             added: core::marker::PhantomData,
+            reserved: self.reserved,
         }
     }
 
@@ -712,6 +722,7 @@ where
             group_rx: self.group_rx,
             datagrams: self.datagrams,
             added: core::marker::PhantomData,
+            reserved: self.reserved,
         }
     }
 
@@ -763,16 +774,33 @@ where
         let Some(ip) = to.as_ip() else {
             return Err(LinkOpenError::Unsupported);
         };
-        // An uncarried protocol is refused before any claim, and a stream's buffers are claimed at
-        // one site for both stream protocols, not once in each arm.
-        if !Self::carries(ip.proto) {
+        let buffers = self.dial_buffers(ip.proto)?;
+        self.made_now(ip, peer, buffers)
+    }
+
+    /// The buffers of a dial of `proto`, claimed at this one site for every protocol and every
+    /// dial, made now or left under way: refused as unsupported before any claim when the links
+    /// do not carry `proto`.
+    fn dial_buffers(&self, proto: LinkProto) -> Result<LinkBuffers<N>, LinkOpenError> {
+        if !Self::carries(proto) {
             return Err(LinkOpenError::Unsupported);
         }
-        let (rx, tx) = if matches!(ip.proto, LinkProto::Udp) {
-            self.shape.datagram_buffers::<U>()?
-        } else {
-            self.shape.buffers(STREAM_RX_CAPACITY)?
-        };
+        match proto {
+            LinkProto::Udp => self.shape.datagram_buffers::<U>(),
+            LinkProto::Tcp | LinkProto::Tls => self.shape.buffers(STREAM_RX_CAPACITY),
+        }
+    }
+
+    /// The link of a dial to `ip` over the buffers claimed for it, made before this returns: a
+    /// `udp/` socket bound, a `tcp/` or `tls/` stream connected and waited for. Every link a
+    /// dial makes in its call is made by this one body, whether the build leaves stream dials under
+    /// way or not.
+    fn made_now(
+        &self,
+        ip: IpLocator,
+        peer: DialPeer<'_>,
+        (rx, tx): LinkBuffers<N>,
+    ) -> IpOpened<N, P, X> {
         let stream = match ip.proto {
             LinkProto::Udp => {
                 // Port 0 has the stack choose a free one, one per initiator session.
@@ -866,6 +894,12 @@ where
     /// Every link these links open from now on, dialled or taken off a port that is listened on
     /// after this, takes its buffers through `tables`.
     fn lend_buffers(&mut self, tables: N::Buffers) {
+        // Kept before a link takes its buffers of the tables, for as many links as they hold, so
+        // a link taken off a port after the open keeps nothing of the heap either.
+        self.reserved = match tables.tables() {
+            Some(lent) => U::reserve_links(lent.links()),
+            None => crate::udp_link::LinkReserve::NONE,
+        };
         self.shape.lent = tables;
     }
 
@@ -873,7 +907,16 @@ where
     /// datagram link, a link of a `udp/` port's peer, a plain stream's or a secure channel's. The
     /// kind its composer holds is a variant of the type too, though none of its links is made in a
     /// cell a session lent (`crate::session_drive::HoldsLink`).
+    #[cfg(not(all(feature = "udp-listen", not(feature = "session-slot"))))]
     const LINK_CELL_BYTES: usize = CellRc::<IpLink<N, P, X>>::cell_bytes();
+
+    /// As above, and a `udp/` port too, which takes a cell of the links' table as a link does
+    /// (`Self::open_listener_for`).
+    #[cfg(all(feature = "udp-listen", not(feature = "session-slot")))]
+    const LINK_CELL_BYTES: usize = crate::link_cells::larger_cell(
+        CellRc::<IpLink<N, P, X>>::cell_bytes(),
+        CellRc::<UdpPort<U, N::Shared, N::Ports>, N::Shared>::cell_bytes_of(),
+    );
 
     /// Every link these links open from now on, dialled or taken off a port that is listened on
     /// after this, is placed through `cells`.
@@ -921,10 +964,13 @@ where
     /// ([`SessionLinks::dial_in_flight`]) make each as a build without `dial-in-flight` does,
     /// waiting for its connection here, so a refused one is refused here and the walk over a
     /// host's addresses passes on at once. A protocol the links do not carry is refused
-    /// before any buffer is claimed, and every protocol's buffers are claimed in this one place,
-    /// before its socket is opened, and held by a stream's dial until its link is made: a refused
-    /// or abandoned dial gives them back. Out of line: every address a dial begins at, the one an
-    /// endpoint's text names and each of a host's (`crate::dial`), is begun by this one body.
+    /// before any buffer is claimed, and every protocol's buffers are claimed in one place
+    /// (`IpLinks::dial_buffers`), before its socket is opened, and held by a stream's dial until
+    /// its link is made: a refused or abandoned dial gives them back. Out of line: every address a
+    /// dial begins at, the one an endpoint's text names and each of a host's (`crate::dial`), is
+    /// begun by this one body, and a link it makes in the call is made by `IpLinks::made_now`,
+    /// the body of the dial that waits, so the datagram link and the claim have one copy here and
+    /// only the stream's wait is chosen by the policy.
     #[cfg(feature = "dial-in-flight")]
     #[inline(never)]
     fn begin_initiator_for(
@@ -932,40 +978,30 @@ where
         to: Locator,
         peer: DialPeer<'_>,
     ) -> Result<Self::Dial, LinkOpenError> {
-        if !self.shape.dials_in_flight {
-            return self.dial(to, peer).map(LinkDial::from);
-        }
         let Some(ip) = to.as_ip() else {
             return Err(LinkOpenError::Unsupported);
         };
-        let buffers = match ip.proto {
-            LinkProto::Udp if U::CARRIED => self.shape.datagram_buffers::<U>()?,
-            LinkProto::Tcp if D::CARRIED => self.shape.buffers(STREAM_RX_CAPACITY)?,
-            LinkProto::Tls if L::CARRIED => self.shape.buffers(STREAM_RX_CAPACITY)?,
-            _ => return Err(LinkOpenError::Unsupported),
-        };
-        match ip.proto {
-            LinkProto::Udp => {
-                let (rx, tx) = buffers;
-                // Port 0 has the stack choose a free one, one per initiator session.
-                let socket =
-                    U::bind(&self.net, dial_bind(self.local, ip.at)).map_err(bind_refused::<U>)?;
-                self.shape
-                    .place
-                    .udp::<U, P, X>(socket, Some(ip.at), rx, tx)
-                    .map(LinkDial::from)
+        let buffers = self.dial_buffers(ip.proto)?;
+        if self.shape.dials_in_flight {
+            match ip.proto {
+                LinkProto::Tcp => {
+                    return Ok(LinkDial(Dialing::Tcp(PendingStream {
+                        socket: Some(self.dial.dial_started_for(ip.at, peer)?),
+                        buffers: Some(buffers),
+                        place: self.shape.place,
+                    })))
+                }
+                LinkProto::Tls => {
+                    return Ok(LinkDial(Dialing::Tls(PendingStream {
+                        socket: Some(self.tls.dial_started_for(ip.at, peer)?),
+                        buffers: Some(buffers),
+                        place: self.shape.place,
+                    })))
+                }
+                LinkProto::Udp => {}
             }
-            LinkProto::Tcp => Ok(LinkDial(Dialing::Tcp(PendingStream {
-                socket: Some(self.dial.dial_started_for(ip.at, peer)?),
-                buffers: Some(buffers),
-                place: self.shape.place,
-            }))),
-            LinkProto::Tls => Ok(LinkDial(Dialing::Tls(PendingStream {
-                socket: Some(self.tls.dial_started_for(ip.at, peer)?),
-                buffers: Some(buffers),
-                place: self.shape.place,
-            }))),
         }
+        self.made_now(ip, peer, buffers).map(LinkDial::from)
     }
 
     /// The link of a dial to `to`, made before this returns (`Self::dial`): a `tcp/` or `tls/`
@@ -1012,14 +1048,22 @@ where
             LinkProto::Udp if U::CARRIED => {
                 // A port's memory is what its session gave the links' ports: links given none have
                 // no port, and a port its book has no memory for (a lent table with no slot free
-                // to read into, a heap with no room for its read buffer) is not opened, nor one
-                // whose cell the heap refuses, as a stack with no port left opens none. Asked
-                // before the socket is bound, so a refused port binds nothing.
+                // to read into, a heap with no room for its read buffer) is not opened. Its cell
+                // is one of the links' (`LinkPlace::cells`), whose table the session sized for its
+                // ports as well, so a port listened on again after the open takes nothing of the
+                // heap; one with no cell free is not opened, as a stack with no port left opens
+                // none. Both are asked before the socket is bound, so a refused port binds nothing.
                 let book = self.ports.as_ref().ok_or(LinkOpenError::Exhausted)?;
+                let cell = CellRc::<UdpPort<U, N::Shared, N::Ports>, N::Shared>::claim_of(
+                    &self.shape.place.cells,
+                )
+                .ok_or(LinkOpenError::Exhausted)?;
                 let socket = U::bind(&self.net, ip.at).map_err(bind_refused::<U>)?;
                 let port = UdpPort::in_book(socket, book).ok_or(LinkOpenError::Exhausted)?;
                 return Ok(LinkPort::Datagram(DatagramPort {
-                    port: CellRc::try_on_heap(port).ok_or(LinkOpenError::Exhausted)?,
+                    port: cell
+                        .made(|place| place.write(port))
+                        .ok_or(LinkOpenError::Exhausted)?,
                     shape: self.shape,
                     added: core::marker::PhantomData,
                 }));
@@ -1052,9 +1096,10 @@ where
         &self,
         _endpoint: &str,
         group: &GroupLocator,
+        options: GroupOptions,
     ) -> Result<G::Transport, LinkOpenError> {
         let rx = self.group_rx.buffer()?;
-        self.groups.join(group, rx)
+        self.groups.join(group, options, rx)
     }
 
     fn tells_groups_apart(&self) -> bool {
@@ -1951,7 +1996,7 @@ mod tests {
     #[cfg(any(feature = "alloc", feature = "session-slot"))]
     use wz_session_core::link::{BoxedLinkDriver, LinkEndsText};
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    use wz_session_core::link::{LinkSendOutcome, TxLent, TxSlot, TxSlotGrant};
+    use wz_session_core::link::{LinkSendOutcome, TxLent, TxSlot};
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     use wz_session_core::qos::Priority;
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -2839,7 +2884,11 @@ mod tests {
         let links = IpLinks::<Datagrams, Dial>::new(NODE, Dial);
         let endpoint = "udp/239.1.2.3:7447#iface=lo";
         assert!(matches!(
-            links.open_group(endpoint, &group_of(endpoint)),
+            links.open_group(
+                endpoint,
+                &group_of(endpoint),
+                crate::group_transport::GroupOptions::default()
+            ),
             Err(LinkOpenError::Unsupported)
         ));
     }
@@ -2900,6 +2949,7 @@ mod tests {
             fn join(
                 &self,
                 _group: &wz_session_core::group_locator::GroupLocator,
+                _options: GroupOptions,
                 rx: crate::group_transport::GroupBuffer,
             ) -> Result<Held, LinkOpenError> {
                 let lent = match rx {
@@ -2917,7 +2967,11 @@ mod tests {
         let group = group_of(GROUP);
         let plain = IpLinks::<Datagrams, Dial>::new(NODE, Dial).with_groups(joiner());
         let _own = plain
-            .open_group(GROUP, &group)
+            .open_group(
+                GROUP,
+                &group,
+                crate::group_transport::GroupOptions::default(),
+            )
             .expect("CONTROL: a group with a buffer of its own");
         assert_eq!(
             *plain.groups.lent.borrow(),
@@ -2944,12 +2998,20 @@ mod tests {
         let mut links = IpLinks::<Datagrams, Dial>::new(NODE, Dial).with_groups(joiner());
         links.lend_groups(Some(groups));
         let mut first = links
-            .open_group(GROUP, &group)
+            .open_group(
+                GROUP,
+                &group,
+                crate::group_transport::GroupOptions::default(),
+            )
             .expect("a group in the table's buffer");
         assert_eq!(groups.in_use(), 1, "the group took the table's buffer");
         assert!(
             matches!(
-                links.open_group(GROUP, &group),
+                links.open_group(
+                    GROUP,
+                    &group,
+                    crate::group_transport::GroupOptions::default()
+                ),
                 Err(LinkOpenError::Exhausted)
             ),
             "a second group finds the table held"
@@ -2968,7 +3030,11 @@ mod tests {
         drop(buf);
         assert_eq!(groups.in_use(), 0, "the table has its buffer again");
         let _next = links
-            .open_group(GROUP, &group)
+            .open_group(
+                GROUP,
+                &group,
+                crate::group_transport::GroupOptions::default(),
+            )
             .expect("the buffer serves the next group");
         assert_eq!(*links.groups.lent.borrow(), [true, true]);
     }
@@ -3019,6 +3085,7 @@ mod tests {
             fn join(
                 &self,
                 _group: &wz_session_core::group_locator::GroupLocator,
+                _options: GroupOptions,
                 rx: GroupBuffer,
             ) -> Result<Quiet, LinkOpenError> {
                 let sized = match rx {
@@ -3038,11 +3105,19 @@ mod tests {
             })
             .counted_by::<OnHeap<OneTask>>();
         let _widest = links
-            .open_group(GROUP, &group)
+            .open_group(
+                GROUP,
+                &group,
+                crate::group_transport::GroupOptions::default(),
+            )
             .expect("CONTROL: a group given no length");
         links.lend_groups(HeapGroups::sized(48));
         let _sized = links
-            .open_group(GROUP, &group)
+            .open_group(
+                GROUP,
+                &group,
+                crate::group_transport::GroupOptions::default(),
+            )
             .expect("a group of the session's batch");
         assert_eq!(*links.groups.seen.borrow(), [None, Some(48)]);
     }
@@ -3080,9 +3155,11 @@ mod tests {
             }
         }
 
-        /// Joins the one group it names, and records every group it was asked for.
+        /// Joins the one group it names, and records every group it was asked for and what the
+        /// session stated of it.
         struct Joiner {
             asked: RefCell<Vec<SocketAddr>>,
+            stated: RefCell<Vec<GroupOptions>>,
         }
         impl GroupJoiner for Joiner {
             type Transport = Quiet;
@@ -3090,6 +3167,7 @@ mod tests {
             fn join(
                 &self,
                 group: &GroupLocator,
+                options: GroupOptions,
                 rx: crate::group_transport::GroupBuffer,
             ) -> Result<Quiet, LinkOpenError> {
                 assert!(
@@ -3098,6 +3176,7 @@ mod tests {
                 );
                 let at = group.udp().expect("a udp group").group();
                 self.asked.borrow_mut().push(at);
+                self.stated.borrow_mut().push(options);
                 if at.ip() == Ipv4Addr::new(239, 1, 2, 3) {
                     Ok(Quiet)
                 } else {
@@ -3109,17 +3188,30 @@ mod tests {
         let links = IpLinks::<Datagrams, Dial>::new(NODE, Dial)
             .with_groups(Joiner {
                 asked: RefCell::new(Vec::new()),
+                stated: RefCell::new(Vec::new()),
             })
             .with_tls(Dial);
         let (joins, refused) = ("udp/239.1.2.3:7447#iface=lo", "udp/239.9.9.9:7447#iface=lo");
         let mut joined = links
-            .open_group(joins, &group_of(joins))
+            .open_group(
+                joins,
+                &group_of(joins),
+                crate::group_transport::GroupOptions::default(),
+            )
             .expect("the joiner joins the group it names");
         assert!(joined.open());
+        let off = GroupOptions {
+            loopback: Some(wz_session_core::policy::MulticastLoopback::Off),
+        };
         assert!(matches!(
-            links.open_group(refused, &group_of(refused)),
+            links.open_group(refused, &group_of(refused), off),
             Err(LinkOpenError::Refused)
         ));
+        assert_eq!(
+            *links.groups.stated.borrow(),
+            [GroupOptions::default(), off],
+            "what the session states of each group reaches the joiner"
+        );
         assert_eq!(
             *links.groups.asked.borrow(),
             [
@@ -3942,12 +4034,8 @@ mod tests {
                 copied_send(self, bytes, reliability, Priority::DEFAULT)
             }
 
-            fn tx_slot_acquire(&self, _want: usize, _priority: Priority) -> Option<TxSlotGrant> {
-                self.tx.acquire(0)
-            }
-
-            fn tx_slot_storage(&self, slot: TxSlot) -> (*mut u8, usize) {
-                self.tx.storage(slot)
+            fn tx_lend(&self, _want: usize, priority: Priority) -> Option<TxLent> {
+                self.tx.lend_for(0, priority)
             }
 
             fn tx_slot_send(
@@ -4218,6 +4306,99 @@ mod tests {
         assert_eq!(sized.sink().link_rx_capacity(), 512);
     }
 
+    /// A stack whose session lends it tables has its platform keep what that many links take
+    /// beside their buffers, and gives it back as the stack goes; a stack lent no tables asks
+    /// nothing. Turned red by a lend that keeps for another count than the tables' links, one that
+    /// asks with no tables, or links that keep it past their drop.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn lent_tables_keep_what_their_links_take_until_the_links_go() {
+        use crate::udp_link::LinkReserve;
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use wz_session_core::bounded::{Arena, ARENA_ALIGN};
+
+        static KEPT: AtomicUsize = AtomicUsize::new(0);
+
+        fn give_back(links: usize) {
+            KEPT.fetch_sub(links, Ordering::Relaxed);
+        }
+
+        /// A datagram socket of a platform that keeps something for each link, counted in
+        /// `KEPT`.
+        struct Keeping(SocketAddr);
+
+        impl DatagramSocket for Keeping {
+            type Error = ();
+            type Waits = crate::session_drive::NoWaits;
+            type Net = ();
+
+            fn reserve_links(links: usize) -> LinkReserve {
+                KEPT.fetch_add(links, Ordering::Relaxed);
+                LinkReserve::new(links, give_back)
+            }
+            fn bind(_net: &(), at: SocketAddr) -> Result<Self, ()> {
+                Ok(Self(at))
+            }
+            fn local(&self) -> SocketAddr {
+                self.0
+            }
+            fn send_to(&self, _to: SocketAddr, _bytes: &[u8]) -> Result<(), ()> {
+                Ok(())
+            }
+            fn wait_readable(&self, _timeout_ms: c_int) {}
+            fn times_out(&self) -> bool {
+                false
+            }
+            fn recv_waiting(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+                Ok(None)
+            }
+            fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, ()> {
+                Ok(None)
+            }
+        }
+
+        #[derive(Clone, Copy)]
+        #[repr(C, align(16))]
+        struct Block([u8; ARENA_ALIGN]);
+
+        let (rx_len, slot_len, links_lent) = (66, 34, 3);
+        let bytes = Arena::counted_cells_bytes(rx_len, links_lent)
+            .and_then(|rx| Arena::byte_cells_bytes(2 * slot_len, links_lent).map(|tx| rx + tx))
+            .expect("within the address space");
+        let region: &'static mut [Block] =
+            alloc::vec![Block([0; ARENA_ALIGN]); bytes.div_ceil(ARENA_ALIGN)].leak();
+        // SAFETY: the region is aligned to `ARENA_ALIGN`, holds at least `bytes` bytes, and is
+        // leaked, so nothing else uses it and it outlives every link that claims from it.
+        let mut arena =
+            unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
+        let tables = LinkTables::new(
+            arena
+                .lend_counted_cells_of(rx_len, links_lent)
+                .expect("the receive table"),
+            arena
+                .lend_byte_cells(2 * slot_len, links_lent)
+                .expect("the outbound table"),
+            slot_len,
+        );
+        assert_eq!(
+            tables.links(),
+            links_lent,
+            "CONTROL: the tables hold three links"
+        );
+
+        let mut links = IpLinks::<Keeping, Dial>::new(NODE, Dial);
+        links.lend_buffers(None);
+        assert_eq!(KEPT.load(Ordering::Relaxed), 0, "no tables, nothing kept");
+        links.lend_buffers(Some(tables));
+        assert_eq!(
+            KEPT.load(Ordering::Relaxed),
+            links_lent,
+            "kept for each link of the tables"
+        );
+        drop(links);
+        assert_eq!(KEPT.load(Ordering::Relaxed), 0, "given back with the links");
+    }
+
     /// Links counted as several threads count a link's handles place each link in a cell of a
     /// table of atomic flags, which the link's sink owns and its pump reads: the cell goes back
     /// when the sink goes, and a link past the cells is refused as exhausted.
@@ -4437,6 +4618,87 @@ mod tests {
             (2, 0),
             "every channel was waited for"
         );
+    }
+
+    /// Every dial a stack begins claims its link's buffers at one site, after the protocol is
+    /// checked, whether its stream is left under way or made in the call: while another link holds
+    /// the only buffers of the tables the links were lent, a dial of a protocol they do not carry
+    /// is refused as unsupported, for good, and a dial of one they carry, datagram or stream, as
+    /// exhausted; once that link is gone a datagram dial is made in its call and takes them. Turned
+    /// red by a claim made before the protocol is checked, or by a dial path of either policy that
+    /// does not claim from the tables.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    #[test]
+    fn every_dial_claims_its_buffers_at_one_site_after_its_protocol_is_checked() {
+        #[cfg(not(feature = "dial-in-flight"))]
+        use crate::session_drive::PendingDial;
+        use wz_session_core::bounded::{Arena, ARENA_ALIGN};
+
+        #[derive(Clone, Copy)]
+        #[repr(C, align(16))]
+        struct Block([u8; ARENA_ALIGN]);
+
+        let in_flight: &[bool] = if cfg!(feature = "dial-in-flight") {
+            &[true, false]
+        } else {
+            &[false]
+        };
+        for &leaves_under_way in in_flight {
+            let (rx_len, slot_len) = (66, 34);
+            let bytes = Arena::counted_cells_bytes(rx_len, 1)
+                .and_then(|rx| Arena::byte_cells_bytes(2 * slot_len, 1).map(|tx| rx + tx))
+                .expect("within the address space");
+            let region: &'static mut [Block] =
+                alloc::vec![Block([0; ARENA_ALIGN]); bytes.div_ceil(ARENA_ALIGN)].leak();
+            // SAFETY: the region is aligned to `ARENA_ALIGN`, holds at least `bytes` bytes, and is
+            // leaked, so nothing else uses it and it outlives every link that claims from it.
+            let mut arena =
+                unsafe { Arena::over(core::ptr::NonNull::from(region).cast::<u8>(), bytes) };
+            let tables = LinkTables::new(
+                arena
+                    .lend_counted_cells_of(rx_len, 1)
+                    .expect("the receive table"),
+                arena
+                    .lend_byte_cells(2 * slot_len, 1)
+                    .expect("the outbound table"),
+                slot_len,
+            );
+            let mut links = IpLinks::<Datagrams, Dial>::new(NODE, Dial);
+            links.lend_buffers(Some(tables));
+            #[cfg(feature = "dial-in-flight")]
+            links.dial_in_flight(leaves_under_way);
+            let held = links
+                .open_initiator(Locator::tcp(ROUTER))
+                .expect("a stream link over the tables' buffers");
+            assert_eq!(tables.in_use(), 1, "{leaves_under_way}");
+            assert!(
+                matches!(
+                    links.begin_initiator(Locator::tls(ROUTER)),
+                    Err(LinkOpenError::Unsupported)
+                ),
+                "an uncarried protocol is refused before any claim ({leaves_under_way})"
+            );
+            for to in [Locator::udp(ROUTER), Locator::tcp(ROUTER)] {
+                assert!(
+                    matches!(links.begin_initiator(to), Err(LinkOpenError::Exhausted)),
+                    "a dial past the tables is refused as it begins ({leaves_under_way})"
+                );
+            }
+            drop(held);
+            assert_eq!(tables.in_use(), 0, "{leaves_under_way}");
+            let mut datagram = links
+                .begin_initiator(Locator::udp(ROUTER))
+                .expect("a datagram dial once the buffers are back");
+            assert_eq!(
+                tables.in_use(),
+                1,
+                "a datagram dial claims as it begins ({leaves_under_way})"
+            );
+            assert!(
+                matches!(datagram.poll(), Some(Ok(_))),
+                "a datagram dial is made in its call ({leaves_under_way})"
+            );
+        }
     }
 
     /// Links told nothing, or told to leave their dials under way (the `dial-in-flight` policy

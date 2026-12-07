@@ -950,6 +950,15 @@ impl OwnBuf {
     pub(crate) fn truncate(&mut self, len: usize) {
         self.bytes.truncate(len);
     }
+
+    /// The bytes written, their memory with them, out of the table: the table's count is given
+    /// back at once, and the bytes owe it nothing from here on. Read by the table's chain arena
+    /// alone, which only a build with `reassembly` has.
+    #[cfg(all(feature = "rx-shared-bytes", feature = "reassembly"))]
+    pub(crate) fn into_vec(mut self) -> alloc::vec::Vec<u8> {
+        // The claim's drop, which gives the count back, runs on what is left: no bytes.
+        core::mem::take(&mut self.bytes)
+    }
 }
 
 #[cfg(feature = "alloc")]

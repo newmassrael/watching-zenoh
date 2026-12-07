@@ -23,8 +23,8 @@
 //! `IPPROTO_TCP, TCP_NODELAY`).
 //!
 //! With `stream-socket-buffers` the dial and the listener size each socket's two buffers as the
-//! endpoint's `#config` states (`so_sndbuf`, `so_rcvbuf`) before it connects or binds, as the
-//! POSIX half's do.
+//! endpoint's `#config` states (`so_sndbuf`, `so_rcvbuf`) over the layer of its link kind the dial
+//! holds, before it connects or binds, as the POSIX half's do.
 
 use core::ffi::c_int;
 use core::net::SocketAddr;
@@ -112,6 +112,14 @@ impl WindowsTcpSocket {
         this.local = name_of(socket, ws::getsockname).map_err(WindowsNetError::SockName)?;
         this.peer = name_of(socket, ws::getpeername).map_err(WindowsNetError::PeerName)?;
         Ok(this)
+    }
+
+    /// Hold what the system keeps of this stream for its reader to `bytes` (`SO_RCVBUF`), where
+    /// it grows that buffer as data arrives otherwise, as the POSIX half's stream does: a peer that
+    /// writes to an end that stopped reading then finds the stream full after that much and what
+    /// its own end holds. The Winsock code of a refusal.
+    pub fn hold_receive_buffer(&self, bytes: i32) -> Result<(), i32> {
+        super::set_option(self.socket, ws::SOL_SOCKET, ws::SO_RCVBUF, &bytes)
     }
 }
 
@@ -202,29 +210,62 @@ impl WindowsTcpSocket {
 }
 
 /// The host's TCP connect as a stack's dial: the stream a `tcp/` link runs over is a plain
-/// connection.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct WindowsTcpDial;
+/// connection. With `stream-socket-buffers` it holds the buffers of its link kind, which every
+/// socket it opens is given beneath what that socket's endpoint states, as upstream lays an
+/// endpoint's parameters over its kind's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WindowsTcpDial {
+    #[cfg(feature = "stream-socket-buffers")]
+    layer: StreamBuffers,
+}
+
+impl WindowsTcpDial {
+    /// A dial whose sockets keep the kernel's own buffers where their endpoint states none.
+    pub const DEFAULT: Self = Self {
+        #[cfg(feature = "stream-socket-buffers")]
+        layer: StreamBuffers::NONE,
+    };
+
+    /// A dial whose sockets are given `layer`, the buffers of its link kind
+    /// (`transport/link/tcp`, or `transport/link/tls` for the dial a secure channel runs over),
+    /// where their endpoint states none.
+    #[cfg(feature = "stream-socket-buffers")]
+    pub const fn of_layer(layer: StreamBuffers) -> Self {
+        Self { layer }
+    }
+
+    /// The buffers a socket of this dial is given where its endpoint states none.
+    #[cfg(feature = "stream-socket-buffers")]
+    fn layer(&self) -> StreamBuffers {
+        self.layer
+    }
+
+    /// See the form of this function with `stream-socket-buffers`.
+    #[cfg(not(feature = "stream-socket-buffers"))]
+    fn layer(&self) -> StreamBuffers {
+        StreamBuffers::NONE
+    }
+}
 
 impl StreamDial for WindowsTcpDial {
     type Stream = WindowsTcpSocket;
 
     fn dial(&self, to: SocketAddr) -> Result<WindowsTcpSocket, LinkOpenError> {
-        WindowsTcpSocket::connect(to).map_err(open_refused)
+        WindowsTcpSocket::connect_sized(to, self.layer()).map_err(open_refused)
     }
 
     fn dial_started(&self, to: SocketAddr) -> Result<WindowsTcpSocket, LinkOpenError> {
-        WindowsTcpSocket::connect_started(to).map_err(open_refused)
+        WindowsTcpSocket::connect_started_sized(to, self.layer()).map_err(open_refused)
     }
 
-    // The socket is sized as the endpoint states.
+    // The socket is sized as the endpoint states, over the kind's layer.
     #[cfg(feature = "stream-socket-buffers")]
     fn dial_for(
         &self,
         to: SocketAddr,
         peer: DialPeer<'_>,
     ) -> Result<WindowsTcpSocket, LinkOpenError> {
-        let buffers = endpoint_buffers(peer.endpoint())?;
+        let buffers = endpoint_buffers(peer.endpoint())?.over(self.layer);
         WindowsTcpSocket::connect_sized(to, buffers).map_err(open_refused)
     }
 
@@ -234,7 +275,7 @@ impl StreamDial for WindowsTcpDial {
         to: SocketAddr,
         peer: DialPeer<'_>,
     ) -> Result<WindowsTcpSocket, LinkOpenError> {
-        let buffers = endpoint_buffers(peer.endpoint())?;
+        let buffers = endpoint_buffers(peer.endpoint())?.over(self.layer);
         WindowsTcpSocket::connect_started_sized(to, buffers).map_err(open_refused)
     }
 
@@ -245,7 +286,7 @@ impl StreamDial for WindowsTcpDial {
             at: SocketAddr,
         ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = WindowsTcpSocket>>, LinkOpenError>
         {
-            listening(WindowsTcpListener::bind(at))
+            listening(WindowsTcpListener::bind_sized(at, self.layer()))
         }
 
         // The port's socket is sized as the endpoint states, and a connection it accepts takes the
@@ -257,7 +298,10 @@ impl StreamDial for WindowsTcpDial {
             endpoint: &str,
         ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = WindowsTcpSocket>>, LinkOpenError>
         {
-            listening(WindowsTcpListener::bind_sized(at, endpoint_buffers(endpoint)?))
+            listening(WindowsTcpListener::bind_sized(
+                at,
+                endpoint_buffers(endpoint)?.over(self.layer),
+            ))
         }
     }
 }
@@ -739,16 +783,16 @@ mod tests {
         assert_eq!(buffer_of(port.socket, ws::SO_RCVBUF), receive);
         let to = port.local();
         let text = std::format!("tcp/127.0.0.1:{}#so_rcvbuf=16384;so_sndbuf=8192", to.port());
-        let near = WindowsTcpDial
+        let near = WindowsTcpDial::DEFAULT
             .dial_for(to, DialPeer::of(&text))
             .expect("a sized dial");
         assert_eq!(buffer_of(near.socket, ws::SO_SNDBUF), send);
         assert_eq!(buffer_of(near.socket, ws::SO_RCVBUF), receive);
-        let started = WindowsTcpDial
+        let started = WindowsTcpDial::DEFAULT
             .dial_started_for(to, DialPeer::of(&text))
             .expect("a sized dial begun");
         assert_eq!(buffer_of(started.socket, ws::SO_RCVBUF), receive);
-        let plain = WindowsTcpDial
+        let plain = WindowsTcpDial::DEFAULT
             .dial_for(to, DialPeer::of("tcp/127.0.0.1:1"))
             .expect("CONTROL: a dial of an endpoint that states no buffer");
         assert_ne!(
@@ -757,7 +801,7 @@ mod tests {
             "CONTROL: the system's own buffer differs"
         );
         assert_eq!(
-            WindowsTcpDial
+            WindowsTcpDial::DEFAULT
                 .dial_for(to, DialPeer::of("tcp/127.0.0.1:1#so_rcvbuf=big"))
                 .err(),
             Some(LinkOpenError::Unsupported)
@@ -765,13 +809,84 @@ mod tests {
         wz_runtime_coop::with_heap_link_seams! {
             #[cfg(feature = "alloc")]
             {
-                let listened = WindowsTcpDial
+                let listened = WindowsTcpDial::DEFAULT
                     .listen_for(at(0), "tcp/127.0.0.1:0#so_rcvbuf=16384")
                     .expect("a sized port through the dial");
                 assert_ne!(listened.local().port(), 0);
-                assert!(WindowsTcpDial
+                assert!(WindowsTcpDial::DEFAULT
                     .listen_for(at(0), "tcp/127.0.0.1:0#so_sndbuf=-1")
                     .is_err());
+            }
+        }
+        drop(port);
+    }
+
+    /// A dial of a kind's layer gives each socket it opens the layer where the endpoint states no
+    /// buffer, the endpoint's own laid over it key by key, a dial no endpoint names and a port
+    /// alike, each read back from the system against a socket set directly; the dial of no layer
+    /// is the CONTROL. Turned red by a dial that drops its layer (`layer()` answering `NONE`) or
+    /// lays it over the endpoint's own.
+    #[cfg(feature = "stream-socket-buffers")]
+    #[test]
+    fn a_dial_of_a_kinds_layer_sizes_its_sockets_beneath_the_endpoints_own() {
+        let systems = |option: i32, bytes: i32| {
+            let probe = open_socket(&at(0), ws::SOCK_STREAM, ws::IPPROTO_TCP).expect("a probe");
+            assert_eq!(set_option(probe, ws::SOL_SOCKET, option, &bytes), Ok(()));
+            let size = buffer_of(probe, option);
+            close(probe);
+            size
+        };
+        let (send, receive, endpoints) = (
+            systems(ws::SO_SNDBUF, 8192),
+            systems(ws::SO_RCVBUF, 16384),
+            systems(ws::SO_RCVBUF, 32768),
+        );
+        let layered = WindowsTcpDial::of_layer(StreamBuffers {
+            send: Some(8192),
+            receive: Some(16384),
+        });
+        assert_ne!(layered, WindowsTcpDial::DEFAULT);
+        let port = WindowsTcpListener::bind(at(0)).expect("a port");
+        let to = port.local();
+
+        let plain = WindowsTcpDial::DEFAULT.dial(to).expect("CONTROL: a dial");
+        assert_ne!(
+            buffer_of(plain.socket, ws::SO_RCVBUF),
+            receive,
+            "CONTROL: the system's own buffer differs"
+        );
+        let near = layered.dial(to).expect("a dial of the layer");
+        assert_eq!(buffer_of(near.socket, ws::SO_SNDBUF), send);
+        assert_eq!(buffer_of(near.socket, ws::SO_RCVBUF), receive);
+        let started = layered.dial_started(to).expect("a dial of the layer begun");
+        assert_eq!(buffer_of(started.socket, ws::SO_RCVBUF), receive);
+        let unnamed = layered
+            .dial_for(to, DialPeer::NONE)
+            .expect("a dial no endpoint names");
+        assert_eq!(buffer_of(unnamed.socket, ws::SO_RCVBUF), receive);
+        let text = std::format!("tcp/127.0.0.1:{}#so_rcvbuf=32768", to.port());
+        let over = layered
+            .dial_for(to, DialPeer::of(&text))
+            .expect("a dial of the endpoint over the layer");
+        assert_eq!(buffer_of(over.socket, ws::SO_SNDBUF), send, "the layer's");
+        assert_eq!(
+            buffer_of(over.socket, ws::SO_RCVBUF),
+            endpoints,
+            "the endpoint's own"
+        );
+        let over = layered
+            .dial_started_for(to, DialPeer::of(&text))
+            .expect("a dial of the endpoint over the layer begun");
+        assert_eq!(buffer_of(over.socket, ws::SO_RCVBUF), endpoints);
+        wz_runtime_coop::with_heap_link_seams! {
+            #[cfg(feature = "alloc")]
+            {
+                let listened = layered.listen(at(0)).expect("a port of the layer");
+                assert_ne!(listened.local().port(), 0);
+                let listened = layered
+                    .listen_for(at(0), "tcp/127.0.0.1:0#so_rcvbuf=32768")
+                    .expect("a port of the endpoint over the layer");
+                assert_ne!(listened.local().port(), 0);
             }
         }
         drop(port);
@@ -795,6 +910,40 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panic!("no connection arrived");
+    }
+
+    /// A stream's receive buffer held small is the one the system reports, where it began larger.
+    /// Turned red by a hold that sets another option or none.
+    #[test]
+    fn a_held_receive_buffer_is_the_one_the_system_reports() {
+        const ASKED: i32 = 4096;
+        let (near, _far) = pair();
+        let reported = |stream: &WindowsTcpSocket| {
+            let mut bytes: i32 = 0;
+            let mut len = core::mem::size_of::<i32>() as i32;
+            // SAFETY: `bytes` and `len` are live and writable, and `len` is `bytes`'s size.
+            let rc = unsafe {
+                ws::getsockopt(
+                    stream.socket,
+                    ws::SOL_SOCKET,
+                    ws::SO_RCVBUF,
+                    (&mut bytes as *mut i32).cast(),
+                    &mut len,
+                )
+            };
+            assert_eq!(rc, 0, "the system reports the buffer");
+            bytes
+        };
+        assert!(
+            reported(&near) > ASKED,
+            "CONTROL: the stream began with a larger buffer"
+        );
+        assert_eq!(near.hold_receive_buffer(ASKED), Ok(()));
+        let held = reported(&near);
+        assert!(
+            (1..=2 * ASKED).contains(&held),
+            "the system holds {held} bytes for a buffer of {ASKED}"
+        );
     }
 
     #[test]

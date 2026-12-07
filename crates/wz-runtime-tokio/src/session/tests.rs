@@ -16377,7 +16377,13 @@ fn a_governed_group_asks_its_egress_policy_of_an_interest_answer() {
     use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
 
     const INTEREST: u64 = 7;
-    let (session, mut tap) = tapped_qos_group_session();
+    let mut policy = wz_session_core::policy::SessionPolicy::of_original(
+        wz_session_core::policy::Original::Zenoh,
+    );
+    policy
+        .select_govern_multicast(wz_session_core::policy::GovernMulticast::On)
+        .expect("a build carrying access-acl-multicast admits it on");
+    let (session, mut tap) = tapped_qos_group_session_under(policy);
     assert!(
         session.set_group_link_subject(wz_session_core::link::LinkSubject {
             kind: Some(wz_session_core::link::LinkKind::Udp),
@@ -16387,22 +16393,20 @@ fn a_governed_group_asks_its_egress_policy_of_an_interest_answer() {
         })
     );
     session.set_interceptors(
-        InterceptorConfig::default()
-            .with_acl(AclPolicy::new(AclConfig {
-                default_permission: Permission::Allow,
-                rules: vec![AclRule {
-                    subject: SubjectSelector::Any,
-                    key_exprs: vec!["denied/**".to_owned()],
-                    messages: vec![AclMessage::DeclareSubscriber],
-                    flow: AclFlow::Egress,
-                    permission: Permission::Deny,
-                    link_protocols: Vec::new(),
-                    interfaces: Vec::new(),
-                    usernames: Vec::new(),
-                    cert_common_names: Vec::new(),
-                }],
-            }))
-            .with_govern_multicast(true),
+        InterceptorConfig::default().with_acl(AclPolicy::new(AclConfig {
+            default_permission: Permission::Allow,
+            rules: vec![AclRule {
+                subject: SubjectSelector::Any,
+                key_exprs: vec!["denied/**".to_owned()],
+                messages: vec![AclMessage::DeclareSubscriber],
+                flow: AclFlow::Egress,
+                permission: Permission::Deny,
+                link_protocols: Vec::new(),
+                interfaces: Vec::new(),
+                usernames: Vec::new(),
+                cert_common_names: Vec::new(),
+            }],
+        })),
     );
     let _denied = session.declare_subscriber("denied/x", SubscribeOptions::default(), |_| {});
     let _free = session.declare_subscriber("allowed/x", SubscribeOptions::default(), |_| {});

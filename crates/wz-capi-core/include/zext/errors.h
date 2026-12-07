@@ -89,7 +89,8 @@
  *    -25 to -32   the program's transport (transport.h)
  *    -33 to -40   a closed key set (routing.h)
  *    -41 to -48   a catalog message's payload (payload.h)
- *    -49 to -64   not given out yet
+ *    -49 to -56   the library's log (node.h)
+ *    -57 to -64   not given out yet
  */
 
 /* ---- -9 to -16: what any door answers ---------------------------------- */
@@ -142,6 +143,13 @@
                                         taken, hand it in again after
                                         drained */
 
+/* What z_open returns for groups over the program's transport that the
+ * session's receive could not tell apart: two groups on one port, or one group
+ * on two interfaces, where the transport's table does not state the datagram
+ * fact (transport.h, ZEXT_DATAGRAM_FACT_*) that tells them apart. Refused at
+ * the later group's join, before it is joined. */
+#define ZEXT_ERR_GROUP_DESTINATION_UNKNOWN (-31)
+
 /* ---- -33 to -40: a closed key set --------------------------------------- */
 
 /* A declaration refused by a closed key set (key-set = closed): the key is
@@ -165,5 +173,12 @@
                                          required field of an encoding */
 #define ZEXT_ERR_PAYLOAD_WIRE (-45)   /* the bytes are not a message of the
                                          schema; the payload is as it was */
+
+/* ---- -49 to -56: the library's log -------------------------------------- */
+
+/* The doors of the library's log (node.h). */
+#define ZEXT_ERR_LOG_REENTERED (-49) /* called from inside the program's sink,
+                                        its write or its drop: nothing
+                                        changed */
 
 #endif /* INCLUDE_ZEXT_ERRORS_H */

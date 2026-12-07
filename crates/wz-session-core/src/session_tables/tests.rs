@@ -5886,7 +5886,7 @@ fn a_pair_reads_each_half_under_the_policy_that_keeps_it() {
 /// A key delivered again at the same epoch is answered from the match cache, the same function
 /// the subscriber table delivers through; a subscriber declared in the place an undeclared one
 /// left is reached, and the cache answers nothing it remembered from before.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn a_key_delivered_again_is_answered_from_the_match_cache_until_the_subscribers_change() {
     use crate::bounded::Heap;
@@ -5980,7 +5980,7 @@ fn a_retired_subscriber_is_neither_delivered_to_nor_counted_as_matching() {
 
 /// A peer's message is matched afresh where the delivery may not allocate (the in-place receive
 /// path), through the cache otherwise, and reaches only the subscribers that hear peers.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn a_peers_message_is_matched_afresh_where_it_may_not_allocate() {
     use crate::bounded::Heap;
@@ -9254,7 +9254,7 @@ fn a_bounded_rows_key_length_is_as_wide_as_the_builds_bound() {
 ///
 /// A growable policy that keeps the bounded policies' integer reds the width assertion, and one
 /// that refuses or cuts a key past `u16` reds the declaration's.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn a_growable_rows_key_length_takes_a_key_past_u16() {
     assert_eq!(
@@ -9276,7 +9276,7 @@ fn a_growable_rows_key_length_takes_a_key_past_u16() {
 /// past the build's bound: the table grows by chunks that are only ever added, with no bound but
 /// the allocator's. Turned red by a column that moves its rows to grow (the first row's address
 /// changes) or one held to the build's bound (a declaration past it refused).
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 #[test]
 fn growable_rows_stay_where_they_were_put_past_the_builds_bound() {
     type Growable = SessionTables<Calls, crate::bounded::Heap>;

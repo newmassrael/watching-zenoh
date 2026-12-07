@@ -1492,3 +1492,110 @@ fn lent_bytes_too_short_or_misaligned_make_no_cache() {
     assert!(unsafe { LentCache::over(config, Overflow::RefuseNew, skewed) }.is_none());
     assert!(words.iter().all(|word| *word == 0xA5A5_A5A5_A5A5_A5A5));
 }
+
+/// A cache in lent bytes is the cache a session's ring holds, over bytes of its own: the same
+/// depth lets the same oldest go, the same query is answered with the same replies, and a record
+/// past its bytes is refused as the rows refuse one past theirs. Turned red by a lent keep that
+/// takes another room than the rows' (`Room::Within` for a cache that evicts), or an answer that
+/// reads another owner's records or another reply QoS.
+#[test]
+fn a_lent_cache_keeps_and_answers_as_the_rows_of_a_ring_do() {
+    let config = CacheConfig {
+        max_samples: 2,
+        ..CacheConfig::default()
+    };
+    let ring = test_ring::HeapRing::new(1024);
+    let mut rows = None;
+    ring.with_bytes(&mut |span| rows = CacheRows::register(config, span));
+    let rows = rows.expect("the ring holds a record");
+    let (_words, span) = lent_words(1024);
+    // SAFETY: `_words` outlives the cache.
+    let lent = unsafe { LentCache::over(config, Overflow::EvictOldest, span) }
+        .expect("the span holds a record");
+    for sn in 0..3u32 {
+        let source = SourceInfo::new(&[0x07], 9, sn);
+        let stamp = TimestampHint::new(100 + u64::from(sn), &[1]).unwrap();
+        assert_eq!(rows.check_room(&plain_body(sn)), Ok(()));
+        ring.with_bytes(&mut |span| rows.keep(span, plain_body(sn), Some(&source), &stamp));
+        assert_eq!(lent.check_room(&plain_body(sn)), Ok(()));
+        lent.keep(plain_body(sn), Some(&source), &stamp);
+    }
+    let grammar = TimeGrammar(wz_session_core::time_range::core_float);
+    let mut from_rows = Rec::default();
+    ring.with_bytes(&mut |span| rows.answer(span, &query(None), &mut from_rows, 0, &grammar));
+    let mut from_lent = Rec::default();
+    lent.answer(&query(None), &mut from_lent, 0, &grammar);
+    assert_eq!(
+        from_rows.sourced,
+        [Some((vec![0x07], 9, 1)), Some((vec![0x07], 9, 2))]
+    );
+    assert_eq!(from_lent.sourced, from_rows.sourced);
+    assert_eq!(from_lent.keyed, from_rows.keyed);
+    assert_eq!(from_lent.metas, from_rows.metas);
+    assert_eq!(lent.len(), 2);
+
+    let long = [0u8; 2048];
+    let past = SampleBody {
+        keyexpr: "demo/k",
+        payload: &long,
+        kind: SampleKind::Put,
+        encoding: None,
+        attachment: None,
+        #[cfg(feature = "transport-shm")]
+        shared: None,
+    };
+    assert_eq!(rows.check_room(&past), Err(PublishError::ExceedsCacheRoom));
+    assert_eq!(lent.check_room(&past), Err(PublishError::ExceedsCacheRoom));
+}
+
+/// A reading chosen for each query reads and holds a range as the reader it names does, each
+/// refusing what that reader refuses, and its range is that reader's.
+#[test]
+fn a_chosen_time_filter_reads_and_holds_as_the_reader_it_names() {
+    let now = 30u64 << 32;
+    let grammar = TimeGrammar(wz_session_core::time_range::core_float);
+    let pico = PicoTimeReader(crate::pico_time_range::core_head);
+    let (as_grammar, as_pico) = (ChosenTime::Grammar(grammar), ChosenTime::Pico(pico));
+    assert!(matches!(
+        as_grammar.read("[now(-15s)..]", now),
+        Some(ChosenTimeRange::Grammar(_))
+    ));
+    assert!(matches!(
+        as_pico.read("[now(-15s)..]", now),
+        Some(ChosenTimeRange::Pico(_))
+    ));
+    let mut held = 0usize;
+    for value in [
+        "[now(-15s)..]",
+        "]now(-10s)..now()[",
+        "[2100-01-01T00:00:00Z..]",
+        "not a range",
+    ] {
+        let (chosen, alone) = (as_grammar.read(value, now), grammar.read(value, now));
+        assert_eq!(chosen.is_some(), alone.is_some(), "grammar, {value}");
+        if let (Some(chosen), Some(alone)) = (&chosen, &alone) {
+            for sample in [10u64 << 32, 20u64 << 32, 29u64 << 32, 31u64 << 32] {
+                assert_eq!(
+                    ChosenTime::contains(chosen, sample),
+                    TimeGrammar::contains(alone, sample),
+                    "grammar, {value}, {sample}"
+                );
+                held += 1;
+            }
+        }
+        let (chosen, alone) = (as_pico.read(value, now), pico.read(value, now));
+        assert_eq!(chosen.is_some(), alone.is_some(), "pico, {value}");
+        if let (Some(chosen), Some(alone)) = (&chosen, &alone) {
+            for sample in [10u64 << 32, 20u64 << 32, 29u64 << 32, 31u64 << 32] {
+                assert_eq!(
+                    ChosenTime::contains(chosen, sample),
+                    PicoTimeReader::contains(alone, sample),
+                    "pico, {value}, {sample}"
+                );
+                held += 1;
+            }
+        }
+    }
+    assert!(held >= 8, "both readers held a range");
+    assert!(as_pico.read("not a range", now).is_none());
+}

@@ -46,6 +46,14 @@ pub(super) struct Ledger {
     /// would otherwise be read only once that wait ends.
     #[cfg(all(feature = "query", feature = "threads"))]
     read: Option<core::task::Waker>,
+    /// What wakes the turns of the keep-alives beside the read (`CoopEngine::lease_turn`), which
+    /// end the gets whose deadline passed while every read is inside a callback, when a get asked
+    /// since their last turn falls due before their next (`Ledger::lease_turn_by`).
+    #[cfg(all(feature = "query", feature = "lease-beside-read"))]
+    lease: Option<core::task::Waker>,
+    /// The instant, in milliseconds of the session's clock, the next of those turns comes by.
+    #[cfg(all(feature = "query", feature = "lease-beside-read"))]
+    lease_turn_ms: u64,
     /// The changes of the ledger since it was made, a count that moves at every change of what it
     /// answers and only then reads equal: what the session's due is read off (`Core::due_inputs`).
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -64,6 +72,10 @@ impl Ledger {
             owed: true,
             #[cfg(all(feature = "query", feature = "threads"))]
             read: None,
+            #[cfg(all(feature = "query", feature = "lease-beside-read"))]
+            lease: None,
+            #[cfg(all(feature = "query", feature = "lease-beside-read"))]
+            lease_turn_ms: u64::MAX,
             #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
             moves: 0,
         }
@@ -92,6 +104,20 @@ impl Ledger {
         let mut ledger = Self::new();
         ledger.read = read;
         ledger
+    }
+
+    /// Wake `lease` whenever a held leg's deadline precedes the next turn of the keep-alives beside
+    /// the read (`Self::lease_turn_by`).
+    #[cfg(all(feature = "query", feature = "lease-beside-read"))]
+    pub(super) fn watch_lease(&mut self, lease: core::task::Waker) {
+        self.lease = Some(lease);
+    }
+
+    /// The next turn of the keep-alives beside the read comes by `at_ms`, in milliseconds of the
+    /// session's clock: a get due before it wakes them (`Self::watch_lease`).
+    #[cfg(all(feature = "query", feature = "lease-beside-read"))]
+    pub(super) fn lease_turn_by(&mut self, at_ms: u64) {
+        self.lease_turn_ms = at_ms;
     }
 
     /// Whether the bookkeeping is owed at `now_us`, the counts standing at `seen`.
@@ -125,6 +151,15 @@ impl Ledger {
         let Some(due_ms) = deadline_ms else {
             return;
         };
+        // Told apart from the read's due: the turns' own next instant is what this deadline may
+        // precede, and a run of gets within one deadline wakes them once.
+        #[cfg(feature = "lease-beside-read")]
+        if due_ms < self.lease_turn_ms {
+            self.lease_turn_ms = due_ms;
+            if let Some(lease) = self.lease.as_ref() {
+                lease.wake_by_ref();
+            }
+        }
         let due_us = due_ms.saturating_mul(1000);
         if due_us >= self.next_due_us {
             return;

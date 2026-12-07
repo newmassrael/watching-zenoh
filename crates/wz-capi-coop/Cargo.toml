@@ -228,10 +228,13 @@ driven-reader = ["threads"]
 # (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `z_result_t _zp_unicast_read(`, which reads
 # the transport's buffer under no lock), the session has one reader: the read task for its whole
 # run, or one program read at a time, and a read beside it finds the reader's seat taken and reads
-# nothing (`ReaderSeat`). The pico ABI's capability of the same name (deploy/wz-config.toml) turns
-# it on, which the zenoh-pico preset leaves off. Only a build with a
-# read task beside the program's calls reads from two threads, so it asks for `threads`.
-concurrent-reads = ["threads"]
+# nothing (`ReaderSeat`). The feature puts `on` in the domain of the session's policy of the same
+# name (`wz-session-core`'s `carries-concurrent-reads`), and only a session whose policy is on
+# reads beside another read of the program's or beside the read task; one whose policy is off keeps
+# one reader as above, the read task's threads being one reader. The pico ABI's capability of the
+# same name (deploy/wz-config.toml) carries it, which the zenoh-pico preset leaves off. Only a build
+# with a read task beside the program's calls reads from two threads, so it asks for `threads`.
+concurrent-reads = ["threads", "wz-session-core/carries-concurrent-reads"]
 # `reassembly-router`: a link's fragmented messages rejoin in its face's reassembly Router (a pool of
 # chains the session's faces share, a quota of chains a face, a deadline a chain, a reliable first
 # fragment left unread while no chain buffer is free), lent to the link's receive for each step.
@@ -239,9 +242,12 @@ concurrent-reads = ["threads"]
 # `static z_result_t _z_unicast_handle_fragment_inner(`), a link's receive rejoins them in two
 # buffers of its own, one for each reliability (`wz_session_core::face_rejoin`), claimed of the
 # session's chain buffers at a message's first fragment: no quota, no deadline, and a first
-# fragment that finds no buffer free closes the session. The pico ABI's capability of the same
-# name (deploy/wz-config.toml) turns it on, which the zenoh-pico preset leaves off.
-reassembly-router = []
+# fragment that finds no buffer free closes the session. A build with the Router carries both
+# stages and each session takes the one its policy of the same name chooses at its open, off by
+# default (`wz-session-core`'s `carries-reassembly-router` puts `on` in the policy's domain).
+# The pico ABI's capability of the same name (deploy/wz-config.toml) turns it on, which the
+# zenoh-pico preset leaves off.
+reassembly-router = ["wz-session-core/carries-reassembly-router"]
 # `grow-with-peers`: what a remote peer adds to the session grows on the allocator past the rows
 # the build fixes, up to the bound the session states, whatever policy the tables are of (one
 # choice, `crate::PeerGrowth`, since the peers add them all). The reassembly chains take their
@@ -537,6 +543,11 @@ get-to-peer = ["query"]
 # message is handed out, in every form (`LINK_PEER_CARRIED`). Without it no message names one and
 # the views keep no byte of it, as the zenoh-pico preset builds it.
 link-peer = ["wz-session-core/link-peer"]
+# `sample-verdict`: a session whose config names a judge of the samples it receives
+# (`CoopConfig::sample_judge`) has it judge each sample once, before any subscriber is handed it,
+# and every subscriber reads that one verdict in the record (`wz-session-core`'s
+# `sample-verdict`). Without it the config's judge has no value and a record keeps no room for one.
+sample-verdict = ["wz-session-core/sample-verdict"]
 # `pubsub-ts-stack`: the timestamp stack of a get and its replies (`wz-session-core`'s
 # `pubsub-ts-stack`). A get whose options state a hook for its replies' arrival
 # (`QueryOptions::with_reply_arrival`) has each reply's stack completed by it as the reply is
@@ -815,11 +826,26 @@ tls-mbedtls = ["host-sys", "dep:wz-tls-mbedtls", "wz-tls-mbedtls/vendored", "wz-
 # `std`: rustls runs through its unbuffered API, and its lock and wall clock are `wz-host-sync`'s.
 # Beside `tls-mbedtls` the two are built and Mbed TLS is the one `tls::HostTls` names unless told.
 tls-rustls = ["host-sys", "dep:wz-tls-rustls"]
+# The socket buffers of a `tcp/` and a `tls/` link's stream (`wz-runtime-coop`'s and
+# `wz-runtime-posix`'s `stream-socket-buffers`): an endpoint's `#config` read and applied, and the
+# plan's buffers of each kind acted on (`CoopBuild::CARRIES`), which an ABI that opens from a plan
+# makes its host dials of.
+stream-socket-buffers = [
+    "wz-runtime-coop/stream-socket-buffers",
+    "wz-runtime-posix?/stream-socket-buffers",
+]
 # The `quic/` link on a host (`quic`): the host's QUIC connections (`wz-link-quic`, quinn-proto
 # over its UDP sockets) under the TLS a C ABI's config states for its `tls/` links, made by rustls
 # as `tls-rustls`'s channel is. The connections link `std`, so a library built with it is a
 # library with `std`: an opt-in of a host's build, in no release profile.
 quic = ["tls-rustls", "dep:wz-link-quic", "wz-runtime-coop/quic"]
+# The close of a `tls/` or `quic/` link when the certificate chain its peer presented expires
+# (zenoh's `transport/link/tls/close_link_on_expiration`): a config that states it gives each such
+# link the host's wall clock to read its peer's expiry against (`tls::HostTls`, `quic::quic_tls`),
+# and the link's session ends it there (`wz-runtime-coop`'s `link-expiry`). The rustls channel's
+# and the QUIC connections': a build with Mbed TLS leaves the key unread
+# (`open_plan::CoopBuild`). Off, a link keeps no date and the key is one the engine leaves unread.
+link-expiry = ["tls-rustls", "wz-runtime-coop/link-expiry"]
 # The link of a QUIC connection's datagrams alone (`quic/...?rel=0`, `quic-datagram/`) beside
 # `quic`'s streamed one, over the same host connections and under the same TLS, as zenoh feeds one
 # TLS block to both. Every frame leaves on a datagram of its own (`wz-runtime-coop`'s
@@ -841,14 +867,19 @@ local-queryable = ["query", "queryable", "wz-session-core/carries-local-queryabl
 # The faces the session stands on, as a connectivity plane reads them: a snapshot of each
 # transport and its links, and the events a watcher is told when one comes up or goes down. What
 # `wz-capi-core`'s `connectivity` names on its runtime. It needs nothing of session-core that the
-# engine does not already have. A link's facts name the NICs it sits on, which each link keeps
-# from its making (`wz-runtime-coop`'s `link-interfaces`).
+# engine does not already have. A link's facts name the NICs it sits on only with
+# `link-interfaces`; without it they name none, as zenoh-pico's link does.
 connectivity = [
     "engine-rows",
     "wz-runtime-coop/connectivity",
-    "wz-runtime-coop/link-interfaces",
     "wz-session-core/face-departures",
 ]
+# The NICs each link sits on, read from its stack once when the link is made and kept in its
+# subject (`wz-runtime-coop`'s `link-interfaces`): the stack's table is read and the names are
+# held on the heap for each link made after the open. Named by what reads them, a rule narrowed by
+# `interfaces` (`interceptors`) and an ABI whose link facts list them, so a build with neither
+# asks the stack nothing and holds nothing for it.
+link-interfaces = ["wz-runtime-coop/link-interfaces"]
 # A face's departure tells whether its transport was closed whole rather than lost with its link
 # (`wz-session-core`'s `transport-closed-whole`), which zenoh-c's link doors read to tell no
 # link's going for a transport closed whole. Off, as zenoh-pico's ABI does not tell the two apart:
@@ -1073,16 +1104,28 @@ transport-multilink = ["wz-runtime-coop/transport-multilink"]
 # rules before it is handed out, and one they refuse is handed nowhere; each message a link sends
 # is judged by its egress rules, and one they refuse is sent nowhere (`wz-router-core`'s chain over
 # the policy engine). A group's member is judged by no rule, as upstream governs no multicast
-# transport. The open plan reads the document's policy into the config, and refuses a kind this
+# transport, unless the session governs its groups (`access-acl-multicast`). The open plan reads the document's policy into the config, and refuses a kind this
 # build does not run. Off, the config's field holds no value, and a plan that states a policy is
 # refused. A rule narrowed by `interfaces` reads the NICs each link keeps from its making
-# (`wz-runtime-coop`'s `link-interfaces`); a link whose stack cannot name them still matches it.
+# (`link-interfaces`); a link whose stack cannot name them still matches it.
 interceptors = [
     "dep:wz-router-core",
-    "wz-runtime-coop/link-interfaces",
+    "link-interfaces",
     "wz-router-core/access-acl",
     "wz-open-plan?/interceptors",
     "wz-open-plan?/access-acl",
+]
+# The traffic policy held to the session's multicast groups too, when its `govern-multicast`
+# policy is on (`wz-session-core`'s `carries-access-acl-multicast`): a member's record is judged by
+# the ingress rules, and what the session sends to a group by the egress rules, with the link the
+# group runs over as the subject. Upstream installs no interceptor on a multicast transport, so
+# this is wz beyond it, and the policy is off unless a session states it. Off, the policy has only
+# `off` and a group is judged by no rule.
+access-acl-multicast = [
+    "interceptors",
+    "group",
+    "wz-router-core/access-acl-multicast",
+    "wz-session-core/carries-access-acl-multicast",
 ]
 # The rate limits of the traffic policy (zenoh's `downsampling`): each face's link runs the
 # ingress rules' limits with instants of its own, and each link the egress rules' in its gate, as
@@ -1214,8 +1257,9 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # The tests run the engine against a router stand-in over the host's UDP sockets: a session that
 # accepts, which the engine itself never is, and holds a queryable a get asks. Its `ws/` and
 # `unixsock-stream/` links are composed beside the host's as an ABI composes them
-# (`tests::host_ws`, `tests::host_unixsock`).
-wz-runtime-posix = { path = "../wz-runtime-posix", features = ["ws", "unixsock-stream"] }
+# (`tests::host_ws`, `tests::host_unixsock`). On Windows a read team's owners wait on ports of their
+# own (`owner-ports`), as the presets with `read-team` build them.
+wz-runtime-posix = { path = "../wz-runtime-posix", features = ["ws", "unixsock-stream", "owner-ports"] }
 # The session's node clock is an HLC in a test build, so a test of the clock the open builds
 # reads its stamps.
 wz-node-time = { path = "../wz-node-time", default-features = false, features = ["std", "time-hlc"] }
@@ -1250,7 +1294,9 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # advanced plane's do, and keys whose rest is a copy of their own (`owned-key-rests`). Every kind
 # of order is stated in every test build (`queryable`, `liveliness`), so a test hands an engine
 # built without a kind an order of it, as another crate of a build may, and reads the refusal.
-wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "key-anchors", "owned-key-rests", "queryable", "liveliness"] }
+# And the in-memory groups the tests of a session in several groups run over (`test-groups`), the
+# same network the tokio engine's tests take.
+wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "key-anchors", "owned-key-rests", "queryable", "liveliness", "test-groups"] }
 
 [lints]
 workspace = true

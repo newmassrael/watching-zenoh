@@ -39,7 +39,7 @@
 //!
 //! Upstream installs no QoS overwrite on a multicast transport (`new_transport_multicast` and
 //! `new_peer_multicast` answer none), and neither does this: a group's traffic is not rewritten
-//! whatever `govern_multicast` says.
+//! whatever the `govern-multicast` policy says.
 
 use alloc::string::String;
 use alloc::vec::Vec;

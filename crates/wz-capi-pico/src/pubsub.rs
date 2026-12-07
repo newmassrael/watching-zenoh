@@ -381,6 +381,13 @@ impl SampleMarshal {
         self.parts().link_peer
     }
 
+    /// The verdict the session's judge gave the sample (`crate::config_e2e`), which a sample is
+    /// handed with for its callback alone: a sample kept past it carries none.
+    #[cfg(feature = "config-e2e")]
+    pub(crate) fn verdict(&self) -> Option<&wz_session_core::frame_verdict::Verdict> {
+        self.parts().verdict
+    }
+
     /// The sample this marshal views.
     fn parts(&self) -> &SampleRef<'_> {
         // SAFETY: a marshal is read only once it views a sample, which outlives it.
@@ -1609,7 +1616,7 @@ pub(crate) struct QosLevels {
     pub(crate) priority: wz_session_core::qos::Priority,
     pub(crate) is_express: bool,
     pub(crate) reliability: Reliability,
-    /// Where the samples may go: `allowed_destination` with `local-subscriber`
+    /// Where the samples may go: `allowed_destination` with `locality-options-sub`
     /// (`publisher->_allowed_destination` upstream), remote only without it.
     pub(crate) destination: Locality,
 }
@@ -2089,7 +2096,7 @@ impl PlainPublisher {
 
     /// The publisher's key, where the filter's row on `engine` keeps it: valid while the
     /// publisher stands, which outlives the borrow its owner lends it by.
-    #[cfg(feature = "advanced")]
+    #[cfg(any(feature = "advanced", feature = "config-e2e"))]
     pub(crate) fn keyexpr<'a>(&'a self, engine: &crate::session::EngineHold) -> &'a str {
         // SAFETY: the row keeps the text, which was a `str` there, at one address until the
         // filter is undeclared, which is when the publisher goes.
@@ -2098,7 +2105,7 @@ impl PlainPublisher {
 
     /// The publisher's key as the filter's row on `engine` lends it, read through its loan;
     /// absent once the filter is gone.
-    #[cfg(feature = "advanced")]
+    #[cfg(any(feature = "advanced", feature = "config-e2e"))]
     fn key(&self, engine: &crate::session::EngineHold) -> wz_capi_port::KeyView {
         // SAFETY: the words are the standing filter's own, as the engine answered them at the
         // declaration (`Self::loan`).
@@ -2210,7 +2217,7 @@ impl PlainPublisher {
 ///
 /// # Safety
 /// The text `key` names stands, a `str`, for `'a`.
-#[cfg(feature = "advanced")]
+#[cfg(any(feature = "advanced", feature = "config-e2e"))]
 unsafe fn text_of<'a>(key: &wz_capi_port::KeyView) -> &'a str {
     if key.is_absent() {
         return "";
@@ -2554,9 +2561,9 @@ pub(crate) struct LevelFacts {
     /// field and a write is reliable.
     #[cfg(feature = "unstable-api")]
     pub(crate) reliability: usize,
-    /// A `z_locality_t`: only with `local-subscriber`, without which the structs have no such
+    /// A `z_locality_t`: only with `locality-options-sub`, without which the structs have no such
     /// field and a write goes to remote subscribers alone.
-    #[cfg(feature = "local-subscriber")]
+    #[cfg(feature = "locality-options-sub")]
     pub(crate) destination: usize,
 }
 
@@ -2620,11 +2627,12 @@ impl SendParts {
                 let reliability = field(options, levels.reliability);
                 #[cfg(not(feature = "unstable-api"))]
                 let reliability = Z_RELIABILITY_RELIABLE;
-                #[cfg(feature = "local-subscriber")]
+                #[cfg(feature = "locality-options-sub")]
                 let destination =
                     crate::locality::locality_from_pico(field(options, levels.destination));
-                #[cfg(not(feature = "local-subscriber"))]
-                let destination = Locality::Remote;
+                // Without the field a write takes the locality of every entity of the build.
+                #[cfg(not(feature = "locality-options-sub"))]
+                let destination = crate::locality::default_locality!("local-subscriber");
                 QosLevels::stated(
                     field(options, levels.priority),
                     field(options, levels.congestion_control),
@@ -2823,10 +2831,10 @@ mod put_options_tests {
         let reliability = super::Z_RELIABILITY_BEST_EFFORT;
         #[cfg(not(feature = "unstable-api"))]
         let reliability = super::Z_RELIABILITY_RELIABLE;
-        #[cfg(feature = "local-subscriber")]
+        #[cfg(feature = "locality-options-sub")]
         let destination = wz_session_core::locality::Locality::SessionLocal;
-        #[cfg(not(feature = "local-subscriber"))]
-        let destination = wz_session_core::locality::Locality::Remote;
+        #[cfg(not(feature = "locality-options-sub"))]
+        let destination = crate::locality::default_locality!("local-subscriber");
         #[cfg(feature = "unstable-api")]
         let eid = |parts: &SendParts| parts.source_info.as_ref().map(|info| info.eid);
         // SAFETY: each options struct is a live local; the values moved into it live in this frame.
@@ -2850,7 +2858,7 @@ mod put_options_tests {
                 put.reliability = reliability;
                 put.source_info = &mut info;
             }
-            #[cfg(feature = "local-subscriber")]
+            #[cfg(feature = "locality-options-sub")]
             {
                 put.allowed_destination = crate::locality::Z_LOCALITY_SESSION_LOCAL;
             }
@@ -2891,7 +2899,7 @@ mod put_options_tests {
                 del.reliability = reliability;
                 del.source_info = &mut info;
             }
-            #[cfg(feature = "local-subscriber")]
+            #[cfg(feature = "locality-options-sub")]
             {
                 del.allowed_destination = crate::locality::Z_LOCALITY_SESSION_LOCAL;
             }
@@ -2974,7 +2982,7 @@ mod put_options_tests {
                 {
                     want.reliability = super::Z_RELIABILITY_RELIABLE;
                 }
-                #[cfg(feature = "local-subscriber")]
+                #[cfg(feature = "locality-options-sub")]
                 {
                     want.allowed_destination = crate::locality::Z_LOCALITY_ANY;
                 }
@@ -2989,7 +2997,7 @@ mod put_options_tests {
                 {
                     want.reliability = super::Z_RELIABILITY_RELIABLE;
                 }
-                #[cfg(feature = "local-subscriber")]
+                #[cfg(feature = "locality-options-sub")]
                 {
                     want.allowed_destination = crate::locality::Z_LOCALITY_ANY;
                 }
@@ -3006,7 +3014,7 @@ mod put_options_tests {
                 {
                     want.reliability = super::Z_RELIABILITY_RELIABLE;
                 }
-                #[cfg(feature = "local-subscriber")]
+                #[cfg(feature = "locality-options-sub")]
                 {
                     want.allowed_destination = crate::locality::Z_LOCALITY_ANY;
                 }
@@ -3820,7 +3828,7 @@ pub struct z_put_options_t {
     pub timestamp: *mut z_timestamp_t,
     pub is_express: bool,
     pub attachment: *mut z_moved_bytes_t,
-    #[cfg(feature = "local-subscriber")]
+    #[cfg(feature = "locality-options-sub")]
     pub allowed_destination: crate::locality::z_locality_t,
     #[cfg(feature = "unstable-api")]
     pub reliability: z_reliability_t,
@@ -3846,7 +3854,7 @@ static PUT_SEND: SendFacts = SendFacts {
         ),
         #[cfg(feature = "unstable-api")]
         reliability: field_at!(z_put_options_t, reliability: z_reliability_t),
-        #[cfg(feature = "local-subscriber")]
+        #[cfg(feature = "locality-options-sub")]
         destination: field_at!(z_put_options_t, allowed_destination: crate::locality::z_locality_t),
     }),
 };
@@ -3861,7 +3869,7 @@ pub struct z_delete_options_t {
     pub priority: crate::qos::z_priority_t,
     pub is_express: bool,
     pub timestamp: *mut z_timestamp_t,
-    #[cfg(feature = "local-subscriber")]
+    #[cfg(feature = "locality-options-sub")]
     pub allowed_destination: crate::locality::z_locality_t,
     #[cfg(feature = "unstable-api")]
     pub reliability: z_reliability_t,
@@ -3888,7 +3896,7 @@ static DELETE_SEND: SendFacts = SendFacts {
         ),
         #[cfg(feature = "unstable-api")]
         reliability: field_at!(z_delete_options_t, reliability: z_reliability_t),
-        #[cfg(feature = "local-subscriber")]
+        #[cfg(feature = "locality-options-sub")]
         destination: field_at!(z_delete_options_t, allowed_destination: crate::locality::z_locality_t),
     }),
 };
@@ -3933,7 +3941,7 @@ macro_rules! default_levels {
             ),
             #[cfg(feature = "unstable-api")]
             preset!($options, reliability: z_reliability_t = Z_RELIABILITY_RELIABLE),
-            #[cfg(feature = "local-subscriber")]
+            #[cfg(feature = "locality-options-sub")]
             preset!(
                 $options,
                 allowed_destination: crate::locality::z_locality_t = crate::locality::Z_LOCALITY_ANY
@@ -4236,6 +4244,17 @@ unsafe fn session_write(
         }
         let wire = wire_key_of(keyexpr, engine);
         let payload = buf.as_deref().map_or(&[][..], ByteBuf::as_slice);
+        // A put on a message the session protects puts the frame that protects it.
+        #[cfg(feature = "config-e2e")]
+        if write.kind == SampleKind::Put {
+            if let Some(judge) = engine.sample_judge() {
+                return crate::config_e2e::put_protected(judge, ke, payload, |frame| {
+                    let sent = engine.publish_on_wire_all(ke, &wire, frame, &opts);
+                    stated.sent(&sent);
+                    publish_code(sent)
+                });
+            }
+        }
         let sent = engine.publish_on_wire_all(ke, &wire, payload, &opts);
         stated.sent(&sent);
         publish_code(sent)
@@ -4420,12 +4439,22 @@ unsafe fn publisher_write(
         if let Err(code) = stated.admitted(opts.as_deref(), None) {
             return code;
         }
-        handle.publisher.publish_stated(
-            &handle.engine,
-            buf.as_deref().map_or(&[][..], ByteBuf::as_slice),
-            opts,
-            Some(stated),
-        )
+        let payload = buf.as_deref().map_or(&[][..], ByteBuf::as_slice);
+        // As a session's put (`session_write`), on the key the publisher was declared on.
+        #[cfg(feature = "config-e2e")]
+        if write.kind == SampleKind::Put {
+            if let Some(judge) = handle.engine.sample_judge() {
+                let key = handle.publisher.keyexpr(&handle.engine);
+                return crate::config_e2e::put_protected(judge, key, payload, |frame| {
+                    handle
+                        .publisher
+                        .publish_stated(&handle.engine, frame, opts, Some(stated))
+                });
+            }
+        }
+        handle
+            .publisher
+            .publish_stated(&handle.engine, payload, opts, Some(stated))
     })
 }
 
@@ -4525,7 +4554,7 @@ pub struct z_publisher_options_t {
     pub is_express: bool,
     #[cfg(feature = "unstable-api")]
     pub reliability: z_reliability_t,
-    #[cfg(feature = "local-subscriber")]
+    #[cfg(feature = "locality-options-sub")]
     pub allowed_destination: crate::locality::z_locality_t,
 }
 
@@ -4536,6 +4565,7 @@ unstable_option_fields!(z_publisher_options_t {
 crate::locality::locality_option_field!(
     z_publisher_options_t,
     allowed_destination,
+    "locality-options-sub",
     "local-subscriber"
 );
 
@@ -4701,8 +4731,9 @@ pub unsafe extern "C" fn z_closure_sample_drop(closure: *mut z_moved_closure_sam
 // --- subscriber exports ----------------------------------------------------
 
 /// The traffic a subscriber declared with `options` admits: its `allowed_origin` with
-/// `local-subscriber`, `Z_LOCALITY_ANY` for NULL options there (what
-/// `z_subscriber_options_default` writes), and remote only without the switch.
+/// `locality-options-sub`, and otherwise the locality of every entity of the build
+/// (`default_locality`): `Z_LOCALITY_ANY` where it carries `local-subscriber` (what
+/// `z_subscriber_options_default` writes), and remote only without it.
 ///
 /// # Safety
 /// `options` must be null or valid.

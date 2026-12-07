@@ -260,7 +260,14 @@ pub(crate) enum SessionStacks {
 /// no link, the program's transport if the config is handed one.
 #[cfg(feature = "app-transport")]
 pub(crate) fn session_stacks(cfg: &ConfigState, open: &OpenConfig<'_>) -> SessionStacks {
-    let mut rides = session_links(open).map(|link| rides_program(cfg, link));
+    // The groups the config's rows join ride a stack as the keys' links do.
+    #[cfg(feature = "session-groups")]
+    let rows = crate::session_groups::row_endpoints(cfg);
+    #[cfg(not(feature = "session-groups"))]
+    let rows = core::iter::empty();
+    let mut rides = session_links(open)
+        .chain(rows)
+        .map(|link| rides_program(cfg, link));
     let program = rides.next().unwrap_or(cfg.transport.is_some());
     match (program, rides.any(|other| other != program)) {
         (_, true) => SessionStacks::Both,
@@ -298,8 +305,17 @@ pub(crate) fn admit_at_open(
     if statements.is_empty() {
         return Ok(LinkStatements::new());
     }
+    // A group a row of the config joins is a link of the session as the keys' are.
+    #[cfg(feature = "session-groups")]
+    let joined = |locator: &str| {
+        crate::session_groups::row_endpoints(cfg).any(|endpoint| endpoint == locator)
+    };
+    #[cfg(not(feature = "session-groups"))]
+    let joined = |_: &str| false;
     let named = |locator: &str| {
-        open.connect.iter().any(|connect| connect == locator) || Some(locator) == open.listen
+        open.connect.iter().any(|connect| connect == locator)
+            || Some(locator) == open.listen
+            || joined(locator)
     };
     if statements.first_unnamed(named).is_some() {
         return Err(Z_ERR_CONFIG_INVALID_VALUE);
@@ -741,6 +757,7 @@ mod tests {
                 close: Some(ignore_close),
                 drained: None,
                 drop: None,
+                datagram_facts: 0,
             };
             let mut owned = zext_owned_transport_t {
                 handle: core::ptr::null_mut(),

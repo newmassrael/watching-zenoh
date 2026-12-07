@@ -127,8 +127,9 @@ access-acl = [
     "wz-session-core/codec-response",
     "wz-session-core/reply-egress-gate",
 ]
-# A multicast group held to the same chain, through the group's own context.
-access-acl-multicast = ["access-acl"]
+# A multicast group held to the same chain, through the group's own context, where the node's
+# `govern-multicast` policy is on, which this puts in the policy's domain.
+access-acl-multicast = ["access-acl", "wz-session-core/carries-access-acl-multicast"]
 # The rate limiter, per rule, on the caller's clock.
 access-downsampling = [
     "interceptors",

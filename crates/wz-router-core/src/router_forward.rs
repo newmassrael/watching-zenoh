@@ -3224,13 +3224,6 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     /// a drive loop's sender (the reserved→active wiring, a later slice).
     #[cfg(feature = "router-multicast-faces")]
     mcast_groups: L::RwLock<Vec<McastGroup<L>>>,
-    /// Whether the installed §5.16 pipeline also governs the multicast group, in both
-    /// directions (`InterceptorConfig::govern_multicast`). `false` is upstream's shape: its
-    /// interceptors are not installed on a multicast transport, so a policy written for the
-    /// router's unicast faces leaves the group alone. See
-    /// [`mcast_admits`](Self::mcast_admits).
-    #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
-    mcast_governed: LockCell<L, bool>,
     /// The link the attached group runs over, as the pipeline's `link_protocols` and
     /// `interfaces` axes read it. Unset reads as `LinkSubject::UNKNOWN`, which every scoped rule
     /// matches, so a group whose link was never described is governed more strictly, not less.
@@ -5786,8 +5779,6 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             #[cfg(feature = "router-multicast-faces")]
             mcast_groups: L::rw_lock(Vec::new()),
             #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
-            mcast_governed: LockCell::new(false),
-            #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
             mcast_link: L::rw_lock(wz_session_core::link::LinkSubject::UNKNOWN),
             #[cfg(feature = "router-multicast-faces")]
             mcast_group_members: L::rw_lock(Vec::new()),
@@ -6013,7 +6004,7 @@ impl<
         let self_zid = *net.self_zid();
         // Upstream checks every entry a list tells of, new or not: the list that names a node and
         // the list that carries its locators need not be one, and a node first named without
-        // them is dialled when they arrive (`GossipCore::received` does the same). A node this
+        // them is dialled when they arrive (`GossipTable::received` does the same). A node this
         // one holds a link to is not dialled again; the host weighs each intent against its
         // faces as well, since a link can come up between this answer and the dial.
         for zid in changes.new.iter().chain(changes.updated.iter()) {
@@ -6609,10 +6600,6 @@ impl<
         // forwarder keeps answering out of the retired policy. zenoh bumps the
         // same counter in `regen_interceptors` and hands it to every face.
         let version = self.interceptor_version.update(|last| last.wrapping_add(1));
-        // Whether the group is part of the policy is the host's choice, taken from the same
-        // config as the chains so the two cannot be changed apart.
-        #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
-        self.mcast_governed.set(config.govern_multicast);
         // The rate limits go to each face's own downsamplers, and the shared chains hold the rest.
         #[cfg(feature = "access-downsampling")]
         let config = {
@@ -6644,7 +6631,7 @@ impl<
     #[cfg(feature = "router-multicast-faces")]
     fn note_ungoverned_group(&self) {
         #[cfg(feature = "access-acl-multicast")]
-        let governed = self.mcast_governed.get();
+        let governed = self.mcast_governed();
         #[cfg(not(feature = "access-acl-multicast"))]
         let governed = false;
         let policy_installed =
@@ -6658,6 +6645,15 @@ impl<
         }
     }
 
+    /// Whether the installed §5.16 pipeline also governs the multicast group, in both directions:
+    /// the node's `govern-multicast` policy, fixed at its open. Off is upstream's shape: its
+    /// interceptors are not installed on a multicast transport, so a policy written for the
+    /// router's unicast faces leaves the group alone. See [`mcast_admits`](Self::mcast_admits).
+    #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
+    fn mcast_governed(&self) -> bool {
+        self.policy.govern_multicast()
+    }
+
     /// The link the multicast group runs over, for the pipeline's `link_protocols` and
     /// `interfaces` axes. Read it from the same `#iface=` the group was joined on
     /// (the tokio engine's `link_interfaces::multicast_link_subject`).
@@ -6667,7 +6663,7 @@ impl<
     }
 
     /// Whether the §5.16 chain for `flow` admits `msg` on the multicast GROUP. A group that the
-    /// host did not choose to govern admits everything (upstream's shape), as does an empty
+    /// node does not govern admits everything (upstream's shape), as does an empty
     /// chain, and neither builds a context. A governed group is judged by its link and the
     /// message's key alone: it has no peer, so a rule scoped by a user, a certificate or a zid
     /// never applies. A denial moves [`interceptor_dropped`](Self::interceptor_dropped).
@@ -6682,7 +6678,7 @@ impl<
         reliable: bool,
         keyexpr: Option<&str>,
     ) -> bool {
-        if !self.mcast_governed.get() {
+        if !self.mcast_governed() {
             return true;
         }
         let chain = match flow {
@@ -10089,10 +10085,10 @@ impl<
         if groups.is_empty() {
             return;
         }
-        // The §5.16 egress chain, when the host chose to govern the group: judged on the
+        // The §5.16 egress chain, when the node governs its groups: judged on the
         // literal the group would receive, by the group's link, not by any peer.
         #[cfg(feature = "access-acl-multicast")]
-        if self.mcast_governed.get() {
+        if self.mcast_governed() {
             let Ok(message) = relay.to_push() else {
                 return;
             };
@@ -16265,11 +16261,11 @@ impl<
         // a non-qos group). The mesh federation + local-client delivery then ride
         // that band via `route_push`, closing the ingress half of the
         // "mcast-egress band" residual (the egress half is `broadcast_to_mcast_groups`).
-        // The §5.16 ingress chain, when the host chose to govern the group. Judged BEFORE the
+        // The §5.16 ingress chain, when the node governs its groups. Judged BEFORE the
         // route is computed, so a denied Put reaches neither a local subscriber nor the mesh,
         // and by the group's link, not by any peer: a group member has no authenticated identity.
         #[cfg(feature = "access-acl-multicast")]
-        if self.mcast_governed.get()
+        if self.mcast_governed()
             && !self.mcast_admits(
                 InterceptorFlow::Ingress,
                 &NetworkMessage::Push(Box::new(push.clone())),
@@ -16327,7 +16323,7 @@ impl<
         // As the Push twin above: the group's chain, by the group's link, before anything counts
         // or routes.
         #[cfg(feature = "access-acl-multicast")]
-        if self.mcast_governed.get()
+        if self.mcast_governed()
             && !self.mcast_admits(
                 InterceptorFlow::Ingress,
                 &NetworkMessage::Request(Box::new(request.clone())),
@@ -34472,7 +34468,24 @@ mod tests {
     //
     // Upstream leaves a multicast transport outside its interceptors. These hold both halves of
     // wz going past that: the group stays outside by default, and is judged by its link and its
-    // keys, in both directions, when the host says so.
+    // keys, in both directions, when the node's `govern-multicast` policy says so.
+
+    /// A router of zenoh's own policies but `govern-multicast`, which is on: its multicast group
+    /// is held to the §5.16 pipeline.
+    #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
+    fn governing(self_zid: Zid) -> RouterForwarder {
+        let mut policy = RouterForwarder::resolve_policy();
+        policy
+            .select_govern_multicast(wz_session_core::policy::GovernMulticast::On)
+            .expect("a build carrying access-acl-multicast admits it on");
+        RouterForwarder::for_node(
+            WhatAmI::Router,
+            self_zid,
+            wz_node_time::node_clock::TimestampingEnabled::default(),
+            &policy,
+            &wz_session_core::limits::RuntimeLimits::BUILD,
+        )
+    }
 
     /// A policy denying `admin/**` in `flow`, scoped to `links` (empty = every link).
     #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
@@ -34526,11 +34539,11 @@ mod tests {
     #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
     #[test]
     fn a_governed_mcast_group_is_not_sent_a_denied_key() {
-        let fwd = RouterForwarder::new(zid(0x01));
-        fwd.set_interceptors(
-            mcast_deny_admin(crate::interceptor::AclFlow::Egress, Vec::new())
-                .with_govern_multicast(true),
-        );
+        let fwd = governing(zid(0x01));
+        fwd.set_interceptors(mcast_deny_admin(
+            crate::interceptor::AclFlow::Egress,
+            Vec::new(),
+        ));
         let (tx, mut rx) = group_tap();
         fwd.attach_mcast_group(tx, false);
 
@@ -34561,11 +34574,11 @@ mod tests {
     #[cfg(all(feature = "router-multicast-faces", feature = "access-acl-multicast"))]
     #[test]
     fn a_governed_mcast_ingress_drops_a_denied_key() {
-        let fwd = RouterForwarder::new(zid(0x01));
-        fwd.set_interceptors(
-            mcast_deny_admin(crate::interceptor::AclFlow::Ingress, Vec::new())
-                .with_govern_multicast(true),
-        );
+        let fwd = governing(zid(0x01));
+        fwd.set_interceptors(mcast_deny_admin(
+            crate::interceptor::AclFlow::Ingress,
+            Vec::new(),
+        ));
         let (cb, sink_cb) = face(zid(0xCC), WIRE_CLIENT);
         fwd.register(FaceId(0), &cb);
         forward_one(&fwd, FaceId(0), declare_sub("admin/secret"));
@@ -34624,14 +34637,14 @@ mod tests {
             (Some(udp()), InterceptorLink::Tcp, true),
             (None, InterceptorLink::Tcp, false),
         ] {
-            let fwd = RouterForwarder::new(zid(0x01));
+            let fwd = governing(zid(0x01));
             if let Some(link) = link.clone() {
                 fwd.set_mcast_group_link(link);
             }
-            fwd.set_interceptors(
-                mcast_deny_admin(crate::interceptor::AclFlow::Egress, vec![protocol])
-                    .with_govern_multicast(true),
-            );
+            fwd.set_interceptors(mcast_deny_admin(
+                crate::interceptor::AclFlow::Egress,
+                vec![protocol],
+            ));
             let (tx, mut rx) = group_tap();
             fwd.attach_mcast_group(tx, false);
             assert_eq!(

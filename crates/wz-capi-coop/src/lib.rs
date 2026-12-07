@@ -351,11 +351,17 @@ pub mod admin_space;
 // What an open reads its session's config from, and how the endpoints' texts reach its rows.
 #[cfg(feature = "open-plan")]
 pub mod open_plan;
+// What an IP endpoint's `#` config states for the links of a session opened from a plan.
+#[cfg(feature = "open-plan")]
+pub mod endpoint_tails;
+// What a session's `tls/` and `quic/` links are made of, read where each is made.
 pub mod open_source;
 #[cfg(feature = "quic")]
 pub mod quic;
 #[cfg(feature = "scout")]
 pub mod scout;
+#[cfg(feature = "open-plan")]
+pub mod secure_material;
 // A node that is found: the Scouts of the session's scouting group answered by its read.
 #[cfg(feature = "scout-answer")]
 pub mod scout_answer;
@@ -426,8 +432,8 @@ pub use engine::{
     DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused,
     LeaseBesideRead, LivelinessToSelf, NodeAsk, NodeClockAsk, OpenError, OpenKeyIds,
     OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal, ScoutAnswerAsk, SessionCompression,
-    SessionMaxLinks, SessionNamespace, SessionPubKey, SessionShm, SessionTrafficPolicy,
-    SessionTransport, SessionUsrPwd, StepReport,
+    SessionMaxLinks, SessionNamespace, SessionPubKey, SessionSampleJudge, SessionShm,
+    SessionTrafficPolicy, SessionTransport, SessionUsrPwd, StepReport,
 };
 /// The process's table of engines and the reach of an engine through it, in a build with a reader
 /// of it (`engine-rows`, which the requesting end, the answering end and the connectivity plane
