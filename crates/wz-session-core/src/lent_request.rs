@@ -26,6 +26,7 @@ use sce_forge_runtime::codec::{
 };
 use wz_codecs::encoding::EncodingParts as CodecEncodingParts;
 use wz_codecs::ext_entry::{ExtEntryParts, ExtEntryPartsBody};
+use wz_codecs::ext_unit::ExtUnitParts;
 use wz_codecs::ext_zbuf::ExtZbufParts;
 use wz_codecs::ext_zint::ExtZintParts;
 use wz_codecs::query::QueryParts as CodecQueryParts;
@@ -41,7 +42,7 @@ use wz_codecs::wireexpr_local::WireexprLocalParts;
 
 use crate::declare_ext_qos::QOS_EXT_HEADER;
 use crate::ext_header::{body_eid, ext_identity, EXT_ENC_Z64};
-use crate::lent_layout::{filled, Layout, UNUSED_ENTRY};
+use crate::lent_layout::{EntrySlots, Layout, UNUSED_ENTRY};
 use crate::query_mode::TARGET_EXT_ID;
 use crate::query_parts::{GetParts, QueryParts};
 use crate::request_routing_context::TIMEOUT_EXT_ID;
@@ -147,39 +148,31 @@ impl<'a> RequestWriter<'a> {
         let keyexpr = WireexprParts {
             body: WireexprPartsBody::WireexprLocal(local),
         };
-        let zints = envelope_extensions(&query);
-        let [qos, target, timeout] = core::array::from_fn(|at| {
-            zints
-                .get(at)
-                .copied()
-                .flatten()
-                .map(|(header, value)| ExtEntryParts {
-                    header,
-                    body: ExtEntryPartsBody::CodecZenohExtZint(ExtZintParts { value }),
-                })
-        });
+        let mut chain = EntrySlots::new([UNUSED_ENTRY; ENVELOPE_ENTRIES]);
+        for zint in envelope_extensions(&query) {
+            chain.push(zint.map(|(header, value)| ExtEntryParts {
+                header,
+                body: ExtEntryPartsBody::CodecZenohExtZint(ExtZintParts { value }),
+            }));
+        }
         // The timestamp stack is the last envelope extension, as the owned builder places it.
         #[cfg(feature = "pubsub-ts-stack")]
         let stack_bytes = query.ts_stack.map(crate::ts_stack::TsStack::encode);
         #[cfg(feature = "pubsub-ts-stack")]
         let stack_value = stack_bytes.as_deref().map(zbuf_value).transpose()?;
         #[cfg(feature = "pubsub-ts-stack")]
-        let stack = stack_value.as_ref().map(|value| ExtEntryParts {
+        chain.push(stack_value.as_ref().map(|value| ExtEntryParts {
             header: crate::ts_stack::TS_STACK_EXT_HEADER,
             body: ExtEntryPartsBody::CodecZenohExtZbuf(ExtZbufParts {
                 value: Bounded::lent(value),
             }),
-        });
-        #[cfg(not(feature = "pubsub-ts-stack"))]
-        let stack = None;
-        let mut chain = [UNUSED_ENTRY; ENVELOPE_ENTRIES];
-        let chain = filled(&mut chain, [qos, target, timeout, stack]);
+        }));
         let envelope = RequestEnvelopeParts {
             header: REQUEST_HEADER,
             rid,
             keyexpr,
             // A chain of no entry is none: the bounds of a chain hold one entry or more.
-            extensions: Bounded::new(FrameSlice::new(&*chain)).into(),
+            extensions: Bounded::new(FrameSlice::new(chain.as_slice())).into(),
         };
 
         // What the Query carries, refused where the wire cannot carry it, by the one reading the
@@ -224,33 +217,28 @@ impl<'a> RequestWriter<'a> {
             .map(|identity| zbuf_value(identity.value()))
             .transpose()?;
         let attachment_value = carried.attachment.map(zbuf_value).transpose()?;
-        let present = [
-            value_zbuf.map(|body| QueryExtEntryParts {
-                header: body_eid::QUERY_VALUE,
-                body: QueryExtEntryPartsBody::CodecZenohQueryValueZbuf(body),
-            }),
+        let unused = unused_entry()?;
+        let mut entries = EntrySlots::new([unused.clone(), unused.clone(), unused]);
+        entries.push(value_zbuf.map(|body| QueryExtEntryParts {
+            header: body_eid::QUERY_VALUE,
+            body: QueryExtEntryPartsBody::CodecZenohQueryValueZbuf(body),
+        }));
+        entries.push(
             identity_value
                 .as_ref()
                 .map(|value| plain_entry(body_eid::SOURCE_INFO, value))
                 .transpose()?,
+        );
+        entries.push(
             attachment_value
                 .as_ref()
                 .map(|value| plain_entry(body_eid::QUERY_ATTACHMENT, value))
                 .transpose()?,
-        ];
-        // The slots past the entries there are copies of the first, which the list leaves out.
-        let mut slots = present
-            .iter()
-            .flatten()
-            .next()
-            .map(|first| core::array::from_fn::<_, 3, _>(|_| first.clone()));
-        let extensions = match slots.as_mut() {
-            Some(slots) => {
-                let list = Bounded::new(FrameSlice::new(&*filled(slots, present)))
-                    .ok_or(CodecError::InconsistentSource)?;
-                // No entry here follows a marker, so each says the input clear, as the law asks.
-                Some(Lawful::new((), list).ok_or(CodecError::InconsistentSource)?)
-            }
+        );
+        // A chain of no entry is none: the bounds of a chain hold one entry or more.
+        let extensions = match Bounded::new(FrameSlice::new(entries.as_slice())) {
+            // No entry here follows a marker, so each says the input clear, as the law asks.
+            Some(list) => Some(Lawful::new((), list).ok_or(CodecError::InconsistentSource)?),
             None => None,
         };
         let query = CodecQueryParts {
@@ -295,6 +283,26 @@ fn plain_entry<'p>(
         .ok_or(CodecError::InconsistentSource)?;
     Ok(QueryExtEntryParts {
         header,
+        body: QueryExtEntryPartsBody::Default(arm),
+    })
+}
+
+/// A unit entry under an identity no arm names: what a slot of the Query's chain holds before an
+/// entry is stored in it, which no list reads. `InconsistentSource` is not reached: the identity
+/// 0 is no arm's and names a unit body.
+fn unused_entry() -> Result<QueryExtEntryParts<'static>, CodecError> {
+    let arm = QueryExtEntryUnknownTag::new(0)
+        .and_then(|tag| {
+            QueryExtEntryDefaultArm::new(
+                tag,
+                QueryExtBodyParts {
+                    body: QueryExtBodyPartsBody::CodecZenohExtUnit(ExtUnitParts {}),
+                },
+            )
+        })
+        .ok_or(CodecError::InconsistentSource)?;
+    Ok(QueryExtEntryParts {
+        header: 0,
         body: QueryExtEntryPartsBody::Default(arm),
     })
 }
@@ -625,6 +633,21 @@ mod tests {
             plain_entry(body_eid::QUERY_VALUE, &value).err(),
             Some(CodecError::InconsistentSource)
         );
+    }
+
+    /// A slot of the Query's chain holds, before an entry is stored in it, a unit body under an
+    /// identity no arm names, which is made with no refusal. Turned red by `unused_entry` naming the
+    /// value's identity, or a body other than the one its identity's encoding names, both of which
+    /// `QueryExtEntryDefaultArm::new` refuses.
+    #[test]
+    fn an_unused_slot_of_the_query_chain_is_a_unit_under_no_arms_identity() {
+        let unused = unused_entry().expect("the identity 0 names a unit body");
+        assert_eq!(unused.header, 0);
+        assert!(matches!(
+            &unused.body,
+            QueryExtEntryPartsBody::Default(arm)
+                if matches!(arm.body().body, QueryExtBodyPartsBody::CodecZenohExtUnit(_))
+        ));
     }
 
     /// What the owned builder refuses, the writer refuses, before a byte is written: a source

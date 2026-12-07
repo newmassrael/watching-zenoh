@@ -42,8 +42,8 @@ use wz_codecs::wireexpr_local::WireexprLocalParts;
 use wz_codecs::wireexpr_nonlocal::WireexprNonlocalParts;
 
 use crate::declare_ext_qos::QOS_EXT_HEADER;
-use crate::ext_header::{ext_identity, EXT_ENC_ZBUF, EXT_FLAG_Z};
-use crate::lent_layout::{filled, IdentityBody, Layout, UNUSED_ENTRY};
+use crate::ext_header::{ext_identity, EXT_ENC_ZBUF};
+use crate::lent_layout::{EntrySlots, IdentityBody, Layout, UNUSED_ENTRY};
 use crate::reply_stage::{PartsBody, PartsKind, ReplyParts};
 use crate::sample::QosLevel;
 
@@ -283,21 +283,6 @@ const fn zint_entry<'a>(header: u8, body: ExtZintParts) -> ExtEntryParts<'a> {
     }
 }
 
-/// Set the chain-continuation `Z` bit on every entry but the last, which ends the
-/// chain: [`crate::ext_nodeid::apply_chain_z_bits`] over the codec's parts entries.
-fn link_chain(chain: &mut [ExtEntryParts<'_>]) {
-    let Some(last) = chain.len().checked_sub(1) else {
-        return;
-    };
-    for (index, entry) in chain.iter_mut().enumerate() {
-        entry.header = if index == last {
-            entry.header & !EXT_FLAG_Z
-        } else {
-            entry.header | EXT_FLAG_Z
-        };
-    }
-}
-
 /// A reply's encoding's schema as the codec's schema field, whose bound is the protocol's `u8`
 /// length: `LengthOutOfRange` past it, so a reply with such a schema is refused and not sent
 /// with another encoding.
@@ -368,24 +353,18 @@ impl<'a> ResponseWriter<'a> {
             .as_deref()
             .map(crate::codec_owned::sent)
             .transpose()?;
-        let mut chain = [UNUSED_ENTRY; ENVELOPE_ENTRIES];
+        // Each entry's chain bit is the codec's to write: its writer sets it on every entry but the
+        // last.
+        let mut chain = EntrySlots::new([UNUSED_ENTRY; ENVELOPE_ENTRIES]);
+        chain.push(qos_entry);
+        chain.push(responder_entry);
         #[cfg(feature = "pubsub-ts-stack")]
-        let chain = filled(
-            &mut chain,
-            [
-                qos_entry,
-                responder_entry,
-                stack.as_ref().map(|stack| ExtEntryParts {
-                    header: crate::ts_stack::TS_STACK_EXT_HEADER,
-                    body: ExtEntryPartsBody::CodecZenohExtZbuf(ExtZbufParts {
-                        value: Bounded::lent(stack),
-                    }),
-                }),
-            ],
-        );
-        #[cfg(not(feature = "pubsub-ts-stack"))]
-        let chain = filled(&mut chain, [qos_entry, responder_entry]);
-        link_chain(chain);
+        chain.push(stack.as_ref().map(|stack| ExtEntryParts {
+            header: crate::ts_stack::TS_STACK_EXT_HEADER,
+            body: ExtEntryPartsBody::CodecZenohExtZbuf(ExtZbufParts {
+                value: Bounded::lent(stack),
+            }),
+        }));
         let name = self.key_name();
         let suffix = name
             .suffix
@@ -414,7 +393,7 @@ impl<'a> ResponseWriter<'a> {
             request_id: parts.rid,
             keyexpr,
             // A chain of no entry is none: the bounds of a chain hold one entry or more.
-            extensions: Bounded::new(FrameSlice::new(chain)).into(),
+            extensions: Bounded::new(FrameSlice::new(chain.as_slice())).into(),
         };
         Ok(write(&envelope, arm))
     }
@@ -515,9 +494,9 @@ impl<'a> ResponseWriter<'a> {
         });
         #[cfg(not(feature = "pubsub-attachment"))]
         let attachment_entry = None;
-        let mut chain = [UNUSED_ENTRY; BODY_ENTRIES];
-        let chain = filled(&mut chain, [source_info_entry, attachment_entry]);
-        link_chain(chain);
+        let mut chain = EntrySlots::new([UNUSED_ENTRY; BODY_ENTRIES]);
+        chain.push(source_info_entry);
+        chain.push(attachment_entry);
         // The codec derives the `T`, `E` and `Z` flags of a Put's and a Del's header from what
         // the value holds, and a chain of no entry is none.
         let payload: Option<Bytes<'_, 4294967295>> =
@@ -535,7 +514,7 @@ impl<'a> ResponseWriter<'a> {
                     extensions_has_0x12: MsgPutExtensionsHas0x12::NotHas0x12 {
                         // `None` for a chain of no entry; the entries here are never the
                         // marker's kind, so a chain of one or more is always held.
-                        extensions: sce_forge_runtime::codec::Chain::new(&*chain),
+                        extensions: sce_forge_runtime::codec::Chain::new(chain.as_slice()),
                         payload: Bounded::lent(bytes),
                     },
                 };
@@ -545,7 +524,7 @@ impl<'a> ResponseWriter<'a> {
                 del = MsgDelParts {
                     header: DEL_HEADER,
                     timestamp: timestamp().into(),
-                    extensions: Bounded::new(FrameSlice::new(chain)).into(),
+                    extensions: Bounded::new(FrameSlice::new(chain.as_slice())).into(),
                 };
                 ReplyPartsBody::CodecZenohMsgDel(del)
             }
@@ -1089,8 +1068,8 @@ mod tests {
     /// layout too, through a window and through a sink in turn, as the codec's encoder writes it,
     /// and counted alike, for a Put with and without an encoding and for a Del. Turned red by parts
     /// that put an extra out of the owned builder's order (`with_reply_parts`: the source info
-    /// before the attachment), leave one out of the chain (`filled`), keep the chain flag on the
-    /// last entry (`link_chain`), or put an attachment under the other body's id.
+    /// before the attachment), leave one out of the chain (`EntrySlots::push`), or put an
+    /// attachment under the other body's id.
     #[test]
     fn a_reply_with_its_extras_is_written_directly_and_as_the_codec_writes_it() {
         let source = SourceInfo::new(&[7u8; 4], 3, 9);

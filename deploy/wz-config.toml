@@ -1432,6 +1432,23 @@ abis = ["core", "pico"]
 implies = ["connectivity"]
 help = "A link events listener whose events tell why a link left, kind and number (zext_declare_link_events_listener, zext_link_event_*, wz-own doors)."
 
+# The library's own log handed to the program: the records the library writes about itself (a link
+# that ended and why, an endpoint that came to no link), each formatted where it is written into a
+# ring of the process and handed to the sink the program set where no thread holds a lock of the
+# library. Off by default: zenoh-pico chooses its log level when it is built and prints to its
+# output, and has no door for a program to take the records. wz's own doors, part of the unstable
+# surface. The ring's size is `LOG_RECORDS_HELD` records of `LOG_MESSAGE_BYTES`; the tokio engine
+# carries the name alone (docs/design/tokio-engine-exit.md, 3.8).
+[[capability]]
+id = "log-sink"
+kconfig = "WZ_CAP_LOG_SINK"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["unstable-api"]
+help = "Hand the library's own log to a sink the program sets, at a level it sets, with no heap (zext_log_set_callback, zext_log_set_level, wz-own doors)."
+
 # wz's facts of each link of a session: which end opened it (dialled, accepted, a group's member),
 # whether both ends told each other their declarations, and the frames the session handed it that it
 # did not write, for one link a program was handed and counted over the session's links. Off by default: zenoh-pico's link has no room for either. The
@@ -1468,9 +1485,12 @@ help = "pico's admin space: zp_start_admin_space, zp_stop_admin_space and the @/
 # destination admitting both by default (`zenoh/src/api/sample.rs` @
 # `/// Request / serve data to both local and remote entities`), and zenoh-c's session is zenoh's.
 # zenoh-pico's switches (`Z_FEATURE_LOCAL_SUBSCRIBER`, `Z_FEATURE_LOCAL_QUERYABLE`) are off
-# upstream, and on they give its option structs `allowed_origin` and `allowed_destination`, so
-# the pico ABI's layouts differ from its default arm's and that ABI leaves them off unless named.
-# Either engine runs the delivery only where the session's policy of the same name is on.
+# upstream, and on they give its option structs `allowed_origin` and `allowed_destination`: that
+# layout is a capability of its own (`locality-options-sub`, `locality-options-query`), which
+# the pico ABI leaves off unless named, so a build carries the delivery with upstream's default
+# layout. Either engine runs the delivery only where the session's policy of the same name is on;
+# an entity of a build without the option fields takes every locality (`Z_LOCALITY_ANY`, what
+# `z_locality_default()` gives), so that policy alone decides whether its own traffic reaches it.
 [[capability]]
 id = "local-subscriber"
 kconfig = "WZ_CAP_LOCAL_SUBSCRIBER"
@@ -1492,6 +1512,36 @@ abis = ["core", "pico", "c"]
 default_off_abis = ["pico"]
 implies = []
 help = "Session-local queryables: a session's own get reaches its own queryables, as zenoh's does and zenoh-pico's with its local queryable switch."
+
+# The option fields zenoh-pico's local subscriber switch adds (`Z_FEATURE_LOCAL_SUBSCRIBER`):
+# `allowed_origin` on a subscriber's options and `allowed_destination` on a publisher's, a put's
+# and a delete's (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @
+# `#if Z_FEATURE_LOCAL_SUBSCRIBER == 1`), so each entity states its own locality. A layout switch:
+# the structs a program allocates grow, so a build with it is an arm of its own. The delivery the
+# fields filter is `local-subscriber`'s, which a program that states a locality needs.
+[[capability]]
+id = "locality-options-sub"
+kconfig = "WZ_CAP_LOCALITY_OPTIONS_SUB"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+default = "off"
+implies = ["local-subscriber"]
+help = "The locality fields of pico's subscriber, publisher, put and delete options, as its local subscriber switch lays them out."
+
+# The option fields zenoh-pico's local queryable switch adds (`Z_FEATURE_LOCAL_QUERYABLE`):
+# `allowed_origin` on a queryable's options and `allowed_destination` on a get's and a querier's
+# (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @ `#if Z_FEATURE_LOCAL_QUERYABLE == 1`). A
+# layout switch, as `locality-options-sub` is; the delivery is `local-queryable`'s.
+[[capability]]
+id = "locality-options-query"
+kconfig = "WZ_CAP_LOCALITY_OPTIONS_QUERY"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+default = "off"
+implies = ["local-queryable"]
+help = "The locality fields of pico's queryable, get and querier options, as its local queryable switch lays them out."
 
 # pico's header arm for its tasks. On, the C ABI is the one pico's multi-threaded headers declare:
 # the read and lease task doors, the host mutex, condvar and task, and the channel collections
@@ -3129,8 +3179,8 @@ note = "set on every TCP-backed link, as zenoh does; turning it off would be a p
 original = "zenoh-pico"
 switch = "Z_FEATURE_LOCAL_SUBSCRIBER"
 class = "maps"
-anchor = "wz-capi-pico/local-subscriber"
-note = "a session's own put reaches its own subscribers inside the call; allowed_origin and allowed_destination in the option structs; the write filter and matching count them"
+anchor = "wz-capi-pico/locality-options-sub"
+note = "allowed_origin and allowed_destination in the subscriber, publisher, put and delete options; the delivery they filter is local-subscriber's, under its policy"
 
 [[upstream_switch]]
 original = "zenoh-pico"
@@ -3197,8 +3247,8 @@ note = "on a group: keyexpr declarations, the open-time and write-filter interes
 original = "zenoh-pico"
 switch = "Z_FEATURE_LOCAL_QUERYABLE"
 class = "maps"
-anchor = "wz-capi-pico/local-queryable"
-note = "a session's own get reaches its own queryables, and their replies it, inside the calls; allowed_origin and allowed_destination in the option structs"
+anchor = "wz-capi-pico/locality-options-query"
+note = "allowed_origin and allowed_destination in the queryable, get and querier options; the delivery they filter is local-queryable's, under its policy"
 
 [[upstream_switch]]
 original = "zenoh-pico"
@@ -6061,6 +6111,50 @@ first of them. At most 255.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: the event ring is a wz capability."
+
+[[limit]]
+id = "LOG_RECORDS_HELD"
+kconfig = "WZ_LIMIT_LOG_RECORDS_HELD"
+kind = "parameter"
+range = [1, 65535]
+default = 32
+storage = "capacity"
+scope = "runtime"
+binding_heap = "build"
+binding_fixed = "none"
+wire = "none"
+help = '''
+How many records of the library's log the process holds between the points
+they are handed to the program's sink (log-sink). A record is formatted where
+it is written, into a place of its own of LOG_MESSAGE_BYTES, so this times
+that is the ring's memory. A record written while every place holds one is
+dropped and counted, and the next delivery tells how many first.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: the library's log handed to the program is a wz capability."
+
+[[limit]]
+id = "LOG_MESSAGE_BYTES"
+kconfig = "WZ_LIMIT_LOG_MESSAGE_BYTES"
+kind = "parameter"
+range = [16, 4096]
+default = 256
+storage = "capacity"
+scope = "runtime"
+binding_heap = "build"
+binding_fixed = "none"
+wire = "none"
+help = '''
+The most bytes of one message of the library's log (log-sink), before the
+NUL that ends it. A longer message is cut at the last whole character that
+fits and handed on marked truncated.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: the library's log handed to the program is a wz capability."
 
 [[limit]]
 id = "CLOCK_SOURCES"

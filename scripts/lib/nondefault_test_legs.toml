@@ -2382,11 +2382,28 @@
 # pico's session-local delivery, a row of its own rather than two more features on
 # the row above: with them a session's own put reaches its own subscribers, which
 # every other test of the crate is written against pico's default build NOT doing.
-# `--test=local_delivery` covers that target by construction.
+# `--test=local_delivery` covers that target by construction. Here with the option
+# fields that name each entity's locality.
+"wz-capi-pico:--test=local_delivery:993993b7" = "wz-capi-pico|hook|--test=local_delivery|"
+"wz-capi-pico:--test=local_delivery:993993b7 config-policy" = ""
+"wz-capi-pico:--test=local_delivery:993993b7 locality-options-query" = ""
+"wz-capi-pico:--test=local_delivery:993993b7 locality-options-sub" = ""
+"wz-capi-pico:--test=local_delivery:993993b7 object-pool" = ""
+
+# The same delivery with upstream's default layout, under its policies on and off.
 "wz-capi-pico:--test=local_delivery:b32d534d" = "wz-capi-pico|hook|--test=local_delivery|"
+"wz-capi-pico:--test=local_delivery:b32d534d config-policy" = ""
 "wz-capi-pico:--test=local_delivery:b32d534d local-queryable" = ""
 "wz-capi-pico:--test=local_delivery:b32d534d local-subscriber" = ""
 "wz-capi-pico:--test=local_delivery:b32d534d object-pool" = ""
+
+# The library's own log handed to a sink through its doors (`tests/log_sink.rs`): the level, the
+# sink replaced and refused from inside its write, a message cut at the bound, an open refused by
+# its endpoint, and the records of sessions the application drives handed on their drive threads.
+"wz-capi-pico:--test=log_sink:16d8302e" = "wz-capi-pico|hook|--test=log_sink|"
+"wz-capi-pico:--test=log_sink:16d8302e config-drive" = ""
+"wz-capi-pico:--test=log_sink:16d8302e log-sink" = ""
+"wz-capi-pico:--test=log_sink:16d8302e session-step" = ""
 "wz-capi-pico:--test=message_catalog_doors:04381534" = "wz-capi-pico|hook|--test=message_catalog_doors|"
 "wz-capi-pico:--test=message_catalog_doors:04381534 e2e-sender" = ""
 "wz-capi-pico:--test=message_catalog_doors:04381534 e2e-sender-demux" = ""
@@ -2493,12 +2510,12 @@
 # declarations (`additional_view_tests`, behind any door capability): the replay cache's leg
 # above runs its replay half; these run the event log's constants the instance keys report with
 # (`event-ring`), the local queryable's field of the get options the replay subscriber sets
-# (`local-queryable`), and the door that asks the interface's version (`additional`).
+# (`locality-options-query`), and the door that asks the interface's version (`additional`).
 "wz-capi-pico:additional_view_tests:::337b72eb" = "wz-capi-pico|hook|additional_view_tests::|"
 "wz-capi-pico:additional_view_tests:::337b72eb event-ring" = ""
 "wz-capi-pico:additional_view_tests:::337b72eb instance-key" = ""
 "wz-capi-pico:additional_view_tests:::38c05b16" = "wz-capi-pico|hook|additional_view_tests::|"
-"wz-capi-pico:additional_view_tests:::38c05b16 local-queryable" = ""
+"wz-capi-pico:additional_view_tests:::38c05b16 locality-options-query" = ""
 "wz-capi-pico:additional_view_tests:::38c05b16 replay-cache" = ""
 "wz-capi-pico:additional_view_tests:::89c4c275" = "wz-capi-pico|hook|additional_view_tests::|"
 "wz-capi-pico:additional_view_tests:::89c4c275 time-base" = ""
@@ -3068,6 +3085,12 @@
 "wz-capi-pico:link_table:::24185845 link-set-reads" = ""
 "wz-capi-pico:locality:::988f9d12" = "wz-capi-pico|hook|locality::|"
 "wz-capi-pico:locality:::988f9d12 locality-check" = ""
+
+# The ring the library's log is written into and the doors of its sink (`log_sink::`, behind
+# `log-sink`): a full ring's drops told first, a message cut and marked, the doors refused from
+# inside the sink.
+"wz-capi-pico:log_sink:::9fe83a74" = "wz-capi-pico|hook|log_sink::|"
+"wz-capi-pico:log_sink:::9fe83a74 log-sink" = ""
 
 # The matching listeners of the cooperative engine under a session whose document states their
 # limit (`matching::tests::`, its test of two listeners on one filter behind `config-document`).
@@ -6600,8 +6623,7 @@
 # (`coop_engine::links`): two sessions meet over each, and material that cannot make a channel
 # refuses the open. Its own leg, so the module's wide legs do not build rustls and quinn. Built
 # with `unstable`, so the engine's type the doors of that feature name is checked against these
-# links too. MEASURED: 18 passed before the links of the families beside IP's joined the module,
-# whose leg counted 11 with two refusals of `links::family_tests`; NOT YET MEASURED together.
+# links too. MEASURED: 20 passed, two of them the refusals of `links::family_tests`.
 "zenoh:api::session::coop_engine::links:::17453042" = "zenoh|hook|api::session::coop_engine::links::|"
 "zenoh:api::session::coop_engine::links:::17453042 -default" = ""
 "zenoh:api::session::coop_engine::links:::17453042 engine-coop" = ""
@@ -6614,7 +6636,8 @@
 # The cooperative engine's ws/, serial/ and unixpipe/ links beside the host's sockets
 # (`coop_engine::links`): a put crosses each after the same put over tcp/. The legs without
 # them run the module's refusals of their endpoints instead, and a unixpipe listener's FIFO is
-# made with the document's mode. MEASURED: 4 passed.
+# made with the document's mode. MEASURED: 6 passed, two of them the refusals of
+# `links::family_tests`.
 "zenoh:api::session::coop_engine::links:::323764d9" = "zenoh|hook|api::session::coop_engine::links::|"
 "zenoh:api::session::coop_engine::links:::323764d9 -default" = ""
 "zenoh:api::session::coop_engine::links:::323764d9 engine-coop" = ""

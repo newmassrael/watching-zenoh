@@ -24,9 +24,9 @@ pub type zext_layout_t = u32;
 pub const ZEXT_LAYOUT_MULTI_THREAD: zext_layout_t = 1 << 0;
 /// `unstable-api`: zenoh-pico's `Z_FEATURE_UNSTABLE_API`.
 pub const ZEXT_LAYOUT_UNSTABLE_API: zext_layout_t = 1 << 1;
-/// `local-subscriber`: zenoh-pico's `Z_FEATURE_LOCAL_SUBSCRIBER`.
+/// `locality-options-sub`: zenoh-pico's `Z_FEATURE_LOCAL_SUBSCRIBER`.
 pub const ZEXT_LAYOUT_LOCAL_SUBSCRIBER: zext_layout_t = 1 << 2;
-/// `local-queryable`: zenoh-pico's `Z_FEATURE_LOCAL_QUERYABLE`.
+/// `locality-options-query`: zenoh-pico's `Z_FEATURE_LOCAL_QUERYABLE`.
 pub const ZEXT_LAYOUT_LOCAL_QUERYABLE: zext_layout_t = 1 << 3;
 /// `admin-space`: zenoh-pico's `Z_FEATURE_ADMIN_SPACE`.
 pub const ZEXT_LAYOUT_ADMIN_SPACE: zext_layout_t = 1 << 4;
@@ -300,11 +300,11 @@ mod tests {
             (ZEXT_LAYOUT_UNSTABLE_API, cfg!(feature = "unstable-api")),
             (
                 ZEXT_LAYOUT_LOCAL_SUBSCRIBER,
-                cfg!(feature = "local-subscriber"),
+                cfg!(feature = "locality-options-sub"),
             ),
             (
                 ZEXT_LAYOUT_LOCAL_QUERYABLE,
-                cfg!(feature = "local-queryable"),
+                cfg!(feature = "locality-options-query"),
             ),
             (ZEXT_LAYOUT_ADMIN_SPACE, cfg!(feature = "admin-space")),
             (ZEXT_LAYOUT_POINTER_64, size_of::<usize>() == 8),
