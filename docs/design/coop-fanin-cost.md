@@ -1,7 +1,8 @@
 # The cooperative engine's fan-in: where each message's cost goes (design draft)
 
 Status: design draft, 2026-12-06, on origin/main `eb6b065edd`. Nothing here is built or measured
-by this note but 4.1's **Measured**. Section 1 is the one reading it starts from; sections 2 to 4
+by this note but 4.1's **Measured**; 4.2 has landed since the reading (its **Landed**), so section 1
+reads a tree without it. Section 1 is the one reading it starts from; sections 2 to 4
 are read off the code, file:line on that commit; the effects in section 4 are estimates marked
 [estimate], which the measurements of section 5 judge before any code is written.
 
@@ -188,6 +189,33 @@ thread and no lease task keeps writing each put at once, as zenoh-pico does.
 on the publisher from 1 to far below 1; about 1.3 us per message gone at the subscriber, and most
 of 4.3's per-pass cost amortized over the messages a batch carries [estimate]. With 4.1, about a
 tie (4.5): not adopted short of 4.3 and 4.4.
+
+**Landed (2026-12-07, `399ba7eefa`, after section 1's reading).** The thread that sends the
+keep-alives beside the read is the writer of the windows the session's senders pace
+(`CoopEngine::pace_batches`, `crates/wz-capi-coop/src/engine/lease_turn.rs`): each face that is up,
+and each brought up after (`DirectIo::bring_up`, `engine/direct.rs`), is given the window; a put
+made while its link was written within the quiet floor (`SENDER_QUIET_FLOOR_US`, 8 us,
+`wz-session-core/src/link.rs`) joins the open batch, which the next put past the floor, a full
+batch, or the thread at the batching time limit (`run_turns`, `engine/lease_task.rs`) writes.
+Whether arm W's programs are paced, followed through the code from `z_open`:
+
+- `wz-capi-c`'s `z_open` on the cooperative engine opens by `open_config`, which asks for the
+  keep-alives beside the read whatever the document says (`open_keeping(.., Some(LeaseBesideRead))`,
+  `crates/wz-capi-c/src/session/coop_engine.rs`), so `CoopChoices::lease_beside_read` is set and
+  the open starts the lease task (`drive.start_lease_task()`); the build carries it (`os-host`
+  pulls in `wz-capi-coop/lease-beside-read`, `crates/wz-capi-c/Cargo.toml`).
+- `pace_batches` paces nothing where the read sends the keep-alives (`LeaseTurnRefused::InRead`)
+  or where the queue does not batch. The queue is the document's keys laid over the ABI's choice
+  (`plan.tx_queue.over(choices.tx_queue)`, `crates/wz-capi-coop/src/open_plan.rs`); the choice
+  is `TxQueueConf::of_snapshot`, upstream's queue with `batching: true` and a limit of
+  `BATCHING_TIME_LIMIT_US` (200 us). A document that states neither
+  `transport/link/tx/batching/enabled` nor its `time_limit`, as `z_pub_thr`'s and `work_sub`'s
+  do not, keeps both, so every session of arm W is paced.
+- The pico C ABI's sessions send their keep-alives from the read (`lease_beside_read: None`,
+  `crates/wz-capi-pico/src/session.rs`), as zenoh-pico's do, and keep writing each put at once.
+
+Not measured here: section 1's cells are read again on a tree with this commit (M0, the
+`c-engines` fan-in) before 4.3 is taken up.
 
 ### 4.3 The read team's pass machinery
 
