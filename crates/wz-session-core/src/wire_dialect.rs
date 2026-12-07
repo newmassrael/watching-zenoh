@@ -37,6 +37,24 @@ impl WireDialect {
             crate::sample::QosLevel::DEFAULT
         }
     }
+
+    /// Whether a session asks the peer of a link that comes up for what its liveliness
+    /// subscribers hear, beside telling it its declarations; `client` says whether the session is
+    /// a client. zenoh's node asks a new face again for every Interest it holds
+    /// (`zenoh/src/net/routing/hat/peer/mod.rs` @
+    /// `self.repropagate_interests(ctx.reborrow(), &other_hats);`). zenoh-pico sends a subscriber's
+    /// Interest to the peers it has when the subscriber is declared, tells a peer that comes up
+    /// later its declarations alone (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `z_result_t _z_interest_push_declarations_to_peer(_z_session_t *zn, void *peer) {`), and
+    /// sends its Interests again only as a client's session reopens its one link
+    /// (`vendor/zenoh-pico/src/net/session.c` @
+    /// `_z_fut_fn_result_t _z_client_reopen_task_fn(void *ztc_arg, _z_executor_t *executor) {`).
+    pub const fn asks_each_new_link(self, client: bool) -> bool {
+        match self {
+            Self::Zenoh => true,
+            Self::Pico => client,
+        }
+    }
 }
 
 #[cfg(all(test, feature = "storage-profile"))]
@@ -62,5 +80,16 @@ mod tests {
         assert_eq!(WireDialect::Zenoh.final_qos(block), block);
         assert_eq!(WireDialect::Pico.final_qos(block), QosLevel::DEFAULT);
         assert_eq!(WireDialect::default(), WireDialect::Zenoh);
+    }
+
+    /// zenoh asks every new link again for what its liveliness subscribers hear, and zenoh-pico
+    /// only as a client, whose reopen sends its Interests again. Turned red by a pico peer that
+    /// asks a new link, or a pico client or a zenoh node that does not.
+    #[test]
+    fn only_a_pico_peer_asks_a_new_link_nothing() {
+        assert!(WireDialect::Zenoh.asks_each_new_link(false));
+        assert!(WireDialect::Zenoh.asks_each_new_link(true));
+        assert!(!WireDialect::Pico.asks_each_new_link(false));
+        assert!(WireDialect::Pico.asks_each_new_link(true));
     }
 }

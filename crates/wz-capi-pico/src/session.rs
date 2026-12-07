@@ -4522,7 +4522,8 @@ unsafe fn open_on_coop(
                 // bare `_anyke`, and each token of a liveliness get judged against its key.
                 reply_keys: wz_session_core::reply_acceptance::ReplyKeyDialect::Pico,
                 // zenoh-pico's wire where it and zenoh write an act apart: a query's Final carries
-                // no QoS of its query's.
+                // no QoS of its query's, and a peer asks a link that comes up nothing for its
+                // liveliness subscribers.
                 wire_dialect: wz_session_core::wire_dialect::WireDialect::Pico,
                 // A snapshot asks the session's peers alone, as zenoh-pico's get sends its
                 // Interest and reads no token of its own

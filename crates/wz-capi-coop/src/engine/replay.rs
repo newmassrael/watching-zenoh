@@ -1109,6 +1109,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wire: face.link.wire(),
                 at,
                 link,
+                #[cfg(feature = "liveliness")]
+                asks: self
+                    .config
+                    .wire_dialect
+                    .asks_each_new_link(self.config.whatami == WhatAmI::Client),
                 #[cfg(feature = "interest-answer")]
                 asked: asked_by(asks, face.up.facts.as_ref(), held.row),
             },
@@ -1941,6 +1946,10 @@ struct TransferTo<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: Eng
     wire: Option<super::FaceLink<'a, C, L, Abi>>,
     at: usize,
     link: FaceLink,
+    /// Whether the face's peer is asked for what the session's liveliness subscribers hear, as
+    /// the session's dialect says of a link that comes up (`WireDialect::asks_each_new_link`).
+    #[cfg(feature = "liveliness")]
+    asks: bool,
     #[cfg(feature = "interest-answer")]
     asked: Option<wz_session_core::table_view::TableViewMut<'a, SubscriberPeer<crate::FacePolicy>>>,
 }
@@ -1968,6 +1977,8 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCa
         wire,
         at,
         link,
+        #[cfg(feature = "liveliness")]
+        asks,
         #[cfg(feature = "interest-answer")]
         mut asked,
     } = to;
@@ -1994,10 +2005,12 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCa
                 continue;
             };
             let row = declared.filter(|declared| tables.links_of(*declared).admits(link));
-            (
-                row,
-                row.and_then(|declared| declared_value(tables, declared, None)),
-            )
+            let delta = row.and_then(|declared| declared_value(tables, declared, None));
+            // A liveliness subscriber's Interest where the dialect asks a new link nothing is a
+            // place with nothing to send.
+            #[cfg(feature = "liveliness")]
+            let delta = delta.filter(|delta| asks || !matches!(delta, Delta::Ask { .. }));
+            (row, delta)
         } else {
             let Some(end) = end.take() else {
                 return Transferred {
