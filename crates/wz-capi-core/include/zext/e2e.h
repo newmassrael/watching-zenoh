@@ -559,6 +559,16 @@ zext_e2e_receiver_judge(const zext_loaned_e2e_receiver_t *this_, size_t stream,
                         const uint8_t *frame, size_t len, uint64_t now_ms,
                         zext_e2e_verdict_t *out);
 
+/* Hold counter as the last counter stream accepted, so its next intact frame
+ * is judged as a step from it rather than becoming the baseline: a stream that
+ * starts from a known counter. Under sender keying stream is a slot. Z_OK;
+ * Z_EINVAL for no such stream or a counter the counter field cannot hold
+ * (nothing changed); ZEXT_ERR_NULL for a NULL receiver. Since revision
+ * @abi-revision. */
+ZEXT_API z_result_t ZEXT_CALL
+zext_e2e_receiver_preset_counter(const zext_loaned_e2e_receiver_t *this_,
+                                 size_t stream, uint64_t counter);
+
 /* With e2e-sender-demux: how many frames were judged in no slot, by reason,
  * written to out (Z_OK; ZEXT_ERR_NULL for a NULL receiver or out; Z_EINVAL
  * for a struct_size short of the struct, nothing written then), and the
@@ -678,6 +688,8 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_new_t)(
 typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_judge_t)(
     const zext_loaned_e2e_receiver_t *this_, size_t stream,
     const uint8_t *frame, size_t len, uint64_t now_ms, zext_e2e_verdict_t *out);
+typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_preset_counter_t)(
+    const zext_loaned_e2e_receiver_t *this_, size_t stream, uint64_t counter);
 typedef z_result_t (ZEXT_CALL *zext_pfn_e2e_receiver_get_counts_t)(
     const zext_loaned_e2e_receiver_t *this_, zext_e2e_receiver_counts_t *out);
 typedef bool (ZEXT_CALL *zext_pfn_e2e_receiver_get_slot_sender_t)(

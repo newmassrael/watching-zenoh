@@ -569,6 +569,34 @@ pub unsafe extern "C" fn zext_e2e_receiver_judge(
     })
 }
 
+/// Hold `counter` as the last counter `stream` accepted, so its next intact frame is judged as a
+/// step from it rather than becoming the baseline unjudged: a stream that starts from a known
+/// counter. It replaces what the stream held and moves no instant. Under sender keying `stream` is
+/// a slot, whichever sender holds it or takes it later.
+///
+/// Returns `Z_OK`; `Z_EINVAL` for a stream the receiver does not have or a counter the profile's
+/// counter field cannot hold, nothing changed then; `Z_ERR_NULL` for a null receiver or the
+/// gravestone.
+///
+/// # Safety
+/// `this_` is null or a loaned receiver.
+#[no_mangle]
+pub unsafe extern "C" fn zext_e2e_receiver_preset_counter(
+    this_: *const zext_loaned_e2e_receiver_t,
+    stream: usize,
+    counter: u64,
+) -> ZResult {
+    guarded(|| {
+        let Some(receiver) = behind::<Receiver>(word(this_)) else {
+            return Z_ERR_NULL;
+        };
+        match locked(receiver).preset_counter(stream, counter) {
+            Ok(()) => Z_OK,
+            Err(_) => Z_EINVAL,
+        }
+    })
+}
+
 /// How many frames were judged in no slot, written to `out`: of a sender a bound list does not
 /// name, and of a sender for whom every slot was taken. `Z_ERR_NULL` for a null receiver, the
 /// gravestone or a null `out`; `Z_EINVAL` for a `struct_size` short of the struct, nothing

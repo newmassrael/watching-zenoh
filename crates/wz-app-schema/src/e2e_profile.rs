@@ -104,6 +104,12 @@
 //!   is a `split` with an `xor`.
 //! * `counter.max_gap_ceiling` (optional) bounds the `max_gap` a receiver may
 //!   be given in place of the profile's own, and the profile's own as well.
+//! * `counter.baseline` (optional) is the counter every stream of a receiver
+//!   holds as accepted before its first frame, a value the counter field
+//!   holds: the first frame is then judged as a step from it, as every later
+//!   one is, instead of becoming the baseline unjudged. A deployment whose
+//!   receivers start from a known counter (for instance the field's largest
+//!   value, so that a sender's first counter 0 is the step of one) states it.
 //! * `judge` (optional) states the rules a receiver applies beyond the CRC.
 //!   `ident` names a field whose logical value must equal the receiver's
 //!   expected one, and `length: true` makes the length field's agreement with
@@ -114,7 +120,7 @@
 //!   `out_of_range` is `moves_baseline` (a step above the gap moves the
 //!   baseline to the frame) or `keeps_baseline`. Each default is the judge's
 //!   behaviour with no `judge` object: CRC only, apart, moves. The first intact
-//!   frame of a stream is always the baseline; it is not a rule.
+//!   frame of a stream is the baseline unless `counter.baseline` gives one.
 //! * `cell` (optional) names the parts of one split field that carry the
 //!   frame's kind, its result and its sender identity, at least one of them. A
 //!   receiver reads the sender for demultiplexing and reports the other two.
@@ -316,6 +322,10 @@ pub struct CounterSpec {
     /// The largest `max_gap` a receiver may be given in place of the profile's
     /// own; `None` for the largest step the counter field can make.
     pub max_gap_ceiling: Option<u64>,
+    /// The counter a stream holds as accepted before its first frame, a value
+    /// the field holds; `None` when the first intact frame becomes the
+    /// baseline unjudged.
+    pub baseline: Option<u64>,
 }
 
 /// Whether a repetition and a step out of range are reported as two kinds of
@@ -332,9 +342,9 @@ pub enum CounterErrors {
 /// as the profile states them. [`Default`] is the judge's behaviour when a
 /// profile states none of them.
 ///
-/// The first intact frame of a stream is always accepted as the baseline, with
-/// no counter judgement: there is nothing before it to step from, so it is not
-/// a rule a profile can change.
+/// The first intact frame of a stream is accepted as the baseline, with no
+/// counter judgement, unless the counter states a baseline to step from
+/// ([`CounterSpec::baseline`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct JudgeRules {
     /// The field whose logical value must equal the receiver's expected one for
@@ -1057,7 +1067,13 @@ fn read_counter(value: &Json5Value, fields: &[Field]) -> Result<CounterSpec, Doc
     let entries = path.object(value)?;
     path.check_keys(
         entries,
-        &["field", "max_gap", "timeout_ms", "max_gap_ceiling"],
+        &[
+            "field",
+            "max_gap",
+            "timeout_ms",
+            "max_gap_ceiling",
+            "baseline",
+        ],
     )?;
 
     let field_at = path.key("field");
@@ -1104,11 +1120,28 @@ fn read_counter(value: &Json5Value, fields: &[Field]) -> Result<CounterSpec, Doc
             Some(ceiling)
         }
     };
+    let baseline = match optional(entries, "baseline") {
+        None => None,
+        Some(v) => {
+            let baseline_at = path.key("baseline");
+            let baseline = baseline_at.read_uint(v)?;
+            if baseline > fields[field].max_value() {
+                return Err(baseline_at.refuse(format!(
+                    "baseline is 0 to {} for the {}-byte counter `{}`, this one is {baseline}",
+                    fields[field].max_value(),
+                    fields[field].bytes,
+                    fields[field].name
+                )));
+            }
+            Some(baseline)
+        }
+    };
     Ok(CounterSpec {
         field,
         max_gap,
         timeout_ms,
         max_gap_ceiling,
+        baseline,
     })
 }
 

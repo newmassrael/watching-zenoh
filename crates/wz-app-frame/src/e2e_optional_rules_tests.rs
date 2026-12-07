@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! Model tests of the rules a profile or a caller turns on, each off by default: a message cell a
-//! frame states for itself on its stream's one counter, on a synthetic profile.
+//! frame states for itself on its stream's one counter, and a counter baseline a stream starts
+//! from, on a synthetic profile.
 //!
 //! The profile's widths, orders, masks and names are made up, deliberately unlike any deployed
 //! one; its CRC is the published CRC-16 with the CCITT polynomial and an all-ones start.
@@ -11,7 +12,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::e2e_frame::{build, Values};
-use crate::e2e_profile::Profile;
+use crate::e2e_judge::{CounterWidthError, Judge};
+use crate::e2e_profile::{DocError, Profile};
+use crate::e2e_receiver::{Keying, ReceiveError, Receiver, Status};
 use crate::e2e_stream_sender::{CellValues, SendError, SenderOptions, StreamSender};
 
 /// A split tag XORed with a constant, a 16-bit CRC second on the wire, a message cell whose three
@@ -55,6 +58,16 @@ fn cell_values(who: u64, what: u64, how: u64) -> Values {
     Values::new()
         .whole("tag", TAG)
         .parts("cell", &[("who", who), ("what", what), ("how", how)])
+}
+
+fn assert_refused(text: &str, path: &str, words: &str) {
+    match Profile::parse(text) {
+        Err(DocError::Invalid { path: p, reason }) => {
+            assert_eq!(p, path, "the place of: {reason}");
+            assert!(reason.contains(words), "`{reason}` says `{words}`");
+        }
+        other => panic!("expected a refusal at {path}, got {other:?}"),
+    }
 }
 
 /// The reference frame of `values` with `counter` around `payload`.
@@ -204,5 +217,150 @@ fn a_cell_part_a_frame_cannot_state_is_refused_and_consumes_nothing() {
             .map(|f| f.counter),
         Ok(0),
         "a frame that states nothing needs no cell"
+    );
+}
+
+// ---------------------------------------------------------------- a counter baseline
+
+/// The profile with a counter baseline of `baseline` (text, as the document states it).
+fn with_baseline(baseline: &str) -> String {
+    swap(
+        OPT,
+        r#""timeout_ms": 50}"#,
+        &alloc::format!(r#""timeout_ms": 50, "baseline": {baseline}}}"#),
+    )
+}
+
+fn indexed(profile: Profile, streams: usize) -> Receiver {
+    let expected = Values::new().whole("tag", TAG);
+    Receiver::new(profile, &expected, Keying::Indexed { streams }, None, 8).expect("made")
+}
+
+/// A frame of the cell `(who, 1, 0)` with `counter`.
+fn frame_of(profile: &Profile, who: u64, counter: u64) -> Vec<u8> {
+    reference(profile, &cell_values(who, 1, 0), counter, b"data")
+}
+
+/// A profile's counter baseline is held by every stream before its first frame, so the first
+/// frame is judged as a step from it and is never `First`. Turned red by a baseline the reader
+/// drops, by a receiver or a judge that does not preset it, or by a first frame judged as the
+/// baseline whatever the preset.
+#[test]
+fn a_profile_s_counter_baseline_judges_each_stream_s_first_frame_as_a_step() {
+    let p = Profile::parse(&with_baseline(r#""0xFFFF""#)).expect("valid");
+    assert_eq!(p.counter().baseline, Some(0xFFFF));
+    assert_eq!(Judge::for_profile(&p).baseline(), Some(0xFFFF));
+    let mut rx = indexed(p.clone(), 3);
+    let v = rx.receive(0, &frame_of(&p, 1, 0), 0).expect("judged");
+    assert_eq!(
+        (v.status, v.step),
+        (Status::Ok, Some(1)),
+        "0 is one step on"
+    );
+    let v = rx.receive(1, &frame_of(&p, 1, 5), 0).expect("judged");
+    assert_eq!((v.status, v.step), (Status::OutOfRange, Some(6)));
+    let v = rx.receive(2, &frame_of(&p, 1, 0xFFFF), 0).expect("judged");
+    assert_eq!(v.status, Status::Repeated);
+    // The next frame of a stream steps from the frame, as always.
+    let v = rx.receive(0, &frame_of(&p, 1, 1), 10).expect("judged");
+    assert_eq!((v.status, v.step), (Status::Ok, Some(1)));
+
+    // Without the key the first frame is the baseline, unjudged.
+    let plain = opt();
+    assert_eq!(plain.counter().baseline, None);
+    let mut rx = indexed(plain.clone(), 1);
+    let v = rx.receive(0, &frame_of(&plain, 1, 5), 0).expect("judged");
+    assert_eq!((v.status, v.step), (Status::First, None));
+
+    // Under sender keying every slot starts from it.
+    let mut rx = Receiver::new(
+        p.clone(),
+        &Values::new().whole("tag", TAG),
+        Keying::Senders {
+            slots: 2,
+            bound: None,
+        },
+        None,
+        8,
+    )
+    .expect("made");
+    for who in [7, 8] {
+        let v = rx.receive(0, &frame_of(&p, who, 0), 0).expect("judged");
+        assert_eq!((v.status, v.sender), (Status::Ok, Some(who)));
+    }
+
+    // A baseline the two-byte counter cannot hold is refused at its place.
+    assert_refused(
+        &with_baseline(r#""0x10000""#),
+        "/counter/baseline",
+        "baseline is 0 to 65535",
+    );
+    assert_eq!(
+        Profile::parse(&with_baseline("0"))
+            .expect("valid")
+            .counter()
+            .baseline,
+        Some(0)
+    );
+}
+
+/// A counter preset on one stream is that stream's alone, replaces what it held, and a preset the
+/// receiver cannot apply changes nothing. Turned red by a preset that reaches another stream,
+/// one that is truncated to the counter's width, or a refused one that moves the baseline.
+#[test]
+fn a_preset_counter_is_one_stream_s_and_refused_outside_its_streams_and_width() {
+    let p = opt();
+    let mut rx = indexed(p.clone(), 2);
+    assert_eq!(rx.preset_counter(1, 9), Ok(()));
+    let v = rx.receive(0, &frame_of(&p, 1, 10), 0).expect("judged");
+    assert_eq!(v.status, Status::First, "stream 0 was not preset");
+    let v = rx.receive(1, &frame_of(&p, 1, 10), 0).expect("judged");
+    assert_eq!((v.status, v.step), (Status::Ok, Some(1)));
+
+    assert_eq!(
+        rx.preset_counter(2, 0),
+        Err(ReceiveError::NoSuchStream {
+            stream: 2,
+            streams: 2
+        })
+    );
+    assert_eq!(
+        rx.preset_counter(0, 0x1_000A),
+        Err(ReceiveError::Counter(CounterWidthError {
+            counter: 0x1_000A,
+            counter_bytes: 2
+        }))
+    );
+    let v = rx.receive(0, &frame_of(&p, 1, 11), 1).expect("judged");
+    assert_eq!((v.status, v.step), (Status::Ok, Some(1)), "nothing moved");
+
+    // A stream with a history takes the preset in place of its baseline.
+    assert_eq!(rx.preset_counter(1, 20), Ok(()));
+    let v = rx.receive(1, &frame_of(&p, 1, 21), 2).expect("judged");
+    assert_eq!((v.status, v.step), (Status::Ok, Some(1)));
+
+    // Under sender keying the stream is a slot, whichever sender takes it.
+    let mut rx = Receiver::new(
+        p.clone(),
+        &Values::new().whole("tag", TAG),
+        Keying::Senders {
+            slots: 2,
+            bound: None,
+        },
+        None,
+        8,
+    )
+    .expect("made");
+    assert_eq!(rx.preset_counter(1, 0xFFFF), Ok(()));
+    let v = rx.receive(0, &frame_of(&p, 7, 0), 0).expect("judged");
+    assert_eq!((v.status, v.stream), (Status::First, Some(0)));
+    let v = rx.receive(0, &frame_of(&p, 8, 0), 0).expect("judged");
+    assert_eq!((v.status, v.stream, v.step), (Status::Ok, Some(1), Some(1)));
+    assert_eq!(
+        rx.preset_counter(2, 0),
+        Err(ReceiveError::NoSuchStream {
+            stream: 2,
+            streams: 2
+        })
     );
 }

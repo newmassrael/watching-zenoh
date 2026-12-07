@@ -32,7 +32,10 @@
 //!    sender holds no slot is [`Status::Integrity`] with no stream.
 //! 4. **The counter**, in that stream's judge: the first intact frame is
 //!    [`Status::First`], the baseline; then the step, reported as the profile's
-//!    `counter_errors` rule says.
+//!    `counter_errors` rule says. A stream given a baseline before its first
+//!    frame, by the profile's `counter.baseline` or by
+//!    [`Receiver::preset_counter`], judges its first frame as a step from it
+//!    too, so it is never `First`.
 //!
 //! # Storage
 //!
@@ -98,7 +101,7 @@ pub struct Verdict {
     pub stream: Option<usize>,
     /// The counter it carries; `None` for a frame shorter than the header.
     pub counter: Option<u64>,
-    /// The step from the stream's baseline, for an intact frame after the first.
+    /// The step from the stream's baseline, for an intact frame judged from one.
     pub step: Option<u64>,
     /// The kind, result and sender identity of its message cell, when the
     /// profile names them and the frame has a header.
@@ -234,7 +237,8 @@ struct Stream {
     /// The sender that holds the slot, under sender keying.
     sender: Option<u64>,
     /// The CRC of the frame that became the baseline, which the replay admission compares a
-    /// reply carrying the baseline's counter with (`crate::replay_admission`).
+    /// reply carrying the baseline's counter with (`crate::replay_admission`); `None` while the
+    /// baseline is one no frame brought (none, or a preset one).
     #[cfg(feature = "replay")]
     baseline_crc: Option<u64>,
 }
@@ -298,9 +302,8 @@ impl Receiver {
                 ..profile.judge_config()
             },
         };
-        let rules = profile.counter_rules();
         let fresh = |sender: Option<u64>| Stream {
-            judge: Judge::with_rules(config, rules),
+            judge: Judge::for_profile_with(&profile, config),
             sender,
             #[cfg(feature = "replay")]
             baseline_crc: None,
@@ -414,6 +417,9 @@ impl Receiver {
             stream
         };
         let held = &self.streams[slot];
+        // A preset baseline is no frame of the publisher's, so nothing it sent can be stale
+        // against it or its duplicate.
+        held.baseline_crc?;
         let baseline = held.judge.baseline()?;
         let bits = held.judge.config().counter_bytes * 8;
         Some(crate::replay_admission::Standing {
@@ -424,6 +430,27 @@ impl Receiver {
             // A counter field is 1 to 8 bytes, so its width fits a byte.
             mask: crate::e2e_crc::width_mask(bits as u8),
         })
+    }
+
+    /// Hold `counter` as the last counter `stream` accepted, so its next intact
+    /// frame is judged as a step from it rather than becoming the baseline
+    /// unjudged; it replaces any baseline the stream holds, and moves no
+    /// instant. Under sender keying `stream` is a slot, `0..streams()`,
+    /// whichever sender holds it or takes it later.
+    ///
+    /// Fails, and changes nothing, for a stream the receiver does not have or a
+    /// counter the profile's counter field cannot hold.
+    pub fn preset_counter(&mut self, stream: usize, counter: u64) -> Result<(), ReceiveError> {
+        let streams = self.streams.len();
+        let Some(held) = self.streams.get_mut(stream) else {
+            return Err(ReceiveError::NoSuchStream { stream, streams });
+        };
+        held.judge.preset(counter).map_err(ReceiveError::Counter)?;
+        #[cfg(feature = "replay")]
+        {
+            held.baseline_crc = None;
+        }
+        Ok(())
     }
 
     /// Judge `frame`, which arrived at `now_ms` on `stream`. Under sender

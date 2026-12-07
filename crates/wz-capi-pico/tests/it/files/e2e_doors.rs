@@ -124,7 +124,15 @@ unsafe fn receiver(
     expected: Option<&str>,
     options: &zext_e2e_receiver_options_t,
 ) -> Result<zext_owned_e2e_receiver_t, (ZResult, String)> {
-    let profile = CString::new(PROFILE).unwrap();
+    receiver_of(PROFILE, expected, options)
+}
+
+unsafe fn receiver_of(
+    profile: &str,
+    expected: Option<&str>,
+    options: &zext_e2e_receiver_options_t,
+) -> Result<zext_owned_e2e_receiver_t, (ZResult, String)> {
+    let profile = CString::new(profile).unwrap();
     let expected = expected.map(|e| CString::new(e).unwrap());
     let expected_ptr = expected.as_ref().map_or(std::ptr::null(), |e| e.as_ptr());
     let mut this: zext_owned_e2e_receiver_t = std::mem::zeroed();
@@ -416,6 +424,66 @@ fn frames_that_state_their_cell_share_the_streams_one_counter() {
         ));
         assert_eq!(next, 3, "no refusal consumed a value");
         zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
+    }
+}
+
+/// A stream told the counter it starts from judges its first frame as a step from it, through
+/// the door and through the profile's `counter.baseline`, and a preset the receiver cannot apply
+/// is a code that changes nothing. Turned red by a door that does not reach the stream's judge,
+/// reaches another stream, or truncates a counter wider than the field.
+#[test]
+fn a_preset_counter_judges_its_stream_s_first_frame_as_a_step() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let mut tx = sender(PROFILE, &values_text(ADDRESS_A), None).expect("made");
+        let mut rx = receiver(Some(&values_text(ADDRESS_A)), &indexed(3)).expect("made");
+        let rxl = zext_e2e_receiver_loan(&rx);
+        assert_eq!(zext_e2e_receiver_preset_counter(rxl, 0, 0xFFFF), Z_OK);
+        assert_eq!(zext_e2e_receiver_preset_counter(rxl, 1, 0xFFFF), Z_OK);
+        // Refused, and stream 0 still holds 0xFFFF: a truncated 0 would make counter 0 a repeat.
+        assert_eq!(zext_e2e_receiver_preset_counter(rxl, 0, 0x1_0000), Z_EINVAL);
+        assert_eq!(zext_e2e_receiver_preset_counter(rxl, 3, 0), Z_EINVAL);
+        assert_eq!(
+            zext_e2e_receiver_preset_counter(std::ptr::null(), 0, 0),
+            Z_ERR_NULL
+        );
+
+        let (rc, zero, counter, text) = protect(&tx, 0, b"p", 64);
+        assert_eq!((rc, counter), (Z_OK, 0), "{text}");
+        let (_, v) = judge(&rx, 0, &zero, 0);
+        assert_eq!((v.status, v.step), (ZEXT_E2E_OK, 1));
+        assert_ne!(v.has & ZEXT_E2E_HAS_STEP, 0);
+        // Five is six steps on from 0xFFFF, above the profile's gap of 2.
+        assert_eq!(
+            zext_e2e_sender_set_next(zext_e2e_sender_loan_mut(&mut tx), 0, 5),
+            Z_OK
+        );
+        let (_, five, _, _) = protect(&tx, 0, b"p", 64);
+        let (_, v) = judge(&rx, 1, &five, 0);
+        assert_eq!((v.status, v.step), (ZEXT_E2E_OUT_OF_RANGE, 6));
+        // Stream 2 was not preset.
+        assert_eq!(judge(&rx, 2, &five, 0).1.status, ZEXT_E2E_FIRST);
+
+        // The profile's baseline presets every stream of the receiver.
+        let stated = PROFILE.replacen(
+            r#""timeout_ms": 50}"#,
+            r#""timeout_ms": 50, "baseline": "0xFFFF"}"#,
+            1,
+        );
+        assert_ne!(stated, PROFILE);
+        let mut rx2 =
+            receiver_of(&stated, Some(&values_text(ADDRESS_A)), &indexed(2)).expect("made");
+        assert_eq!(judge(&rx2, 0, &zero, 0).1.status, ZEXT_E2E_OK);
+        assert_eq!(judge(&rx2, 1, &five, 0).1.status, ZEXT_E2E_OUT_OF_RANGE);
+
+        zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
+        zext_e2e_receiver_drop(zext_e2e_receiver_move(&mut rx));
+        zext_e2e_receiver_drop(zext_e2e_receiver_move(&mut rx2));
+        assert_eq!(
+            zext_e2e_receiver_preset_counter(zext_e2e_receiver_loan(&rx), 0, 0),
+            Z_ERR_NULL,
+            "the gravestone"
+        );
     }
 }
 

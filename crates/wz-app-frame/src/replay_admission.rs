@@ -262,4 +262,30 @@ mod tests {
         assert_eq!(admit(&receiver, 0, &next, DEPTH), Admission::Duplicate);
         assert_eq!(admit(&receiver, 0, &first, DEPTH), Admission::Stale);
     }
+
+    /// A preset baseline is no frame the publisher sent, so a reply just behind it or carrying
+    /// its counter is judged; once a frame is the baseline, the ring is read from it again.
+    /// Turned red by a standing read off a baseline no frame brought.
+    #[test]
+    fn a_preset_baseline_holds_no_frame_a_reply_could_repeat() {
+        let mut receiver = receiver();
+        receiver.preset_counter(0, 10).expect("preset");
+        for counter in [10, 9, 7] {
+            assert_eq!(
+                admit(&receiver, 0, &frame(counter, b"old"), DEPTH),
+                Admission::Judge,
+                "{counter} against a preset 10"
+            );
+        }
+        let live = frame(11, b"live");
+        assert_eq!(receiver.receive(0, &live, 0).unwrap().status, Status::Ok);
+        assert_eq!(admit(&receiver, 0, &live, DEPTH), Admission::Duplicate);
+        assert_eq!(
+            admit(&receiver, 0, &frame(10, b"x"), DEPTH),
+            Admission::Stale
+        );
+        // A preset again forgets the baseline frame.
+        receiver.preset_counter(0, 11).expect("preset");
+        assert_eq!(admit(&receiver, 0, &live, DEPTH), Admission::Judge);
+    }
 }
