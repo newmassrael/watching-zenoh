@@ -1240,17 +1240,20 @@ impl QueryReply {
                 keyexpr_literal,
                 body: match body {
                     PartsBody::Put(payload) => ReplyBody::Put(payload.to_vec()),
+                    PartsBody::Walked(walk) => {
+                        ReplyBody::Put(crate::byte_run::RunRef::Walked(*walk).to_vec())
+                    }
                     PartsBody::Del => ReplyBody::Del,
                     #[cfg(feature = "transport-shm")]
                     PartsBody::Shared(handle) => ReplyBody::PutShared((*handle).clone()),
                 },
                 encoding: encoding.map(|e| EncodingHint {
                     packed_id: e.packed_id,
-                    schema: e.schema.map(<[u8]>::to_vec),
+                    schema: e.schema.map(|schema| schema.to_vec()),
                 }),
                 timestamp: timestamp.and_then(|ts| TimestampHint::new(ts.time, ts.zid)),
                 responder,
-                attachment: attachment.map(<[u8]>::to_vec),
+                attachment: attachment.map(|attachment| attachment.to_vec()),
                 source_info: source_info.cloned(),
                 qos: parts.qos,
                 #[cfg(feature = "pubsub-ts-stack")]

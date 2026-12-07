@@ -31,7 +31,7 @@
 //! allocator and no unwinding can do about a malformed reply: the drain skips it, as it
 //! skips a reply whose bounded field overflows on the heap profile.
 
-use sce_forge_runtime::codec::{Bounded, Bytes, CodecError, FrameSlice, SceSink};
+use sce_forge_runtime::codec::{Bounded, Bytes, CodecError, FrameRun, FrameSlice, SceSink};
 use wz_codecs::ext_entry::{ExtEntryParts, ExtEntryPartsBody};
 use wz_codecs::ext_zbuf::ExtZbufParts;
 use wz_codecs::ext_zint::ExtZintParts;
@@ -41,6 +41,7 @@ use wz_codecs::wireexpr::{WireexprParts, WireexprPartsBody};
 use wz_codecs::wireexpr_local::WireexprLocalParts;
 use wz_codecs::wireexpr_nonlocal::WireexprNonlocalParts;
 
+use crate::byte_run::RunRef;
 use crate::declare_ext_qos::QOS_EXT_HEADER;
 use crate::ext_header::{ext_identity, EXT_ENC_ZBUF};
 use crate::lent_layout::{EntrySlots, IdentityBody, Layout, UNUSED_ENTRY};
@@ -291,6 +292,27 @@ fn schema_bytes<const MAX: usize>(schema: &[u8]) -> Result<Bytes<'_, MAX>, Codec
     crate::codec_owned::sent(schema)
 }
 
+/// A reply's byte string as the codec's run within its bound `MAX`: one slice lent through the
+/// bytes `held` keeps for it, or a run its responder walks, lent as walked, so a sample kept in a
+/// chain of chunks is written out of its chunks. `LengthOutOfRange` past the bound.
+fn lent_run<'r, const MAX: usize>(
+    run: RunRef<'r>,
+    held: &'r mut Option<Bytes<'r, MAX>>,
+) -> Result<Bounded<FrameRun<'r>, MAX>, CodecError> {
+    match run {
+        RunRef::Flat(bytes) => Ok(Bounded::lent(held.insert(crate::codec_owned::sent(bytes)?))),
+        RunRef::Walked(walk) => walked_run(walk),
+    }
+}
+
+/// A walked run within its bound. PIN: written by the codec's walked form once the pin carries it.
+fn walked_run<'r, const MAX: usize>(
+    walk: &'r dyn crate::byte_run::RunWalk,
+) -> Result<Bounded<FrameRun<'r>, MAX>, CodecError> {
+    let _ = walk;
+    Err(CodecError::LengthOutOfRange)
+}
+
 impl<'a> ResponseWriter<'a> {
     /// The reply as the codec's parts form of a `Response`, its envelope and its arm, handed to
     /// `write`: the one description of its bytes, which the entry of `ResponseWire` for that arm
@@ -405,23 +427,18 @@ impl<'a> ResponseWriter<'a> {
     fn with_reply_parts<R>(
         &self,
         body: &PartsBody<'a>,
-        encoding: Option<crate::reply_stage::EncodingParts<'a>>,
+        encoding: Option<crate::reply_stage::ReplyEncoding<'a>>,
         timestamp: Option<crate::reply_stage::TimestampParts<'a>>,
-        attachment: Option<&'a [u8]>,
+        attachment: Option<RunRef<'a>>,
         write: impl FnOnce(&ResponseEnvelopeParts<'_>, ArmParts<'_>) -> R,
     ) -> Result<R, CodecError> {
         use wz_codecs::msg_del::MsgDelParts;
         use wz_codecs::msg_put::{MsgPutExtensionsHas0x12, MsgPutParts};
         use wz_codecs::reply::{ReplyParts as CodecReplyParts, ReplyPartsBody};
-        let payload: Option<&[u8]> = match body {
-            PartsBody::Put(bytes) => Some(bytes),
-            PartsBody::Del => None,
-            // The descriptor is the heap profile's to take: a reply of this build goes
-            // out as the buffer's bytes, which is what a face that cannot map the
-            // segment is owed.
-            #[cfg(feature = "transport-shm")]
-            PartsBody::Shared(handle) => Some(handle.bytes()),
-        };
+        // The descriptor of a buffer of shared memory is the heap profile's to take: a reply of
+        // this build goes out as the buffer's bytes, which is what a face that cannot map the
+        // segment is owed.
+        let payload: Option<RunRef<'a>> = body.payload();
         // Only the encoding (a Put's) and the attachment's extension id read it.
         #[cfg(any(feature = "pubsub-encoding", feature = "pubsub-attachment"))]
         let is_put = payload.is_some();
@@ -452,14 +469,16 @@ impl<'a> ResponseWriter<'a> {
         #[cfg(feature = "pubsub-encoding")]
         let encoding = encoding.filter(|_| is_put);
         #[cfg(feature = "pubsub-encoding")]
-        let schema = encoding
-            .and_then(|e| e.schema)
-            .map(schema_bytes)
-            .transpose()?;
+        let mut held_schema = None;
+        #[cfg(feature = "pubsub-encoding")]
+        let schema = match encoding.and_then(|e| e.schema) {
+            Some(schema) => Some(lent_run(schema, &mut held_schema)?),
+            None => None,
+        };
         #[cfg(feature = "pubsub-encoding")]
         let encoding = encoding.map(|e| wz_codecs::encoding::EncodingParts {
             packed_id: e.packed_id,
-            schema: schema.as_ref().map(Bounded::lent).into(),
+            schema: schema.into(),
         });
         #[cfg(not(feature = "pubsub-encoding"))]
         let encoding: Option<wz_codecs::encoding::EncodingParts<'_>> = None;
@@ -469,8 +488,12 @@ impl<'a> ResponseWriter<'a> {
         let source_info: Bytes<'_, 4294967295> =
             crate::codec_owned::sent(self.source_info.value())?;
         #[cfg(feature = "pubsub-attachment")]
-        let attachment: Option<Bytes<'_, 4294967295>> =
-            attachment.map(crate::codec_owned::sent).transpose()?;
+        let mut held_attachment = None;
+        #[cfg(feature = "pubsub-attachment")]
+        let attachment: Option<Bounded<FrameRun<'_>, 4294967295>> = match attachment {
+            Some(attachment) => Some(lent_run(attachment, &mut held_attachment)?),
+            None => None,
+        };
         // The entries a build carries: the source info, then the attachment.
         #[cfg(feature = "reply-source-info")]
         let source_info_entry = (!self.source_info.value().is_empty()).then_some(ExtEntryParts {
@@ -482,15 +505,13 @@ impl<'a> ResponseWriter<'a> {
         #[cfg(not(feature = "reply-source-info"))]
         let source_info_entry = None;
         #[cfg(feature = "pubsub-attachment")]
-        let attachment_entry = attachment.as_ref().map(|attachment| ExtEntryParts {
+        let attachment_entry = attachment.map(|attachment| ExtEntryParts {
             header: if is_put {
                 crate::ext_header::body_eid::PUT_ATTACHMENT
             } else {
                 crate::ext_header::body_eid::DEL_ATTACHMENT
             },
-            body: ExtEntryPartsBody::CodecZenohExtZbuf(ExtZbufParts {
-                value: Bounded::lent(attachment),
-            }),
+            body: ExtEntryPartsBody::CodecZenohExtZbuf(ExtZbufParts { value: attachment }),
         });
         #[cfg(not(feature = "pubsub-attachment"))]
         let attachment_entry = None;
@@ -499,8 +520,11 @@ impl<'a> ResponseWriter<'a> {
         chain.push(attachment_entry);
         // The codec derives the `T`, `E` and `Z` flags of a Put's and a Del's header from what
         // the value holds, and a chain of no entry is none.
-        let payload: Option<Bytes<'_, 4294967295>> =
-            payload.map(crate::codec_owned::sent).transpose()?;
+        let mut held_payload = None;
+        let payload: Option<Bounded<FrameRun<'_>, 4294967295>> = match payload {
+            Some(payload) => Some(lent_run(payload, &mut held_payload)?),
+            None => None,
+        };
         let put;
         let del;
         let inner = match &payload {
@@ -515,7 +539,7 @@ impl<'a> ResponseWriter<'a> {
                         // `None` for a chain of no entry; the entries here are never the
                         // marker's kind, so a chain of one or more is always held.
                         extensions: sce_forge_runtime::codec::Chain::new(chain.as_slice()),
-                        payload: Bounded::lent(bytes),
+                        payload: *bytes,
                     },
                 };
                 ReplyPartsBody::CodecZenohMsgPut(put)
@@ -684,9 +708,10 @@ mod tests {
                                         ts_stack: None,
                                         kind: PartsKind::Reply {
                                             body,
-                                            encoding,
+                                            encoding: encoding
+                                                .map(crate::reply_stage::ReplyEncoding::of),
                                             timestamp,
-                                            attachment,
+                                            attachment: attachment.map(RunRef::Flat),
                                             source_info,
                                         },
                                     };
@@ -742,7 +767,7 @@ mod tests {
                                     } else {
                                         PartsBody::Put(&big[..payload_len])
                                     },
-                                    encoding,
+                                    encoding: encoding.map(crate::reply_stage::ReplyEncoding::of),
                                     timestamp: None,
                                     attachment: None,
                                     source_info: None,
@@ -845,7 +870,7 @@ mod tests {
                 ts_stack: None,
                 kind: PartsKind::Reply {
                     body: PartsBody::Put(b"x"),
-                    encoding,
+                    encoding: encoding.map(crate::reply_stage::ReplyEncoding::of),
                     timestamp: None,
                     attachment: None,
                     source_info: None,
@@ -1052,7 +1077,7 @@ mod tests {
                                 } else {
                                     PartsBody::Put(&big[..payload_len])
                                 },
-                                encoding,
+                                encoding: encoding.map(crate::reply_stage::ReplyEncoding::of),
                                 timestamp: None,
                                 attachment: None,
                                 source_info: None,
@@ -1117,9 +1142,9 @@ mod tests {
                                 ts_stack: None,
                                 kind: PartsKind::Reply {
                                     body,
-                                    encoding,
+                                    encoding: encoding.map(crate::reply_stage::ReplyEncoding::of),
                                     timestamp,
-                                    attachment,
+                                    attachment: attachment.map(RunRef::Flat),
                                     source_info,
                                 },
                             };

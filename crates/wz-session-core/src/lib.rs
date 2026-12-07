@@ -286,6 +286,10 @@ pub mod byte_cells;
 // session's arena, bytes a program lent. Unconditional, as `byte_cells` is: it allocates nothing.
 pub mod chunks;
 
+// A byte string in one slice or in several its holder walks: what a reply's payload, attachment
+// and schema are on their way out. Unconditional, as `chunks` is: it allocates nothing.
+pub mod byte_run;
+
 // R311gb (Track 2 no-alloc gating) — deploy-declared capacity
 // constants: the SSOT for the bounded backing sizes (`N`) the
 // registries pin onto [`bounded::BoundedVec`] / [`bounded::BoundedString`].

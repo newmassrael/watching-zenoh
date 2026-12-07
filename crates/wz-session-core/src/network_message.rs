@@ -3889,7 +3889,7 @@ pub fn reply_parts_stats_class(
             body, attachment, ..
         } => {
             #[cfg(feature = "pubsub-attachment")]
-            let attachment = attachment.map_or(0, <[u8]>::len);
+            let attachment = attachment.map_or(0, |attachment| attachment.len());
             #[cfg(not(feature = "pubsub-attachment"))]
             let attachment = {
                 let _ = attachment;
@@ -3897,6 +3897,7 @@ pub fn reply_parts_stats_class(
             };
             let payload = match body {
                 PartsBody::Put(bytes) => bytes.len(),
+                PartsBody::Walked(walk) => walk.len(),
                 PartsBody::Del => 0,
                 #[cfg(feature = "transport-shm")]
                 PartsBody::Shared(handle) => handle.bytes().len(),

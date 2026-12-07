@@ -23,6 +23,7 @@
 //!   for it would spend the application's work on an answer nobody can be told is complete.
 
 use crate::bounded::Storage;
+use crate::byte_run::RunRef;
 use crate::caps;
 use crate::limit_binding::Quota;
 use crate::query_sink::ReplyError;
@@ -34,6 +35,43 @@ use crate::sample::{QosLevel, SourceInfo};
 /// where their holder keeps them. The one borrowed encoding of the crate, so a reply's encoding
 /// and a publication's are the same value.
 pub type EncodingParts<'a> = crate::sample::EncodingRef<'a>;
+
+/// A reply's encoding as it goes out: the wire `packed_id` and the schema, read where the
+/// responder keeps it, in one slice or in several it walks ([`RunRef`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReplyEncoding<'a> {
+    /// The packed wire word.
+    pub packed_id: u32,
+    /// The schema's bytes.
+    pub schema: Option<RunRef<'a>>,
+}
+
+impl<'a> ReplyEncoding<'a> {
+    /// The encoding `encoding` names, its schema in one slice.
+    pub const fn of(encoding: EncodingParts<'a>) -> Self {
+        Self {
+            packed_id: encoding.packed_id,
+            schema: match encoding.schema {
+                Some(schema) => Some(RunRef::Flat(schema)),
+                None => None,
+            },
+        }
+    }
+
+    /// [`Self::of`] of an encoding that may be absent.
+    pub const fn of_some(encoding: Option<EncodingParts<'a>>) -> Option<Self> {
+        match encoding {
+            Some(encoding) => Some(Self::of(encoding)),
+            None => None,
+        }
+    }
+}
+
+impl<'a> From<EncodingParts<'a>> for ReplyEncoding<'a> {
+    fn from(encoding: EncodingParts<'a>) -> Self {
+        Self::of(encoding)
+    }
+}
 
 /// A reply's value timestamp as borrowed parts: the time and the identity bytes
 /// of the clock that stamped it, a slice of the caller's own buffer.
@@ -116,11 +154,11 @@ pub enum PartsKind<'a> {
         /// The Put payload or the Del.
         body: PartsBody<'a>,
         /// The value's encoding (the inner body's E-flag), if any.
-        encoding: Option<EncodingParts<'a>>,
+        encoding: Option<ReplyEncoding<'a>>,
         /// The value's timestamp, if any.
         timestamp: Option<TimestampParts<'a>>,
         /// The opaque attachment, if any.
-        attachment: Option<&'a [u8]>,
+        attachment: Option<RunRef<'a>>,
         /// The sample's source info, if any.
         source_info: Option<&'a SourceInfo>,
     },
@@ -190,11 +228,12 @@ impl<'a> ReplyParts<'a> {
             } => (
                 match body {
                     PartsBody::Put(payload) => payload.len(),
+                    PartsBody::Walked(walk) => walk.len(),
                     PartsBody::Del => 0,
                     #[cfg(feature = "transport-shm")]
                     PartsBody::Shared(_) => 0,
                 },
-                attachment.map_or(0, <[u8]>::len),
+                attachment.map_or(0, |attachment| attachment.len()),
             ),
             #[cfg(feature = "query-reply-err")]
             PartsKind::Err { payload, .. } => (payload.len(), 0),

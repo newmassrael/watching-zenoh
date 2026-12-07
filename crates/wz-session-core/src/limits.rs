@@ -1504,7 +1504,7 @@ mod enforcement {
                 body: PartsBody::Put(payload),
                 encoding: None,
                 timestamp: None,
-                attachment,
+                attachment: attachment.map(crate::byte_run::RunRef::Flat),
                 source_info: None,
             },
         }

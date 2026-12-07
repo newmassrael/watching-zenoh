@@ -2702,7 +2702,7 @@ fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest
     );
     assert_eq!(
         (taken.record().keyexpr, taken.record().payload),
-        ("a", b"two".as_slice())
+        ("a", crate::byte_run::RunRef::from(b"two"))
     );
     assert!(!tables.take_held_into(first.handle, &mut taken));
     assert!(tables.cancel_get(second.handle, |_| {}).is_some());
