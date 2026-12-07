@@ -189,6 +189,25 @@ unsafe extern "C" fn answer(sample: *const z_loaned_sample_t, context: *mut c_vo
     count.fetch_add(1, Ordering::SeqCst);
 }
 
+/// The frames `session` handed its links that they did not write, where the build counts them
+/// (`link-facts`): what a round that stops reports of each end.
+fn lost_frames(session: &z_owned_session_t) -> Option<u64> {
+    #[cfg(feature = "link-facts")]
+    {
+        let mut links = wz_capi_pico::link_facts::zext_session_links_t::default();
+        // SAFETY: a session this test owns, and a struct of the size it states.
+        let code = unsafe {
+            wz_capi_pico::link_facts::zext_session_get_links(z_session_loan(session), &mut links)
+        };
+        (code == Z_OK).then_some(links.lost_frames)
+    }
+    #[cfg(not(feature = "link-facts"))]
+    {
+        let _ = session;
+        None
+    }
+}
+
 /// The ping's callback: it counts.
 unsafe extern "C" fn count(_sample: *const z_loaned_sample_t, context: *mut c_void) {
     (*(context as *const AtomicU64)).fetch_add(1, Ordering::SeqCst);
@@ -279,10 +298,13 @@ fn every_round_is_answered_once(ping_mode: Option<&CStr>, ping_limits: Option<&C
                 round,
                 "round {round}: the ping heard this many answers after {ping_refused} of its \
                  puts failed and were put again; the pong heard {} pings, answered {} and was \
-                 refused {}",
+                 refused {}; frames handed to a link and not written: the ping's {:?}, the \
+                 pong's {:?}",
                 pong.heard.load(Ordering::SeqCst),
                 pong.answered.load(Ordering::SeqCst),
                 pong.refused.load(Ordering::SeqCst),
+                lost_frames(&ping_session),
+                lost_frames(&pong_session),
             );
         }
         // The ping hears the last answer while the pong's callback is still in the put that
