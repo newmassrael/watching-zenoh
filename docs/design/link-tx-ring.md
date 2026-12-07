@@ -75,6 +75,10 @@ Deleted at the end: the trait's `tx_lend` and `tx_slot_*` entries and `tx_reserv
 ## 4. Steps
 
 Each step lands on its own, its tests green, the shipped send unchanged until the step that switches it.
+No landing may grow the pico or Windows release library, so S3, which would carry both sends in the twin,
+lands together with S4 on one branch. Nothing here touches the pico C ABI's public surface (its symbols,
+headers, error codes and struct layouts): the ring is the session's and the links' inside. The ring is laid
+when the session opens, in the memory the open reserves, so nothing is allocated after the open.
 
 | step | what | crates | red tests (the line whose change turns each red) | verdicts |
 |---|---|---|---|---|
