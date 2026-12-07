@@ -606,6 +606,34 @@ mod tests {
             None
         );
         assert_eq!(
+            original_default("tls-material-at-link", Original::Zenoh),
+            Some("on")
+        );
+        // zenoh-c's own reads at the link as zenoh's does; its ABI keeps the open's read until
+        // the change of what its open answers is approved.
+        assert_eq!(
+            original_default("tls-material-at-link", Original::ZenohC),
+            None
+        );
+        assert_eq!(
+            original_default("tls-material-at-link", Original::ZenohPico),
+            None
+        );
+        // zenoh-pico's Mbed TLS makes nothing of roots that hold no certificate; zenoh's dial,
+        // and zenoh-c's, which is zenoh's, verifies against the public authorities alone.
+        assert_eq!(
+            original_default("tls-empty-roots-refused", Original::ZenohPico),
+            Some("on")
+        );
+        assert_eq!(
+            original_default("tls-empty-roots-refused", Original::Zenoh),
+            None
+        );
+        assert_eq!(
+            original_default("tls-empty-roots-refused", Original::ZenohC),
+            None
+        );
+        assert_eq!(
             original_default("no-such-policy", Original::ZenohPico),
             None
         );
@@ -672,6 +700,15 @@ mod tests {
                 .select_accept_pending_close(own_or_build(original, AcceptPendingClose::STATED))
                 .expect("inside the domain");
             build
+                .select_tls_material_at_link(own_or_build(original, TlsMaterialAtLink::STATED))
+                .expect("inside the domain");
+            build
+                .select_tls_empty_roots_refused(own_or_build(
+                    original,
+                    TlsEmptyRootsRefused::STATED,
+                ))
+                .expect("inside the domain");
+            build
                 .select_link_admission(own_or_build(original, LinkAdmission::STATED))
                 .expect("inside the domain");
             build
@@ -704,6 +741,8 @@ mod tests {
                     "interest-answer",
                     "listen-in-background",
                     "accept-pending-close",
+                    "tls-material-at-link",
+                    "tls-empty-roots-refused",
                     "link-admission",
                     "querier-matching-includes",
                     "declare-qos-ext",

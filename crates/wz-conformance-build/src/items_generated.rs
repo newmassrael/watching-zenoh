@@ -896,6 +896,18 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "tls-material-at-link",
+        "WZ_POLICY_TLS_MATERIAL_AT_LINK",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "tls-empty-roots-refused",
+        "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "declare-qos-ext",
         "WZ_POLICY_DECLARE_QOS_EXT",
         &["stamped", "implied"],
@@ -970,6 +982,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh", "on"),
     ("WZ_POLICY_LINK_ADMISSION", "zenoh-c", "on"),
     ("WZ_POLICY_LINK_ADMISSION", "zenoh", "on"),
+    ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh", "on"),
+    ("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED", "zenoh-pico", "on"),
     ("WZ_POLICY_DECLARE_QOS_EXT", "zenoh-pico", "implied"),
 ];
 
