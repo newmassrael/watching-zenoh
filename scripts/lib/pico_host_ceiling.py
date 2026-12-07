@@ -27,6 +27,11 @@ The population is the union of the lanes' cases, each with its target: `capabili
 gives it, and `table_findings` holds the table to it (a case without a row, a row for no case, or a
 row that states another target than its lane declares, fails), which Layer C1cs and that gate's
 selftest run on every tree.
+
+Usage:
+    pico_host_ceiling.py --selftest     grade the lock's compiler rule on synthetic readings; the
+                                        other rules of a row are graded by
+                                        capability_cost_gate.py --selftest
 """
 
 from __future__ import annotations
@@ -416,3 +421,70 @@ def grade_ceiling(case_id: str, row: dict, reading: dict, remeasure: str = "",
                      f"tolerance; commit the tighter row: "
                      f"{format_row(case_id, ceiling_row(reading, debt, target, budget))}")
     return findings, notes
+
+
+def selftest() -> int:
+    """The lock's compiler rule on synthetic readings, beside its controls."""
+    fails = 0
+
+    def expect(name: str, cond: bool) -> None:
+        nonlocal fails
+        print(f"  pico-host-ceiling selftest: {'ok  ' if cond else 'FAIL'} {name}")
+        fails += not cond
+
+    then = "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35216 for x64"
+    now = "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x64"
+    debt = "debt-known"
+
+    def rd(wz: int, compiler: str, cmake: str = "cmake version 4.2.1",
+           door_bytes: int | None = None) -> dict:
+        return ceiling_reading(wz, 1_000_000, "6a881c21dad1", f"{compiler}; {cmake}; linker LLD 22.1.6",
+                               "2026-12-07", door_bytes)
+
+    won = ceiling_row(rd(990_000, then), debt)
+    expect("a lock at WIN graded by the compiler it was read with passes",
+           grade_ceiling("t", won, rd(995_000, then)) == ([], []))
+    expect("a lock at WIN passes when a part of the toolchain other than the compiler moved",
+           grade_ceiling("t", won, rd(995_000, then, "cmake version 4.5.0")) == ([], []))
+    moved, moved_notes = grade_ceiling("t", won, rd(995_000, now))
+    expect("a lock at WIN graded by another compiler fails on a WIN too, naming both compilers",
+           len(moved) == 1 and moved_notes == [] and then in moved[0] and now in moved[0])
+    expect("that failure prints the row locked again from this run's reading",
+           len(moved) == 1 and format_row("t", ceiling_row(rd(995_000, now), debt)) in moved[0])
+    lost, _ = grade_ceiling("t", won, rd(1_010_000, now))
+    expect("a lock at WIN that reads a LOSS on another compiler fails as locked, naming both "
+           "compilers, and prints no row: no row move clears a lock",
+           len(lost) == 1 and "locked at WIN" in lost[0] and then in lost[0] and now in lost[0]
+           and '"ratio_at_most"' not in lost[0])
+
+    door = ceiling_row(rd(2_000_000, then, door_bytes=19_000), None, TARGET_BUDGET, 20_000)
+    kept, kept_notes = grade_ceiling("t", door, rd(2_000_000, then, door_bytes=19_016))
+    expect("a door locked at its budget, graded by the compiler it was read with, passes",
+           door.get("verdict") == LOCKED[TARGET_BUDGET] and kept == [] and len(kept_notes) == 1)
+    shifted, shifted_notes = grade_ceiling("t", door, rd(2_000_000, now, door_bytes=19_016))
+    expect("a door locked at its budget, graded by another compiler, fails within its budget too, "
+           "and prints the row locked at the same budget from this run's reading",
+           len(shifted) == 1 and shifted_notes == [] and then in shifted[0] and now in shifted[0]
+           and format_row("t", ceiling_row(rd(2_000_000, now, door_bytes=19_016), None,
+                                           TARGET_BUDGET, 20_000)) in shifted[0])
+    over, _ = grade_ceiling("t", door, rd(2_000_000, now, door_bytes=20_016))
+    expect("a locked door over its budget on another compiler fails over its budget, naming both "
+           "compilers, and prints no row: the budget moves only by a ruling",
+           len(over) == 1 and "16 over its budget of 20000" in over[0] and then in over[0]
+           and now in over[0] and '"target"' not in over[0])
+    ratchet = ceiling_row(rd(2_520_000, then), debt)
+    expect("a ratchet is not refused for its compiler: its tolerance is the spread between hosts",
+           grade_ceiling("t", ratchet, rd(2_530_000, now)) == ([], []))
+    print(f"  pico-host-ceiling selftest: {'PASS' if not fails else f'{fails} FAIL'}")
+    return 1 if fails else 0
+
+
+def main(argv: list[str]) -> int:
+    if argv == ["--selftest"]:
+        return selftest()
+    print(__doc__.split("Usage:")[1], file=sys.stderr)
+    return 64
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
