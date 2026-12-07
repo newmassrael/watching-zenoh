@@ -561,7 +561,7 @@ The list above is the census as taken. This list records what changed since.
   from the same parse as the dispatch, and `register_bindings` hands it to
   `SwitchboardRegistry::apply_spec`, which owns the mapping from a document row
   to a registry row. The demo reads no YAML at run time.
-- **The reset-generation pilot (S2 row 30 and S5 row M5), half done.** The rule
+- **The reset-generation pilot (S2 row 30 and S5 row M5).** The rule
   is `sources/algorithms/take_generation.scxml`, an algorithm that takes the
   table `inout` (SCE ADR 0108, a `map<record, uint64>` keyed by the zid as its
   two halves) and answers taken, duplicate or no room.
@@ -570,13 +570,12 @@ The list above is the census as taken. This list records what changed since.
   build (Round 4594, SCE `7f52c3d78ee`). The heap profile's `lifecycle_query`
   answers through it in `Heap` storage (row 30), its bound one no node reaches
   and its seed the host's entropy. The fixed-memory profile's connect manager
-  (row M5) still holds its `FixedVec`. Moved onto the map in `Inline` storage it
-  is all zero bytes in `.bss`, and it costs the `zephyr-admin-fixed-tls` image
-  2,288 bytes of text and 96 of data, 1,480 of them the map's hashing (SipHash
-  and its probe), for a table of two peers that a linear search reads for less;
-  the kit's text and stack gates refuse it. The move waits for a map of a small
-  bound without a hash, asked of the SCE side; the three client images are
-  unchanged by it.
+  (row M5) answers through it in `Linear` storage (SCE ADR 0108, D4, at SCE
+  `95aab112aaa`), the room it was built with and no index: the map hashes no
+  key, so the table of a few peers is read by a scan, as its `FixedVec` was. In
+  `Inline` storage the map had cost the `zephyr-admin-fixed-tls` image 2,288
+  bytes of text and 96 of data, 1,480 of them its hashing (SipHash and its
+  probe), which the kit's text and stack gates refused.
 
 ### 7.2 What S7 to S10 found (2026-11-20)
 
@@ -635,7 +634,7 @@ slices' line numbers have moved.
 the code; 17,930 lines).
 | Verdict | Rows | What decides it |
 |---|---|---|
-| Fits now: 31 | S1 55, 68; S2 7, 8, 9, 10, 14, 17, 21, 27, 30, 32, 37, 39, 43; S4 25, 26, 55; S5 41, M2, M4, M5, M17; S7 3, 4, 10, 13; S8 53; S9 9; S10 22; S11 2 | Every table is a `map<K, V>[N]` or `set<K>[N]` of accepted keys and values, written by put, remove and clear and walked in first-put order; callbacks, sinks, handles and sockets stay in a host table under the same key. S2 30's AP rule is already generated (section 7.1) and S5 M5 waits for its MCU move. S5 41 and S5 M17 own no keyed table (two slots; pools of host objects), so U1 was a misreading for them. S5 M2 needs its key, `Endpoint(slot) | Node(zid)`, written as a record of a kind and its fields. S7 3's bound is a configured `max_faces`, so its `N` is a build constant at least the configured value. S7 13 states its bound since W16's first table (below): a `map<record:FinalKey, record:FinalHold>[N]` and a `set<record:FinalKey>[N]`, checked by a probe at the pin (Rust and C11 ok). S7 10 and S2 39 state theirs since W16's second and third tables (below), and S1 55, S2 7, S8 53 and S10 22 since its fourth to seventh (below) |
+| Fits now: 31 | S1 55, 68; S2 7, 8, 9, 10, 14, 17, 21, 27, 30, 32, 37, 39, 43; S4 25, 26, 55; S5 41, M2, M4, M5, M17; S7 3, 4, 10, 13; S8 53; S9 9; S10 22; S11 2 | Every table is a `map<K, V>[N]` or `set<K>[N]` of accepted keys and values, written by put, remove and clear and walked in first-put order; callbacks, sinks, handles and sockets stay in a host table under the same key. S2 30's AP rule is already generated (section 7.1), and S5 M5's fixed-memory table holds the same rule in `Linear` storage. S5 41 and S5 M17 own no keyed table (two slots; pools of host objects), so U1 was a misreading for them. S5 M2 needs its key, `Endpoint(slot) | Node(zid)`, written as a record of a kind and its fields. S7 3's bound is a configured `max_faces`, so its `N` is a build constant at least the configured value. S7 13 states its bound since W16's first table (below): a `map<record:FinalKey, record:FinalHold>[N]` and a `set<record:FinalKey>[N]`, checked by a probe at the pin (Rust and C11 ok). S7 10 and S2 39 state theirs since W16's second and third tables (below), and S1 55, S2 7, S8 53 and S10 22 since its fourth to seventh (below) |
 | Waits for a nested value, item 4a (iii): 6 | S1 47; S2 34; S4 23; S5 61; S7 52, 76 | A value holds a set, a map, a queue or an optional list: the member scope's three sets (S1 47, which also runs one machine per member, U7), the consolidation cache inside each pending query (S2 34), a hat's own tables (S4 23), a request's optional path list (S5 61), a listener's replay queue (S7 52), a match's set of faces and a face's map of matches (S7 76) |
 | Has no stated bound: 3 | S2 44; S4 24, 58 | Every table fits the map, and nothing states how many entries it may hold (W16) |
 | Reads a minimum by deadline: 3 | S2 31, 42; S7 18 | `next_deadline_ms` and the ticker's next due take the least deadline. A walk folds it (a P row to measure); S2 31 also lets two pending queries share a request id, which one key cannot hold, and S7 18 states no bound |
