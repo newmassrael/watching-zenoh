@@ -189,6 +189,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/advertised.rs` | S7 | |
 | `crates/wz-capi-coop/src/arena.rs` | S7 | |
 | `crates/wz-capi-coop/src/calls.rs` | S7 | |
+| `crates/wz-capi-coop/src/endpoint_tails.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/aggregation.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/atomic.rs` | S7 | |
@@ -255,6 +256,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/scout/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/scout_answer.rs` | S7 | |
 | `crates/wz-capi-coop/src/scout_datagram.rs` | S7 | |
+| `crates/wz-capi-coop/src/secure_material.rs` | S7 | |
 | `crates/wz-capi-coop/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/access_rules.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-coop/src/tests/access_rules_host.rs` | excluded: test | Test-only file by its name. |
@@ -1532,6 +1534,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-tls-record/src/quic/connection.rs` | S9 | |
 | `crates/wz-tls-record/src/quic/fixture.rs` | excluded: test | QUIC packet builders for fixtures, compiled under `cfg(any(test, feature = "fixtures"))` (`quic.rs:56`); the feature's only consumer is a dev-dependency. |
 | `crates/wz-tls-rustls/src/channel.rs` | S9 | |
+| `crates/wz-tls-rustls/src/expiry.rs` | S9 | |
 | `crates/wz-tls-rustls/src/lib.rs` | S9 | |
 | `crates/wz-tls-rustls/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-tls-rustls/src/trust.rs` | S9 | |
