@@ -82,6 +82,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-platform` | S7 | |
 | `wz-plugin-abi` | S10 | |
 | `wz-plugin-example` | excluded: example | An example plugin of the plugin ABI. |
+| `wz-quic` | S9 | |
 | `wz-replay` | excluded: analyzer | Capture replay; its place in the migration follows `wz-capture`. |
 | `wz-rest` | S10 | |
 | `wz-router-core` | S4, S5, S10 | |
