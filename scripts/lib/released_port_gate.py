@@ -127,7 +127,7 @@ CLASSIFIED: dict[str, tuple[str, str]] = {
     # chose outside the kernel's autoselect range (`bind_unautoselected`), so
     # the shape this gate looks for -- a number the KERNEL assigned and the
     # socket then released -- does not exist in it.
-    "crates/wz-runtime-tokio-test-support/src/lib.rs::old_shape::<temp>": (
+    "crates/wz-host-test-support/src/lib.rs::old_shape::<temp>": (
         "bind-probe",
         "the old bind-read-drop shape reproduced ON PURPOSE, to count how often "
         "this host re-hands a released number; the number is only compared, "
@@ -535,7 +535,7 @@ def judge(
             findings.append(
                 f"{key.split('::')[0]}:{line}: a released port (shape {shape}) in "
                 f"`{key.split('::')[1]}`, unclassified. If the number is dialled and "
-                "must refuse, HOLD it: `wz_runtime_tokio_test_support::refusing_port`. "
+                "must refuse, HOLD it: `wz_host_test_support::refusing_port`. "
                 f"Otherwise classify it ({', '.join(CLASSES)}) with its reason."
             )
     for key, (cls, reason) in classified.items():

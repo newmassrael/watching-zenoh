@@ -52,19 +52,24 @@ fn publish_rows<'r, Key: KeyBacking + 'r>(
     rows: impl IntoIterator<Item = FilterRow<'r, Key>>,
     mut write: impl FnMut(WriteFilterHandle, &WriteFilterRow<Key>) -> u32,
 ) {
+    let store = |at: usize, word: u32| {
+        if let Some(at) = words.get(at) {
+            at.store(word, Ordering::Release);
+        }
+    };
+    // One pass over the places in order, with no range of words cut out per row: the walk is
+    // what every hold that moved a verdict's inputs runs.
     let mut next = 0usize;
     for (filter, row) in rows {
         let place = filter.place();
-        for word in words.get(next..place).into_iter().flatten() {
-            word.store(0, Ordering::Release);
+        for at in next..place.min(FILTER_ROWS) {
+            store(at, 0);
         }
-        if let Some(word) = words.get(place) {
-            word.store(write(filter, row), Ordering::Release);
-        }
+        store(place, write(filter, row));
         next = place.saturating_add(1);
     }
-    for word in words.get(next..).into_iter().flatten() {
-        word.store(0, Ordering::Release);
+    for at in next..FILTER_ROWS {
+        store(at, 0);
     }
 }
 

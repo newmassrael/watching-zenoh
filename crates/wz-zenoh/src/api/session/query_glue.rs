@@ -1,5 +1,22 @@
-// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+//
+// Copyright (c) 2023 ZettaScale Technology
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Apache License, Version 2.0
+// which is available at https://www.apache.org/licenses/LICENSE-2.0.
+//
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// Contributors:
+//   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
+//
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+// Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh 1.10.2, file
+// src/api/session.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). This is a partial
+// derivative and a modified one, a module of this crate's `session.rs`: the query plane of a
+// session as either engine is handed it, which was this crate's `session.rs` until it was read
+// apart from the engines.
 
 //! The query plane as either engine is handed it: the options of a get and the one callback its
 //! replies go to, consolidated across its legs, and the sink a queryable's queries go to, each
@@ -438,7 +455,11 @@ fn write_answer(
                     wz_session_core::query_sink::AnswerParts::keyed_del_meta(key, meta),
                 ),
             }
-            .map_err(|refusal| zerror!("the reply to {key} was refused: {refusal}").into())
+            // The refusal is the error's source, so a caller that answers through a sink of the engine's
+            // (a storage hosted on this session) hands its kernel the refusal and not a text.
+            .map_err(|refusal| {
+                zerror!(refusal => "the reply to {key} was refused: {refusal}").into()
+            })
         }
     }
 }

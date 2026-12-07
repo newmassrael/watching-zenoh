@@ -52,7 +52,7 @@ use wz_capi_pico::{
     zp_start_read_task, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY, Z_OK,
 };
 #[cfg(target_os = "linux")]
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// The bytes of a page, as `/proc/self/pagemap` counts them.
 #[cfg(target_os = "linux")]

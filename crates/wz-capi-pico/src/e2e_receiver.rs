@@ -52,6 +52,8 @@ pub const ZEXT_E2E_COUNTER_ERROR: zext_e2e_status_t = 4;
 pub const ZEXT_E2E_INTEGRITY: zext_e2e_status_t = 5;
 /// Of a sender no slot holds, so judged in no stream; `unslotted` says why.
 pub const ZEXT_E2E_UNSLOTTED: zext_e2e_status_t = 6;
+/// No frame: a cycle in which the stream received nothing (`zext_e2e_receiver_judge_no_data`).
+pub const ZEXT_E2E_NO_NEW_DATA: zext_e2e_status_t = 7;
 
 /// The bits of `failed`.
 pub type zext_e2e_failed_t = u8;
@@ -59,6 +61,8 @@ pub const ZEXT_E2E_FAILED_CRC: zext_e2e_failed_t = wz_app_frame::e2e_receiver::F
 pub const ZEXT_E2E_FAILED_IDENT: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_IDENT;
 pub const ZEXT_E2E_FAILED_LENGTH: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_LENGTH;
 pub const ZEXT_E2E_FAILED_SHORT: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_SHORT;
+pub const ZEXT_E2E_FAILED_FIELD: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_FIELD;
+pub const ZEXT_E2E_FAILED_SIZE: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_SIZE;
 
 /// The values of `unslotted`.
 pub type zext_e2e_unslotted_t = u8;
@@ -189,8 +193,9 @@ pub struct zext_e2e_verdict_t {
     pub silence_ms: u64,
     /// The stream, or the sender slot, the frame was judged in.
     pub stream: usize,
-    /// Where the payload starts in the frame, and how long it is: the payload is reported whatever
-    /// the status.
+    /// Where the payload after the header starts in the frame, and how long it is: the payload is
+    /// reported whatever the status. A profile that places the header after an offset puts the
+    /// payload's first bytes before the header, at the frame's start.
     pub payload_offset: usize,
     pub payload_len: usize,
     /// Zero: the size a whole number of 8 bytes on a 32-bit target, where it has 4 bytes; none
@@ -494,6 +499,7 @@ pub(crate) fn to_c(verdict: &Verdict) -> zext_e2e_verdict_t {
             Status::CounterError => ZEXT_E2E_COUNTER_ERROR,
             Status::Integrity => ZEXT_E2E_INTEGRITY,
             Status::Unslotted => ZEXT_E2E_UNSLOTTED,
+            Status::NoNewData => ZEXT_E2E_NO_NEW_DATA,
         },
         failed: verdict.failed,
         timeout: verdict.timeout,
@@ -564,6 +570,71 @@ pub unsafe extern "C" fn zext_e2e_receiver_judge(
                 out.put(&to_c(&verdict));
                 Z_OK
             }
+            Err(_) => Z_EINVAL,
+        }
+    })
+}
+
+/// The verdict on a cycle in which `stream` received no frame, at `now_ms`, written to `out`:
+/// `ZEXT_E2E_NO_NEW_DATA`, with the stream's timeout and silence at that instant. It moves nothing.
+/// Under sender keying `stream` is a slot.
+///
+/// Returns `Z_OK` with the verdict; `Z_EINVAL` for a stream the receiver does not have (the
+/// verdict is zeroed), and for a `struct_size` short of the struct, nothing written then;
+/// `Z_ERR_NULL` for a null receiver or `out`, or the gravestone.
+///
+/// # Safety
+/// `this_` is null or a loaned receiver; `out` is null or a struct of `struct_size` writable
+/// bytes.
+#[no_mangle]
+pub unsafe extern "C" fn zext_e2e_receiver_judge_no_data(
+    this_: *const zext_loaned_e2e_receiver_t,
+    stream: usize,
+    now_ms: u64,
+    out: *mut zext_e2e_verdict_t,
+) -> ZResult {
+    guarded(|| {
+        let out = match Out::of(out) {
+            Ok(out) => out,
+            Err(code) => return code,
+        };
+        out.put(&zext_e2e_verdict_t::default());
+        let Some(receiver) = behind::<Receiver>(word(this_)) else {
+            return Z_ERR_NULL;
+        };
+        match locked(receiver).no_data(stream, now_ms) {
+            Ok(verdict) => {
+                out.put(&to_c(&verdict));
+                Z_OK
+            }
+            Err(_) => Z_EINVAL,
+        }
+    })
+}
+
+/// Hold `counter` as the last counter `stream` accepted, so its next intact frame is judged as a
+/// step from it rather than becoming the baseline unjudged: a stream that starts from a known
+/// counter. It replaces what the stream held and moves no instant. Under sender keying `stream` is
+/// a slot, whichever sender holds it or takes it later.
+///
+/// Returns `Z_OK`; `Z_EINVAL` for a stream the receiver does not have or a counter the profile's
+/// counter field cannot hold, nothing changed then; `Z_ERR_NULL` for a null receiver or the
+/// gravestone.
+///
+/// # Safety
+/// `this_` is null or a loaned receiver.
+#[no_mangle]
+pub unsafe extern "C" fn zext_e2e_receiver_preset_counter(
+    this_: *const zext_loaned_e2e_receiver_t,
+    stream: usize,
+    counter: u64,
+) -> ZResult {
+    guarded(|| {
+        let Some(receiver) = behind::<Receiver>(word(this_)) else {
+            return Z_ERR_NULL;
+        };
+        match locked(receiver).preset_counter(stream, counter) {
+            Ok(()) => Z_OK,
             Err(_) => Z_EINVAL,
         }
     })

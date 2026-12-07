@@ -651,6 +651,18 @@ pub enum RoomWait {
 /// is the bound the writer kept before the key was read.
 pub const BATCHING_TIME_LIMIT_US: u64 = 200;
 
+/// How soon after the last write of a link's batches a sender's own message still joins the open
+/// batch rather than writing it: 8 microseconds. Messages that come faster than a write is made
+/// are a stream, and a write per message would be a system call per message; a request and its
+/// reply are a round trip apart, tens of microseconds, and leave at once.
+///
+/// The floor of the link writer's rule for a sender that writes its own message on its thread,
+/// and the whole rule of a window the session's senders pace where the link has no writer
+/// (`SessionLinkActions::pace_link_window`): what such a sender leaves in the batch is written
+/// by the next sender past the floor, by a batch that fills, or by the thread that writes it at
+/// the batching time limit.
+pub const SENDER_QUIET_FLOOR_US: u64 = 8;
+
 /// What the flush a link's writer runs at idle found (`BoxedLinkDriver::set_idle_flush`):
 /// whether every open batch frame was taken, or a producer held one and it was left open.
 ///
@@ -1556,8 +1568,9 @@ pub const SESSION_TX_CONDUITS: usize = 1;
 /// The extra one is for a link whose writer keeps a slot after [`BoxedLinkDriver::tx_slot_send`]
 /// returns (a stream that took the frame in part, a queue a writer task drains). A link whose
 /// send copies the frame out and frees the slot before it returns needs one slot per conduit,
-/// since a session drains its windows before a transport message: the lwIP datagram driver
-/// lends one (`wz-session-lwip`'s `LENT_MAX`, `limits.tx_lend_slots` in the deploy tables).
+/// since a session drains its windows before a transport message: a datagram link over lwIP
+/// lends one (`wz-session-lwip`'s `LWIP_LINK_TX_SLOTS`, `limits.tx_lend_slots` in the deploy
+/// tables).
 pub const SESSION_TX_SLOTS: usize = SESSION_TX_CONDUITS + 1;
 
 /// Whether a session of this build can carry more than one link to its peer: the
