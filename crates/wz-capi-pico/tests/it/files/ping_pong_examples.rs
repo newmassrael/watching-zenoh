@@ -266,6 +266,7 @@ fn every_round_is_answered_once(ping_mode: Option<&CStr>, ping_limits: Option<&C
         );
 
         let mut ping_refused = 0_u64;
+        let started = Instant::now();
         for round in 1..=rounds {
             let deadline = Instant::now() + ANSWER_WITHIN;
             loop {
@@ -293,18 +294,39 @@ fn every_round_is_answered_once(ping_mode: Option<&CStr>, ping_limits: Option<&C
             while heard.load(Ordering::SeqCst) != round && Instant::now() < deadline {
                 std::hint::spin_loop();
             }
-            assert_eq!(
+            if heard.load(Ordering::SeqCst) == round {
+                continue;
+            }
+            // The stop's place: what each side had heard, then one more put of the round, which a
+            // ping held unread by the pong, or unwritten by the ping, comes out behind, and which
+            // a ping dropped does not bring back.
+            let stopped_at = started.elapsed();
+            let stopped = (
                 heard.load(Ordering::SeqCst),
-                round,
-                "round {round}: the ping heard this many answers after {ping_refused} of its \
-                 puts failed and were put again; the pong heard {} pings, answered {} and was \
-                 refused {}; frames handed to a link and not written: the ping's {:?}, the \
-                 pong's {:?}",
                 pong.heard.load(Ordering::SeqCst),
                 pong.answered.load(Ordering::SeqCst),
-                pong.refused.load(Ordering::SeqCst),
+            );
+            let mut again: z_owned_bytes_t = std::mem::zeroed();
+            assert_eq!(z_bytes_clone(&mut again, z_bytes_loan(&payload)), Z_OK);
+            let put_again = z_publisher_put(
+                z_publisher_loan(&ping),
+                z_bytes_move(&mut again),
+                std::ptr::null(),
+            );
+            std::thread::sleep(Duration::from_secs(2));
+            panic!(
+                "round {round}: the ping stopped {stopped_at:?} after its first put, with \
+                 (its answers, the pong's pings heard, the pong's answers) at {stopped:?}, \
+                 {ping_refused} of its puts failed and put again; frames handed to a link and \
+                 not written: the ping's {:?}, the pong's {:?}. One more put of the round, \
+                 answered {put_again}, brought them to {:?}",
                 lost_frames(&ping_session),
                 lost_frames(&pong_session),
+                (
+                    heard.load(Ordering::SeqCst),
+                    pong.heard.load(Ordering::SeqCst),
+                    pong.answered.load(Ordering::SeqCst),
+                ),
             );
         }
         // The ping hears the last answer while the pong's callback is still in the put that
