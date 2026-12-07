@@ -381,6 +381,9 @@ mod entries {
 
         /// Writes `value` under `key` into a row past the held ones, the held row `replaced`
         /// taken out first where there is one.
+        // Out of line: the door's insert takes a replacing write or a pushing one, and each
+        // inlined carried every refusal and the copy of its own.
+        #[inline(never)]
         fn write(&mut self, replaced: Option<usize>, key: u8, value: &str) -> ZResult {
             // Every refusal is taken before anything is written, so a refused insert leaves the
             // table as it was; each index is read checked, so no refusal of the config's is a
