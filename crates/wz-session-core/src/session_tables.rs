@@ -6613,15 +6613,34 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// The standing get `handle` names timed out, whatever its legs still owe: it takes no reply
-    /// from here on, and its callback is owed a timeout after what it held. Whether it stood.
-    pub fn time_out_get(&mut self, handle: PendingGetHandle) -> bool {
-        let Some(row) = self.kept_pending_get_mut(handle) else {
+    /// from here on, and its callback is owed a timeout after what it held, which `at_deadline`,
+    /// the session's `held-replies-at-deadline` policy, keeps for it or lets go of here, unread.
+    /// Whether it stood.
+    pub fn time_out_get(
+        &mut self,
+        handle: PendingGetHandle,
+        at_deadline: crate::policy::HeldRepliesAtDeadline,
+    ) -> bool {
+        #[cfg(feature = "storage-profile")]
+        let (lend, held) = (self.pending_gets_lend(), self.held_lend());
+        #[cfg(not(feature = "storage-profile"))]
+        let lend = self.pending_gets_lend();
+        let Some(row) =
+            <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)
+                .and_then(|gets| gets.get_mut_in(lend, handle))
+        else {
             return false;
         };
         if row.end != GetEnd::Standing {
             return false;
         }
         row.end = GetEnd::TimedOut;
+        #[cfg(feature = "storage-profile")]
+        if at_deadline == crate::policy::HeldRepliesAtDeadline::Discard {
+            self.held.lend(held).let_go(&mut row.held);
+        }
+        #[cfg(not(feature = "storage-profile"))]
+        let _ = at_deadline;
         self.ended_gets = self.ended_gets.saturating_add(1);
         true
     }
