@@ -935,13 +935,21 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
             .any(|(_, place)| face_declares(&place.row, plane, keyexpr, rule))
     }
 
+    // Out of line, as `each` is: a declaration of a history subscriber would inline the walk.
     #[cfg(feature = "liveliness")]
+    #[inline(never)]
     fn next_id(&self, above: Option<FaceId>) -> Option<FaceId> {
-        self.held_places()
+        let mut next: Option<FaceId> = None;
+        for (_, place) in self
+            .held_places()
             .filter(|(_, place)| !place.told.departed())
-            .map(|(_, place)| place.row.id)
-            .filter(|&id| above.is_none_or(|above| id > above))
-            .min()
+        {
+            let id = place.row.id;
+            if above.is_none_or(|above| id > above) && next.is_none_or(|next| id < next) {
+                next = Some(id);
+            }
+        }
+        next
     }
 
     #[cfg(feature = "liveliness")]
