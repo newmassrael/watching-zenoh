@@ -60,6 +60,10 @@
 #          landing judge), as each commit's is (pre-commit); a workflow file GitHub
 #          cannot read fails the push run itself. The whole-tree rustfmt, shellcheck
 #          and actionlint wait for the night (preflight-lints).
+#   C0det  each Python selftest runs once, its gate's own leg in C0 (gate-provenance),
+#          and what a selftest may reach is read from its code there
+#          (python_selftest_layer_gate); two runs of one that differ wait for the night
+#          (python-determinism).
 #
 #
 # scripts/lib/lanes_gate.py (CADENCE) holds every job of this workflow to a nightly lane and every
@@ -1638,6 +1642,42 @@ jobs:
       - name: Budget margin — this job's own clock
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1200 90 20 '${{ job.status }}'
+
+  # Layer C0det, every Python selftest run twice; scripts/run-ci.sh says why it is a lane of its
+  # own. Its two legs ran in `gate-provenance` (ci.yml), about 480 s there on hosted run
+  # 47750295603, and the selftests run here on what that job gave them for it: the whole history
+  # and the submodules, the pinned toolchain (a selftest may ask cargo for a workspace's
+  # metadata) and the pinned Kconfig interpreter. Not mnemosyne-cli: no script the lane runs
+  # reads the store (store_reader_lane_lint.py). It saves no cache and reads none.
+  python-determinism:
+    name: Python selftests run twice (Layer C0det)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Budget stamp — start this job's own clock
+        run: date +%s > "$RUNNER_TEMP/wz_job_start"
+
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+        run: bash scripts/lib/rust-toolchain-pinned.sh
+
+      - name: Layer C0det — every Python selftest, run twice
+        # Armed as gate-provenance arms the reader of the build configuration: this job
+        # provisions its interpreter, so an absent one is a FAIL and not a SKIP.
+        env:
+          WZ_KCONFIG_REQUIRE: "1"
+        run: |
+          bash scripts/provision-kconfiglib.sh
+          bash scripts/run-ci.sh --layer C0det
+
+      - name: Budget margin — this job's own clock
+        if: always()
+        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 20 '${{ job.status }}'
 
   # The superseded generations of this workflow's saved classes, deleted as soon as the savers
   # finish. The why, the least-privilege argument and the rule are written once, on the
