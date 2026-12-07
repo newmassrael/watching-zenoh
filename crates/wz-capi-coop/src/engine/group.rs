@@ -816,23 +816,23 @@ impl GapLost {
         self.room = room;
     }
 
-    /// Keep `peer`, let go of for a gap; one kept already is kept once.
-    fn lost(&mut self, peer: MulticastPeerId) {
-        if self
-            .ids
-            .iter()
-            .chain(self.grown.rows())
-            .flatten()
-            .any(|id| *id == peer)
-        {
-            return;
-        }
-        if let Some(free) = self
-            .ids
+    /// The row that holds `peer`, or for `None` the first free row.
+    // One body for the three searches of the rows, each of which walked both halves of the chain
+    // inline.
+    #[inline(never)]
+    fn row_of(&mut self, peer: Option<&MulticastPeerId>) -> Option<&mut Option<MulticastPeerId>> {
+        self.ids
             .iter_mut()
             .chain(self.grown.rows_mut())
-            .find(|id| id.is_none())
-        {
+            .find(|id| id.as_ref() == peer)
+    }
+
+    /// Keep `peer`, let go of for a gap; one kept already is kept once.
+    fn lost(&mut self, peer: MulticastPeerId) {
+        if self.row_of(Some(&peer)).is_some() {
+            return;
+        }
+        if let Some(free) = self.row_of(None) {
             *free = Some(peer);
             return;
         }
@@ -856,12 +856,7 @@ impl GapLost {
 
     /// Whether `peer`, arriving, was let go of for a gap: kept no more.
     fn arrived(&mut self, peer: &MulticastPeerId) -> bool {
-        match self
-            .ids
-            .iter_mut()
-            .chain(self.grown.rows_mut())
-            .find(|id| id.as_ref() == Some(peer))
-        {
+        match self.row_of(Some(peer)) {
             Some(id) => {
                 *id = None;
                 true
