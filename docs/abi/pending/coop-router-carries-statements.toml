@@ -1,0 +1,14 @@
+summary = '''
+A session opened as a router on the cooperative engine carries a call that states the links it
+leaves by or the peer it asks (`z_put`, `z_delete`, a publisher's and a querier's declaration,
+a subscriber, a queryable, a liveliness token and a liveliness subscriber, through the switch
+doors) and answers `Z_OK`, as a peer or a client does. The tokio engine answers `Z_EUNAVAILABLE`
+for such a session, as before; `wz_capi_c.h` states both. The statement is carried only where the
+session states the policies that hold it (`zext`: `entity-link-restriction`, `targeted-query`);
+with them off, which is the default, a stating call answers `Z_EUNAVAILABLE` on every role, as it
+did.
+'''
+change = "meaning"
+family = "capi-c"
+reason = "the cooperative engine routes between its own faces, so a router's statement has a face to name"
+approved_by = "owner 2026-12-07"
