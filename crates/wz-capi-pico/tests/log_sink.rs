@@ -332,7 +332,7 @@ fn in_sessions_the_application_drives_records_are_handed_on_their_drive_threads(
     use std::sync::Arc;
     use std::time::{Duration, Instant};
     use wz_capi_pico::drive_mode::{zext_config_set_drive, ZEXT_DRIVE_APPLICATION};
-    use wz_capi_pico::session_step::zext_session_step;
+    use wz_capi_pico::session_step::{zext_session_step, zext_session_step_report_t};
     use wz_capi_pico::{
         z_close, z_config_default, z_config_loan_mut, z_config_move, z_open, z_owned_config_t,
         z_owned_session_t, z_session_drop, z_session_loan, z_session_loan_mut, z_session_move,
@@ -357,6 +357,14 @@ fn in_sessions_the_application_drives_records_are_handed_on_their_drive_threads(
             Z_OK
         );
         session
+    }
+
+    /// Tells the listener to close when dropped.
+    struct CloseOnDrop(Arc<AtomicBool>);
+    impl Drop for CloseOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
     }
 
     let _alone = alone();
@@ -398,19 +406,35 @@ fn in_sessions_the_application_drives_records_are_handed_on_their_drive_threads(
     let dialer = {
         let (locator, close) = (locator.clone(), close.clone());
         std::thread::spawn(move || {
+            // The listener is let go of however the dialer ends, so a failed dialer fails the
+            // test rather than leaving it waiting on the listener's thread.
+            let _close = CloseOnDrop(close.clone());
             // SAFETY: a session of this thread, stepped and closed on it alone.
             unsafe {
                 let mut session = open_driven(Z_CONFIG_CONNECT_KEY, &locator);
-                // The listener closes once the dialer stands, and its link's end is told on one
-                // of the dialer's steps.
-                close.store(true, Ordering::SeqCst);
+                // The listener closes once the dialer's link is up, and the link's end is told on
+                // one of the dialer's steps.
                 let deadline = Instant::now() + Duration::from_secs(10);
+                let mut report = zext_session_step_report_t::default();
+                while report.faces_up == 0 {
+                    assert!(
+                        Instant::now() < deadline,
+                        "the dialer's link did not come up"
+                    );
+                    zext_session_step(z_session_loan(&session), 10, &mut report);
+                }
+                close.store(true, Ordering::SeqCst);
+                let me = std::thread::current().id();
                 while !kept
                     .of("wz::link")
                     .iter()
-                    .any(|seen| seen.message.contains("ended: "))
+                    .any(|seen| seen.thread == me && seen.message.contains("ended: "))
                 {
-                    assert!(Instant::now() < deadline, "no link's end reached the sink");
+                    assert!(
+                        Instant::now() < deadline,
+                        "no link's end reached the sink on the dialer's step: {:?}",
+                        kept.of("wz::link")
+                    );
                     zext_session_step(z_session_loan(&session), 10, std::ptr::null_mut());
                 }
                 z_close(z_session_loan_mut(&mut session), std::ptr::null());
