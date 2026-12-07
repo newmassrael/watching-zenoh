@@ -5,9 +5,16 @@
 //! resident in one process on the host, opened through the zenoh-c ABI: the parity run's
 //! round-trip pair reads the same two sessions as the peak resident sets of two processes. The
 //! largest mappings of the process are printed beside the totals, so the session's arena, its
-//! threads' stacks and the allocator's heap can be told apart. Read with `--ignored --nocapture`.
+//! threads' stacks and the allocator's heap can be told apart, and each step's resident set is
+//! read by its cells: the executable's text, data and `.bss`, the libraries, the heap, the thread
+//! stacks and the anonymous blocks. Built on either engine (`os-host`, `engine-tokio`), as the
+//! parity run's two arms are. Read with `--ignored --nocapture`.
 
-#![cfg(all(feature = "os-host", feature = "peer", target_os = "linux"))]
+#![cfg(all(
+    any(feature = "os-host", feature = "engine-tokio"),
+    feature = "peer",
+    target_os = "linux"
+))]
 
 use std::ffi::CString;
 use std::time::Duration;
@@ -70,23 +77,22 @@ fn status(name: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Print the process's resident set, its peak and its threads after `step`.
-fn report(step: &str) {
-    std::println!(
-        "{step}: resident {}, peak {}, threads {}",
-        status("VmRSS:"),
-        status("VmHWM:"),
-        status("Threads:")
-    );
+/// One mapping of the process (`/proc/self/smaps`): its range, its permissions, what it maps
+/// (a file's path, a bracketed name of the system's, or none for an anonymous mapping), its size
+/// and what of it is resident, in KiB.
+struct Mapping {
+    start: u64,
+    end: u64,
+    perms: String,
+    name: Option<String>,
+    size: usize,
+    rss: usize,
 }
 
-/// Print what the process's mappings hold resident (`/proc/self/smaps`): the sum of each kind
-/// (the files mapped, the heap, the stacks, the anonymous mappings), and each mapping that is no
-/// file's with at least 64 KiB resident, the largest first, by its range, its size and what of it
-/// is resident.
-fn print_mappings() {
+/// The process's mappings, in the order of their addresses.
+fn mappings() -> Vec<Mapping> {
     let smaps = std::fs::read_to_string("/proc/self/smaps").expect("the system lists the mappings");
-    let mut mappings: Vec<(String, usize, usize)> = Vec::new();
+    let mut out: Vec<Mapping> = Vec::new();
     for line in smaps.lines() {
         let field = |name: &str| {
             line.strip_prefix(name).and_then(|rest| {
@@ -98,41 +104,140 @@ fn print_mappings() {
             })
         };
         if let Some(size) = field("Size:") {
-            if let Some(last) = mappings.last_mut() {
-                last.1 = size;
+            if let Some(last) = out.last_mut() {
+                last.size = size;
             }
         } else if let Some(rss) = field("Rss:") {
-            if let Some(last) = mappings.last_mut() {
-                last.2 = rss;
+            if let Some(last) = out.last_mut() {
+                last.rss = rss;
             }
-        } else if line
-            .split_whitespace()
-            .next()
-            .is_some_and(|range| range.contains('-'))
-        {
-            mappings.push((line.to_owned(), 0, 0));
+        } else {
+            let mut words = line.split_whitespace();
+            let Some((start, end)) = words.next().and_then(|range| range.split_once('-')) else {
+                continue;
+            };
+            let (Ok(start), Ok(end)) =
+                (u64::from_str_radix(start, 16), u64::from_str_radix(end, 16))
+            else {
+                continue;
+            };
+            let perms = words.next().unwrap_or_default().to_owned();
+            // Offset, device and inode come before the name.
+            let name = words.nth(3).map(str::to_owned);
+            out.push(Mapping {
+                start,
+                end,
+                perms,
+                name,
+                size: 0,
+                rss: 0,
+            });
         }
     }
-    // The sixth field of a mapping's line names what it maps: a file's path, a bracketed name of
-    // the system's, or nothing for an anonymous mapping.
-    let kind = |head: &str| match head.split_whitespace().nth(5) {
-        None => "anonymous",
-        Some("[heap]") => "heap",
-        Some(name) if name.starts_with("[stack") => "stack",
-        Some(name) if name.starts_with('[') => "system",
-        Some(_) => "file",
-    };
-    for wanted in ["file", "heap", "stack", "system", "anonymous"] {
-        let (count, rss) = mappings
+    out
+}
+
+/// The cells a process's resident set is read in, in the order they are printed.
+const CELLS: [&str; 10] = [
+    "exe text",
+    "exe rodata",
+    "exe data",
+    "exe bss",
+    "libraries",
+    "heap",
+    "thread stacks",
+    "anonymous blocks",
+    "system",
+    "other files",
+];
+
+/// The cell of each mapping in `maps`. The executable's mappings by their permissions, and the
+/// anonymous mapping that follows its last one with no gap, its `.bss`; the heap is `[heap]` and
+/// every anonymous mapping a reserved tail (`---p`) follows with no gap, as the allocator lays out
+/// a thread's arena; a thread stack is an anonymous mapping a guard (`---p`) precedes with no
+/// gap; every other anonymous mapping is a block of its own (a session's arena among them).
+fn cells(maps: &[Mapping]) -> Vec<&'static str> {
+    let exe = std::fs::read_link("/proc/self/exe")
+        .ok()
+        .and_then(|path| path.to_str().map(str::to_owned));
+    let is_exe = |map: &Mapping| map.name.is_some() && map.name == exe;
+    let reserved = |map: &Mapping| map.perms.starts_with("---");
+    maps.iter()
+        .enumerate()
+        .map(|(at, map)| {
+            let before = at.checked_sub(1).and_then(|at| maps.get(at));
+            let after = maps.get(at + 1);
+            match map.name.as_deref() {
+                Some(_) if is_exe(map) => match map.perms.get(..3) {
+                    Some("r-x") => "exe text",
+                    Some("rw-") => "exe data",
+                    _ => "exe rodata",
+                },
+                Some("[heap]") => "heap",
+                Some(name) if name.starts_with('[') => "system",
+                Some(name) if name.starts_with('/') && name.contains(".so") => "libraries",
+                Some(_) => "other files",
+                None if reserved(map) => "system",
+                None if before.is_some_and(|before| is_exe(before) && before.end == map.start) => {
+                    "exe bss"
+                }
+                None if before
+                    .is_some_and(|before| reserved(before) && before.end == map.start) =>
+                {
+                    "thread stacks"
+                }
+                None if after.is_some_and(|after| reserved(after) && map.end == after.start) => {
+                    "heap"
+                }
+                None => "anonymous blocks",
+            }
+        })
+        .collect()
+}
+
+/// Print the process's resident set, its peak and its threads after `step`, and what each cell
+/// of it holds resident.
+fn report(step: &str) {
+    std::println!(
+        "{step}: resident {}, peak {}, threads {}",
+        status("VmRSS:"),
+        status("VmHWM:"),
+        status("Threads:")
+    );
+    let maps = mappings();
+    let kinds = cells(&maps);
+    for cell in CELLS {
+        let (count, rss) = maps
             .iter()
-            .filter(|(head, _, _)| kind(head) == wanted)
-            .fold((0, 0), |(count, rss), (_, _, each)| (count + 1, rss + each));
-        std::println!("  {wanted:<10} {count:>4} mapping(s), {rss:>8} KiB resident");
+            .zip(&kinds)
+            .filter(|(_, kind)| **kind == cell)
+            .fold((0, 0), |(count, rss), (map, _)| (count + 1, rss + map.rss));
+        if count > 0 {
+            std::println!("  {cell:<16} {count:>4} mapping(s), {rss:>8} KiB resident");
+        }
     }
-    mappings.retain(|(head, _, rss)| kind(head) != "file" && *rss >= 64);
-    mappings.sort_by_key(|(_, _, rss)| std::cmp::Reverse(*rss));
-    for (head, size, rss) in mappings {
-        std::println!("  {rss:>8} KiB resident of {size:>8} KiB  {head}");
+}
+
+/// Print each mapping that is no file's with at least 64 KiB resident, the largest first, by its
+/// cell, its range, its size and what of it is resident.
+fn print_mappings() {
+    let maps = mappings();
+    let kinds = cells(&maps);
+    let mut large: Vec<(&Mapping, &str)> = maps
+        .iter()
+        .zip(kinds)
+        .filter(|(map, _)| map.name.is_none() && map.rss >= 64)
+        .collect();
+    large.sort_by_key(|(map, _)| std::cmp::Reverse(map.rss));
+    for (map, cell) in large {
+        std::println!(
+            "  {:>8} KiB resident of {:>8} KiB  {cell:<16} {:x}-{:x} {}",
+            map.rss,
+            map.size,
+            map.start,
+            map.end,
+            map.perms
+        );
     }
 }
 
