@@ -2099,11 +2099,12 @@ mod config_disposition_tests {
 
     /// A key the reader honours that the engine of this library's sessions drops is answered
     /// declared unhonoured and left out of the enumeration: the tokio engine lays no socket
-    /// buffers on its links, and the cooperative one waits on no interest's answers and hosts no
-    /// plugin, and neither closes a link when its peer's chain expires. A key both act on
-    /// whenever it is read is honoured and enumerated by either (the CONTROL). Turned red by the
-    /// door answering the reader's word whatever the engine, or by the enumeration listing a key
-    /// the engine drops.
+    /// buffers on its links and closes none when its peer's chain expires, and the cooperative
+    /// one waits on no interest's answers and hosts no plugin. The cooperative engine closes a
+    /// `tls/` or `quic/` link at its peer's expiry, so there the key of it is honoured and
+    /// enumerated. A key both act on whenever it is read is honoured and enumerated by either
+    /// (the CONTROL). Turned red by the door answering the reader's word whatever the engine, or
+    /// by the enumeration listing a key the engine drops.
     #[test]
     fn a_key_this_librarys_engine_drops_is_not_answered_honoured() {
         use wz_open_plan::zenoh_config::{config_key_disposition, ConfigKeyDisposition};
@@ -2132,9 +2133,13 @@ mod config_disposition_tests {
         let leaf = "plugins/storage_manager/storages/demo/key_expr";
         assert_eq!(ask(leaf), (Z_OK, dropped_where(!tokio)), "{leaf}");
         let expiry = "transport/link/tls/close_link_on_expiration";
+        let closes = cfg!(all(
+            not(feature = "engine-tokio"),
+            any(feature = "transport_tls", feature = "transport_quic")
+        ));
         if config_key_disposition(expiry) == ConfigKeyDisposition::Honoured {
-            assert_eq!(ask(expiry), (Z_OK, WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED));
-            assert!(!listed.contains(&expiry));
+            assert_eq!(ask(expiry), (Z_OK, dropped_where(!closes)));
+            assert_eq!(listed.contains(&expiry), closes);
         }
     }
 

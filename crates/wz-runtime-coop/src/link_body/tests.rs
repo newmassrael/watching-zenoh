@@ -56,6 +56,8 @@ struct Wire {
     fails: Cell<bool>,
     /// The stream was shut down.
     shut: Cell<bool>,
+    /// What the stream says is left until it closes at its peer's expiry.
+    expiry_left_ms: Cell<Option<u64>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,6 +169,10 @@ impl StreamSocket for Stream {
 
     fn input_wait(&self) -> Option<WaitOn> {
         Some(WaitOn::Socket(HANDLE))
+    }
+
+    fn expiry_left_ms(&self) -> Option<u64> {
+        self.0.expiry_left_ms.get()
     }
 }
 
@@ -393,4 +399,50 @@ fn a_link_its_owner_waits_for_names_its_sockets_wait() {
         by_value.input_wait(),
         Some(WaitOn::Socket(HANDLE))
     ));
+}
+
+/// A stream link answers what its stream says is left until it closes at its peer's expiry,
+/// through the socket table it holds the stream by and through a shared handle on the link, and
+/// a datagram link, whose socket is no secure channel's, answers none. CONTROL: the same stream
+/// link while its stream closes at no date. Turned red by a link, a flow, a socket table or a
+/// handle that leaves the question at the provided `None`.
+#[cfg(feature = "link-expiry")]
+#[test]
+fn a_stream_link_answers_what_its_stream_has_left_until_its_peers_expiry() {
+    let wire = Rc::new(Wire::default());
+    let mut datagram = MaybeUninit::<LinkBody>::uninit();
+    let mut stream = MaybeUninit::<LinkBody>::uninit();
+    let over_datagrams = datagram_in(&mut datagram, &wire);
+    let over_stream = stream_in(&mut stream, &wire);
+    assert_eq!(
+        over_stream.expiry_left_ms(),
+        None,
+        "CONTROL: a stream that closes at no date"
+    );
+    wire.expiry_left_ms.set(Some(1_500));
+    assert_eq!(over_stream.expiry_left_ms(), Some(1_500));
+    assert_eq!(
+        over_datagrams.expiry_left_ms(),
+        None,
+        "a datagram link has no date"
+    );
+    // SAFETY: each place was written whole above, and each is dropped once, here.
+    unsafe {
+        datagram.assume_init_drop();
+        stream.assume_init_drop();
+    }
+    let shared: Rc<LinkBody> = Rc::new(LinkBody::from(StreamFlow::over(
+        Stream(Rc::clone(&wire)),
+        RxRegion::own(vec![0u8; 64]),
+        TxRegion::heap(2, 32),
+    )));
+    assert_eq!(
+        <Rc<LinkBody> as SessionDatagramLink>::expiry_left_ms(&shared),
+        Some(1_500)
+    );
+    wire.expiry_left_ms.set(Some(0));
+    assert_eq!(
+        <Rc<LinkBody> as SessionDatagramLink>::expiry_left_ms(&shared),
+        Some(0)
+    );
 }

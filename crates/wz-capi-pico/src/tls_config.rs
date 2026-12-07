@@ -361,6 +361,8 @@ fn resolve(
         // The session's policy, not the keys' material: the open states it over this
         // (`SessionTls::refusing_empty_roots`).
         refuse_empty_roots: false,
+        // zenoh-pico states no key for it: its links close at no date.
+        close_link_on_expiration: false,
     })
 }
 

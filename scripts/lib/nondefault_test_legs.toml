@@ -1451,8 +1451,11 @@
 
 # Two sessions over the host's `tls/` link (`tests::host_tls`, which `tls-rustls` builds,
 # `quic` taking it): the listener's read waits on its kept set between puts, and on the socket
-# of a handshake under way, not looking again each millisecond.
+# of a handshake under way, not looking again each millisecond. `link-expiry` joins: a dial
+# told to close at its peer's expiry ends its link when the listener's certificate does, which
+# waits out that certificate's five seconds, and a dial not told keeps its link.
 "wz-capi-coop:tests::host_tls:::b127c5cb" = "wz-capi-coop|hook|tests::host_tls::|"
+"wz-capi-coop:tests::host_tls:::b127c5cb link-expiry" = ""
 "wz-capi-coop:tests::host_tls:::b127c5cb listen" = ""
 "wz-capi-coop:tests::host_tls:::b127c5cb quic-datagram" = ""
 
@@ -3535,6 +3538,11 @@
 # `link-interfaces` joins: a link keeps the NICs its stack names where it was made, and a link
 # with no address the ones its family states, only with it, and so do the tests that read them
 # (`stream_link::tests`, `udp_link::tests`, `serial_link::links::tests`). NOT YET MEASURED.
+#
+# `link-expiry` joins: a secure stream told to close at its peer's expiry keeps the date and
+# says how long is left, and the session of the link over it counts that into its deadline and
+# ends the link there, only with it, and so do the tests of each (`tls_stream::tests`,
+# `link_body::tests`, `session_drive::wake_budget_tests`). NOT YET MEASURED.
 "wz-runtime-coop:*:d530eef8" = "wz-runtime-coop|hook||"
 "wz-runtime-coop:*:d530eef8 accept-cookie" = ""
 "wz-runtime-coop:*:d530eef8 alloc" = ""
@@ -3548,6 +3556,7 @@
 "wz-runtime-coop:*:d530eef8 keyexpr-includes" = ""
 "wz-runtime-coop:*:d530eef8 keyexpr-wildcard-double" = ""
 "wz-runtime-coop:*:d530eef8 keyexpr-wildcard-single" = ""
+"wz-runtime-coop:*:d530eef8 link-expiry" = ""
 "wz-runtime-coop:*:d530eef8 link-interfaces" = ""
 "wz-runtime-coop:*:d530eef8 listen" = ""
 "wz-runtime-coop:*:d530eef8 posted-reads" = ""

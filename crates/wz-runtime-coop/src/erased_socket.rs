@@ -144,6 +144,8 @@ pub struct SocketOps {
     ms_since_apart: unsafe fn(&SocketPlace) -> Option<u64>,
     #[cfg(all(feature = "quic", not(feature = "session-slot")))]
     step_due_ms: unsafe fn(&SocketPlace) -> Option<u64>,
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    expiry_left_ms: unsafe fn(&SocketPlace) -> Option<u64>,
     wait_writable: unsafe fn(&SocketPlace, u64) -> (bool, u64),
     try_read: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<usize>, SocketFault>,
     #[cfg(feature = "posted-reads")]
@@ -246,6 +248,8 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             ms_since_apart: stream_ms_since_apart::<S>,
             #[cfg(all(feature = "quic", not(feature = "session-slot")))]
             step_due_ms: stream_step_due_ms::<S>,
+            #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+            expiry_left_ms: stream_expiry_left_ms::<S>,
             wait_writable: stream_wait_writable::<S>,
             try_read: stream_try_read::<S>,
             #[cfg(feature = "posted-reads")]
@@ -319,6 +323,8 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             ms_since_apart: no_ms,
             #[cfg(all(feature = "quic", not(feature = "session-slot")))]
             step_due_ms: no_ms,
+            #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+            expiry_left_ms: no_expiry,
             wait_writable: no_room,
             try_read: no_read,
             #[cfg(feature = "posted-reads")]
@@ -396,6 +402,8 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         ms_since_apart: no_ms,
         #[cfg(all(feature = "quic", not(feature = "session-slot")))]
         step_due_ms: no_ms,
+        #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+        expiry_left_ms: no_expiry,
         wait_writable: line_wait_writable::<S>,
         try_read: line_try_read::<S>,
         #[cfg(feature = "posted-reads")]
@@ -674,6 +682,13 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
     pub fn step_due_ms(&self) -> Option<u64> {
         // SAFETY: as in `Self::wait_readable`.
         unsafe { (self.ops.step_due_ms)(self.place()) }
+    }
+
+    /// How long until the stream closes at its peer's expiry (`StreamSocket::expiry_left_ms`).
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    pub fn expiry_left_ms(&self) -> Option<u64> {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.expiry_left_ms)(self.place()) }
     }
 
     /// Wait up to `timeout_us` for room on the stream (`StreamSocket::wait_writable`).
@@ -983,6 +998,12 @@ unsafe fn stream_step_due_ms<S: StreamSocket>(place: &SocketPlace) -> Option<u64
     unsafe { socket::<S>(place) }.step_due_ms()
 }
 
+#[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+unsafe fn stream_expiry_left_ms<S: StreamSocket>(place: &SocketPlace) -> Option<u64> {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.expiry_left_ms()
+}
+
 unsafe fn stream_wait_writable<S: StreamSocket>(
     place: &SocketPlace,
     timeout_us: u64,
@@ -1239,6 +1260,12 @@ unsafe fn no_send_apart(_: &SocketPlace, _: &[u8]) -> Result<bool, SocketFault> 
 // No time of a socket with no timer and no carriage apart.
 #[cfg(feature = "quic")]
 unsafe fn no_ms(_: &SocketPlace) -> Option<u64> {
+    None
+}
+
+// No date of a socket that is no secure channel's.
+#[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+unsafe fn no_expiry(_: &SocketPlace) -> Option<u64> {
     None
 }
 

@@ -298,6 +298,15 @@ vsock = ["alloc", "session-unicast"]
 # of the questions.
 secure-stream = []
 
+# The close of a link when the certificate chain its peer presented expires
+# (`transport/link/tls/close_link_on_expiration`): a stream of a secure channel that was told to
+# close at that date says how long is left (`stream_link::StreamSocket::expiry_left_ms`), and the
+# session of the link over it counts that into its next deadline and ends the link there
+# (`session_drive::LinkSession`). A build without it keeps no date, asks no stream for one, and
+# its secure streams hold no clock to read one against. The heap profile's: a session of fixed
+# memory (`session-slot`) carries no part of it.
+link-expiry = ["session-unicast", "secure-stream"]
+
 # QUIC links (`quic/` locators): the locator of one, read at the socket address a TCP link is
 # reached at with the `multistream` and `mixed_rel` keys the session core reads, and written under
 # its own scheme. The connection is a host's (std): a QUIC stack over this engine's sockets is the

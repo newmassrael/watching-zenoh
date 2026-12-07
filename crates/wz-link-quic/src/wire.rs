@@ -18,13 +18,17 @@ use quinn_proto::{
     Endpoint, EndpointConfig, Event, ReadError, SendDatagramError, ServerConfig, Side, StreamId,
     Transmit, VarInt, WriteError,
 };
+use rustls::pki_types::CertificateDer;
 use wz_runtime_coop::session_drive::WaitOn;
-use wz_runtime_coop::stream_link::{StreamEnds, StreamListen, StreamSocket};
+use wz_runtime_coop::stream_link::{
+    ms_until_unix, StreamEnds, StreamListen, StreamSocket, WallClock,
+};
 use wz_runtime_coop::udp_link::DatagramSocket;
 use wz_session_core::link::{LostCause, STREAM_BATCH_LENGTH_BYTES};
 use wz_session_core::locator::QuicAlpn;
 use wz_session_core::qos::Priority;
 use wz_session_core::transport_refusal::LinkOpenError;
+use wz_tls_rustls::{chain_expiry, RustlsError};
 
 use crate::{MIXED_RELIABILITY_MTU, UNI_STREAMS};
 
@@ -120,6 +124,10 @@ struct Conn {
     input: bool,
     /// Whether a [`QuicConnection`] holds it.
     held: bool,
+    /// When the chain the peer presented expires, in seconds since the Unix epoch, and the wall
+    /// clock that date is read against: read once the handshake is done, by a connection of a
+    /// stack whose connections close at it, whose peer presented a chain.
+    expiry: Option<(u64, WallClock)>,
 }
 
 impl Conn {
@@ -140,7 +148,19 @@ impl Conn {
             cursor: Cursor::Idle,
             input: false,
             held,
+            expiry: None,
         }
+    }
+
+    /// When the chain the peer presented expires, as the handshake hands it
+    /// (`quinn_proto::crypto::Session::peer_identity`): `None` for a peer that presented none.
+    fn peer_chain_expiry(&self) -> Result<Option<u64>, RustlsError> {
+        let chain = self
+            .conn
+            .crypto_session()
+            .peer_identity()
+            .and_then(|identity| identity.downcast::<Vec<CertificateDer<'static>>>().ok());
+        chain_expiry(chain.as_deref().map(Vec::as_slice).unwrap_or_default())
     }
 
     /// The handshake is done: the streams the negotiated protocol carries are opened, the dialer's
@@ -150,8 +170,24 @@ impl Conn {
     /// as upstream's link of datagrams caches it
     /// (`io/zenoh-links/zenoh-link-quic_datagram/src/unicast.rs` @ `.max_datagram_size()`); one
     /// whose peer takes no datagram could carry no frame, and is closed.
-    fn opened(&mut self, now: Instant) {
+    ///
+    /// A connection of a stack whose connections close at their peer's expiry (`expiry_clock`)
+    /// reads when that is first, whichever its carriage, and one that cannot read it is closed,
+    /// as upstream refuses the link (`io/zenoh-links/zenoh-link-quic/src/unicast.rs` @
+    /// `match get_cert_chain_expiration(&quic_conn)? {`).
+    fn opened(&mut self, now: Instant, expiry_clock: Option<WallClock>) {
         self.state = State::Open;
+        if let Some(wall) = expiry_clock {
+            match self.peer_chain_expiry() {
+                Ok(at) => self.expiry = at.map(|at| (at, wall)),
+                Err(_) => {
+                    self.conn
+                        .close(now, VarInt::from_u32(0), Bytes::from_static(&[0]));
+                    self.state = State::Ended(QuicError::Failed);
+                    return;
+                }
+            }
+        }
         if self.datagrams {
             self.datagram_mtu = self.conn.datagrams().max_size();
             if self.datagram_mtu.is_none() {
@@ -421,6 +457,9 @@ struct Wire {
     listening: bool,
     /// Whether its connections carry their frames on their datagrams alone.
     datagrams: bool,
+    /// The wall clock its connections read their peers' expiry against, for an endpoint whose
+    /// connections close at it.
+    expiry_clock: Option<WallClock>,
     rx: Vec<u8>,
     tx: Vec<u8>,
     /// What the owner gave it to wake: a listener's (`StreamListen::wake_on_progress`), or a
@@ -443,13 +482,19 @@ fn send<U: DatagramSocket>(socket: &U, buf: &[u8], transmit: &Transmit) {
 }
 
 impl Wire {
-    fn new(endpoint: Endpoint, listening: bool, datagrams: bool) -> Self {
+    fn new(
+        endpoint: Endpoint,
+        listening: bool,
+        datagrams: bool,
+        expiry_clock: Option<WallClock>,
+    ) -> Self {
         Self {
             endpoint,
             conns: HashMap::new(),
             accepted: VecDeque::new(),
             listening,
             datagrams,
+            expiry_clock,
             rx: vec![0; DATAGRAM_BYTES],
             tx: Vec::new(),
             waker: None,
@@ -558,7 +603,7 @@ impl Wire {
         while let Some(event) = conn.conn.poll() {
             match event {
                 Event::Connected => {
-                    conn.opened(now);
+                    conn.opened(now, self.expiry_clock);
                     if self.listening && conn.conn.side() == Side::Server {
                         self.accepted.push_back(handle);
                         self.woke = true;
@@ -650,7 +695,8 @@ pub struct QuicConnection<U: DatagramSocket> {
 impl<U: DatagramSocket> QuicConnection<U> {
     /// Begin a connection to `at` over `socket`, its server checked by `name`, of datagrams
     /// alone when `datagrams` says so: the first datagram of the handshake sent. Its input a
-    /// call other than its read takes off the socket wakes `waker`, when it is given one.
+    /// call other than its read takes off the socket wakes `waker`, when it is given one. It
+    /// closes when its server's chain expires on `expiry_clock`, when it is given one.
     pub(crate) fn dial(
         socket: U,
         config: ClientConfig,
@@ -658,6 +704,7 @@ impl<U: DatagramSocket> QuicConnection<U> {
         name: &str,
         datagrams: bool,
         waker: Option<Waker>,
+        expiry_clock: Option<WallClock>,
     ) -> Result<Self, LinkOpenError> {
         let now = Instant::now();
         let mut endpoint = Endpoint::new(Arc::new(EndpointConfig::default()), None, false, None);
@@ -670,7 +717,7 @@ impl<U: DatagramSocket> QuicConnection<U> {
                     | ConnectError::UnsupportedVersion => LinkOpenError::Unsupported,
                     _ => LinkOpenError::Exhausted,
                 })?;
-        let mut wire = Wire::new(endpoint, false, datagrams);
+        let mut wire = Wire::new(endpoint, false, datagrams, expiry_clock);
         wire.waker = waker;
         wire.conns.insert(handle, Conn::new(conn, true, datagrams));
         wire.drive(&socket, now, Some(handle));
@@ -794,6 +841,12 @@ impl<U: DatagramSocket> StreamSocket for QuicConnection<U> {
         Some(u64::try_from(sent.elapsed().as_millis()).unwrap_or(u64::MAX))
     }
 
+    // The clock is read with the endpoint let go.
+    fn expiry_left_ms(&self) -> Option<u64> {
+        let (at_unix, wall) = self.peek(|conn| conn.expiry).flatten()?;
+        Some(ms_until_unix(at_unix, wall))
+    }
+
     // Input already read off the socket into the connection's streams answers at once.
     fn wait_readable(&self, timeout_ms: c_int) {
         let ready = self
@@ -875,8 +928,14 @@ pub struct QuicListener<U: DatagramSocket> {
 
 impl<U: DatagramSocket> QuicListener<U> {
     /// The listener over `socket` that takes the connections `config` makes, of datagrams alone
-    /// when `datagrams` says so.
-    pub(crate) fn new(socket: U, config: Arc<ServerConfig>, datagrams: bool) -> Self {
+    /// when `datagrams` says so, each closing when its client's chain expires on `expiry_clock`,
+    /// when it is given one.
+    pub(crate) fn new(
+        socket: U,
+        config: Arc<ServerConfig>,
+        datagrams: bool,
+        expiry_clock: Option<WallClock>,
+    ) -> Self {
         let endpoint = Endpoint::new(
             Arc::new(EndpointConfig::default()),
             Some(config),
@@ -886,7 +945,7 @@ impl<U: DatagramSocket> QuicListener<U> {
         Self {
             shared: Arc::new(Shared {
                 socket,
-                wire: Mutex::new(Wire::new(endpoint, true, datagrams)),
+                wire: Mutex::new(Wire::new(endpoint, true, datagrams, expiry_clock)),
             }),
         }
     }

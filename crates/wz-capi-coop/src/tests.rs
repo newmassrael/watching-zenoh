@@ -85,6 +85,18 @@ pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: PosixTcpDial)
     feature = "listen"
 ))]
 pub(crate) fn tls_material() -> wz_platform::tls_material::CapiTlsConfig {
+    tls_material_ending(None)
+}
+
+/// [`tls_material`] whose server's certificate ends at the Unix second `ends_at`, when one is
+/// given: with none, at the date the issuer gives a certificate it is told none for.
+#[cfg(all(
+    any(feature = "tls-rustls", feature = "tls-mbedtls"),
+    feature = "listen"
+))]
+pub(crate) fn tls_material_ending(
+    ends_at: Option<u64>,
+) -> wz_platform::tls_material::CapiTlsConfig {
     let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
     let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
     params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
@@ -99,6 +111,10 @@ pub(crate) fn tls_material() -> wz_platform::tls_material::CapiTlsConfig {
         std::net::Ipv4Addr::LOCALHOST.into(),
     ));
     params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+    if let Some(ends_at) = ends_at {
+        params.not_after =
+            rcgen::date_time_ymd(1970, 1, 1) + core::time::Duration::from_secs(ends_at);
+    }
     let cert = params.signed_by(&key, &ca, &ca_key).expect("a server");
     wz_platform::tls_material::CapiTlsConfig {
         root_ca_pem: Some(ca.pem().into_bytes()),
