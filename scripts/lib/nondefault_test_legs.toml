@@ -2303,14 +2303,15 @@
 # pico's session-local delivery, a row of its own rather than two more features on
 # the row above: with them a session's own put reaches its own subscribers, which
 # every other test of the crate is written against pico's default build NOT doing.
-# `--test=local_delivery` covers that target by construction. The delivery with the
-# option fields that name each entity's locality...
+# `--test=local_delivery` covers that target by construction. Here with the option
+# fields that name each entity's locality.
 "wz-capi-pico:--test=local_delivery:36f6ba98" = "wz-capi-pico|hook|--test=local_delivery|"
 "wz-capi-pico:--test=local_delivery:36f6ba98 config-policy" = ""
 "wz-capi-pico:--test=local_delivery:36f6ba98 locality-options-query" = ""
 "wz-capi-pico:--test=local_delivery:36f6ba98 locality-options-sub" = ""
 "wz-capi-pico:--test=local_delivery:36f6ba98 object-pool" = ""
-# ... and with upstream's default layout, under its policies on and off.
+
+# The same delivery with upstream's default layout, under its policies on and off.
 "wz-capi-pico:--test=local_delivery:b32d534d" = "wz-capi-pico|hook|--test=local_delivery|"
 "wz-capi-pico:--test=local_delivery:b32d534d config-policy" = ""
 "wz-capi-pico:--test=local_delivery:b32d534d local-queryable" = ""
