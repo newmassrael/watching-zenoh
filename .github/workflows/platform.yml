@@ -1799,7 +1799,11 @@ jobs:
     # The step below and the toolchain before it; the step plays zenoh-pico's test scripts too,
     # the restore and routed cases among them minutes each.
     timeout-minutes: 330
-    if: ${{ inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows' }}
+    # Not held to the package job's verdict: a row of the other form, or a step after the upload
+    # (the sanitizer, the size ceiling), fails that job with this width's package made and tested,
+    # and a skip here would hide these programs behind it. Where no package was uploaded the
+    # download below fails.
+    if: ${{ !cancelled() && (inputs.host == '' || inputs.host == 'both' || inputs.host == 'windows') }}
     strategy:
       fail-fast: false
       matrix:
