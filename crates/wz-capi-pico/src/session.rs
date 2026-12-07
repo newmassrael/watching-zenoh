@@ -6203,6 +6203,34 @@ mod build_numbers {
         );
     }
 
+    /// The shape a group's session is laid out by holds the session's group batch, which sizes
+    /// the buffer its group's datagrams are read into (`wz_capi_coop::arena`, the least of it and
+    /// the session's value), and not the build's capacity: zenoh-pico's CMake default with nothing
+    /// stated, the capacity once the config states it. Turned red by a group shape sized by the
+    /// capacity (`caps::PICO_MULTICAST_BATCH_BYTES`), which in a build whose capacity is past the
+    /// opening (the release's 8192) lays a session out with a buffer its batch never fills.
+    #[cfg(feature = "multicast-transport")]
+    #[test]
+    fn a_groups_receive_buffer_is_laid_out_at_the_sessions_batch() {
+        let policy = opening_policy();
+        let Ok(opened) = group_shape(&SessionLimits::BUILD, &policy) else {
+            panic!("a session that joins a group has a shape");
+        };
+        assert_eq!(
+            opened.group_batch,
+            wz_session_core::limit_binding::opening_value(2048, caps::PICO_MULTICAST_BATCH_BYTES)
+        );
+        stated(
+            |limits| limits.select_pico_multicast_batch_bytes(caps::PICO_MULTICAST_BATCH_BYTES),
+            |limits| {
+                let Ok(raised) = group_shape(&limits, &policy) else {
+                    panic!("a session that joins a group has a shape");
+                };
+                assert_eq!(raised.group_batch, caps::PICO_MULTICAST_BATCH_BYTES);
+            },
+        );
+    }
+
     /// `PICO_MULTICAST_BATCH_BYTES` stated: a group's Join states the stated batch size, and the
     /// unicast batch keeps the build's.
     #[cfg(feature = "multicast-transport")]

@@ -58,6 +58,10 @@ adminspace-plugins-handlers = [
     "wz-admin/adminspace-plugins-handlers",
 ]
 
+[build-dependencies]
+# The bridge's long version, asked of git as upstream's REST plugin asks it (`build.rs`).
+wz-codegen-build = { path = "../wz-codegen-build" }
+
 [dev-dependencies]
 # The tests drive the bridge over a real TCP socket against a second session; they need the
 # multi-thread runtime + macros to run the bridge beside the scenario.

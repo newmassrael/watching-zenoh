@@ -101,18 +101,18 @@ still on the tokio engine.
 | 43 | `transport_multilink` | yes | forwards | `wz-capi-coop/transport-multilink` | present |
 | 44 | `transport_quic` | yes | forwards | `wz-capi-coop/quic` | present |
 | 45 | `transport_quic_datagram` | yes | forwards | `wz-capi-coop/quic-datagram` | present |
-| 46 | `transport_serial` |  | forwards | `wz-capi-coop/serial-host`, Linux and Android only (`lib.rs:77`) | no body on other hosts (C4) |
+| 46 | `transport_serial` |  | forwards | `wz-capi-coop/serial-host`: the host's ttys on Linux, Android and macOS and its COM ports on Windows (`wz_capi_coop::host_serial`); a host with no line opener is refused by name (`lib.rs:79`) | present (C4) |
 | 47 | `transport_tls` | yes | forwards | `wz-capi-coop/tls-rustls` | present |
-| 48 | `transport_unixpipe` |  | forwards | `wz-capi-coop/unixpipe-host`, Linux and Android only (`lib.rs:91`) | no body on other Unix hosts (C4) |
+| 48 | `transport_unixpipe` |  | forwards | `wz-capi-coop/unixpipe-host`: the host's named FIFOs on Linux, Android and macOS (`wz_capi_coop::host_unixpipe`); another Unix host is refused by name (`lib.rs:98`), and Windows, which has none, leaves the feature inert as upstream does | present (C4) |
 | 49 | `transport_unixsock-stream` | yes | forwards | `wz-runtime-posix/unixsock-stream` | present |
 | 50 | `transport_vsock` |  | forwards | `wz-runtime-posix/vsock`, Linux (both engines) | present |
 | 51 | `transport_ws` | yes | forwards | `wz-runtime-posix/ws` | present |
 | 52 | `zenoh-c-no-unstable-api` |  | none | the header arm; names no engine | neutral |
 | 53 | `zenoh-c-shared-memory` |  | forwards | `wz-capi-coop/transport-shm`, the buffers of `wz-shm-host` | present |
 
-46 present, 1 rename (one form of `switch-doors`), 3 with no body for a part (the multicast half of
-`transport_compression`, `serial/` and `unixpipe/` off Linux and Android, the all-or-none form of
-`switch-doors` beside `interceptors`), 1 retiring, 1 the engine and 1 neutral.
+48 present, 1 rename (one form of `switch-doors`, whose all-or-none form beside `interceptors` has
+no body), 1 with no body for a part (the multicast half of `transport_compression`), 1 retiring,
+1 the engine and 1 neutral.
 
 What no feature names:
 
