@@ -144,6 +144,9 @@
           "case": "capic-default"
         },
         {
+          "case": "capic-default-ext"
+        },
+        {
           "package": "zenoh"
         }
       ],
