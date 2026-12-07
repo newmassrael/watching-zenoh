@@ -502,8 +502,9 @@ RELEASE_BEHAVIOURS = (
     "advanced-source-retention", "advanced-time-grammar", "concurrent-reads",
     "dial-address-reader", "dial-in-flight", "ext-body-rules", "handshake-regions",
     "interest-answer", "interest-future", "link-admission", "listen-in-background",
-    "multicast-send-hold", "outbound-key-canon", "query-replies-with-final", "scout-group-socket",
-    "scout-rx-verdicts", "scouting-ext-read-past", "tx-fragment-credit", "tx-held-wait",
+    "multicast-send-hold", "outbound-key-canon", "query-replies-with-final", "reassembly-router",
+    "scout-group-socket", "scout-rx-verdicts", "scouting-ext-read-past", "tx-fragment-credit",
+    "tx-held-wait",
 )
 # Every feature held apart over the twin, the doors first.
 HELD_APART = RELEASE_DOORS + RELEASE_BEHAVIOURS

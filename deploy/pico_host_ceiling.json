@@ -1802,6 +1802,10 @@
       "target": "ratchet",
       "ratio_at_most": null
     },
+    "pico-api-windows-x64-with-reassembly-router": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
     "pico-api-windows-x64-with-scout-group-socket": {
       "target": "ratchet",
       "ratio_at_most": null
@@ -1891,6 +1895,10 @@
       "ratio_at_most": null
     },
     "pico-api-windows-x86-with-query-replies-with-final": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-reassembly-router": {
       "target": "ratchet",
       "ratio_at_most": null
     },

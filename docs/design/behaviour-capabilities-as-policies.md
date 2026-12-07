@@ -210,8 +210,7 @@ behaviour of zenoh-pico's session, and a session opens as zenoh-pico's. `accept-
 under `handshake-cookie = fixed`, zenoh-pico's acceptor, and `concurrent-reads` in the
 multi-threaded arm alone, which it implies. Because the release library has `config-policy` and
 `config-document`, rule 3 does not turn them on. It leaves out `face-send-places`, a choice of the
-build; `reassembly-router`, whose two stages are split by `cfg` until a branch of its own makes it a
-session's policy; and `local-subscriber`, `local-queryable` and `multicast-declarations`, which
+build; and `local-subscriber`, `local-queryable` and `multicast-declarations`, which
 map switches of zenoh-pico's the package's `config.h` states (`docs/release-proof-pico-windows.md`
 section 9.1 gives each reason).
 
