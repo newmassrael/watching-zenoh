@@ -122,17 +122,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Whether a send of the calling thread waits for no room on the session's links, and gives up
     /// what they have none for now: on the session's reader (`Self::reads_here`), as the room its
     /// links lack is made by the reads of peers that may be waiting for this reader's own; and on
-    /// any thread of a session its program drives, whose links are given room only by the
-    /// program's steps on its drive thread, so a wait there would hold up the step it waits for,
-    /// and one on another thread would wait on the program, which no call of such a session does
-    /// (`zext/session.h`, THE DRIVE OF A SESSION): what such a link cannot take now is held up to
-    /// its bound by the link itself and refused past it.
+    /// any thread of a session its program drives over its own transport
+    /// (`Self::program_drives`), whose links are given room only by the program's steps on its
+    /// drive thread, so a wait there would hold up the step it waits for, and one on another
+    /// thread would wait on the program, which no call of such a session does (`zext/session.h`,
+    /// THE DRIVE OF A SESSION): what such a link cannot take now is held up to its bound by the
+    /// link itself and refused past it.
     pub(super) fn waits_for_no_room(&self) -> bool {
         self.program_drives() || self.reads_here()
     }
 
     /// Whether a send that may be dropped is dropped on a link with no room for it, as zenoh drops
-    /// it: `false` in a session its program drives, where a link with no room makes no send wait
+    /// it: `false` in a session its program drives over its own transport, where a link with no room makes no send wait
     /// (`Self::waits_for_no_room`), so every send is refused as one that may not be dropped is,
     /// its caller told, as zenoh-pico's put answers a message it did not send
     /// (`vendor/zenoh-pico/src/net/primitives.c` @ `ret = _Z_ERR_TRANSPORT_TX_FAILED;`): what
@@ -141,12 +142,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         !self.program_drives()
     }
 
-    /// Whether the program drives the session: opened with `OpenUntil::DialBegun`, its links
-    /// stepped by the program's own calls on its drive thread.
+    /// Whether the program drives the session over its own transport: opened with
+    /// `OpenUntil::DialBegun`, its links stepped by the program's own calls on its drive thread.
+    #[cfg(feature = "app-transport")]
     fn program_drives(&self) -> bool {
         self.program_drive
             .drives
             .load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// `false` in a build without the program's transport: a session its program drives runs over
+    /// the host's links, whose room the host's stack makes whatever the program's steps, so a
+    /// wait for it ends without them and its sends wait as those of a session the library drives.
+    #[cfg(not(feature = "app-transport"))]
+    fn program_drives(&self) -> bool {
+        false
     }
 
     /// Whether the calling thread is the session's reader: it sits in the reader's seat, or it

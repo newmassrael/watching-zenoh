@@ -983,9 +983,9 @@ enum Without {
 }
 
 /// What a session its program drives (opened with [`OpenUntil::DialBegun`]) keeps of that drive:
-/// that the program drives it, so no call of it waits for room on its links
-/// (`CoopEngine::waits_for_no_room`) and a write made while no link is up is refused, and how
-/// many such writes were since the program last asked.
+/// that the program drives it, so a write made while no link is up is refused and, over the
+/// program's own transport, no call of it waits for room on its links
+/// (`CoopEngine::waits_for_no_room`), and how many such writes were since the program last asked.
 struct ProgramDrive {
     drives: AtomicBool,
     writes_not_sent: core::sync::atomic::AtomicU32,

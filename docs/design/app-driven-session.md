@@ -269,7 +269,10 @@ this mode no call of the library waits for a program event, on any thread:
   (`Z_ERR_TRANSPORT_TX_FAILED`), whatever its congestion control, instead of blocking. The
   engine's own wait for room (`CoopEngine::until_room`) is not made either
   (`CoopEngine::waits_for_no_room`), and a DROP put is sent as a BLOCK one is
-  (`CoopEngine::drops_for_room`), so it is refused, never dropped and answered `Z_OK`.
+  (`CoopEngine::drops_for_room`), so it is refused, never dropped and answered `Z_OK`. A build
+  without `app-transport` has no program transport: its links are the host's sockets, whose room
+  the host's stack makes without a step, so there `CoopEngine::program_drives` is `false` and a
+  put waits for room, or is dropped, as in a session the library drives.
 - **The step never waits.** The session's own wait bound (`CoopConfig::idle_wait_ms`) is 0 for an
   application-driven session, so `Core::idle_wait` and the direct form's `link_wait` look and do not
   wait, and `zext_session_step`'s `timeout_ms` has no effect in the mode: the application waits, on
