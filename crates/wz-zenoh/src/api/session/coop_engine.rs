@@ -1755,11 +1755,12 @@ mod tests {
             .wait()
             .expect("a socket buffer the engine gives opens");
         drop(opened);
-        // A key no engine of this build acts on (`NODE_KEYS_THE_ENGINE_DOES_NOT_ACT_ON`).
-        const NOT_ACTED_ON: &str = "plugins_loading/search_dirs";
+        // A key upstream acts on and no engine of wz does (`UNHONOURED_UPSTREAM_CONFIG_KEYS`), stated
+        // away from its default.
+        const NOT_ACTED_ON: &str = "transport/link/tx/threads";
         let mut config = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
         config
-            .insert_json5(NOT_ACTED_ON, r#"["plugins"]"#)
+            .insert_json5(NOT_ACTED_ON, "2")
             .expect("a key zenoh reads");
         let refused = crate::open(config)
             .wait()
