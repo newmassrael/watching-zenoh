@@ -11613,9 +11613,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 }
                 Ok(Dispatched::Sent)
             }
-            // A blocking chain cut once some of it left is the message's expiry whatever the
-            // stage: a probe's chain waited as the message does past its first fragment, and what
-            // left of it is not sent again.
+            // A blocking chain cut once some of it left, past the message's wait, is its expiry. A
+            // probe's never is: it waited for nothing, and its cut chain is `Congested` above.
             Pushed::Written(Ok(PushOutcome::ChainExpired)) => {
                 #[cfg(feature = "transport-stats")]
                 self.count_congestion_drop(wire_reliability, priority, _count.class());
