@@ -9362,6 +9362,8 @@ fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
                 TakenRow::LivelinessSubscriber(n) => (3, n),
                 TakenRow::WriteFilter => (4, 0),
                 TakenRow::Matching(n) => (5, n),
+                #[cfg(feature = "declaration-aggregation")]
+                TakenRow::Aggregate => (6, 0),
             };
             (undeclared.id, kind, callback)
         })
@@ -10944,4 +10946,112 @@ fn a_declarations_facts_are_read_at_its_counts_address() {
         assert!(facts.links() == row.links());
         assert_eq!(facts.count().holds(), 1);
     }
+}
+
+/// The declaration an aggregate's subscribers stand on is told to the peers as a subscriber on
+/// the aggregate and hears nothing; a subscriber under it is told to no peer and hears by its own
+/// key as any subscriber does.
+///
+/// # Control
+///
+/// A subscriber declared on the same key without the aggregate: told, not untold, and heard. An
+/// arm of `SessionTables::declaration_of` that told the aggregate as another kind or as nothing
+/// reds `told`; a put that indexed the aggregate's row among the hearing subscribers reds
+/// `hears nothing`; an `EntityAsk::untold` that left the fact unset reds `untold`; one that
+/// also took the row out of the hearing subscribers reds `both hear`.
+#[cfg(feature = "declaration-aggregation")]
+#[test]
+fn an_aggregate_is_told_as_a_subscriber_and_its_subscribers_are_untold_but_hear() {
+    use crate::declare_form::GroupDeclaration;
+    use crate::pubsub::LocalSubscribers;
+    let mut tables = SessionTables::<Sinks>::new();
+    let aggregate = tables
+        .declare_entity("a/**", KeyForm::default(), EntityAsk::Aggregate)
+        .unwrap();
+    assert_eq!(aggregate.row.table, DeclaredTable::Aggregates);
+    let told = tables.declaration_of(aggregate.row).map(|declaration| {
+        (
+            declaration.key.as_str() == "a/**",
+            declaration.origin,
+            declaration.what,
+        )
+    });
+    assert_eq!(
+        told,
+        Some((true, Locality::Any, GroupDeclaration::Subscriber)),
+        "told"
+    );
+    let count = |_, row: RowAccess<'_, Counted>| row.row().hear();
+    assert_eq!(
+        tables.fire_matching("a/b", false, false, count),
+        0,
+        "hears nothing"
+    );
+
+    let under = tables
+        .declare_entity(
+            "a/b",
+            KeyForm::default(),
+            EntityAsk::subscriber(Locality::Any, Counted::default()).untold(),
+        )
+        .unwrap();
+    let control = tables
+        .declare_entity(
+            "a/b",
+            KeyForm::default(),
+            EntityAsk::subscriber(Locality::Any, Counted::default()),
+        )
+        .unwrap();
+    let under: SubscriberHandle = under.row.handle().unwrap();
+    let control: SubscriberHandle = control.row.handle().unwrap();
+    let untold =
+        |tables: &SessionTables<Sinks>, handle| tables.subscribers().get(handle).unwrap().untold();
+    assert!(untold(&tables, under), "untold");
+    assert!(!untold(&tables, control));
+    assert_eq!(
+        tables.fire_matching("a/b", false, false, count),
+        2,
+        "both hear"
+    );
+    assert_eq!(heard(&tables, under), 1);
+    assert_eq!(heard(&tables, control), 1);
+}
+
+/// An aggregate's write filter holds the one Interest its publishers share, named as asked, and
+/// is held as no entity's: it counts none of the session's own subscribers and asks no group.
+///
+/// # Control
+///
+/// An entity's filter on the same key that counts the session's own: open on the session's
+/// subscriber. An `FilterOwner::Aggregate` arm of `write_filter_row_open` that read the
+/// session's own reds `counts none`; an `is_entitys` that held it as an entity's reds
+/// `no entity`; a filter put without its Interest reds `interest`.
+#[cfg(feature = "declaration-aggregation")]
+#[test]
+fn an_aggregate_filter_holds_the_shared_interest_and_counts_none_of_the_sessions_own() {
+    let mut tables = Tables::new();
+    subscribe(&mut tables, "a/b", Locality::Any, 1);
+    let aggregate = tables
+        .declare_aggregate_filter("a/**", InterestName::whole("a/**"))
+        .unwrap();
+    assert_eq!(aggregate.row.table, DeclaredTable::Interests);
+    let handle: WriteFilterHandle = aggregate.row.handle().unwrap();
+    let row = tables.write_filters().get(handle).unwrap();
+    assert_eq!(
+        row.interest().map(|interest| interest.id),
+        Some(aggregate.id),
+        "interest"
+    );
+    assert!(!row.is_entitys(), "no entity");
+    assert!(row.group_ask_id().is_none());
+    assert_eq!(
+        tables.write_filter_open(handle, &NoPeers),
+        Some(false),
+        "counts none"
+    );
+    let control = tables
+        .declare_write_filter(Plane::Subscribers, "a/**", true)
+        .unwrap()
+        .handle;
+    assert_eq!(tables.write_filter_open(control, &NoPeers), Some(true));
 }

@@ -20,8 +20,11 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::shell::{parse_shell, ShellDefs, ShellParseError};
 use wz_corpus::yaml::Y;
 
-pub const HOSTED_WORKFLOWS: [&str; 2] =
-    [".github/workflows/ci.yml", ".github/workflows/mutation.yml"];
+pub const HOSTED_WORKFLOWS: [&str; 3] = [
+    ".github/workflows/ci.yml",
+    ".github/workflows/nightly.yml",
+    ".github/workflows/mutation.yml",
+];
 pub const SANDBOX: &str = "scripts/lib/netns-sandbox.sh";
 pub const SANDBOX_CAPABILITY: &str = "userns-netns";
 pub const RO_TREE_SANDBOX: &str = "scripts/lib/read-only-tree.sh";

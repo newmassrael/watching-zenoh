@@ -20,10 +20,10 @@ yet are built by step T0, before any engine code moves.
 - **A1. `wz-capi-core` is deleted.** No workspace member depends on it. Judged by T0's exit ratchet,
   `scripts/lib/tokio_exit_ratchet.py` over `deploy/tokio_exit_ratchet.json` (row `dependents` of
   `wz-capi-core` empty).
-- **A2. No workspace member depends on `wz-runtime-tokio`.** What survives is the driver crate of
-  section 2.5. Its manifest depends on `tokio` and on the crate that defines the engine's drive
-  interface and on nothing else, and the gate holds its dependency list as a table, so no protocol
-  rule can be written in it.
+- **A2. `wz-runtime-tokio` is a dependency of no workspace member.** What survives is the driver
+  crate of section 2.5. Its manifest lists two dependencies, `tokio` and the crate that defines the
+  engine's drive interface, and the gate holds its dependency list as a table, so no protocol rule
+  can be written in it.
 - **A3. Every upstream suite is graded on the single engine, at its committed expectation or better,
   before the step that deletes the tokio arm of that preset** (E5):
   - zenoh-pico's API tests (Layer Z), already on the cooperative engine for the pico default;
@@ -188,7 +188,7 @@ ratchet counts them (A6); the tables above do not.
   - `wz-capi-c`: 49 of 50 (all but `zenoh-c-no-unstable-api`), and the crate itself without any
     feature;
   - `wz-zenoh`: 14 of 17 (8 select `engine-tokio`, 6 forward to it weakly).
-- Members that depend on `wz-runtime-tokio`: 10. Members that depend on `wz-capi-core`: 3.
+- Members with `wz-runtime-tokio` among their dependencies: 10; with `wz-capi-core`: 3.
 
 ### 1.7 What the reading changes about the cost
 
@@ -985,7 +985,7 @@ lands alone.
 |---|---|---|---|---|
 | 9 | where the listeners are reached (`info().locators()`) and the transports (`info().transports()`, `links()`) | an empty list, so a port named 0 could not be told | this lane | done: `host-locators` lists each port as bound, a port named 0 by the port the stack chose and an unspecified address by the host's addresses without loopback, as upstream lists them after binding (`zenoh/src/net/runtime/orchestrator.rs` @ `fn print_locators(&self) {`); the faces come from the connectivity snapshots |
 | 1 | `declare_publisher` | refused as not carried | this lane | done: the write filter of the subscribers on the publisher's links, its Interest asked as the tokio arm asks it (one reading, `port_glue::interest_ask`); the data goes by the put path's door |
-| 2 | TLS and QUIC links | `transport_tls` and `transport_quic` reach `wz-capi-core` alone | the QUIC lane | after its QUIC step |
+| 2 | TLS and QUIC links | `transport_tls` and `transport_quic` reach `wz-capi-core` alone | the QUIC lane, then this lane | done: `transport_tls` and `transport_quic` turn on the cooperative `tls/` and `quic/` links (`wz-capi-coop/tls-rustls`, `wz-capi-coop/quic`), made of the one `transport/link/tls` block upstream reads (`root_ca_certificate`, `listen_certificate`, `listen_private_key`, `connect_certificate`, `connect_private_key`, `verify_name_on_connect`, `enable_mtls`); the listener's half is read only where a `tls/` or `quic/` listener is stated, and refused there in upstream's sentence (`coop_engine/links.rs`, `material`); `a_put_and_a_get_pass_over_a_tls_link_of_the_documents_material` and its QUIC twin, `a_tls_listener_of_half_its_material_refuses_in_upstreams_words`, `a_tls_dial_trusting_another_root_is_refused` |
 | 3 | shared memory | refused at the open; promoter, transport and bytes are tokio-only | the shared-memory lane | done: a document that enables it opens, read through the process's reader or the clients the application gave; a put, a publisher's put, a query value and a reply that are buffers go as their descriptors to a peer that negotiated it and as their bytes to any other, a put to all of its faces or none among them, and a large one is copied into the session's provider from the threshold for each message the document lists (`port_glue::put_buffer`, `query_glue::shm_buffer_of`, one reading for both engines); `coop_engine::tests::shared_memory` (7) and `wz-capi-coop`'s `tests::shared_memory` |
 | 4 | `declare_querier` | refused as not carried | the scouting lane | done: a querier is an id the engine holds nothing for; each get of it is the session's get with the querier's destination, links and target, and its undeclaration ends its gets by their owner |
 | 5 | matching listener and status | refused as not carried | this lane | done for a publisher's key: the engine's listener and status on the key (`key-matching-listener`), the destination read as upstream reads it; a querier's on the queryables of its key with row 4 |

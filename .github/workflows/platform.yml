@@ -39,7 +39,7 @@ on:
   # A push to main may hold about six of the account's twenty concurrent jobs
   # (docs/verdicts-in-the-fleet.md, "One push in six slots") and a run of this workflow is
   # 23 jobs, so the hosts this tree's machines cannot run are judged once a day, at 02:43 UTC,
-  # off the hour every schedule asks for and apart from ci.yml's 00:13 run. A red is printed
+  # off the hour every schedule asks for and apart from nightly.yml's 00:13 run. A red is printed
   # on the push runs that follow it by ci.yml's `nightly-verdict` job.
   schedule:
     - cron: "43 2 * * *"
