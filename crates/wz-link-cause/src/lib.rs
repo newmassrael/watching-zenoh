@@ -70,6 +70,26 @@ impl LinkCauseKind {
             _ => return None,
         })
     }
+
+    /// The kind in words, as a record of the library's log names it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Unstated => "no cause stated",
+            Self::Refused => "refused",
+            Self::Reset => "reset",
+            Self::Timeout => "timed out",
+            Self::Unreachable => "unreachable",
+            Self::ClosedByPeer => "closed by the peer",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// The kind's [name](LinkCauseKind::name).
+impl core::fmt::Display for LinkCauseKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.name())
+    }
 }
 
 /// Why a link went: its kind and the number the stack that ended it gave (`errno`, a Winsock code,
@@ -146,6 +166,18 @@ impl LinkCause {
     }
 }
 
+/// The cause as a record of the library's log names it: the kind in words, and the stack's number
+/// after it where there is one (`refused (native 111)`).
+impl core::fmt::Display for LinkCause {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Display::fmt(&self.kind, f)?;
+        if self.native != 0 {
+            write!(f, " (native {})", self.native)?;
+        }
+        Ok(())
+    }
+}
+
 /// The kind a POSIX host's `errno` names.
 #[cfg(unix)]
 fn kind_of_os_error(code: i32) -> LinkCauseKind {
@@ -196,6 +228,35 @@ mod tests {
         assert_eq!(LinkCauseKind::from_code(6), None);
         assert!(!LinkCause::UNSTATED.is_stated());
         assert_eq!(LinkCause::default(), LinkCause::UNSTATED);
+    }
+
+    /// A cause reads as its kind in words and the stack's number after it, none where the number
+    /// is 0, and each kind has words of its own. Turned red by a number written for none, a kind
+    /// read by another's words, or two kinds that read alike.
+    #[test]
+    fn a_cause_reads_as_its_kind_and_its_number() {
+        extern crate std;
+        use std::string::ToString;
+        assert_eq!(
+            LinkCause::new(LinkCauseKind::Refused, 111).to_string(),
+            "refused (native 111)"
+        );
+        assert_eq!(
+            LinkCause::new(LinkCauseKind::ClosedByPeer, 0).to_string(),
+            "closed by the peer"
+        );
+        assert_eq!(LinkCause::UNSTATED.to_string(), "no cause stated");
+        assert_eq!(
+            LinkCause::new(LinkCauseKind::Other, -1).to_string(),
+            "other (native -1)"
+        );
+        let names: std::vec::Vec<&str> = LinkCauseKind::ALL.iter().map(|k| k.name()).collect();
+        for (at, name) in names.iter().enumerate() {
+            assert!(
+                !names[at + 1..].contains(name),
+                "{name} is two kinds' words"
+            );
+        }
     }
 
     /// A cause reads back from its word whole, a negative number and `Unstated` among them, and

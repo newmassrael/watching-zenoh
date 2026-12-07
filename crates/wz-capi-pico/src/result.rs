@@ -318,7 +318,14 @@ pub const ZEXT_ERR_PAYLOAD_ABSENT: ZResult = -44;
 /// was.
 pub const ZEXT_ERR_PAYLOAD_WIRE: ZResult = -45;
 
-// -49 to -64: not given out yet; the next domain takes -49 to -56.
+// -49 to -56: the library's log handed to the program.
+
+/// A door of the library's log (`zext_log_set_callback`, `zext_log_set_level`) was called from
+/// inside the program's sink, its `write` or its `drop`: nothing changed. The sink and the level
+/// are changed between two deliveries only, so a record is never handed to a sink being replaced.
+pub const ZEXT_ERR_LOG_REENTERED: ZResult = -49;
+
+// -57 to -64: not given out yet; the next domain takes -57 to -64.
 
 #[cfg(test)]
 mod tests {

@@ -422,7 +422,14 @@ def read_record(text: str, name: str, trees: dict[str, dict]) -> dict:
     if not isinstance(release, bool):
         raise Refusal(f"{where}: release is true or false")
     held = {row["name"]: row for row in register["rows"]}
+    # A record the register's last revision names is one a landing is filing: file_tree writes the
+    # register, then has the baseline gate read the records against the headers, then deletes them.
+    # What that revision gave or retired is this record's own work, not a clash with the register.
+    last = register["revisions"][-1]
+    filing = name in (last["records"] or [])
     for item in lists["adds"]:
+        if item in held and filing and held[item]["since"] == last["revision"]:
+            continue
         if item in held:
             given = f"numbered as id {held[item]['id']}" if family.numbered \
                 else f"holds since revision {held[item]['since']}"
@@ -433,10 +440,10 @@ def read_record(text: str, name: str, trees: dict[str, dict]) -> dict:
         if item not in held:
             raise Refusal(f"{where}: retires {item}, which the register never "
                           + ("numbered" if family.numbered else "held"))
-        if held[item]["retired"] is not None:
+        if held[item]["retired"] is not None and not (filing and held[item]["retired"] == last["revision"]):
             raise Refusal(f"{where}: retires {item}, which revision {held[item]['retired']} retired")
-    major = register["revisions"][-1]["major"]
-    if release and major in register["released"]:
+    major = last["major"]
+    if release and major in register["released"] and not filing:
         raise Refusal(f"{where}: releases major {major}, which the register records as released")
     return {"name": name, "family": family_name, "summary": data["summary"].strip("\n") + "\n",
             "change": change, "reason": data.get("reason"), "approved_by": data.get("approved_by"),
@@ -1261,6 +1268,21 @@ def filing_arms(arm, base: dict, text: str) -> None:
         arm("file: the filed tree passes the check and grew from the one before", found == [], found)
         arm("file: a tree with no pending record files nothing",
             file_tree(root, writer, (PICO,)) == [] and reasons == [approved])
+
+        lay(("lane", record_text(adds=["delta"])))
+        read_back: list[object] = []
+
+        def rereading(at: Path, reason: str | None) -> None:
+            # What capi_abi_baseline_gate.py --write does: read the pending records on the tree the
+            # filer has written the register of.
+            try:
+                read_back.append(sorted(r["name"] for r in records_fs(at, PICO.name, (PICO,))))
+            except Refusal as err:
+                read_back.append(str(err))
+
+        file_tree(root, rereading, (PICO,))
+        arm("file: the records being filed read on the tree that filed them",
+            read_back == [["lane"]] and pending_fs(root) == [], read_back)
 
         lay(("lane", record_text(adds=["delta"])))
         held = tree()

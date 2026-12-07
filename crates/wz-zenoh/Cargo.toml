@@ -338,6 +338,8 @@ unstable = [
     # A watch of the session's faces (`transport_events_listener`, `link_events_listener`) on the
     # cooperative engine.
     "wz-capi-coop?/connectivity",
+    # The NICs each of those links sits on, which `Link::interfaces` lists.
+    "wz-capi-coop?/link-interfaces",
 ]
 # Upstream's `tracing-instrument` forwards to `zenoh-runtime` and to `zenoh-task`. It carries the
 # caller's tracing span onto the runtime a future is handed to: every spawn this facade makes

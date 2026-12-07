@@ -53,7 +53,7 @@ wz-cdylib-build = { path = "../wz-cdylib-build" }
 # of this crate with its defaults runs over a core built with its own.
 default = ["multi-thread", "query"]
 # What the core library this one runs over is built with, as far as the doors read it: the layout
-# of the C types the doors allocate (`unstable-api`, `local-queryable` in `z_get_options_t`), the
+# of the C types the doors allocate (`unstable-api`, `locality-options-query` in `z_get_options_t`), the
 # interface functions a core has (`query`: `zext_interface_session_facts`), the event log the
 # instance keys report to (`event-ring`), the threads a supervisor may run on (`multi-thread`)
 # and the time base a supervisor and a replay subscriber may read (`time-base`: the interface's
@@ -61,7 +61,7 @@ default = ["multi-thread", "query"]
 # libraries are built from one feature list (scripts/pico-additional-forms.sh,
 # scripts/lib/pico_windows_package.py).
 unstable-api = []
-local-queryable = []
+locality-options-query = []
 query = []
 event-ring = []
 multi-thread = []
