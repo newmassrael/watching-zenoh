@@ -28,6 +28,10 @@ gives it, and `table_findings` holds the table to it (a case without a row, a ro
 row that states another target than its lane declares, fails), which Layer C1cs and that gate's
 selftest run on every tree.
 
+A lock is held by the compiler that judges it (docs/upstream-parity.md D9 rule 11): a locked row
+graded by a reading of another C compiler than the one it was locked from fails, and prints the row
+that reading sets.
+
 Usage:
     pico_host_ceiling.py --selftest     grade the lock's compiler rule on synthetic readings; the
                                         other rules of a row are graded by
@@ -132,6 +136,32 @@ def ceiling_reading(wz_text: int, pico_text: int, pin: str, toolchain: str, date
 def row_target(row: dict) -> str:
     """The target a well-formed row states: `TARGET_WIN` when it states none."""
     return row.get("target", TARGET_WIN)
+
+
+def reading_compiler(reading: dict) -> str:
+    """The C compiler a reading was made with: the first part of its `toolchain`, the compiler's own
+    version line, which both lanes write first (`capability_cost_gate.pico_reference_tree` and the
+    Windows package job's `scripts/host-bench/windows/size_ceiling.ps1`)."""
+    return reading["toolchain"].split(";", 1)[0].strip()
+
+
+def moved_compiler(row: dict, reading: dict) -> str:
+    """What the grade of a locked row adds when `reading` was compiled by another C compiler than
+    the reading the row was locked from, or nothing. A lock holds bytes the compiler moves, so it is
+    held only by the compiler it was read with (docs/upstream-parity.md D9 rule 11); a ratchet's
+    tolerance is the spread between hosts and needs no such clause."""
+    then, now = reading_compiler(row["reading"]), reading_compiler(reading)
+    if then == now:
+        return ""
+    return f"; the row was locked from a reading compiled by {then}, and this run's compiler is {now}"
+
+
+def relock_finding(case_id: str, said: str, moved: str, row: dict) -> str:
+    """The failure of a lock graded by another compiler on a reading that holds it, with the row
+    that reading sets."""
+    return (f"{said}{moved}: a lock is held by the compiler that judges it, and is set only from a "
+            f"reading of that compiler, the hosted run's (docs/upstream-parity.md D9 rule 11). When "
+            f"this run is that one, replace its row with {format_row(case_id, row)}")
 
 
 def within_budget(budget: object, reading: dict) -> bool:
@@ -337,13 +367,17 @@ def grade_budget(case_id: str, row: dict, reading: dict, said: str) -> tuple[lis
     budget = row["budget"]
     door = reading.get(DOOR_BYTES)
     if "verdict" in row:
+        moved = moved_compiler(row, reading)
         if door is None:
             return [f"{said}. The door is locked at its budget of {budget} bytes, and this run read "
                     f"no library without it, so what the door adds is not known"], []
         if door > budget:
             return [f"{said}; the door adds {door} bytes over the library without it, {door - budget} "
-                    f"over its budget of {budget} (locked since {row['reading']['date']}); "
+                    f"over its budget of {budget} (locked since {row['reading']['date']}){moved}; "
                     f"{CEILING_NO_BUDGET}"], []
+        if moved:
+            return [relock_finding(case_id, said, moved,
+                                   ceiling_row(reading, None, TARGET_BUDGET, budget))], []
         return [], [f"{case_id}: the door adds {door} bytes, within its budget of {budget}"]
     if budget is None:
         return [], [f"{case_id}: no budget is approved for the door yet; its row holds its reading"]
@@ -382,9 +416,12 @@ def grade_ceiling(case_id: str, row: dict, reading: dict, remeasure: str = "",
         if "verdict" in row or budget_found:
             return budget_found, budget_notes
     elif "verdict" in row:
+        moved = moved_compiler(row, reading)
         if verdict != "WIN":
-            return [f"{said}. The case is locked at WIN (since {row['reading']['date']}); "
+            return [f"{said}. The case is locked at WIN (since {row['reading']['date']}){moved}; "
                     f"{CEILING_NO_BUDGET}"], []
+        if moved:
+            return [relock_finding(case_id, said, moved, ceiling_row(reading, row.get("debt")))], []
         return [], []
     debt = row.get("debt")
     budget = row.get("budget")

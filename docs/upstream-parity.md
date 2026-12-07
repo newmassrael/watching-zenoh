@@ -562,6 +562,18 @@ derived from the declaration and never chosen by hand:
      transport, the program's handlers to language support, and `os::*` and the platform to driver. A case's
      total does not move; the area rows these rules touch are read again once, in the commit that
      moves the rules, and that re-reading is this ruling, not a ratchet loosened.
+  11. **A lock is held by the compiler that judges it (the coordinator under the owner's
+     delegation of 2026-12-05, ruled 2026-12-07).** A locked row, at WIN or at a door's budget,
+     holds bytes, and the C compiler moves them: rows locked from readings of one MSVC version on
+     the owner's Windows host were judged by another version on the hosted job and read a few
+     bytes apart. So the compiler is part of what a lock states: the first part of its reading's
+     `toolchain`, the compiler's own version line, which both lanes write first. A locked row
+     graded by a reading of another compiler fails, naming both, and prints the row that reading
+     sets (locked again at WIN, or at the same budget); a row is locked only from a reading of the
+     compiler that judges it, the hosted run's. A lock that the other compiler's reading does not
+     hold (a LOSS or a TIE, a door over its budget) fails as it would, naming both compilers, and
+     prints no row: no row move clears a lock (rules 3 and 10). A ratchet is not refused for its
+     compiler, since its tolerance is the spread between hosts (rule 4).
 - **D10. The host performance matrix of the pico ABI is a ratchet and a debt loop (owner,
   2026-11-21).** wz is to be faster than zenoh-pico and than a deployment's own build of a
   library of the pico API, and gates hold it, not a reading taken now and then. The matrix is
