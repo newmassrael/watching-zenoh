@@ -118,7 +118,7 @@
     },
     {
       "id": "accept-clock",
-      "where": {"file": "wz-tls-mbedtls/src/stream.rs", "anchor": "(self.clock)()"},
+      "where": {"file": "wz-runtime-coop/src/tls_stream.rs", "anchor": "(self.clock)()"},
       "callees": "^wz_zephyr_admin_node::fixed_admin::clock_ms$",
       "why": "a listener times an inbound handshake on the clock its budget was given (`AcceptBudget::now_ms`, a `fn() -> u64`), read when the accept starts a handshake and when it looks at a waiting one again (`TlsListener::accept`), both inlined into the admin node's accept (`AcceptingAdminNode::admit_one`). The admin node's budget is given its clock in milliseconds (`fixed_admin::clock_ms`, `fixed_admin::start`); the other listeners of the repository are not images of this gate"
     },

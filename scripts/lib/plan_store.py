@@ -71,7 +71,7 @@ def store(rel: str, env: dict[str, str] | None = None, checkout: pathlib.Path = 
         return root / rel
     common = common_dir(checkout)
     if common is None:
-        return artifact(pathlib.PurePath("target") / SHARED / rel, env, checkout)
+        return artifact(f"target/{SHARED}/{rel}", env, checkout)
     return common / SHARED / rel
 
 

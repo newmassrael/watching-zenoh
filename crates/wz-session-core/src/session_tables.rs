@@ -169,6 +169,10 @@ pub enum DeclaredTable {
     LivelinessSubscribers = 5,
     /// The matching listeners, which no peer is told of.
     MatchingListeners = 6,
+    /// The declarations the subscribers an aggregate includes stand on, each told as a
+    /// subscriber on its aggregate.
+    #[cfg(feature = "declaration-aggregation")]
+    Aggregates = 7,
 }
 
 impl DeclaredTable {
@@ -182,6 +186,8 @@ impl DeclaredTable {
             4 => Self::Tokens,
             5 => Self::LivelinessSubscribers,
             6 => Self::MatchingListeners,
+            #[cfg(feature = "declaration-aggregation")]
+            7 => Self::Aggregates,
             _ => return None,
         })
     }
@@ -196,6 +202,8 @@ impl DeclaredTable {
             Self::Tokens => Some(ListenerKind::Token),
             Self::Queryables => Some(ListenerKind::Queries),
             Self::MatchingListeners => Some(ListenerKind::Matching),
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregates => Some(ListenerKind::Aggregate),
             Self::Keyexprs | Self::Interests => None,
         }
     }
@@ -258,6 +266,11 @@ impl ListenerKind {
             Self::Matching => KindFacts {
                 table: DeclaredTable::MatchingListeners,
                 record: KindRecord::Verdict,
+            },
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => KindFacts {
+                table: DeclaredTable::Aggregates,
+                record: KindRecord::Nothing,
             },
         }
     }
@@ -478,6 +491,51 @@ pub trait RowCallbacks {
     /// ([`crate::get_legs::OwedLegs`], a bit for each place of the engine's face table): of no
     /// word for tables that hold no get's legs.
     type GetLegs: crate::get_legs::LegColumn;
+    /// Where the tables tell of each subscriber's row as it is written and before it goes, for a
+    /// reader that walks a message's fan while another holds the tables
+    /// ([`PinnedFanOut::pin_published`]): [`Unpublished`] for tables read by their holder alone.
+    type Published<Row>: RowsPublished<Row>;
+}
+
+/// Where a session's tables tell of each subscriber's row as it is written and before it goes,
+/// and of whether the key gate asks anything of a peer's message, for a reader that walks a
+/// message's fan over those rows while another holds the tables
+/// ([`PinnedFanOut::pin_published`]). Told by the tables' holder alone, with them held.
+///
+/// # Safety
+/// A handle of all zero bytes, and one of `Default`, tells no one: tables of all zero bytes are
+/// tables of no rows ([`ZeroEmpty`]) and are told where to publish once they are made
+/// ([`SessionTables::publish_rows_to`]).
+pub unsafe trait RowsPublished<Row>: Default {
+    /// Whether anything is told: `false` leaves every telling out of the build.
+    const TOLD: bool;
+
+    /// The subscriber's row at `place` of the one table of entities was written at `row`, where
+    /// it stays until it is withdrawn.
+    fn written(&mut self, place: usize, row: core::ptr::NonNull<Row>);
+
+    /// The subscriber's row at `place` goes: told before its slot is touched, and returning only
+    /// once no reader that found it still reads it.
+    fn withdrawn(&mut self, place: usize);
+
+    /// Whether the key gate admits a peer's message without asking anything of it, as an open
+    /// gate does: asking a closed one counts on it, which only the tables' holder writes.
+    fn gated(&mut self, open: bool);
+}
+
+/// The tables of a session no reader walks apart from their holder: nothing is told.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Unpublished;
+
+// SAFETY: of no bytes, so all zero bytes are it, and it tells no one.
+unsafe impl<Row> RowsPublished<Row> for Unpublished {
+    const TOLD: bool = false;
+
+    fn written(&mut self, _: usize, _: core::ptr::NonNull<Row>) {}
+
+    fn withdrawn(&mut self, _: usize) {}
+
+    fn gated(&mut self, _: bool) {}
 }
 
 /// Whether a kind of row has a table in a session's tables. A build that keeps none of a kind
@@ -590,10 +648,6 @@ impl<T> RowCallback for Unkept<T> {
     }
 
     fn retire(&self) -> bool {
-        self.absurd()
-    }
-
-    fn drained(&self) -> bool {
         self.absurd()
     }
 }
@@ -769,13 +823,12 @@ pub trait PeerDeclarations {
     /// that node, or where the faces' peers said nothing of who they are.
     fn declares_at(&self, plane: Plane, key: &str, node: &[u8]) -> bool;
 
-    /// [`Self::declares`] as a matching status reads it, and a listener declared on a key: an
-    /// engine may count a peer's queryable there only where its key includes the querier's, as
-    /// zenoh's routing tables count a remote queryable for a querier's status
-    /// (`zenoh/src/net/routing/hat/broker/queries.rs` @ `ke.includes(key_expr)`), while what
-    /// lets a get through, an entity's own filter, still counts one whose key meets it. The
-    /// provided answer is [`Self::declares`]'s, one rule for both.
-    fn declares_matching(&self, plane: Plane, key: &str) -> bool {
+    /// [`Self::declares`] as a matching listener on a key counts the peers' entities
+    /// (`SessionTables::declare_matching_listener_on`): the same answer unless the session reads
+    /// a matching status by another rule than the one its writes are sent by (the
+    /// `querier-matching-includes` policy). A write filter of an entity asks
+    /// [`Self::declares`], which is where its put or its get goes.
+    fn matching_declares(&self, plane: Plane, key: &str) -> bool {
         self.declares(plane, key)
     }
 
@@ -1368,6 +1421,10 @@ pub struct SubscriberRow<Key, Cb> {
     /// The links its entity hears, answers and is told through ([`RowLinks::admits`]): every link
     /// unless the entity was declared on a set (`link-sets`).
     links: RowLinks,
+    /// Whether its entity is told to no peer: a subscriber's under an aggregate, which the
+    /// aggregate's row is told for ([`EntityAsk::untold`]).
+    #[cfg(feature = "declaration-aggregation")]
+    untold: bool,
     callback: Cb,
 }
 
@@ -1395,6 +1452,13 @@ impl<Key, Cb> SubscriberRow<Key, Cb> {
     /// Whether it answers for its whole key: a queryable's that said so, no other kind's.
     pub fn complete(&self) -> bool {
         self.complete
+    }
+
+    /// Whether its entity is told to no peer: a subscriber's under an aggregate
+    /// ([`EntityAsk::untold`]).
+    #[cfg(feature = "declaration-aggregation")]
+    pub fn untold(&self) -> bool {
+        self.untold
     }
 
     /// Its callback.
@@ -1588,6 +1652,65 @@ struct KeptName {
     suffix: Option<(u16, u16)>,
 }
 
+/// Whether a write filter counts the session's own entities: what its declaration asked, kept
+/// only where the build carries the session's own delivery to the entities of the filter's plane
+/// (`carries-local-subscriber`, `carries-local-queryable`). Elsewhere nothing the session sends
+/// reaches its own entities, so the flag holds no byte and reads false, and a filter's answer
+/// compiles no walk over them.
+#[derive(Debug, Clone, Copy)]
+struct CountsOwn {
+    #[cfg(any(
+        feature = "carries-local-subscriber",
+        feature = "carries-local-queryable"
+    ))]
+    asked: bool,
+}
+
+impl CountsOwn {
+    /// What a filter of `plane` whose declaration `asked` for the session's own entities keeps.
+    fn new(plane: Plane, asked: bool) -> Self {
+        #[cfg(any(
+            feature = "carries-local-subscriber",
+            feature = "carries-local-queryable"
+        ))]
+        {
+            let carried = match plane {
+                Plane::Subscribers => cfg!(feature = "carries-local-subscriber"),
+                Plane::Queryables { .. } => cfg!(feature = "carries-local-queryable"),
+            };
+            Self {
+                asked: asked && carried,
+            }
+        }
+        #[cfg(not(any(
+            feature = "carries-local-subscriber",
+            feature = "carries-local-queryable"
+        )))]
+        {
+            let _ = (plane, asked);
+            Self {}
+        }
+    }
+
+    /// Whether the session's own entities count.
+    fn get(self) -> bool {
+        #[cfg(any(
+            feature = "carries-local-subscriber",
+            feature = "carries-local-queryable"
+        ))]
+        {
+            self.asked
+        }
+        #[cfg(not(any(
+            feature = "carries-local-subscriber",
+            feature = "carries-local-queryable"
+        )))]
+        {
+            false
+        }
+    }
+}
+
 /// A publisher's or a querier's write filter: whether a put or a get is sent at all.
 #[derive(Debug)]
 pub struct WriteFilterRow<Key: KeyBacking> {
@@ -1599,7 +1722,7 @@ pub struct WriteFilterRow<Key: KeyBacking> {
     /// The declaration the entity's key is named by, which the row holds as an entity's row holds
     /// its own ([`EntityKey::named`]), so the entity keeps no hold of its key; `None` for none.
     own: Option<KeyexprHandle>,
-    count_local: bool,
+    count_local: CountsOwn,
     /// Who it is declared for: an entity, or a matching listener declared on a key, which owns it,
     /// counts apart from the publishers' and the queriers' bounds, and takes it with it.
     owner: FilterOwner,
@@ -1651,17 +1774,24 @@ enum FilterOwner {
     /// the peers nothing.
     #[cfg(feature = "key-matching-listener")]
     KeyListener { peers: bool },
+    /// An aggregate of the session's `aggregation/publishers`: the one Interest the publishers it
+    /// includes share, whose filters ask none of their own, and whose own verdict nothing reads.
+    #[cfg(feature = "declaration-aggregation")]
+    Aggregate,
 }
 
 impl FilterOwner {
     /// Whether a filter of `self`'s and one of `other`'s are held to the same bound: an entity's
-    /// to the entities', every key listener's to the key listeners', whatever it counts.
+    /// to the entities', every key listener's to the key listeners', whatever it counts, and an
+    /// aggregate's to the aggregates'.
     fn bound_with(self, other: Self) -> bool {
         match (self, other) {
             (Self::Entity, Self::Entity) => true,
             #[cfg(feature = "key-matching-listener")]
             (Self::KeyListener { .. }, Self::KeyListener { .. }) => true,
-            #[cfg(feature = "key-matching-listener")]
+            #[cfg(feature = "declaration-aggregation")]
+            (Self::Aggregate, Self::Aggregate) => true,
+            #[cfg(any(feature = "key-matching-listener", feature = "declaration-aggregation"))]
             _ => false,
         }
     }
@@ -1757,6 +1887,8 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
             FilterOwner::Entity => true,
             #[cfg(feature = "key-matching-listener")]
             FilterOwner::KeyListener { .. } => false,
+            #[cfg(feature = "declaration-aggregation")]
+            FilterOwner::Aggregate => false,
         }
     }
 
@@ -1821,6 +1953,8 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
             FilterOwner::Entity => self.named.spent(),
             #[cfg(feature = "key-matching-listener")]
             FilterOwner::KeyListener { .. } => None,
+            #[cfg(feature = "declaration-aggregation")]
+            FilterOwner::Aggregate => None,
         }
     }
 
@@ -1851,7 +1985,7 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
 
     /// Whether the session's own entities count.
     pub fn count_local(&self) -> bool {
-        self.count_local
+        self.count_local.get()
     }
 
     /// Whether it matched when it was last read for its listeners.
@@ -1985,11 +2119,6 @@ impl<Cb: RowCallback> RowCallback for MatchingRow<Cb> {
     #[inline]
     fn retire(&self) -> bool {
         self.callback.retire()
-    }
-
-    #[inline]
-    fn drained(&self) -> bool {
-        self.callback.drained()
     }
 
     #[inline]
@@ -2506,6 +2635,10 @@ impl PlaneBounds {
             (FilterOwner::KeyListener { .. }, _) => !self.inverted_listeners,
             (FilterOwner::Entity, Plane::Subscribers) => !self.inverted_publishers,
             (FilterOwner::Entity, Plane::Queryables { .. }) => !self.inverted_queriers,
+            // An aggregate stands for one publisher at least, so its filters are no more than the
+            // publishers' and are held to their bound.
+            #[cfg(feature = "declaration-aggregation")]
+            (FilterOwner::Aggregate, _) => !self.inverted_publishers,
         }
     }
 }
@@ -2605,6 +2738,10 @@ impl SubscriberBounds {
             ListenerKind::Token => (!self.inverted_own, caps::MAX_LOCAL_TOKENS),
             ListenerKind::Queries => (!self.inverted_queries, caps::MAX_QUERYABLES),
             ListenerKind::Matching => (!self.inverted_matching, caps::MAX_MATCHING_LISTENERS),
+            // An aggregate stands for one subscriber at least, so its rows are no more than the
+            // subscribers' and are held to their bound.
+            #[cfg(feature = "declaration-aggregation")]
+            ListenerKind::Aggregate => (!self.inverted_samples, caps::MAX_SUBSCRIPTIONS),
         }
     }
 }
@@ -2856,6 +2993,9 @@ pub enum TakenRow<F: RowCallbacks> {
     /// A write filter, which calls nothing: only its refused declaration hands it back, a filter
     /// standing being undeclared by [`SessionTables::unwatch`].
     WriteFilter,
+    /// The declaration an aggregate's subscribers stand on, which calls nothing.
+    #[cfg(feature = "declaration-aggregation")]
+    Aggregate,
 }
 
 impl<F: RowCallbacks> TakenRow<F> {
@@ -2872,6 +3012,8 @@ impl<F: RowCallbacks> TakenRow<F> {
             Listener::Matching(row) => {
                 Self::Matching(<F::FilterPresence as Presence>::take_called(row).callback)
             }
+            #[cfg(feature = "declaration-aggregation")]
+            Listener::Aggregate => Self::Aggregate,
         }
     }
 }
@@ -2884,6 +3026,10 @@ pub enum EntityAsk<'a, F: RowCallbacks> {
     Listener(ListenerAsk<F>),
     /// A liveliness token, which calls nothing.
     Token,
+    /// The declaration the subscribers an aggregate includes stand on, on the aggregate, which
+    /// calls nothing and hears nothing: told to the peers as a subscriber.
+    #[cfg(feature = "declaration-aggregation")]
+    Aggregate,
     /// The write filter of a publisher or a querier, counting what `plane` does, the session's
     /// own entities too with `count_local`, holding an Interest named as `ask` says, or none for
     /// one that asks the peers nothing ([`SessionTables::declare_write_filter_as`]). Its row is in
@@ -2930,6 +3076,8 @@ impl<F: RowCallbacks> EntityAsk<'_, F> {
                 complete,
                 history,
                 links: RowLinks::ANY,
+                #[cfg(feature = "declaration-aggregation")]
+                untold: false,
             },
             callback: Listener::Queries(callback),
         })
@@ -2944,9 +3092,32 @@ impl<F: RowCallbacks> EntityAsk<'_, F> {
                 complete: false,
                 history,
                 links: RowLinks::ANY,
+                #[cfg(feature = "declaration-aggregation")]
+                untold: false,
             },
             callback: Listener::Tokens(callback),
         })
+    }
+
+    /// The ask, told to no peer where it is a subscriber's: one an aggregate includes, whose
+    /// aggregate's row is told for it (`EntityAsk::Aggregate`). Its row hears by its own key as
+    /// any subscriber's does. An ask of another kind is handed back as it was.
+    #[cfg(feature = "declaration-aggregation")]
+    pub fn untold(self) -> Self {
+        match self {
+            Self::Listener(ListenerAsk { facts, callback })
+                if facts.kind == ListenerKind::Samples =>
+            {
+                Self::Listener(ListenerAsk {
+                    facts: RowFacts {
+                        untold: true,
+                        ..facts
+                    },
+                    callback,
+                })
+            }
+            other => other,
+        }
     }
 }
 
@@ -3213,6 +3384,9 @@ pub struct SessionTables<F: RowCallbacks, P: Storage = Profile> {
     /// What decides which keys a peer's message may be on, asked before any subscriber is looked
     /// up ([`Self::set_key_gate`]).
     key_gate: KeyGate<'static>,
+    /// Where the subscribers' rows are told as they are written and before they go, and the key
+    /// gate as it is replaced ([`Self::publish_rows_to`]): no one until the session names where.
+    published: F::Published<Subscriber<F, P>>,
     /// Whether a peer's subscriber Interest is answered without a row of it kept (the session's
     /// `interest-future` policy off, [`Self::keep_interests`]): `false`, keeping them, for tables
     /// told nothing, as their zero bytes are.
@@ -3331,8 +3505,6 @@ trait Entity: KeyedRow {
     fn entity_id(&self) -> EntityId;
     /// Retire what the row calls ([`RowCallback::retire`]): `true` when no call of it runs.
     fn retire(&self) -> bool;
-    /// Whether the row, retired, has no call left running ([`RowCallback::drained`]).
-    fn drained(&self) -> bool;
 }
 
 /// A write filter's key is lent with the one declaration its row holds, the one it is named by.
@@ -3348,9 +3520,6 @@ impl<Key: KeyBacking, Cb: RowCallback> Entity for SubscriberRow<Key, Cb> {
     }
     fn retire(&self) -> bool {
         self.callback.retire()
-    }
-    fn drained(&self) -> bool {
-        self.callback.drained()
     }
 }
 
@@ -3645,33 +3814,6 @@ fn retraction_names<P: Storage>(
     (RetractionKey::declared(form.mapping, form.suffix), names)
 }
 
-/// Take out of `table` the next row at or after `cursor` that was removed while a call of it ran
-/// and whose last call has ended since: its row, for the caller to drop where no lock is held. The
-/// row's latch is the one mark that it waits ([`Entity::drained`]), so the rows that wait are
-/// found by this walk and no list of them is kept beside the table.
-fn release_drained<'a, K: 'a, R: Entity>(
-    table: SlotsMut<'a, K, R>,
-    cursor: &mut usize,
-) -> Option<R> {
-    release_drained_by(table, cursor, R::drained)
-}
-
-/// [`release_drained`] for a table whose rows are not declared entities (the pending gets),
-/// `drained` reading the row's latch.
-fn release_drained_by<'a, K: 'a, R>(
-    mut table: SlotsMut<'a, K, R>,
-    cursor: &mut usize,
-    drained: impl Fn(&R) -> bool,
-) -> Option<R> {
-    let handle = loop {
-        let (handle, row) = table.next_retired_from(cursor)?;
-        if drained(row) {
-            break handle;
-        }
-    };
-    table.release(handle)
-}
-
 /// What a declaration reads and moves besides its own table.
 struct Declaring<'a, P: Storage> {
     keys: &'a P::Keys,
@@ -3895,7 +4037,7 @@ impl<K, R: KeyedRow, P: Storage> EntityPlace<'_, K, R, P> {
         make: impl FnOnce(EntityId, EntityKey<P::Key>, X) -> R,
     ) -> Result<Declared<K>, Refused<X>> {
         match self.number() {
-            Ok(id) => Ok(self.write(id, |id, key| make(id, key, carried))),
+            Ok(id) => Ok(self.write(id, |id, key| make(id, key, carried)).0),
             Err((why, kept)) => Err(Refused {
                 why,
                 callback: carried,
@@ -3913,19 +4055,20 @@ impl<K, R: KeyedRow, P: Storage> EntityPlace<'_, K, R, P> {
     }
 
     /// Write the row `make` builds of the entity's id `id`, which [`Self::number`] gave it, and
-    /// its key.
+    /// its key: what it is declared as, and where its row lies.
     fn write(
         self,
         id: EntityId,
         make: impl FnOnce(EntityId, EntityKey<P::Key>) -> R,
-    ) -> Declared<K> {
+    ) -> (Declared<K>, core::ptr::NonNull<R>) {
         let Self { vacant, key, .. } = self;
         let (handle, row) = vacant.insert(make(id, key));
-        Declared {
+        let declared = Declared {
             handle,
             id,
             key: row.row_key(),
-        }
+        };
+        (declared, core::ptr::NonNull::from(row))
     }
 }
 
@@ -3941,6 +4084,9 @@ struct RowFacts {
     history: bool,
     /// The links the entity is limited to, every one for an entity that states no set.
     links: RowLinks,
+    /// A subscriber's under an aggregate: told to no peer, the aggregate's row told for it.
+    #[cfg(feature = "declaration-aggregation")]
+    untold: bool,
 }
 
 impl RowFacts {
@@ -3952,6 +4098,8 @@ impl RowFacts {
             complete: false,
             history: false,
             links: RowLinks::ANY,
+            #[cfg(feature = "declaration-aggregation")]
+            untold: false,
         }
     }
 }
@@ -3964,6 +4112,7 @@ pub struct SubscriberPlace<'a, F: RowCallbacks, P: Storage> {
     facts: RowFacts,
     epoch: &'a mut u64,
     declared: &'a mut u64,
+    published: &'a mut F::Published<Subscriber<F, P>>,
 }
 
 impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
@@ -4012,6 +4161,7 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
             facts,
             epoch,
             declared,
+            published,
         } = self;
         let RowFacts {
             kind,
@@ -4019,9 +4169,11 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
             complete,
             history,
             links,
+            #[cfg(feature = "declaration-aggregation")]
+            untold,
         } = facts;
         debug_assert_eq!(callback.kind(), kind, "admitted as another kind");
-        let written = place.write(id, |id, key| SubscriberRow {
+        let (written, row) = place.write(id, |id, key| SubscriberRow {
             facts: KeyFacts::of(key.as_str()),
             id,
             key,
@@ -4031,10 +4183,15 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
             history_complete: Cell::new(false),
             loan: KeyLoan::zero(),
             links,
+            #[cfg(feature = "declaration-aggregation")]
+            untold,
             callback,
         });
         if kind == ListenerKind::Samples {
             *epoch = epoch.wrapping_add(1);
+            if <F::Published<Subscriber<F, P>> as RowsPublished<_>>::TOLD {
+                published.written(written.handle.place(), row);
+            }
         }
         *declared = declared.wrapping_add(1);
         written
@@ -4085,6 +4242,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             declared_epoch: 0,
             memo,
             key_gate: KeyGate::of_build(),
+            published: Default::default(),
             #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
             drops_interests: false,
             keyexprs: SlotMap::new(),
@@ -4125,9 +4283,32 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// its generated table. The counts of the gate it replaces are not carried over. The rows hold
     /// no entity of the image's, so a key of the set reaches the rows its pattern meets.
     pub fn set_key_gate(&mut self, gate: KeyGate<'static>) {
+        self.published.gated(!gate.is_closed());
         self.key_gate = gate;
         // An answer a peer's side keeps for a key holds what the gate it replaces admitted.
         self.subscriber_epoch = self.subscriber_epoch.wrapping_add(1);
+    }
+
+    /// Tell `to` of every subscriber's row the tables hold and of their key gate, and from here on
+    /// of every subscriber's row as it is written and before it goes, and of each gate that
+    /// replaces this one: where a reader that does not hold the tables walks a message's fan
+    /// ([`PinnedFanOut::pin_published`]). What was told before is told nothing more.
+    pub fn publish_rows_to(&mut self, to: F::Published<Subscriber<F, P>>) {
+        const {
+            assert!(
+                <SubscriberCallback<F> as RowCallback>::READS_ROW_IN_PLACE && P::ROWS_STAY_APART,
+                "a row read on another thread while the tables are held lies out of every &mut of them: handed shared alone, apart from the tables"
+            );
+        }
+        self.published = to;
+        let mut cursor = 0;
+        while let Some((handle, row)) = self.next_entity(&mut cursor) {
+            if row.callback.kind() == ListenerKind::Samples {
+                let row = core::ptr::NonNull::from(row);
+                self.published.written(handle.place(), row);
+            }
+        }
+        self.published.gated(!self.key_gate.is_closed());
     }
 
     /// How many messages from a peer the key gate dropped, by reason: all zero for an open gate.
@@ -4212,6 +4393,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             ListenerKind::Token => Self::TOKEN_ROWS,
             ListenerKind::Queries => Self::QUERYABLE_ROWS,
             ListenerKind::Matching => Self::MATCHING_ROWS,
+            #[cfg(feature = "declaration-aggregation")]
+            ListenerKind::Aggregate => true,
         }
     }
 
@@ -4314,6 +4497,13 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .subscriber(handle)
             .and_then(listener_of::<F, P>)
             .map(|listener| listener.filter);
+        // A reader apart from the tables reads a subscriber's row until it is told the row goes, so
+        // it is told before the row is retired or leaves its slot.
+        let withdrawn = <F::Published<Subscriber<F, P>> as RowsPublished<_>>::TOLD
+            && self.sample_row(handle).is_some();
+        if withdrawn {
+            self.published.withdrawn(handle.place());
+        }
         // The answer is handed back as it was made, so it is built once, in the caller's place.
         let (entities, keyexprs) = self.entities_and_keyexprs();
         let undeclared = undeclare_retracted::<_, _, P>(entities, keyexprs, handle);
@@ -4322,6 +4512,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             self.declared_epoch = self.declared_epoch.wrapping_add(1);
             if let Some(row) = filter.and_then(|filter| self.kept_write_filter_mut(filter)) {
                 row.listeners = row.listeners.saturating_sub(1);
+            }
+        } else if withdrawn {
+            // Refused, the row stands: it is told again, so no reader misses it.
+            if let Some(row) = self.sample_row(handle).map(core::ptr::NonNull::from) {
+                self.published.written(handle.place(), row);
             }
         }
         undeclared
@@ -4706,6 +4901,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             facts,
             epoch: &mut self.subscriber_epoch,
             declared: &mut self.declared_epoch,
+            published: &mut self.published,
         })
     }
 
@@ -4765,6 +4961,11 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 ),
                 None => return Err(Refused::new(RegisterError::TableFull, TakenRow::Token)),
             },
+            #[cfg(feature = "declaration-aggregation")]
+            EntityAsk::Aggregate => (
+                RowFacts::of_origin(ListenerKind::Aggregate, Locality::Any),
+                Listener::Aggregate,
+            ),
             EntityAsk::WriteFilter {
                 plane,
                 count_local,
@@ -4845,6 +5046,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             complete,
             history: false,
             links: RowLinks::ANY,
+            #[cfg(feature = "declaration-aggregation")]
+            untold: false,
         };
         match self.admit_listener(key, form, facts) {
             Ok(place) => place
@@ -4922,6 +5125,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             complete: false,
             history,
             links: RowLinks::ANY,
+            #[cfg(feature = "declaration-aggregation")]
+            untold: false,
         };
         match self.admit_listener(key, form, facts) {
             Ok(place) => place
@@ -5128,6 +5333,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 complete: found.complete,
             },
             ListenerKind::Token => GroupDeclaration::Token,
+            #[cfg(feature = "declaration-aggregation")]
+            ListenerKind::Aggregate => GroupDeclaration::Subscriber,
             ListenerKind::Tokens | ListenerKind::Matching => return None,
         };
         Some(EntityDeclaration {
@@ -5195,6 +5402,33 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         own: Option<OwnDeclaration>,
     ) -> Result<Watching<kind::WriteFilter>, RegisterError> {
         self.declare_filter(plane, key, count_local, ask, own, FilterOwner::Entity)
+    }
+
+    /// Declare the write filter of the aggregate `key` of the session's `aggregation/publishers`,
+    /// holding the one Interest about the subscribers that every publisher the aggregate includes
+    /// shares, named as `ask` says: told and ended as an entity's filter is, held to the
+    /// aggregates' bound, counting nothing of the session's own and asking no group. The
+    /// publishers under it declare filters that ask nothing and judge by their own keys.
+    #[cfg(feature = "declaration-aggregation")]
+    pub fn declare_aggregate_filter(
+        &mut self,
+        key: &str,
+        ask: InterestName<'_>,
+    ) -> Result<DeclaredEntity, RegisterError> {
+        let filter = FilterAsk {
+            plane: Plane::Subscribers,
+            key,
+            count_local: false,
+            schema: None,
+        };
+        self.put_filter(
+            filter,
+            FilterNumber::Asks(ask),
+            None,
+            FilterOwner::Aggregate,
+            RowLinks::ANY,
+        )
+        .map(Declared::entity)
     }
 
     /// [`Self::declare_write_filter_as`] for `owner`: an entity, or the matching listener declared
@@ -5304,7 +5538,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             },
             key: key.key,
             own: key.prefix,
-            count_local,
+            count_local: CountsOwn::new(plane, count_local),
             owner,
             listeners: 0,
             loan: KeyLoan::zero(),
@@ -5630,7 +5864,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     }
 
     /// Whether what `plane` counts on `key` is declared: by a peer, or with `count_local` by
-    /// the session itself.
+    /// the session itself where the build carries its own delivery to `plane`'s entities
+    /// (`CountsOwn`).
     pub fn matches(
         &self,
         plane: Plane,
@@ -5638,7 +5873,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         count_local: bool,
         peers: &impl PeerDeclarations,
     ) -> bool {
-        (count_local && self.local_declares(plane, key)) || peers.declares(plane, key)
+        (CountsOwn::new(plane, count_local).get() && self.local_declares(plane, key))
+            || peers.declares(plane, key)
     }
 
     /// Whether the write filter `handle` names lets a put or a get through: what the peers
@@ -5668,21 +5904,23 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let node = row.node();
         // A write addressed to one node reaches none of the session's own subscribers.
         let entity_local = |tables: &Self| {
-            node.is_none() && row.count_local && tables.local_declares(row.plane, key)
+            node.is_none() && row.count_local.get() && tables.local_declares(row.plane, key)
         };
         // A listener on a key reads what zenoh's matching status reads: the session's own
         // entities whatever their origin, and the peers' only where it counts them.
         #[cfg(feature = "key-matching-listener")]
-        let (local, asks_peers, listens) = match row.owner {
+        let (local, asks_peers, on_key) = match row.owner {
             FilterOwner::KeyListener { peers: counted } => (
-                row.count_local && self.local_matches(row.plane, key),
+                row.count_local.get() && self.local_matches(row.plane, key),
                 counted,
                 true,
             ),
             FilterOwner::Entity => (entity_local(self), true, false),
+            #[cfg(feature = "declaration-aggregation")]
+            FilterOwner::Aggregate => (false, true, false),
         };
         #[cfg(not(feature = "key-matching-listener"))]
-        let (local, asks_peers, listens) = (entity_local(self), true, false);
+        let (local, asks_peers, on_key) = (entity_local(self), true, false);
         if local {
             return true;
         }
@@ -5695,7 +5933,9 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             _ => {
                 let verdict = match &node {
                     Some(node) => peers.declares_at(row.plane, key, node.as_slice()),
-                    None if listens => peers.declares_matching(row.plane, key),
+                    // A listener on a key holds no write back, so it counts the peers by the
+                    // rule of a matching status, which is not always where a write goes.
+                    None if on_key => peers.matching_declares(row.plane, key),
                     None => peers.declares(row.plane, key),
                 };
                 row.verdict.set(Some((written, verdict)));
@@ -6040,15 +6280,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     pub fn release_get_over(&mut self, at: core::ptr::NonNull<u8>) -> Option<PendingGet<F, P>> {
         self.kept_pending_gets_mut()?
             .release_over(at.as_ptr().cast_const())
-    }
-
-    /// [`Self::release_drained_row`] for the pending gets: a get retired while a call of
-    /// it ran, whose last call has ended since, where that call ended with no handle of the get
-    /// (a reply a round of deliveries held).
-    pub fn release_drained_get(&mut self, cursor: &mut usize) -> Option<PendingGet<F, P>> {
-        release_drained_by(self.kept_pending_gets_mut()?, cursor, |row| {
-            row.callback.drained()
-        })
     }
 
     /// The next get at or after `cursor` still in the table, standing or ended, whose callback
@@ -6498,7 +6729,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// tables are let go: a row declared after this pin is not among them, and a row undeclared
     /// after it keeps its slot until its call here has ended. End each call with
     /// [`RowCallback::end`]; when it was the last call of a row undeclared meanwhile, let the row
-    /// go with [`Self::release_drained_row`].
+    /// go with [`Self::release_entity_over`].
     pub fn pin<C>(
         &mut self,
         mut reach: PinReach<'_, '_>,
@@ -6573,35 +6804,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
         }
         !fan.reaches_none
-    }
-
-    /// The next row of `table` at or after `cursor` that was undeclared while a call of it ran and
-    /// whose last call has ended since, taken out of its table: what the caller drops where no lock
-    /// is held, its kind the variant. One walk over a table named as data, so a caller that lets
-    /// go of every kind's rows writes one walk. A walk from cursor `0` to `None` finds every such
-    /// row, each once, so a caller whose calls end with no lock held keeps no list of the rows that
-    /// wait: the call that ended last leaves its mark in the row's latch alone
-    /// ([`RowCallback::drained`]). `None` for a table whose rows hold no callback (the key
-    /// expressions, the tokens, the write filters) and for one the tables do not keep.
-    pub fn release_drained_row(
-        &mut self,
-        table: DeclaredTable,
-        cursor: &mut usize,
-    ) -> Option<TakenRow<F>> {
-        // One table holds every kind of entity with a callback: its walk lets go of a row of any
-        // of them, whichever of their names the word gives.
-        let Some(
-            ListenerKind::Samples
-            | ListenerKind::Tokens
-            | ListenerKind::Queries
-            | ListenerKind::Matching,
-        ) = table.listener()
-        else {
-            return None;
-        };
-        Some(TakenRow::of_listener(
-            release_drained(self.subscribers_mut(), cursor)?.into_callback(),
-        ))
     }
 
     /// Begin a call of the entity `row` names, of whichever kind its table keeps, with the tables
@@ -6849,6 +7051,8 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             | DeclaredTable::Tokens
             | DeclaredTable::Queryables
             | DeclaredTable::MatchingListeners => self.subscribers().slots(),
+            #[cfg(feature = "declaration-aggregation")]
+            DeclaredTable::Aggregates => self.subscribers().slots(),
             DeclaredTable::Interests => {
                 self.kept_write_filters().map_or(Slots::NONE, |t| t.slots())
             }
@@ -7093,6 +7297,7 @@ impl<F: RowCallbacks> SessionTables<F, crate::bounded::OnUse> {
         // `MATCH_MEMO_FIXED_SLOTS`, none unless the image asks for them.
         self.memo.make_slots(0);
         self.key_gate = KeyGate::of_build();
+        self.published.gated(!self.key_gate.is_closed());
         self.keyexprs.count_to(rows.keyexprs);
         self.subscribers.count_to(Self::subscriber_rows(rows));
         self.subscriber_bounds = SubscriberBounds::of(rows);
@@ -7121,7 +7326,7 @@ impl<F: RowCallbacks> SessionTables<F, crate::bounded::OnUse> {
 // is `ZeroEmpty` (the region's `LentKeys`, whose zero is no arena; the on-use `BudgetKeys`, whose
 // zero is no budget): the ids are counts of ids handed out, a zero expression id is minted as 1,
 // the request id and the epoch are counts, the gets' due time of zero is none; the key gate of zero
-// is the open one; the match memory and the held replies are `ZeroEmpty` of such a policy; every
+// is the open one; the handle the rows are published to tells no one at zero (`RowsPublished`); the match memory and the held replies are `ZeroEmpty` of such a policy; every
 // table is a `SlotMap` of it (`ZeroEmpty`) or, absent, no bytes (`Presence` is sealed to the two);
 // the plane bounds, the subscribers' bounds and the gets' bounds of zero are none. Nothing drops a
 // value, every sequence holding none.
@@ -7544,8 +7749,8 @@ pub struct PinnedFanOut<'k> {
 /// go of, so it takes no heap; its cost is stack: [`PINNED_ROWS`] calls and a length. A call is a
 /// row's address where the build keeps no liveliness subscriber (100 subscribers, 808 bytes on a
 /// 64-bit target), and that address and its kind where it keeps them. A callback that puts on its
-/// own session from inside the call holds a second one in a frame above the first, as a put holds
-/// the calls the round captured for it.
+/// own session from inside the call holds a second one in a frame above the first: the put's own
+/// pin of the subscribers it reaches.
 pub type PinnedSubscribers<F> =
     crate::bounded::PinnedCalls<<SubscriberCallback<F> as RowCallback>::Call, PINNED_ROWS>;
 
@@ -7746,6 +7951,58 @@ impl<'k> PinnedFanOut<'k> {
     /// face, and is reached whatever this says.
     pub fn through(self, face: FaceLink) -> Self {
         Self { face, ..self }
+    }
+
+    /// [`SessionTables::pin_subscribers`] of a message's fan over the rows the tables told a
+    /// [`RowsPublished`] of, by a reader that does not hold them: `rows` each row told and not
+    /// withdrawn, with its place, in the order of their places, and `gate_open` what the tables
+    /// told of their key gate. Whether the walk reached the last row, as a pin says; `None`, with
+    /// nothing of the walk moved, for a fan this does not walk: a peer token's, whose rows are not
+    /// told, and a peer's message not put to the gate yet where the gate asks something of it,
+    /// since asking counts on the gate, which only the tables' holder writes. The caller pins those
+    /// with the tables held.
+    pub fn pin_published<'r, Key, S, L, T, Q, M, C>(
+        &mut self,
+        gate_open: bool,
+        rows: impl IntoIterator<Item = (usize, &'r SubscriberRow<Key, Listener<S, L, T, Q, M>>)>,
+        calls: &mut impl crate::bounded::PinRoom<C>,
+        mut begin: impl FnMut(&Listener<S, L, T, Q, M>) -> Option<C>,
+    ) -> Option<bool>
+    where
+        Key: KeyBacking + 'r,
+        S: 'r,
+        L: 'r,
+        T: 'r,
+        Q: 'r,
+        M: 'r,
+    {
+        if !matches!(self.reach, FanReach::Samples { .. }) {
+            return None;
+        }
+        if self.ungated {
+            if !gate_open {
+                return None;
+            }
+            self.ungated = false;
+        }
+        if self.reaches_none {
+            return Some(true);
+        }
+        for (place, row) in rows {
+            if place < self.next || !fan_reaches(self, row) {
+                continue;
+            }
+            if calls.room_left() == 0 {
+                self.next = place;
+                return Some(false);
+            }
+            if let Some(call) = begin(&row.callback) {
+                let kept = calls.put(call).is_ok();
+                debug_assert!(kept, "room for the call was found before it began");
+            }
+            self.next = place.saturating_add(1);
+        }
+        Some(true)
     }
 
     fn from_origin(key: &'k str, remote: bool, class: Option<ClassId>) -> Self {

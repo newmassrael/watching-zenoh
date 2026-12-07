@@ -29,7 +29,11 @@ use crate::gate::{Context, Gate, Report};
 use crate::text::py_str;
 
 const ENUMS: [&str; 2] = ["ConfigDefect", "TopologyDefect"];
-const ENUM_SEARCH: &str = "crates/wz-runtime-tokio/src";
+/// The directory of the configuration reader, whose source defines both enums.
+fn enum_search() -> &'static str {
+    let source = crate::pylib::config_reader_source::ZENOH_CONFIG_RS;
+    source.rsplit_once('/').map_or(source, |(dir, _)| dir)
+}
 const TEST_SEARCH: &str = "crates/wz-capi-c";
 
 static DOC_COMMENT: LazyLock<Re> = LazyLock::new(|| Re::new(r"///[^\n]*", pyre::NONE));
@@ -70,7 +74,7 @@ fn enum_pattern(name: &str) -> Re {
 /// made.
 pub fn variants_of(corpus: &Corpus, name: &str) -> Result<(BTreeSet<String>, String), String> {
     let pattern = enum_pattern(name);
-    let found: Vec<(String, String)> = rust_files(corpus, ENUM_SEARCH)
+    let found: Vec<(String, String)> = rust_files(corpus, enum_search())
         .into_iter()
         .filter_map(|(path, text)| {
             pattern
@@ -240,7 +244,7 @@ mod tests {
 
     fn corpus(tests: &str) -> Corpus {
         Corpus::in_memory([
-            ("crates/wz-runtime-tokio/src/config.rs", ENUMS_RS),
+            ("crates/wz-open-plan/src/zenoh_config.rs", ENUMS_RS),
             ("crates/wz-capi-c/tests/config_verdict.rs", tests),
             ("crates/wz-capi-c/tests/other.rs", "\"Island\""),
         ])
@@ -270,7 +274,7 @@ mod tests {
         let lines: Vec<&str> = report.stderr.lines().collect();
         assert_eq!(lines.len(), 2);
         assert!(lines[1].starts_with(
-            "  TopologyDefect::Island (crates/wz-runtime-tokio/src/config.rs) is reached by no C-door test."
+            "  TopologyDefect::Island (crates/wz-open-plan/src/zenoh_config.rs) is reached by no C-door test."
         ));
     }
 
@@ -285,8 +289,8 @@ mod tests {
             .stderr
             .starts_with("capi-c-config-verdict-population: FAIL -- expected exactly ONE tracked definition of `ConfigDefect`, found 0."));
         let twice = run(&Corpus::in_memory([
-            ("crates/wz-runtime-tokio/src/a.rs", ENUMS_RS),
-            ("crates/wz-runtime-tokio/src/b.rs", ENUMS_RS),
+            ("crates/wz-open-plan/src/a.rs", ENUMS_RS),
+            ("crates/wz-open-plan/src/b.rs", ENUMS_RS),
         ]));
         assert!(twice.stderr.contains("found 2."));
     }

@@ -62,7 +62,10 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
             .unwrap_or(PushOutcome::Pushed);
         match outcome {
             PushOutcome::Pushed => self.count_sent(conduit, &message.count),
-            PushOutcome::Congested | PushOutcome::Held => self.count_drop(conduit),
+            // A group closes nothing on a blocking message's expiry: its cut chain is a drop.
+            PushOutcome::Congested | PushOutcome::ChainExpired | PushOutcome::Held => {
+                self.count_drop(conduit)
+            }
             PushOutcome::Refused(_) => {}
         }
         outcome

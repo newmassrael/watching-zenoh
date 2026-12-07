@@ -757,7 +757,9 @@ pub(super) fn group_sent(
     match pushed {
         Ok(PushOutcome::Held) => Err(SendWireError::HeldConduit),
         Ok(PushOutcome::Refused(refused)) => Err(SendWireError::Codec(refused)),
-        Ok(PushOutcome::Pushed | PushOutcome::Congested) | Err(_) => Ok(()),
+        Ok(PushOutcome::Pushed | PushOutcome::Congested | PushOutcome::ChainExpired) | Err(_) => {
+            Ok(())
+        }
     }
 }
 

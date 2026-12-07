@@ -23,6 +23,7 @@ use wz_session_core::retry_period::RetryPolicy;
 use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::transport_mode::UnsupportedCapability;
+use wz_session_core::wire_dialect::WireDialect;
 use wz_session_core::WhatAmI;
 
 use crate::arena::{admitted_faces, admitted_handshakes, ArenaRefused};
@@ -66,9 +67,10 @@ impl EngineBuild for CoopBuild {
         // The shared memory `transport/shared_memory/enabled` asks for becomes the session's
         // (`PlannedOpen::of`), whose open makes its auth segment, as the tokio engine's does.
         shared_memory: cfg!(feature = "transport-shm"),
-        // What follows is the zenoh-c ABI's default the engine does not take from a document yet
-        // (docs/design/tokio-engine-exit.md, T4): each is refused by the key that asks for it.
-        multicast_compression: false,
+        // A group the document compresses (`transport/multicast/compression/enabled`) has its
+        // profile say so (`GroupProfile::compression`), and the session wraps each of its batches
+        // in the lz4 batch codec the unicast links use, the JOIN and the Close among them.
+        multicast_compression: cfg!(feature = "transport-compression"),
     };
 }
 
@@ -85,6 +87,9 @@ pub struct CoopChoices {
     pub initial_interest: bool,
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
     pub reply_keys: ReplyKeyDialect,
+    /// The wire the session writes where zenoh and zenoh-pico write the same act apart
+    /// ([`CoopConfig::wire_dialect`]).
+    pub wire_dialect: WireDialect,
     /// Whether the session's own tokens answer its own liveliness gets
     /// ([`CoopConfig::liveliness_to_self`]).
     pub liveliness_to_self: Option<crate::LivelinessToSelf>,
@@ -275,6 +280,7 @@ impl PlannedOpen {
             limits: plan.session_limits,
             initial_interest: choices.initial_interest,
             reply_keys: choices.reply_keys,
+            wire_dialect: choices.wire_dialect,
             liveliness_to_self: choices.liveliness_to_self,
             remote_queryables_by_inclusion: choices.remote_queryables_by_inclusion,
             namespace,
@@ -361,21 +367,6 @@ fn uncarried_on_node(plan: &OpenPlan) -> Option<&'static str> {
     // The router holds no group as a face yet, so a node would route nothing into one.
     if !plan.groups.is_empty() {
         return Some("a multicast group");
-    }
-    // The session's own subscribers and publishers are entries of the router's tables, each under
-    // its own key, and not declarations of a session that `aggregation/*` could name an aggregate
-    // for.
-    if !plan.session.aggregation.is_empty() {
-        return Some("`aggregation/subscribers` or `aggregation/publishers`");
-    }
-    // The router names keys as upstream's does and reads no id of a dictionary.
-    if plan.session_policy.key_wire_form() != wz_session_core::policy::KeyWireForm::Declared {
-        return Some("a `key-wire-form` other than `declared`");
-    }
-    // The session's namespace decorates its links, which the router sends what it forwards for
-    // the other nodes through as well: a node under one would move their keys into it.
-    if plan.namespace.is_some() {
-        return Some("a `namespace`");
     }
     None
 }
@@ -586,6 +577,7 @@ mod tests {
             idle_wait_ms: 7,
             initial_interest: true,
             reply_keys: ReplyKeyDialect::Zenoh,
+            wire_dialect: WireDialect::Zenoh,
             #[cfg(feature = "liveliness-to-self")]
             liveliness_to_self: Some(crate::LivelinessToSelf),
             #[cfg(not(feature = "liveliness-to-self"))]
@@ -646,35 +638,44 @@ mod tests {
         assert!(client.config.node.is_none(), "CONTROL: a client is no node");
     }
 
-    /// A node's plan that asks its router for what it does not carry yet is refused by name: the
-    /// aggregation of the session's declarations and, in a build that carries it, a namespace.
-    /// The CONTROL is each document for a peer, which keeps no south apart and so is no node, and
-    /// opens. Turned red by `uncarried_on_node` passing one over (the router plan opens).
+    /// A node's plan that states the aggregation of the session's declarations opens as a node
+    /// that keeps it, as a peer's does: its router hosts each aggregate as one subscriber
+    /// (`CoopEngine::set_declaration_aggregation`). The CONTROL is the same document for a peer,
+    /// which is no node. Turned red by `uncarried_on_node` refusing the aggregation
+    /// (`NotOnNode`), or a factory that drops it for a node.
     #[cfg(feature = "router")]
     #[test]
-    fn a_nodes_plan_asking_what_its_router_does_not_carry_is_refused_by_name() {
-        let asks = [
-            (
-                r#"aggregation: { subscribers: ["a/**"] }"#,
-                "`aggregation/subscribers` or `aggregation/publishers`",
-            ),
-            #[cfg(feature = "routing-namespace")]
-            (r#"namespace: "ns/a""#, "a `namespace`"),
-        ];
-        for (extra, named) in asks {
-            let peer = plan(&alone("peer", extra), Some("peer"), &[]).expect("a peer's plan");
-            assert!(
-                PlannedOpen::of(peer, choices()).is_ok(),
-                "CONTROL: a peer that states {extra} opens"
-            );
-            let router =
-                plan(&alone("router", extra), Some("router"), &[]).expect("a router's plan");
-            assert_eq!(
-                PlannedOpen::of(router, choices()).err(),
-                Some(PlanNotOpened::NotOnNode(named)),
-                "{extra}"
-            );
-        }
+    fn a_nodes_plan_that_states_an_aggregation_opens_a_node_that_keeps_it() {
+        let extra = r#"aggregation: { subscribers: ["a/**"], publishers: ["b/**"] }"#;
+        let peer = opened(&alone("peer", extra), Some("peer"), &[]);
+        assert!(peer.config.node.is_none(), "CONTROL: a peer is no node");
+        assert_eq!(peer.session.aggregation.subscribers(), ["a/**"], "CONTROL");
+        let router = opened(&alone("router", extra), Some("router"), &[]);
+        assert!(router.config.node.is_some(), "a router is a node");
+        assert_eq!(router.session.aggregation.subscribers(), ["a/**"]);
+        assert_eq!(router.session.aggregation.publishers(), ["b/**"]);
+    }
+
+    /// A node's plan that states a namespace opens as a node under it, which its router's face for
+    /// the session carries (`CoopConfig::link_namespace`). The CONTROL is the same document for
+    /// a peer, which is no node and opens under it too. Turned red by `uncarried_on_node`
+    /// refusing the namespace (`NotOnNode`), or a factory that drops it for a node.
+    #[cfg(all(feature = "router", feature = "routing-namespace"))]
+    #[test]
+    fn a_nodes_plan_that_states_a_namespace_opens_a_node_under_it() {
+        let namespace = |open: &PlannedOpen| {
+            open.config
+                .namespace
+                .as_ref()
+                .map(|ns| ns.as_str().to_owned())
+        };
+        let extra = r#"namespace: "ns/a""#;
+        let peer = opened(&alone("peer", extra), Some("peer"), &[]);
+        assert!(peer.config.node.is_none(), "CONTROL: a peer is no node");
+        assert_eq!(namespace(&peer).as_deref(), Some("ns/a"), "CONTROL");
+        let router = opened(&alone("router", extra), Some("router"), &[]);
+        assert!(router.config.node.is_some(), "a router is a node");
+        assert_eq!(namespace(&router).as_deref(), Some("ns/a"));
     }
 
     /// A peer's endpoints that all state the same `#exit_on_failure` tail run under it: one
@@ -1074,6 +1075,48 @@ mod tests {
                 feature: "transport-compression",
             }))
         );
+    }
+
+    /// `transport/multicast/compression/enabled` on a peer that joins a group reaches the group's
+    /// profile in a build with the lz4 wrap (`transport-compression`), and fails the open by its key
+    /// in one without it: a group's members cannot settle the wrap by handshake, so a member that
+    /// dropped the switch would be one the others cannot read. A peer that joins no group has
+    /// nothing to compress and opens either way. Turned red by a build that states it carries the
+    /// wrap and leaves it out of the group, or that opens a compressing group it cannot wrap.
+    #[cfg(all(feature = "listen", feature = "group"))]
+    #[test]
+    fn a_compressing_group_is_carried_or_refused_by_the_build() {
+        let stated = |endpoints: &str| {
+            format!(
+                r#"{{ mode: "peer", listen: {{ endpoints: [{endpoints}] }}, scouting: {{ multicast: {{ enabled: false }}, gossip: {{ enabled: false }} }}, transport: {{ multicast: {{ compression: {{ enabled: true }} }} }} }}"#
+            )
+        };
+        let joining = plan(
+            &stated(r#""udp/224.0.0.224:7446#iface=lo""#),
+            Some("peer"),
+            &[],
+        );
+        #[cfg(feature = "transport-compression")]
+        {
+            let open = PlannedOpen::of(joining.expect("a compressing group plans"), choices())
+                .expect("a compressing group opens");
+            assert_eq!(
+                open.config.groups.len(),
+                1,
+                "the one group the document lists"
+            );
+            assert!(
+                open.config.groups[0].profile.compression,
+                "the group compresses as the document states"
+            );
+        }
+        #[cfg(not(feature = "transport-compression"))]
+        assert_eq!(
+            joining.err(),
+            Some(OpenRefusal::MulticastCompressionNotInBuild)
+        );
+        // No group is joined, so the key governs nothing.
+        assert!(plan(&stated(""), Some("peer"), &[]).is_ok());
     }
 
     /// A build without `admin-space` refuses a document that enables the admin space, naming the

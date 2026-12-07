@@ -123,6 +123,8 @@ fn lap_of(table: DeclaredTable) -> DeclaredTable {
         | DeclaredTable::Tokens
         | DeclaredTable::Queryables
         | DeclaredTable::MatchingListeners => DeclaredTable::Subscribers,
+        #[cfg(feature = "open-plan")]
+        DeclaredTable::Aggregates => DeclaredTable::Subscribers,
         other => other,
     }
 }
@@ -572,8 +574,7 @@ impl Replay {
     }
 
     /// Whether a turn is owed and due at `now_ms` (`Self::next_turn_ms`): never, in a build that
-    /// reaches no pace. Asked by the read that steps each face itself (`direct`), which a build
-    /// that keeps the round has not.
+    /// reaches no pace. Asked by the read that steps each face itself (`direct`).
     pub(super) fn turn_due(&self, now_ms: u64) -> bool {
         self.next_turn_ms().is_some_and(|due_ms| now_ms >= due_ms)
     }
@@ -1108,6 +1109,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wire: face.link.wire(),
                 at,
                 link,
+                #[cfg(feature = "liveliness")]
+                asks: self
+                    .config
+                    .wire_dialect
+                    .asks_each_new_link(self.config.whatami == WhatAmI::Client),
                 #[cfg(feature = "interest-answer")]
                 asked: asked_by(asks, face.up.facts.as_ref(), held.row),
             },
@@ -1125,7 +1131,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// its peer the `DeclareFinal` of the initial interest once the replay has told it
     /// everything when the session's config ends a push so and the two meet as the peer hat's
     /// two north-bound peers. A client, a router and a remote whose role never arrived are owed
-    /// none.
+    /// none, and the session's first transport is owed none where its dialect pushes nothing to it
+    /// (`WireDialect::ends_a_push_with_the_initial_final`).
     #[cfg(wz_initial_final)]
     pub(super) fn owe_link_initial_final(
         &mut self,
@@ -1133,7 +1140,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         at: usize,
         peer_hat: Option<bool>,
     ) {
-        let owed = self.config.initial_interest && peer_hat == Some(true);
+        // The dial role's place is 0, and its link is the session's first transport while no
+        // port of the session listens, whose listener zenoh-pico opens first.
+        #[cfg(feature = "listen")]
+        let first_transport = at == 0 && !self.transport.listens();
+        #[cfg(not(feature = "listen"))]
+        let first_transport = at == 0;
+        let owed = self.config.initial_interest
+            && peer_hat == Some(true)
+            && self
+                .config
+                .wire_dialect
+                .ends_a_push_with_the_initial_final(first_transport);
         if let Some(face) = self.transport.links.face_mut(&mut session.faces, at) {
             face.up.replay.owe_initial_final(owed);
         }
@@ -1394,6 +1412,15 @@ pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
             let row = tables.keyexpr(Handle::from_bits(bits)?)?;
             return Some(Delta::Keyexpr(row.id(), row.key()));
         }
+        // An aggregate's row lies in the one table of entities, read as its other rows are.
+        #[cfg(feature = "open-plan")]
+        DeclaredTable::Aggregates => {
+            let declared = DeclaredRow {
+                table: DeclaredTable::Subscribers,
+                ..declared
+            };
+            return declared_value(tables, declared, ask);
+        }
         // One table holds every kind of entity, whichever of their names the word gives: the row's
         // kind is read off the row. A liveliness subscriber's row is told as its Interest, with
         // the tokens alive now when it asked for them.
@@ -1404,7 +1431,13 @@ pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
         | DeclaredTable::MatchingListeners => {
             let row = tables.subscriber(Handle::from_bits(bits)?)?;
             let kind = match row.callback().kind() {
+                // A subscriber under an aggregate is told as the aggregate's row, at that row's
+                // place, and not at its own.
+                #[cfg(feature = "open-plan")]
+                ListenerKind::Samples if row.untold() => return None,
                 ListenerKind::Samples => DeclaredKind::Subscriber,
+                #[cfg(feature = "open-plan")]
+                ListenerKind::Aggregate => DeclaredKind::Subscriber,
                 #[cfg(feature = "liveliness")]
                 ListenerKind::Token => DeclaredKind::Token,
                 #[cfg(feature = "liveliness")]
@@ -1463,6 +1496,9 @@ pub(super) fn declared_value<'t, Abi: EngineCallbacks>(
 pub(super) fn entity_kind(table: DeclaredTable) -> Option<DeclaredKind> {
     match table {
         DeclaredTable::Subscribers => Some(DeclaredKind::Subscriber),
+        // An aggregate's row is told and retracted as a subscriber on the aggregate.
+        #[cfg(feature = "open-plan")]
+        DeclaredTable::Aggregates => Some(DeclaredKind::Subscriber),
         #[cfg(feature = "queryable")]
         DeclaredTable::Queryables => Some(DeclaredKind::Queryable),
         #[cfg(feature = "liveliness")]
@@ -1922,6 +1958,10 @@ struct TransferTo<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: Eng
     wire: Option<super::FaceLink<'a, C, L, Abi>>,
     at: usize,
     link: FaceLink,
+    /// Whether the face's peer is asked for what the session's liveliness subscribers hear, as
+    /// the session's dialect says of a link that comes up (`WireDialect::asks_each_new_link`).
+    #[cfg(feature = "liveliness")]
+    asks: bool,
     #[cfg(feature = "interest-answer")]
     asked: Option<wz_session_core::table_view::TableViewMut<'a, SubscriberPeer<crate::FacePolicy>>>,
 }
@@ -1949,6 +1989,8 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCa
         wire,
         at,
         link,
+        #[cfg(feature = "liveliness")]
+        asks,
         #[cfg(feature = "interest-answer")]
         mut asked,
     } = to;
@@ -1975,10 +2017,12 @@ fn transfer_rows<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCa
                 continue;
             };
             let row = declared.filter(|declared| tables.links_of(*declared).admits(link));
-            (
-                row,
-                row.and_then(|declared| declared_value(tables, declared, None)),
-            )
+            let delta = row.and_then(|declared| declared_value(tables, declared, None));
+            // A liveliness subscriber's Interest where the dialect asks a new link nothing is a
+            // place with nothing to send.
+            #[cfg(feature = "liveliness")]
+            let delta = delta.filter(|delta| asks || !matches!(delta, Delta::Ask { .. }));
+            (row, delta)
         } else {
             let Some(end) = end.take() else {
                 return Transferred {

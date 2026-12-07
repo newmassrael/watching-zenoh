@@ -316,11 +316,22 @@ CAPABILITY_FEATURES = frozenset({
     "local-queryable",
     "interest-answer",
     "interest-future",
+    # A listen locator tried once behind the open, and a connection past the handshakes closed at
+    # once, each on in the default as zenoh-c's session does them: behaviours of the session, no
+    # door and no type, so neither moves an axis.
+    "listen-in-background",
+    "accept-pending-close",
     # A Close(EXPIRED) sent to a peer whose lease expired before its link is let go, as zenoh-pico's
     # lease task sends it: a behaviour of the session, no door and no type, so no footprint moves.
     # Off in the default and in every arm, as zenoh's receive task sends nothing there.
     "lease-expiry-close",
 })
+
+# The manifest features that select the ENGINE a build's sessions run on, one a build (a build
+# naming both, or neither, is refused by name in `src/lib.rs`): `engine-tokio` and `os-host`. The
+# engine runs behind the same doors and the same types on every arm, so neither moves an axis; the
+# default names `engine-tokio`, and that leaves the default at the origin of both axes.
+ENGINE_FEATURES = frozenset({"engine-tokio", "os-host"})
 
 CAPI_C_MANIFEST = "crates/wz-capi-c/Cargo.toml"
 
@@ -714,7 +725,7 @@ def check_lattice(manifest: pathlib.Path,
     # No exemption list on purpose. An unclassified feature is a decision a
     # round has to make -- the lattice below is SIZED from MANIFEST_FEATURES,
     # so a feature that table does not know makes it the wrong size.
-    for extra in sorted(declared - set(MANIFEST_FEATURES) - CAPABILITY_FEATURES):
+    for extra in sorted(declared - set(MANIFEST_FEATURES) - CAPABILITY_FEATURES - ENGINE_FEATURES):
         fail.append(f"  archive-arm FAIL: {CAPI_C_MANIFEST} declares `{extra}`, "
                     f"which\n    MANIFEST_FEATURES does not classify. The arm "
                     f"lattice is sized from that\n    table, so an unclassified "
@@ -1223,6 +1234,14 @@ def cmd_selftest() -> int:
             good_runci)
         case("an unclassified feature is refused",
              rc_bad == 1 and "does not classify" in why)
+
+        # Red if an engine is left out of the classification: an engine selects no arm, so a
+        # manifest that declares both engines, the default naming one, passes.
+        rc_engines, why = lattice(
+            good_manifest.replace("\n[dependencies]",
+                                  'engine-tokio = []\nos-host = []\n\n[dependencies]'),
+            good_runci)
+        case("the two engine features are classified, neither an arm", rc_engines == 0)
 
         rc_bad, why = lattice(good_manifest, good_runci.replace(
             "    cargo test -p wz-capi-c --features zenoh-c-shared-memory "

@@ -353,6 +353,18 @@ pub struct ReassemblyConfig {
     /// per-peer quota admitted the start: quota refusal takes precedence over
     /// pool pressure (§5.M quota-first).
     pub pool_overflow: PoolOverflow,
+    /// Whether a chain of the reliable channel is left open past
+    /// [`Self::reassembly_timeout_ms`]: a participant's reliable chain ends at its
+    /// last fragment, a gap in its sequence, its sender's stop fragment or its
+    /// link's end, never by time, as neither reference keeps a timer on its
+    /// defragmentation buffer (`io/zenoh-transport/src/common/defragmentation.rs` @
+    /// `if sn != self.sn.get() {`; `vendor/zenoh-pico/src/transport/unicast/rx.c` @
+    /// `if (!consecutive && _z_wbuf_len(dbuf) > 0) {`). Its next fragment may
+    /// wait behind a slow reader for longer than any window, and the sender was
+    /// answered that the message left. `false`, what [`Self::new`] sets, times
+    /// every chain out: what a passive reader of a capture, which may have missed
+    /// any fragment, needs.
+    pub untimed_reliable: bool,
 }
 
 impl ReassemblyConfig {
@@ -370,7 +382,14 @@ impl ReassemblyConfig {
             fragmentation_markers: false,
             max_message_bytes: usize::MAX,
             pool_overflow: PoolOverflow::Reject,
+            untimed_reliable: false,
         }
+    }
+
+    /// Builder form of [`Self::untimed_reliable`].
+    pub const fn with_untimed_reliable(mut self, on: bool) -> Self {
+        self.untimed_reliable = on;
+        self
     }
 
     /// Builder form of [`Self::pool_overflow`].
@@ -1850,7 +1869,11 @@ where
         // `PoolExhausted` is already the Router's word for it. The reservation
         // is held by the open chain from here; a machine that does not begin
         // the chain gives it back with the slot ([`Slot::replace`]).
-        let deadline_ms = now_ms.saturating_add(self.config.reassembly_timeout_ms);
+        let deadline_ms = if frag.reliable && self.config.untimed_reliable {
+            u64::MAX
+        } else {
+            now_ms.saturating_add(self.config.reassembly_timeout_ms)
+        };
         // Lowered before the chain is known to open: a start refused below brings a sweep that
         // finds nothing forward, and no more.
         self.due_ms = self.due_ms.min(deadline_ms);
@@ -3393,6 +3416,43 @@ mod tests {
         assert_eq!(d.due_ms(), 9_000, "the chain left open");
         assert_eq!(d.sweep(10_000), 1);
         assert_eq!(d.due_ms(), u64::MAX, "none left open");
+    }
+
+    /// A Router whose reliable chains are untimed sweeps none of them, however late, while a
+    /// best-effort chain opened beside it ends at its deadline, and the reliable chain then
+    /// completes; a Router made by `new` times a reliable chain out. Turned red by a chain begin
+    /// that gives a reliable chain the window's deadline under `untimed_reliable`, or one that
+    /// leaves a best-effort chain, or any chain of `new`'s Router, untimed.
+    #[test]
+    fn an_untimed_reliable_chain_outlives_the_window_and_a_best_effort_one_does_not() {
+        let mut d: ReassemblyDispatcher<4, 64> =
+            ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000).with_untimed_reliable(true));
+        d.ingest(frag(PEER_A, true, 1, 1, b"rel-"), MASK, 0, |_| {});
+        d.ingest(frag(PEER_A, false, 1, 1, b"be-"), MASK, 0, |_| {});
+        assert_eq!(d.due_ms(), 5_000, "the best-effort chain's deadline");
+        assert_eq!(
+            d.sweep(5_000),
+            1,
+            "CONTROL: the best-effort chain ends at its deadline"
+        );
+        assert_eq!(d.due_ms(), u64::MAX, "the reliable chain is due never");
+        assert_eq!(d.sweep(u64::MAX - 1), 0, "no time ends the reliable chain");
+        let mut out: Option<Vec<u8>> = None;
+        assert_eq!(
+            d.ingest(frag(PEER_A, true, 2, 0, b"end"), MASK, 60_000, |message| {
+                out = Some(message.to_vec())
+            }),
+            IngestOutcome::Reassembled
+        );
+        assert_eq!(out.as_deref(), Some(&b"rel-end"[..]));
+
+        let mut timed = dispatcher::<4, 64>();
+        timed.ingest(frag(PEER_A, true, 1, 1, b"rel-"), MASK, 0, |_| {});
+        assert_eq!(
+            timed.sweep(5_000),
+            1,
+            "CONTROL: without it a reliable chain ends at its deadline"
+        );
     }
 
     /// After a chain completes, its slot is reusable for a new chain.

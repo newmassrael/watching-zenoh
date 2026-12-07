@@ -249,6 +249,35 @@ fn a_get_is_answered_and_ends_with_its_final() {
     });
 }
 
+/// A get's consolidation goes out in the numbering of the session's wire dialect: `Latest` is 3 in
+/// zenoh's and 2 in zenoh-pico's, which writes its API's enum as it is. The CONTROL is zenoh's
+/// byte. Turned red by an engine that writes a get's parts in zenoh's dialect whatever its config
+/// states (`ask_legs` in `engine.rs`).
+#[test]
+fn a_gets_consolidation_goes_out_in_the_sessions_wire_dialect() {
+    use wz_session_core::query_mode::ConsolidationMode;
+    use wz_session_core::wire_dialect::WireDialect;
+    each_seed(|seed| {
+        for (dialect, byte) in [(WireDialect::Zenoh, 3), (WireDialect::Pico, 2)] {
+            let sim = Sim::new(seed);
+            let config = CoopConfig {
+                wire_dialect: dialect,
+                ..sim.config()
+            };
+            let (router, engine) = opened(&sim, config, Command::Answer("demo/g/**", b"r"));
+            let opts = remote_get().with_consolidation(ConsolidationMode::Latest);
+            let (issued, leg) = ask(&engine, "demo/g/a", &opts, None);
+            assert_eq!(issued, Ok(1), "one leg: the link's peer");
+            sim.reads_until(&engine, "the get to end", || ended(&leg));
+            assert_eq!(
+                router.seen(|s| s.consolidations.clone()),
+                vec![Some(byte)],
+                "{dialect:?}"
+            );
+        }
+    });
+}
+
 /// A get's leg carries the request id of the get's row in the session's tables, and a get asked
 /// in the row the first gave back carries the row's next generation. The CONTROL is the first get's
 /// end. Turned red by a leg asked under an id its face counts itself, which numbers the two gets
@@ -342,9 +371,8 @@ fn a_reply_is_handed_to_the_gets_alone_by_its_kind() {
 
 /// A get that keeps the latest reply of each key holds its replies to its Final and hands each to
 /// its callback after it, from the rows it held them in, before its end: one reply on each of three
-/// keys, one of them deeper than the others. Turned red by a held reply put back in the round of
-/// deliveries, which a build that reads a reply only where it lies has no place for, and whose gate
-/// admits the room of one record where the Final releases three.
+/// keys, one of them deeper than the others. Turned red by a held reply lost, handed twice, or
+/// handed as anything but a Put of its payload.
 #[test]
 fn a_latest_get_hands_each_key_it_held_after_its_final() {
     each_seed(|seed| {
@@ -378,10 +406,9 @@ fn a_latest_get_hands_each_key_it_held_after_its_final() {
 }
 
 /// A get that consolidates nothing hands its replies to its callback in the order its peer sent
-/// them, each once, and ends once, after the last: three replies on three keys. Read without a
-/// round of deliveries where the read hands each reply to its get itself, and through one
-/// elsewhere. Turned red by a reply handed out of its order, lost or handed twice, or by anything
-/// handed after the end.
+/// them, each once, and ends once, after the last: three replies on three keys, each handed to its
+/// get by the read itself. Turned red by a reply handed out of its order, lost or handed twice, or
+/// by anything handed after the end.
 #[test]
 fn a_gets_replies_come_in_their_order_and_its_end_after_them_once() {
     each_seed(|seed| {
@@ -478,8 +505,7 @@ fn a_get_nobody_answers_ends_at_its_deadline() {
 /// A get's end at its deadline is called by the read whose look swept the deadline, once that look
 /// let the session's lock go: the timeout reply finds the session free. The CONTROL is the get
 /// halfway, open and handed nothing. Turned red by a sweep that calls the end under the session's
-/// lock, or leaves it to a hand-out after the read, which no form without the round has: the get
-/// never ends.
+/// lock, or leaves it to a hand-out after the read, which no form has: the get never ends.
 #[test]
 fn a_get_end_is_called_by_its_timer_with_no_lock() {
     each_seed(|seed| {
