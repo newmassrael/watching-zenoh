@@ -25,11 +25,14 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 
 use super::sim::{each_seed, HandedSession, Sim};
-use super::transport_mode::{hear, listener};
+#[cfg(any(feature = "access-downsampling", feature = "access-quota"))]
+use super::transport_mode::hear;
+use super::transport_mode::listener;
 use super::{client_config, config_zid};
 use crate::CoopConfig;
 
 /// What a subscriber heard: each sample's key and payload.
+#[cfg(any(feature = "access-downsampling", feature = "access-quota"))]
 type Heard = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
 /// A client on host `10.0.0.host` whose zid is made of `byte`, stating `policy`, dialling
@@ -66,6 +69,7 @@ fn put(session: &HandedSession, key: &str, payload: &[u8]) {
 }
 
 /// The payloads `heard` holds on `key`, in the order heard.
+#[cfg(any(feature = "access-downsampling", feature = "access-quota"))]
 fn payloads_on(heard: &Heard, key: &str) -> Vec<Vec<u8>> {
     heard
         .lock()
@@ -77,6 +81,7 @@ fn payloads_on(heard: &Heard, key: &str) -> Vec<Vec<u8>> {
 }
 
 /// Whether `heard` holds a sample on `key`.
+#[cfg(any(feature = "access-downsampling", feature = "access-quota"))]
 fn has_heard(heard: &Heard, key: &str) -> bool {
     heard.lock().unwrap().iter().any(|(at, _)| at == key)
 }

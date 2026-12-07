@@ -128,10 +128,14 @@ there, where review reads it.
 `merge=wz-ratchet-table`. git config keeps a driver's command, so each clone registers it once:
 
     git config merge.wz-ratchet-table.driver \
-      'python3 scripts/lib/tokio_exit_ratchet.py --merge %O %A %B || { [ $? -eq 2 ] && git merge-file %A %O %B; }'
+      'python3 scripts/lib/tokio_exit_ratchet.py --merge %O %A %B --marker-size=%L || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }'
 
-git runs the program of our side's tree, and a branch made before --merge existed has one whose
-argument parser refuses it with status 2 and writes nothing: the second half then gives that
+%L is the size of the conflict markers git asks the merge for: two more than the outer merge's
+where git first merges a history's two merge bases into one, so that inner merge's conflicts stay
+inside the outer conflict's ancestor part. A text merge this driver leaves is written at that size.
+
+git runs the program of our side's tree, and a branch made before --merge or --marker-size existed
+has one whose argument parser refuses it with status 2 and writes nothing: the second half then gives that
 merge git's text merge, as before, where the plain command would leave a conflict with no
 markers in a file that text merges cleanly. --merge itself ends 0 or 1, never 2. A clone that
 has not registered the driver falls back to git's text merge, as before. The landing queue's
@@ -142,7 +146,8 @@ integrator installs the driver from `[land.merge.ratchet-table]` of bx.toml.
     --selftest          every rule driven through a fixture that breaks it, and a clean one
     --check             read this tree's manifests and judge them against the table
     --fill              print the table the manifests write, to commit
-    --merge O A B       merge the ancestor's, our and their copy of the table into A
+    --merge O A B       merge the ancestor's, our and their copy of the table into A; a text
+                        merge it leaves has markers of --marker-size=N characters (7)
 
 `--metadata PATH` reads a saved `cargo metadata --no-deps --format-version 1` document in
 place of running cargo; `--table PATH` reads another table than the committed one.
@@ -151,6 +156,7 @@ place of running cargo; `--table PATH` reads another table than the committed on
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import subprocess
 import sys
@@ -163,6 +169,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 ROOT = Path(__file__).resolve().parents[2]
 TABLE = Path("deploy/tokio_exit_ratchet.json")
+# The size of a conflict marker where git asks for none other (its `conflict-marker-size`).
+MARKER_SIZE = 7
 SCHEMA = "wz-tokio-exit-ratchet/1"
 # The tokio engine's two crates (A1, A2).
 TARGETS = ("wz-capi-core", "wz-runtime-tokio")
@@ -615,10 +623,11 @@ def merge_tables(base_text: str, ours_text: str, theirs_text: str) -> str:
     return text
 
 
-def git_text_merge(label: str, base: Path, ours: Path, theirs: Path) -> None:
-    """git's text merge of the three copies, written into `ours` with its conflict markers."""
+def git_text_merge(label: str, base: Path, ours: Path, theirs: Path, marker_size: int = MARKER_SIZE) -> None:
+    """git's text merge of the three copies, written into `ours` with its conflict markers,
+    `marker_size` characters long (git's %L)."""
     try:
-        subprocess.run(["git", "merge-file", "-q",
+        subprocess.run(["git", "merge-file", "-q", f"--marker-size={marker_size}",
                         "-L", f"{label} (ours)", "-L", f"{label} (ancestor)",
                         "-L", f"{label} (theirs)", str(ours), str(base), str(theirs)],
                        check=False, capture_output=True)
@@ -1072,6 +1081,16 @@ def selftest() -> int:
                status == 1 and why is not None and "`about`" in why
                and asked == [(str(TABLE), base_p, ours_p, theirs_p)]
                and ours_p.read_text(encoding="utf-8") == "<<<<<<< the text merge\n")
+        # Red if git's text merge is not written at the marker size git asked the driver for
+        # (%L): the inner merge of a history's two merge bases asks for markers two longer than
+        # the outer merge's, and its conflicts stay inside the outer region only at that size.
+        for size in (MARKER_SIZE, MARKER_SIZE + 2):
+            for p, text in ((base_p, "x\n0\ny\n"), (ours_p, "x\n1\ny\n"), (theirs_p, "x\n2\ny\n")):
+                p.write_text(text, encoding="utf-8")
+            git_text_merge(str(TABLE), base_p, ours_p, theirs_p, size)
+            got = sorted({len(line.split(" ")[0]) for line in ours_p.read_text(encoding="utf-8").splitlines()
+                          if line[:1] in "<>" and line})
+            expect(f"git's text merge leaves markers of the {size} characters asked for", got == [size])
 
     if failures:
         for label in failures:
@@ -1090,11 +1109,13 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--merge", nargs=3, type=Path, metavar=("BASE", "OURS", "THEIRS"))
     parser.add_argument("--metadata", type=Path)
     parser.add_argument("--table", type=Path, default=ROOT / TABLE)
+    parser.add_argument("--marker-size", type=int, default=MARKER_SIZE, metavar="N",
+                        help="the size of the conflict markers git asks the merge for (%%L)")
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
     if args.merge:
-        status, why = merge_files(*args.merge, git_text_merge)
+        status, why = merge_files(*args.merge, functools.partial(git_text_merge, marker_size=args.marker_size))
         if why:
             print(f"tokio_exit_ratchet: FAIL {why}", file=sys.stderr)
         return status

@@ -839,7 +839,7 @@ fn a_plain_put_on_a_group_session_is_one_write() {
             "demo/group/plain",
             &WireKey::literal(),
             None,
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -1521,7 +1521,7 @@ fn a_members_subscriber_is_announced_on_the_group_and_retracted_from_it() {
             "demo/group/x",
             &WireKey::literal(),
             None,
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -2568,6 +2568,7 @@ mod mapped {
 
     use wz_capi_port::group::GroupDeclarations;
     use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
+    use wz_session_core::locality::Locality;
 
     use super::{
         eventually, member_config, open_member, put, subscribe, until_members_know_each_other,
@@ -2637,7 +2638,6 @@ mod mapped {
     #[test]
     fn an_entity_named_by_a_declaration_is_retracted_by_it_after_the_declaration_went() {
         use wz_capi_port::SubscriberSink;
-        use wz_session_core::locality::Locality;
         use wz_session_core::sink::SampleRef;
 
         let network = Arc::new(Network::default());
@@ -2712,7 +2712,6 @@ mod mapped {
     #[test]
     fn a_retraction_reaches_the_group_under_the_key_a_links_retraction_names() {
         use wz_session_core::declare_form::RetractionKey;
-        use wz_session_core::locality::Locality;
         use wz_session_core::sink::SampleRef;
 
         let network = Arc::new(Network::default());
@@ -2798,7 +2797,6 @@ mod mapped {
     #[test]
     fn a_get_by_a_declared_keyexpr_names_its_key_by_the_declaration() {
         use wz_capi_port::ReplyCallback;
-        use wz_session_core::locality::Locality;
         use wz_session_core::query_options::QueryOptions;
         use wz_session_core::reply_sink::ReplyRef;
         use wz_session_core::wire_const::T_MID_JOIN;
@@ -2880,7 +2878,7 @@ mod mapped {
                 "demo/mapped/f",
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("a session with ids left declares a filter")
@@ -2910,7 +2908,7 @@ mod mapped {
                 "demo/mapped/a",
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("a session with ids left declares a filter")
@@ -3987,7 +3985,7 @@ mod woken {
                     "demo/group/plain",
                     &wire,
                     None,
-                    false,
+                    Locality::Remote,
                     None,
                 )
                 .expect("a session with ids left declares")
@@ -4302,6 +4300,7 @@ mod in_place {
     use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_push};
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
     use wz_session_core::limits::SessionLimits;
+    use wz_session_core::locality::Locality;
     use wz_session_core::multicast_join::encode_join;
     use wz_session_core::multicast_params::{GroupJoinRule, MulticastParams};
     use wz_session_core::policy::SessionPolicy;
@@ -4389,7 +4388,7 @@ mod in_place {
                     key,
                     &WireKey::literal(),
                     None,
-                    false,
+                    Locality::Remote,
                     None,
                 )
                 .expect("a session with ids left declares")
@@ -5009,7 +5008,6 @@ mod in_place {
         use std::sync::Mutex;
 
         use wz_capi_port::SubscriberSink;
-        use wz_session_core::locality::Locality;
         use wz_session_core::sink::SampleRef;
 
         const KEYS: [&str; 3] = ["demo/inner/a", "demo/inner/b", "demo/inner/c"];
@@ -5357,6 +5355,7 @@ mod member_keyexprs {
     use wz_session_core::declare_build::{build_declare_kexpr, build_declare_subscriber};
     use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_push};
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
+    use wz_session_core::locality::Locality;
     use wz_session_core::push_build::build_push_aliased;
 
     use super::in_place::{beacon, hand_in};
@@ -5428,7 +5427,7 @@ mod member_keyexprs {
                     key,
                     &WireKey::literal(),
                     None,
-                    false,
+                    Locality::Remote,
                     None,
                 )
                 .expect("a session with ids left declares")
@@ -5687,6 +5686,7 @@ mod gap_return {
     use wz_capi_port::{FilterPlane, PeerLists, SessionDrive, WireKey};
     use wz_session_core::frame_encode::encode_frame_with_push;
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
+    use wz_session_core::locality::Locality;
     use wz_session_core::policy::{ReliableGapReconnect, SessionPolicy, WriteFilterScope};
     use wz_session_core::push_build::build_push_literal;
 
@@ -5728,7 +5728,7 @@ mod gap_return {
                 KEY,
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("a session with ids left declares a filter");

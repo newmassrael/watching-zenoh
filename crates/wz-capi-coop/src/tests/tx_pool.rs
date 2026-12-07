@@ -76,7 +76,7 @@ impl StreamDial for SlowReader {
     type Stream = PosixTcpSocket;
 
     fn dial(&self, to: SocketAddr) -> Result<PosixTcpSocket, LinkOpenError> {
-        let stream = PosixTcpDial.dial(to)?;
+        let stream = PosixTcpDial::DEFAULT.dial(to)?;
         stream
             .hold_receive_buffer(SLOW_RECEIVE_BYTES)
             .map_err(|_| LinkOpenError::Refused)?;
@@ -140,7 +140,7 @@ fn stepped(config: CoopConfig) -> EngineHold<Engine> {
 fn stepped_probing(config: CoopConfig) -> EngineHold<Engine> {
     let policy = crate::engine::resolve_policy(&config);
     let engine = Engine::open_with_policy(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         config,

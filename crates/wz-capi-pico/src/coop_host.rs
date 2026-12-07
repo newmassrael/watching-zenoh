@@ -47,7 +47,7 @@ mod posix_host {
     }
 
     pub(crate) fn tcp_dial() -> TcpDial {
-        wz_runtime_posix::stream::PosixTcpDial
+        wz_runtime_posix::stream::PosixTcpDial::DEFAULT
     }
 
     /// The links `S` with links over the host's ttys beside them, which `serial/` locators are
@@ -168,7 +168,7 @@ mod windows_host {
     }
 
     pub(crate) fn tcp_dial() -> TcpDial {
-        wz_runtime_posix::windows::stream::WindowsTcpDial
+        wz_runtime_posix::windows::stream::WindowsTcpDial::DEFAULT
     }
 
     /// The links `S` with WebSocket links over Winsock's TCP beside them, which `ws/` locators

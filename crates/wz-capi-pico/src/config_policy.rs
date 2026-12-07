@@ -37,8 +37,9 @@
 //!
 //! Each door checks its change the way the open will compose it, so a change the build would
 //! refuse is refused when it is made, with `Z_ERR_CONFIG_INVALID_VALUE`, and leaves the config as
-//! it was. The document is the zenoh JSON5 document the zenoh-c ABI reads, of which only the `zext`
-//! member is read here, so one document gives both ABIs the same policies.
+//! it was. The document is the zenoh JSON5 document the zenoh-c ABI reads: its `zext` member states
+//! the policies here, so one document gives both ABIs the same policies, and its other members are
+//! written to a config's keys (`crate::config_members`).
 //!
 //! [`policy_document::resolve_document_under`]: wz_session_core::policy_document::resolve_document_under
 //! [`policy_document::resolve_under`]: wz_session_core::policy_document::resolve_under
@@ -79,6 +80,8 @@ use wz_session_core::policy_document::{DocumentTransport, DOCUMENT_VERSION, EXT_
 use crate::abi::z_loaned_config_t;
 #[cfg(feature = "config-policy")]
 use crate::config::ConfigState;
+#[cfg(feature = "config-document")]
+use crate::config_members::DocumentKeys;
 #[cfg(feature = "config-policy")]
 use crate::ffi::guarded;
 use crate::result::ZResult;
@@ -420,7 +423,7 @@ struct DocumentRows {
 
 /// A document the reader refuses: `Z_ERR_CONFIG_INVALID_VALUE` at the door.
 #[cfg(feature = "config-document")]
-struct Refused;
+pub(crate) struct Refused;
 
 /// The limits of a runtime the `zext/limits` of a runtime's document states, each once, in the
 /// document's order: what `zext_runtime_limits_apply_document` resolves over the build's. Each id is
@@ -585,7 +588,7 @@ fn first(seen: &mut bool) -> Result<(), Refused> {
 
 /// Into an object whose `{` is next, or `Refused` for a value that is not an object.
 #[cfg(feature = "config-document")]
-fn open_object(lex: &mut Lexer<'_>) -> Result<(), Refused> {
+pub(crate) fn open_object(lex: &mut Lexer<'_>) -> Result<(), Refused> {
     if lex.peek() != Some(b'{') {
         return Err(Refused);
     }
@@ -595,7 +598,7 @@ fn open_object(lex: &mut Lexer<'_>) -> Result<(), Refused> {
 
 /// The name of the next member of an open object, past its `:`, or `None` past the object's `}`.
 #[cfg(feature = "config-document")]
-fn next_member<'t>(lex: &mut Lexer<'t>) -> Result<Option<Json5Str<'t>>, Refused> {
+pub(crate) fn next_member<'t>(lex: &mut Lexer<'t>) -> Result<Option<Json5Str<'t>>, Refused> {
     lex.skip_trivia()?;
     match lex.peek() {
         Some(b'}') => {
@@ -686,7 +689,7 @@ fn read_slots(lex: &mut Lexer<'_>, depth: usize) -> Result<u64, Refused> {
 
 /// Past a member's value: its `,`, or the object's `}`, which the next [`next_member`] reads.
 #[cfg(feature = "config-document")]
-fn after_member(lex: &mut Lexer<'_>) -> Result<(), Refused> {
+pub(crate) fn after_member(lex: &mut Lexer<'_>) -> Result<(), Refused> {
     lex.skip_trivia()?;
     match lex.peek() {
         Some(b',') => {
@@ -1060,10 +1063,18 @@ impl DocumentRows {
     }
 
     /// The rows the zenoh document `text` states, in place of what they held, or
-    /// `Z_ERR_CONFIG_INVALID_VALUE`: the document is walked once, keeping no tree, and only its
-    /// `zext` member is read; every other member is stepped over and still checked, at most
-    /// `CONFIG_DOCUMENT_DEPTH` deep, the outermost object being 1.
-    fn read(&mut self, text: &str, runtime: Option<&mut RuntimeRows>) -> Result<(), ZResult> {
+    /// `Z_ERR_CONFIG_INVALID_VALUE`: the document is walked once, keeping no tree, at most
+    /// `CONFIG_DOCUMENT_DEPTH` deep, the outermost object being 1, after one leading byte order
+    /// mark, which an editor may write. Its `zext` member is read into the rows; with `keys`, a
+    /// config's, every other member is read into them by the table of `crate::config_members`,
+    /// and without, a runtime's, stepped over and still checked.
+    fn read<'t>(
+        &mut self,
+        text: &'t str,
+        runtime: Option<&mut RuntimeRows>,
+        keys: Option<&mut DocumentKeys<'t>>,
+    ) -> Result<(), ZResult> {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         self.profile = None;
         self.statements = PolicySet::new();
         self.limits = LimitSet::new();
@@ -1081,15 +1092,16 @@ impl DocumentRows {
         {
             self.gossip = Default::default();
         }
-        self.read_document(&mut Lexer::new(text), runtime)
+        self.read_document(&mut Lexer::new(text), runtime, keys)
             .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)
     }
 
     /// The whole document: an object, each of whose `zext` members is read, and nothing after it.
-    fn read_document(
+    fn read_document<'t>(
         &mut self,
-        lex: &mut Lexer<'_>,
+        lex: &mut Lexer<'t>,
         mut runtime: Option<&mut RuntimeRows>,
+        mut keys: Option<&mut DocumentKeys<'t>>,
     ) -> Result<(), Refused> {
         lex.skip_trivia()?;
         open_object(lex)?;
@@ -1098,22 +1110,31 @@ impl DocumentRows {
         let mut seen_scouting = false;
         while let Some(name) = next_member(lex)? {
             // A name longer than any the reader knows is a member of zenoh's, stepped over.
-            let name = KnownText::of(&name);
-            let is = |member: &str| name.as_ref().is_some_and(|name| name.is(member));
+            let known = KnownText::of(&name);
+            let is = |member: &str| known.as_ref().is_some_and(|known| known.is(member));
             if is(EXT_MEMBER) {
                 self.read_ext_member(lex, &mut seen_member, runtime.as_deref_mut())?;
                 after_member(lex)?;
                 continue;
             }
             // How a peer gossips is a session's to state, so a runtime's document steps over it.
+            // The rows read its gossip and the table of keys the rest, each from the same place.
             #[cfg(feature = "gossip")]
             if is(SCOUTING_MEMBER) && runtime.is_none() {
                 first(&mut seen_scouting)?;
-                self.read_scouting(lex)?;
-                after_member(lex)?;
-                continue;
+                let mut gossip = lex.clone();
+                self.read_scouting(&mut gossip)?;
+                if keys.is_none() {
+                    *lex = gossip;
+                    after_member(lex)?;
+                    continue;
+                }
             }
-            lex.skip_value(Self::MEMBER_DEPTH)?;
+            if let Some(keys) = keys.as_deref_mut() {
+                keys.read_top(name, lex, Self::MEMBER_DEPTH)?;
+            } else {
+                lex.skip_value(Self::MEMBER_DEPTH)?;
+            }
             after_member(lex)?;
         }
         lex.skip_trivia()?;
@@ -1455,26 +1476,39 @@ pub unsafe extern "C" fn zext_config_set_profile(
     })
 }
 
-/// Hands `config` a zenoh JSON5 document, of which the `zext` member is read: the profile it names,
-/// its `zext/policies`, its `zext/limits`, the limits of a session it states, and, in a build with
+/// Hands `config` a zenoh JSON5 document. Its `zext` member is read: the profile it names, its
+/// `zext/policies`, its `zext/limits`, the limits of a session it states, and, in a build with
 /// the `shared-key-ids` capability, its `zext/key-ids`, the key ids every node shares, under what
 /// `zext_config_set_key_ids` and `zext_config_set_key_wire_form` state, and, in a build with the
 /// `entity-link-table` capability, its `zext/entity-links`, the rows `zext_config_set_entity_links` is
 /// lent, which rows the program lends replace. In a build with the `gossip` capability its
 /// `scouting/gossip` is read too, the keys a peer gossips under (`crate::gossip`), and a shape of
-/// them zenoh does not read is refused. The rest of the document is not read, so the document a zenoh-c program opens with configures these sessions alike. A
-/// second call replaces the first. Text that is no JSON5 object, a `zext` member whose shape is
+/// them zenoh does not read is refused. A second call replaces what the first's `zext` member
+/// stated. Its other members are read by the table of
+/// `crate::config_members` (`docs/design/pico-config-file.md`): `mode`, the endpoints, the
+/// timeouts, the scouting and the timestamping are written to the numbered keys of pico's config
+/// that spell them, when the door is called, as `zp_config_insert` writes them, so the config
+/// holds the last value written to a key by either door; each locator of `connect/endpoints` is a
+/// value of `Z_CONFIG_CONNECT_KEY` in place of those it held, which the open dials in the order
+/// the list names them; a member zenoh has and a pico session has
+/// no counterpart of is stepped over, so the document a zenoh-c program opens with configures
+/// these sessions alike. A name zenoh's config does not have, a value of a form it does not take
+/// (`null` for an object such as `connect` or `scouting` among them), a member stated twice, `mode`
+/// `router`, more than one locator of `listen/endpoints` for the session's mode, an `id` or a `namespace` other than
+/// `null` and a scouting interface other than `auto` are refused with
+/// `Z_ERR_CONFIG_INVALID_VALUE`; values the config's keys have no room for are refused with
+/// `Z_ERR_CONFIG_FAILED_INSERT`. Text that is no JSON5 object, a `zext` member whose shape is
 /// refused (one that is not an object, a value that is not a string, a limit's value that is
 /// neither a whole number nor `unbounded`, a member wz does not read, `zext/key-ids` in a build
 /// without the capability, `zext/entity-links` in a build without the doors, a member stated
-/// twice), a member `wz`, the name the `zext` member had
-/// before, a profile or a limit the build does not have, a limit only the build decides, a limit of
+/// twice), a profile or a limit the build does not have, a limit only the build decides, a limit of
 /// a runtime, a statement the build refuses, a refused part of `zext/key-ids`, a row of
 /// `zext/entity-links` the door that is lent rows refuses, a `zext/version`
 /// other than the one this build reads, and a `zext/transport` that is neither `system` nor, in a
 /// build with the `app-transport` capability, `application` are refused with
-/// `Z_ERR_CONFIG_INVALID_VALUE`, and the config is left as it was. A document that states
-/// `application` opens only a config handed the program's transport (`zext_config_set_transport`).
+/// `Z_ERR_CONFIG_INVALID_VALUE`. On every refusal the config is left as it was, its keys and what its
+/// documents stated. A document that states `application` opens only a config handed the
+/// program's transport (`zext_config_set_transport`).
 ///
 /// The door walks the document once and keeps no tree: what the `zext` member states is kept as
 /// the build's own ids, and a document nested deeper than `CONFIG_DOCUMENT_DEPTH` (the outermost
@@ -1493,9 +1527,107 @@ pub unsafe extern "C" fn zext_config_apply_document(
     json5: *const c_char,
 ) -> ZResult {
     guarded(|| {
-        amend(config, |statements| {
-            statements.document.read(text_of(json5)?, None)
-        })
+        if config.is_null() || (*config).handle.is_null() {
+            return Z_ERR_NULL;
+        }
+        match text_of(json5) {
+            Ok(text) => apply_document(&mut *((*config).handle as *mut ConfigState), text),
+            Err(code) => code,
+        }
+    })
+}
+
+/// The document `text` applied to `state` whole or not at all: its `zext` member is read into a
+/// copy of the statements and checked as the open composes them, its other members into rows of
+/// keys, resolved for the session's mode, and the keys are written, all of them or none; only then
+/// are the statements kept.
+#[cfg(feature = "config-document")]
+fn apply_document(state: &mut ConfigState, text: &str) -> ZResult {
+    let mut candidate = state.policies.clone();
+    let mut keys = DocumentKeys::new();
+    if let Err(code) = candidate.document.read(text, None, Some(&mut keys)) {
+        return code;
+    }
+    if let Err(code) = crate::session::resolve_snapshots(&candidate) {
+        return code;
+    }
+    let written = match keys.written(state.get(crate::config::Z_CONFIG_MODE_KEY)) {
+        Ok(written) => written,
+        Err(code) => return code,
+    };
+    let code = state.insert_each(written.values());
+    if code == Z_OK {
+        state.policies = candidate;
+    }
+    code
+}
+
+/// The most bytes a config file holds (`zext_config_apply_file`): the read stops one past it.
+/// zenoh's own reference document is about 51 KB.
+#[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
+pub const ZEXT_CONFIG_FILE_MOST_BYTES: usize = 1 << 20;
+
+/// Whether `path` names a JSON5 document by zenoh's rule for a config file (zenoh-config 1.10.2
+/// `Config::_from_file`, which reads `.yaml` and `.yml` as YAML, a form this reader does not
+/// take): its file name has the extension `json5` or `json`,
+/// read as Rust's `Path::extension` reads it (a name that only starts with a dot has none).
+#[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
+fn names_a_document(path: &str) -> bool {
+    let separator = |c: char| c == '/' || (cfg!(windows) && c == '\\');
+    let name = path.rsplit(separator).next().unwrap_or(path);
+    match name.rfind('.') {
+        Some(dot) if dot > 0 => matches!(name.get(dot.saturating_add(1)..), Some("json5" | "json")),
+        _ => false,
+    }
+}
+
+/// Hands `config` the zenoh JSON5 document in the file at `path`, as
+/// [`zext_config_apply_document`] hands it a text: the same reader, the same members, the same
+/// refusals, and on every refusal the config left as it was. The path is UTF-8 and resolved against the process's current directory;
+/// on Windows it is opened through the wide API, so a name outside ASCII opens the file it names.
+/// The file's name ends in `.json5` or `.json`, the names zenoh reads as JSON5, it may
+/// start with one UTF-8 byte order mark, and it holds at most [`ZEXT_CONFIG_FILE_MOST_BYTES`].
+///
+/// A null `config` or `path` answers `Z_ERR_NULL`; a path that is not UTF-8 or names no
+/// `.json5` or `.json` file `Z_EINVAL`; a file that cannot be opened or read to its end
+/// `Z_ERR_SYSTEM_GENERIC`; a file past the bound, text that is not UTF-8 and every document the
+/// reader refuses `Z_ERR_CONFIG_INVALID_VALUE`; values the config's keys have no room for
+/// `Z_ERR_CONFIG_FAILED_INSERT`.
+///
+/// In a build with the `config-document` capability on a host (`os-host`): an image without a
+/// file system reads its document with `zext_config_apply_document`. The file is read into the
+/// heap and dropped before the call returns, so a program that reads its config before it opens
+/// a session takes no memory after the open.
+///
+/// # Safety
+/// `config` must be null or a live loaned config; `path` must be null or a NUL-terminated string.
+#[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
+#[no_mangle]
+pub unsafe extern "C" fn zext_config_apply_file(
+    config: *mut z_loaned_config_t,
+    path: *const c_char,
+) -> ZResult {
+    use crate::os::ReadRefused;
+    use crate::sync::Z_ERR_SYSTEM_GENERIC;
+    guarded(|| {
+        if config.is_null() || (*config).handle.is_null() || path.is_null() {
+            return Z_ERR_NULL;
+        }
+        let Ok(path) = CStr::from_ptr(path).to_str() else {
+            return Z_EINVAL;
+        };
+        if !names_a_document(path) {
+            return Z_EINVAL;
+        }
+        let bytes = match crate::os::read_config_file(path, ZEXT_CONFIG_FILE_MOST_BYTES) {
+            Ok(bytes) => bytes,
+            Err(ReadRefused::Unreadable) => return Z_ERR_SYSTEM_GENERIC,
+            Err(ReadRefused::PastBound) => return Z_ERR_CONFIG_INVALID_VALUE,
+        };
+        let Ok(text) = core::str::from_utf8(&bytes) else {
+            return Z_ERR_CONFIG_INVALID_VALUE;
+        };
+        apply_document(&mut *((*config).handle as *mut ConfigState), text)
     })
 }
 
@@ -1511,7 +1643,7 @@ pub unsafe extern "C" fn zext_config_apply_document(
 fn runtime_limits_of(text: &str) -> Result<RuntimeLimits, ZResult> {
     let mut document = DocumentRows::default();
     let mut runtime = RuntimeRows::new();
-    document.read(text, Some(&mut runtime))?;
+    document.read(text, Some(&mut runtime), None)?;
     if !document.states_nothing() {
         return Err(Z_ERR_CONFIG_INVALID_VALUE);
     }
@@ -2430,10 +2562,10 @@ mod tests {
         );
         assert_eq!(config.resolved(), stating_nothing());
     }
-
-    /// A document with no `zext` member, or a `zext: null`, states nothing: the config resolves as
-    /// one handed no document, over the limits a session of this ABI opens under. Turned red by a
-    /// door that keeps such a document as a layer, or resolves it over the build's limits.
+    /// A document with no `zext` member, or a `zext: null`, states no layer: the config resolves as
+    /// one handed no document, over the limits a session of this ABI opens under, and the
+    /// document's `mode` is the config's key. Turned red by a door that keeps such a document as a
+    /// layer, resolves it over the build's limits, or steps over its mode.
     #[cfg(feature = "config-document")]
     #[test]
     fn a_document_without_a_wz_member_states_nothing() {
@@ -2441,6 +2573,7 @@ mod tests {
             let mut config = Config::new();
             assert_eq!(config.document(text), Z_OK, "{text}");
             assert_eq!(config.resolved(), stating_nothing(), "{text}");
+            assert_eq!(config.key(0x40).as_deref(), Some("peer"), "{text}");
         }
     }
 
@@ -2544,15 +2677,16 @@ mod tests {
     }
 
     /// A document nested `CONFIG_DOCUMENT_DEPTH` deep is read, and one a level deeper is refused
-    /// with the config kept as it was, though the nesting is in a member the door does not read.
-    /// Turned red by a reader that steps over a member with no bound, or with another.
+    /// with the config kept as it was, though the nesting is in a member of zenoh's the door steps
+    /// over (`plugins`, whose content zenoh leaves to each plugin). Turned red by a reader that
+    /// steps over a member with no bound, or with another.
     #[cfg(feature = "config-document")]
     #[test]
     fn a_document_past_its_depth_is_refused() {
         // The outermost object is 1, and each `{ a: .. }` in the member's value one more.
         let nested = |depth: usize| {
             format!(
-                "{{ mode: \"peer\", deep: {}{{}}{} }}",
+                "{{ mode: \"peer\", plugins: {}{{}}{} }}",
                 "{ a: ".repeat(depth - 2),
                 " }".repeat(depth - 2)
             )
@@ -3125,9 +3259,9 @@ mod tests {
             );
         }
 
-        /// `null` states nothing, for a key and for a row; a target table of no `to_` member gives
-        /// every target the default; an empty list names no role. Turned red by a reader that takes
-        /// `null` for a value or refuses it.
+        /// `null` states nothing, for a key, for a row and for `gossip` itself; a target table of no
+        /// `to_` member gives every target the default; an empty list names no role. Turned red by a
+        /// reader that takes `null` for a value or refuses it.
         #[test]
         fn null_states_nothing_and_an_empty_list_names_no_role() {
             let mut config = Config::new();
@@ -3158,7 +3292,7 @@ mod tests {
                 }
             );
             let mut silent = Config::new();
-            assert_eq!(silent.document(r#"{ scouting: null }"#), Z_OK);
+            assert_eq!(silent.document(r#"{ scouting: { gossip: null } }"#), Z_OK);
             assert_eq!(gossip_of(&silent), DocumentGossip::default());
         }
 
@@ -3213,6 +3347,24 @@ mod tests {
             assert_eq!(gossip_of(&config), DocumentGossip::default());
         }
 
+        /// A document's `scouting` states its gossip and pico's scouting keys at once, each read by
+        /// its own reader from the one member. Turned red by a walker that hands the member to one
+        /// reader alone.
+        #[test]
+        fn the_scouting_keys_are_written_beside_its_gossip() {
+            let mut config = Config::new();
+            assert_eq!(
+                config.document(
+                    r#"{ scouting: { timeout: 1500, multicast: { enabled: false },
+                        gossip: { enabled: false } } }"#
+                ),
+                Z_OK
+            );
+            assert_eq!(gossip_of(&config).enabled, Some(false));
+            assert_eq!(config.key(0x47).as_deref(), Some("1500"));
+            assert_eq!(config.key(0x45).as_deref(), Some("false"));
+        }
+
         /// A runtime's document states no session, so its `scouting` is stepped over, whatever its
         /// shape. Turned red by a runtime's reader that reads or refuses it.
         #[test]
@@ -3260,6 +3412,514 @@ mod tests {
                 policy_at_open(&gossip_of(&router_row), WhatAmI::Peer),
                 Ok(Some(GossipPolicy::shipped(WhatAmI::Peer)))
             );
+        }
+    }
+
+    impl Config {
+        /// The text the config holds under `key`.
+        #[cfg(feature = "config-document")]
+        fn key(&self, key: u8) -> Option<String> {
+            self.state().get(key).map(String::from)
+        }
+
+        /// `zp_config_insert` of `value` under `key`.
+        #[cfg(feature = "config-document")]
+        fn insert(&mut self, key: u8, value: &str) -> ZResult {
+            let value = CString::new(value).unwrap();
+            // SAFETY: a live config and a live string.
+            unsafe { crate::config::zp_config_insert(self.loaned(), key, value.as_ptr()) }
+        }
+
+        /// Where the config lends the value of `key` from.
+        #[cfg(feature = "config-document")]
+        fn lent(&mut self, key: u8) -> *const core::ffi::c_char {
+            // SAFETY: a live config.
+            unsafe { crate::config::zp_config_get(self.loaned(), key) }
+        }
+
+        /// Every endpoint the config holds to connect to, in the order the open dials them.
+        #[cfg(feature = "config-document")]
+        fn connect(&self) -> Vec<String> {
+            self.state()
+                .values(crate::config::Z_CONFIG_CONNECT_KEY)
+                .iter()
+                .map(String::from)
+                .collect()
+        }
+
+        /// The keys a document may write, as the config holds them.
+        #[cfg(feature = "config-document")]
+        fn keys(&self) -> Vec<(u8, Option<String>)> {
+            DOCUMENT_KEYS
+                .iter()
+                .map(|&key| (key, self.key(key)))
+                .collect()
+        }
+    }
+
+    /// The numbered keys the members of a document other than `zext` are written to.
+    #[cfg(feature = "config-document")]
+    const DOCUMENT_KEYS: [u8; 11] = [
+        0x40, 0x41, 0x42, 0x45, 0x46, 0x47, 0x4A, 0x57, 0x58, 0x59, 0x5A,
+    ];
+
+    /// A document that states each member the table maps, members zenoh has that are stepped
+    /// over (with names below them the reader does not walk), and the two members taken only as
+    /// `null`.
+    #[cfg(feature = "config-document")]
+    const EVERY_MEMBER: &str = r#"{
+        mode: "peer",
+        connect: { endpoints: ["tcp/192.0.2.1:7447"], timeout_ms: -1, exit_on_failure: false,
+                   retry: { period_init_ms: 1000 } },
+        listen: { endpoints: ["tcp/127.0.0.1:7448"], timeout_ms: 2500, exit_on_failure: true },
+        scouting: { timeout: 3000, delay: 500, gossip: { enabled: true },
+                    multicast: { enabled: false, address: "224.0.0.224:7446", interface: "auto", ttl: 1 } },
+        timestamping: { enabled: true, drop_future_timestamp: false },
+        routing: { router: { linkstate: { transport_weights: [] } }, a_name_zenoh_lacks: 1 },
+        plugins: { storage_manager: { volumes: { fs: {} } } },
+        id: null,
+        namespace: null,
+    }"#;
+
+    /// What [`EVERY_MEMBER`] writes, key by key.
+    #[cfg(feature = "config-document")]
+    fn every_member_written() -> Vec<(u8, Option<String>)> {
+        [
+            (0x40, "peer"),
+            (0x41, "tcp/192.0.2.1:7447"),
+            (0x42, "tcp/127.0.0.1:7448"),
+            (0x45, "false"),
+            (0x46, "udp/224.0.0.224:7446"),
+            (0x47, "3000"),
+            (0x4A, "true"),
+            (0x57, "-1"),
+            (0x58, "false"),
+            (0x59, "2500"),
+            (0x5A, "true"),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key, Some(String::from(value))))
+        .collect()
+    }
+
+    /// Each member the table maps is written to pico's key for it, in the form pico reads, and the
+    /// members zenoh has that a pico session has no counterpart of are stepped over. Turned red by
+    /// a row of the table that names another key or writes another form.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn the_document_writes_each_member_it_maps_to_its_key() {
+        let mut config = Config::new();
+        assert_eq!(config.document(EVERY_MEMBER), Z_OK);
+        assert_eq!(config.keys(), every_member_written());
+        assert_eq!(
+            config.resolved(),
+            stating_nothing(),
+            "no zext member, no layer"
+        );
+    }
+
+    /// zenoh's mode-dependent form is read for the session's mode: the document's, else the one
+    /// the config holds, else `client`, pico's default; a list of several locators of another
+    /// mode is not the session's and is not refused, and a form without the session's mode states
+    /// nothing. Turned red by a resolution that reads another mode first.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn a_mode_dependent_value_is_read_for_the_sessions_mode() {
+        let per_mode = r#"{ listen: { endpoints: { router: ["tcp/192.0.2.1:1", "tcp/192.0.2.2:2"],
+            peer: ["tcp/127.0.0.1:1"], client: ["tcp/127.0.0.1:2"] } } }"#;
+        let mut config = Config::new();
+        assert_eq!(config.document(per_mode), Z_OK);
+        assert_eq!(
+            config.key(0x42).as_deref(),
+            Some("tcp/127.0.0.1:2"),
+            "pico's default"
+        );
+
+        let mut config = Config::new();
+        assert_eq!(config.insert(0x40, "peer"), Z_OK);
+        assert_eq!(config.document(per_mode), Z_OK);
+        assert_eq!(
+            config.key(0x42).as_deref(),
+            Some("tcp/127.0.0.1:1"),
+            "the held mode"
+        );
+
+        let mut config = Config::new();
+        assert_eq!(config.insert(0x40, "peer"), Z_OK);
+        let stated = per_mode.replacen("{ listen", "{ mode: \"client\", listen", 1);
+        assert_eq!(config.document(&stated), Z_OK);
+        assert_eq!(
+            config.key(0x42).as_deref(),
+            Some("tcp/127.0.0.1:2"),
+            "the document's mode"
+        );
+        assert_eq!(config.key(0x40).as_deref(), Some("client"));
+
+        let mut config = Config::new();
+        assert_eq!(
+            config.document("{ connect: { timeout_ms: { router: -1, peer: -1 } } }"),
+            Z_OK
+        );
+        assert_eq!(config.key(0x57), None, "no value for the session's mode");
+    }
+
+    /// Each document the reader refuses is refused with the doors' code and leaves the config as
+    /// it was, its keys and its documents' layer: a name zenoh's config does not have at any level
+    /// the reader walks, a member stated twice, a value of a refused form, a value the session
+    /// could not honour, a refused `zext` member beside members that would have been written, and
+    /// a second byte order mark. Turned red by a door that writes the keys before it has read the
+    /// whole document, or steps over a name it does not know.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn a_refused_document_leaves_the_keys_and_the_layer_as_they_were() {
+        let (entry, value) = one_allowed();
+        let mut config = Config::new();
+        assert_eq!(
+            config.document(&policies_document(&[(entry.id(), value)])),
+            Z_OK
+        );
+        assert_eq!(config.insert(0x42, "tcp/127.0.0.1:9"), Z_OK);
+        let (keys, resolved) = (config.keys(), config.resolved());
+        assert_eq!(config.key(0x40).as_deref(), Some("peer"));
+        for refused in [
+            r#"{ mode: "router" }"#,
+            r#"{ mode: "Peer" }"#,
+            r#"{ mode: { peer: "peer" } }"#,
+            r#"{ listen: { endpoints: ["tcp/127.0.0.1:1", "tcp/127.0.0.1:2"] } }"#,
+            r#"{ mode: "client", listen: { endpoints: { client: ["tcp/127.0.0.1:1", "tcp/127.0.0.1:2"] } } }"#,
+            r#"{ connect: { endpoints: ["tcp/192.0.2.1:1", 7447] } }"#,
+            r#"{ connect: { endpoints: [7447] } }"#,
+            r#"{ connect: { endpoints: "tcp/192.0.2.1:1" } }"#,
+            r#"{ connect: { timeout_ms: 2147483648 } }"#,
+            r#"{ connect: { timeout_ms: 1.5 } }"#,
+            r#"{ connect: { timeout_ms: { server: 1 } } }"#,
+            r#"{ connect: { timeout_ms: { peer: 1, peer: 2 } } }"#,
+            r#"{ connect: { exit_on_failure: "true" } }"#,
+            r#"{ connect: null }"#,
+            r#"{ scouting: null }"#,
+            r#"{ timestamping: null }"#,
+            r#"{ scouting: { timeout: -1 } }"#,
+            r#"{ scouting: { multicast: { interface: "eth0" } } }"#,
+            r#"{ scouting: { multicast: { address: 7446 } } }"#,
+            r#"{ id: "1234567890abcdef" }"#,
+            r#"{ namespace: "site/a" }"#,
+            r#"{ no_such_member: 1 }"#,
+            r#"{ connect: { endpointz: [] } }"#,
+            r#"{ scouting: { multicast: { enable: true } } }"#,
+            r#"{ mode: "client", mode: "client" }"#,
+            r#"{ connect: { timeout_ms: 1, timeout_ms: 2 } }"#,
+            r#"{ routing: {}, routing: {} }"#,
+            r#"{ mode: "client", listen: { endpoints: ["tcp/127.0.0.1:1"] }, zext: { profile: "no-such-profile" } }"#,
+            "\u{feff}\u{feff}{ mode: \"client\" }",
+        ] {
+            assert_eq!(
+                config.document(refused),
+                Z_ERR_CONFIG_INVALID_VALUE,
+                "{refused}"
+            );
+            assert_eq!(config.keys(), keys, "{refused}");
+            assert_eq!(config.resolved(), resolved, "{refused}");
+        }
+    }
+
+    /// A document whose values the config's text has no room for is refused with pico's code for
+    /// an insert it could not make, and keeps neither its keys nor its `zext` member. Turned red by
+    /// a door that keeps the statements before the keys are written.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn a_document_whose_values_find_no_room_keeps_nothing() {
+        let (entry, value) = one_allowed();
+        let mut config = Config::new();
+        let rest = "c".repeat(wz_session_core::caps::CONFIG_TEXT_BYTES - "peer".len() - 2);
+        assert_eq!(config.insert(0x49, &rest), Z_OK);
+        let document = format!(
+            "{{ mode: \"peer\", listen: {{ endpoints: [\"tcp/127.0.0.1:1\"] }}, zext: {{ policies: {{ \"{}\": \"{value}\" }} }} }}",
+            entry.id()
+        );
+        assert_eq!(
+            config.document(&document),
+            crate::result::Z_ERR_CONFIG_FAILED_INSERT
+        );
+        assert_eq!(config.key(0x40), None);
+        assert_eq!(config.key(0x42), None);
+        assert_eq!(config.resolved(), stating_nothing());
+        assert_eq!(
+            config.document("{ mode: \"peer\" }"),
+            Z_OK,
+            "what fits is taken"
+        );
+        assert_eq!(config.key(0x40).as_deref(), Some("peer"));
+    }
+
+    /// The keys follow the order of the calls: an insert after a document replaces its value, a
+    /// document after an insert replaces the keys it states and no other, and a key only an
+    /// earlier document stated keeps its value. Turned red by a door that writes a key only when the
+    /// config holds none, or clears the keys a document does not state.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn the_keys_hold_the_last_value_either_door_wrote() {
+        let mut config = Config::new();
+        assert_eq!(config.insert(0x41, "tcp/192.0.2.9:9"), Z_OK);
+        let first = r#"{ mode: "peer", listen: { endpoints: ["tcp/127.0.0.1:1"] } }"#;
+        assert_eq!(config.document(first), Z_OK);
+        assert_eq!(config.insert(0x42, "tcp/127.0.0.1:2"), Z_OK);
+        assert_eq!(config.key(0x42).as_deref(), Some("tcp/127.0.0.1:2"));
+        assert_eq!(config.document(first), Z_OK);
+        assert_eq!(config.key(0x42).as_deref(), Some("tcp/127.0.0.1:1"));
+        assert_eq!(config.document(r#"{ scouting: { timeout: 10 } }"#), Z_OK);
+        assert_eq!(config.key(0x40).as_deref(), Some("peer"));
+        assert_eq!(config.key(0x42).as_deref(), Some("tcp/127.0.0.1:1"));
+        assert_eq!(config.key(0x41).as_deref(), Some("tcp/192.0.2.9:9"));
+        assert_eq!(config.key(0x47).as_deref(), Some("10"));
+    }
+
+    /// Each locator of `connect/endpoints` is a value of the connect key, in place of those the
+    /// config held, read in the order the list names them, the order the open dials them in; the
+    /// same list handed again writes nothing, and the list of the session's mode is the one
+    /// written. Turned red by a door that keeps the first locator alone, keeps an endpoint inserted
+    /// before, or holds the list so its last locator is read first.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn every_connect_locator_is_written_in_the_order_named() {
+        let mut config = Config::new();
+        assert_eq!(config.insert(0x41, "tcp/192.0.2.9:9"), Z_OK);
+        let listed = r#"{ connect: { endpoints: ["tcp/192.0.2.1:1", "udp/192.0.2.2:2", "tcp/192.0.2.3:3"] } }"#;
+        assert_eq!(config.document(listed), Z_OK);
+        assert_eq!(
+            config.connect(),
+            ["tcp/192.0.2.1:1", "udp/192.0.2.2:2", "tcp/192.0.2.3:3"]
+        );
+        assert_eq!(config.key(0x41).as_deref(), Some("tcp/192.0.2.1:1"));
+        let lent = config.lent(0x41);
+        assert_eq!(config.document(listed), Z_OK);
+        assert_eq!(config.lent(0x41), lent, "the same list writes nothing");
+        let per_mode = r#"{ mode: "peer", connect: { endpoints: {
+            peer: ["tcp/192.0.2.4:4", "tcp/192.0.2.5:5"], client: ["tcp/192.0.2.6:6"] } } }"#;
+        assert_eq!(config.document(per_mode), Z_OK);
+        assert_eq!(config.connect(), ["tcp/192.0.2.4:4", "tcp/192.0.2.5:5"]);
+    }
+
+    /// A document handed again writes no key it holds already: the place a borrow of a value reads
+    /// stays, and the second call takes no text. Turned red by a door that writes every key again.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn a_document_handed_twice_writes_its_keys_once() {
+        let mut config = Config::new();
+        assert_eq!(config.document(EVERY_MEMBER), Z_OK);
+        let lent = config.lent(0x41);
+        assert_eq!(config.document(EVERY_MEMBER), Z_OK);
+        assert_eq!(config.lent(0x41), lent);
+        assert_eq!(config.keys(), every_member_written());
+    }
+
+    /// One leading byte order mark, which an editor on Windows writes, is stepped over.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn a_leading_byte_order_mark_is_taken() {
+        let mut config = Config::new();
+        assert_eq!(config.document("\u{feff}{ mode: \"peer\" }"), Z_OK);
+        assert_eq!(config.key(0x40).as_deref(), Some("peer"));
+    }
+
+    /// zenoh's own reference document is read whole, every name it states being one of zenoh's,
+    /// and the values of a peer written. Turned red by a name of zenoh's the table lacks.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn zenohs_reference_document_is_read() {
+        let mut config = Config::new();
+        assert_eq!(
+            config.document(include_str!("../../wz-zenoh/DEFAULT_CONFIG.json5")),
+            Z_OK
+        );
+        let written: Vec<(u8, Option<String>)> = [
+            (0x40, Some("peer")),
+            (0x41, None),
+            (0x42, Some("tcp/[::]:0")),
+            (0x45, Some("true")),
+            (0x46, Some("udp/224.0.0.224:7446")),
+            (0x47, Some("3000")),
+            (0x4A, Some("false")),
+            (0x57, Some("-1")),
+            (0x58, Some("false")),
+            (0x59, Some("0")),
+            (0x5A, Some("true")),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key, value.map(String::from)))
+        .collect();
+        assert_eq!(config.keys(), written);
+    }
+
+    /// The sample documents beside the C example are taken: the one over the system's sockets in
+    /// a build whose policies hold the standard profile's values, the one naming the program's
+    /// transport only in a build that carries one.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn the_sample_documents_are_taken() {
+        let mut config = Config::new();
+        let standard = config.document(include_str!("../examples/c/config_file.json5"));
+        if standard_allowed().is_some() {
+            assert_eq!(standard, Z_OK);
+            assert_eq!(config.key(0x40).as_deref(), Some("peer"));
+        } else {
+            assert_eq!(standard, Z_ERR_CONFIG_INVALID_VALUE);
+        }
+        let mut config = Config::new();
+        let application =
+            config.document(include_str!("../examples/c/config_file_application.json5"));
+        if cfg!(feature = "app-transport") && standard_allowed().is_some() {
+            assert_eq!(application, Z_OK);
+            assert_eq!(config.key(0x41).as_deref(), Some("tcp/192.0.2.1:7447"));
+        } else {
+            assert_eq!(application, Z_ERR_CONFIG_INVALID_VALUE);
+        }
+    }
+
+    /// A file the tests write in the system's temporary directory and remove when dropped.
+    #[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
+    struct TestFile(std::path::PathBuf);
+
+    #[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
+    impl TestFile {
+        fn new(name: &str, bytes: &[u8]) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("wz-config-file-{}-{name}", std::process::id()));
+            std::fs::write(&path, bytes).expect("the test file is written");
+            Self(path)
+        }
+
+        fn path(&self) -> &str {
+            self.0.to_str().expect("a UTF-8 path")
+        }
+    }
+
+    #[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
+    impl Drop for TestFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    #[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
+    impl Config {
+        fn hand_file(&mut self, path: &[u8]) -> ZResult {
+            let path = CString::new(path).unwrap();
+            // SAFETY: a live config and a live string.
+            unsafe { zext_config_apply_file(self.loaned(), path.as_ptr()) }
+        }
+    }
+
+    /// A file is read as the same text handed to the document door is, a byte order mark before
+    /// it and a name outside ASCII included. Turned red by a file door with a reader of its own.
+    #[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
+    #[test]
+    fn a_file_is_read_as_its_text_is() {
+        let file = TestFile::new("every.json5", EVERY_MEMBER.as_bytes());
+        let mut config = Config::new();
+        assert_eq!(config.hand_file(file.path().as_bytes()), Z_OK);
+        assert_eq!(config.keys(), every_member_written());
+
+        let marked = TestFile::new(
+            "\u{c124}\u{c815}-\u{e9}.json",
+            "\u{feff}{ mode: \"peer\" }".as_bytes(),
+        );
+        let mut config = Config::new();
+        assert_eq!(config.hand_file(marked.path().as_bytes()), Z_OK);
+        assert_eq!(config.key(0x40).as_deref(), Some("peer"));
+    }
+
+    /// Each file the door refuses answers its code and leaves the config as it was: a missing file,
+    /// a name that is no document's, a path that is not UTF-8, a file past the bound, text that is
+    /// not UTF-8, an empty file and a refused document; a file of exactly the bound is read. A null
+    /// argument is refused before anything is read. Turned red by a door that reads a file past
+    /// its bound, or a name zenoh would refuse.
+    #[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
+    #[test]
+    fn the_file_door_refuses_each_file_it_cannot_take() {
+        use crate::result::Z_EINVAL;
+        use crate::sync::Z_ERR_SYSTEM_GENERIC;
+        let mut config = Config::new();
+        assert_eq!(config.document("{ mode: \"peer\" }"), Z_OK);
+        let keys = config.keys();
+        let missing = std::env::temp_dir().join("wz-config-file-no-such-file.json5");
+        let past = {
+            let mut text = vec![b' '; ZEXT_CONFIG_FILE_MOST_BYTES - 2];
+            text.extend_from_slice(b"{}");
+            text.push(b' ');
+            text
+        };
+        let files = [
+            (
+                TestFile::new("past.json5", &past),
+                Z_ERR_CONFIG_INVALID_VALUE,
+            ),
+            (
+                TestFile::new("bytes.json5", b"{ mode: \"\xff\" }"),
+                Z_ERR_CONFIG_INVALID_VALUE,
+            ),
+            (
+                TestFile::new("empty.json5", b""),
+                Z_ERR_CONFIG_INVALID_VALUE,
+            ),
+            (
+                TestFile::new("router.json5", b"{ mode: \"router\" }"),
+                Z_ERR_CONFIG_INVALID_VALUE,
+            ),
+            (TestFile::new("text.txt", b"{ mode: \"client\" }"), Z_EINVAL),
+        ];
+        for (file, code) in &files {
+            assert_eq!(
+                config.hand_file(file.path().as_bytes()),
+                *code,
+                "{}",
+                file.path()
+            );
+            assert_eq!(config.keys(), keys, "{}", file.path());
+        }
+        let missing = missing.to_str().expect("a UTF-8 path").as_bytes();
+        assert_eq!(config.hand_file(missing), Z_ERR_SYSTEM_GENERIC);
+        assert_eq!(config.hand_file(b"\xff.json5"), Z_EINVAL);
+        assert_eq!(config.keys(), keys);
+        // SAFETY: null arguments are refused before they are read.
+        unsafe {
+            assert_eq!(
+                zext_config_apply_file(core::ptr::null_mut(), c"a.json5".as_ptr()),
+                Z_ERR_NULL
+            );
+            assert_eq!(
+                zext_config_apply_file(config.loaned(), core::ptr::null()),
+                Z_ERR_NULL
+            );
+        }
+        let mut whole = vec![b' '; ZEXT_CONFIG_FILE_MOST_BYTES - "{ mode: \"client\" }".len()];
+        whole.extend_from_slice(b"{ mode: \"client\" }");
+        let whole = TestFile::new("whole.json5", &whole);
+        assert_eq!(
+            config.hand_file(whole.path().as_bytes()),
+            Z_OK,
+            "a file of the bound"
+        );
+        assert_eq!(config.key(0x40).as_deref(), Some("client"));
+    }
+
+    /// A path names a document by zenoh's rule: its file name's extension, read as Rust's
+    /// `Path::extension` reads it. Turned red by a reading of the whole path's last dot.
+    #[cfg(all(feature = "config-document", feature = "os-host", any(unix, windows)))]
+    #[test]
+    fn a_path_names_a_document_by_its_extension() {
+        for taken in ["a.json5", "a.json", "dir.d/a.b.json5", "/abs/path/x.json"] {
+            assert!(names_a_document(taken), "{taken}");
+        }
+        for refused in [
+            "a",
+            "a.txt",
+            ".json5",
+            "dir/.json",
+            "a.json5/",
+            "dir.json5/a",
+            "a.JSON5",
+        ] {
+            assert!(!names_a_document(refused), "{refused}");
         }
     }
 }

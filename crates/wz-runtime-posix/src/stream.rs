@@ -21,8 +21,8 @@
 //! would only delay it.
 //!
 //! With `stream-socket-buffers` the dial and the listener size each socket's two buffers as the
-//! endpoint's `#config` states (`so_sndbuf`, `so_rcvbuf`) before it connects or binds, as
-//! upstream's tcp link sizes its socket at its making.
+//! endpoint's `#config` states (`so_sndbuf`, `so_rcvbuf`) over the layer of its link kind the dial
+//! holds, before it connects or binds, as upstream's tcp link sizes its socket at its making.
 
 use core::ffi::c_int;
 use core::net::SocketAddr;
@@ -197,29 +197,62 @@ impl PosixTcpSocket {
 }
 
 /// The host's TCP connect as a stack's dial: the stream a `tcp/` link runs over is a plain
-/// connection.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct PosixTcpDial;
+/// connection. With `stream-socket-buffers` it holds the buffers of its link kind, which every
+/// socket it opens is given beneath what that socket's endpoint states, as upstream lays an
+/// endpoint's parameters over its kind's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PosixTcpDial {
+    #[cfg(feature = "stream-socket-buffers")]
+    layer: StreamBuffers,
+}
+
+impl PosixTcpDial {
+    /// A dial whose sockets keep the kernel's own buffers where their endpoint states none.
+    pub const DEFAULT: Self = Self {
+        #[cfg(feature = "stream-socket-buffers")]
+        layer: StreamBuffers::NONE,
+    };
+
+    /// A dial whose sockets are given `layer`, the buffers of its link kind
+    /// (`transport/link/tcp`, or `transport/link/tls` for the dial a secure channel runs over),
+    /// where their endpoint states none.
+    #[cfg(feature = "stream-socket-buffers")]
+    pub const fn of_layer(layer: StreamBuffers) -> Self {
+        Self { layer }
+    }
+
+    /// The buffers a socket of this dial is given where its endpoint states none.
+    #[cfg(feature = "stream-socket-buffers")]
+    fn layer(&self) -> StreamBuffers {
+        self.layer
+    }
+
+    /// See the form of this function with `stream-socket-buffers`.
+    #[cfg(not(feature = "stream-socket-buffers"))]
+    fn layer(&self) -> StreamBuffers {
+        StreamBuffers::NONE
+    }
+}
 
 impl StreamDial for PosixTcpDial {
     type Stream = PosixTcpSocket;
 
     fn dial(&self, to: SocketAddr) -> Result<PosixTcpSocket, LinkOpenError> {
-        PosixTcpSocket::connect(to).map_err(open_refused)
+        PosixTcpSocket::connect_sized(to, self.layer()).map_err(open_refused)
     }
 
     fn dial_started(&self, to: SocketAddr) -> Result<PosixTcpSocket, LinkOpenError> {
-        PosixTcpSocket::connect_started(to).map_err(open_refused)
+        PosixTcpSocket::connect_started_sized(to, self.layer()).map_err(open_refused)
     }
 
-    // The socket is sized as the endpoint states.
+    // The socket is sized as the endpoint states, over the kind's layer.
     #[cfg(feature = "stream-socket-buffers")]
     fn dial_for(
         &self,
         to: SocketAddr,
         peer: DialPeer<'_>,
     ) -> Result<PosixTcpSocket, LinkOpenError> {
-        let buffers = endpoint_buffers(peer.endpoint())?;
+        let buffers = endpoint_buffers(peer.endpoint())?.over(self.layer);
         PosixTcpSocket::connect_sized(to, buffers).map_err(open_refused)
     }
 
@@ -229,7 +262,7 @@ impl StreamDial for PosixTcpDial {
         to: SocketAddr,
         peer: DialPeer<'_>,
     ) -> Result<PosixTcpSocket, LinkOpenError> {
-        let buffers = endpoint_buffers(peer.endpoint())?;
+        let buffers = endpoint_buffers(peer.endpoint())?.over(self.layer);
         PosixTcpSocket::connect_started_sized(to, buffers).map_err(open_refused)
     }
 
@@ -240,7 +273,7 @@ impl StreamDial for PosixTcpDial {
             at: SocketAddr,
         ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = PosixTcpSocket>>, LinkOpenError>
         {
-            listening(PosixTcpListener::bind(at))
+            listening(PosixTcpListener::bind_sized(at, self.layer()))
         }
 
         // The port's socket is sized as the endpoint states, and the kernel gives each connection
@@ -252,7 +285,10 @@ impl StreamDial for PosixTcpDial {
             endpoint: &str,
         ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = PosixTcpSocket>>, LinkOpenError>
         {
-            listening(PosixTcpListener::bind_sized(at, endpoint_buffers(endpoint)?))
+            listening(PosixTcpListener::bind_sized(
+                at,
+                endpoint_buffers(endpoint)?.over(self.layer),
+            ))
         }
     }
 }
@@ -962,7 +998,7 @@ mod tests {
         assert_eq!(buffer_of(port.fd, libc::SO_RCVBUF), receive);
         let to = port.local();
         let text = std::format!("tcp/127.0.0.1:{}#so_rcvbuf=16384;so_sndbuf=8192", to.port());
-        let near = PosixTcpDial
+        let near = PosixTcpDial::DEFAULT
             .dial_for(to, DialPeer::of(&text))
             .expect("a sized dial");
         assert_eq!(buffer_of(near.fd, libc::SO_SNDBUF), send);
@@ -973,12 +1009,12 @@ mod tests {
             receive,
             "an accepted connection takes the port's"
         );
-        let started = PosixTcpDial
+        let started = PosixTcpDial::DEFAULT
             .dial_started_for(to, DialPeer::of(&text))
             .expect("a sized dial begun");
         assert_eq!(buffer_of(started.fd, libc::SO_RCVBUF), receive);
 
-        let plain = PosixTcpDial
+        let plain = PosixTcpDial::DEFAULT
             .dial_for(to, DialPeer::of("tcp/127.0.0.1:1"))
             .expect("CONTROL: a dial of an endpoint that states no buffer");
         assert_ne!(
@@ -987,7 +1023,7 @@ mod tests {
             "CONTROL: the kernel's own buffer differs"
         );
         assert_eq!(
-            PosixTcpDial
+            PosixTcpDial::DEFAULT
                 .dial_for(to, DialPeer::of("tcp/127.0.0.1:1#so_rcvbuf=big"))
                 .err(),
             Some(LinkOpenError::Unsupported)
@@ -995,7 +1031,7 @@ mod tests {
         wz_runtime_coop::with_heap_link_seams! {
             #[cfg(feature = "alloc")]
             {
-                let listened = PosixTcpDial
+                let listened = PosixTcpDial::DEFAULT
                     .listen_for(at(0), "tcp/127.0.0.1:0#so_rcvbuf=16384")
                     .expect("a sized port through the dial");
                 let to = listened.local();
@@ -1010,9 +1046,102 @@ mod tests {
                 }
                 let far = far.expect("a connection arrived");
                 assert_eq!(buffer_of(far.fd, libc::SO_RCVBUF), receive);
-                assert!(PosixTcpDial
+                assert!(PosixTcpDial::DEFAULT
                     .listen_for(at(0), "tcp/127.0.0.1:0#so_sndbuf=-1")
                     .is_err());
+            }
+        }
+    }
+
+    /// A dial of a kind's layer gives each socket it opens the layer where the endpoint states no
+    /// buffer, the endpoint's own laid over it key by key, a dial no endpoint names and a port
+    /// alike, each read back from the kernel against a socket set directly; the dial of no layer
+    /// is the CONTROL. Turned red by a dial that drops its layer (`layer()` answering `NONE`) or
+    /// lays it over the endpoint's own.
+    #[cfg(feature = "stream-socket-buffers")]
+    #[test]
+    fn a_dial_of_a_kinds_layer_sizes_its_sockets_beneath_the_endpoints_own() {
+        use wz_runtime_coop::stream_link::DialPeer;
+        let kernels = |option: c_int, bytes: c_int| {
+            let probe = stream_socket(&at(0)).expect("a probe socket");
+            set_buffer(probe, option, bytes);
+            let size = buffer_of(probe, option);
+            // SAFETY: the probe socket is this test's own and closed once.
+            unsafe { libc::close(probe) };
+            size
+        };
+        let (send, receive, endpoints) = (
+            kernels(libc::SO_SNDBUF, 8192),
+            kernels(libc::SO_RCVBUF, 16384),
+            kernels(libc::SO_RCVBUF, 32768),
+        );
+        let layered = PosixTcpDial::of_layer(StreamBuffers {
+            send: Some(8192),
+            receive: Some(16384),
+        });
+        assert_ne!(layered, PosixTcpDial::DEFAULT);
+        let port = PosixTcpListener::bind(at(0)).expect("a port");
+        let to = port.local();
+
+        let plain = PosixTcpDial::DEFAULT.dial(to).expect("CONTROL: a dial");
+        assert_ne!(
+            buffer_of(plain.fd, libc::SO_RCVBUF),
+            receive,
+            "CONTROL: the kernel's own buffer differs"
+        );
+        let near = layered.dial(to).expect("a dial of the layer");
+        assert_eq!(buffer_of(near.fd, libc::SO_SNDBUF), send);
+        assert_eq!(buffer_of(near.fd, libc::SO_RCVBUF), receive);
+        let started = layered.dial_started(to).expect("a dial of the layer begun");
+        assert_eq!(buffer_of(started.fd, libc::SO_RCVBUF), receive);
+        let unnamed = layered
+            .dial_for(to, DialPeer::NONE)
+            .expect("a dial no endpoint names");
+        assert_eq!(buffer_of(unnamed.fd, libc::SO_RCVBUF), receive);
+        let text = std::format!("tcp/127.0.0.1:{}#so_rcvbuf=32768", to.port());
+        let over = layered
+            .dial_for(to, DialPeer::of(&text))
+            .expect("a dial of the endpoint over the layer");
+        assert_eq!(buffer_of(over.fd, libc::SO_SNDBUF), send, "the layer's");
+        assert_eq!(
+            buffer_of(over.fd, libc::SO_RCVBUF),
+            endpoints,
+            "the endpoint's own"
+        );
+        let over = layered
+            .dial_started_for(to, DialPeer::of(&text))
+            .expect("a dial of the endpoint over the layer begun");
+        assert_eq!(buffer_of(over.fd, libc::SO_RCVBUF), endpoints);
+        wz_runtime_coop::with_heap_link_seams! {
+            #[cfg(feature = "alloc")]
+            {
+                let listened = layered.listen(at(0)).expect("a port of the layer");
+                let _near = std_connect(listened.local().port());
+                let mut far = None;
+                for _ in 0..200 {
+                    far = listened.accept().expect("a sound port");
+                    if far.is_some() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                let far = far.expect("a connection arrived");
+                assert_eq!(buffer_of(far.fd, libc::SO_RCVBUF), receive);
+                let listened = layered
+                    .listen_for(at(0), "tcp/127.0.0.1:0#so_rcvbuf=32768")
+                    .expect("a port of the endpoint over the layer");
+                let _near = std_connect(listened.local().port());
+                let mut far = None;
+                for _ in 0..200 {
+                    far = listened.accept().expect("a sound port");
+                    if far.is_some() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                let far = far.expect("a connection arrived");
+                assert_eq!(buffer_of(far.fd, libc::SO_RCVBUF), endpoints);
+                assert_eq!(buffer_of(far.fd, libc::SO_SNDBUF), send);
             }
         }
     }

@@ -6013,7 +6013,7 @@ impl<
         let self_zid = *net.self_zid();
         // Upstream checks every entry a list tells of, new or not: the list that names a node and
         // the list that carries its locators need not be one, and a node first named without
-        // them is dialled when they arrive (`GossipCore::received` does the same). A node this
+        // them is dialled when they arrive (`GossipTable::received` does the same). A node this
         // one holds a link to is not dialled again; the host weighs each intent against its
         // faces as well, since a link can come up between this answer and the dial.
         for zid in changes.new.iter().chain(changes.updated.iter()) {

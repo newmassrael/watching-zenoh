@@ -57,11 +57,17 @@ by the readers' own checks on the merged tree.
 command, so each clone registers it once:
 
     git config merge.wz-row-table.driver \
-      'python3 scripts/lib/row_table.py --merge %O %A %B %P || { [ $? -eq 2 ] && git merge-file %A %O %B; }'
+      'python3 scripts/lib/row_table.py --merge %O %A %B %P --marker-size=%L || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }'
 
-git runs the program of our side's tree, and one from before --merge existed refuses the argument
-with status 2 and writes nothing: the second half then gives that merge git's text merge. --merge
-itself ends 0 or 1, never 2. The landing queue's integrator installs the driver from
+%L is the size of the conflict markers git asks the merge for. Where a history has two merge
+bases, git first merges the bases into one, and asks that inner merge for markers two longer than
+the outer merge's, so the conflicts it leaves stay inside the outer conflict's ancestor part, where
+a reader of the outer regions (`merge_keeps_parents_gate.py`) finds them closed at their own
+size. A text merge this driver leaves is written at that size.
+
+git runs the program of our side's tree, and one from before --merge or --marker-size existed
+refuses the argument with status 2 and writes nothing: the second half then gives that merge git's
+text merge. --merge itself ends 0 or 1, never 2. The landing queue's integrator installs the driver from
 `[land.merge.row-tables]` of bx.toml.
 
 ## Interface
@@ -87,7 +93,9 @@ itself ends 0 or 1, never 2. The landing queue's integrator installs the driver 
     python3 scripts/lib/row_table.py --check       every table of TABLES is in the form, its
                                                    reader takes it, and no two legs are one test
                                                    run (`repeated_runs`)
-    python3 scripts/lib/row_table.py --merge O A B [P]   merge three copies into A (above)
+    python3 scripts/lib/row_table.py --merge O A B [P] [--marker-size=N]
+                                                   merge three copies into A (above), a text
+                                                   merge left with markers of N characters (7)
     python3 scripts/lib/row_table.py --legs PATH   the legs of a table, one a line: the name, a
                                                    tab, and `package|scope|tokens|filter|handoff`
                                                    with the tokens joined by commas
@@ -104,6 +112,7 @@ import pathlib
 import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -113,6 +122,8 @@ LEGS_TABLE = "scripts/lib/nondefault_test_legs.toml"
 #: The `OFF_AXIS` and `AXIS_REACHABLE` rows of `scripts/lib/feature_public_surface_census.py`.
 SURFACE_TABLE = "scripts/lib/feature_surface_rows.toml"
 TABLES = (LEGS_TABLE, SURFACE_TABLE)
+#: The size of a conflict marker where git asks for none other (its `conflict-marker-size`).
+MARKER_SIZE = 7
 #: The merges whose copies of the two tables met as a text conflict before the tables were rows,
 #: replayed by `--selftest`. A case holds the rows where the ancestor, both parents and the result a
 #: person wrote differ, with the row of each token's leg and each feature's package (`rows`, each
@@ -476,16 +487,17 @@ def merge_tables(base_text: str, ours_text: str, theirs_text: str, path: str | N
 
 
 def merge_files(base: pathlib.Path, ours: pathlib.Path, theirs: pathlib.Path,
-                path: str | None) -> tuple[int, str | None]:
+                path: str | None, marker_size: int = MARKER_SIZE) -> tuple[int, str | None]:
     """A git merge driver's work: the merge written into `ours` and 0, or git's text merge of the
-    three copies written there and 1 with the reason the rows did not merge."""
+    three copies written there, its conflict markers `marker_size` characters long (git's %L),
+    and 1 with the reason the rows did not merge."""
     try:
         texts = [p.read_bytes().decode("utf-8") for p in (base, ours, theirs)]
         merged = merge_tables(*texts, path)
     except (Refused, OSError, UnicodeDecodeError) as err:
         label = path or str(ours)
         try:
-            subprocess.run(["git", "merge-file", "-q",
+            subprocess.run(["git", "merge-file", "-q", f"--marker-size={marker_size}",
                             "-L", f"{label} (ours)", "-L", f"{label} (ancestor)",
                             "-L", f"{label} (theirs)", str(ours), str(base), str(theirs)],
                            check=False, capture_output=True)
@@ -738,6 +750,20 @@ def selftest() -> int:
                        table(p, ("off_axis p g", "`g` gates y")), SURFACE_TABLE)
     expect("two clauses for one package merge as two rows", got == table(
         p, ("off_axis p f", "`f` gates x"), ("off_axis p g", "`g` gates y")), got)
+    # Red if the text merge a refused merge leaves is not written at the marker size git asked for
+    # (%L): the inner merge of a history's two merge bases asks for markers two longer than the
+    # outer merge's, and its conflicts stay inside the outer region only at that size.
+    with tempfile.TemporaryDirectory(prefix="wz-row-table-") as held:
+        for size in (MARKER_SIZE, MARKER_SIZE + 2):
+            o, x, y = (pathlib.Path(held, name) for name in ("o", "a", "b"))
+            o.write_text(base_m, encoding="utf-8")
+            x.write_text(table(a, ("a:*:0 f", ""), ("b:*:1", "b|hook||"), ("b:*:1 g", "")), encoding="utf-8")
+            y.write_text(table(a, ("a:*:0 f", ""), ("b:*:1", "b|lane|t::|"), ("b:*:1 g", "")),
+                         encoding="utf-8")
+            status, _why = merge_files(o, x, y, LEGS_TABLE, size)
+            got = sorted({len(run) for run in re.findall(r"^(<+|>+) ", x.read_text(encoding="utf-8"), re.M)})
+            expect(f"a refused merge leaves markers of the {size} characters asked for",
+                   status == 1 and got == [size], (status, got))
     replayed = replay(json.loads((ROOT / REPLAY).read_text(encoding="utf-8")))
     for line in replayed.mismatches:
         print(f"row_table selftest: replay {line}")
@@ -758,6 +784,8 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--legs", type=pathlib.Path, metavar="PATH")
     mode.add_argument("--merge", nargs="+", type=pathlib.Path, metavar="PATH",
                       help="the ancestor's, our and their copy, and the table's path")
+    parser.add_argument("--marker-size", type=int, default=MARKER_SIZE, metavar="N",
+                        help="the size of the conflict markers git asks the merge for (%%L)")
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
@@ -766,7 +794,7 @@ def main(argv: list[str]) -> int:
             print("row_table: FAIL --merge takes O A B and the table's path", file=sys.stderr)
             return 1
         path = args.merge[3].as_posix() if len(args.merge) == 4 else None
-        status, why = merge_files(*args.merge[:3], path)
+        status, why = merge_files(*args.merge[:3], path, args.marker_size)
         if why:
             print(f"row_table: FAIL {why}", file=sys.stderr)
         return status

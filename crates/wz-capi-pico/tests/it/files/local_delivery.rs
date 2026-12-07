@@ -70,15 +70,26 @@ use wz_host_test_support::free_port;
 
 /// A session that listens and has no peer: what it delivers, it delivers to itself.
 unsafe fn open_alone() -> z_owned_session_t {
-    open_alone_with(c"on")
+    open_listening(free_port())
 }
 
-/// [`open_alone`], its `local-subscriber` and `local-queryable` policies at `state` where the
-/// build has the policy doors.
+/// [`open_alone`], its `local-subscriber` and `local-queryable` policies at `state`.
+#[cfg(feature = "config-policy")]
 unsafe fn open_alone_with(state: &std::ffi::CStr) -> z_owned_session_t {
+    open_listening_with(free_port(), state)
+}
+
+/// A session that listens on `port`, under the policies of its own delivery.
+unsafe fn open_listening(port: u16) -> z_owned_session_t {
+    open_listening_with(port, c"on")
+}
+
+/// [`open_listening`], its `local-subscriber` and `local-queryable` policies at `state` where
+/// the build has the policy doors.
+unsafe fn open_listening_with(port: u16, state: &std::ffi::CStr) -> z_owned_session_t {
     #[cfg(not(feature = "config-policy"))]
     let _ = state;
-    let endpoint = CString::new(format!("tcp/127.0.0.1:{}", free_port())).unwrap();
+    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     // A session's own put reaches its own subscribers, and its own get its own queryables, only
@@ -111,6 +122,28 @@ unsafe fn open_alone_with(state: &std::ffi::CStr) -> z_owned_session_t {
             z_config_loan_mut(&mut cfg),
             ZEXT_CONFIG_LIMITS_KEY,
             c"MAX_SUBSCRIPTIONS=2,MAX_PUBLISHERS=2,MAX_DECLARED_KEYEXPRS=4".as_ptr()
+        ),
+        Z_OK
+    );
+    let mut session: z_owned_session_t = std::mem::zeroed();
+    assert_eq!(
+        z_open(&mut session, z_config_move(&mut cfg), std::ptr::null()),
+        Z_OK
+    );
+    session
+}
+
+/// A session that dials the listener on `port`: the peer whose declarations the listener counts.
+#[cfg(feature = "multi-thread")]
+unsafe fn open_dialling(port: u16) -> z_owned_session_t {
+    let endpoint = CString::new(format!("tcp/127.0.0.1:{port}")).unwrap();
+    let mut cfg: z_owned_config_t = std::mem::zeroed();
+    assert_eq!(z_config_default(&mut cfg), Z_OK);
+    assert_eq!(
+        zp_config_insert(
+            z_config_loan_mut(&mut cfg),
+            wz_capi_pico::Z_CONFIG_CONNECT_KEY,
+            endpoint.as_ptr()
         ),
         Z_OK
     );
@@ -430,6 +463,84 @@ fn a_publishers_matching_counts_the_sessions_own_subscriber_where_its_destinatio
 
         z_publisher_drop(z_publisher_move(&mut counting));
         z_publisher_drop(z_publisher_move(&mut remote));
+        z_session_drop(z_session_move(&mut session));
+    }
+}
+
+#[cfg(feature = "multi-thread")]
+unsafe extern "C" fn on_matching_into(status: *const z_matching_status_t, ctx: *mut c_void) {
+    (*(ctx as *const Mutex<Vec<bool>>))
+        .lock()
+        .unwrap()
+        .push((*status).matching);
+}
+
+/// A publisher whose destination is its own session alone counts no peer's subscriber, as
+/// zenoh-pico's filter takes a target only from a peer its entity may send to
+/// (`vendor/zenoh-pico/src/net/filtering.c` @
+/// `return ((peer == NULL) && ctx->allow_local) || ((peer != NULL) && ctx->allow_remote);`):
+/// its matching status and its listener answer for the session's own subscribers alone.
+/// CONTROL: a publisher on the same key whose destination is any matches the peer's subscriber,
+/// so its declaration reached the session. Turned red by a filter that counts the peers
+/// whatever its entity's destination.
+#[cfg(feature = "multi-thread")]
+#[test]
+fn a_publisher_for_its_own_session_alone_counts_no_peers_subscriber() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let port = free_port();
+        let mut session = open_listening(port);
+        let mut peer = open_dialling(port);
+        let mut any = declare_publisher(&session, c"demo/local/r", Z_LOCALITY_ANY);
+        let mut own = declare_publisher(&session, c"demo/local/r", Z_LOCALITY_SESSION_LOCAL);
+        let told: &'static Mutex<Vec<bool>> = Box::leak(Box::default());
+        let mut closure: z_owned_closure_matching_status_t = std::mem::zeroed();
+        assert_eq!(
+            z_closure_matching_status(
+                &mut closure,
+                Some(on_matching_into),
+                None,
+                told as *const Mutex<Vec<bool>> as *mut c_void
+            ),
+            Z_OK
+        );
+        assert_eq!(
+            z_publisher_declare_background_matching_listener(
+                z_publisher_loan(&own),
+                z_closure_matching_status_move(&mut closure)
+            ),
+            Z_OK
+        );
+
+        let heard: &'static Seen = Box::leak(Box::default());
+        let mut remote = subscribe(&peer, c"demo/local/r", heard, None);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !matching(&any) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "CONTROL: the peer's subscriber never reached the session"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            !matching(&own),
+            "a publisher for its own session alone counts no peer's subscriber"
+        );
+        assert!(
+            told.lock().unwrap().is_empty(),
+            "and its listener is told of none"
+        );
+
+        let seen: &'static Seen = Box::leak(Box::default());
+        let mut local = subscribe(&session, c"demo/local/r", seen, None);
+        assert!(matching(&own), "the session's own subscriber is its match");
+        assert_eq!(*told.lock().unwrap(), vec![true]);
+
+        z_subscriber_drop(z_subscriber_move(&mut local));
+        z_subscriber_drop(z_subscriber_move(&mut remote));
+        z_publisher_drop(z_publisher_move(&mut any));
+        z_publisher_drop(z_publisher_move(&mut own));
+        z_session_drop(z_session_move(&mut peer));
         z_session_drop(z_session_move(&mut session));
     }
 }

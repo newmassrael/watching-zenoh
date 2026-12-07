@@ -1132,9 +1132,10 @@ concurrent-reads = [
 # that finds no buffer free closes the session. A session takes the Router only where its policy
 # of the same name is on, which a build with the capability admits.
 reassembly-router = ["wz-capi-coop?/reassembly-router", "wz-session-core/carries-reassembly-router"]
-# `config-document`: `zext_config_apply_document`, the door that hands a config the zenoh JSON5 document
-# the zenoh-c ABI reads, so one document states both ABIs' policies. Off by default: zenoh-pico's
-# config is a set of numbered keys and reads no document, and the door links a JSON5 reader a
+# `config-document`: `zext_config_apply_document` and, on a host, `zext_config_apply_file`, the doors
+# that hand a config the zenoh JSON5 document the zenoh-c ABI reads, as text or as a file, so one
+# document states both ABIs' policies, its other members written to the config's keys. Off by
+# default: zenoh-pico's config is a set of numbered keys and reads no document, and the door links a JSON5 reader a
 # build that states its policies through `zext_config_set_policy` and `zext_config_set_profile` does
 # not need. The open resolves the document's statements as it resolves the doors', so it implies
 # `config-policy`. Its `zext/limits` member states the session's limits, which size its arena, so

@@ -219,6 +219,7 @@
 "axis_reachable wz-runtime-posix scout-group-socket" = ""
 "axis_reachable wz-runtime-posix serial" = ""
 "axis_reachable wz-runtime-posix session-slot" = ""
+"axis_reachable wz-runtime-posix stream-socket-buffers" = ""
 "axis_reachable wz-runtime-posix unixpipe" = ""
 "axis_reachable wz-runtime-posix unixsock-stream" = ""
 "axis_reachable wz-runtime-posix vsock" = ""
@@ -374,7 +375,7 @@
 "off_axis wz-capi-coop app-transport" = "`app-transport` gates the `app_link` re-export of the runtime's links over a transport the program supplies, which the pico ABI's `app_transport_doors` opens a session over"
 "off_axis wz-capi-coop auth-pubkey" = "`auth-pubkey` gates `SessionPubKey`, the public-key authentication `CoopConfig::pubkey` runs on each link (an empty enum of the same name without it), which the crate's own `tests::rsa_identity` runs between two sessions of the simulated world"
 "off_axis wz-capi-coop auth-usrpwd" = "`auth-usrpwd` gates `SessionUsrPwd`, the user-password authentication `CoopConfig::usrpwd` runs on each link (an empty enum of the same name without it), which the crate's own `tests::user_password` runs between two sessions of the simulated world"
-"off_axis wz-capi-coop driven-reader" = "`driven-reader` gates `CoopEngine::arm_driven_reader`, `driven_turn` and `end_driven_reader` and the engine's `wz_capi_port::DrivenSession`, the session's read made turn by turn by a driver of the program's executor in place of a read task, which the crate's own `tests::driven_host` runs over loopback and the zenoh-compatible Rust API's cooperative session on a POSIX host is read by"
+"off_axis wz-capi-coop driven-reader" = "`driven-reader` gates `CoopEngine::arm_driven_reader`, `arm_driven_team`, `driven_turn` and `end_driven_reader` and the engine's `wz_capi_port::DrivenSession`, the session's read made turn by turn by a driver of the program's executor in place of a read task, and `drive_read_team`, the process's owners of faces turned by such a driver, which the crate's own `tests::driven_host` runs over loopback and the zenoh-compatible Rust API's cooperative session on a POSIX host is read by"
 "off_axis wz-capi-coop gossip" = "`gossip` gates `GossipAsk`, the policy the session gossips under, which the pico ABI's open resolves from the config's document and hands the engine, and which the crate's own `tests::gossip` and the pico ABI's `coop_gossip_mesh` run between peers that each dial a third"
 "off_axis wz-capi-coop group" = ""
 "off_axis wz-capi-coop group-host" = "`group-host` gates `host_group::HostGroups`, the groups a session joins on the host's own sockets, which `host_group`'s unit tests run and Layer M runs over a real group"
@@ -390,6 +391,7 @@
 "off_axis wz-capi-coop queryable" = "`queryable` gates `CoopEngine::history_queryables`, `share_history_queryables` and the refusal `HistoryShareRefused`, the share of the rows an open kept for the history caches' queryables, which the pico ABI's history-queryables door states and the crate's own `a_history_cache_takes_a_kept_row_and_then_the_common_one` runs"
 "off_axis wz-capi-coop quic" = "`quic` gates `quic`, the host's `quic/` link (`quic_tls`, the TLS of the dial and the listener made from a config's material, and the re-exports of `wz-link-quic`'s host and connection and the runtime's `QuicLinks`), which the pico ABI's `transport-link-quic` builds the session's links from and the module's own `quic::tests` run over loopback sockets"
 "off_axis wz-capi-coop raweth" = "`raweth` gates the `raweth_group` re-export of the runtime's joiner of `reth/` groups, which the pico ABI's `raweth-transport` wraps the host's groups in and the runtime's own `raweth_group` unit tests run"
+"off_axis wz-capi-coop read-team" = "`read-team` gates `name_read_team`, the width a program names for the process's pool of owners of faces, which a build whose stack makes no readiness set takes and names nothing with, and which the crate's own `engine::owners` tests run through the pool's naming (`OwnerPool::name`) and the zenoh-c ABI's `parallel_faces_roundtrip` reads back through `read_team_width`"
 "off_axis wz-capi-coop resource-snapshot" = "`resource-snapshot` gates `CoopEngine::message_reading`, what the receive paths of the session's links and groups counted, which `tests::congestion` and `tests::group` read"
 "off_axis wz-capi-coop router" = "`router` gates `NodeAsk`, what the session's router is made of beside its own role (`gateway/south`, `timestamping/enabled` and the runtime limits), which `open_plan` builds from a document whose role routes and `CoopConfig::node` holds (an empty enum of the same name without it, so the config names the field in either build), which the C ABI crate's `router-node` turns on and the crate's own `tests::router_role` runs between routing sessions of the simulated world"
 "off_axis wz-capi-coop routing-namespace" = "`routing-namespace` gates `SessionNamespace`, the routing namespace `CoopConfig::namespace` opens a session under (an empty enum of the same name without it, so the config names the field in either build), which the crate's own `tests::namespace` runs over the simulated world"
@@ -483,9 +485,10 @@
 # `admin-space` it is off by default; unlike it, upstream has no name for them.
 "off_axis wz-capi-pico clock-source" = ""
 
-# `config-document` gates the door `zext_config_apply_document` of `pub mod config_policy`
+# `config-document` gates the doors `zext_config_apply_document` and, on a host,
+# `zext_config_apply_file` with its bound `ZEXT_CONFIG_FILE_MOST_BYTES`, of `pub mod config_policy`
 # (its two siblings are in every build), declared in `zext.h`; off by default, as
-# zenoh-pico reads no document and the door links a JSON5 reader.
+# zenoh-pico reads no document and the doors link a JSON5 reader.
 "off_axis wz-capi-pico config-document" = ""
 
 # `config-drive` gates wz's own door `zext_config_set_drive`, declared in `zext.h`; off by default,
@@ -1046,6 +1049,7 @@
 "off_axis wz-runtime-posix scout-group-socket" = "`scout-group-socket` gates the socket a scouting window reads the scouting group by (`multicast::bind_scout_group`, `scouting::ScoutMembers::listening_on_group`), a capability the zenoh-pico preset leaves off, which the cooperative engine's `scout` opens and this crate's own tests run"
 "off_axis wz-runtime-posix serial" = "`serial` gates the host's ttys as serial lines (`serial`), which the cooperative engine's serial links open and this crate's own tests run"
 "off_axis wz-runtime-posix session-slot" = ""
+"off_axis wz-runtime-posix stream-socket-buffers" = "`stream-socket-buffers` gates `stream::PosixTcpDial::of_layer` and its Windows twin, the host dial that gives each `tcp/` socket its link kind's buffers beneath its endpoint's own, which the cooperative engine's `tcp/` and `tls/` links open and this crate's own tests run"
 "off_axis wz-runtime-posix unixpipe" = "`unixpipe` gates the host's named FIFOs (`unixpipe`), which the cooperative engine's unixpipe links open and this crate's own tests run"
 "off_axis wz-runtime-posix unixsock-stream" = "`unixsock-stream` gates the host's Unix-domain stream sockets (`unixsock`), which the cooperative engine's unixsock-stream links open and this crate's own tests run"
 "off_axis wz-runtime-posix vsock" = "`vsock` gates the host's vsock sockets (`vsock`), which the cooperative engine's vsock links open on Linux and this crate's own tests run"
