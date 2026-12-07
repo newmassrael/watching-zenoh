@@ -739,16 +739,26 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
             r#"{"ident": {"app": 1, "msg": 2}, "cell": {"kind": 5}, "counter": 4, "@address": 1}"#;
         let (rc, text) = sender(PROFILE, stated, None).err().expect("refused");
         assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
-        assert!(text.starts_with("values"), "{text}");
+        assert_eq!(
+            text,
+            "values: /counter: the sender keeps the counter field `counter`, so the values must \
+             not state it"
+        );
         let (rc, text) = sender("{", &values_text(ADDRESS_A), None)
             .err()
             .expect("refused");
         assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
-        assert!(text.starts_with("profile"), "{text}");
+        assert_eq!(
+            text,
+            "profile: not JSON at byte 1: expected } closing an object"
+        );
         let no_address = r#"{"ident": {"app": 1, "msg": 2}, "cell": {"kind": 5}}"#;
         let (rc, text) = sender(PROFILE, no_address, None).err().expect("refused");
         assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
-        assert!(text.contains("@address"), "{text}");
+        assert_eq!(
+            text,
+            "values: no `@address` is stated, and the part `sender` of `cell` is derived from it"
+        );
         let mut bad: zext_e2e_sender_options_t = std::mem::zeroed();
         bad.struct_size = core::mem::size_of::<zext_e2e_sender_options_t>();
         zext_e2e_sender_options_default(&mut bad);
@@ -775,7 +785,7 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
         // A stream the sender does not have.
         let (rc, _, _, text) = protect(&tx, 1, b"abc", 64);
         assert_eq!(rc, Z_EINVAL);
-        assert!(text.contains("stream 1"), "{text}");
+        assert_eq!(text, "stream 1 is not one of the sender's 1 streams");
         // A counter the two-byte field cannot hold.
         assert_eq!(
             zext_e2e_sender_set_next(zext_e2e_sender_loan_mut(&mut tx), 0, 0x1_0000),
@@ -789,7 +799,11 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
         assert_eq!(protect(&tx, 0, b"abc", 64).0, Z_OK);
         let (rc, _, _, text) = protect(&tx, 0, b"abc", 64);
         assert_eq!(rc, Z_EINVAL);
-        assert!(text.contains("largest counter value"), "{text}");
+        assert_eq!(
+            text,
+            "stream 0 has sent its largest counter value, 65535, and this sender does not wrap: \
+             no frame is built"
+        );
         assert!(!zext_e2e_sender_get_next(
             zext_e2e_sender_loan(&tx),
             0,
@@ -821,7 +835,10 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
             .err()
             .expect("refused");
         assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
-        assert!(text.contains("max_gap"), "{text}");
+        assert_eq!(
+            text,
+            "max_gap is 1 to 65535 under this profile, this one is 65536"
+        );
         let (rc, _) = receiver(Some(&values_text(ADDRESS_A)), &indexed(0))
             .err()
             .expect("refused");
@@ -831,7 +848,7 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
             rc, Z_ERR_CONFIG_INVALID_VALUE,
             "the profile judges an identifier"
         );
-        assert!(text.starts_with("expected"), "{text}");
+        assert_eq!(text, "expected: no value for the field `ident`");
         let mut unknown = indexed(1);
         unknown.keying = 9;
         assert_eq!(receiver(None, &unknown).err().map(|e| e.0), Some(Z_EINVAL));
@@ -907,7 +924,14 @@ fn a_receiver_keyed_by_sender_keeps_a_slot_per_sender_and_counts_the_rest() {
             .err()
             .expect("refused");
         assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
-        assert!(text.contains("sender slots"), "{text}");
+        assert_eq!(
+            text,
+            format!(
+                "{} sender slots asked for, and the build allows at most {}",
+                wz_session_core::caps::E2E_SENDER_SLOTS + 1,
+                wz_session_core::caps::E2E_SENDER_SLOTS
+            )
+        );
 
         zext_e2e_sender_drop(zext_e2e_sender_move(&mut a));
         zext_e2e_sender_drop(zext_e2e_sender_move(&mut b));
