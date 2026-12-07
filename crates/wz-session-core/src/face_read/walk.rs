@@ -168,6 +168,22 @@ impl<R: FaceRx, B> FaceRead<R, B> {
         walk_rx(&mut self.rx, &mut self.taken, input, now_ms, hand)
     }
 
+    /// Walk on through what the link holds at `now_ms`, each record handed to `hand` before the
+    /// next is read, with nothing served around or between its units: the walk of a receive whose
+    /// session is served before and after it (a group's step's reads, `GroupStep::reads`). Its run
+    /// is [`Self::walk`]'s: every whole unit the link holds where it is established, one unit
+    /// where it is in its handshake, none past a hand that reads no further. Each unit is taken
+    /// at one place, so the receive the take reaches is inlined once.
+    pub fn walk_on<H: EventSink>(&mut self, now_ms: u64, hand: &mut H) {
+        let settled = self.rx.established();
+        while self.rx.take_held(now_ms, hand) {
+            self.taken = self.taken.wrapping_add(1);
+            if !(settled && self.rx.holds_whole_unit() && hand.reads_on()) {
+                break;
+            }
+        }
+    }
+
     /// [`Self::walk`] with the hand `hand` makes of what is owned beside the receive: `None`,
     /// with nothing walked, where it makes none.
     pub fn walk_beside<'s, H: EventSink>(
@@ -998,6 +1014,47 @@ mod tests {
         assert_eq!((rx.reads, rx.left), (2, 994));
         assert!(rx.holds_input(), "the rest is held for the next walk");
         assert_eq!(hand.handed, 6, "each unit handed once");
+    }
+
+    /// A walk on takes what a resumed walk takes and serves nothing, not even where it took
+    /// nothing. The CONTROL is the resumed walk of an empty link, which serves. Turned red by a
+    /// walk on that serves (`FaceRead::walk_on` as `walk`), stops after its first unit on an
+    /// established link, reads past a link's handshake or past a closed hand.
+    #[test]
+    fn a_walk_on_takes_the_run_and_serves_nothing() {
+        let mut rx = Rx::holding(3, true);
+        let mut hand = Hand::default();
+        let mut read = FaceRead::over(&mut rx);
+        read.walk_on(0, &mut hand);
+        assert_eq!(read.taken(), 3);
+        assert_eq!((hand.handed, rx.served), (3, 0), "each unit, no serve");
+
+        let mut rx = Rx::holding(3, false);
+        let mut read = FaceRead::over(&mut rx);
+        read.walk_on(0, &mut Hand::default());
+        assert_eq!(read.taken(), 1, "one unit of a link in its handshake");
+
+        let mut rx = Rx::holding(3, true);
+        let mut closed = Hand {
+            closed: true,
+            ..Hand::default()
+        };
+        let mut read = FaceRead::over(&mut rx);
+        read.walk_on(0, &mut closed);
+        assert_eq!(read.taken(), 1, "none past a closed hand");
+
+        let mut rx = Rx::holding(0, true);
+        let mut hand = Hand::default();
+        assert_eq!(
+            FaceRead::over(&mut rx).walk(ReadInput::Resume, 0, &mut hand),
+            Walked::Done
+        );
+        assert_eq!(
+            rx.served, 1,
+            "CONTROL: the resumed walk serves an empty link"
+        );
+        FaceRead::over(&mut rx).walk_on(0, &mut hand);
+        assert_eq!(rx.served, 1, "the walk on serves nothing");
     }
 
     /// Turned red by a run that reads on past a unit whose hand closed its session.
