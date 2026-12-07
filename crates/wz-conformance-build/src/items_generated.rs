@@ -61,6 +61,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("admin-space", &["core", "pico"]),
     ("local-subscriber", &["core", "pico", "c"]),
     ("local-queryable", &["core", "pico", "c"]),
+    ("locality-options-sub", &["core", "pico"]),
+    ("locality-options-query", &["core", "pico"]),
     ("multi-thread", &["core", "pico"]),
     ("session-step", &["core", "pico"]),
     ("config-drive", &["core", "pico"]),

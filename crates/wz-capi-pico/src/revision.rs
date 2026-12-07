@@ -76,8 +76,8 @@ include!("revision_generated.rs");
 pub const LAYOUT_SWITCHES: [(&str, bool); 5] = [
     ("multi_thread", cfg!(feature = "multi-thread")),
     ("unstable_api", cfg!(feature = "unstable-api")),
-    ("local_subscriber", cfg!(feature = "local-subscriber")),
-    ("local_queryable", cfg!(feature = "local-queryable")),
+    ("local_subscriber", cfg!(feature = "locality-options-sub")),
+    ("local_queryable", cfg!(feature = "locality-options-query")),
     ("admin_space", cfg!(feature = "admin-space")),
 ];
 

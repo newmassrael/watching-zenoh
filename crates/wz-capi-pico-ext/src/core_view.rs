@@ -544,7 +544,7 @@ pub mod get {
         pub congestion_control: core::ffi::c_int,
         pub priority: core::ffi::c_int,
         pub is_express: bool,
-        #[cfg(feature = "local-queryable")]
+        #[cfg(feature = "locality-options-query")]
         pub allowed_destination: core::ffi::c_int,
         pub target: core::ffi::c_int,
         pub timeout_ms: u64,
