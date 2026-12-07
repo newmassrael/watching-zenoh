@@ -107,6 +107,14 @@ engine-coop = [
     # session holds a link to is told the nodes it knows, and a node it is told of is dialled where
     # its policy's autoconnect names the node's role.
     "wz-capi-coop/gossip",
+    # The interceptors of a session's links, as upstream's default build runs them: the access
+    # control (`access_control`), the downsampling (`downsampling`), the size limit
+    # (`low_pass_filter`) and the QoS overwrite (`qos/network`), each link's egress judged in its
+    # own gate and each face's ingress by the session's rules.
+    "wz-capi-coop/interceptors",
+    "wz-capi-coop/access-downsampling",
+    "wz-capi-coop/access-quota",
+    "wz-capi-coop/access-qos-overwrite",
     # `zenoh::scout` (`scout-survey`, which this implies), and a peer's answer to the Scouts of
     # its group, as upstream's node answers under `scouting/multicast/listen`.
     "wz-capi-coop/scout-answer",
