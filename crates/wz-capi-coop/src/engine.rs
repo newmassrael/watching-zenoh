@@ -19703,10 +19703,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // A row the run still marks owned went to no owner that took it: the seat's again.
         #[cfg(wz_owners)]
-        {
-            drop(sets);
-            self.back_unowned(stopped);
-        }
+        self.back_unowned(stopped);
         Ok(())
     }
 
