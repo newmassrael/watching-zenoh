@@ -43,8 +43,9 @@
 #define DATA_KEY "example/profiles/data"
 #define ASK_KEY "example/profiles/ask"
 
-/* Only the zext member of a document is read: the rest of a zenoh-c program's configuration may sit
- * beside it in the same document, and the mode and locators here are the config's own keys. */
+/* The documents state the zext member alone: a document's mode and endpoints would be written to the
+ * config's keys (zext_config_apply_document), and the mode and locators of this exchange are the ones
+ * each config is given by zp_config_insert. */
 #define DOC_STANDARD "{ zext: { profile: \"standard\" } }"
 #define DOC_OPT_IN "{ zext: { profile: \"standard\", policies: { \"entity-timestamp-opt-in\": \"on\" } } }"
 

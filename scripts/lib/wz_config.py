@@ -278,9 +278,11 @@ RUST_LIMIT_BINDINGS = ROOT / "crates" / "wz-session-core" / "src" / "caps_bindin
 # The crates below the session core that size storage of their own by a limit (`crate` of a
 # `[[limit]]`), each reading it from a module generated into it, as the session core reads every
 # limit from `RUST_LIMITS`: the module, and the crate's feature a zenoh preset's build turns on
-# through the session core's `limits-zenoh`.
+# through the session core's `limits-zenoh`, or None for a crate the session core does not reach,
+# whose limits no zenoh preset states.
 LIMIT_CRATES = {
     "wz-host-sync": (ROOT / "crates" / "wz-host-sync" / "src" / "limits_generated.rs", "limits-zenoh"),
+    "wz-quic": (ROOT / "crates" / "wz-quic" / "src" / "limits_generated.rs", None),
 }
 # The limits a stage after the build may decide, as types and snapshots (`crate::limits`).
 RUST_LIMIT_SNAPSHOTS = ROOT / "crates" / "wz-session-core" / "src" / "limits_generated.rs"
@@ -2198,6 +2200,11 @@ def validate_limit_crates(data: dict) -> list[str]:
         where = f"limit `{lim.get('id', '?')}`"
         if lim["crate"] not in LIMIT_CRATES:
             out.append(f"{where}: `crate` is {lim['crate']!r}, not one of {sorted(LIMIT_CRATES)}")
+        elif LIMIT_CRATES[lim["crate"]][1] is None and (
+                "zenoh_preset" in lim
+                or isinstance(lim.get("upstream"), dict) and "zenoh_build" in lim["upstream"]):
+            out.append(f"{where}: {lim['crate']} has no feature a zenoh preset's build turns on, "
+                       f"so the limit's zenoh value would be read nowhere")
         if lim.get("storage") != "capacity" or "read" in lim or "read_by" in lim:
             out.append(f"{where}: a limit a crate below the session core reads is a capacity of "
                        f"the build, read from no snapshot")
@@ -10112,6 +10119,14 @@ Close early.
     expect("a limit read by a crate the declaration does not know is refused",
            limit_refused(below.replace('crate = "wz-host-sync"', 'crate = "wz-other"'),
                          "`crate` is 'wz-other'"))
+    beside = held.replace(none_block, 'crate = "wz-quic"\n' + none_block)
+    expect("a limit of a crate with no zenoh feature validates, read at the declared default",
+           validate_decl(read_decl_toml(beside)) == []
+           and 'limit(option_env!("WZ_LIMIT_MAX_A"), 4)'
+           in emit_rust_crate_limits({"limits": read_decl_toml(beside)["limit"]}, "wz-quic"))
+    expect("a limit of a crate with no zenoh feature that states a zenoh preset is refused",
+           limit_refused(below.replace('crate = "wz-host-sync"', 'crate = "wz-quic"'),
+                         "wz-quic has no feature a zenoh preset's build turns on"))
     expect("a limit a crate below the session core reads is a capacity, read from no snapshot",
            limit_refused(SAMPLE.replace(none_block, 'crate = "wz-host-sync"\n' + none_block),
                          "a capacity of the build, read from no snapshot"))
@@ -10122,7 +10137,7 @@ Close early.
            "reads a limit, and a build that is no zenoh preset's does not",
            all((crate, feature) in reached_features("wz-capi-c", ["os-host"])
                and (crate, feature) not in reached_features("wz-capi-c", ["default"])
-               for crate, (_, feature) in LIMIT_CRATES.items()))
+               for crate, (_, feature) in LIMIT_CRATES.items() if feature is not None))
     expect("no pico image of the size lane builds the core for a zenoh preset",
            size_lane_zenoh_limits_findings() == [])
     coop_core = workspace_dependencies("wz-capi-coop").get(SESSION_CORE)

@@ -993,7 +993,8 @@ fn run() -> i32 {
     // Every IPv4 interface; a dial to an IPv6 locator binds the unspecified IPv6 address.
     let every = core::net::IpAddr::V4(core::net::Ipv4Addr::UNSPECIFIED);
     #[cfg(not(feature = "tls"))]
-    let stack = Stack::new(every, &NODE.rx, &NODE.tx, PosixTcpDial).with_idle_wait_ms(IDLE_WAIT_MS);
+    let stack = Stack::new(every, &NODE.rx, &NODE.tx, PosixTcpDial::DEFAULT)
+        .with_idle_wait_ms(IDLE_WAIT_MS);
     #[cfg(feature = "tls")]
     let stack = tls::stack(every, &NODE.rx, &NODE.tx, &TLS_RINGS, channel_identity)
         .with_idle_wait_ms(IDLE_WAIT_MS);

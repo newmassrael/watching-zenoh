@@ -1104,6 +1104,11 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// is.
     #[cfg(feature = "alloc")]
     chain_sender: R::Word,
+    /// Whether a message that may be dropped is dropped where its link has no room, as zenoh's
+    /// queue drops it, or sent as one that may not be ([`SessionLinkActions::set_drops_for_room`]):
+    /// written and read as `room_once` is.
+    #[cfg(feature = "alloc")]
+    drops_for_room: R::Flag,
     /// The last answer this session sent in its establishment (the acceptor's InitAck, the
     /// initiator's OpenSyn), as the bytes that went out, for `handshake-stray-message =
     /// ignore-and-replay` to send again when the peer repeats the step it answers. The bytes and
@@ -4495,6 +4500,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 room_refused: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 #[cfg(feature = "alloc")]
                 chain_sender: <R::Word as crate::runtime_cell::WordCell>::new(0),
+                #[cfg(feature = "alloc")]
+                drops_for_room: <R::Flag as crate::runtime_cell::FlagCell>::new(true),
                 #[cfg(wz_held_answer)]
                 held_answer: core::array::from_fn(|_| R::new_mutex(HeldAnswer::default())),
                 clock: clock,
@@ -6827,6 +6834,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn set_chain_sender(&self, sender: u64) -> u64 {
         let before = crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed);
         crate::runtime_cell::WordCell::store(&self.chain_sender, sender, Ordering::Relaxed);
+        before
+    }
+
+    /// Have a message of this session that may be dropped be dropped where its link has no room,
+    /// as zenoh's queue drops it (`true`, as a session starts), or sent as one that may not be
+    /// (`false`): refused for want of room where its sender asks once ([`RoomAsk::Tries`]), and
+    /// its chain kept for its sender ([`Self::set_chain_sender`]) rather than cut. A session that
+    /// answers its caller every send it did not make, as zenoh-pico's put does, drops none. The
+    /// one set before is answered.
+    #[cfg(feature = "alloc")]
+    pub fn set_drops_for_room(&self, drops: bool) -> bool {
+        let before = crate::runtime_cell::FlagCell::load(&self.drops_for_room, Ordering::Relaxed);
+        crate::runtime_cell::FlagCell::store(&self.drops_for_room, drops, Ordering::Relaxed);
         before
     }
 
@@ -11172,13 +11192,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let covered = stage == DispatchStage::ReservedChain;
         #[cfg(not(all(feature = "alloc", feature = "codec-push")))]
         let covered = false;
-        // R2923 — zenoh's `is_droppable`, read as a group's send reads it.
+        // R2923 — zenoh's `is_droppable`, read as a group's send reads it, where the session drops
+        // for room (`Self::set_drops_for_room`).
         let droppable = crate::transport_tx::Outbound {
             conduit,
             qos,
             size: worst_case_payload,
         }
         .droppable();
+        #[cfg(feature = "alloc")]
+        let droppable = droppable
+            && crate::runtime_cell::FlagCell::load(&self.drops_for_room, Ordering::Relaxed);
         // R311y215 (transport-qos) — the EFFECTIVE Frame priority: the caller's
         // message priority when this session negotiated QoS, else forced to
         // DEFAULT (a non-QoS session has one PRIORITY conduit and writes no
@@ -12918,6 +12942,35 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 Some(driver) => driver.try_reserve_rooms_for(reliability, priority, frames),
                 None => Some(crate::link::RoomPermit::trivial()),
             }))
+    }
+
+    /// `msg` as the link's egress gate leaves it, asked as `ask` says, with the express flag and
+    /// the band it then leaves with, for a sender that asks the link for room before it sends
+    /// (`Self::try_reserve_wire_frames`): the send under that room asks the gate nothing
+    /// ([`Self::send_network_message_reserved_chain`]), so the room is asked for the message as
+    /// the gate leaves it and on the band the gate names. `None` where the gate refuses it, or the
+    /// refusal its sender is told; the message as it came where the build has no gate or the link
+    /// none installed.
+    #[cfg(feature = "codec-push")]
+    #[cfg(feature = "alloc")]
+    pub fn egress_judged_for_room(
+        &self,
+        msg: crate::network_message::NetworkMessage,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+        ask: EgressAsk,
+    ) -> Result<Option<(crate::network_message::NetworkMessage, bool, Priority)>, SendWireError>
+    {
+        #[cfg(wz_egress_gate)]
+        {
+            self.egress_judged_message(msg, reliable, express, priority, ask)
+        }
+        #[cfg(not(wz_egress_gate))]
+        {
+            let _ = (reliable, ask);
+            Ok(Some((msg, express, priority)))
+        }
     }
 
     /// [`Self::send_network_message_reserved`] for a sender whose `room` covers every frame the

@@ -1736,30 +1736,30 @@ fn entity_interests(lines: &[String]) -> Vec<(String, u8)> {
 /// bar the two things named below, each of which is asserted to be exactly as
 /// large as it is claimed to be.
 ///
-/// ## Two divergences, both upstream's, both wz doing LESS
+/// ## Two divergences, decided in section 7 of `docs/upstream-parity.md`
 ///
-/// Neither is reproduced, on the same ground: a program cannot observe either,
-/// and reproducing them would copy a defect rather than a behaviour.
+/// Neither is reproduced: each is pico's filter keeping what its entity no
+/// longer needs or never counted.
 ///
-/// 1. **A Query nothing answers is not sent.** A pico peer creates a write
-///    filter through `_z_interest_replay_declare`, which replays every
-///    declaration the session already holds against the new filter WITHOUT
-///    regard to kind, so a subscriber the peer declared opens a QUERIER's
-///    filter (`vendor/zenoh-pico/src/session/interest.c` @
+/// 1. **A Query nothing answers is not sent.** A pico filter is opened by the
+///    declarations the session already holds, replayed WITHOUT regard to kind
+///    (`vendor/zenoh-pico/src/session/interest.c` @
 ///    `msg.type = _Z_INTEREST_MSG_TYPE_DECL_SUBSCRIBER;` beside
 ///    `_z_write_filter_callback`, which handles subscriber and queryable
-///    declarations in one arm). The replay is kind-blind only for a peer: a
-///    client's interest is AGGREGATE, and an aggregate replay matches on key
-///    equality instead of intersection. wz opens a querier's filter on
-///    queryables only, as zenoh does, so the first querier's Query — whose key
-///    intersects a peer's subscriber and no queryable — stays unsent. The
-///    querier is answered `Z_OK` with no reply either way.
+///    declarations in one arm), so a subscriber the peer declared opens a
+///    QUERIER's filter. The replay is kind-blind in every mode: a peer's matches
+///    a key that meets the querier's, a client's aggregate one the querier's
+///    key exactly. wz opens a querier's filter on queryables only, as zenoh
+///    does, so the first querier's Query (whose key meets a peer's subscriber
+///    and no queryable) stays unsent, and `z_querier_get_matching_status`,
+///    which pico answers from the filter, reports no match. The get is answered
+///    `Z_OK` with no reply either way.
 /// 2. **A peer's entity interests are retracted.** A pico peer that asked never
 ///    sends `Interest(Final)` for a publisher's or querier's interest
 ///    (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_remove_interest`, which
 ///    sends it for a client or multicast only), so a router keeps them until the
-///    session closes. wz retracts them. Only a router is asked, so the
-///    divergence is measured only where one exists.
+///    session closes. wz retracts them, as zenoh does in every mode. Only a
+///    router is asked, so the divergence is measured only where one exists.
 fn assert_a_peer_puts_the_same_wire_as_the_real_pico(topology: Topology) {
     let Arms { wz, reference, .. } = record_both_arms(topology, Program::Entities);
     let show = || {
@@ -2066,9 +2066,8 @@ fn assert_an_advanced_publisher_puts_the_same_wire_as_the_real_pico(
     // (`vendor/zenoh-pico/src/net/primitives.c` @ `// Build the declare message to
     // send on the wire (only needed in client mode or multicast transport)` in
     // `_z_remove_interest`), so the router keeps them until the session closes,
-    // where wz retracts them. The entity legs above pin it the same way and for
-    // the same reason: a leak no program can see, and one not worth copying. The
-    // count is what is pinned — one retraction per Interest asked — so a
+    // where wz retracts them, as zenoh does (section 7 of docs/upstream-parity.md).
+    // The entity legs above pin it the same way. The count is what is pinned — one retraction per Interest asked — so a
     // retraction that goes missing, or one too many, is still a finding.
     let observed: Vec<String> = match topology {
         Topology::PeerToRouter => {

@@ -471,6 +471,8 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-accept-pending-close",
             "carries-tls-material-at-link",
             "carries-tls-empty-roots-refused",
+            "carries-concurrent-reads",
+            "carries-reassembly-router",
         )
     },
     "wz-runtime-tokio": {

@@ -519,7 +519,7 @@ pub(crate) unsafe fn declare_querier_stated(
                     suffix: Some(ke.as_str()),
                     aggregate: false,
                 }),
-                base.allowed_destination.allows_local(),
+                base.allowed_destination,
                 None,
             );
             match asked {

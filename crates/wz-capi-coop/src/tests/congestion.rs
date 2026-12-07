@@ -1134,9 +1134,10 @@ mod stalled_link {
     }
 
     /// A publish that states a bounded retry (policy `publisher-admission-retry`), carried out
-    /// where each face's legs are sent apart (`CoopEngine::retry_on_faces`): offered to the
-    /// faces without a wait for room, and again after a pause to those that had none.
-    #[cfg(all(feature = "admission-retry", wz_face_places))]
+    /// where each face's legs are sent apart (`CoopEngine::retry_on_faces`) and where every face
+    /// is sent under the session's lock (`CoopEngine::retry_on_links`): offered to the faces
+    /// without a wait for room, and again after a pause to those that had none.
+    #[cfg(all(feature = "admission-retry", feature = "listen"))]
     mod retried {
         use std::sync::atomic::Ordering;
 
@@ -1245,7 +1246,7 @@ mod stalled_link {
         /// A retried publish on a link with room is taken on its first pass: it pauses for
         /// nothing, succeeds and reaches the peer once. Turned red by a pass counted as no room
         /// where the link took the frame (`LinkLeg::offer_to`), or a retry that pauses after a
-        /// face took it (`RetryPasses::after_pass`).
+        /// pass in which no face lacked room (`RetryPasses::after_pass`).
         #[test]
         fn a_retried_publish_with_room_is_taken_on_its_first_pass() {
             each_seed(|seed| {
@@ -1305,6 +1306,66 @@ mod stalled_link {
                     usize::from(RETRY.attempts),
                     "a pause for each further pass"
                 );
+                assert!(
+                    !SessionDrive::is_closed(&*publisher),
+                    "a retried publish closed the session"
+                );
+            });
+        }
+
+        /// The puts [`a_retried_publish_offers_again_only_the_face_that_had_no_room`] makes, one
+        /// payload each.
+        static FILLS: [&[u8]; FILL_AT_MOST] = [b"fill-0", b"fill-1", b"fill-2", b"fill-3"];
+
+        /// A retried publish on two faces, the link of one taking nothing more, is carried out on
+        /// each face apart, as upstream's router sends each face its own push and judges a face's
+        /// congestion on that face's queue alone (`zenoh/src/net/routing/dispatcher/pubsub.rs` @
+        /// `if dst_face.primitives.send_push(msg, reliability) {`): the face with room takes the
+        /// put on the first pass and is offered it no more, and the full face is offered it again on
+        /// each further pass the retry states. The full link takes the first frame or owes it, so
+        /// the puts are made until one pauses ([`FILL_AT_MOST`]). Turned red by a face that took
+        /// the put ending the other face's retry (`RetryPasses::after_pass`), which pauses for
+        /// none, or by a further pass offered to the face that took it, which hears it twice.
+        #[test]
+        fn a_retried_publish_offers_again_only_the_face_that_had_no_room() {
+            use super::SECOND_AT;
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let _full = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+                let free = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
+                let publisher = publisher(&sim, PublisherAdmissionRetry::On);
+                publisher
+                    .attach_face(&format!("tcp/{SECOND_AT}"))
+                    .expect("the second stand-in is dialled");
+                sim.steps_until(&publisher, 0, "both faces to be up", || {
+                    publisher.faces_up() == 2
+                });
+                sim.rest(&publisher);
+                sim.withhold_room(STAND_IN_AT);
+                let mut paused = Vec::new();
+                for payload in FILLS {
+                    let (answer, pauses) = put(&publisher, payload);
+                    assert!(answer.is_ok(), "a retried publish failed: {answer:?}");
+                    paused.push(pauses);
+                    if pauses > 0 {
+                        break;
+                    }
+                }
+                assert_eq!(
+                    paused.last(),
+                    Some(&usize::from(RETRY.attempts)),
+                    "the full face is offered the put on each further pass: {paused:?}"
+                );
+                sim.turn();
+                for payload in &FILLS[..paused.len()] {
+                    let heard = free.seen(|seen| {
+                        seen.samples
+                            .iter()
+                            .filter(|(_, heard)| heard.as_slice() == *payload)
+                            .count()
+                    });
+                    assert_eq!(heard, 1, "the face with room heard {payload:?} once");
+                }
                 assert!(
                     !SessionDrive::is_closed(&*publisher),
                     "a retried publish closed the session"
@@ -1497,6 +1558,90 @@ mod stalled_link {
                         )),
                         0
                     )
+                );
+            });
+        }
+    }
+
+    /// A publish of the all-or-none form (policy `multi-route-atomic-tx`), in whichever form the
+    /// build's locks take (`CoopEngine::atomic_on_faces`, `CoopEngine::atomic_on_links`): its
+    /// faces are asked for room without a wait, and a face short of it sends the publish to none.
+    #[cfg(wz_atomic_tx)]
+    mod all_or_none {
+        use wz_capi_port::{SessionDrive, WireKey};
+        use wz_session_core::policy::MultiRouteAtomicTx;
+        use wz_session_core::qos::CongestionControl;
+
+        use super::super::super::sim::{each_seed, IpEngine, Sim, SESSION_HOST, STAND_IN_AT};
+        use super::super::super::{config_zid, CatchAll, ROUTER_ZID};
+        use super::{publish, stalling, zenohs, FILL_AT_MOST};
+        use crate::{CoopConfig, EngineHold, OpenKeyIds};
+
+        /// A client publisher dialling the stand-in at [`STAND_IN_AT`], whose session's
+        /// `multi-route-atomic-tx` is on and whose blocking publish that finds no room closes the
+        /// session (`stalling`).
+        fn publisher(sim: &Sim) -> EngineHold<IpEngine> {
+            let config = CoopConfig {
+                zid: config_zid(0xb9),
+                tx_queue: stalling(zenohs()),
+                endpoints: vec![format!("tcp/{STAND_IN_AT}")],
+                ..sim.config()
+            };
+            let mut policy = crate::engine::resolve_policy(&config);
+            policy
+                .select_multi_route_atomic_tx(MultiRouteAtomicTx::On)
+                .expect("the test build's domain holds every value");
+            let publisher = sim
+                .open_ip_keyed(SESSION_HOST, config, policy, OpenKeyIds::none())
+                .expect("the session opens");
+            sim.rest(&publisher);
+            publisher
+        }
+
+        /// All-or-none publishes on a link that takes nothing more each answer at once, with
+        /// success and the session open: the stream takes the first frame or owes it, and each
+        /// publish after it finds its one face short of room and is sent to none, where a blocking
+        /// publish that states nothing waits out its bound and closes the session (CONTROL: the
+        /// blocking publishes after them do). Turned red by a publish of the form sent as a
+        /// blocking one is (`CoopEngine::put_leg` not passing it to
+        /// `CoopEngine::atomic_on_links`), which waits for the room and closes the session.
+        #[test]
+        fn an_all_or_none_publish_on_a_full_link_waits_for_no_room_and_keeps_the_session() {
+            let atomic = publish(CongestionControl::Block).with_atomic_tx();
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let _peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+                let publisher = publisher(&sim);
+                sim.withhold_room(STAND_IN_AT);
+                for _ in 0..=FILL_AT_MOST {
+                    assert_eq!(
+                        publisher.publish_on_wire_all(
+                            "demo/atomic",
+                            &WireKey::literal(),
+                            b"all-or-none",
+                            &atomic
+                        ),
+                        Ok(0)
+                    );
+                    assert!(
+                        !SessionDrive::is_closed(&*publisher),
+                        "an all-or-none publish closed the session"
+                    );
+                }
+                for _ in 0..FILL_AT_MOST {
+                    if SessionDrive::is_closed(&*publisher) {
+                        break;
+                    }
+                    let _ = publisher.publish_on_wire_all(
+                        "demo/atomic",
+                        &WireKey::literal(),
+                        b"blocking",
+                        &publish(CongestionControl::Block),
+                    );
+                }
+                sim.steps_until_closed(
+                    &publisher,
+                    "CONTROL: a blocking publish on the full link to close the session",
                 );
             });
         }
@@ -1695,13 +1840,15 @@ mod stalled_link {
         });
     }
 
-    /// A declaration the session writes by a plan, made on another thread while a blocking publish
-    /// waits for room on the same face, stands back as one with no room (its leg steps aside and
-    /// passes the face's turn on) and does not take the waiting publish's room: once the publish
+    /// A declaration made on another thread while a blocking publish waits for room on the same
+    /// face stands back as one with no room (a plan's leg steps aside and passes the face's turn
+    /// on; in the one-lock form the operation stands in the face's line before it takes the
+    /// session's lock) and does not take the waiting publish's room: once the publish
     /// is written and the link has room again the declaration is written within its own wait, the
     /// peer hears the publish, and the line is empty after them. CONTROL: the waiting publish is
-    /// heard with no declaration beside it. Turned red by a plan's leg that writes over a waiting
-    /// send (the publish unheard), or a plan and a put that wait on each other (the declaration
+    /// heard with no declaration beside it. Turned red by a plan's leg, or an operation of the
+    /// one-lock form (`CoopEngine::behind_waiting_sends`), that writes over a waiting send (the
+    /// publish unheard), or a declaration and a put that wait on each other (the declaration
     /// never returns).
     #[test]
     fn a_plan_and_a_blocking_publish_on_one_face_both_end() {
@@ -2126,7 +2273,11 @@ mod stalled_link {
                     suffix: Some(key),
                     aggregate: false,
                 }),
-                count_local,
+                if count_local {
+                    Locality::Any
+                } else {
+                    Locality::Remote
+                },
                 None,
             )
             .expect("a session with ids left declares")

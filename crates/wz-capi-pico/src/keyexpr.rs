@@ -3876,7 +3876,7 @@ mod arena_key_tests {
             held,
             plane: wz_capi_port::FilterPlane::Subscribers,
             interest: wz_capi_port::InterestRule::WhileRouterPeer,
-            count_local: false,
+            destination: wz_session_core::locality::Locality::Remote,
             schema: None,
             links: wz_session_core::link_restriction::LinkRestriction::Any,
             node: None,

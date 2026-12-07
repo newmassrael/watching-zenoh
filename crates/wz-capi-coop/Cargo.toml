@@ -228,10 +228,13 @@ driven-reader = ["threads"]
 # (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `z_result_t _zp_unicast_read(`, which reads
 # the transport's buffer under no lock), the session has one reader: the read task for its whole
 # run, or one program read at a time, and a read beside it finds the reader's seat taken and reads
-# nothing (`ReaderSeat`). The pico ABI's capability of the same name (deploy/wz-config.toml) turns
-# it on, which the zenoh-pico preset leaves off. Only a build with a
-# read task beside the program's calls reads from two threads, so it asks for `threads`.
-concurrent-reads = ["threads"]
+# nothing (`ReaderSeat`). The feature puts `on` in the domain of the session's policy of the same
+# name (`wz-session-core`'s `carries-concurrent-reads`), and only a session whose policy is on
+# reads beside another read of the program's or beside the read task; one whose policy is off keeps
+# one reader as above, the read task's threads being one reader. The pico ABI's capability of the
+# same name (deploy/wz-config.toml) carries it, which the zenoh-pico preset leaves off. Only a build
+# with a read task beside the program's calls reads from two threads, so it asks for `threads`.
+concurrent-reads = ["threads", "wz-session-core/carries-concurrent-reads"]
 # `reassembly-router`: a link's fragmented messages rejoin in its face's reassembly Router (a pool of
 # chains the session's faces share, a quota of chains a face, a deadline a chain, a reliable first
 # fragment left unread while no chain buffer is free), lent to the link's receive for each step.
@@ -239,9 +242,12 @@ concurrent-reads = ["threads"]
 # `static z_result_t _z_unicast_handle_fragment_inner(`), a link's receive rejoins them in two
 # buffers of its own, one for each reliability (`wz_session_core::face_rejoin`), claimed of the
 # session's chain buffers at a message's first fragment: no quota, no deadline, and a first
-# fragment that finds no buffer free closes the session. The pico ABI's capability of the same
-# name (deploy/wz-config.toml) turns it on, which the zenoh-pico preset leaves off.
-reassembly-router = []
+# fragment that finds no buffer free closes the session. A build with the Router carries both
+# stages and each session takes the one its policy of the same name chooses at its open, off by
+# default (`wz-session-core`'s `carries-reassembly-router` puts `on` in the policy's domain).
+# The pico ABI's capability of the same name (deploy/wz-config.toml) turns it on, which the
+# zenoh-pico preset leaves off.
+reassembly-router = ["wz-session-core/carries-reassembly-router"]
 # `grow-with-peers`: what a remote peer adds to the session grows on the allocator past the rows
 # the build fixes, up to the bound the session states, whatever policy the tables are of (one
 # choice, `crate::PeerGrowth`, since the peers add them all). The reassembly chains take their
@@ -507,17 +513,19 @@ set-reads = ["link-sets"]
 # `publisher-admission-retry`), as the tokio engine carries one out: the faces are offered the
 # frame without waiting, and when none took it the publisher waits with nothing of the session
 # held, has every link write what it owes, and offers it again to the faces that had no room.
-# Carried out where each face's legs are sent apart on a build that listens; every other arm, a
-# build without it and a session whose policy is off refuse a stated retry by name.
+# Carried out on a build that listens, its faces' legs sent apart or under the session's lock; a
+# build that does not listen, a build without it and a session whose policy is off refuse a
+# stated retry by name.
 admission-retry = ["wz-session-core/publish-statements"]
 # `atomic-tx`: a publish that states the all-or-none form (policy `multi-route-atomic-tx`), as the
 # tokio engine carries it out: every face the publish reaches is asked to promise room for the
-# whole of its frame chain without waiting, under the face's own send place, and only when none
+# whole of its frame chain without waiting, under the hold its sends are made under (the face's
+# own send place, or the session's lock where the faces share it), and only when none
 # had too little is each sent its chain under its promise; otherwise every promise is given back,
 # nothing is sent to a face or to a subscriber of the session, and a stated retry asks again after
-# its delay. Carried out where each face's legs are sent apart on a build that listens and has no
-# egress gate (`interceptors`), whose judgement the promise does not pass through; every other
-# build, and a session whose policy is off or that joins a group, refuses the form by name.
+# its delay. Each face's link's egress gate (`interceptors`) is asked of its Push before its room,
+# and a face it refuses takes no part. Carried out on a build that listens; every other build, and
+# a session whose policy is off or that joins a group, refuses the form by name.
 atomic-tx = ["wz-session-core/publish-statements"]
 # `publish-target`: a publish addressed to one node (its options' target, `wz-session-core`'s
 # `publish-statements`), as the tokio engine honours one: it goes to the face whose peer is that
@@ -813,6 +821,14 @@ tls-mbedtls = ["host-sys", "dep:wz-tls-mbedtls", "wz-tls-mbedtls/vendored", "wz-
 # `std`: rustls runs through its unbuffered API, and its lock and wall clock are `wz-host-sync`'s.
 # Beside `tls-mbedtls` the two are built and Mbed TLS is the one `tls::HostTls` names unless told.
 tls-rustls = ["host-sys", "dep:wz-tls-rustls"]
+# The socket buffers of a `tcp/` and a `tls/` link's stream (`wz-runtime-coop`'s and
+# `wz-runtime-posix`'s `stream-socket-buffers`): an endpoint's `#config` read and applied, and the
+# plan's buffers of each kind acted on (`CoopBuild::CARRIES`), which an ABI that opens from a plan
+# makes its host dials of.
+stream-socket-buffers = [
+    "wz-runtime-coop/stream-socket-buffers",
+    "wz-runtime-posix?/stream-socket-buffers",
+]
 # The `quic/` link on a host (`quic`): the host's QUIC connections (`wz-link-quic`, quinn-proto
 # over its UDP sockets) under the TLS a C ABI's config states for its `tls/` links, made by rustls
 # as `tls-rustls`'s channel is. The connections link `std`, so a library built with it is a
