@@ -171,6 +171,53 @@ fn denying_every_secret_put() -> InterceptorConfig {
     denying_secret_puts(SubjectSelector::Any, Vec::new(), Vec::new())
 }
 
+/// What the open says of a stated policy beside its group, by the decision's inputs: a line
+/// naming the way to govern the group where the policy leaves it alone, and nothing where no rule
+/// is stated, where no group is joined, or where the group is governed.
+#[test]
+fn a_policy_left_off_beside_a_group_is_said_once() {
+    let stated = crate::CoopConfig {
+        traffic_policy: Some(sending_no_secret(vec![AclMessage::Put])),
+        ..member_config(1, GROUP)
+    };
+    let left_off = crate::engine::resolve_policy(&stated);
+    let notice = crate::engine::group_policy_notice(&stated, &left_off)
+        .expect("a stated policy left off beside a group is said");
+    #[cfg(feature = "access-acl-multicast")]
+    assert!(notice.contains("govern-multicast"), "{notice}");
+    #[cfg(not(feature = "access-acl-multicast"))]
+    assert!(notice.contains("access-acl-multicast"), "{notice}");
+
+    let unstated = member_config(1, GROUP);
+    assert_eq!(
+        crate::engine::group_policy_notice(&unstated, &left_off),
+        None,
+        "no rule stated, nothing is left outside one"
+    );
+    let mut no_group = crate::CoopConfig {
+        traffic_policy: Some(sending_no_secret(vec![AclMessage::Put])),
+        ..member_config(1, GROUP)
+    };
+    no_group.groups.clear();
+    assert_eq!(
+        crate::engine::group_policy_notice(&no_group, &left_off),
+        None,
+        "no group joined, none is left outside the rules"
+    );
+    #[cfg(feature = "access-acl-multicast")]
+    {
+        let mut governs = left_off;
+        governs
+            .select_govern_multicast(wz_session_core::policy::GovernMulticast::On)
+            .expect("a build carrying access-acl-multicast admits it on");
+        assert_eq!(
+            crate::engine::group_policy_notice(&stated, &governs),
+            None,
+            "a governed group has nothing to be told"
+        );
+    }
+}
+
 /// A rule of the egress flow that denies the messages `messages` on `lab/secret/**` to every
 /// face, on every link, in a policy that allows what no rule names.
 fn sending_no_secret(messages: Vec<AclMessage>) -> InterceptorConfig {

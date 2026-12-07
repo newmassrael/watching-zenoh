@@ -8665,6 +8665,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// the open.
     #[cfg(feature = "group")]
     fn open_groups(&self) -> Result<(), OpenError> {
+        #[cfg(feature = "interceptors")]
+        {
+            let core = self.core.lock_called();
+            if let Some(notice) =
+                crate::engine::group_policy_notice(&core.0.engine.config, &core.0.engine.policy)
+            {
+                wz_session_core::diag_warn!("{notice}");
+            }
+        }
         let count = self.core.lock_called().0.group_count();
         for at in 0..count {
             let at_place = {
