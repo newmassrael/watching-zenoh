@@ -832,6 +832,13 @@ pub trait PeerDeclarations {
         self.declares(plane, key)
     }
 
+    /// [`Self::declares`] for a write filter whose Interest asked its peers for an aggregated
+    /// answer, as a zenoh-pico client's publisher and querier ask: the same answer unless the
+    /// session reads such a filter by another rule (the `aggregate-filter-match` policy).
+    fn declares_aggregated(&self, plane: Plane, key: &str) -> bool {
+        self.declares(plane, key)
+    }
+
     /// A count that moves whenever any face's peer tables change: an answer of [`Self::declares`]
     /// taken while this read the same still holds.
     fn written(&self) -> u64;
@@ -1927,6 +1934,17 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
                 key.get(at..at.checked_add(usize::from(len))?)
             }),
         })
+    }
+
+    /// Whether its Interest asked the peers for an aggregated answer.
+    fn asks_aggregated(&self) -> bool {
+        matches!(
+            self.named,
+            FilterName::Asks(HeldInterest {
+                aggregate: true,
+                ..
+            })
+        )
     }
 
     /// The key it filters on.
@@ -6000,6 +6018,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                     // A listener on a key holds no write back, so it counts the peers by the
                     // rule of a matching status, which is not always where a write goes.
                     None if on_key => peers.matching_declares(row.plane, key),
+                    None if row.asks_aggregated() => peers.declares_aggregated(row.plane, key),
                     None => peers.declares(row.plane, key),
                 };
                 row.verdict.set(Some((written, verdict)));

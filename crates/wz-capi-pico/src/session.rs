@@ -75,7 +75,8 @@ use wz_capi_port::ReadTaskStartRefused;
 use wz_platform::tls_material::SessionTls;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::policy::{
-    HandshakeCookie, Original, SessionPolicy, SnResolution, TxExpiryKeepsSession,
+    AggregateFilterMatch, HandshakeCookie, Original, SessionPolicy, SnResolution,
+    TxExpiryKeepsSession,
 };
 use wz_session_core::session_init_params::{KeepAliveConf, LinkRxConf, TxQueueConf};
 use wz_session_core::WhatAmI;
@@ -382,6 +383,15 @@ const _: () = assert!(
         || HandshakeCookie::own_allowance_stated(STANDS_IN_FOR)
         || matches!(opening_policy().handshake_cookie(), HandshakeCookie::Fixed),
     "a session of the pico ABI opens at zenoh-pico's own handshake-cookie, `fixed`"
+);
+const _: () = assert!(
+    AggregateFilterMatch::STATED
+        || AggregateFilterMatch::own_allowance_stated(STANDS_IN_FOR)
+        || matches!(
+            opening_policy().aggregate_filter_match(),
+            AggregateFilterMatch::Equals
+        ),
+    "a session of the pico ABI opens at zenoh-pico's own aggregate-filter-match, `equals`"
 );
 
 /// The policies a session opens under ([`opening_policy`]) with `policies` written over them,

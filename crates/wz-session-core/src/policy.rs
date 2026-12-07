@@ -683,6 +683,9 @@ mod tests {
             build
                 .select_declare_qos_ext(own_or_build(original, DeclareQosExt::STATED))
                 .expect("inside the domain");
+            build
+                .select_aggregate_filter_match(own_or_build(original, AggregateFilterMatch::STATED))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -707,6 +710,7 @@ mod tests {
                     "link-admission",
                     "querier-matching-includes",
                     "declare-qos-ext",
+                    "aggregate-filter-match",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",
@@ -750,6 +754,13 @@ mod tests {
                 assert_eq!(
                     SessionPolicy::of_original(pico).handshake_cookie(),
                     HandshakeCookie::Fixed
+                );
+            }
+            if !AggregateFilterMatch::STATED && !AggregateFilterMatch::own_allowance_stated(pico) {
+                assert!(AggregateFilterMatch::DOMAIN.contains(AggregateFilterMatch::Equals));
+                assert_eq!(
+                    SessionPolicy::of_original(pico).aggregate_filter_match(),
+                    AggregateFilterMatch::Equals
                 );
             }
         }

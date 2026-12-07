@@ -1550,6 +1550,48 @@ config WZ_POLICY_QUERIER_MATCHING_INCLUDES_ALLOWS_ON
 	  A target with no operating system, or a build where nothing selects a policy after it,
 	  keeps only the default unless this is set here.
 
+choice WZ_POLICY_AGGREGATE_FILTER_MATCH
+	prompt "aggregate-filter-match"
+	default WZ_POLICY_AGGREGATE_FILTER_MATCH_EQUALS
+	help
+	  Which of its peers' declarations open a write filter that asked them for an
+	  aggregated answer, as the publisher and the querier of a zenoh-pico client ask.
+	  `intersects`: every declaration whose key meets the filter's, as a filter that
+	  asks no aggregated answer counts them, so a peer that declares a wider key and
+	  answers no Interest opens it; an answer a router aggregated for another filter
+	  of the session whose key meets this one's opens it too. `equals`, as
+	  zenoh-pico: only a declaration on the filter's own key, which is the key a
+	  router's aggregated answer names. A filter that asks no aggregated answer is
+	  counted the same under either value.
+	  Upstream: zenoh asks its peers for no aggregated answer: a publisher's and a
+	  querier's Interest are never aggregate (`zenoh/src/api/session.rs` @
+	  `options: InterestOptions::KEYEXPRS + InterestOptions::SUBSCRIBERS,`), so a
+	  declaration counts for an entity wherever its key meets the entity's.
+
+config WZ_POLICY_AGGREGATE_FILTER_MATCH_INTERSECTS
+	bool "intersects"
+
+config WZ_POLICY_AGGREGATE_FILTER_MATCH_EQUALS
+	bool "equals"
+
+endchoice
+
+config WZ_POLICY_AGGREGATE_FILTER_MATCH_ALLOWS_INTERSECTS
+	bool "aggregate-filter-match allows intersects" if !WZ_POLICY_AGGREGATE_FILTER_MATCH_INTERSECTS
+	default y
+	help
+	  Whether `intersects` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_AGGREGATE_FILTER_MATCH_ALLOWS_EQUALS
+	bool "aggregate-filter-match allows equals" if !WZ_POLICY_AGGREGATE_FILTER_MATCH_EQUALS
+	default y
+	help
+	  Whether `equals` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
 config WZ_POLICY_MULTICAST_DECLARATIONS
 	bool "multicast-declarations"
 	default y if !WZ_POLICY_RUN_TIME_SELECTION

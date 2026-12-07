@@ -330,6 +330,15 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteQueryables<P>> {
         table.answers_query(keys, query_keyexpr, complete_required)
     }
 
+    /// Whether a queryable the peer declared lies on `query_keyexpr` itself, a complete one where
+    /// `complete_required`: what opens a querier's write filter that asked for an aggregated
+    /// answer, read as zenoh-pico reads one.
+    #[cfg(feature = "storage-profile")]
+    pub fn answers_query_on(self, query_keyexpr: &str, complete_required: bool) -> bool {
+        let (table, keys) = self.parts();
+        table.answers_query_on(keys, query_keyexpr, complete_required)
+    }
+
     /// The criterion-aware consult behind `Querier::get_matching_status`: does any
     /// currently-declared peer queryable ANSWER a querier described by `criterion`?
     #[cfg(feature = "alloc")]
@@ -492,6 +501,19 @@ impl<P: Storage> RemoteQueryables<P> {
             complete_required,
             false,
         )
+    }
+
+    /// Whether a queryable the peer declared lies on `query_keyexpr` itself, a complete one where
+    /// `complete_required`.
+    #[cfg(feature = "storage-profile")]
+    pub(crate) fn answers_query_on(
+        &self,
+        keys: &P::Keys,
+        query_keyexpr: &str,
+        complete_required: bool,
+    ) -> bool {
+        self.0
+            .declares_on(keys, KIND, query_keyexpr, complete_required)
     }
 
     /// The criterion-aware consult behind `Querier::get_matching_status`: does any
@@ -1800,6 +1822,42 @@ mod tests {
         }
         assert!(reg.peer().answers_query("home/door", false));
         assert!(!reg.peer().answers_query("home/other", false));
+    }
+
+    /// A queryable lies on a key only where its key is that key, and a complete one is asked for
+    /// only where it is complete (`answers_query_on`): a wider complete queryable answers a query
+    /// on the key and lies on another. The CONTROL is `answers_query` over the same registry,
+    /// which the wider key answers. Turned red by an `answers_query_on` that reads the keys as
+    /// `answers_query` does, or that waives completeness (`on_key_of`).
+    #[cfg(all(feature = "keyexpr-wildcard-double", feature = "keyexpr-includes"))]
+    #[test]
+    fn a_queryable_lies_on_a_key_only_where_its_key_is_that_key() {
+        let mut reg = RemoteQueryableRegistry::new();
+        reg.dispatch_declare(
+            &decl_queryable_complete(1, "home/**", true),
+            &HashMap::new(),
+        );
+        reg.dispatch_declare(
+            &decl_queryable_complete(2, "home/door", false),
+            &HashMap::new(),
+        );
+        assert!(
+            reg.peer().answers_query("home/temp", false),
+            "CONTROL: the wider key answers it"
+        );
+        assert!(
+            !reg.peer().answers_query_on("home/temp", false),
+            "and lies on another"
+        );
+        assert!(
+            reg.peer().answers_query_on("home/**", true),
+            "a complete one on its own key"
+        );
+        assert!(reg.peer().answers_query_on("home/door", false));
+        assert!(
+            !reg.peer().answers_query_on("home/door", true),
+            "an incomplete one is not asked for where a complete one is"
+        );
     }
 
     /// A querier's criterion holds its keyexpr in place: a key of the bound is held, one byte more

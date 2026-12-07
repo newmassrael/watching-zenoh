@@ -1038,3 +1038,63 @@ fn a_put_no_face_decides_is_answered_by_its_filter_under_one_take() {
     );
     assert_eq!(router.seen(|s| s.pushes), 0, "no link was sent either put");
 }
+
+/// A write filter that asked its peers for an aggregated answer, as a zenoh-pico client's publisher
+/// asks, is opened under `aggregate-filter-match`'s `equals` only by a declaration on its own
+/// key, and under `intersects` by one whose key meets its own. The router declares a subscriber
+/// on a wider key, then one on the filter's key. The CONTROL is the filter on the same key that
+/// asks nothing, which the wider key opens under either value, so the closed filter is read after
+/// the declaration arrived. Turned red by a verdict that reads every filter by intersection
+/// (`Peers::declares_aggregated`), or a session whose filters do not read its policy
+/// (`Core::peers`).
+#[test]
+fn an_aggregated_filter_is_opened_by_a_declaration_on_its_own_key_alone_under_equals() {
+    use wz_session_core::policy::{AggregateFilterMatch, SessionPolicy};
+
+    const KEY: &str = "demo/agg/a";
+    for rule in [
+        AggregateFilterMatch::Intersects,
+        AggregateFilterMatch::Equals,
+    ] {
+        let mut policy = SessionPolicy::defaults();
+        policy
+            .select_aggregate_filter_match(rule)
+            .expect("the test build keeps every value of aggregate-filter-match in its domain");
+        let router = Router::start(CatchAll::None);
+        let engine = super::open_with_policy(config(&router), policy);
+        let declare = |ask: Option<InterestAsk<'static>>| {
+            engine
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    KEY,
+                    &WireKey::literal(),
+                    ask,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id
+        };
+        let aggregated = declare(Some(InterestAsk {
+            mapping_id: 0,
+            suffix: Some(KEY),
+            aggregate: true,
+        }));
+        let control = declare(None);
+        router.send(Command::DeclareSubscriber(7, "demo/agg/**"));
+        until(&engine, "the wider subscriber to open the control", || {
+            !engine.write_filter_active(control)
+        });
+        assert_eq!(
+            engine.write_filter_active(aggregated),
+            rule == AggregateFilterMatch::Equals,
+            "{rule:?}: the wider key opens the aggregated filter under intersects alone"
+        );
+        router.send(Command::DeclareSubscriber(8, KEY));
+        until(
+            &engine,
+            "a subscriber on the key to open the filter",
+            || !engine.write_filter_active(aggregated),
+        );
+    }
+}

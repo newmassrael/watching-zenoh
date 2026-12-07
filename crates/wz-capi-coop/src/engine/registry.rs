@@ -92,6 +92,7 @@ use wz_session_core::session_tables::{Answering, PendingGetHandle};
 
 use wz_session_core::declare::matching::MatchingSink;
 use wz_session_core::link_life::{LinkRole, LinkTimes};
+use wz_session_core::policy::AggregateFilterMatch;
 use wz_session_core::session_tables::{PeerDeclarations, Plane};
 
 #[allow(unused_imports)]
@@ -1270,6 +1271,9 @@ pub(super) struct Peers<'a> {
     /// listener's ([`Self::including`]); an entity's write filter never reads it.
     #[cfg(feature = "key-matching-listener")]
     includes: bool,
+    /// Whether a write filter that asked for an aggregated answer counts a peer's declaration only
+    /// where it lies on the filter's own key ([`Self::aggregating`]).
+    aggregate_on_key: bool,
     /// Where the tests count each search.
     #[cfg(test)]
     looks: &'a core::cell::Cell<usize>,
@@ -1290,8 +1294,23 @@ impl<'a> Peers<'a> {
             routed: None,
             #[cfg(feature = "key-matching-listener")]
             includes: false,
+            aggregate_on_key: false,
             #[cfg(test)]
             looks: &state.delivery.counts.peer_looks,
+        }
+    }
+
+    /// These peers, a write filter that asked them for an aggregated answer counting their
+    /// declarations as the session's `aggregate-filter-match` policy says: with `Equals` only one
+    /// on the filter's own key, which is the key a router's aggregated answer names, as zenoh-pico
+    /// hands a declaration to an aggregate Interest
+    /// (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `? _z_keyexpr_equals(&_Z_RC_IN_VAL(intr)->_key, key)`); with `Intersects` every one whose
+    /// key meets the filter's, as every other filter counts them.
+    pub(super) fn aggregating(self, rule: AggregateFilterMatch) -> Self {
+        Self {
+            aggregate_on_key: rule == AggregateFilterMatch::Equals,
+            ..self
         }
     }
 
@@ -1363,6 +1382,24 @@ impl PeerDeclarations for Peers<'_> {
         false
     }
 
+    fn declares_aggregated(&self, plane: Plane, key: &str) -> bool {
+        // The router's own tables answer once it speaks for the session, as for any filter.
+        #[cfg(feature = "router")]
+        if self.routed.is_some() {
+            return self.declares(plane, key);
+        }
+        if !self.aggregate_on_key {
+            return self.declares(plane, key);
+        }
+        #[cfg(test)]
+        self.looks.set(self.looks.get() + 1);
+        let mut declared = false;
+        self.faces.each(&mut |_, face| {
+            declared = declared || face_declares_on(face, plane, key);
+        });
+        declared
+    }
+
     #[cfg(feature = "key-matching-listener")]
     fn matching_declares(&self, plane: Plane, key: &str) -> bool {
         // The subscribers are counted one way under either value.
@@ -1431,6 +1468,23 @@ fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str) -> bool {
             .peer
             .remote_queryables()
             .answers_query(keyexpr, complete_required),
+        // A build without a querier or a queryable holds no queryable a peer declared.
+        #[cfg(not(any(feature = "query", feature = "queryable")))]
+        Plane::Queryables { .. } => false,
+    }
+}
+
+/// Whether the peer of the face whose row is `face` declared what `plane` counts on `keyexpr`
+/// itself, a complete queryable where the plane asks for one: what a write filter that asked for an
+/// aggregated answer counts under `aggregate-filter-match`'s `equals` ([`Peers::aggregating`]).
+fn face_declares_on(face: &FaceRow, plane: Plane, keyexpr: &str) -> bool {
+    match plane {
+        Plane::Subscribers => face.peer.remote_subscribers().has_on(keyexpr),
+        #[cfg(any(feature = "query", feature = "queryable"))]
+        Plane::Queryables { complete_required } => face
+            .peer
+            .remote_queryables()
+            .answers_query_on(keyexpr, complete_required),
         // A build without a querier or a queryable holds no queryable a peer declared.
         #[cfg(not(any(feature = "query", feature = "queryable")))]
         Plane::Queryables { .. } => false,

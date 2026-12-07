@@ -265,6 +265,14 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteSubscribers<P>> {
         table.has_matching(keys, publish_keyexpr)
     }
 
+    /// Whether a currently-declared peer subscriber lies on `keyexpr` itself: what opens a
+    /// publisher's write filter that asked for an aggregated answer, read as zenoh-pico reads one.
+    #[cfg(feature = "storage-profile")]
+    pub fn has_on(self, keyexpr: &str) -> bool {
+        let (table, keys) = self.parts();
+        table.has_on(keys, keyexpr)
+    }
+
     /// The criterion-aware consult: the REMOTE half of a publisher's matching verdict, gated by
     /// that publisher's own locality. [`Self::has_matching`] is the locality-blind membership
     /// question and stays exactly that for its other callers.
@@ -430,6 +438,12 @@ impl<P: Storage> RemoteSubscribers<P> {
             false,
             false,
         )
+    }
+
+    /// Whether a currently-declared peer subscriber lies on `keyexpr` itself.
+    #[cfg(feature = "storage-profile")]
+    pub(crate) fn has_on(&self, keys: &P::Keys, keyexpr: &str) -> bool {
+        self.0.declares_on(keys, KIND, keyexpr, false)
     }
 
     /// The criterion-aware consult: the REMOTE half of a publisher's matching verdict, gated by
@@ -2215,6 +2229,35 @@ mod tests {
         reg.dispatch_declare(&body, &HashMap::new());
         assert!(reg.has_matching("home/temp"));
         assert!(!reg.has_matching("home/door"));
+    }
+
+    /// A subscriber on a wider key meets a publisher's key and lies on another: it is no
+    /// subscriber on the key itself (`has_on`), which one on the key exactly is. The CONTROL is
+    /// the intersection, which the wider key answers. Turned red by a `has_on` that reads the
+    /// keys as `has_matching` does (`on_key_of`).
+    #[cfg(feature = "keyexpr-wildcard-double")]
+    #[test]
+    fn a_subscriber_on_a_wider_key_is_no_subscriber_on_the_key_itself() {
+        let mut reg = RemoteSubscriberRegistry::new();
+        reg.dispatch_declare(
+            &DeclareOwnedVariant::CodecZenohDeclSubscriber(decl_subscriber(8, 0, Some("home/**"))),
+            &HashMap::new(),
+        );
+        assert!(
+            reg.has_matching("home/temp"),
+            "CONTROL: the wider key meets it"
+        );
+        assert!(!reg.peer().has_on("home/temp"), "and lies on another");
+        assert!(reg.peer().has_on("home/**"), "it lies on its own");
+        reg.dispatch_declare(
+            &DeclareOwnedVariant::CodecZenohDeclSubscriber(decl_subscriber(
+                9,
+                0,
+                Some("home/temp"),
+            )),
+            &HashMap::new(),
+        );
+        assert!(reg.peer().has_on("home/temp"), "one on the key exactly");
     }
 
     #[cfg(feature = "keyexpr-wildcard-double")]

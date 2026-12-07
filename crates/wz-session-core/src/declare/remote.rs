@@ -250,7 +250,8 @@ impl<P: Storage> RowFacts for PeerDeclaration<P> {
 /// querier's (`session.rs:1891-1894`, pico `filtering.c:207`), and `remote_includes` the inclusion
 /// alone (zenoh's router rule, `zenoh/src/net/routing/hat/broker/queries.rs` @
 /// `ke.includes(key_expr)`). A subscriber's row is never complete and a publisher asks the first
-/// rule only. pico's aggregate waiver has no counterpart: wz never sets the AG bit.
+/// rule only. A filter that asked for an aggregated answer is read by `on_key_of` where the session
+/// reads it as zenoh-pico does.
 #[cfg(feature = "storage-profile")]
 fn reach_of<'a, M, V>(
     declared: &M,
@@ -289,6 +290,36 @@ where
         IdRead::into_entries(*declared).any(|(_, candidate)| {
             crate::keyexpr_match::keyexpr_intersects(candidate.keyexpr(), keyexpr)
         })
+    }
+}
+
+/// Whether a declared row lies on `keyexpr` itself, a complete one where `complete_required`: what
+/// opens a write filter that asked its peers for an aggregated answer under the `equals` value of
+/// `aggregate-filter-match`, as zenoh-pico hands a declaration to an aggregate Interest only when
+/// its key equals the Interest's (`vendor/zenoh-pico/src/session/interest.c` @
+/// `? _z_keyexpr_equals(&_Z_RC_IN_VAL(intr)->_key, key)`) and its filter then asks for a complete
+/// one alone where it counts complete ones (`vendor/zenoh-pico/src/net/filtering.c` @
+/// `(msg->is_complete && (ctx->is_aggregate ||`).
+#[cfg(feature = "storage-profile")]
+fn on_key_of<'a, M, V>(declared: &M, keyexpr: &str, complete_required: bool) -> bool
+where
+    M: IdRead<'a, V>,
+    V: RowFacts + 'a,
+{
+    if complete_required {
+        #[cfg(feature = "keyexpr-includes")]
+        {
+            IdRead::into_entries(*declared)
+                .any(|(_, candidate)| candidate.complete() && candidate.keyexpr() == keyexpr)
+        }
+        // A row is read as complete only where the build asks inclusion, so this arm answers a
+        // build that can ask nothing of it, as `reach_of`'s does.
+        #[cfg(not(feature = "keyexpr-includes"))]
+        {
+            false
+        }
+    } else {
+        IdRead::into_entries(*declared).any(|(_, candidate)| candidate.keyexpr() == keyexpr)
     }
 }
 
@@ -654,6 +685,24 @@ impl<P: Storage> RemoteDeclPeer<P> {
             locality,
             complete_required,
             remote_includes,
+        )
+    }
+
+    /// Whether a declaration of `kind` lies on `keyexpr` itself, a complete one where
+    /// `complete_required` (`on_key_of`). Out of line, as [`Self::reaches`] is.
+    #[cfg(feature = "storage-profile")]
+    #[inline(never)]
+    pub(crate) fn declares_on(
+        &self,
+        keys: &P::Keys,
+        kind: DeclKind,
+        keyexpr: &str,
+        complete_required: bool,
+    ) -> bool {
+        on_key_of(
+            &Self::declared_ref(&self.declared, keys, kind),
+            keyexpr,
+            complete_required,
         )
     }
 
