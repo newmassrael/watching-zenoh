@@ -4382,7 +4382,10 @@ mod kept_query_tests {
             );
 
             // The dialler asks until a query reaches the queryable: the first may leave before
-            // the queryable's declaration reached it.
+            // the queryable's declaration reached it. Its gets ask for no consolidation, so a reply
+            // is handed on as it arrives: the default, latest, holds it to the get's end, which
+            // the kept query's Final holds back past the control. Their deadline lies past the
+            // control's wait, so a reply handed on only when its get ends fails the control.
             let deadline = Instant::now() + Duration::from_secs(10);
             while seen.kept.lock().expect("an unpoisoned lock").is_none() {
                 assert!(Instant::now() < deadline, "no query reached the queryable");
@@ -4393,7 +4396,8 @@ mod kept_query_tests {
                 );
                 let mut get: z_get_options_t = core::mem::zeroed();
                 z_get_options_default(&mut get);
-                get.timeout_ms = 10_000;
+                get.consolidation = crate::get::z_query_consolidation_none();
+                get.timeout_ms = 60_000;
                 let _ = z_get(
                     z_session_loan(&dialler),
                     z_view_keyexpr_loan(&key),
