@@ -426,6 +426,12 @@ impl DatagramSocket for WindowsUdpSocket {
         self.local
     }
 
+    // As the stream's (`WindowsTcpSocket`): the adapter table is `host-multicast`'s.
+    #[cfg(feature = "host-multicast")]
+    fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        crate::interfaces::interface_names_of_address(address, each)
+    }
+
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), WindowsNetError> {
         let Ok(len) = i32::try_from(bytes.len()) else {
             return Err(WindowsNetError::Send(ws::SOCKET_ERROR, ws::WSAEMSGSIZE));

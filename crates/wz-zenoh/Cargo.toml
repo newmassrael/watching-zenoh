@@ -61,10 +61,10 @@ engine-tokio = ["dep:wz-capi-core", "dep:wz-capi-port", "dep:wz-open-plan", "dep
 # read by a task of the receive runtime and its keep-alives sent by one of the transmit runtime
 # (`wz-driver-tokio`, `driven-reader`) on a POSIX host, by a read task and a keep-alive thread
 # of the engine's on Windows, where the reactor cannot wait on the stack's handles. It opens from the configuration through
-# the engine's factory of the open plan, as a peer that listens or a client or a peer that dials; what
-# it does not carry yet (the router role, the entities of later slices) is refused by
-# name when it is asked for. Its limits are zenoh's where the document states them
-# (`wz-session-core/limits-zenoh`), so the default document's batch opens.
+# the engine's factory of the open plan, as a router, a peer that listens or a client or a peer that
+# dials; what it does not carry yet is refused by name when it is asked for. Its limits are zenoh's
+# where the document states them (`wz-session-core/limits-zenoh`), so the default document's batch
+# opens.
 engine-coop = [
     "dep:wz-capi-coop",
     "wz-capi-coop/open-plan",
@@ -73,6 +73,10 @@ engine-coop = [
     "wz-capi-coop/driven-reader",
     "dep:wz-driver-tokio",
     "wz-capi-coop/listen",
+    # `mode: "router"`, and a peer or a client that keeps its south apart: the session routes
+    # between its faces as a node (docs/design/t5-router-on-coop.md, R9). Upstream's crate opens
+    # a router whatever its features, so the engine's router is no door of its own here.
+    "wz-capi-coop/router",
     # A listen locator the open does not require is listened on again behind the open, and a peer
     # left with nothing to open starts alone, as zenoh's open does, under the session's policy of
     # the same name, which zenoh's preset turns on.
@@ -172,6 +176,13 @@ atomic-publish = ["wz-capi-coop?/atomic-tx"]
 # by default for the reason `link-restriction` is; `wz::ext::policies` turns it on. Either engine
 # opens under the layer, and a build with no engine refuses it (`build.rs`).
 open-policies = []
+# A wz-only door, not upstream's: `for_driver` on the open's builder, which resolves to the
+# session and the `SessionDriver` a task of the program's turns it by, in place of the tasks the
+# library's open starts (form C, docs/design/tokio-engine-exit.md 2.3). It is off by default for
+# the reason `link-restriction` is. The door is the cooperative engine's, so the feature names that
+# engine; a build that names the tokio engine too runs that one (`build.rs`) and refuses the open
+# by name.
+program-driver = ["engine-coop"]
 # The key ids every node of a deployment shares, stated in the configuration's `zext/key-ids` member:
 # the dictionary and the key-wire form of one endpoint apart from the session's, which the open
 # hands its session. No item of the surface; off by default because a stock peer cannot read a key
@@ -215,6 +226,22 @@ transport_quic = ["wz-capi-core?/transport_quic", "wz-capi-coop?/quic", "wz-open
 transport_unixsock-stream = ["wz-runtime-posix?/unixsock-stream"]
 transport_vsock = ["wz-runtime-posix?/vsock"]
 internal =["zenoh-config/internal", "zenoh-keyexpr/internal", "zenoh-protocol/internal"]
+# What the ecosystem crate `zenoh-ext` hosts its advanced entities through
+# (`internal::advanced_host`): the engine a session runs on, held as the hosts of `wz-ext-pubsub`
+# hold an engine, and the node clock its publications are stamped with. On the engine the build
+# takes it turns on what the zenoh-c ABI's `advanced` turns on for it: the engine's advanced plane,
+# its requesting end and, on the cooperative engine, its periodic jobs. A door of an engine, so a
+# build that has no engine refuses it (`build.rs`).
+advanced-host = [
+    "internal",
+    "unstable",
+    "dep:wz-node-time",
+    "wz-capi-core?/advanced",
+    "wz-capi-core?/query",
+    "wz-capi-coop?/advanced",
+    "wz-capi-coop?/query",
+    "wz-capi-coop?/ticker",
+]
 # Upstream's marker for the plugin interface, which upstream refuses without `unstable` and
 # `internal`: with it the configuration's notifier can be subscribed to (`Notifier::subscribe`),
 # and a plugin an application starts on the node checks each change of its configuration before
@@ -298,8 +325,9 @@ uhlc = { version = "0.8.0", default-features = false, features = ["std"] }
 wz-capi-core = { path = "../wz-capi-core", optional = true, features = ["transport-qos", "routing-namespace", "router-node"] }
 # What the engine's shared-memory seams are spelled in: the buffer a message is sent from, the
 # resolver of a received descriptor and the bytes it is read into. Only a build with shared memory
-# names them.
-wz-session-core = { path = "../wz-session-core", optional = true, default-features = false, features = ["alloc", "rx-shared-bytes", "session-extshm"] }
+# names them. `original-zenoh` wherever the engine is: a session of this API opens at zenoh's own
+# value of each policy the build states nothing of.
+wz-session-core = { path = "../wz-session-core", optional = true, default-features = false, features = ["alloc", "rx-shared-bytes", "session-extshm", "original-zenoh"] }
 # The vocabulary of the port the engine is run through: the query a queryable keeps and answers
 # later, which the engine's crate does not re-export. `shared-sinks`: a matching listener's
 # callback is the program's closure. `key-anchors`: an entity's key keeps what the program's
@@ -307,6 +335,8 @@ wz-session-core = { path = "../wz-session-core", optional = true, default-featur
 wz-capi-port = { path = "../wz-capi-port", optional = true, features = ["shared-sinks", "key-anchors", "owned-key-rests"] }
 # The cooperative engine and the host it runs over (`engine-coop`).
 wz-capi-coop = { path = "../wz-capi-coop", optional = true }
+# The node clock a hosted publisher stamps by, as `advanced-host` lends it.
+wz-node-time = { path = "../wz-node-time", optional = true, default-features = false }
 # The decoder of wz's storage intents and the storage manager's document each is written as
 # (`plugins`). Neither names a session, so neither closes a cycle back to this crate.
 wz-admin = { path = "../wz-admin", optional = true, default-features = false, features = ["adminspace-config-hotreload"] }

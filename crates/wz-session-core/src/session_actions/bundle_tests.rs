@@ -8646,18 +8646,19 @@ mod room_ask {
         );
     }
 
-    /// A blocking put long enough to be a chain, on a session that tries: its first frame's room
-    /// is asked with no wait and found, and its next fragment's with the put's own wait. A link
-    /// with no room for it within that wait cuts the chain, the message's expiry, so the transport
-    /// is closed as upstream's is, and nothing is left to the owner to send again. The CONTROL is
-    /// the same put on a link whose room comes within the wait: the chain leaves whole and
-    /// nothing is closed. Turned red by a probe's chain that asks for its next fragment with no
-    /// wait (the CONTROL's chain cut), or a cut blocking chain answered as the probe's want of
-    /// room (`NoRoom`, no close). A put's own congestion control is read where its QoS is
-    /// (`pubsub-qos`).
+    /// A blocking put long enough to be a chain, on a session that tries and names no sender:
+    /// every fragment's room is asked with no wait, so a link with no room for the fragment past
+    /// its first, though room would come within the put's wait, cuts the chain there, with its
+    /// stop fragment where the build has one; the put is refused as the probe's want of room
+    /// (`NoRoom`), left to its owner, and nothing is closed: the owner's own wait bounds it, as a
+    /// router closes a face whose held message outlived `wait_before_close`. The CONTROL is the
+    /// same put sent once its owner spent the wait (`RoomAsk::Spent`): the cut is the message's
+    /// expiry, which closes the transport as upstream's does. Turned red by a probe's chain that
+    /// asks for its next fragment with a wait, or a probe's cut chain settled as an expiry. A
+    /// put's own congestion control is read where its QoS is (`pubsub-qos`).
     #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
     #[test]
-    fn a_blocking_chain_a_probe_begins_waits_and_its_expiry_closes_the_transport() {
+    fn a_blocking_chain_a_probe_begins_is_cut_without_a_wait_and_left_to_its_owner() {
         assert_eq!(
             crate::tx_deadline::TxExpiry::of(&params().tx_queue),
             crate::tx_deadline::TxExpiry::Closing,
@@ -8668,47 +8669,40 @@ mod room_ask {
             crate::qos::CongestionControl::Block,
             false,
         );
-        for room_comes in [true, false] {
-            let link = RoomLink::first_only(room_comes);
+        let stop = usize::from(cfg!(feature = "tx-fragment-credit"));
+        for ask in [RoomAsk::Tries, RoomAsk::Spent] {
+            let link = RoomLink::first_only(true);
             let actions = session(&link);
-            actions.set_room_ask(RoomAsk::Tries);
+            actions.set_room_ask(ask);
             let (budget, _) = actions
                 .negotiated_tx_limits_for(Reliability::Reliable)
                 .expect("the limits are settled at establishment");
-            assert_eq!(
-                actions.send_plain_put_qos(
-                    key(),
-                    &alloc::vec![0x5a; budget + 16],
-                    Some(blocking),
-                    SEND
-                ),
-                Some(Ok(())),
-                "room comes {room_comes}"
+            let sent = actions.send_plain_put_qos(
+                key(),
+                &alloc::vec![0x5a; budget + 16],
+                Some(blocking),
+                SEND,
             );
             let asked = link.asked();
-            let (next, first) = asked.split_last().expect("the link was asked for room");
             assert!(
-                !first.is_empty() && first.iter().all(|wait| *wait == 0),
-                "the first frame's room, with no wait: {asked:?}"
+                asked.len() > 1 && asked.iter().all(|wait| *wait == 0),
+                "every room asked with no wait ({ask:?}): {asked:?}"
             );
-            assert!(*next > 0, "the next fragment's, with the put's: {asked:?}");
-            assert!(!actions.take_room_refused(), "nothing left to the owner");
-            if room_comes {
-                assert_eq!(link.sent().len(), 2, "CONTROL: the chain left whole");
-                assert!(
-                    !actions.congestion_close_ordered(),
-                    "CONTROL: nothing closed"
-                );
+            assert_eq!(
+                link.sent().len(),
+                1 + stop,
+                "the first fragment, then its stop where the build has one ({ask:?})"
+            );
+            if ask == RoomAsk::Tries {
+                assert_eq!(sent, Some(Err(SendWireError::NoRoom)));
+                assert!(actions.take_room_refused(), "left to the owner");
+                assert!(!actions.congestion_close_ordered(), "nothing closed");
             } else {
-                let stop = usize::from(cfg!(feature = "tx-fragment-credit"));
-                assert_eq!(
-                    link.sent().len(),
-                    1 + stop,
-                    "the first fragment, then its stop where the build has one"
-                );
+                assert_eq!(sent, Some(Ok(())), "CONTROL");
+                assert!(!actions.take_room_refused(), "CONTROL: not the owner's");
                 assert!(
                     actions.congestion_close_ordered(),
-                    "the expiry closes the transport"
+                    "CONTROL: the spent wait's expiry closes the transport"
                 );
             }
         }
@@ -8798,6 +8792,54 @@ mod room_ask {
                 );
             }
         }
+    }
+
+    /// The session tells whether it keeps a chain for a sender (`keeps_chain_for`): for the
+    /// sender whose chain's fragment past its first found no room, and for no other sender, nor
+    /// for the name of none; and for none once that sender came back and the chain left whole.
+    /// CONTROL: before the put, nothing is kept for the sender. What a sender that stands back
+    /// for another's wait reads, so the chain it is kept is not held behind a send that waits on
+    /// that chain. Turned red by an answer read off another sender's chain, or one that outlives
+    /// the chain.
+    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    #[test]
+    fn a_kept_chain_is_told_for_its_sender_alone_and_until_it_leaves() {
+        let blocking = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Block,
+            false,
+        );
+        let link = RoomLink::first_only(false);
+        let actions = session(&link);
+        actions.set_room_ask(RoomAsk::Tries);
+        actions.set_chain_sender(7);
+        assert!(
+            !actions.keeps_chain_for(7),
+            "CONTROL: nothing is kept before the put"
+        );
+        let (budget, _) = actions
+            .negotiated_tx_limits_for(Reliability::Reliable)
+            .expect("the limits are settled at establishment");
+        let payload = alloc::vec![0x5a; budget + 16];
+        assert_eq!(
+            actions.send_plain_put_qos(key(), &payload, Some(blocking), SEND),
+            Some(Err(SendWireError::NoRoom)),
+            "CONTROL: the chain is kept for its sender"
+        );
+        assert!(actions.take_room_refused());
+        assert!(actions.keeps_chain_for(7), "kept for its sender");
+        assert!(!actions.keeps_chain_for(8), "and for no other sender");
+        assert!(!actions.keeps_chain_for(0), "nor for the name of none");
+        link.free();
+        assert_eq!(
+            actions.send_plain_put_qos(key(), &payload, Some(blocking), SEND),
+            Some(Ok(()))
+        );
+        assert_eq!(link.sent().len(), 2, "CONTROL: the rest of the chain left");
+        assert!(
+            !actions.keeps_chain_for(7),
+            "nothing is kept once the chain left whole"
+        );
     }
 
     /// A declaration on a session that tries is refused as `NoRoom` when its link has none, and

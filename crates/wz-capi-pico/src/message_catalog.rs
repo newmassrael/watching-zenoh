@@ -23,12 +23,11 @@
 
 use alloc::boxed::Box;
 use alloc::ffi::CString;
-use alloc::format;
-use alloc::string::ToString;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_void, CStr};
 
 use wz_app_frame::message_catalog::{limits_with_messages, Catalog};
+use wz_session_core::sentence;
 
 use crate::abi::z_owned_string_t;
 use crate::bytes::{z_internal_string_null, z_string_copy_from_substr};
@@ -236,7 +235,7 @@ pub unsafe extern "C" fn zext_message_catalog_new(
         let catalog = match Catalog::parse(text, limits_with_messages(messages)) {
             Ok(catalog) => catalog,
             Err(why) => {
-                write_refusal(refusal, &why.to_string());
+                write_refusal(refusal, &sentence![why]);
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
         };
@@ -247,10 +246,11 @@ pub unsafe extern "C" fn zext_message_catalog_new(
                 Err(_) => {
                     write_refusal(
                         refusal,
-                        &format!(
-                            "key_expr at /messages/{i}/key_expr: a NUL byte, which a C string \
-                             cannot carry"
-                        ),
+                        &sentence![
+                            "key_expr at /messages/",
+                            i,
+                            "/key_expr: a NUL byte, which a C string cannot carry"
+                        ],
                     );
                     return Z_ERR_CONFIG_INVALID_VALUE;
                 }
@@ -482,7 +482,7 @@ unsafe fn handle_refused(why: &HandleError, refusal: *mut z_owned_string_t) -> Z
     match why {
         HandleError::NoSuchMessage | HandleError::NoSuchNode => Z_EINVAL,
         other => {
-            write_refusal(refusal, &other.to_string());
+            write_refusal(refusal, &sentence![other]);
             Z_ERR_CONFIG_INVALID_VALUE
         }
     }

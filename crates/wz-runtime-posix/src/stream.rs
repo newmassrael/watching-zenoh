@@ -489,6 +489,10 @@ impl StreamSocket for PosixTcpSocket {
         }
     }
 
+    fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        crate::interfaces::interface_names_of_address(address, each)
+    }
+
     const WRITES_NOW: bool = true;
 
     // One `send` on the non-blocking descriptor, taken again when a signal interrupts it: the
@@ -594,6 +598,22 @@ mod tests {
     #[test]
     fn a_posix_stream_names_no_completion() {
         const { assert!(!<PosixTcpSocket as StreamSocket>::COMPLETES_INTO_BUFFER) };
+    }
+
+    /// A stream over the loopback is on the host's loopback NIC, as its own end's address says.
+    /// Turned red by a stream that leaves the question to the provided answer (undetermined).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_loopback_stream_is_on_the_loopback_nic() {
+        let (near, _far) = pair();
+        let mut named = std::vec::Vec::new();
+        assert!(
+            near.interfaces_of(ip_ends(&near).0.ip(), &mut |name: &str| {
+                named.push(std::string::String::from(name));
+            }),
+            "the host's list was read"
+        );
+        assert_eq!(named, ["lo"]);
     }
 
     /// This end's address and the peer's, of a stream over IP.

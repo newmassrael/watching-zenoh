@@ -2,11 +2,20 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 """The rounds of a fan-in run (`scripts/pico-compare.sh fanin`): several publishers of large samples to one
-subscriber, the program `wz_fanin` (conformance/host-bench/wz_fanin.rs) built once over upstream's `zenoh`
-(arm P) and once with the family patched in (arm W), run on this host over TCP loopback in rounds that
-alternate the arms (P W, W P, ...), as the parity boots do, so a drift of the host falls on both alike.
-`--pairs` names what a round runs as `<subscriber arm><publishers' arm>`: `PP,WW` by default, and a crossed
-pair (`PW`: upstream's subscriber, wz's publishers) tells which side of a defect it is on.
+subscriber, the program `wz_fanin` (conformance/host-bench/wz_fanin.rs) built over upstream's `zenoh`
+(arm P), with the family patched in on its default engine, the tokio one (arm W), and with the family
+patched in on the cooperative engine (arm C: the family's default but for the engine), run on this host
+over TCP loopback in rounds that alternate the arms (P W, W P, ...), as the parity boots do, so a drift
+of the host falls on both alike. `--pairs` names what a round runs as `<subscriber arm><publishers' arm>`:
+`PP,WW` by default, and a crossed pair (`PW`: upstream's subscriber, wz's publishers) tells which side of
+a defect it is on.
+
+THE ENGINE PAIR. A run whose pairs hold both WW and CC reads the cells of the Rust API's engine swap
+(`deploy/engine_swap_perf.json`, swap `rust-api`; docs/design/tokio-engine-exit.md, A5): it writes
+`rows.json`, one row a figure of ENGINE_CELLS, arm C the image and arm W the reference, in the shape
+`kit_compare.py --format rows` gives a host run, the rounds of each arm its boots: the ratio of the
+median of arm C's rounds to arm W's, with its 95% bootstrap interval (`kit_compare.bootstrap_ratio`).
+`engine_swap_perf_gate.py --cells-of-run` reads them from there into the table's cells.
 
 A ROUND of an arm is one subscriber listening and `--publishers` publishers connecting to it, each putting
 `--size` bytes `--hz` times a second for `--seconds` with the congestion control `--cc`; the subscriber
@@ -25,11 +34,13 @@ reported per arm as the median of its rounds; they are readings, not a verdict.
 
     fanin.py --bin-dir DIR --run DIR [--rounds 4] [--publishers 3] [--size 4000000] [--hz 20]
              [--seconds 10] [--cc block|drop] [--drain-s 3] [--pairs PP,WW]
-    fanin.py --selftest                           the parsing and the judgement, on printed lines
+    fanin.py --selftest                           the parsing, the judgement and the engine rows,
+                                                  on printed lines
 
-DIR holds wz_fanin_P and wz_fanin_W. The run directory gets one directory per round and pair with what each
-process printed, `rounds.jsonl` (one line per round and pair) and `report.txt`. Exit 0 when every round of
-every pair ran and none is a defect, 1 when one is a defect, 2 when a round did not run.
+DIR holds wz_fanin_<arm> of each arm the pairs name. The run directory gets one directory per round and
+pair with what each process printed, `rounds.jsonl` (one line per round and pair), `report.txt` and, for
+the engine pair, `rows.json`. Exit 0 when every round of every pair ran and none is a defect, 1 when one
+is a defect, 2 when a round did not run.
 """
 
 from __future__ import annotations
@@ -43,11 +54,26 @@ import subprocess
 import sys
 import time
 
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+HERE = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "lib"))
 
+import kit_compare  # noqa: E402
 from readiness import BOUND_S, await_listed, endpoint_fact  # noqa: E402
 
-ARMS = ("P", "W")
+ARMS = ("P", "W", "C")
+#: The pairs of the engine pair: the family on the tokio engine (the reference) and on the cooperative one.
+ENGINE_PAIR = ("WW", "CC")
+#: The image and the reference of the engine pair's rows, as kit_compare names a host run's images.
+ENGINE_IMAGE, ENGINE_REFERENCE = "C", "W"
+#: The figures of a round the engine pair is judged on: the metric of its row and whether it is better
+#: higher or lower. The names are those the swap table's cells hold them under.
+ENGINE_CELLS = {
+    "delivered": ("fanin_delivered", "higher"),
+    "lat_us_p50": ("fanin_lat_us_p50", "lower"),
+    "put_us_p99": ("fanin_put_us_p99", "lower"),
+    "rss_kib_sub": ("fanin_rss_kib_sub", "lower"),
+}
 #: The last lines of a process's errors that the report quotes when the process did not end well.
 ERR_TAIL = 3
 #: How wz_fanin's subscriber ends when no sample arrived within its wait (it still prints its line).
@@ -57,6 +83,11 @@ NOTHING_ARRIVED = 3
 PUB_SETTLE_S = 2.0
 #: The seconds a process may run past what its arguments ask before it is stopped and the round lost.
 GRACE_S = 60.0
+
+
+def needed_arms(pairs: list[str]) -> list[str]:
+    """The arms whose program a run of `pairs` runs, in the order of ARMS."""
+    return [arm for arm in ARMS if any(arm in pair for pair in pairs)]
 
 
 def endpoint() -> str:
@@ -202,8 +233,29 @@ def report(rows: list[dict], args: argparse.Namespace, pairs: list[str]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def engine_rows(rows: list[dict], run: str) -> list[dict]:
+    """The rows of the engine pair, one a figure of ENGINE_CELLS, from the rounds of WW and CC that ran
+    (`kit_compare.rows`'s shape): arm C's rounds the image's boots, arm W's the reference's. A figure
+    either arm has fewer than two rounds of, or whose reference median is not positive, has no ratio."""
+    out = []
+    for figure, (metric, better) in ENGINE_CELLS.items():
+        coop, tokio = ([float(r[figure]) for r in rows if r["pair"] == pair and r["ran"] and figure in r]
+                       for pair in (ENGINE_PAIR[1], ENGINE_PAIR[0]))
+        row = {"image": ENGINE_IMAGE, "reference": ENGINE_REFERENCE, "metric": metric,
+               "image_value": None, "reference_value": None, "ratio": None, "interval": None,
+               "boots": [len(coop), len(tokio)], "verdict": None, "better": better, "run": run}
+        if min(len(coop), len(tokio)) >= 2 and statistics.median(tokio) > 0:
+            point, low, high = kit_compare.bootstrap_ratio(coop, tokio)
+            verdict = (kit_compare.verdict_interval(low, high) if better == "lower"
+                       else "WIN" if low > 1.0 else "LOSS" if high < 1.0 else "TIE")
+            row.update(image_value=statistics.median(coop), reference_value=statistics.median(tokio),
+                       ratio=round(point, 4), interval=[round(low, 4), round(high, 4)], verdict=verdict)
+        out.append(row)
+    return out
+
+
 def selftest() -> int:
-    """The parsing and the judgement, on lines of the shape wz_fanin prints."""
+    """The parsing, the judgement and the engine rows, on lines of the shape wz_fanin prints."""
     assert last_json("noise\n{\"a\": 1}\n\n") == {"a": 1}
     assert last_json("{broken\n") is None and last_json("") is None
 
@@ -236,6 +288,32 @@ def selftest() -> int:
     text = report(rows, argparse.Namespace(publishers=1, size=24, hz=1.0, seconds=1.0, cc="block", rounds=1),
                   ["PP", "WW"])
     assert "NOT RUN  WW round 0: sub ended 1" in text and "DEFECT   WW round 0: x" in text, text
+
+    # The engine pair: arm C's rounds against arm W's, a round that did not run left out of both.
+    def round_of(pair: str, lat: float, delivered: float = 1.0, ran: bool = True) -> dict:
+        return {"pair": pair, "ran": ran, "delivered": delivered, "lat_us_p50": lat, "put_us_p99": 10.0,
+                "rss_kib_sub": 100.0}
+
+    rounds = [round_of("WW", 100.0), round_of("WW", 110.0), round_of("WW", 9.0, ran=False),
+              round_of("CC", 50.0), round_of("CC", 60.0), round_of("PP", 1.0)]
+    by_metric = {r["metric"]: r for r in engine_rows(rounds, "run-1")}
+    assert set(by_metric) == {m for m, _ in ENGINE_CELLS.values()}, by_metric
+    lat = by_metric["fanin_lat_us_p50"]
+    assert (lat["image"], lat["reference"], lat["better"]) == ("C", "W", "lower"), lat
+    assert lat["image_value"] == 55.0 and lat["reference_value"] == 105.0, lat
+    assert lat["ratio"] == round(55.0 / 105.0, 4) and lat["boots"] == [2, 2] and lat["run"] == "run-1", lat
+    assert lat["interval"][0] <= lat["ratio"] <= lat["interval"][1] and lat["verdict"] == "WIN", lat
+    same = by_metric["fanin_delivered"]
+    assert same["better"] == "higher" and same["ratio"] == 1.0 and same["verdict"] == "TIE", same
+    # A figure higher-is-better is won above 1 and lost below it.
+    more = engine_rows([round_of("WW", 1.0, 0.5), round_of("WW", 1.0, 0.5),
+                        round_of("CC", 1.0, 1.0), round_of("CC", 1.0, 1.0)], "run-2")
+    assert {r["metric"]: r["verdict"] for r in more}["fanin_delivered"] == "WIN", more
+    # One round of an arm draws no interval: the row is there, with nothing measured.
+    thin = {r["metric"]: r for r in engine_rows([round_of("WW", 1.0), round_of("CC", 1.0),
+                                                round_of("CC", 1.0)], "run-3")}
+    assert thin["fanin_lat_us_p50"]["ratio"] is None and thin["fanin_lat_us_p50"]["boots"] == [2, 1], thin
+    assert needed_arms(["WW", "CC"]) == ["W", "C"] and needed_arms(["PW"]) == ["P", "W"]
     print("fanin selftest: OK")
     return 0
 
@@ -259,7 +337,7 @@ def main() -> int:
     pairs = args.pairs.split(",")
     if not pairs or any(len(p) != 2 or set(p) - set(ARMS) for p in pairs):
         ap.error(f"--pairs {args.pairs}: each is two of {''.join(ARMS)}")
-    binaries = {arm: args.bin_dir / f"wz_fanin_{arm}" for arm in ARMS}
+    binaries = {arm: args.bin_dir / f"wz_fanin_{arm}" for arm in needed_arms(pairs)}
     missing = [str(b) for b in binaries.values() if not b.is_file()]
     if missing:
         print(f"fanin: no program at {', '.join(missing)}", file=sys.stderr)
@@ -276,6 +354,8 @@ def main() -> int:
                 log.flush()
     text = report(rows, args, pairs)
     (args.run / "report.txt").write_text(text)
+    if set(ENGINE_PAIR) <= set(pairs):
+        (args.run / "rows.json").write_text(json.dumps(engine_rows(rows, args.run.name), indent=2) + "\n")
     print(text, end="")
     if not all(r["ran"] for r in rows):
         return 2

@@ -1667,6 +1667,33 @@ mod tests {
         );
     }
 
+    /// A serial link states its device's name, without its path, as the NIC it sits on, as
+    /// upstream's serial link names its port, and a pin pair names none. Turned red by a link that
+    /// reports its kind's static subject (`StreamFlow::link_subject` lending
+    /// `StreamFraming::subject`), or by `SerialFraming::interfaces` naming the whole path.
+    #[cfg(feature = "link-interfaces")]
+    #[test]
+    fn a_serial_link_states_its_device_as_its_nic() {
+        let open = TestOpen::new();
+        let link = made(&open);
+        assert_eq!(
+            link.sink()
+                .link_subject()
+                .and_then(|subject| subject.interfaces.clone()),
+            Some(Vec::from([alloc::string::String::from("ttyTEST0")]))
+        );
+        let pins = SerialFraming::new(SerialLocator {
+            line: SerialLine::Pins { tx: 1, rx: 2 },
+            baudrate: 115_200,
+            options: SerialOptions {
+                exclusive: true,
+                timeout_us: 0,
+                release_on_close: true,
+            },
+        });
+        assert!(pins.interfaces().is_empty(), "a pin pair has no device");
+    }
+
     /// A batch is sealed as the frame the session core writes, over its slot from the first byte,
     /// and one whose frame outgrows the slot is refused. Turned red by a frame written behind the
     /// batch, or one cut to the slot.

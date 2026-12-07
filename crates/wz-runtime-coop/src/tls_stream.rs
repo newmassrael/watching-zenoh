@@ -423,6 +423,11 @@ impl<S: StreamSocket + 'static, C: SealedChannel> StreamSocket for TlsStream<S, 
         self.socket.ends().speaking(LinkProto::Tls)
     }
 
+    // The channel is on the NICs of the connection under it.
+    fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        self.socket.interfaces_of(address, each)
+    }
+
     // A write's bytes are taken once the records they were sealed into have reached the stream
     // below, so the link keeps what it owes, and asks for room, as over a plain connection. The
     // session is held to seal a record, never while the stream below is written.

@@ -288,6 +288,16 @@ impl LinkWaits for PosixWaits {
                 as alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>
         })
     }
+
+    // The kernel's set is made wherever it registers a socket once; a make the kernel refuses
+    // (out of descriptors) answers no set then, and the link stays with the seat.
+    #[cfg(all(
+        feature = "alloc",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ))]
+    fn makes_ready_sets(&self) -> bool {
+        true
+    }
 }
 
 /// Read what `fd`, a wake's read end, holds until it holds nothing: the wake is quiet again.
@@ -939,6 +949,10 @@ impl DatagramSocket for PosixUdpSocket {
         self.local
     }
 
+    fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        crate::interfaces::interface_names_of_address(address, each)
+    }
+
     fn send_to(&self, to: SocketAddr, bytes: &[u8]) -> Result<(), PosixNetError> {
         let dest = RawAddr::of(to);
         // SAFETY: `bytes` and `dest` are live for the call, lengths match.
@@ -1042,12 +1056,44 @@ mod tests {
     use super::multicast::OwnSourceFilter;
     use super::*;
 
+    /// A socket bound to the loopback address is on the host's loopback NIC: the host's list
+    /// names it and the answer is that the stack could say. Turned red by a socket that leaves
+    /// the question to the provided answer (undetermined), or a walk that names no interface of an
+    /// address one holds.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_loopback_socket_is_on_the_loopback_nic() {
+        let socket = PosixUdpSocket::bind(LOOPBACK).expect("a socket");
+        let mut named = std::vec::Vec::new();
+        assert!(
+            socket.interfaces_of(socket.local().ip(), &mut |name: &str| {
+                named.push(std::string::String::from(name));
+            }),
+            "the host's list was read"
+        );
+        assert_eq!(named, ["lo"]);
+    }
+
     /// A POSIX datagram socket receives what is queued in the call that asks: its links post no
     /// receive into their buffers and keep them as they did. Turned red (no build) by the constant
     /// set on this platform's socket.
     #[test]
     fn a_posix_datagram_socket_names_no_completion() {
         const { assert!(!<PosixUdpSocket as DatagramSocket>::COMPLETES_INTO_BUFFER) };
+    }
+
+    /// The host's waits tell they make ready sets, and make the kernel's set with no session.
+    /// Turned red by a host that tells a set it cannot make, which would leave a session's faces
+    /// with no owner and its read task its seat alone, or one that makes a set it does not tell,
+    /// which leaves its read task a team of leaders.
+    #[cfg(all(
+        feature = "alloc",
+        any(target_os = "linux", target_os = "android", target_os = "macos")
+    ))]
+    #[test]
+    fn the_hosts_waits_make_the_ready_sets_they_tell() {
+        assert!(PosixWaits.makes_ready_sets(), "the host tells a set");
+        assert!(PosixWaits.ready_set().is_some(), "the kernel's set made");
     }
 
     /// The host's resolver answers `localhost` with its loopback addresses, each at the port the

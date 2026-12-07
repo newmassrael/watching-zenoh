@@ -463,6 +463,13 @@ impl StreamSocket for WindowsTcpSocket {
         }
     }
 
+    // The adapter table is read where the host's interfaces are, a module of `host-multicast`;
+    // without it the stream's NICs are undetermined.
+    #[cfg(feature = "host-multicast")]
+    fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        crate::interfaces::interface_names_of_address(address, each)
+    }
+
     const WRITES_NOW: bool = true;
 
     // `WSASend` on the non-blocking socket, which takes what Winsock has room for at that moment,

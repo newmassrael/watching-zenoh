@@ -19,7 +19,8 @@
 //! against the model's bit-at-a-time definition on random parameter sets, so
 //! the derivation is checked rather than argued.
 
-use core::fmt;
+use wz_session_core::put_pieces;
+use wz_session_core::text_out::{show, Hex, PieceOut, Pieces};
 
 /// The widths the engine implements.
 pub const SUPPORTED_WIDTHS: [u8; 4] = [8, 16, 32, 64];
@@ -57,18 +58,32 @@ pub enum CrcParamsError {
     },
 }
 
-impl fmt::Display for CrcParamsError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Pieces for CrcParamsError {
+    fn put_to(&self, out: &mut dyn PieceOut) {
         match self {
-            Self::UnsupportedWidth(w) => write!(
-                f,
-                "a CRC width of {w} bits is not supported (the engine implements 8, 16, 32 and 64)"
+            Self::UnsupportedWidth(w) => put_pieces!(
+                out,
+                "a CRC width of ",
+                w,
+                " bits is not supported (the engine implements 8, 16, 32 and 64)"
             ),
-            Self::DoesNotFit { what, value, width } => write!(
-                f,
-                "the CRC {what} {value:#x} does not fit the {width}-bit width"
+            Self::DoesNotFit { what, value, width } => put_pieces!(
+                out,
+                "the CRC ",
+                what,
+                " ",
+                Hex(*value),
+                " does not fit the ",
+                width,
+                "-bit width"
             ),
         }
+    }
+}
+
+impl core::fmt::Display for CrcParamsError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        show(self, f)
     }
 }
 

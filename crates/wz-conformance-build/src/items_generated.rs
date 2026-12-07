@@ -893,6 +893,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["off", "on"],
         "off",
     ),
+    (
+        "declare-qos-ext",
+        "WZ_POLICY_DECLARE_QOS_EXT",
+        &["stamped", "implied"],
+        "stamped",
+    ),
 ];
 
 /// Each policy that turns on what a capability's code carries: its environment name and the
@@ -960,11 +966,9 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_LISTEN_IN_BACKGROUND", "zenoh", "on"),
     ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh-c", "on"),
     ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh", "on"),
+    ("WZ_POLICY_DECLARE_QOS_EXT", "zenoh-pico", "implied"),
 ];
 
-/// The features through which a pico build selects a policy after it; a build of the
-/// other ABIs always does.
-pub const POLICY_SELECTION_FEATURES: &[&str] = &["config-policy"];
 /// The variable that forces the rule an allowance the build does not state follows.
 pub const POLICY_DOMAINS_ENV: &str = "WZ_POLICY_DOMAINS";
 /// The feature that puts a zenoh-c build on the cooperative engine; a build without it
