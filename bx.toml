@@ -726,7 +726,7 @@ driver = "python3 scripts/lib/atomic_store_merge.py %O %A %B %P"
 # integrator's `info/attributes` line, which bx writes from this section, outranks it.
 [land.merge.ratchet-table]
 paths  = ["deploy/tokio_exit_ratchet.json"]
-driver = "python3 scripts/lib/tokio_exit_ratchet.py --merge %O %A %B"
+driver = "python3 scripts/lib/tokio_exit_ratchet.py --merge %O %A %B --marker-size=%L"
 
 # THE LEG AND OFF-AXIS REGISTRIES ARE MERGED BY THEIR ROWS. The legs of the non-default tests gate
 # and the census's off-axis rows were the most common shared text two items met in at landing. They
@@ -740,7 +740,7 @@ driver = "python3 scripts/lib/tokio_exit_ratchet.py --merge %O %A %B"
 # .gitattributes names the same driver as `wz-row-table` for a session's own clone.
 [land.merge.row-tables]
 paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_rows.toml"]
-driver = "python3 scripts/lib/row_table.py --merge %O %A %B %P"
+driver = "python3 scripts/lib/row_table.py --merge %O %A %B %P --marker-size=%L"
 
 # THE ROW TABLES OF THE LOGIC CENSUS AND OF THE TOKIO EXIT'S NOTE ARE MERGED BY THEIR ROWS. Lanes
 # that each add a row to a slice of docs/zenoh-logic-as-sce-kinds or to a table of
@@ -769,7 +769,7 @@ paths  = [
     "docs/zenoh-logic-as-sce-kinds/crates.md",
     "docs/zenoh-logic-as-sce-kinds/files.md",
 ]
-driver = "python3 scripts/lib/doc_rows.py --merge %O %A %B %P"
+driver = "python3 scripts/lib/doc_rows.py --merge %O %A %B %P --marker-size=%L"
 
 # THE DERIVED FILES ARE DERIVED AGAIN (scripts/lib/derived_merge.py). Every Cargo.lock and every file
 # scripts/lib/wz_config.py generates is a function of other files, and two items that each add a
@@ -831,4 +831,4 @@ paths  = [
     "tools/wz-verify/Cargo.lock",
     "xtask/Cargo.lock",
 ]
-driver = "python3 scripts/lib/derived_merge.py --merge %O %A %B %P"
+driver = "python3 scripts/lib/derived_merge.py --merge %O %A %B %P --marker-size=%L"
