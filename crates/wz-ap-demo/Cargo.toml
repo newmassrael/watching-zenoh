@@ -387,8 +387,15 @@ switchboard = ["dep:wz-ap-demo-app", "wz/switchboard"]
 # machine rides the session's subscribers (`wz_ap_demo_app::session::attach`). The tokio run goes
 # when the lanes judge this one the same (docs/design/tokio-engine-exit.md, T9). A listening session
 # prints the locators its ports got (`info().locators()`, upstream's `unstable`), so a port the
-# document leaves to the host is named on its READY line.
-engine-coop = ["wz/zenoh-engine-coop", "wz/zenoh-unstable", "wz-ap-demo-app?/session"]
+# document leaves to the host is named on its READY line. zenoh-ext's advanced entities are what
+# the `advanced_publish` and `advanced_subscribe` roles declare on that engine; a build without
+# `advanced` refuses both roles and calls none of the crate.
+engine-coop = [
+    "wz/zenoh-engine-coop",
+    "wz/zenoh-ext-advanced",
+    "wz/zenoh-unstable",
+    "wz-ap-demo-app?/session",
+]
 # R311pk/R311pp — opt-in WebSocket transport. Forwards the wz facade's
 # `locator-ws` scheme, which ALREADY pulls the `transport-link-ws`
 # backend (naming both was a redundant closure), so wz-ap-demo can dial

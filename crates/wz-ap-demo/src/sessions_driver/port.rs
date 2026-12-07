@@ -7,8 +7,12 @@
 //! cooperative engine (`engine-coop`, `--coop-engine` beside a document flag) plays the roles
 //! written over [`DriverSession`] alone: one body for both engines, instantiated once for each
 //! (`super::Plays`). A role that reaches past the trait into the tokio session's own surface
-//! (a group, the advanced entities) is played by the tokio engine only, and a document that asks
-//! it of the cooperative one is refused by key path (`crate::sessions::BuildCapabilities`).
+//! (a group) is played by the tokio engine only, and a document that asks it of the cooperative one
+//! is refused by key path (`crate::sessions::BuildCapabilities`).
+//!
+//! The advanced entities are the tokio engine's own on that engine and zenoh-ext's over the zenoh
+//! API on the cooperative one (`wz::zenoh_family::zenoh_ext`): a role reads its keys into one ask
+//! (`PublisherAsk`, `SubscriberAsk`), which each engine maps onto its options.
 
 use std::any::Any;
 #[cfg(feature = "scouting-active")]
@@ -26,6 +30,10 @@ use wz::runtime_tokio::session::{
 use wz::runtime_tokio::sink::SampleRef;
 use wz::runtime_tokio::Reliability;
 
+#[cfg(feature = "advanced")]
+use super::roles::advanced_publish::PublisherAsk;
+#[cfg(feature = "advanced")]
+use super::roles::advanced_subscribe::{Recovery, SubscriberAsk};
 #[cfg(feature = "scouting-active")]
 use super::survey::{Heard, SurveyAsk, Surveyed};
 use super::{Ctx, Play, RoleDef};
@@ -76,6 +84,14 @@ pub(crate) enum SeenKind {
 
 /// What a declaration hands back: the role keeps it for as long as it is to stand.
 pub(crate) type Held = Box<dyn Any>;
+
+/// An advanced subscriber a role holds, and whether its heartbeat channel stands: what was built,
+/// not what was asked.
+#[cfg(feature = "advanced")]
+pub(crate) struct AdvancedHeld {
+    pub(crate) held: Held,
+    pub(crate) heartbeat_channel_live: bool,
+}
 
 /// What a role written for both engines asks of its session.
 pub(crate) trait DriverSession: Clone + 'static {
@@ -158,8 +174,39 @@ pub(crate) trait DriverSession: Clone + 'static {
         on_hello: impl Fn(Heard) + Send + Sync + 'static,
     ) -> impl Future<Output = Result<Surveyed, String>>;
 
+    /// An advanced publisher a role declared on this session.
+    #[cfg(feature = "advanced")]
+    type AdvancedPublisher: DriverPublisher;
+
+    /// An advanced publisher on `key` that numbers its samples and keeps the cache `ask` names,
+    /// beaconing its last number every period `ask` names.
+    #[cfg(feature = "advanced")]
+    fn advanced_publisher(
+        &self,
+        key: &str,
+        ask: PublisherAsk,
+    ) -> Result<Self::AdvancedPublisher, String>;
+
+    /// An advanced subscriber on `key` that asks for the history and the recovery `ask` names:
+    /// each sample to `on_sample`, and the count of each miss it is told of to `on_miss`.
+    #[cfg(feature = "advanced")]
+    fn advanced_subscriber(
+        &self,
+        key: &str,
+        ask: SubscriberAsk,
+        on_sample: impl Fn(Seen<'_>) + Send + Sync + 'static,
+        on_miss: impl Fn(u32) + Send + Sync + 'static,
+    ) -> Result<AdvancedHeld, String>;
+
     /// The function that plays `def` on this engine, or `None` for a role it does not carry.
     fn play_of(def: &RoleDef) -> Option<fn(Ctx<Self>) -> Play>;
+}
+
+/// An advanced publisher as a role written for both engines puts through it.
+#[cfg(feature = "advanced")]
+pub(crate) trait DriverPublisher: 'static {
+    /// One put of `payload`, numbered, stamped and kept in the cache.
+    fn put(&self, payload: &[u8]) -> Result<(), String>;
 }
 
 /// A querier as a role written for both engines asks through it: the key and the options are
@@ -372,8 +419,117 @@ impl DriverSession for TokioSession {
         super::survey::on_tokio(self.zid(), ask, on_started, on_hello).await
     }
 
+    #[cfg(feature = "advanced")]
+    type AdvancedPublisher =
+        wz::runtime_tokio::advanced_publisher::AdvancedPublisher<TokioRuntime, TokioTime>;
+
+    #[cfg(feature = "advanced")]
+    fn advanced_publisher(
+        &self,
+        key: &str,
+        ask: PublisherAsk,
+    ) -> Result<Self::AdvancedPublisher, String> {
+        use wz::runtime_tokio::advanced_publisher::AdvancedPublisher;
+        AdvancedPublisher::declare(self, key, tokio_publisher_options(ask))
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    #[cfg(feature = "advanced")]
+    fn advanced_subscriber(
+        &self,
+        key: &str,
+        ask: SubscriberAsk,
+        on_sample: impl Fn(Seen<'_>) + Send + Sync + 'static,
+        on_miss: impl Fn(u32) + Send + Sync + 'static,
+    ) -> Result<AdvancedHeld, String> {
+        use wz::runtime_tokio::advanced_subscriber::AdvancedSubscriber;
+        AdvancedSubscriber::declare_with_options_and_miss_listener(
+            self,
+            key,
+            tokio_subscriber_options(ask),
+            move |sample| {
+                on_sample(Seen {
+                    key: &sample.keyexpr,
+                    kind: seen_kind(sample.kind),
+                    payload: sample.payload.as_ref(),
+                });
+            },
+            move |miss| on_miss(miss.nb()),
+        )
+        .map(|subscriber| AdvancedHeld {
+            heartbeat_channel_live: subscriber.heartbeat_channel_is_live(),
+            held: Box::new(subscriber),
+        })
+        .map_err(|e| format!("{e:?}"))
+    }
+
     fn play_of(def: &RoleDef) -> Option<fn(Ctx<Self>) -> Play> {
         Some(def.plays.tokio)
+    }
+}
+
+/// The tokio engine's publisher options for `ask`: a cache `ask.cache` samples deep, and the
+/// last-number beacon every `ask.heartbeat_ms` when one is asked for. The beacon needs the
+/// default sequence-number tagging, which this leaves alone.
+#[cfg(feature = "advanced")]
+fn tokio_publisher_options(
+    ask: PublisherAsk,
+) -> wz::runtime_tokio::advanced_publisher::AdvancedPublisherOptions {
+    use wz::runtime_tokio::advanced_cache::CacheConfig;
+    use wz::runtime_tokio::advanced_publisher::{AdvancedPublisherOptions, MissDetectionConfig};
+    let mut options = AdvancedPublisherOptions::default();
+    if let Some(ms) = ask.heartbeat_ms {
+        options.sample_miss_detection =
+            MissDetectionConfig::default().heartbeat(std::time::Duration::from_millis(ms));
+    }
+    options.cache = Some(CacheConfig {
+        max_samples: usize::try_from(ask.cache).unwrap_or(usize::MAX),
+        ..CacheConfig::default()
+    });
+    options
+}
+
+/// The tokio engine's subscriber options for `ask`: history only when it names a bound, and the
+/// recovery's trigger the one it names.
+#[cfg(feature = "advanced")]
+fn tokio_subscriber_options(
+    ask: SubscriberAsk,
+) -> wz::runtime_tokio::advanced_subscriber::AdvancedSubscriberOptions {
+    use std::time::Duration;
+    use wz::runtime_tokio::advanced_subscriber::{
+        AdvancedSubscriberOptions, HistoryConfig, RecoveryConfig,
+    };
+    let mut options = AdvancedSubscriberOptions::new();
+    if ask.history.is_some() || ask.history_age_ms.is_some() {
+        let mut config = HistoryConfig::new();
+        if let Some(n) = ask.history {
+            config = config.max_samples(usize::try_from(n).unwrap_or(usize::MAX));
+        }
+        if let Some(ms) = ask.history_age_ms {
+            config.max_age = Some(Duration::from_millis(ms));
+        }
+        options = options.with_history(config);
+    }
+    if let Some(recovery) = ask.recovery {
+        options = options.with_recovery(match recovery {
+            Recovery::Samples => RecoveryConfig::new(),
+            Recovery::Periodic { period_ms } => {
+                RecoveryConfig::new().with_periodic_queries(Duration::from_millis(period_ms))
+            }
+            Recovery::Heartbeat => RecoveryConfig::new().with_heartbeat(),
+        });
+    }
+    options
+}
+
+#[cfg(feature = "advanced")]
+impl DriverPublisher
+    for wz::runtime_tokio::advanced_publisher::AdvancedPublisher<TokioRuntime, TokioTime>
+{
+    fn put(&self, payload: &[u8]) -> Result<(), String> {
+        wz::runtime_tokio::advanced_publisher::AdvancedPublisher::put(self, payload)
+            .map(drop)
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -606,8 +762,130 @@ impl DriverSession for CoopSession {
         super::survey::on_coop(ask, on_started, on_hello).await
     }
 
+    #[cfg(feature = "advanced")]
+    type AdvancedPublisher = wz::zenoh_family::zenoh_ext::AdvancedPublisher<'static>;
+
+    #[cfg(feature = "advanced")]
+    fn advanced_publisher(
+        &self,
+        key: &str,
+        ask: PublisherAsk,
+    ) -> Result<Self::AdvancedPublisher, String> {
+        use wz::zenoh_family::{zenoh::Wait, zenoh_ext::AdvancedPublisherBuilderExt};
+        let (cache, detection) = coop_publisher_configs(ask);
+        self.declare_publisher(key.to_owned())
+            .cache(cache)
+            .sample_miss_detection(detection)
+            .wait()
+            .map_err(|e| e.to_string())
+    }
+
+    #[cfg(feature = "advanced")]
+    fn advanced_subscriber(
+        &self,
+        key: &str,
+        ask: SubscriberAsk,
+        on_sample: impl Fn(Seen<'_>) + Send + Sync + 'static,
+        on_miss: impl Fn(u32) + Send + Sync + 'static,
+    ) -> Result<AdvancedHeld, String> {
+        use wz::zenoh_family::{
+            zenoh::{sample::Sample, Wait},
+            zenoh_ext::{AdvancedSubscriberBuilderExt, Miss},
+        };
+        let mut builder = self.declare_subscriber(key.to_owned()).advanced();
+        if let Some(history) = coop_history(ask) {
+            builder = builder.history(history);
+        }
+        if let Some(recovery) = coop_recovery(ask) {
+            builder = builder.recovery(recovery);
+        }
+        let subscriber = builder
+            .callback(move |sample: Sample| {
+                let payload = sample.payload().to_bytes();
+                on_sample(Seen {
+                    key: sample.key_expr().as_str(),
+                    kind: coop_seen_kind(sample.kind()),
+                    payload: &payload,
+                });
+            })
+            .wait()
+            .map_err(|e| e.to_string())?;
+        let misses = subscriber
+            .sample_miss_listener()
+            .callback(move |miss: Miss| on_miss(miss.nb()))
+            .wait()
+            .map_err(|e| e.to_string())?;
+        // zenoh-ext refuses a subscriber whose heartbeat it could not subscribe, so one that
+        // stands has the channel its recovery asked for. The listener goes before the subscriber.
+        Ok(AdvancedHeld {
+            held: Box::new((misses, subscriber)),
+            heartbeat_channel_live: matches!(ask.recovery, Some(Recovery::Heartbeat)),
+        })
+    }
+
     fn play_of(def: &RoleDef) -> Option<fn(Ctx<Self>) -> Play> {
         def.plays.coop
+    }
+}
+
+/// The cache and the miss detection zenoh-ext is asked for: a cache `ask.cache` samples deep,
+/// and its samples numbered, as the tokio engine's publisher numbers them unasked, with the
+/// beacon every `ask.heartbeat_ms` when one is asked for.
+#[cfg(all(feature = "engine-coop", feature = "advanced"))]
+fn coop_publisher_configs(
+    ask: PublisherAsk,
+) -> (
+    wz::zenoh_family::zenoh_ext::CacheConfig,
+    wz::zenoh_family::zenoh_ext::MissDetectionConfig,
+) {
+    use wz::zenoh_family::zenoh_ext::{CacheConfig, MissDetectionConfig};
+    let cache =
+        CacheConfig::default().max_samples(usize::try_from(ask.cache).unwrap_or(usize::MAX));
+    let detection = match ask.heartbeat_ms {
+        Some(ms) => MissDetectionConfig::default().heartbeat(std::time::Duration::from_millis(ms)),
+        None => MissDetectionConfig::default(),
+    };
+    (cache, detection)
+}
+
+/// The history zenoh-ext is asked for: none unless `ask` names a bound.
+#[cfg(all(feature = "engine-coop", feature = "advanced"))]
+fn coop_history(ask: SubscriberAsk) -> Option<wz::zenoh_family::zenoh_ext::HistoryConfig> {
+    use wz::zenoh_family::zenoh_ext::HistoryConfig;
+    if ask.history.is_none() && ask.history_age_ms.is_none() {
+        return None;
+    }
+    let mut history = HistoryConfig::default();
+    if let Some(n) = ask.history {
+        history = history.max_samples(usize::try_from(n).unwrap_or(usize::MAX));
+    }
+    if let Some(ms) = ask.history_age_ms {
+        history = history.max_age(std::time::Duration::from_millis(ms).as_secs_f64());
+    }
+    Some(history)
+}
+
+/// The recovery zenoh-ext is asked for, its trigger the one `ask` names.
+#[cfg(all(feature = "engine-coop", feature = "advanced"))]
+fn coop_recovery(ask: SubscriberAsk) -> Option<wz::zenoh_family::zenoh_ext::RecoveryConfig> {
+    use std::time::Duration;
+    use wz::zenoh_family::zenoh_ext::RecoveryConfig;
+    ask.recovery.map(|recovery| match recovery {
+        Recovery::Samples => RecoveryConfig::<true>::default(),
+        Recovery::Periodic { period_ms } => {
+            RecoveryConfig::<false>::default().periodic_queries(Duration::from_millis(period_ms))
+        }
+        Recovery::Heartbeat => RecoveryConfig::<false>::default().heartbeat(),
+    })
+}
+
+#[cfg(all(feature = "engine-coop", feature = "advanced"))]
+impl DriverPublisher for wz::zenoh_family::zenoh_ext::AdvancedPublisher<'static> {
+    fn put(&self, payload: &[u8]) -> Result<(), String> {
+        use wz::zenoh_family::zenoh::Wait;
+        wz::zenoh_family::zenoh_ext::AdvancedPublisher::put(self, payload)
+            .wait()
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -738,5 +1016,152 @@ mod tests {
         use wz::zenoh_family::zenoh::sample::SampleKind as Coop;
         assert_eq!(coop_seen_kind(Coop::Put), seen_kind(SampleKind::Put));
         assert_eq!(coop_seen_kind(Coop::Delete), seen_kind(SampleKind::Del));
+    }
+
+    /// The publisher's ask is the tokio engine's cache depth and beacon. Turned red by the depth
+    /// or the period not carried, or a beacon armed unasked.
+    #[cfg(feature = "advanced")]
+    #[test]
+    fn the_tokio_publisher_carries_the_cache_depth_and_the_beacon() {
+        let plain = tokio_publisher_options(PublisherAsk {
+            cache: 3,
+            heartbeat_ms: None,
+        });
+        assert_eq!(plain.cache.map(|c| c.max_samples), Some(3));
+        assert!(
+            format!("{:?}", plain.sample_miss_detection).contains("None"),
+            "no beacon unless asked: {:?}",
+            plain.sample_miss_detection
+        );
+        let beaconed = tokio_publisher_options(PublisherAsk {
+            cache: 1,
+            heartbeat_ms: Some(250),
+        });
+        assert_eq!(beaconed.cache.map(|c| c.max_samples), Some(1));
+        assert!(
+            format!("{:?}", beaconed.sample_miss_detection).contains("250ms"),
+            "the beacon period: {:?}",
+            beaconed.sample_miss_detection
+        );
+    }
+
+    /// The subscriber's ask is the tokio engine's history and trigger: history only for a named
+    /// bound, and each trigger the one asked for. Turned red by a history asked unasked, a bound
+    /// lost, or one trigger taken for another.
+    #[cfg(feature = "advanced")]
+    #[test]
+    fn the_tokio_subscriber_carries_the_history_and_the_trigger() {
+        use std::time::Duration;
+        let none = SubscriberAsk {
+            history: None,
+            history_age_ms: None,
+            recovery: None,
+        };
+        assert!(tokio_subscriber_options(none).history.is_none());
+        assert!(tokio_subscriber_options(none).recovery.is_none());
+        let counted = tokio_subscriber_options(SubscriberAsk {
+            history: Some(3),
+            ..none
+        })
+        .history
+        .expect("a count asks for history");
+        assert_eq!(counted.sample_depth, Some(3));
+        assert_eq!(counted.max_age, None);
+        let aged = tokio_subscriber_options(SubscriberAsk {
+            history_age_ms: Some(1500),
+            ..none
+        })
+        .history
+        .expect("an age asks for history");
+        assert_eq!(aged.sample_depth, None);
+        assert_eq!(aged.max_age, Some(Duration::from_millis(1_500)));
+        let recovery = |recovery| {
+            tokio_subscriber_options(SubscriberAsk {
+                recovery: Some(recovery),
+                ..none
+            })
+            .recovery
+            .expect("armed")
+        };
+        let samples = recovery(Recovery::Samples);
+        assert!(!samples.heartbeat());
+        assert_eq!(samples.periodic_queries(), None);
+        let heartbeat = recovery(Recovery::Heartbeat);
+        assert!(heartbeat.heartbeat());
+        assert_eq!(heartbeat.periodic_queries(), None);
+        let periodic = recovery(Recovery::Periodic { period_ms: 250 });
+        assert!(!periodic.heartbeat());
+        assert_eq!(
+            periodic.periodic_queries(),
+            Some(Duration::from_millis(250))
+        );
+    }
+
+    /// The same asks are zenoh-ext's configs as upstream's builders write them: the cache's depth,
+    /// the samples numbered with the beacon or without it, the history's bounds and the recovery's
+    /// trigger. Turned red by a bound or a trigger not carried, or a history or a recovery asked
+    /// for unasked.
+    #[cfg(all(feature = "engine-coop", feature = "advanced"))]
+    #[test]
+    fn zenoh_ext_is_asked_what_the_tokio_engine_is() {
+        use std::time::Duration;
+        use wz::zenoh_family::zenoh_ext::{
+            CacheConfig, HistoryConfig, MissDetectionConfig, RecoveryConfig,
+        };
+        fn shown(value: &dyn std::fmt::Debug) -> String {
+            format!("{value:?}")
+        }
+        let (cache, detection) = coop_publisher_configs(PublisherAsk {
+            cache: 3,
+            heartbeat_ms: Some(250),
+        });
+        assert_eq!(shown(&cache), shown(&CacheConfig::default().max_samples(3)));
+        assert_eq!(
+            shown(&detection),
+            shown(&MissDetectionConfig::default().heartbeat(Duration::from_millis(250)))
+        );
+        let (_, plain) = coop_publisher_configs(PublisherAsk {
+            cache: 1,
+            heartbeat_ms: None,
+        });
+        assert_eq!(shown(&plain), shown(&MissDetectionConfig::default()));
+        let none = SubscriberAsk {
+            history: None,
+            history_age_ms: None,
+            recovery: None,
+        };
+        assert!(coop_history(none).is_none());
+        assert!(coop_recovery(none).is_none());
+        let asked = SubscriberAsk {
+            history: Some(3),
+            history_age_ms: Some(1500),
+            recovery: Some(Recovery::Periodic { period_ms: 200 }),
+        };
+        assert_eq!(
+            shown(&coop_history(asked)),
+            shown(&Some(HistoryConfig::default().max_samples(3).max_age(1.5)))
+        );
+        assert_eq!(
+            shown(&coop_recovery(asked)),
+            shown(&Some(
+                RecoveryConfig::<false>::default().periodic_queries(Duration::from_millis(200))
+            ))
+        );
+        let heartbeat = SubscriberAsk {
+            recovery: Some(Recovery::Heartbeat),
+            ..none
+        };
+        assert_eq!(
+            shown(&coop_recovery(heartbeat)),
+            shown(&Some(RecoveryConfig::<false>::default().heartbeat()))
+        );
+        let samples = SubscriberAsk {
+            recovery: Some(Recovery::Samples),
+            ..none
+        };
+        assert_eq!(
+            shown(&coop_recovery(samples)),
+            shown(&Some(RecoveryConfig::<true>::default()))
+        );
     }
 }

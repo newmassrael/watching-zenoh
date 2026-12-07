@@ -11,24 +11,21 @@
 //! one-shot `--advanced-subscribe` asks for the whole cache even then, which a
 //! document that wants no history must be able to decline.
 //!
-//! Behind the demo feature `advanced`, as `--advanced-subscribe` is.
+//! Written over the session port, so both engines play it: the tokio engine's own advanced
+//! subscriber, and zenoh-ext's on the cooperative one (`crate::sessions_driver::port`). It needs
+//! the demo feature `advanced` on either, as `--advanced-subscribe` does.
 
+use crate::sessions_driver::port::both_engines;
 #[cfg(feature = "advanced")]
-use std::time::Duration;
-
-#[cfg(feature = "advanced")]
-use wz::runtime_tokio::advanced_subscriber::{
-    AdvancedSubscriber, AdvancedSubscriberOptions, HistoryConfig, RecoveryConfig,
-};
-
-use crate::sessions_driver::{Args, Ctx, KeyDef, KeyKind, Play, RoleDef};
+use crate::sessions_driver::port::Seen;
+use crate::sessions_driver::{Args, Ctx, DriverSession, KeyDef, KeyKind, RoleDef};
 
 /// The ceiling on `periodic_ms`, one hour, as on the one-shot
 /// `--advanced-recovery-periodic`: a period no run will reach reports the
 /// trigger as armed while it never fires.
 pub(crate) const PERIODIC_MAX_MS: u64 = 3_600_000;
 
-pub(crate) static ROLE: RoleDef = RoleDef::gated(
+pub(crate) static ROLE: RoleDef = RoleDef::gated_played_by(
     "advanced_subscribe",
     &[
         KeyDef::required("key", KeyKind::Keyexpr),
@@ -42,7 +39,7 @@ pub(crate) static ROLE: RoleDef = RoleDef::gated(
     ],
     "advanced",
     cfg!(feature = "advanced"),
-    play,
+    both_engines!(run),
 )
 .checked(check);
 
@@ -73,48 +70,46 @@ fn check(args: &Args) -> Vec<(&'static str, String)> {
     refused
 }
 
+/// The trigger of the recovery the document words.
 #[cfg(feature = "advanced")]
-fn play(ctx: Ctx) -> Play {
-    Box::pin(run(ctx))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Recovery {
+    /// Retransmission of what a gap in the numbers says is missing, and no trigger beside it.
+    Samples,
+    /// The same, and a re-ask every `period_ms`.
+    Periodic { period_ms: u64 },
+    /// The same, and a re-ask on each publisher's beacon.
+    Heartbeat,
 }
 
-#[cfg(not(feature = "advanced"))]
-fn play(_ctx: Ctx) -> Play {
-    Box::pin(async {})
+/// What the subscriber is asked for, read once from the role's keys and handed to either engine.
+#[cfg(feature = "advanced")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SubscriberAsk {
+    /// How many samples of history, at most, a source is asked for.
+    pub(crate) history: Option<u64>,
+    /// How old a sample of history may be, at most.
+    pub(crate) history_age_ms: Option<u64>,
+    pub(crate) recovery: Option<Recovery>,
 }
 
-/// The subscriber's options. History is asked only when the document names a
-/// bound; the trigger of the recovery is the one `recovery` words, and `check`
-/// has already seen to it that `periodic` comes with its period.
 #[cfg(feature = "advanced")]
-fn options_of(
-    history: Option<u64>,
-    history_age_ms: Option<u64>,
-    recovery: Option<&str>,
-    periodic_ms: Option<u64>,
-) -> AdvancedSubscriberOptions {
-    let mut options = AdvancedSubscriberOptions::new();
-    if history.is_some() || history_age_ms.is_some() {
-        let mut config = HistoryConfig::new();
-        if let Some(n) = history {
-            config = config.max_samples(usize::try_from(n).unwrap_or(usize::MAX));
-        }
-        if let Some(ms) = history_age_ms {
-            config.max_age = Some(Duration::from_millis(ms));
-        }
-        options = options.with_history(config);
-    }
-    if let Some(word) = recovery {
-        let config = match (word, periodic_ms) {
-            ("periodic", Some(ms)) => {
-                RecoveryConfig::new().with_periodic_queries(Duration::from_millis(ms))
-            }
-            ("heartbeat", _) => RecoveryConfig::new().with_heartbeat(),
-            _ => RecoveryConfig::new(),
+impl SubscriberAsk {
+    /// The ask the role's keys make. `check` has already seen to it that `periodic` comes with
+    /// its period and that no other recovery does.
+    pub(crate) fn of(args: &Args) -> Self {
+        let recovery = match (args.text("recovery"), args.int("periodic_ms")) {
+            (None, _) => None,
+            (Some("periodic"), Some(period_ms)) => Some(Recovery::Periodic { period_ms }),
+            (Some("heartbeat"), _) => Some(Recovery::Heartbeat),
+            (Some(_), _) => Some(Recovery::Samples),
         };
-        options = options.with_recovery(config);
+        SubscriberAsk {
+            history: args.int("history"),
+            history_age_ms: args.int("history_age_ms"),
+            recovery,
+        }
     }
-    options
 }
 
 /// A number, or `none` for a key the document left out.
@@ -123,67 +118,58 @@ fn shown<T: ToString>(value: Option<T>) -> String {
     value.map_or_else(|| "none".to_string(), |v| v.to_string())
 }
 
-/// The line that says what was declared. `heartbeat_channel_live` is what the
-/// subscriber built, not what was asked: it drops the heartbeat channel without
-/// a word when it cannot derive the key, and the request alone reads as armed.
+/// The line that says what was declared, the same on either engine. `heartbeat_channel_live` is
+/// what the subscriber built, not what was asked: the tokio engine's drops the heartbeat channel
+/// without a word when it cannot derive the key, and the request alone reads as armed.
 #[cfg(feature = "advanced")]
-fn declared_line(
-    key: &str,
-    history: Option<u64>,
-    history_age_ms: Option<u64>,
-    recovery: Option<&str>,
-    periodic_ms: Option<u64>,
-    heartbeat_channel_live: bool,
-) -> String {
+fn declared_line(key: &str, ask: SubscriberAsk, heartbeat_channel_live: bool) -> String {
+    let (recovery, periodic_ms) = match ask.recovery {
+        None => (None, None),
+        Some(Recovery::Samples) => (Some("samples"), None),
+        Some(Recovery::Periodic { period_ms }) => (Some("periodic"), Some(period_ms)),
+        Some(Recovery::Heartbeat) => (Some("heartbeat"), None),
+    };
     format!(
         "declared key={key} history={} recovery={} history_age_ms={} periodic_ms={} \
          heartbeat_channel_live={heartbeat_channel_live}",
-        shown(history),
+        shown(ask.history),
         shown(recovery),
-        shown(history_age_ms),
+        shown(ask.history_age_ms),
         shown(periodic_ms),
     )
 }
 
+#[cfg(not(feature = "advanced"))]
+async fn run<S: DriverSession>(_ctx: Ctx<S>) {}
+
 #[cfg(feature = "advanced")]
-async fn run(ctx: Ctx) {
+async fn run<S: DriverSession>(ctx: Ctx<S>) {
     let key = ctx.text("key");
-    let history = ctx.int("history");
-    let history_age_ms = ctx.int("history_age_ms");
-    let recovery = ctx.args().text("recovery");
-    let periodic_ms = ctx.int("periodic_ms");
+    let ask = SubscriberAsk::of(ctx.args());
     let on_sample = ctx.say.clone();
     let on_miss = ctx.say.clone();
     let miss_key = key.clone();
-    let declared = AdvancedSubscriber::declare_with_options_and_miss_listener(
-        &ctx.session,
-        key.clone(),
-        options_of(history, history_age_ms, recovery, periodic_ms),
-        move |sample| {
+    let declared = ctx.session.advanced_subscriber(
+        &key,
+        ask,
+        move |sample: Seen<'_>| {
             on_sample.line(&format!(
                 "sample key={} kind={:?} bytes={}",
-                sample.keyexpr,
+                sample.key,
                 sample.kind,
                 sample.payload.len()
             ));
         },
-        move |miss| {
-            on_miss.line(&format!("miss key={miss_key} missed={}", miss.nb()));
-        },
+        move |missed| on_miss.line(&format!("miss key={miss_key} missed={missed}")),
     );
     match declared {
         Ok(subscriber) => {
-            ctx.say.line(&declared_line(
-                &key,
-                history,
-                history_age_ms,
-                recovery,
-                periodic_ms,
-                subscriber.heartbeat_channel_is_live(),
-            ));
+            ctx.say
+                .line(&declared_line(&key, ask, subscriber.heartbeat_channel_live));
             ctx.hold().await;
+            drop(subscriber.held);
         }
-        Err(e) => ctx.say.line(&format!("refused key={key}: {e:?}")),
+        Err(e) => ctx.say.line(&format!("refused key={key}: {e}")),
     }
 }
 
@@ -378,58 +364,79 @@ mod tests {
         );
     }
 
+    /// The keys are read into one ask, which both engines are handed: no history and no recovery
+    /// unless named, the period only with the periodic recovery. Turned red by a key read into
+    /// another, or a word mapped to another trigger.
     #[cfg(feature = "advanced")]
     #[test]
-    fn history_is_asked_only_when_a_bound_is_named() {
-        assert!(options_of(None, None, None, None).history.is_none());
-        let counted = options_of(Some(3), None, None, None)
-            .history
-            .expect("a count asks for history");
-        assert_eq!(counted.sample_depth, Some(3));
-        assert_eq!(counted.max_age, None);
-        let aged = options_of(None, Some(1500), None, None)
-            .history
-            .expect("an age asks for history");
-        assert_eq!(aged.sample_depth, None);
-        assert_eq!(aged.max_age, Some(Duration::from_millis(1_500)));
-    }
-
-    #[cfg(feature = "advanced")]
-    #[test]
-    fn the_recovery_word_picks_the_trigger() {
-        assert!(options_of(None, None, None, None).recovery.is_none());
-        let samples = options_of(None, None, Some("samples"), None)
-            .recovery
-            .expect("armed");
-        assert!(!samples.heartbeat());
-        assert_eq!(samples.periodic_queries(), None);
-        let heartbeat = options_of(None, None, Some("heartbeat"), None)
-            .recovery
-            .expect("armed");
-        assert!(heartbeat.heartbeat());
-        assert_eq!(heartbeat.periodic_queries(), None);
-        let periodic = options_of(None, None, Some("periodic"), Some(250))
-            .recovery
-            .expect("armed");
-        assert!(!periodic.heartbeat());
+    fn the_keys_are_read_into_one_ask() {
+        let ask = |role: &str| SubscriberAsk::of(&entry(role).args);
         assert_eq!(
-            periodic.periodic_queries(),
-            Some(Duration::from_millis(250))
+            ask(r#"{ role: "advanced_subscribe", key: "d/a" }"#),
+            SubscriberAsk {
+                history: None,
+                history_age_ms: None,
+                recovery: None
+            }
+        );
+        assert_eq!(
+            ask(
+                r#"{ role: "advanced_subscribe", key: "d/a", history: 3, history_age_ms: 1500,
+                    recovery: "periodic", periodic_ms: 200 }"#
+            ),
+            SubscriberAsk {
+                history: Some(3),
+                history_age_ms: Some(1500),
+                recovery: Some(Recovery::Periodic { period_ms: 200 })
+            }
+        );
+        assert_eq!(
+            ask(r#"{ role: "advanced_subscribe", key: "d/a", recovery: "samples" }"#).recovery,
+            Some(Recovery::Samples)
+        );
+        assert_eq!(
+            ask(r#"{ role: "advanced_subscribe", key: "d/a", recovery: "heartbeat" }"#).recovery,
+            Some(Recovery::Heartbeat)
         );
     }
 
     #[cfg(feature = "advanced")]
     #[test]
     fn the_declared_line_names_what_was_asked_and_what_was_built() {
+        let none = SubscriberAsk {
+            history: None,
+            history_age_ms: None,
+            recovery: None,
+        };
         assert_eq!(
-            declared_line("d/a", None, None, None, None, false),
+            declared_line("d/a", none, false),
             "declared key=d/a history=none recovery=none history_age_ms=none periodic_ms=none \
              heartbeat_channel_live=false"
         );
         assert_eq!(
-            declared_line("d/a", Some(3), Some(1500), Some("heartbeat"), None, true),
+            declared_line(
+                "d/a",
+                SubscriberAsk {
+                    history: Some(3),
+                    history_age_ms: Some(1500),
+                    recovery: Some(Recovery::Heartbeat)
+                },
+                true
+            ),
             "declared key=d/a history=3 recovery=heartbeat history_age_ms=1500 \
              periodic_ms=none heartbeat_channel_live=true"
+        );
+        assert_eq!(
+            declared_line(
+                "d/a",
+                SubscriberAsk {
+                    recovery: Some(Recovery::Periodic { period_ms: 250 }),
+                    ..none
+                },
+                false
+            ),
+            "declared key=d/a history=none recovery=periodic history_age_ms=none \
+             periodic_ms=250 heartbeat_channel_live=false"
         );
     }
 }

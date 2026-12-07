@@ -1166,6 +1166,14 @@ mod tests {
         if cfg!(feature = "scouting-active") {
             expected.insert(7, "scout");
         }
+        if cfg!(feature = "advanced") {
+            let at = expected
+                .iter()
+                .position(|word| *word == "liveliness_token")
+                .expect("listed");
+            expected.insert(at, "advanced_subscribe");
+            expected.insert(at, "advanced_publish");
+        }
         assert_eq!(coop_words(), expected);
     }
 }

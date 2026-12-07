@@ -147,13 +147,18 @@ impl Drop for Dir {
     }
 }
 
-/// The address a listening session printed in its READY line.
+/// The locator a listening session named in its READY line: the tokio run names its address, the
+/// cooperative one its locator.
 fn listening_on(ready: &str) -> String {
-    let addr = ready
+    let named = ready
         .rsplit("listening on ")
         .next()
         .expect("a READY line names its address");
-    format!("tcp/{addr}")
+    if named.contains('/') {
+        named.to_owned()
+    } else {
+        format!("tcp/{named}")
+    }
 }
 
 /// A listener publishes five samples into a cache three deep as soon as a client
@@ -161,18 +166,45 @@ fn listening_on(ready: &str) -> String {
 /// for three samples of history, and prints exactly the three the cache kept.
 #[test]
 fn a_late_subscriber_is_given_the_cached_history() {
-    let dir = Dir::new("history");
+    late_subscriber_case("history", &[], ["ad01", "ad02"], "client");
+}
+
+/// The same two documents on the cooperative engine (`--coop-engine`), where zenoh-ext declares
+/// the publisher and the subscriber: each says the lines the tokio run says, and the subscriber
+/// is handed the same three. The subscriber's session dials as a peer: a listening peer on that
+/// engine plays its roles once a router or a peer reaches it (`DriverSession::is_established`),
+/// and a client is neither.
+#[cfg(feature = "engine-coop")]
+#[test]
+fn a_late_subscriber_on_the_cooperative_engine_is_given_the_cached_history() {
+    late_subscriber_case("history-coop", &["--coop-engine"], ["ad11", "ad12"], "peer");
+}
+
+/// `--sessions` and its file, and the engine word when `engine` names one.
+fn document_args<'a>(doc: &'a str, engine: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec!["--sessions", doc];
+    args.extend_from_slice(engine);
+    args
+}
+
+/// The late subscriber's case, its two processes run with `engine` beside their document and
+/// with the zids `zids`, the subscriber's session dialling in `sink_mode`.
+fn late_subscriber_case(case: &str, engine: &[&str], zids: [&str; 2], sink_mode: &str) {
+    let dir = Dir::new(case);
+    let [source_zid, sink_zid] = zids;
     let listener_doc = dir.write(
         "listener.json5",
-        r#"{ sessions: [
-            { name: "source", mode: "peer", transport: "unicast", zid: "ad01",
-              listen: { endpoints: ["tcp/127.0.0.1:0"] },
-              driver: [
-                { role: "advanced_publish", key: "demo/adv/tick", payload: "hi",
-                  period_ms: 10, count: 5, cache: 3 },
-              ] } ] }"#,
+        &format!(
+            r#"{{ sessions: [
+                {{ name: "source", mode: "peer", transport: "unicast", zid: "{source_zid}",
+                  listen: {{ endpoints: ["tcp/127.0.0.1:0"] }},
+                  driver: [
+                    {{ role: "advanced_publish", key: "demo/adv/tick", payload: "hi",
+                       period_ms: 10, count: 5, cache: 3 }},
+                  ] }} ] }}"#
+        ),
     );
-    let mut listener = Node::spawn(&["--sessions", &listener_doc]);
+    let mut listener = Node::spawn(&document_args(&listener_doc, engine));
     let ready = listener.expect_line("READY peer unicast listening on");
     let addr = listening_on(&ready);
 
@@ -183,7 +215,7 @@ fn a_late_subscriber_is_given_the_cached_history() {
         "client.json5",
         &format!(
             r#"{{ sessions: [
-                {{ name: "sink", mode: "client", transport: "unicast", zid: "ad02",
+                {{ name: "sink", mode: "{sink_mode}", transport: "unicast", zid: "{sink_zid}",
                   connect: {{ endpoints: ["{addr}"] }},
                   driver: [
                     {{ role: "advanced_subscribe", key: "demo/adv/tick", history: 3,
@@ -191,9 +223,11 @@ fn a_late_subscriber_is_given_the_cached_history() {
                   ] }} ] }}"#
         ),
     );
-    let mut client = Node::spawn(&["--sessions", &client_doc]);
+    let mut client = Node::spawn(&document_args(&client_doc, engine));
 
-    listener.expect_line("DRIVER advanced_publish declared key=demo/adv/tick cache=3");
+    listener.expect_line(
+        "DRIVER advanced_publish declared key=demo/adv/tick cache=3 heartbeat_ms=none",
+    );
     listener.expect_line("DRIVER advanced_publish done key=demo/adv/tick count=5");
     assert_eq!(
         listener.count("DRIVER advanced_publish sent key=demo/adv/tick bytes=2"),
@@ -203,7 +237,8 @@ fn a_late_subscriber_is_given_the_cached_history() {
     );
 
     client.expect_line(
-        "DRIVER advanced_subscribe declared key=demo/adv/tick history=3 recovery=none",
+        "DRIVER advanced_subscribe declared key=demo/adv/tick history=3 recovery=none \
+         history_age_ms=none periodic_ms=none heartbeat_channel_live=false",
     );
     let sample = "DRIVER advanced_subscribe sample key=demo/adv/tick kind=Put bytes=2";
     client.expect_lines(sample, 3);

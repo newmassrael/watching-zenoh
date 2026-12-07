@@ -9,26 +9,23 @@
 //! thing a late subscriber asks, so dropping it when the puts end would retract
 //! exactly what the role exists to offer.
 //!
-//! Behind the demo feature `advanced`, as `--advanced-publish` is.
+//! Written over the session port, so both engines play it: the tokio engine's own advanced
+//! publisher, and zenoh-ext's on the cooperative one (`crate::sessions_driver::port`). It needs
+//! the demo feature `advanced` on either, as `--advanced-publish` does.
 
+use crate::sessions_driver::port::both_engines;
 #[cfg(feature = "advanced")]
-use std::time::Duration;
-
-#[cfg(feature = "advanced")]
-use wz::runtime_tokio::advanced_cache::CacheConfig;
-#[cfg(feature = "advanced")]
-use wz::runtime_tokio::advanced_publisher::{
-    AdvancedPublisher, AdvancedPublisherOptions, MissDetectionConfig,
-};
-
+use crate::sessions_driver::port::DriverPublisher;
 use crate::sessions_driver::stream::{self, stream_keys};
-use crate::sessions_driver::{Ctx, KeyDef, KeyKind, Play, RoleDef};
+#[cfg(feature = "advanced")]
+use crate::sessions_driver::Args;
+use crate::sessions_driver::{Ctx, DriverSession, KeyDef, KeyKind, RoleDef};
 
 /// How many samples the publisher keeps when the document names none: the
 /// runtime's own default depth, which is also upstream's.
 pub(crate) const DEFAULT_CACHE: u64 = 1;
 
-pub(crate) static ROLE: RoleDef = RoleDef::gated(
+pub(crate) static ROLE: RoleDef = RoleDef::gated_played_by(
     "advanced_publish",
     stream_keys!(
         KeyDef::defaulted("cache", KeyKind::Count, DEFAULT_CACHE),
@@ -36,59 +33,59 @@ pub(crate) static ROLE: RoleDef = RoleDef::gated(
     ),
     "advanced",
     cfg!(feature = "advanced"),
-    play,
+    both_engines!(run),
 )
 .checked(stream::check);
 
+/// What the publisher is asked for, read once from the role's keys and handed to either engine:
+/// a cache `cache` samples deep, and the last-number beacon every `heartbeat_ms` when one is
+/// asked for.
 #[cfg(feature = "advanced")]
-fn play(ctx: Ctx) -> Play {
-    Box::pin(run(ctx))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PublisherAsk {
+    pub(crate) cache: u64,
+    pub(crate) heartbeat_ms: Option<u64>,
+}
+
+#[cfg(feature = "advanced")]
+impl PublisherAsk {
+    /// The ask the role's keys make, the cache's default applied.
+    pub(crate) fn of(args: &Args) -> Self {
+        PublisherAsk {
+            cache: args.int("cache").unwrap_or(DEFAULT_CACHE),
+            heartbeat_ms: args.int("heartbeat_ms"),
+        }
+    }
+}
+
+/// The line that says what was declared, the same on either engine.
+#[cfg(feature = "advanced")]
+fn declared_line(key: &str, ask: PublisherAsk) -> String {
+    format!(
+        "declared key={key} cache={} heartbeat_ms={}",
+        ask.cache,
+        ask.heartbeat_ms
+            .map_or_else(|| "none".to_string(), |ms| ms.to_string())
+    )
 }
 
 #[cfg(not(feature = "advanced"))]
-fn play(_ctx: Ctx) -> Play {
-    Box::pin(async {})
-}
-
-/// The publisher's options: a cache `cache` samples deep, and the last-sequence
-/// beacon every `heartbeat_ms` when one is asked for. The beacon needs the
-/// default sequence-number tagging, which this leaves alone.
-#[cfg(feature = "advanced")]
-fn options_of(cache: u64, heartbeat_ms: Option<u64>) -> AdvancedPublisherOptions {
-    let mut options = AdvancedPublisherOptions::default();
-    if let Some(ms) = heartbeat_ms {
-        options.sample_miss_detection =
-            MissDetectionConfig::default().heartbeat(Duration::from_millis(ms));
-    }
-    options.cache = Some(CacheConfig {
-        max_samples: usize::try_from(cache).unwrap_or(usize::MAX),
-        ..CacheConfig::default()
-    });
-    options
-}
+async fn run<S: DriverSession>(_ctx: Ctx<S>) {}
 
 #[cfg(feature = "advanced")]
-async fn run(ctx: Ctx) {
+async fn run<S: DriverSession>(ctx: Ctx<S>) {
     let key = ctx.text("key");
-    let cache = ctx.int("cache").unwrap_or(DEFAULT_CACHE);
-    let heartbeat_ms = ctx.int("heartbeat_ms");
-    let publisher = match AdvancedPublisher::declare(
-        &ctx.session,
-        key.clone(),
-        options_of(cache, heartbeat_ms),
-    ) {
+    let ask = PublisherAsk::of(ctx.args());
+    let publisher = match ctx.session.advanced_publisher(&key, ask) {
         Ok(publisher) => publisher,
         Err(e) => {
-            ctx.say.line(&format!("refused key={key}: {e:?}"));
+            ctx.say.line(&format!("refused key={key}: {e}"));
             return;
         }
     };
-    ctx.say.line(&format!(
-        "declared key={key} cache={cache} heartbeat_ms={}",
-        heartbeat_ms.map_or_else(|| "none".to_string(), |ms| ms.to_string())
-    ));
+    ctx.say.line(&declared_line(&key, ask));
     stream::run(&ctx, &key, |bytes| match publisher.put(bytes) {
-        Ok(_) => ctx
+        Ok(()) => ctx
             .say
             .line(&format!("sent key={key} bytes={}", bytes.len())),
         Err(e) => ctx.say.line(&format!("refused key={key}: {e}")),
@@ -242,22 +239,58 @@ mod tests {
         );
     }
 
+    /// The keys are read into one ask, which both engines are handed: the cache's default when
+    /// the document names none, the beacon only when it names a period. Turned red by a key read
+    /// into the other, or the default lost.
     #[cfg(feature = "advanced")]
     #[test]
-    fn the_options_carry_the_cache_depth_and_the_beacon() {
-        let plain = options_of(3, None);
-        assert_eq!(plain.cache.map(|c| c.max_samples), Some(3));
-        assert!(
-            format!("{:?}", plain.sample_miss_detection).contains("None"),
-            "no beacon unless asked: {:?}",
-            plain.sample_miss_detection
+    fn the_keys_are_read_into_one_ask() {
+        let bare =
+            entry(r#"{ role: "advanced_publish", key: "d/a", payload: "x", period_ms: 20 }"#);
+        assert_eq!(
+            PublisherAsk::of(&bare.args),
+            PublisherAsk {
+                cache: DEFAULT_CACHE,
+                heartbeat_ms: None
+            }
         );
-        let beaconed = options_of(1, Some(250));
-        assert_eq!(beaconed.cache.map(|c| c.max_samples), Some(1));
-        assert!(
-            format!("{:?}", beaconed.sample_miss_detection).contains("250ms"),
-            "the beacon period: {:?}",
-            beaconed.sample_miss_detection
+        let full = entry(
+            r#"{ role: "advanced_publish", key: "d/a", payload: "x", period_ms: 20, cache: 3,
+                heartbeat_ms: 250 }"#,
+        );
+        assert_eq!(
+            PublisherAsk::of(&full.args),
+            PublisherAsk {
+                cache: 3,
+                heartbeat_ms: Some(250)
+            }
+        );
+    }
+
+    /// The declared line names the depth and the beacon, `none` for a beacon not asked for.
+    /// Turned red by a line that drops either or spells an absent beacon otherwise.
+    #[cfg(feature = "advanced")]
+    #[test]
+    fn the_declared_line_names_the_cache_and_the_beacon() {
+        assert_eq!(
+            declared_line(
+                "d/a",
+                PublisherAsk {
+                    cache: 3,
+                    heartbeat_ms: None
+                }
+            ),
+            "declared key=d/a cache=3 heartbeat_ms=none"
+        );
+        assert_eq!(
+            declared_line(
+                "d/a",
+                PublisherAsk {
+                    cache: 1,
+                    heartbeat_ms: Some(250)
+                }
+            ),
+            "declared key=d/a cache=1 heartbeat_ms=250"
         );
     }
 }
