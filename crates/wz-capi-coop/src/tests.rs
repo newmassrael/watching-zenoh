@@ -5711,6 +5711,9 @@ mod face_rejoin;
 mod face_table;
 #[cfg(feature = "connectivity")]
 mod faces;
+// What a listening peer allocates while the faces of the nodes that dial it come and go.
+#[cfg(feature = "listen")]
+mod listener_heap;
 // The transport a session's links offer, and the modes a build refuses.
 mod transport_mode;
 // The compression a session's links offer, and the build that refuses it.
