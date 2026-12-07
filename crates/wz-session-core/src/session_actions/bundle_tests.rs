@@ -1882,6 +1882,7 @@ mod egress_gate {
         // This gate refuses what it is handed no literal key of, which an OAM never is.
         actions.set_egress_gate(Some(gate(&asked)));
         assert_eq!(actions.send_linkstate_list(&LIST, true), Ok(()));
+        #[cfg(feature = "transport-batching")]
         assert_eq!(actions.batch_flush(), Ok(()));
         assert_eq!(written(&link), 0, "the refused list is not written");
         assert_eq!(
@@ -1894,6 +1895,7 @@ mod egress_gate {
             |_: &JudgedFacts<'_>, _: &Actions, _: EgressAsk| EgressVerdict::Admit,
         )));
         assert_eq!(actions.send_linkstate_list(&LIST, true), Ok(()));
+        #[cfg(feature = "transport-batching")]
         assert_eq!(actions.batch_flush(), Ok(()));
         assert_ne!(written(&link), 0, "CONTROL: the admitted list is written");
     }
@@ -9801,12 +9803,15 @@ mod linkstate_list_send {
             by_message.send_network_message(NetworkMessage::Oam(oam), true, false),
             Ok(())
         );
+        // A batching link holds a message that is not express until its window is flushed.
+        #[cfg(feature = "transport-batching")]
         assert_eq!(by_message.batch_flush(), Ok(()));
         let owned = frames(&message_link);
         assert!(!owned.is_empty(), "CONTROL: the owned message was written");
 
         let (by_bytes, bytes_link) = established_bundle();
         assert_eq!(by_bytes.send_linkstate_list(&LIST, true), Ok(()));
+        #[cfg(feature = "transport-batching")]
         assert_eq!(by_bytes.batch_flush(), Ok(()));
         assert_eq!(frames(&bytes_link), owned);
     }
