@@ -4449,6 +4449,171 @@ mod in_place {
         SessionDrive::close(&*session);
     }
 
+    /// A compressing group's batches cross between this engine and the session core's other form
+    /// of a group, whose every frame leaves over a link that wraps it (`transport_tx::GroupTx`) and
+    /// whose loop reads with `dispatch_multicast_inbound_reassembling`, as the engine over tokio
+    /// runs one. What a member here wrote, its beacons and a put, read by that walk admits the
+    /// member and hands the put; a beacon and a frame as that form writes them, the frame in a
+    /// batch of its own, reach a subscriber here. The CONTROLs are that walk as a plain group's
+    /// member, which finds no put in what the member wrote, and the same frame bare, which a
+    /// member here drops. Turned red by a send place that wraps its batch otherwise than
+    /// `compress_batch` does (`SendPlace::offer_batch`), or a walk that reads a compressing
+    /// group's datagram as it lies (`unwrap_batch`).
+    #[cfg(feature = "transport-compression")]
+    #[test]
+    fn a_compressing_groups_batches_cross_between_this_engine_and_the_link_form() {
+        use core::net::SocketAddr;
+        use wz_session_core::compression::{compress_batch, BATCH_HEADER_COMPRESSION};
+        use wz_session_core::driver_loop::IterationEvent;
+        use wz_session_core::judged::{DataArm, JudgedFacts, JudgedKey, JudgedKind};
+        use wz_session_core::multicast_dispatch::{MulticastConfig, MulticastDispatcher};
+        use wz_session_core::multicast_rx::{
+            dispatch_multicast_inbound_reassembling, GroupDatagram,
+        };
+        use wz_session_core::reassembly_dispatch::{ReassemblyConfig, ReassemblyDispatcher};
+
+        use super::{put, until_members_know_each_other};
+
+        /// The puts the link form's walk is handed out of `written`, every datagram one member
+        /// sent, as a member of a group that compresses or of one that does not, and how many
+        /// members it admitted.
+        fn read_by_the_link_form(
+            written: &[Vec<u8>],
+            compression: bool,
+        ) -> (usize, Vec<(String, usize)>) {
+            let local = MulticastParams {
+                compression,
+                ..params(3)
+            };
+            let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
+            assert!(dispatcher.create().open());
+            assert!(!dispatcher.notify_link_ready().release());
+            let mut reasm: ReassemblyDispatcher<4, 4096> =
+                ReassemblyDispatcher::new(ReassemblyConfig::new(2, 5_000));
+            let mut puts = Vec::new();
+            for datagram in written {
+                dispatch_multicast_inbound_reassembling(
+                    &mut dispatcher,
+                    &mut reasm,
+                    &local,
+                    GroupDatagram {
+                        bytes: datagram.as_slice(),
+                        src: SocketAddr::from(([192, 0, 2, 1], 7447)),
+                        now_ms: 1_000,
+                    },
+                    &mut |event| {
+                        if let IterationEvent::InPlace(record) = event {
+                            let facts = JudgedFacts::of_record(&record);
+                            if let (
+                                JudgedKind::Push(DataArm::Put),
+                                Some(JudgedKey::Wire {
+                                    suffix: Some(key), ..
+                                }),
+                            ) = (facts.kind(), facts.key())
+                            {
+                                puts.push((key.to_owned(), facts.payload_len()));
+                            }
+                        }
+                    },
+                    &(),
+                );
+            }
+            (dispatcher.active_peers(), puts)
+        }
+
+        let network = Arc::new(Network::default());
+        let config = |member| {
+            let mut config = member_config(member, GROUP);
+            for group in &mut config.groups {
+                group.profile.compression = true;
+            }
+            config
+        };
+        let first = open_member(&network, 1, config(1)).expect("the first joins");
+        let second = open_member(&network, 2, config(2)).expect("the second joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        SessionDrive::start_read_task(&*second).expect("the second's read task starts");
+        until_members_know_each_other(&first, &second);
+        let heard = subscribe(&second, "demo/crossed/**");
+
+        let out = b"from the send place, ".repeat(24);
+        put(&first, "demo/crossed/out", &out);
+        eventually("the second member to hear the put", || {
+            heard.lock().unwrap().iter().any(|got| *got == out)
+        });
+        let written: Vec<Vec<u8>> = network
+            .datagrams
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(member, _)| *member == 1)
+            .map(|(_, datagram)| datagram.clone())
+            .collect();
+        assert!(
+            written.iter().any(|datagram| {
+                datagram
+                    .first()
+                    .is_some_and(|header| header & BATCH_HEADER_COMPRESSION != 0)
+            }),
+            "CONTROL: one of the first's batches is one lz4 shortened"
+        );
+        let (members, puts) = read_by_the_link_form(&written, true);
+        assert_eq!(members, 1, "the link form admits the first from its beacon");
+        assert!(
+            puts.contains(&("demo/crossed/out".to_owned(), out.len())),
+            "and is handed its put: {puts:?}"
+        );
+        let (_, puts) = read_by_the_link_form(&written, false);
+        assert!(
+            puts.is_empty(),
+            "CONTROL: read as a plain group's, they hold no put: {puts:?}"
+        );
+
+        let squeezing = MulticastParams {
+            compression: true,
+            ..params(9)
+        };
+        hand_in(
+            &network,
+            2,
+            9,
+            &encode_join(
+                &squeezing,
+                &MulticastTxConduits::new(mask_from_res(squeezing.seq_num_res)),
+            ),
+        );
+        let frame_of = |payload: &[u8]| {
+            encode_frame_with_push(
+                0,
+                build_push_literal("demo/crossed/in", payload).expect("a put"),
+                true,
+            )
+        };
+        // Both frames are numbered 0: had the bare one been read, the batch behind it would be
+        // a number the member already took, and dropped.
+        let (bare, inbound) = (
+            b"a frame with no batch around it, ".repeat(16),
+            b"from the link, ".repeat(32),
+        );
+        hand_in(&network, 2, 9, &frame_of(&bare));
+        let batch = compress_batch(&frame_of(&inbound));
+        assert_ne!(
+            batch[0] & BATCH_HEADER_COMPRESSION,
+            0,
+            "CONTROL: lz4 shortens this frame"
+        );
+        hand_in(&network, 2, 9, &batch);
+        eventually("the second member to hear the link form's put", || {
+            heard.lock().unwrap().iter().any(|got| *got == inbound)
+        });
+        assert!(
+            !heard.lock().unwrap().iter().any(|got| *got == bare),
+            "CONTROL: a frame with no batch around it is dropped"
+        );
+        SessionDrive::close(&*second);
+        SessionDrive::close(&*first);
+    }
+
     /// A burst of a member's datagrams is read by one read, in one step of the group's session
     /// that reads up to the deploy's bound of them, and the links are moved once at most for it,
     /// as one receive of a link's is read: a step of a group moves no face's link, and the read
