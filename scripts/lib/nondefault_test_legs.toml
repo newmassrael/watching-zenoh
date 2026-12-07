@@ -6612,7 +6612,7 @@
 # (`coop_engine::links`): two sessions meet over each, and material that cannot make a channel
 # refuses the open. Its own leg, so the module's wide legs do not build rustls and quinn. Built
 # with `unstable`, so the engine's type the doors of that feature name is checked against these
-# links too. MEASURED: 11 passed, two of them the refusals of `links::family_tests`.
+# links too. MEASURED: 20 passed, two of them the refusals of `links::family_tests`.
 "zenoh:api::session::coop_engine::links:::17453042" = "zenoh|hook|api::session::coop_engine::links::|"
 "zenoh:api::session::coop_engine::links:::17453042 -default" = ""
 "zenoh:api::session::coop_engine::links:::17453042 engine-coop" = ""
@@ -6621,6 +6621,20 @@
 "zenoh:api::session::coop_engine::links:::17453042 transport_tls" = ""
 "zenoh:api::session::coop_engine::links:::17453042 transport_udp" = ""
 "zenoh:api::session::coop_engine::links:::17453042 unstable" = ""
+
+# The cooperative engine's ws/, serial/ and unixpipe/ links beside the host's sockets
+# (`coop_engine::links`): a put crosses each after the same put over tcp/. The legs without
+# them run the module's refusals of their endpoints instead, and a unixpipe listener's FIFO is
+# made with the document's mode. MEASURED: 6 passed, two of them the refusals of
+# `links::family_tests`.
+"zenoh:api::session::coop_engine::links:::323764d9" = "zenoh|hook|api::session::coop_engine::links::|"
+"zenoh:api::session::coop_engine::links:::323764d9 -default" = ""
+"zenoh:api::session::coop_engine::links:::323764d9 engine-coop" = ""
+"zenoh:api::session::coop_engine::links:::323764d9 transport_serial" = ""
+"zenoh:api::session::coop_engine::links:::323764d9 transport_tcp" = ""
+"zenoh:api::session::coop_engine::links:::323764d9 transport_udp" = ""
+"zenoh:api::session::coop_engine::links:::323764d9 transport_unixpipe" = ""
+"zenoh:api::session::coop_engine::links:::323764d9 transport_ws" = ""
 
 # The cooperative engine's `unixsock-stream/` links (`transport_unixsock-stream`): a put crosses
 # one each way between a peer and a client; the same module's refusal of a `vsock/` endpoint
