@@ -1203,9 +1203,6 @@ mod body_chain {
         codec: "query",
         field: "extensions",
     };
-    /// The low seven bits of the shared-memory marker's header, of a Put whose payload is laid
-    /// out as slices.
-    pub(super) const SHM_MARKER: u8 = 0x12;
 }
 
 #[cfg(any(
@@ -1740,18 +1737,20 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
 
     /// The entry headed `header` the read showed, as the rule reads it (`judged`), of a chain
     /// judged against `carrier`: the chain it begins or goes on with, and the rule's judgement of
-    /// it. The marker's own header where the entry is a Put's first shared-memory marker
-    /// (`Self::put_marker`), `None` for every other. Out of line, so the entries of every type a
-    /// read shows (`Self::show`, `Self::show_query`) are judged by one body.
+    /// it. `marked` is whether the Put's codec names the entry its shared-memory marker
+    /// (`Self::names_put_marker`). The marker's own header where the entry is a Put's first such
+    /// marker (`Self::put_marker`), `None` for every other. Out of line, so the entries of every
+    /// type a read shows (`Self::show`, `Self::show_query`) are judged by one body.
     #[inline(never)]
     fn note(
         &mut self,
         carrier: Option<ExtCarrier>,
         header: u8,
+        marked: bool,
         judged: JudgedEntry<'_>,
     ) -> Option<u8> {
         self.enter(carrier);
-        let marker = self.put_marker(header);
+        let marker = self.put_marker(marked);
         self.judge_shown(header, marker, judged);
         marker
     }
@@ -1801,7 +1800,12 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
             self.body_screened |= may_refuse(self.rules, header);
             return;
         }
-        let marker = self.note(carrier, header, JudgedEntry::of(entry));
+        let marker = self.note(
+            carrier,
+            header,
+            Self::names_put_marker(entry),
+            JudgedEntry::of(entry),
+        );
         // A Declare's own chain closes at the entry whose `Z` bit is clear; the chains of the
         // other messages are told apart by their sites.
         #[cfg(all(
@@ -1942,9 +1946,11 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         carrier: Option<ExtCarrier>,
         entry: &wz_codecs::query_ext_entry::QueryExtEntryView<'a>,
     ) {
+        // A Query's chain carries no Put's marker.
         self.note(
             carrier,
             crate::ext_view::ExtEntryView::header(entry),
+            false,
             JudgedEntry::of(entry),
         );
         #[cfg(all(
@@ -1965,12 +1971,22 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
         self.shown = self.shown.saturating_add(1);
     }
 
-    /// The marker's own header when the entry `header` heads is the first shared-memory marker of
-    /// the current chain, a Put's: a Put holds that marker as a place among its entries, a unit the
-    /// rule judges by the marker's header and a delivery keeps nothing of. `None` for every other
-    /// entry.
+    /// Whether the Put's codec names `entry` its shared-memory marker: the codec's key of the
+    /// marker's place among a Put's entries, so the marker's identity is the document's and not a
+    /// copy of it here.
     #[inline(always)]
-    fn put_marker(&mut self, header: u8) -> Option<u8> {
+    fn names_put_marker(entry: &wz_codecs::ext_entry::ExtEntryView<'_>) -> bool {
+        <wz_codecs::msg_put::MsgPutExtensionsHas0x12Key as sce_forge_runtime::codec::Key<_>>::matches(
+            entry,
+        )
+    }
+
+    /// The marker's own header when the entry the read showed, `marked` as the Put's marker
+    /// (`Self::names_put_marker`), is the first shared-memory marker of the current chain, a
+    /// Put's: a Put holds that marker as a place among its entries, a unit the rule judges by the
+    /// marker's header and a delivery keeps nothing of. `None` for every other entry.
+    #[inline(always)]
+    fn put_marker(&mut self, marked: bool) -> Option<u8> {
         #[cfg(any(
             all(
                 feature = "codec-frame",
@@ -2023,14 +2039,11 @@ impl<'k, 'a> ChainAdmission<'k, 'a> {
                 )
             )
         ))]
-        if self.current == Some(ExtCarrier::Zenoh(ZenohBody::Put))
-            && !self.marker_seen
-            && header & 0x7f == body_chain::SHM_MARKER
-        {
+        if self.current == Some(ExtCarrier::Zenoh(ZenohBody::Put)) && !self.marker_seen && marked {
             self.marker_seen = true;
             return Some(wz_codecs::msg_put::MsgPutExtensionsHas0x12Key::named().header);
         }
-        let _ = header;
+        let _ = marked;
         None
     }
 
@@ -3247,28 +3260,84 @@ mod tests {
                 "{carrier:?}: no chain"
             );
             assert_eq!(
-                hook.note(Some(carrier), past.header, JudgedEntry::of(&past)),
+                hook.note(Some(carrier), past.header, false, JudgedEntry::of(&past)),
                 None
             );
             hook.shown += 1;
             assert_eq!(hook.verdict(), ended, "{carrier:?}: an entry read past");
         }
         let mut hook = ChainAdmission::new(ChainRules::BUILD, push);
-        hook.note(Some(push), past.header, JudgedEntry::of(&past));
+        hook.note(Some(push), past.header, false, JudgedEntry::of(&past));
         hook.shown += 1;
-        hook.note(Some(put), past.header, JudgedEntry::of(&past));
+        hook.note(Some(put), past.header, false, JudgedEntry::of(&past));
         hook.shown += 1;
         assert_eq!(
             hook.verdict(),
             ExtAdmission::Admissible,
             "a body's chain read past"
         );
-        hook.note(Some(put), mandatory.header, JudgedEntry::of(&mandatory));
+        hook.note(
+            Some(put),
+            mandatory.header,
+            false,
+            JudgedEntry::of(&mandatory),
+        );
         hook.shown += 1;
         assert_eq!(
             hook.verdict(),
             ExtAdmission::UnknownMandatory { eid: 0x1F },
             "the body's chain judged against the Put's space"
+        );
+    }
+
+    /// The Put's shared-memory marker is the entry the Put's codec names by its key, whatever its
+    /// `Z` bit, and the hook takes the first such entry of a Put's chain as the marker, judged by
+    /// the marker's own header; one on another chain, or a second one, is an entry like any other.
+    /// Turned red by a `names_put_marker` that reads anything but the codec's key, or a
+    /// `put_marker` that answers for a chain that is not a Put's or for a second marker.
+    #[cfg(all(
+        feature = "codec-frame",
+        feature = "rx-control",
+        any(feature = "alloc", feature = "session-unicast", wz_group_frames)
+    ))]
+    #[test]
+    fn the_put_marker_is_the_entry_the_puts_codec_names() {
+        let read = |wire: &'static [u8]| {
+            let mut cursor = sce_forge_runtime::codec::SceCursor::new(wire);
+            wz_codecs::ext_entry::ExtEntryView::decode(&mut cursor).expect("an entry reads")
+        };
+        let cases: [(&'static [u8], bool); 4] = [
+            (&[0x12], true),
+            (&[0x92], true),
+            (&[0x13], false),
+            (&[0x02], false),
+        ];
+        for (wire, named) in cases {
+            assert_eq!(
+                ChainAdmission::names_put_marker(&read(wire)),
+                named,
+                "{wire:02x?}"
+            );
+        }
+        let marker = wz_codecs::msg_put::MsgPutExtensionsHas0x12Key::named().header;
+        let push = ExtCarrier::Network(NetworkEnvelope::Push);
+        let put = ExtCarrier::Zenoh(ZenohBody::Put);
+        let entry = unit(0x12);
+        let mut hook = ChainAdmission::new(ChainRules::BUILD, push);
+        assert_eq!(
+            hook.note(Some(push), entry.header, true, JudgedEntry::of(&entry)),
+            None,
+            "not a Put's chain"
+        );
+        assert_eq!(
+            hook.note(Some(put), entry.header, true, JudgedEntry::of(&entry)),
+            Some(marker),
+            "the Put's first marker"
+        );
+        assert_eq!(
+            hook.note(Some(put), entry.header, true, JudgedEntry::of(&entry)),
+            None,
+            "a second marker"
         );
     }
 

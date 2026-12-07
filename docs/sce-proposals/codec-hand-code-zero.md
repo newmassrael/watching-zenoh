@@ -150,3 +150,20 @@ are one design. SR16 follows SR6. SR17 is the precondition of C10 and C11.
 wz writes no new hand rule, staging or length in the files each request deletes; a fix there is a
 fix, not a feature. Each request's deletions are listed above so the consumer change is one
 commit per request on a regenerated tree, held by the acceptance named.
+
+## 6. Where wz takes each answer
+
+SCE took every request (2026-12-07): SR14 as ADR 0200, SR15 as ADR 0201, SR11 with SR12 and SR13
+as ADR 0199, SR16 as ADR 0202 after 0199, SR17 as ADR 0203. On each landing wz moves its SCE pin,
+regenerates `out/wz-codecs`, deletes the hand code the request names and adds the tests below, in
+one item; a step that grows the release libraries' codec job is held until its deletion lands with
+it. The existing tests listed hold the wire and the verdicts; the new ones are written in the
+consumer's commit, against the generated items they name.
+
+| ADR | wz deletes | existing tests that must pass unchanged | new wz tests |
+|---|---|---|---|
+| 0200 (SR14) | the count pass of `store_tx` (`lent_layout.rs:207` to `:209`) | `lent_layout::tests::a_laid_out_message_is_stored_in_each_place_a_buffer_offers`, every `lent_*` writer-against-builder test, `wz-codecs` `it` | `wz-codecs` `it` `files::declared_sizes` (the generated size of every codec equals the bytes written, over the document vectors); `lent_layout::tests::a_message_is_reserved_at_the_size_its_codec_states` |
+| 0201 (SR15) | nothing in a build with the shared-memory transport; the shm arm leaves a build without it | `wz-codecs` `it` `files::put_marker_identity`, `files::query_marker_identity`; `ext_admit::tests::the_put_marker_is_the_entry_the_puts_codec_names` | `wz-codecs` `it` `files::shm_arm_feature` (no shm arm, part or law input without the feature; the arm round-trips with it) |
+| 0199 (SR11, SR12, SR13) | `ext_admit.rs` but `ExtAdmission` and `ScoutingExtRule`; `ext_body_rules.rs`; the identity tables of `ext_name.rs`; `EntrySlots` and `UNUSED_ENTRY`; the staging of `lent_request`, `lent_response`, `lent_push`; the hand chain sites of `ext_admit`'s `body_chain` | `ext_admit::tests` (as document vectors per admission set), `network_message::mandatory_extension_rule_tests`, `network_message::repeated_extension_tests`, `network_message::record_walk_tests`, `push_read`, `request_read`, `response_read` tests, `inbound::control_read_tests`, `it_zenoh_pico_sys` `layer3_inbound_ext_chain` | `wz-codecs` `it` `files::chain_admission_sets` (each set's verdicts, the shared-memory identity with and without its feature, the refusal's identity and reason); `lent_layout::tests` gives way to `wz-codecs` `it` `files::chain_parts_in_wire_order` |
+| 0202 (SR16) | `pull::lend_next` and the per-kind lends; the dispatch of `inbound::read_control` | `network_message::record_walk_tests`, `inbound::control_read_tests`, `it_zenoh_pico_sys` | `wz-codecs` `it` `files::message_dispatch` (every arm reached by its id, an id of no arm refused as today) |
+| 0203 (SR17) | per codec, `ColdCodecs::Printed` where its table is the smaller | the regen-diff lane, `wz-codecs` vectors, `it_zenoh_pico_sys` | none: the size ledger's explain per codec is the acceptance |
