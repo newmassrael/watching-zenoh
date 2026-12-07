@@ -748,7 +748,10 @@ fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
             .err()
             .expect("refused");
         assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
-        assert_eq!(text, "profile: not JSON at byte 1: expected a key");
+        assert_eq!(
+            text,
+            "profile: not JSON at byte 1: expected } closing an object"
+        );
         let no_address = r#"{"ident": {"app": 1, "msg": 2}, "cell": {"kind": 5}}"#;
         let (rc, text) = sender(PROFILE, no_address, None).err().expect("refused");
         assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
