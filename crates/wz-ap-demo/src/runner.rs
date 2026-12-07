@@ -4796,9 +4796,10 @@ async fn run_peer_until(
     // (`RouterForwarder::for_node` at Client); a peer runs the peer hat.
     // The forwarder's machines read the node's snapshot, the one its sessions are handed, and its
     // clock the node's runtime limits.
-    let forwarder = TokioRouter::for_node(
+    let forwarder = TokioRouter::for_node_with_clock(
         role,
         Zid::from_slice(&params.zid),
+        wz::runtime_tokio::router_forward::router_clock(),
         opts.timestamping.map_for(role),
         &params.policy,
         &tuning.runtime_limits,
@@ -6737,9 +6738,10 @@ async fn run_router_hat_until(
     // The router's machines read the node's snapshot, the one its sessions are handed, and its
     // clock the node's runtime limits.
     let forwarder = Arc::new(
-        TokioRouter::for_node(
+        TokioRouter::for_node_with_clock(
             wz::runtime_tokio::session_glue::WhatAmI::Router,
             Zid::from_slice(&params.zid),
+            wz::runtime_tokio::router_forward::router_clock(),
             node_timestamping,
             &params.policy,
             &opts.tuning.runtime_limits,

@@ -1927,7 +1927,7 @@ fn acl_judges_group<R: SessionRuntime>(
     link: &wz_session_core::link::LinkSubject,
     facts: &crate::interceptor::JudgedFacts<'_>,
 ) -> bool {
-    let ctx = crate::interceptor::GroupContext::of_facts(link, facts, crate::interceptor_now);
+    let ctx = crate::interceptor::GroupContext::of_facts(link, facts, &crate::interceptor_now);
     R::with_mutex_mut(chain_slot, |chain| chain.admit(&ctx, facts).is_admitted())
 }
 
