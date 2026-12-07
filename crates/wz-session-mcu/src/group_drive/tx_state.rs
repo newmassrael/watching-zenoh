@@ -37,6 +37,7 @@ use wz_session_core::send_place::{OwnBatch, PlaceOffer, PlaceWire, SendCell, Sen
 use wz_session_core::sn::{mask_from_res, MulticastTxConduits};
 #[cfg(feature = "transport-stats")]
 use wz_session_core::stats::{StatDrop, TransportStats};
+use wz_session_core::transmitted::Transmitted;
 use wz_session_core::transport_tx::GroupTxLimits;
 #[cfg(any(
     feature = "codec-push",
@@ -117,6 +118,10 @@ pub struct GroupTxCounts<R: SessionRuntime> {
     announced: R::Flag,
     /// How many datagrams a send the stack failed lost.
     lost: R::Count,
+    /// Whether a datagram of the group left in the keep-alive tick that runs: the column a link's
+    /// transmit half keeps too, marked by every datagram the socket took and by a JOIN sent by the
+    /// holder's own send, and read where the tick ends ([`GroupTxCore::end_keep_alive_tick`]).
+    transmitted: Transmitted<R::Flag>,
     /// Whether the send place keeps a datagram the socket refused, as the state's last send left it.
     #[cfg(feature = "multicast-send-hold")]
     held: R::Flag,
@@ -129,6 +134,7 @@ impl<R: SessionRuntime> Default for GroupTxCounts<R> {
             dropped: R::Count::new(0),
             announced: R::Flag::new(false),
             lost: R::Count::new(0),
+            transmitted: Transmitted::default(),
             #[cfg(feature = "multicast-send-hold")]
             held: R::Flag::new(false),
         }
@@ -285,6 +291,13 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         &self.counts
     }
 
+    /// The group's parameters, the one value of them a holder that keeps the state in place keeps
+    /// for the join: the session it runs reads them here, as a link's session reads its own where
+    /// its transmit half lies.
+    pub fn params(&self) -> &MulticastParams {
+        &self.params
+    }
+
     /// The driver the state sends through.
     pub fn driver(&self) -> &D {
         &self.driver
@@ -370,6 +383,35 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
             self.counts.tell_announced();
         }
         left
+    }
+
+    /// End the group's keep-alive tick by the rule a link's ends by (`Transmitted::end_tick`): a
+    /// KeepAlive offered to the socket now, behind what the batch holds, where nothing of the group
+    /// left in the tick, as zenoh-pico's group does
+    /// (`vendor/zenoh-pico/src/transport/multicast/lease.c` @ `if (ztm->_common._transmitted == false) {`).
+    /// One the socket has no room for is not owed again: the next tick finds the group as quiet.
+    /// Sent as the group's Close is ([`Self::send_unframed`]), one body for both: the column is
+    /// read with no hold of the send place, as zenoh-pico's keep-alive task reads its flag, and a
+    /// sender found inside the place sends no KeepAlive beside its own speech.
+    pub fn end_keep_alive_tick(&self) {
+        let _ = self.counts.transmitted.end_tick(|| {
+            let _ = self.send_unframed(&[wz_session_core::wire_const::T_MID_KEEP_ALIVE]);
+        });
+    }
+
+    /// A step's own sends at its due, through the stage: the group's JOIN at once where `join`
+    /// ([`Self::join_at_once`]), then the end of its keep-alive tick where `end_tick`
+    /// ([`Self::end_keep_alive_tick`]), whose rule reads the JOIN as speech in the tick.
+    // One body for a holder that reaches the stage through a lent closure, whose vtable's two
+    // entries would each inline it.
+    #[inline(never)]
+    pub fn own_sends(&self, join: bool, end_tick: bool) {
+        if join {
+            let _ = self.join_at_once();
+        }
+        if end_tick {
+            self.end_keep_alive_tick();
+        }
     }
 
     /// The group's JOIN, written into `beacon` from the numbers `place` states now: `None` where
@@ -507,6 +549,7 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         let left = send(join);
         if left {
             self.counts.tell_announced();
+            self.counts.transmitted.mark();
         }
         left
     }
@@ -579,8 +622,10 @@ impl<R: SessionRuntime, W: PlaceWire> PlaceWire for TxWire<'_, R, W> {
         if offered == PlaceOffer::Sent {
             self.stats.datagram_sent(datagram.len(), 1);
         }
-        if offered == PlaceOffer::Failed {
-            self.counts.lost.add_one(Ordering::Relaxed);
+        match offered {
+            PlaceOffer::Sent => self.counts.transmitted.mark(),
+            PlaceOffer::Failed => self.counts.lost.add_one(Ordering::Relaxed),
+            PlaceOffer::Full | PlaceOffer::Closed => {}
         }
         offered
     }

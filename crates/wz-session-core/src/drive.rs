@@ -3560,16 +3560,14 @@ pub(crate) fn judge_keepalive<R: SessionRuntime, T: TimeSource>(
     // The tick ends once: only if it is still the tick the deadlines were read in, in one
     // compare-and-swap of its stamp, so the tokio pacer beside the loop cannot answer it twice.
     let tick_ended = due(deadlines.link) && actions.link.end_keepalive_tick(deadlines.tick, now_ms);
-    if tick_ended {
-        let spoke = &actions.link.tx.spoke;
-        // zenoh-pico's order (`src/transport/unicast/lease.c`): a keepalive only for a tick
-        // the line was silent in, and the flag cleared after it, so the keepalive's own mark
-        // does not count as speech in the next tick.
-        if !spoke.swap(false, core::sync::atomic::Ordering::Relaxed) {
-            actions.send_keep_alive();
-            spoke.store(false, core::sync::atomic::Ordering::Relaxed);
-            emitted = true;
-        }
+    if tick_ended
+        && actions
+            .link
+            .tx
+            .transmitted
+            .end_tick(|| actions.send_keep_alive())
+    {
+        emitted = true;
     }
     // Each line by its own clock: the companion's keepalive goes when its own
     // deadline passes, whether or not the link's did.

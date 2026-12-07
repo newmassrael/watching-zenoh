@@ -163,7 +163,7 @@ use wz_runtime_core::TimeSource;
 use wz_session_core::driver_loop::IterationEvent;
 #[cfg(not(feature = "reassembly"))]
 use wz_session_core::group_step::NoChains;
-use wz_session_core::group_step::{GroupHost, GroupStep, StepInput, StepParts};
+use wz_session_core::group_step::{GroupHost, GroupStep, OwnSends, StepInput, StepParts};
 use wz_session_core::link::LostCause;
 #[cfg(not(feature = "session-slot"))]
 use wz_session_core::multicast_dispatch::MulticastConfig;
@@ -1227,6 +1227,14 @@ impl<C: ClockSource> PumpTx<C> {
         }
     }
 
+    /// End the group's keep-alive tick on `transport`. A pump that made no transmit state sends
+    /// nothing.
+    fn end_keep_alive_tick<T: GroupTransport>(&self, transport: &mut T) {
+        if let Self::Own(own) = self {
+            own.end_keep_alive_tick(transport);
+        }
+    }
+
     /// Send what `next_tx` yields at once, pulled while the state has a reply slot for it: what
     /// stays on the seam waits for a later step.
     #[cfg(any(
@@ -1349,14 +1357,21 @@ where
     // The beacon advertises the numbers the transmit state handed its driver, on the lane of a
     // frame the driver holds that frame's own, so a member that reads it still takes the frame
     // when it leaves; it is written into an array on the stack, so it takes nothing from an
-    // allocator on either profile.
-    fn write_join<R: MulticastStatsRecorder + ?Sized>(
+    // allocator on either profile. The KeepAlive leaves through the transmit state too, which
+    // judges the tick by what left through it, the beacon among it.
+    fn write_own<R: MulticastStatsRecorder + ?Sized>(
         &mut self,
         link: &mut PumpLink<'_, T>,
-        _params: &MulticastParams,
+        sends: OwnSends<'_>,
         _stats: &R,
-    ) {
-        self.tx.beacon(&mut *link.0);
+    ) -> bool {
+        if sends.join.is_some() {
+            self.tx.beacon(&mut *link.0);
+        }
+        if sends.end_tick {
+            self.tx.end_keep_alive_tick(&mut *link.0);
+        }
+        true
     }
 
     // What the pull seam yields is sent at once while the transmit state has a reply slot for it;
@@ -2875,6 +2890,8 @@ mod tests {
         let mut socket = Socket(Rc::clone(&wire));
         let mut params = params();
         params.join_interval_ms = 10_000;
+        // A zenoh group keeps no keep-alive tick, whose end would be due before either.
+        params.join_rule = GroupJoinRule::Zenoh;
         let runtime = CoopRuntime::try_new(Frozen).expect("the heap has room");
         let mut dispatcher = MulticastDispatcher::<4>::new(MulticastConfig::new(5_000));
         let queue: RefCell<VecDeque<OwnedSend>> = RefCell::new(VecDeque::new());
