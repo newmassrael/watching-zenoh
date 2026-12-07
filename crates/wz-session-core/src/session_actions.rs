@@ -1104,6 +1104,11 @@ pub struct SessionCore<R: SessionRuntime, T: TimeSource> {
     /// is.
     #[cfg(feature = "alloc")]
     chain_sender: R::Word,
+    /// Whether a message that may be dropped is dropped where its link has no room, as zenoh's
+    /// queue drops it, or sent as one that may not be ([`SessionLinkActions::set_drops_for_room`]):
+    /// written and read as `room_once` is.
+    #[cfg(feature = "alloc")]
+    drops_for_room: R::Flag,
     /// The last answer this session sent in its establishment (the acceptor's InitAck, the
     /// initiator's OpenSyn), as the bytes that went out, for `handshake-stray-message =
     /// ignore-and-replay` to send again when the peer repeats the step it answers. The bytes and
@@ -4483,6 +4488,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 room_refused: <R::Flag as crate::runtime_cell::FlagCell>::new(false),
                 #[cfg(feature = "alloc")]
                 chain_sender: <R::Word as crate::runtime_cell::WordCell>::new(0),
+                #[cfg(feature = "alloc")]
+                drops_for_room: <R::Flag as crate::runtime_cell::FlagCell>::new(true),
                 #[cfg(wz_held_answer)]
                 held_answer: core::array::from_fn(|_| R::new_mutex(HeldAnswer::default())),
                 clock: clock,
@@ -6815,6 +6822,19 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     pub fn set_chain_sender(&self, sender: u64) -> u64 {
         let before = crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed);
         crate::runtime_cell::WordCell::store(&self.chain_sender, sender, Ordering::Relaxed);
+        before
+    }
+
+    /// Have a message of this session that may be dropped be dropped where its link has no room,
+    /// as zenoh's queue drops it (`true`, as a session starts), or sent as one that may not be
+    /// (`false`): refused for want of room where its sender asks once ([`RoomAsk::Tries`]), and
+    /// its chain kept for its sender ([`Self::set_chain_sender`]) rather than cut. A session that
+    /// answers its caller every send it did not make, as zenoh-pico's put does, drops none. The
+    /// one set before is answered.
+    #[cfg(feature = "alloc")]
+    pub fn set_drops_for_room(&self, drops: bool) -> bool {
+        let before = crate::runtime_cell::FlagCell::load(&self.drops_for_room, Ordering::Relaxed);
+        crate::runtime_cell::FlagCell::store(&self.drops_for_room, drops, Ordering::Relaxed);
         before
     }
 
@@ -11148,13 +11168,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         let covered = stage == DispatchStage::ReservedChain;
         #[cfg(not(all(feature = "alloc", feature = "codec-push")))]
         let covered = false;
-        // R2923 — zenoh's `is_droppable`, read as a group's send reads it.
+        // R2923 — zenoh's `is_droppable`, read as a group's send reads it, where the session drops
+        // for room (`Self::set_drops_for_room`).
         let droppable = crate::transport_tx::Outbound {
             conduit,
             qos,
             size: worst_case_payload,
         }
         .droppable();
+        #[cfg(feature = "alloc")]
+        let droppable = droppable
+            && crate::runtime_cell::FlagCell::load(&self.drops_for_room, Ordering::Relaxed);
         // R311y215 (transport-qos) — the EFFECTIVE Frame priority: the caller's
         // message priority when this session negotiated QoS, else forced to
         // DEFAULT (a non-QoS session has one PRIORITY conduit and writes no
