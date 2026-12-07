@@ -28,7 +28,8 @@ use wz_runtime_coop::tls_stream::{
 };
 use wz_session_core::transport_refusal::LinkOpenError;
 
-use crate::trust::{provider, zid_of, Identity, Roots, RustlsTrust};
+use crate::expiry::chain_expiry;
+use crate::trust::{provider, zid_of, Clock, Identity, Roots, RustlsTrust};
 use crate::verify::AnyServerName;
 use crate::RustlsError;
 
@@ -435,6 +436,10 @@ impl Session {
             .ok_or(RustlsError::NoPeer)?;
         zid_of(end).ok_or(RustlsError::NoPeer)
     }
+
+    fn peer_chain_expiry(&self) -> Result<Option<u64>, RustlsError> {
+        chain_expiry(self.conn.common().peer_certificates().unwrap_or_default())
+    }
 }
 
 /// One rustls session and the ciphertext it holds on each side: the channel a
@@ -501,6 +506,11 @@ impl SealedChannel for RustlsChannel {
         self.state.lock().peer_zid()
     }
 
+    // rustls verified the chain's dates and hands none out: each is read off its certificate.
+    fn peer_chain_expiry(&self) -> Result<Option<u64>, RustlsError> {
+        self.state.lock().peer_chain_expiry()
+    }
+
     fn suite(&self) -> Option<&'static str> {
         self.state
             .lock()
@@ -546,6 +556,9 @@ impl RustlsPolicy {
 pub struct QuicTls {
     client: Option<ClientConfig>,
     server: Option<ServerConfig>,
+    /// The wall clock a connection's peer's expiry is read against, for a stack whose
+    /// connections close at it ([`Self::closing_at_expiry`]).
+    expiry_clock: Option<Clock>,
 }
 
 impl QuicTls {
@@ -554,7 +567,11 @@ impl QuicTls {
     /// roots makes neither config.
     pub fn chain(trust: RustlsTrust) -> Result<Self, RustlsError> {
         let (client, server) = configs(trust, &[&rustls::version::TLS13])?;
-        Ok(Self { client, server })
+        Ok(Self {
+            client,
+            server,
+            expiry_clock: None,
+        })
     }
 
     /// The TLS of a stack whose dial and listener are given trusts of their own, as a session's
@@ -563,7 +580,11 @@ impl QuicTls {
     pub fn of_roles(dial: RustlsTrust, listen: RustlsTrust) -> Result<Self, RustlsError> {
         let (client, _) = configs(dial, &[&rustls::version::TLS13])?;
         let (_, server) = configs(listen, &[&rustls::version::TLS13])?;
-        Ok(Self { client, server })
+        Ok(Self {
+            client,
+            server,
+            expiry_clock: None,
+        })
     }
 
     /// The TLS of a stack whose listener is given `listen`, refused as [`Self::chain`] refuses it,
@@ -578,7 +599,27 @@ impl QuicTls {
         let client = dial
             .and_then(|dial| configs(dial, &[&rustls::version::TLS13]).ok())
             .and_then(|(client, _)| client);
-        Ok(Self { client, server })
+        Ok(Self {
+            client,
+            server,
+            expiry_clock: None,
+        })
+    }
+
+    /// The TLS of a stack whose connections close when the certificate chain their peer presented
+    /// expires on `wall` (`transport/link/tls/close_link_on_expiration`, which upstream zenoh
+    /// reads for its QUIC links too: `io/zenoh-links/zenoh-link-quic/src/unicast.rs` @
+    /// `if tls_close_link_on_expiration {`); `None`, as a stack is made, closes at no date.
+    #[must_use]
+    pub fn closing_at_expiry(mut self, wall: Option<Clock>) -> Self {
+        self.expiry_clock = wall;
+        self
+    }
+
+    /// The wall clock a connection of the stack reads its peer's expiry against
+    /// ([`Self::closing_at_expiry`]); `None` for a stack whose connections close at no date.
+    pub fn expiry_clock(&self) -> Option<Clock> {
+        self.expiry_clock
     }
 
     /// The config a dial's handshake is made from; `None` when the trust named no roots.

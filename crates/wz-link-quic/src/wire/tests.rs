@@ -18,7 +18,7 @@ use wz_runtime_coop::session_drive::NoWaits;
 use wz_runtime_coop::stream_link::DialPeer;
 use wz_runtime_coop::udp_link::Received;
 use wz_session_core::locator::{QuicCarriage, QuicStreamChoice, QuicStreams};
-use wz_tls_rustls::{Identity, Roots, RustlsTrust, WALL_CLOCK};
+use wz_tls_rustls::{Clock, Identity, Roots, RustlsTrust, WALL_CLOCK};
 
 use super::*;
 use crate::{QuicHost, QuicTls, MIXED_RELIABILITY_MTU};
@@ -701,6 +701,45 @@ fn a_dial_wakes_its_hosts_owner_for_input_a_write_took() {
         "the dialling host's owner was woken"
     );
     assert_eq!(read(&dial, &accepted, sent.len()), sent);
+}
+
+/// 4096-01-01T00:00:00Z, when a certificate [`Pki`] issues ends.
+const ENDS_4096: u64 = 67_090_118_400;
+
+/// A host whose TLS was told to close its connections at their peer's expiry reads, once a
+/// connection's handshake is done, when the chain its peer presented expires, and the connection
+/// answers what is left of it on the clock the host was told, whether it carries streams or
+/// datagrams alone; the accepted end, whose client presented no chain, closes at no date.
+/// CONTROL: a host not told, neither end of whose connection has a date. Turned red by an
+/// `opened` that reads no expiry or reads it only for one carriage, a host that does not hand
+/// its TLS's clock to its dials, and a connection that leaves the question at the provided
+/// `None`.
+#[test]
+fn a_connection_of_a_host_told_to_close_at_expiry_answers_what_is_left_of_its_peers_chain() {
+    let pki = Pki::new();
+    let plain = pki.host();
+    let (dial, accepted, _listening) = meet(&plain, &plain, QuicStreams::DEFAULT);
+    assert_eq!(dial.expiry_left_ms(), None, "CONTROL: a host not told");
+    assert_eq!(accepted.expiry_left_ms(), None, "CONTROL: nor its listener");
+
+    // A second and three quarters before the server's certificate ends.
+    let wall = Clock(|| Some((ENDS_4096 - 2, 250_000_000)));
+    let told: QuicHost<Udp> = QuicHost::new(
+        (),
+        tls(Some(pki.server), Some(pki.roots)).closing_at_expiry(Some(wall)),
+    );
+    for carriage in [
+        QuicCarriage::from(QuicStreams::DEFAULT),
+        QuicCarriage::Datagrams,
+    ] {
+        let (dial, accepted, _listening) = meet(&told, &told, carriage);
+        assert_eq!(dial.expiry_left_ms(), Some(1_750));
+        assert_eq!(
+            accepted.expiry_left_ms(),
+            None,
+            "a client that presented no chain"
+        );
+    }
 }
 
 /// A server whose chain the dial's roots do not reach is refused, and the listener yields no

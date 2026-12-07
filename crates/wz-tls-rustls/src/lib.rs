@@ -20,10 +20,12 @@
 extern crate alloc;
 
 mod channel;
+mod expiry;
 mod trust;
 mod verify;
 
 pub use channel::{QuicTls, RustlsChannel, RustlsPolicy};
+pub use expiry::chain_expiry;
 /// The error of the PEM reader a [`MaterialCause::Pem`] holds.
 pub use rustls::pki_types::pem::Error as PemError;
 #[cfg(any(unix, windows))]

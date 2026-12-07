@@ -1770,7 +1770,7 @@ default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
-implies = []
+implies = ["tls-material-at-link", "tls-empty-roots-refused"]
 provided_by = ["tls-mbedtls"]
 help = "The tls/ link, dial and accept, as zenoh-pico's Z_FEATURE_LINK_TLS names it; a secure channel provides it (tls-mbedtls)."
 
@@ -1809,7 +1809,7 @@ kconfig = "WZ_CAP_TRANSPORT_TLS"
 os_needs = ["filesystem", "wall-clock"]
 upstream_on = ["zenoh", "zenoh-c"]
 abis = ["core", "c"]
-implies = []
+implies = ["tls-material-at-link", "tls-empty-roots-refused"]
 help = "The tls/ link, dial and accept, with the certificate material of transport/link/tls."
 
 [[capability]]
@@ -1818,8 +1818,39 @@ kconfig = "WZ_CAP_TRANSPORT_QUIC"
 os_needs = ["sockets-udp", "filesystem", "wall-clock"]
 upstream_on = ["zenoh", "zenoh-c"]
 abis = ["core", "c"]
-implies = []
+implies = ["tls-material-at-link", "tls-empty-roots-refused"]
 help = "The quic/ link, dial and accept, with the certificate material of transport/link/tls."
+
+# The certificate material of the tls/ and quic/ links, read from the files transport/link/tls
+# names, as the session's policies of the same names decide: when the files are read, and whether
+# a dial refuses roots that hold no certificate. Neither has code of its own: a TLS link provides
+# both, so a build with no such link carries neither policy and the zenoh-pico default build has
+# none of their rows. Off by default, as a capability a provider brings is: a build has them where
+# its tls/ or quic/ link is, so a zenoh-c ABI build that names nothing has both, as zenoh's and
+# zenoh-c's default builds do, and a pico ABI build that names nothing has neither.
+[[capability]]
+id = "tls-material-at-link"
+kconfig = "WZ_CAP_TLS_MATERIAL_AT_LINK"
+default = "off"
+os_needs = []
+upstream_on = ["zenoh", "zenoh-c"]
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico", "c"]
+implies = []
+provided_by = ["link-tls", "transport_tls", "transport_quic"]
+help = "A TLS link's certificate files read where the link is made, as the session's tls-material-at-link policy decides; no code of its own, a TLS link provides it (link-tls, transport_tls, transport_quic)."
+
+[[capability]]
+id = "tls-empty-roots-refused"
+kconfig = "WZ_CAP_TLS_EMPTY_ROOTS_REFUSED"
+default = "off"
+os_needs = []
+upstream_on = ["zenoh", "zenoh-c"]
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico", "c"]
+implies = []
+provided_by = ["link-tls", "transport_tls", "transport_quic"]
+help = "A dial's roots that hold no certificate refused, as the session's tls-empty-roots-refused policy decides; no code of its own, a TLS link provides it (link-tls, transport_tls, transport_quic)."
 
 [[capability]]
 id = "transport_quic_datagram"
@@ -2817,20 +2848,24 @@ help = "Each face its own send place: a put to one peer does not wait behind a s
 [[capability]]
 id = "concurrent-reads"
 kconfig = "WZ_CAP_CONCURRENT_READS"
-default = "off"
-# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico runs one read task a
-# session and reads its transport's buffer under no lock
+# Off in a pico build that names nothing, as in the zenoh-pico preset: zenoh-pico runs one read
+# task a session and reads its transport's buffer under no lock
 # (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `z_result_t _zp_unicast_read(`), so a
 # program's read beside the task is the program's to order. It changes what a read beside another
-# answers and is off in that preset all the same, the preset's contract being zenoh-pico's. A
+# answers and is off in that preset all the same, the preset's contract being zenoh-pico's. On in a
+# zenoh-c build that names nothing: zenoh reads each link of a transport on a task of its own on
+# its receive runtime (`io/zenoh-transport/src/unicast/universal/link.rs` @
+# `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`), and zenoh-c's session is zenoh's. A
 # behaviour of the cooperative engine (wz-capi-coop's feature of the same name), decided at a read's
 # start and never on a message, which a session turns on with its policy of the same name. The tokio
 # engine's runtime reads its links on tasks of its own whatever is named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
+upstream_on = ["zenoh", "zenoh-c"]
+abis = ["core", "pico", "c"]
+default_off_abis = ["pico"]
 implies = ["multi-thread"]
-help = "Reads of one session from several threads at once, each leading in turn: the read that leads waits on every face no other read is reading, claims the faces with input, and reads them after the next read has taken the lead, so faces are read in parallel, each by one thread at a time, for a session whose policy of the same name is on (wz-own). Off, or with the policy off, as zenoh-pico runs one read task a session, the session has one reader, the read task for its whole run or one program read at a time, and a read beside it reads nothing and answers at once."
+help = "Reads of one session from several threads at once, each leading in turn: the read that leads waits on every face no other read is reading, claims the faces with input, and reads them after the next read has taken the lead, so faces are read in parallel, each by one thread at a time, for a session whose policy of the same name is on, as zenoh reads each link of a transport on a task of its own. Off, or with the policy off, as zenoh-pico runs one read task a session, the session has one reader, the read task for its whole run or one program read at a time, and a read beside it reads nothing and answers at once."
 
 [[capability]]
 id = "reassembly-router"
@@ -8405,6 +8440,14 @@ reads them while the next read leads, so faces are read in parallel, each by one
 thread at a time. A build without the concurrent-reads capability has only off.
 '''
 
+[policy.original_default]
+# zenoh reads each link of a transport on a task of its own on its receive runtime
+# (`io/zenoh-transport/src/unicast/universal/link.rs` @
+# `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`), so two peers' messages are read and
+# handed on at once, and zenoh-c's session is zenoh's.
+zenoh = "on"
+zenoh-c = "on"
+
 [[policy]]
 id = "query-replies-with-final"
 kind = "bool"
@@ -8596,10 +8639,11 @@ is declared. A build without the outbound-key-canon capability has only off.
 id = "tls-material-at-link"
 kind = "bool"
 kconfig = "WZ_POLICY_TLS_MATERIAL_AT_LINK"
-# Off is the behaviour the zenoh-c and zenoh-pico ABIs were made with, which no original has: each
-# reads a link's certificate files as it makes the link. Turning it on for those ABIs changes what
-# their open answers, which waits on the owner's approval; the zenoh preset turns it on below.
+# Off is the behaviour the zenoh-pico ABI was made with, which no original has: each reads a link's
+# certificate files as it makes the link. Turning it on for that ABI changes what its open answers,
+# which waits on the owner's approval; the zenoh and zenoh-c presets turn it on below.
 default = "off"
+capability = "tls-material-at-link"
 upstream = "zenoh reads a TLS link's files as it makes the link: a listener's as it is added, failing the open where the listener must be added (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @ `let tls_server_config = TlsServerConfig::new(&epconf)`), a dial's as it dials, failing that dial alone (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @ `let client_config = TlsClientConfig::new(&epconf)`)."
 scope = "session"
 binding = "open"
@@ -8614,13 +8658,16 @@ whichever link would have used it. On, as zenoh, a file is read where its link
 is made: a listener's files fail the open where the listener is required to be
 added, in zenoh's words, and a dial's files fail that dial alone, so a peer
 whose roots cannot be read opens and its tls/ dials are refused. A file that is
-read and holds what no channel can be made of fails the open either way.
+read and holds what no channel can be made of fails the open either way. A
+build without the tls-material-at-link capability has only off.
 '''
 
 [policy.original_default]
 # zenoh reads a TLS link's files as it makes the link
 # (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `.map_err(|e| zerror!("Invalid TLS private key file: {}", e))?)`).
 zenoh = "on"
+# zenoh-c's open is zenoh's (zenoh-c `src/session.rs` @ `match zenoh::open(config).wait() {`).
+zenoh-c = "on"
 
 [[policy]]
 id = "tls-empty-roots-refused"
@@ -8628,6 +8675,7 @@ kind = "bool"
 kconfig = "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED"
 # Off is zenoh's, and zenoh-c's, whose TLS link is zenoh's; zenoh-pico's own refuses, below.
 default = "off"
+capability = "tls-empty-roots-refused"
 upstream = "zenoh's dial verifies a server against the public authorities and the certificates its roots hold, so roots that hold none leave it the public authorities alone (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),`)."
 scope = "session"
 binding = "open"
@@ -8641,7 +8689,8 @@ file, or its base64 form, with no PEM certificate in it. Off, as zenoh, such a
 dial verifies the server against the public authorities alone, as one whose
 config names no roots does. On, as zenoh-pico, each such dial is refused: roots
 named and none got are taken for a mistake. A listener under mutual TLS refuses
-such roots either way, as it has nothing to verify a client by.
+such roots either way, as it has nothing to verify a client by. A build
+without the tls-empty-roots-refused capability has only off.
 '''
 
 [policy.original_default]

@@ -138,6 +138,9 @@ default = [
     # One transport to a node, a second link to a node the session holds refused in its
     # handshake, as zenoh-c's session holds one (`deploy/wz-config.toml`, `link-admission`).
     "link-admission",
+    # The session's faces read by several threads at once, as zenoh-c reads each link on a task of
+    # its own (`deploy/wz-config.toml`, `concurrent-reads`).
+    "concurrent-reads",
 ]
 # The engine a session runs on (docs/design/tokio-engine-exit.md, T3), one a build, as the pico
 # C ABI's are (docs/capi-pico-on-coop-engine.md, D4). `engine-tokio`: the session on its own
@@ -184,16 +187,36 @@ os-host = [
     # zenoh-pico preset's bounds of the build (`PICO_FRAG_MAX_BYTES`, `MAX_GROUP_MEMBERS`) are
     # not this preset's.
     "wz-capi-coop/grow-with-peers",
-    # The session's read task is a team of threads whose reads lead and follow each other, so the
-    # callbacks of two peers run at once, as zenoh-c's receive tasks run on its runtime's two.
-    "wz-capi-coop/read-team",
-    # On Windows each thread of that team that owns faces waits on a completion port of its own
-    # (`wz-runtime-posix`'s `owner-ports`); elsewhere the kernel's sets serve it.
-    "wz-runtime-posix/owner-ports",
     # A `tcp/` and a `tls/` link's socket buffers, from the endpoint's `#config` laid over the
     # document's `transport/link/{tcp,tls}/so_{sndbuf,rcvbuf}`, as zenoh-c's links size theirs.
     "wz-capi-coop/stream-socket-buffers",
     "wz-runtime-posix/stream-socket-buffers",
+    # The engine on the host's `std`, its read task beside the program's calls.
+    "wz-capi-coop/std",
+    "wz-capi-coop/threads",
+    # The engine's behaviours that are zenoh's where zenoh-pico's differ, which this library's
+    # engine carries whatever it names: each one a policy turns on puts `on` in that policy's
+    # domain, so a document states it, and the rest are how zenoh's session does what it does (its
+    # acceptor's cookie, a send place for each link, a matching listener on a key). The pico ABI
+    # names each as a capability of its own, which the zenoh-pico preset leaves off.
+    "wz-capi-coop/key-matching-listener",
+    "wz-capi-coop/tx-expiry-run",
+    "wz-capi-coop/tx-fragment-credit",
+    "wz-capi-coop/tx-held-wait",
+    "wz-capi-coop/dial-in-flight",
+    "wz-capi-coop/dial-address-reader",
+    "wz-capi-coop/handshake-regions",
+    "wz-capi-coop/ext-body-rules",
+    "wz-capi-coop/scouting-ext-read-past",
+    "wz-capi-coop/outbound-key-canon",
+    "wz-capi-coop/declaration-refusal-excludes",
+    "wz-capi-coop/multicast-locator-keys",
+    "wz-capi-coop/query-replies-with-final",
+    "wz-capi-coop/multicast-send-hold",
+    "wz-capi-coop/accept-cookie",
+    "wz-capi-coop/face-send-places",
+    "wz-capi-coop/reassembly-router",
+    "wz-capi-coop/engine-rows",
 ]
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces
 # the nodes of a mesh. A build without them opens a client session to the endpoints it dials.
@@ -259,6 +282,20 @@ local-queryable = [
     "wz-capi-coop?/local-queryable",
     "wz-session-core/carries-local-queryable",
 ]
+# Reads of one session from several threads at once: the cooperative engine's read task is a team
+# of threads whose reads lead and follow each other (`wz-capi-coop`'s `read-team`), so the
+# callbacks of two peers run at once, as zenoh-c's receive tasks run on its runtime's threads. The
+# session's `concurrent-reads` policy turns it on, and the zenoh-c original's own value is on
+# (`deploy/wz-config.toml`). The tokio engine reads its links on tasks of its own whatever is
+# named, so the core carries only the capability's name and nothing is forwarded to it.
+concurrent-reads = [
+    "wz-capi-coop?/concurrent-reads",
+    "wz-capi-coop?/read-team",
+    # On Windows each thread of that team that owns faces waits on a completion port of its own
+    # (`wz-runtime-posix`'s `owner-ports`); elsewhere the kernel's sets serve it.
+    "wz-runtime-posix?/owner-ports",
+    "wz-session-core/carries-concurrent-reads",
+]
 # A listen locator the open does not require tried once and the open going on, one the network
 # refuses listened on again behind it, and a connection that arrives past `accept_pending`
 # handshakes closed at once, as zenoh-c's session does: the session's `listen-in-background` and
@@ -275,6 +312,12 @@ accept-pending-close = [
     "wz-capi-coop?/accept-pending-close",
     "wz-session-core/carries-accept-pending-close",
 ]
+# The session's policies of the same names over the certificate material of the `tls/` and
+# `quic/` links, which `transport_tls` and `transport_quic` provide (`deploy/wz-config.toml`):
+# each puts `on` in its policy's domain, and the plan reads both on the cooperative engine. The
+# tokio engine reads neither, so they forward to no engine.
+tls-material-at-link = ["wz-session-core/carries-tls-material-at-link"]
+tls-empty-roots-refused = ["wz-session-core/carries-tls-empty-roots-refused"]
 # One transport to a remote node when both dial, or one dials twice, as zenoh-c's session holds
 # one for each zid: a second link to a node the session holds is refused with MAX_LINKS in its
 # handshake (`wz-capi-coop`'s `link-admission`), of two that went the same way the first up being
@@ -457,9 +500,14 @@ transport_tls = [
     # The reader of the `transport/link/tls` keys, which the plan reads the material by on
     # either engine; without it a document that states them is refused by those keys.
     "wz-open-plan/transport-link-tls",
+    "tls-material-at-link",
+    "tls-empty-roots-refused",
     "wz-capi-core?/transport_tls",
     "wz-runtime-tokio?/transport-link-tls",
     "wz-capi-coop?/tls-rustls",
+    # `transport/link/tls/close_link_on_expiration` on the cooperative engine: a link closes when
+    # its peer's certificate chain expires.
+    "wz-capi-coop?/link-expiry",
 ]
 # `wz_capi_c_identity_make` (`src/identity.rs`): the identity a client presents over TLS, made on
 # the computer it runs on by the contract of a declared node's `--make-identity`, answering the
@@ -534,9 +582,13 @@ transport_quic = [
     # either engine; without it or `transport_tls` a document that states them is refused by
     # those keys.
     "wz-open-plan/transport-link-quic",
+    "tls-material-at-link",
+    "tls-empty-roots-refused",
     "wz-capi-core?/transport_quic",
     "wz-runtime-tokio?/transport-link-quic",
     "wz-capi-coop?/quic",
+    # As `transport_tls` names it: the one key closes a `quic/` link at its peer's expiry too.
+    "wz-capi-coop?/link-expiry",
 ]
 # The link of QUIC datagrams alone (`quic/...?rel=0`, `quic-datagram/`), on the `quic/` link's
 # connections and material; on the cooperative engine `wz-capi-coop`'s `quic-datagram`. Without
@@ -783,8 +835,12 @@ wz-codecs = { path = "../wz-codecs", default-features = false }
 # open the same way on either engine (`src/session.rs`).
 wz-open-plan = { path = "../wz-open-plan", features = ["open-plan"] }
 wz-ext-pubsub = { path = "../wz-ext-pubsub", optional = true }
-# The cooperative engine (`os-host`), at its host defaults (`std`, the read task's threads).
-wz-capi-coop = { path = "../wz-capi-coop", optional = true }
+# The cooperative engine (`os-host`), without its default features: those are the engine's own
+# build's, among them behaviours this library names as capabilities of its own
+# (`lease-expiry-close`, `concurrent-reads`, `multicast-beside-unicast`), which reach the engine
+# only through those capabilities, so a build has each exactly when it names it. What the engine
+# needs on the host whatever this library names is `os-host`'s.
+wz-capi-coop = { path = "../wz-capi-coop", default-features = false, optional = true }
 # The host's sockets, clock and random source the cooperative engine's sessions run on (`os-host`),
 # and the files the identity door makes and reads (`identity-make`).
 wz-runtime-posix = { path = "../wz-runtime-posix", optional = true }

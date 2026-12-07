@@ -375,6 +375,34 @@ owners.
   the Windows host (`docs/pico-perf-matrix.md` 6), judged against
   `deploy/pico_perf_ceiling_windows.json`.
 
+### 6.2 O0's Linux bar, the release form
+
+Measured 2026-12-07 at tree `c7c018e604` by `bx.toml` @ `[commands.pico-parity-c-engines]`:
+`wz-capi-c` on the cooperative engine (`os-host`, arm W) against the same library on the tokio
+engine (`engine-tokio`, arm P), both with `peer,interest-answer` and zenoh-c's stable API, 24 boots
+of each image alternating, client threads on CPUs 2 to 5 and server threads on 6 to 9 of a 32-thread
+Linux host with nothing else running. A cell is W's median against P's, the interval over the boots.
+
+| cell | W | P | W / P | verdict |
+|---|---:|---:|---|---|
+| text (bytes) | 1,694,917 | 3,489,051 | 0.486 | WIN |
+| stripped file (bytes) | 1,751,520 | 3,582,688 | 0.489 | WIN |
+| rss of the rtt run (KiB) | 6,924 | 11,220 | 0.617 [0.600, 0.631] | WIN |
+| rtt (us) | 19 | 16 | 1.188 [1.059, 1.333] | LOSS |
+| throughput, fan-in 1 publisher, no gap (msg/s) | 549,858 | 2,339,140 | 0.235 [0.223, 0.274] | LOSS |
+| throughput, fan-in 4 publishers, no gap | 659,038 | 1,952,600 | 0.338 [0.277, 0.368] | LOSS |
+| throughput, fan-in 4 publishers, 1 us gap | 703,420 | 1,683,370 | 0.418 [0.369, 0.437] | LOSS |
+| subscriber CPU per message, fan-in 1, no gap (ns) | 1,611 | 427 | 3.769 [3.163, 3.964] | LOSS |
+| subscriber CPU per message, fan-in 4, no gap | 1,518 | 1,901 | 0.799 [0.707, 0.934] | WIN |
+| subscriber CPU per message, fan-in 4, 1 us gap | 1,422 | 2,375 | 0.598 [0.573, 0.678] | WIN |
+
+Each step is read against this row cell by cell, by the same command and placement: a cell whose
+W / P at the step falls outside this run's interval on the losing side is the step's defect (6).
+The LOSS cells are the cooperative engine's gap to the tokio engine at the base, the fan-in cells
+the fan-in lane's (`docs/design/coop-fanin-cost.md`); O1 to O6 are read for not widening them. Not
+yet measured: the one-lock form beside it (`WZ_COOP_VALUE_LOCKS=off`), the twin's size by job, and
+the Windows host.
+
 ## 7. Public ABI
 
 O3 deletes the door `zext_session_hold_transmit` (`crates/wz-capi-pico/src/transmit_hold.rs:52`,

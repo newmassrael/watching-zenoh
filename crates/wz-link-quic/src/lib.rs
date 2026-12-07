@@ -43,7 +43,7 @@ use std::task::Waker;
 use quinn_proto::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn_proto::{ClientConfig, ServerConfig, TransportConfig, VarInt};
 use wz_runtime_coop::quic_link::QuicOpen;
-use wz_runtime_coop::stream_link::DialPeer;
+use wz_runtime_coop::stream_link::{DialPeer, WallClock};
 use wz_runtime_coop::udp_link::{bind_refused, DatagramSocket};
 use wz_session_core::locator::{QuicCarriage, QuicStreamChoice};
 use wz_session_core::qos::Priority;
@@ -81,6 +81,12 @@ impl<U: DatagramSocket> QuicHost<U> {
             dial_waker: None,
         }
     }
+
+    /// The wall clock each connection of the stack reads its peer's expiry against, for a stack
+    /// whose TLS closes its connections at it (`QuicTls::closing_at_expiry`).
+    fn expiry_clock(&self) -> Option<WallClock> {
+        self.tls.expiry_clock().map(|clock| clock.0)
+    }
 }
 
 impl<U: DatagramSocket + 'static> QuicOpen for QuicHost<U> {
@@ -106,6 +112,7 @@ impl<U: DatagramSocket + 'static> QuicOpen for QuicHost<U> {
             &name,
             carriage.is_datagrams(),
             self.dial_waker.clone(),
+            self.expiry_clock(),
         )
     }
 
@@ -117,7 +124,12 @@ impl<U: DatagramSocket + 'static> QuicOpen for QuicHost<U> {
         let tls = self.tls.server().ok_or(LinkOpenError::Unsupported)?;
         let config = server_config(tls, carriage)?;
         let socket = U::bind(&self.net, at).map_err(bind_refused::<U>)?;
-        Ok(QuicListener::new(socket, config, carriage.is_datagrams()))
+        Ok(QuicListener::new(
+            socket,
+            config,
+            carriage.is_datagrams(),
+            self.expiry_clock(),
+        ))
     }
 
     fn wake_on_progress(&mut self, waker: &Waker) {
