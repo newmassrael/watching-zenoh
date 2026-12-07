@@ -14259,6 +14259,44 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
     }
 
+    /// Whether the declaration of `key` as `mapping_id` is kept off this link's wire
+    /// ([`crate::shared_key_ids::LinkKeys::withholds_declaration`]), the peer's role read in the
+    /// hold that reads the link's keys, as [`Self::key_wire_on_link`] reads it. Only the frame is
+    /// withheld: the session records the declaration as it records any, so the key still resolves
+    /// by its id here and a replay to another peer judges it again.
+    #[cfg(feature = "declare-keyexpr")]
+    fn withholds_declaration(&self, mapping_id: crate::wire_id::ExprId, key: &str) -> bool {
+        #[cfg(feature = "shared-key-ids")]
+        {
+            self.with_facts(|facts| {
+                let to_router = facts.handshake.peer_whatami == Some(0);
+                facts
+                    .link_keys
+                    .withholds_declaration(mapping_id, key, to_router)
+            })
+        }
+        #[cfg(not(feature = "shared-key-ids"))]
+        {
+            let _ = (mapping_id, key);
+            false
+        }
+    }
+
+    /// Whether the retraction of `mapping_id` is kept off this link's wire: its declaration was
+    /// ([`Self::withholds_declaration`]).
+    #[cfg(all(feature = "declare-keyexpr", feature = "declare-undeclare"))]
+    fn withholds_retraction(&self, mapping_id: crate::wire_id::ExprId) -> bool {
+        #[cfg(feature = "shared-key-ids")]
+        {
+            self.with_facts(|facts| facts.link_keys.withholds_retraction(mapping_id))
+        }
+        #[cfg(not(feature = "shared-key-ids"))]
+        {
+            let _ = mapping_id;
+            false
+        }
+    }
+
     /// The frame of a keyexpr declaration, gated and dispatched — the part
     /// [`Self::send_declare_keyexpr`] and [`Self::resend_declare_keyexpr`]
     /// share, so a declaration the second sends is byte for byte what the first
@@ -14283,6 +14321,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         // sends it.
         #[cfg(feature = "outbound-key-canon")]
         self.params.key_gate.judge(suffix)?;
+        // After the key gate, so a key it refuses is refused whatever the link's form.
+        if self.withholds_declaration(declared.get(), suffix) {
+            return Ok(());
+        }
         // A lend-only session writes it from its parts, unless a namespace is to decorate the key
         // (below), which is done to the owned declaration.
         #[cfg(feature = "tx-lend-only")]
@@ -15284,6 +15326,10 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // F2 — this surface has no error channel; a transport-down reject drops the emit
             // exactly as the dead link would. A lend-only session writes it from its parts.
             let _ = self.retract_keyexpr_recorded(mapping_id, || {
+                // A declaration the link was never sent is not retracted on it.
+                if self.withholds_retraction(mapping_id) {
+                    return;
+                }
                 #[cfg(feature = "tx-lend-only")]
                 let _ =
                     self.dispatch_declare_lent(&LentDeclaration::UndeclareKeyexpr { mapping_id });
@@ -18245,7 +18291,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         match entry {
             CachedDeclaration::Keyexpr { mapping_id, suffix } => {
                 #[cfg(feature = "declare-keyexpr")]
-                {
+                if !self.withholds_declaration(mapping_id, &suffix) {
                     let declare = build_declare_kexpr(mapping_id, &suffix)
                         .map_err(|e| ReplayDeclarationsError::Declare(e.into()))?;
                     #[cfg(feature = "routing-namespace")]

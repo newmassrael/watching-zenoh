@@ -9,9 +9,11 @@
 use core::net::SocketAddr;
 
 use wz_session_core::ws_link::{
-    client_key, read_request, read_response, write_request, write_response, MaskKeys, RequestRead,
-    UpgradeRead, KEY_LEN, MASK_SEED_LEN,
+    client_key, read_request, write_request, write_response, MaskKeys, RequestRead, KEY_LEN,
+    MASK_SEED_LEN,
 };
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+use wz_session_core::ws_link::{read_response, UpgradeRead};
 
 use super::WsSource;
 use crate::stream_link::StreamSocket;
@@ -64,7 +66,9 @@ pub(crate) fn send_request<P: StreamSocket>(
 /// Read the server's answer to the request made with `key` into `rx`, the link's receive buffer
 /// (`None` where a pool had none free), behind the `filled` bytes read before, without waiting:
 /// once it upgraded the connection, how many bytes followed its head (moved to the front of
-/// `rx`); `None` while it has not all arrived.
+/// `rx`); `None` while it has not all arrived. The heap profile's dial reads it so before it makes
+/// the link; the slot profile's link reads the answer itself (`super::WsFraming::client_awaiting`).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 pub(crate) fn read_answer<P: StreamSocket>(
     stream: &P,
     rx: Option<&mut [u8]>,
