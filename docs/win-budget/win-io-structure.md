@@ -456,8 +456,8 @@ Read on main at the commit that adds this part (`crates/wz-capi-coop/src/engine/
   for input a group took leave a lent group out, as `WaitedFaces::beside` leaves out a lent
   face's.
 - **When a group's row may go.** Its session runs, and its join is not under way
-  (`GroupPump::waiting` is `None`). No rest of its input is owed (`groups_rest_owed`: a read that
-  waited in the group's receive names the input again first). With the router, the row is not
+  (`GroupPump::waiting` is `None`). Where a read waited in a group's receive since the inputs were
+  last named (`groups_rest_owed`), the seat names the row's input to a wait again as it gives it. With the router, the row is not
   gated: `ownable`'s gated check stays first, for a group's row as for a joined link's, so a gated
   row never goes to an owner. A row with no entry (a stack that gives none, looked at on its tick)
   stays with the seat.

@@ -9455,9 +9455,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The entry a thread of the read team holds the group's row `face` by, read under its slot
     /// `slot` (`GroupPump::input_on`): `None` where the row may not go to one. A row the engine's
-    /// router holds back stays with the seat, as a face's does (`Self::ownable`); so does one
-    /// whose input a read that waited in the group's receive has not named to a wait again
-    /// (`Self::rest_groups_on_their_input`).
+    /// router holds back stays with the seat, as a face's does (`Self::ownable`).
     #[cfg(all(wz_owners, feature = "group"))]
     fn group_entry(
         &self,
@@ -9475,9 +9473,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if face.gated.load(Ordering::Acquire) {
             return None;
         }
-        if self.groups_rest_owed.load(Ordering::Acquire) {
-            return None;
-        }
         slot.rx()
             .column
             .group()
@@ -9486,11 +9481,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Give the group's row `face`, whose read slot the read in the seat holds as `slot`, to a
     /// thread of the read team (`Self::give_owner`) where it has an entry to be held by
-    /// (`Self::group_entry`).
+    /// (`Self::group_entry`). Where a read waited in a group's receive since the inputs were last
+    /// named, the row's input is named to a wait again first, as the read's next wait names it
+    /// (`Self::rest_groups_on_their_input`): an owner waits on its set, never in the receive.
     #[cfg(all(wz_owners, feature = "group"))]
-    fn gives_group(&self, face: &DirectFace<L, C, Abi>, slot: &RowRead<L, C, Abi>) -> bool {
-        self.group_entry(face, slot)
-            .is_some_and(|on| self.give_owner(face.at(), on))
+    fn gives_group(&self, face: &DirectFace<L, C, Abi>, slot: &mut RowRead<L, C, Abi>) -> bool {
+        let Some(on) = self.group_entry(face, slot) else {
+            return false;
+        };
+        if self.groups_rest_owed.load(Ordering::Acquire) {
+            if let Some(pump) = slot.rx_mut().column.group_mut() {
+                pump.rest_input_wait();
+            }
+        }
+        self.give_owner(face.at(), on)
     }
 
     /// One turn of the group's row `face`, its read slot held as `slot`: a look at the group, its
