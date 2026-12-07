@@ -4938,6 +4938,7 @@ dependencies = [
  "wz-cdylib-build",
  "wz-command-seal",
  "wz-host-sync",
+ "wz-quic",
  "wz-runtime-coop",
  "wz-runtime-posix",
  "wz-session-core",

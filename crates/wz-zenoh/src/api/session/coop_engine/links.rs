@@ -334,12 +334,6 @@ pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {
         wz_capi_coop::quic::with_quic::<Pipe, Udp>(links, (), quic_tls).waited_by_owner();
     #[cfg(not(feature = "transport_tls"))]
     let _ = clock;
-    #[cfg(not(any(
-        feature = "transport_tls",
-        feature = "transport_quic",
-        feature = "transport_ws"
-    )))]
-    let _ = plan;
     Ok(links)
 }
 

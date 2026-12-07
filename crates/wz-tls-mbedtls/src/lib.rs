@@ -63,6 +63,9 @@ pub mod channel;
 // ES256 for a sealed lifecycle command, over the library's PSA Crypto (decision D17).
 #[cfg(feature = "es256")]
 pub mod es256;
+// QUIC's packet protection over the library's PSA Crypto, for a QUIC connection of fixed memory.
+#[cfg(feature = "quic")]
+pub mod quic;
 pub mod stream;
 
 // The tests run the channel, so they link the library `vendored` builds.
