@@ -20,8 +20,14 @@ const SEED: u64 = 0xd4;
 /// Where the second stand-in accepts, beside the first's address.
 const SECOND_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5)), 7447);
 
+/// Where the third stand-in accepts.
+const THIRD_AT: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 6)), 7447);
+
 /// The second stand-in's node, four bytes of it.
 const SECOND_ZID: u8 = 0xc7;
+
+/// The third stand-in's node, four bytes of it.
+const THIRD_ZID: u8 = 0xc8;
 
 /// The sixteen-byte zid of a stand-in that is the node `zid` (four bytes of it).
 fn node(zid: u8) -> NodeZid {
@@ -31,7 +37,8 @@ fn node(zid: u8) -> NodeZid {
 }
 
 /// A face dialled for another node than the one that answers at its endpoint never comes up,
-/// and one dialled at the same endpoint for the node that answers there does. Turned red by a
+/// and one dialled the same way for the node that answers at its endpoint does (at a stand-in of
+/// its own: a stand-in serves the one session its first handshake starts). Turned red by a
 /// dial that drops the node it was made for (`DialNamed::for_node` read as `apart`), or a link
 /// whose handshake is never told it (`expect_peer_zid` left out of the wire's making).
 #[test]
@@ -39,6 +46,7 @@ fn a_face_dialled_for_a_node_comes_up_to_that_node_alone() {
     let sim = Sim::new(SEED);
     let _first = sim.stand_in(CatchAll::None);
     let _second = sim.stand_in_as(SECOND_AT, SECOND_ZID, CatchAll::None);
+    let _third = sim.stand_in_as(THIRD_AT, THIRD_ZID, CatchAll::None);
     let engine = sim.open(CoopConfig {
         max_faces: 3,
         ..sim.config()
@@ -46,10 +54,8 @@ fn a_face_dialled_for_a_node_comes_up_to_that_node_alone() {
     sim.steps_until(&engine, 0, "the dial role's face to be up", || {
         engine.faces_up() == 1
     });
-    let endpoint = format!("udp/{SECOND_AT}");
-
     engine
-        .attach_face_for(&endpoint, node(SECOND_ZID ^ 0xff))
+        .attach_face_for(&format!("udp/{SECOND_AT}"), node(THIRD_ZID))
         .expect("the dial is begun");
     sim.rest(&engine);
     assert_eq!(
@@ -59,7 +65,7 @@ fn a_face_dialled_for_a_node_comes_up_to_that_node_alone() {
     );
 
     engine
-        .attach_face_for(&endpoint, node(SECOND_ZID))
+        .attach_face_for(&format!("udp/{THIRD_AT}"), node(THIRD_ZID))
         .expect("the dial is begun");
     sim.steps_until(
         &engine,
