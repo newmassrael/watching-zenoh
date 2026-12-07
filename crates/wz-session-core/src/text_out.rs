@@ -193,6 +193,39 @@ fn put_signed(out: &mut dyn PieceOut, n: i64) {
     put_number(out, n.unsigned_abs());
 }
 
+impl Pieces for u128 {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        put_wide(out, *self);
+    }
+}
+
+impl Pieces for i128 {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        if *self < 0 {
+            out.put("-");
+        }
+        put_wide(out, self.unsigned_abs());
+    }
+}
+
+/// `n` put to `out` in decimal, one piece. A number of 64 bits takes [`put_number`], which
+/// divides by a word a 32-bit target holds in two registers, not four.
+#[inline(never)]
+fn put_wide(out: &mut dyn PieceOut, mut n: u128) {
+    let mut digits = [0u8; 39];
+    let mut start = digits.len();
+    for slot in digits.iter_mut().rev() {
+        // A remainder of ten is below ten, so the byte is an ASCII digit.
+        *slot = b'0'.wrapping_add((n % 10) as u8);
+        n /= 10;
+        start = start.saturating_sub(1);
+        if n == 0 {
+            break;
+        }
+    }
+    out.put(ascii(digits.get(start..)));
+}
+
 /// `n` put to `out` in decimal, one piece. Out of line: a sentence that states a number carries
 /// a call of this and not the digits' buffer.
 #[inline(never)]
@@ -211,6 +244,30 @@ impl Pieces for Hex {
         let mut nibbles = [0u8; 32];
         out.put("0x");
         out.put(hexadecimal(u128::from(self.0), &mut nibbles));
+    }
+}
+
+/// A text written as `{s:?}` prints it: between double quotes, each character escaped as a
+/// `str`'s `Debug` escapes it, so a value a sentence shows is told apart from the words around
+/// it, a control character and a combining mark by their escapes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StrDebug<'a>(pub &'a str);
+
+impl Pieces for StrDebug<'_> {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        out.put("\"");
+        let mut utf8 = [0u8; 4];
+        for c in self.0.chars() {
+            if c == '\'' {
+                // `char::escape_debug` escapes a single quote, which a `str`'s `Debug` leaves.
+                out.put("'");
+            } else {
+                for e in c.escape_debug() {
+                    out.put(e.encode_utf8(&mut utf8));
+                }
+            }
+        }
+        out.put("\"");
     }
 }
 
@@ -1237,6 +1294,69 @@ mod tests {
         assert_eq!(
             crate::sentence![i64::MIN, " ", i32::MIN, " ", isize::MAX],
             std::format!("{} {} {}", i64::MIN, i32::MIN, isize::MAX)
+        );
+    }
+
+    /// A number of 128 bits is its decimal, with a minus before a negative one, as `{n}` prints
+    /// it, at both ends of its width. Turned red by a digit lost past the 64th bit or a minus
+    /// lost.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_wide_number_is_its_decimal_after_its_sign() {
+        assert_eq!(
+            crate::sentence![
+                i128::MIN,
+                " ",
+                i128::MAX,
+                " ",
+                u128::MAX,
+                " ",
+                0u128,
+                " ",
+                -1i128
+            ],
+            std::format!("{} {} {} 0 -1", i128::MIN, i128::MAX, u128::MAX)
+        );
+    }
+
+    /// A text is shown as `{s:?}` shows it for every escape `str`'s `Debug` has: the quotes,
+    /// the backslash, the named control characters, the other control characters, a combining
+    /// mark first and after a letter, a character a font has no glyph for, and plain text in
+    /// several scripts. Turned red by a character escaped another way than `Debug` escapes it.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_text_is_shown_as_its_debug_shows_it() {
+        let texts = [
+            "",
+            "plain",
+            "\"double\" and 'single' quotes",
+            "back\\slash",
+            "\t\r\n\0",
+            "\u{1}\u{1b}\u{7f}\u{80}\u{9f}",
+            "\u{301}a\u{301}",
+            "\u{200b}\u{feff}\u{e000}\u{10ffff}",
+            "\u{fffd}\u{2028}\u{ad}",
+            "zone \u{e9}t\u{e9} \u{c548}\u{b155} \u{1f600}",
+        ];
+        for text in texts {
+            assert_eq!(
+                crate::sentence![StrDebug(text)],
+                std::format!("{text:?}"),
+                "{text:?}"
+            );
+        }
+        let mut every = std::string::String::new();
+        for code in (0..0x3000u32)
+            .chain(0xe000..0xe100)
+            .chain(0x1_0000..0x1_0100)
+        {
+            if let Some(c) = char::from_u32(code) {
+                every.push(c);
+            }
+        }
+        assert_eq!(
+            crate::sentence![StrDebug(&every)],
+            std::format!("{every:?}")
         );
     }
 }
