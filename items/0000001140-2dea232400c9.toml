@@ -6,3 +6,9 @@ commit = "f8feeedf54a7a2464d5777f68928ab189dbd5b69"
 base = "ea3fc57dc6a68b21fab884e40f8e2d7422757ecf"
 machine = "mf977c53d872e"
 at = 1796665478
+
+[return]
+reason = "derive-failed"
+detail = "an action of abi-file failed (status 1); the account says which"
+report = "m6a944ec3ba29:0000001140-2dea232400c9/attempt-1.log"
+at = 1796665624
