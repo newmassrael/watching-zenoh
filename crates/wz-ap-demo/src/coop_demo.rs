@@ -1509,4 +1509,28 @@ mod tests {
             assert_eq!(read(&config, key), read(&default, key), "{key}");
         }
     }
+
+    /// A build with the demo's `tls` or `quic` carries the zenoh crate's link of the scheme, so
+    /// the cooperative run can open the endpoint whose material it writes. Turned red by the key
+    /// that leaves out the facade's `zenoh-transport-tls` or `zenoh-transport-quic`.
+    #[test]
+    fn a_tls_or_quic_build_carries_the_zenoh_crates_link() {
+        let on = |feature: &str| {
+            zenoh::FEATURES
+                .split_whitespace()
+                .any(|word| word == feature)
+        };
+        assert_eq!(
+            on("zenoh/transport_tls"),
+            cfg!(feature = "tls"),
+            "{}",
+            zenoh::FEATURES
+        );
+        assert_eq!(
+            on("zenoh/transport_quic"),
+            cfg!(feature = "quic"),
+            "{}",
+            zenoh::FEATURES
+        );
+    }
 }
