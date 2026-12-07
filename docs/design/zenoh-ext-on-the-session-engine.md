@@ -151,7 +151,7 @@ Not carried by this lane:
 
 | upstream item | where upstream has it | state |
 |---|---|---|
-| the group | `zenoh-ext/src/group.rs:174` | row 24 of section 3.8; 51 lines of upstream's `unstable` surface, to be carried |
+| the group | `zenoh-ext/src/group.rs:174` | row 25 of section 3.8; 51 lines of upstream's `unstable` surface, to be carried |
 
 The row is the whole of the crate's ratchet in `scripts/lib/rust_api_surface.py` (51 lines of the
 `unstable` arm, none of the `default` one): every other line of upstream's surface is the crate's,
