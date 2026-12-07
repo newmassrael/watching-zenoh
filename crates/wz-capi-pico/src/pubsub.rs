@@ -592,58 +592,18 @@ impl SampleParts {
     /// `parts_at` is valid for writes of the parts and aligned for them, and holds nothing to drop.
     unsafe fn write_kept(parts_at: *mut Self, marshal: &SampleMarshal) -> Result<(), NoRoom> {
         let sample = marshal.parts();
-        let runs = SampleRuns {
-            payload: RunRef::Flat(sample.payload),
-            attachment: sample.attachment.map(RunRef::Flat),
-            encoding: sample
+        let timestamp = marshal.timestamp_parts();
+        let lent = [
+            sample.keyexpr.as_bytes(),
+            sample.payload,
+            sample.attachment.unwrap_or_default(),
+            sample
                 .encoding
-                .map(|(packed_id, schema)| (packed_id, schema.map(RunRef::Flat))),
-            timestamp: marshal.timestamp_parts(),
-        };
-        // SAFETY: the caller's.
-        unsafe { Self::write_runs(parts_at, sample, runs) }
-    }
-
-    /// The parts of `sample` kept, with its byte strings read from `runs`, each one slice or
-    /// walked across its lender's memory: what a reply whose answerer lent its bytes walked is
-    /// read as, since no view reads such a run where it lies. Refused room, nothing is held.
-    #[cfg(feature = "query")]
-    pub(crate) fn kept_runs(sample: &SampleRef<'_>, runs: SampleRuns<'_>) -> Result<Self, NoRoom> {
-        let mut parts = MaybeUninit::<Self>::uninit();
-        // SAFETY: a place of its own for the parts, which `write_runs` writes whole when it answers
-        // `Ok` and leaves holding nothing when it does not.
-        unsafe {
-            Self::write_runs(parts.as_mut_ptr(), sample, runs)?;
-            Ok(parts.assume_init())
-        }
-    }
-
-    /// Write at `parts_at` the parts of `sample` kept, its byte strings read from `runs` and
-    /// copied once into one block, one after another: its key, its payload, its attachment, its
-    /// encoding's schema and its timestamp's id. Refused room, nothing is written or held.
-    ///
-    /// # Safety
-    /// As [`Self::write_kept`]'s.
-    unsafe fn write_runs(
-        parts_at: *mut Self,
-        sample: &SampleRef<'_>,
-        runs: SampleRuns<'_>,
-    ) -> Result<(), NoRoom> {
-        let SampleRuns {
-            payload,
-            attachment,
-            encoding,
-            timestamp,
-        } = runs;
-        let lent: [RunRef<'_>; 5] = [
-            RunRef::Flat(sample.keyexpr.as_bytes()),
-            payload,
-            attachment.unwrap_or(RunRef::Flat(&[])),
-            encoding
                 .and_then(|(_, schema)| schema)
-                .unwrap_or(RunRef::Flat(&[])),
-            RunRef::Flat(timestamp.map_or(&[][..], |(_, zid)| zid)),
-        ];
+                .unwrap_or_default(),
+            timestamp.map_or(&[][..], |(_, zid)| zid),
+        ]
+        .map(RunRef::Flat);
         let mut starts = [core::ptr::null::<u8>(); 5];
         let block = Block::kept_parts(&lent, &mut starts).ok_or(NoRoom)?;
         let [key_at, payload_at, attachment_at, schema_at, zid_at] = starts;
@@ -657,13 +617,16 @@ impl SampleParts {
             let key = core::str::from_utf8_unchecked(at(key_at, sample.keyexpr.len()));
             let mut kept = SampleRef::new(
                 key,
-                at(payload_at, payload.len()),
+                at(payload_at, sample.payload.len()),
                 sample.kind,
                 sample.reliability,
             );
             kept.qos = sample.qos;
-            kept.attachment = attachment.map(|attachment| at(attachment_at, attachment.len()));
-            kept.encoding = encoding
+            kept.attachment = sample
+                .attachment
+                .map(|attachment| at(attachment_at, attachment.len()));
+            kept.encoding = sample
+                .encoding
                 .map(|(packed_id, schema)| (packed_id, schema.map(|s| at(schema_at, s.len()))));
             kept.timestamp = timestamp.map(|(time, zid)| (time, at(zid_at, zid.len())));
             #[cfg(feature = "link-peer")]
@@ -676,46 +639,6 @@ impl SampleParts {
                 block: Some(block),
             });
         }
-        Ok(())
-    }
-}
-
-/// A sample's byte strings as its lender lends them, each one slice or walked across the
-/// lender's memory, and its timestamp as it shows it: what its kept parts copy
-/// ([`SampleParts::write_runs`]).
-pub(crate) struct SampleRuns<'a> {
-    pub(crate) payload: RunRef<'a>,
-    pub(crate) attachment: Option<RunRef<'a>>,
-    pub(crate) encoding: Option<(u32, Option<RunRef<'a>>)>,
-    pub(crate) timestamp: Option<(u64, &'a [u8])>,
-}
-
-#[cfg(feature = "query")]
-impl<'a> SampleRuns<'a> {
-    /// Write the runs into `sample` as the slices it views, each one slice: what a sample read
-    /// where it lies views. Handed back, `sample` untouched, when one is walked, which no view
-    /// reads where it lies.
-    pub(crate) fn lend_to(self, sample: &mut SampleRef<'a>) -> Result<(), Self> {
-        let Some(payload) = self.payload.flat() else {
-            return Err(self);
-        };
-        let attachment = match self.attachment.map(|run| run.flat()) {
-            Some(None) => return Err(self),
-            Some(Some(attachment)) => Some(attachment),
-            None => None,
-        };
-        let encoding = match self.encoding {
-            Some((packed_id, Some(schema))) => match schema.flat() {
-                Some(schema) => Some((packed_id, Some(schema))),
-                None => return Err(self),
-            },
-            Some((packed_id, None)) => Some((packed_id, None)),
-            None => None,
-        };
-        sample.payload = payload;
-        sample.attachment = attachment;
-        sample.encoding = encoding;
-        sample.timestamp = self.timestamp;
         Ok(())
     }
 }

@@ -258,8 +258,8 @@ impl Block {
     /// the entry of `starts` at its index: the one copy a value kept past its callback makes of
     /// what was lent to it, each part one slice or walked across its lender's memory, which then
     /// reads its parts there. `None` when there is no room for all of them.
-    // Out of line: a kept sample, a kept reply's walked payload and a kept query copy their parts
-    // through this one body.
+    // Out of line: a kept sample, a kept query and a reply lent walked copy their parts through
+    // this one body.
     #[inline(never)]
     pub(crate) fn kept_parts(
         parts: &[wz_session_core::byte_run::RunRef<'_>],
@@ -600,18 +600,6 @@ impl ByteBuf {
         }
         let block = Block::copy_of(bytes).ok_or(NoRoom)?;
         Ok(Self::over(block, bytes.len()))
-    }
-
-    /// A payload holding a copy of `run` in a block of its own, one slice or walked across its
-    /// lender's memory: what a byte string lent walked becomes when it must be read as one. An
-    /// empty run takes no block, as an empty copy does ([`Self::copy_of`]).
-    #[cfg(feature = "query")]
-    pub(crate) fn copy_of_run(run: wz_session_core::byte_run::RunRef<'_>) -> Result<Self, NoRoom> {
-        if run.is_empty() {
-            return Ok(Self::new());
-        }
-        let block = Block::kept_parts(&[run], &mut [core::ptr::null(); 1]).ok_or(NoRoom)?;
-        Ok(Self::over(block, run.len()))
     }
 
     /// A payload holding each of `parts` copied one after another in one block of its own: a
@@ -2618,33 +2606,6 @@ mod block_tests {
         let read =
             unsafe { core::slice::from_raw_parts(slice.self_view._start, slice.self_view._len) };
         assert_eq!(read, b"cd");
-    }
-
-    /// A run lent walked is copied whole, in order, into a payload of its own, one slice of it
-    /// written after another into the block's room, and an empty one takes no block. Turned red by
-    /// a copy of the first slice alone, a slice written at the block's start, or a block taken for
-    /// no byte.
-    #[cfg(feature = "query")]
-    #[test]
-    fn a_run_lent_walked_is_copied_whole_into_a_payload_of_its_own() {
-        use wz_session_core::byte_run::{RunRef, RunWalk};
-        struct Two(&'static [u8], &'static [u8]);
-        impl RunWalk for Two {
-            fn len(&self) -> usize {
-                self.0.len() + self.1.len()
-            }
-            fn each(&self, f: &mut dyn FnMut(&[u8])) {
-                f(self.0);
-                f(self.1);
-            }
-        }
-        let two = Two(b"ab", b"cde");
-        let copy = ByteBuf::copy_of_run(RunRef::Walked(&two)).expect("room");
-        assert_eq!(copy.as_slice(), b"abcde");
-        assert_eq!(copy.holders(), 1, "a block of its own");
-        let none = Two(b"", b"");
-        let empty = ByteBuf::copy_of_run(RunRef::Walked(&none)).expect("room");
-        assert_eq!((empty.as_slice(), empty.holders()), (&b""[..], 0));
     }
 
     /// Counts the releases of a caller's buffer.
