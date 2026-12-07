@@ -3137,6 +3137,14 @@ pub(crate) struct Takes {
     /// The steps of a face begun while another thread stepped it.
     #[cfg(wz_leaders)]
     pub(crate) rows_stepped_twice: core::sync::atomic::AtomicUsize,
+    /// The faces a pass owed a turn and left to a read of a team that leads and follows
+    /// (`CoopEngine::leaves_to_follower`).
+    #[cfg(all(
+        wz_leaders,
+        feature = "read-team",
+        any(feature = "listen", feature = "group")
+    ))]
+    pub(crate) faces_left_to_followers: core::sync::atomic::AtomicUsize,
     /// The faces the seat gave to a thread of the read team (`owners`).
     #[cfg(wz_owners)]
     pub(crate) faces_owned: core::sync::atomic::AtomicUsize,
@@ -19426,7 +19434,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(wz_owners)]
         let sets = self.owner_sets();
         #[cfg(wz_owners)]
-        let members = match sets.iter().take_while(|set| set.is_some()).count() {
+        let owning = sets.iter().take_while(|set| set.is_some()).count();
+        // Written under the reader's lock, which the stop clears it under: a pass of the seat
+        // reads whether the team leads and follows by it (`CoopEngine::team_follows`).
+        #[cfg(wz_owners)]
+        self.owners.set_width(owning);
+        #[cfg(wz_owners)]
+        let members = match owning {
             0 => READ_TEAM - 1,
             owners => owners,
         };
@@ -19507,6 +19521,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             #[cfg(wz_owners)]
                             {
                                 sets = owned;
+                                self.owners.set_width(0);
                             }
                             (Some(thread), stopped)
                         }

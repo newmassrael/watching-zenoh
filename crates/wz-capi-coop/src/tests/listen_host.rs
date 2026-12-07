@@ -2318,7 +2318,8 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
 /// by the seat to the thread that owns it as its link is up. CONTROL: the seat gave faces to the
 /// team's owners, so the order is read across the gift. Turned red by a face stepped by two reads
 /// at once, or a face given whose input its owner does not wait on (`CoopEngine::give_owner`,
-/// the set's hold), which stalls or drops the puts behind it.
+/// the set's hold), which stalls or drops the puts behind it, and, with owners, by a seat that
+/// leaves a face to a thread that never comes to it (`CoopEngine::team_follows`).
 #[cfg(all(wz_leaders, feature = "read-team"))]
 #[test]
 fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
@@ -2377,6 +2378,16 @@ fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
     assert!(
         listener.takes.faces_owned.load(Ordering::SeqCst) > 0,
         "CONTROL: the seat gave faces to the team's owners"
+    );
+    // A team whose threads own faces has no thread that follows on the seat to leave a face to.
+    #[cfg(wz_owners)]
+    assert_eq!(
+        listener
+            .takes
+            .faces_left_to_followers
+            .load(Ordering::SeqCst),
+        0,
+        "the seat of a team of owners left no face to a follower"
     );
     assert_eq!(
         listener.takes.rows_stepped_twice.load(Ordering::SeqCst),
@@ -2524,6 +2535,14 @@ fn a_team_that_owns_no_face_opens_a_link_while_another_faces_callback_blocks() {
         listener.takes.faces_owned.load(Ordering::SeqCst),
         0,
         "CONTROL: the team owned no face"
+    );
+    assert!(
+        listener
+            .takes
+            .faces_left_to_followers
+            .load(Ordering::SeqCst)
+            > 0,
+        "a pass left a face it owed a turn to the team's other thread"
     );
 }
 
