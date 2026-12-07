@@ -49,9 +49,12 @@ const NO_THREAD: usize = 0;
 
 /// How many threads deliver beside the owner in places of their own, asked and taken with atomics
 /// alone, before a thread is linked into the list under its lock: the read team's second thread,
-/// and a program's thread that steps its session beside the team.
+/// and a program's thread that steps its session beside the team. A build without a team
+/// (`read-team`) has one read task, beside which a thread delivers only for a call of the
+/// program's own that reaches its own entities, seldom at once: it keeps no place, and such a
+/// thread is linked into the list, so no delivery site walks places no thread takes.
 #[cfg(feature = "threads")]
-const PLACES: usize = 2;
+const PLACES: usize = if cfg!(feature = "read-team") { 2 } else { 0 };
 
 // A place's index is kept in a byte (`Entry::Place`).
 #[cfg(feature = "threads")]
@@ -937,6 +940,7 @@ mod tests {
     /// of its own, and it too enters no second delivery; once it is done its place is free again,
     /// and neither thread asked the list's lock. Turned red by a thread beside the owner that is
     /// linked into the list while a place is free.
+    #[cfg(feature = "read-team")]
     #[test]
     fn a_second_thread_delivers_beside_the_first() {
         let set = Deliveries::boxed();
@@ -964,6 +968,34 @@ mod tests {
                 .all(|place| place.load(Ordering::Acquire) == NO_THREAD),
             "every place is free again"
         );
+    }
+
+    /// A build without a read team keeps no place beside the owner: a second thread that delivers
+    /// while the owner does is linked into the list, known to deliver while it does, enters no
+    /// second delivery, and is taken out once done. Turned red by `PLACES` read as the team's in a
+    /// build without one, which keeps the walk of the places at every delivery site.
+    #[cfg(not(feature = "read-team"))]
+    #[test]
+    fn without_a_team_a_second_thread_is_kept_in_the_list() {
+        let set = Deliveries::boxed();
+        set.within(|owner| {
+            assert!(owner, "the owner's delivery");
+            std::thread::scope(|scope| {
+                scope
+                    .spawn(|| {
+                        set.within(|beside| {
+                            assert!(beside, "a second thread delivers beside the first");
+                            assert!(set.delivers_here(), "and is known to deliver");
+                            set.within(|inner| assert!(!inner, "and enters no second delivery"));
+                        });
+                        assert!(!set.delivers_here(), "and is let go of once it is done");
+                    })
+                    .join()
+                    .expect("the second thread");
+            });
+        });
+        assert!(set.others_taken() > 0, "it was kept in the list");
+        assert_eq!(set.beside.load(Ordering::Acquire), 0, "and taken out of it");
     }
 
     /// A thread that delivers while the owner and every place beside it are held is kept in the
