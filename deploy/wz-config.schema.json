@@ -2124,6 +2124,24 @@
             "additionalProperties": false
           }
         },
+        "e2e": {
+          "description": "End-to-end protection of the node's messages: the node the program runs as, and the message catalog of its deployment, by which each session protects what it puts on a protected message the node publishes and judges what it receives on one it subscribes to (the config-e2e capability of the pico ABI).",
+          "type": "object",
+          "properties": {
+            "node": {
+              "type": "string",
+              "minLength": 1
+            },
+            "catalog": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "node",
+            "catalog"
+          ],
+          "additionalProperties": false
+        },
         "owned-address": {
           "description": "The node's own IPv4 address, dotted, which heads the zid zid-derivation = address-ports derives in place of the address of a listener, so that a node that only dials derives one.",
           "type": "string",

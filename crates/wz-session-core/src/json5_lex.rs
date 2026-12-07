@@ -148,6 +148,16 @@ impl<'a> Lexer<'a> {
         self.base.saturating_add(self.pos)
     }
 
+    /// The bytes from `start`, an offset [`Self::pos`] reported, to the current one: the text of
+    /// what was read since, for a reader that hands a value it stepped over whole to a reader of
+    /// its own. Empty for an offset before this lexer's input or past the current one.
+    pub fn since(&self, start: usize) -> &'a [u8] {
+        start
+            .checked_sub(self.base)
+            .and_then(|from| self.bytes.get(from..self.pos))
+            .unwrap_or_default()
+    }
+
     /// Whether the whole input has been consumed.
     pub fn at_end(&self) -> bool {
         self.pos >= self.bytes.len()
@@ -605,6 +615,21 @@ mod tests {
         t.decode_into(&mut room).unwrap();
         assert_eq!(room.as_str(), "x\ty");
         assert!(lex.at_end());
+    }
+
+    /// The text from an offset to the cursor is what was read between them, as it lies in the
+    /// input, and an offset past the cursor names none. Turned red by a reading that starts at the
+    /// input's start whatever the offset, or ends past the cursor.
+    #[test]
+    fn since_is_the_text_read_from_an_offset() {
+        let text = "[1, {b: 'c'}]";
+        let mut lex = Lexer::new(text);
+        let start = lex.pos();
+        lex.skip_value(4).unwrap();
+        assert_eq!(lex.since(start), text.as_bytes());
+        assert_eq!(lex.since(start + 1), &text.as_bytes()[1..]);
+        assert_eq!(lex.since(lex.pos()), b"");
+        assert_eq!(lex.since(lex.pos() + 1), b"", "an offset past the cursor");
     }
 
     #[test]

@@ -535,6 +535,11 @@ get-to-peer = ["query"]
 # message is handed out, in every form (`LINK_PEER_CARRIED`). Without it no message names one and
 # the views keep no byte of it, as the zenoh-pico preset builds it.
 link-peer = ["wz-session-core/link-peer"]
+# `sample-verdict`: a session whose config names a judge of the samples it receives
+# (`CoopConfig::sample_judge`) has it judge each sample once, before any subscriber is handed it,
+# and every subscriber reads that one verdict in the record (`wz-session-core`'s
+# `sample-verdict`). Without it the config's judge has no value and a record keeps no room for one.
+sample-verdict = ["wz-session-core/sample-verdict"]
 # `pubsub-ts-stack`: the timestamp stack of a get and its replies (`wz-session-core`'s
 # `pubsub-ts-stack`). A get whose options state a hook for its replies' arrival
 # (`QueryOptions::with_reply_arrival`) has each reply's stack completed by it as the reply is

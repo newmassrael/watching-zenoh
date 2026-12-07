@@ -294,6 +294,13 @@ link-sets = []
 # the pico ABI's capability of the same name selects.
 link-peer = []
 
+# `sample-verdict`: the verdict a session's judge gave a received sample, carried by the sample's
+# record (`SampleRef::verdict`) to every subscriber it is handed to, so a frame protected end to end
+# is judged once however many subscribers its key reaches (`sink::SampleJudge`). Without it a
+# record keeps no room for one. Off by default; named by the cooperative engine's `sample-verdict`,
+# which the pico ABI's `config-e2e` selects.
+sample-verdict = []
+
 # `publish-statements`: what a publish may state beside what it sends, each a policy of the session
 # model that only some engines carry out: a set of links (`entity-link-restriction`), a retry for a
 # publish that found no room (`publisher-admission-retry`) and the all-or-none form

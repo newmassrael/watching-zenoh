@@ -228,7 +228,7 @@ pub unsafe extern "C" fn zext_message_catalog_new(
         let Some(text) = utf8_arg(text) else {
             return Z_EINVAL;
         };
-        let messages = match crate::additional::runtime_facts() {
+        let messages = match crate::door_reads::runtime_facts() {
             Ok(facts) => facts.message_catalog_entries,
             Err(code) => return code,
         };

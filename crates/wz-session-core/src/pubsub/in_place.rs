@@ -369,14 +369,10 @@ fn sample_of<'s>(
     // attachment and the payload are the link's, lent for the call: a subscriber
     // that keeps them copies them, as it does loose bytes.
     let sample = SampleRef {
-        keyexpr,
         held,
-        payload: body.payload,
         // The session's engine names the receive buffer the payload lies in, which the
         // session's tables do not know.
         payload_cell: None,
-        kind: body.kind,
-        reliability,
         qos,
         attachment: body.attachment,
         encoding: body.encoding.map(|encoding| {
@@ -412,6 +408,7 @@ fn sample_of<'s>(
         plain: false,
         #[cfg(feature = "pubsub-ts-stack")]
         ts_stack: None,
+        ..SampleRef::new(keyexpr, body.payload, body.kind, reliability)
     };
     // The self-echo rule of `dispatch_push`, on the same fields: a
     // wire-arrived sample whose source names this session is not fired.

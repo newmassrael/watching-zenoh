@@ -346,6 +346,8 @@ impl PlannedOpen {
             // A build without it answers no Scout, as zenoh-pico's peer answers none.
             #[cfg(not(feature = "scout-answer"))]
             scout_answer: None,
+            // A document states no judge of received samples: the ABI that judges names one.
+            sample_judge: None,
         };
         Ok(Self {
             config,

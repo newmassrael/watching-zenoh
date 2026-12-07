@@ -75,75 +75,7 @@ pub const FAILED_FIELD: u8 = 16;
 /// The frame's size lies outside the profile's `frame` bounds.
 pub const FAILED_SIZE: u8 = 32;
 
-/// What a frame was judged to be.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Status {
-    /// Intact, and the next frame of its stream.
-    Ok,
-    /// Intact, and the first of its stream: the baseline.
-    First,
-    /// Intact, and the same counter again.
-    Repeated,
-    /// Intact, and a step above the largest gap.
-    OutOfRange,
-    /// Intact, and a repetition or a step out of range, under a profile that
-    /// reports the two as one.
-    CounterError,
-    /// Not intact: see [`Verdict::failed`].
-    Integrity,
-    /// Intact or not, of a sender no slot holds, so judged in no stream.
-    Unslotted,
-    /// No frame: a cycle in which the stream received nothing
-    /// ([`Receiver::no_data`]). It moves nothing; [`Verdict::timeout`] says
-    /// whether the silence exceeds the limit.
-    NoNewData,
-}
-
-/// Why a frame of a sender was judged in no slot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unslotted {
-    /// The bound list does not name the sender.
-    NotListed,
-    /// Every slot is taken by another sender.
-    Full,
-}
-
-/// The verdict on one frame.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Verdict {
-    /// What the frame was judged to be.
-    pub status: Status,
-    /// The integrity checks it failed, as `FAILED_*` bits; 0 when intact.
-    pub failed: u8,
-    /// Why it was judged in no slot, for [`Status::Unslotted`].
-    pub unslotted: Option<Unslotted>,
-    /// The stream it was judged in; `None` when it was judged in none.
-    pub stream: Option<usize>,
-    /// The counter it carries; `None` for a frame shorter than the header.
-    pub counter: Option<u64>,
-    /// The step from the stream's baseline, for an intact frame judged from one.
-    pub step: Option<u64>,
-    /// The kind, result and sender identity of its message cell, when the
-    /// profile names them and the frame has a header.
-    pub kind: Option<u64>,
-    /// See [`Verdict::kind`].
-    pub result: Option<u64>,
-    /// See [`Verdict::kind`].
-    pub sender: Option<u64>,
-    /// The silence before the frame exceeded the profile's timeout (see
-    /// [`crate::e2e_judge`]); false for a frame judged in no stream, and
-    /// always under a profile that states no timeout (`timeout_ms` 0).
-    pub timeout: bool,
-    /// The silence before the frame, when the stream has an instant to measure
-    /// it from.
-    pub silence_ms: Option<u64>,
-    /// Where the payload after the header starts in the frame. The bytes before
-    /// the header, when the profile places it after an offset, are payload too
-    /// and lie at the frame's start ([`crate::e2e_frame::body`] joins the two).
-    pub payload_offset: usize,
-    /// How long the payload after the header is.
-    pub payload_bytes: usize,
-}
+pub use wz_session_core::frame_verdict::{Status, Unslotted, Verdict};
 
 /// How a receiver's streams are chosen.
 #[derive(Debug, Clone, PartialEq, Eq)]

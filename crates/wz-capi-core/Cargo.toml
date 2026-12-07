@@ -342,6 +342,10 @@ key-set-closed = []
 # The JSON5 document a pico config is handed for its policies (`wz-capi-pico/config-document`): the
 # reader of the document is session-core's, so this feature only carries the capability's name.
 config-document = []
+# End-to-end protection a pico config's document states (`wz-capi-pico/config-e2e`): the reader of
+# the catalog, the frame writer and the judge are `wz-app-frame`'s, so this feature only carries
+# the capability's name.
+config-e2e = []
 # The doors of a pico config that state its sessions' policies and profile
 # (`wz-capi-pico/config-policy`), and the door that hands out a pico build's conformance digest
 # (`wz-capi-pico/conformance-digest`): this engine's sessions take the policies the ABI resolves,

@@ -909,11 +909,9 @@ impl E2e {
 
     /// Protect one payload and judge the frame.
     unsafe fn round(&mut self) {
-        use wz_capi_pico::e2e_receiver::{
-            zext_e2e_receiver_judge, zext_e2e_receiver_loan, zext_e2e_verdict_t, ZEXT_E2E_FIRST,
-            ZEXT_E2E_OK,
-        };
+        use wz_capi_pico::e2e_receiver::{zext_e2e_receiver_judge, zext_e2e_receiver_loan};
         use wz_capi_pico::e2e_sender::{zext_e2e_sender_loan, zext_e2e_sender_protect};
+        use wz_capi_pico::e2e_verdict::{zext_e2e_verdict_t, ZEXT_E2E_FIRST, ZEXT_E2E_OK};
         let payload = [0xA5u8; 16];
         let mut frame = [0u8; E2E_FRAME_ROOM];
         let mut written = 0usize;
@@ -1112,10 +1110,9 @@ impl Keyed {
 
     /// Protect the payload on its instance's stream and judge the frame in the same instance's.
     unsafe fn round(&mut self) {
-        use wz_capi_pico::e2e_receiver::{
-            zext_e2e_receiver_loan, zext_e2e_verdict_t, ZEXT_E2E_FIRST, ZEXT_E2E_OK,
-        };
+        use wz_capi_pico::e2e_receiver::zext_e2e_receiver_loan;
         use wz_capi_pico::e2e_sender::zext_e2e_sender_loan;
+        use wz_capi_pico::e2e_verdict::{zext_e2e_verdict_t, ZEXT_E2E_FIRST, ZEXT_E2E_OK};
         use wz_capi_pico::instance_key::{
             zext_instance_key_t, zext_instance_keyer_judge, zext_instance_keyer_loan,
             zext_instance_keyer_protect, ZEXT_INSTANCE_KEY_INDEXED,

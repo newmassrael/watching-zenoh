@@ -2362,6 +2362,22 @@ implies = ["config-policy"]
 help = "zext_config_apply_document and, on a host, zext_config_apply_file: a pico config is handed the zenoh JSON5 document the zenoh-c ABI reads, as text or as a file; its mode, endpoints, scouting and timestamping go to pico's config keys and its zext member states the session's profile and policies (wz-own)."
 
 [[capability]]
+id = "config-e2e"
+kconfig = "WZ_CAP_CONFIG_E2E"
+# Off by default: zenoh-pico's config states no protection. A pico config's document states the
+# deployment's message catalog and the node the program runs as (zext/e2e), and every session the
+# config opens protects its puts on the node's protected messages and judges what it receives on
+# them, with the sender and the judge the e2e doors make from the same catalog, so it implies
+# config-document, message-catalog, e2e-sender and e2e-receiver. Without it a document that
+# states zext/e2e is refused by name.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["config-document", "message-catalog", "e2e-sender", "e2e-receiver"]
+help = "zext/e2e of a pico config's document: the message catalog and the node, from which each session the config opens protects its puts on the node's protected messages and judges its receptions on them, the verdict read with zext_sample_get_e2e_verdict (wz-own)."
+
+[[capability]]
 id = "device-requires"
 kconfig = "WZ_CAP_DEVICE_REQUIRES"
 default = "off"
