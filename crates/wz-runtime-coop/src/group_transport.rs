@@ -206,12 +206,12 @@ pub trait GroupTransport {
         None
     }
 
-    /// The group and port the host joined, a group named on port 0 with the port its join was
-    /// given: what the session lists the group by among its locators, as upstream lists the
-    /// locator of each multicast transport (`io/zenoh-transport/src/multicast/manager.rs` @
-    /// `pub async fn get_locators_multicast`). `None`, the provided answer, for a transport whose
-    /// group no `udp/` locator names (a raw Ethernet group, a program's).
-    fn joined_group(&self) -> Option<SocketAddr> {
+    /// The group's address and the port the transport's socket is bound on: what a node lists the
+    /// group by among its locators, a group named on port 0 by the port the host gave it, as
+    /// upstream's multicast link names its destination by its bound socket
+    /// (`io/zenoh-links/zenoh-link-udp/src/multicast.rs` @ `multicast_locator`). `None`, the
+    /// provided answer, from a transport that reaches its group by no UDP address.
+    fn group_addr(&self) -> Option<SocketAddr> {
         None
     }
 }
@@ -731,8 +731,8 @@ impl<T: GroupTransport + ?Sized> GroupTransport for alloc::boxed::Box<T> {
         (**self).frame_budget()
     }
 
-    fn joined_group(&self) -> Option<SocketAddr> {
-        (**self).joined_group()
+    fn group_addr(&self) -> Option<SocketAddr> {
+        (**self).group_addr()
     }
 }
 
@@ -862,8 +862,8 @@ impl<A: GroupTransport, B: GroupTransport> GroupTransport for EitherGroup<A, B> 
         on_group!(self, group => group.frame_budget())
     }
 
-    fn joined_group(&self) -> Option<SocketAddr> {
-        on_group!(self, group => group.joined_group())
+    fn group_addr(&self) -> Option<SocketAddr> {
+        on_group!(self, group => group.group_addr())
     }
 }
 
@@ -1470,6 +1470,70 @@ mod tests {
 
         fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
             false
+        }
+    }
+
+    /// A transport that reaches its group at the address it holds, and does nothing else.
+    struct Addressed(SocketAddr);
+
+    impl GroupTransport for Addressed {
+        fn open(&mut self) -> bool {
+            true
+        }
+
+        fn close(&mut self) {}
+
+        fn service(&self) {}
+
+        fn carrier_up(&self) -> bool {
+            true
+        }
+
+        fn send_to_group(&mut self, _datagram: &[u8]) {}
+
+        fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+            false
+        }
+
+        fn group_addr(&self) -> Option<SocketAddr> {
+            Some(self.0)
+        }
+    }
+
+    /// The group's address as a holder generic over its transport reads it.
+    fn addr_of(transport: &impl GroupTransport) -> Option<SocketAddr> {
+        transport.group_addr()
+    }
+
+    /// A group's address is its transport's own answer through each holder that wraps it, either
+    /// kind and the box, and none from a transport that states none. Turned red by a holder that
+    /// leaves the call to the provided answer (`EitherGroup`, `Box`).
+    #[test]
+    fn a_groups_address_is_its_transports_through_each_holder() {
+        let at = SocketAddr::from(([224, 0, 0, 1], 40_000));
+        assert_eq!(
+            addr_of(&Socket::default()),
+            None,
+            "a transport that states none"
+        );
+        assert_eq!(addr_of(&Addressed(at)), Some(at));
+        assert_eq!(
+            addr_of(&EitherGroup::<Addressed, Socket>::Left(Addressed(at))),
+            Some(at)
+        );
+        assert_eq!(
+            addr_of(&EitherGroup::<Socket, Addressed>::Right(Addressed(at))),
+            Some(at)
+        );
+        assert_eq!(
+            addr_of(&EitherGroup::<Addressed, Socket>::Right(Socket::default())),
+            None
+        );
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        {
+            let boxed: alloc::boxed::Box<dyn GroupTransport> =
+                alloc::boxed::Box::new(Addressed(at));
+            assert_eq!(addr_of(&boxed), Some(at), "boxed");
         }
     }
 
