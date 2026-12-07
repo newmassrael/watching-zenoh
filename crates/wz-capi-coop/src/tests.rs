@@ -1891,6 +1891,91 @@ fn until(engine: &Engine, what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+// Told by the stages of the tests whose runs have stopped on a host: a listening peer's dials
+// (`tests::dial_set`) and a client's rounds (`tests::routed_ping`).
+#[cfg(any(feature = "listen", feature = "threads"))]
+/// The stages of a long test, told on stderr as each ends and, while one runs, every
+/// [`Stages::EVERY`] with how far it got: a run that outlives its bound on a host with no debugger
+/// names the stage it stopped in (seen with `--nocapture`). The last stage is told as the value
+/// goes, a panic's unwinding among the ways it goes.
+pub(crate) struct Stages {
+    test: &'static str,
+    /// The stage running and when it began.
+    now: Arc<Mutex<(&'static str, Instant)>>,
+    /// How far the stage running got, in its own count.
+    progress: Arc<AtomicUsize>,
+    /// Dropped to end the watch.
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    watch: Option<JoinHandle<()>>,
+}
+
+#[cfg(any(feature = "listen", feature = "threads"))]
+impl Stages {
+    /// How often the stage running is told.
+    const EVERY: Duration = Duration::from_secs(10);
+
+    /// The stages of `test`, its first `first`.
+    pub(crate) fn begin(test: &'static str, first: &'static str) -> Self {
+        let now = Arc::new(Mutex::new((first, Instant::now())));
+        let progress = Arc::new(AtomicUsize::new(0));
+        let (stop, stopped) = channel::<()>();
+        let (seen, count) = (Arc::clone(&now), Arc::clone(&progress));
+        let watch = std::thread::spawn(move || {
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                stopped.recv_timeout(Self::EVERY)
+            {
+                let (stage, since) = *seen.lock().unwrap_or_else(|held| held.into_inner());
+                eprintln!(
+                    "{test}: in `{stage}` for {:?}, at {}",
+                    since.elapsed(),
+                    count.load(Ordering::SeqCst)
+                );
+            }
+        });
+        Self {
+            test,
+            now,
+            progress,
+            stop: Some(stop),
+            watch: Some(watch),
+        }
+    }
+
+    /// End the stage running and begin `stage`.
+    pub(crate) fn enter(&self, stage: &'static str) {
+        let mut now = self.now.lock().unwrap_or_else(|held| held.into_inner());
+        self.told(*now);
+        *now = (stage, Instant::now());
+        self.progress.store(0, Ordering::SeqCst);
+    }
+
+    /// How far the stage running got.
+    pub(crate) fn at(&self, progress: usize) {
+        self.progress.store(progress, Ordering::SeqCst);
+    }
+
+    fn told(&self, (stage, since): (&'static str, Instant)) {
+        eprintln!(
+            "{}: `{stage}` took {:?}, at {}",
+            self.test,
+            since.elapsed(),
+            self.progress.load(Ordering::SeqCst)
+        );
+    }
+}
+
+#[cfg(any(feature = "listen", feature = "threads"))]
+impl Drop for Stages {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(watch) = self.watch.take() {
+            let _ = watch.join();
+        }
+        let now = *self.now.lock().unwrap_or_else(|held| held.into_inner());
+        self.told(now);
+    }
+}
+
 /// Have the host's stand-in carry out `command` and read `engine` until it has: what the modules
 /// that ask gets of a session on the host's links settle their router with (`tests::get` settles
 /// the world's).
