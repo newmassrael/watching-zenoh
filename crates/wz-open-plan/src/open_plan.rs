@@ -67,10 +67,11 @@ use crate::session_defaults::{
 };
 use crate::startup_phase::{DialPhase, ListenPhase, PhasePolicy};
 use crate::zenoh_config::{
-    admit_connect_list, config_key_in_build, default_listen_endpoint, honours_config_key,
-    ConfigIngestError, ShmInitMode, ZenohConfigIngest, ZenohNodeConfig, HONOURED_CONFIG_KEYS,
-    UNHONOURED_READER_GAP, UNHONOURED_UPSTREAM_CONFIG_KEYS, UPSTREAM_INERT_CONFIG_KEYS,
-    WZ_EXTENSION_CONFIG_KEYS,
+    admit_connect_list, config_key_disposition, config_key_in_build, default_listen_endpoint,
+    honoured_config_keys_in_build, honours_config_key, ConfigIngestError, ConfigKeyDisposition,
+    LinkSocketBuffers, ShmInitMode, ZenohConfigIngest, ZenohNodeConfig, HONOURED_CONFIG_KEYS,
+    HONOURED_KEY_PROBES, UNHONOURED_READER_GAP, UNHONOURED_UPSTREAM_CONFIG_KEYS,
+    UPSTREAM_INERT_CONFIG_KEYS, WZ_EXTENSION_CONFIG_KEYS,
 };
 
 /// What the engine that opens a plan carries of the capabilities a document can ask for. A
@@ -106,6 +107,11 @@ pub struct EngineCarries {
     /// A `tls/` or a `quic/` link, whose certificate material the plan reads from the files
     /// `transport/link/tls` names. Without either the plan reads none.
     pub tls: bool,
+    /// Links that read that material where each is made, from what the plan kept unread
+    /// ([`OpenPlan::tls_unread`]), as the `tls-material-at-link` policy asks. Without them the
+    /// plan reads every file at the open under either value of the policy, so a file left unread
+    /// never reaches links that would take its absence for no material.
+    pub tls_at_link: bool,
     /// The usrpwd authentication. Without it a document that states one of its keys is
     /// [`OpenRefusal::Security`].
     pub auth_usrpwd: bool,
@@ -119,6 +125,30 @@ pub struct EngineCarries {
     /// The shared-memory transport, whose subsystem the engine's open makes when a session asks
     /// for it (`transport/shared_memory/mode`, [`session_key_state`]).
     pub shared_memory: bool,
+    /// The socket buffers the document states for every `tcp/` and `tls/` link
+    /// (`transport/link/tcp/so_rcvbuf` and its three siblings). Without them the keys are
+    /// [`KeyState::Unmapped`] ([`engine_key_state`]).
+    pub link_socket_buffers: bool,
+    /// The close of a `tls/` or `quic/` link when its peer's chain expires
+    /// (`transport/link/tls/close_link_on_expiration`). Without it the key is
+    /// [`KeyState::Unmapped`].
+    pub link_expiry: bool,
+    /// The mode the document states for the FIFOs of every `unixpipe/` link
+    /// (`transport/link/unixpipe/file_access_mask`, [`OpenPlan::unixpipe_file_mask`]). Without
+    /// it the key is [`KeyState::Unmapped`].
+    pub unixpipe_mode: bool,
+    /// How long a node waits for the answers to an interest it propagates
+    /// (`routing/interests/timeout`). Without it the key is [`KeyState::Unmapped`].
+    pub interest_timeout: bool,
+    /// The weights a linkstate router gives its links (`routing/router/linkstate/transport_weights`).
+    /// Without them the key is [`KeyState::Unmapped`].
+    pub link_weights: bool,
+    /// A peer that routes by the linkstate graph (`routing/peer/mode` `linkstate`). Without it the
+    /// key is [`KeyState::Unmapped`], so only upstream's default, peer-to-peer, opens.
+    pub peer_linkstate: bool,
+    /// A host of the plugins the `plugins` section configures. Without it the section is
+    /// [`KeyState::Unmapped`].
+    pub plugin_host: bool,
 }
 
 impl EngineCarries {
@@ -133,10 +163,18 @@ impl EngineCarries {
         namespace: false,
         multicast_compression: false,
         tls: false,
+        tls_at_link: false,
         auth_usrpwd: false,
         auth_pubkey: false,
         interceptors: false,
         shared_memory: false,
+        link_socket_buffers: false,
+        link_expiry: false,
+        unixpipe_mode: false,
+        interest_timeout: false,
+        link_weights: false,
+        peer_linkstate: false,
+        plugin_host: false,
     };
 
     /// An engine that carries every one of them.
@@ -149,10 +187,18 @@ impl EngineCarries {
         namespace: true,
         multicast_compression: true,
         tls: true,
+        tls_at_link: true,
         auth_usrpwd: true,
         auth_pubkey: true,
         interceptors: true,
         shared_memory: true,
+        link_socket_buffers: true,
+        link_expiry: true,
+        unixpipe_mode: true,
+        interest_timeout: true,
+        link_weights: true,
+        peer_linkstate: true,
+        plugin_host: true,
     };
 }
 
@@ -240,6 +286,37 @@ pub struct SessionReach {
     pub promotion: PromotedMessages,
 }
 
+/// The state the engine `E` gives a key the reader honours where the engine, and not the reader,
+/// decides it: the one place such a key is tied to the capability of the engine that applies it
+/// ([`EngineCarries`]). `None` for a key the engine acts on whenever the reader reads it, which is
+/// every key not named here.
+///
+/// A key whose capability the engine does not carry is [`KeyState::Unmapped`], and listed among
+/// [`OpenPlan::ignored`], so it is never read and then left undone. The keys that shape a multicast
+/// scout are [`KeyState::Inert`] for an engine that never scouts: there is no scout for them to
+/// shape, as there is none upstream when scouting is off.
+pub fn engine_key_state<E: EngineBuild>(path: &str) -> Option<KeyState> {
+    let carried = match path {
+        "transport/link/tcp/so_rcvbuf"
+        | "transport/link/tcp/so_sndbuf"
+        | "transport/link/tls/so_rcvbuf"
+        | "transport/link/tls/so_sndbuf" => E::CARRIES.link_socket_buffers,
+        "transport/link/tls/close_link_on_expiration" => E::CARRIES.link_expiry,
+        "transport/link/unixpipe/file_access_mask" => E::CARRIES.unixpipe_mode,
+        "routing/interests/timeout" => E::CARRIES.interest_timeout,
+        "routing/router/linkstate/transport_weights" => E::CARRIES.link_weights,
+        "routing/peer/mode" => E::CARRIES.peer_linkstate,
+        "plugins" => E::CARRIES.plugin_host,
+        _ if path.starts_with("plugins/") => E::CARRIES.plugin_host,
+        "scouting/timeout" => return (!E::CARRIES.scout).then_some(KeyState::Inert),
+        _ if path.starts_with("scouting/multicast/") => {
+            return (!E::CARRIES.scout).then_some(KeyState::Inert)
+        }
+        _ => true,
+    };
+    (!carried).then_some(KeyState::Unmapped)
+}
+
 /// The state of the key `path` (`transport/link/tx/threads`) for a session of the engine `E` that
 /// reaches `reach`,
 /// or `None` for a key no list of the runtime's reader knows: one a bump of the pinned upstream
@@ -255,7 +332,7 @@ pub fn key_state<E: EngineBuild>(path: &str, reach: SessionReach) -> Option<KeyS
         // A key whose reader is a capability this build was made without is acted on by a build
         // with it, and not by this one.
         Some(if config_key_in_build(path) {
-            KeyState::Mapped
+            engine_key_state::<E>(path).unwrap_or(KeyState::Mapped)
         } else {
             KeyState::Unmapped
         })
@@ -270,6 +347,156 @@ pub fn key_state<E: EngineBuild>(path: &str, reach: SessionReach) -> Option<KeyS
     } else {
         None
     }
+}
+
+/// What a library whose sessions run on the engine `E` and reach `reach` does with the key
+/// `path`, in the reader's words ([`ConfigKeyDisposition`]): the reader's own answer
+/// ([`config_key_disposition`]) where the key is neither a session's ([`session_key_state`])
+/// nor one the engine decides ([`engine_key_state`]), and theirs where it is. A key the reader
+/// honours and the engine drops, for a capability it does not carry, is declared unhonoured, so
+/// a door that answers for one library never says a key is acted on that its sessions leave
+/// undone; one with nothing for it to shape is out of the build, as in a build without the
+/// capability that would act on it.
+pub fn config_key_disposition_of<E: EngineBuild>(
+    path: &str,
+    reach: SessionReach,
+) -> ConfigKeyDisposition {
+    let of_state = |state| match state {
+        KeyState::Mapped => ConfigKeyDisposition::Honoured,
+        KeyState::Unmapped => ConfigKeyDisposition::DeclaredUnhonoured,
+        KeyState::Inert => ConfigKeyDisposition::NotInBuild,
+    };
+    if let Some(state) = session_key_state::<E>(path, reach) {
+        return of_state(state);
+    }
+    match config_key_disposition(path) {
+        ConfigKeyDisposition::Honoured => {
+            engine_key_state::<E>(path).map_or(ConfigKeyDisposition::Honoured, of_state)
+        }
+        other => other,
+    }
+}
+
+/// The keys of [`HONOURED_CONFIG_KEYS`] a library of this build whose sessions run on the engine
+/// `E` acts on, in that list's order: [`honoured_config_keys_in_build`] less the keys the engine
+/// drops ([`engine_key_state`]), each of which [`config_key_disposition_of`] answers as not
+/// honoured.
+pub fn honoured_config_keys_of<E: EngineBuild>() -> impl Iterator<Item = &'static str> + Clone {
+    honoured_config_keys_in_build().filter(|key| engine_key_state::<E>(key).is_none())
+}
+
+/// The keys of [`HONOURED_KEY_PROBES`] whose effect needs a setting the document states as well,
+/// each with that setting alone and the setting with the key stated: a group the node joins for
+/// the multicast transport's keys, an enabled policy for `access_control`'s, an enabled admin
+/// space for `metadata`, which upstream reports nowhere else. Upstream does nothing with any of
+/// them outside its setting either.
+const PROBES_IN_THEIR_SETTING: &[(&str, &str, &str)] = &[
+    (
+        "transport/multicast/qos/enabled",
+        r#"{ listen: { endpoints: ["udp/224.0.0.224:7446"] } }"#,
+        r#"{ listen: { endpoints: ["udp/224.0.0.224:7446"] },
+             transport: { multicast: { qos: { enabled: true } } } }"#,
+    ),
+    (
+        "transport/multicast/max_sessions",
+        r#"{ listen: { endpoints: ["udp/224.0.0.224:7446"] } }"#,
+        r#"{ listen: { endpoints: ["udp/224.0.0.224:7446"] },
+             transport: { multicast: { max_sessions: 9 } } }"#,
+    ),
+    (
+        "access_control/default_permission",
+        r#"{ access_control: { enabled: true } }"#,
+        r#"{ access_control: { enabled: true, default_permission: "allow" } }"#,
+    ),
+    (
+        "access_control/policies",
+        r#"{ access_control: { enabled: true,
+             rules: [ { id: "r1", key_exprs: ["demo/**"], messages: ["put"], flows: ["egress"],
+                        permission: "allow" } ],
+             subjects: [ { id: "s1", interfaces: ["lo"] } ] } }"#,
+        r#"{ access_control: { enabled: true,
+             rules: [ { id: "r1", key_exprs: ["demo/**"], messages: ["put"], flows: ["egress"],
+                        permission: "allow" } ],
+             subjects: [ { id: "s1", interfaces: ["lo"] } ],
+             policies: [ { rules: ["r1"], subjects: ["s1"] } ] } }"#,
+    ),
+    (
+        "access_control/rules",
+        r#"{ access_control: { enabled: true,
+             rules: [ { id: "r1", key_exprs: ["demo/**"], messages: ["put"], flows: ["egress"],
+                        permission: "allow" } ],
+             subjects: [ { id: "s1", interfaces: ["lo"] } ],
+             policies: [ { rules: ["r1"], subjects: ["s1"] } ] } }"#,
+        r#"{ access_control: { enabled: true,
+             rules: [ { id: "r1", key_exprs: ["demo/**"], messages: ["put"], flows: ["egress"],
+                        permission: "deny" } ],
+             subjects: [ { id: "s1", interfaces: ["lo"] } ],
+             policies: [ { rules: ["r1"], subjects: ["s1"] } ] } }"#,
+    ),
+    (
+        "access_control/subjects",
+        r#"{ access_control: { enabled: true,
+             rules: [ { id: "r1", key_exprs: ["demo/**"], messages: ["put"], flows: ["egress"],
+                        permission: "allow" } ],
+             subjects: [ { id: "s1", interfaces: ["lo"] } ],
+             policies: [ { rules: ["r1"], subjects: ["s1"] } ] } }"#,
+        r#"{ access_control: { enabled: true,
+             rules: [ { id: "r1", key_exprs: ["demo/**"], messages: ["put"], flows: ["egress"],
+                        permission: "allow" } ],
+             subjects: [ { id: "s1", interfaces: ["eth0"] } ],
+             policies: [ { rules: ["r1"], subjects: ["s1"] } ] } }"#,
+    ),
+    (
+        "metadata",
+        r#"{ adminspace: { enabled: true, permissions: { read: true } } }"#,
+        r#"{ adminspace: { enabled: true, permissions: { read: true } },
+             metadata: { name: "strawberry", floor: 3 } }"#,
+    ),
+];
+
+/// The keys of [`HONOURED_KEY_PROBES`] the engine `E` acts on ([`KeyState::Mapped`] for a session
+/// that reaches `reach`) whose probe document resolves to the plan the same document without the
+/// key resolves to: keys read and then left undone, which each engine's own test holds at none.
+/// A key is stated alone against a document that states nothing, or within its setting
+/// ([`PROBES_IN_THEIR_SETTING`]) against the setting alone; a setting the engine refuses gives the
+/// key nothing to act in, and the key is not judged there. Each document is opened as an ABI opens
+/// it, in the role its `mode` names and dialling its `connect/endpoints`; the plans are compared as
+/// they print, so every part of a plan, a refusal among them, tells the two apart.
+pub fn mapped_keys_the_plan_does_not_read<E: EngineBuild>(
+    reach: SessionReach,
+) -> Vec<&'static str> {
+    let plan = |document: &str| {
+        let node = ZenohNodeConfig::from_json5(document)
+            .map(|ingest| ingest.config)
+            .unwrap_or_default();
+        OpenPlan::resolve::<E>(
+            node.mode,
+            StatedEndpoints {
+                connect: node.connect,
+                listen: Vec::new(),
+            },
+            Some(document),
+            Original::Zenoh,
+        )
+    };
+    let unstated = format!("{:?}", plan("{}"));
+    HONOURED_KEY_PROBES
+        .iter()
+        .filter(|(key, _)| matches!(key_state::<E>(key, reach), Some(KeyState::Mapped)))
+        .filter(|(key, probe)| {
+            match PROBES_IN_THEIR_SETTING
+                .iter()
+                .find(|(set, _, _)| set == key)
+            {
+                Some((_, setting, stated)) => {
+                    let alone = plan(setting);
+                    alone.is_ok() && format!("{:?}", plan(stated)) == format!("{alone:?}")
+                }
+                None => format!("{:?}", plan(probe)) == unstated,
+            }
+        })
+        .map(|(key, _)| *key)
+        .collect()
 }
 
 /// Keys the runtime's reader honours for a wz NODE whose effect lives in a part of that node this
@@ -374,6 +601,7 @@ pub fn session_defaults_of(node: &ZenohNodeConfig) -> Result<SessionDefaults, Op
         // The node's own address the document's `zext/owned-address` states, read with its
         // policies.
         owned_address: node.owned_address,
+        queries_default_timeout_ms: node.queries_default_timeout_ms,
     })
 }
 
@@ -539,6 +767,10 @@ pub enum OpenRefusal {
     /// an engine that runs one of each for every endpoint of a phase. An open that ran them all
     /// under the phase's own would drop what the tails asked for, and nothing would say so.
     EndpointTailsDiffer,
+    /// `transport/unicast/max_sessions` states more sessions than the engine's build holds at
+    /// once. Held to the build's bound, the node would turn away sessions the document admits,
+    /// and nothing would say so.
+    SessionsPastBuild,
 }
 
 impl OpenRefusal {
@@ -559,6 +791,7 @@ impl OpenRefusal {
             Self::GossipTarget => "scouting/gossip/target",
             Self::GossipNotInBuild => "scouting/gossip",
             Self::EndpointTailsDiffer => "connect/endpoints, listen/endpoints",
+            Self::SessionsPastBuild => "transport/unicast/max_sessions",
             Self::UnsupportedProtocol => "transport/link/protocols",
             Self::NothingToDial => "connect/endpoints, scouting/multicast/enabled",
             Self::GroupInConnect | Self::NoDialableEndpoint => "connect/endpoints",
@@ -888,7 +1121,16 @@ fn refusal_of_unbuilt_key(path: &str) -> OpenRefusal {
 /// and `listen_certificate` with `listen_private_key` is what a listener presents. Each is a path,
 /// read here, at the open: upstream reads the files when it first makes a link of that kind, so a
 /// path that cannot be read fails this open where upstream's would fail only once such a link
-/// was made, which is the direction a security setting fails in on this surface. A dial checks
+/// was made, which is the direction a security setting fails in on this surface. Under the
+/// `tls-material-at-link` policy (`at_link`), a preset axis the zenoh preset turns on, a file that
+/// cannot be read is kept unread instead ([`TlsUnread`]), for the link made of it to fail as
+/// upstream's does: upstream refuses a listener whose files it cannot read at the open, where the
+/// listener is added (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
+/// `let tls_server_config = TlsServerConfig::new(&epconf)`), and a dial before it connects
+/// (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
+/// `let client_config = TlsClientConfig::new(&epconf)`), so the setting fails closed either way
+/// and only the moment it is reported moves. An engine whose links do not read the material where
+/// each is made ([`EngineCarries::tls_at_link`]) reads every file here under either value. A dial checks
 /// the name it dials against the peer's certificate, which is upstream's behaviour when
 /// `verify_name_on_connect` is left unstated, and `false` turns that check off. A dial presents
 /// the client certificate `connect_certificate` and its key `connect_private_key`, when it has
@@ -902,20 +1144,86 @@ fn refusal_of_unbuilt_key(path: &str) -> OpenRefusal {
 /// `transport_tls` and `transport_quic` arms ever inspect it
 /// (`io/zenoh-link/src/lib.rs` @ `insert_config(LinkKind::Tls, self.tls_inspector.inspect_config(config));`),
 /// so a build without them opens with the keys, even two that contradict each other.
-fn tls_of<E: EngineBuild>(node: &ZenohNodeConfig) -> std::io::Result<CapiTlsConfig> {
+fn tls_of<E: EngineBuild>(
+    node: &ZenohNodeConfig,
+    at_link: bool,
+) -> std::io::Result<(CapiTlsConfig, TlsUnread)> {
+    let mut unread = TlsUnread::default();
     if !E::CARRIES.tls {
-        return Ok(CapiTlsConfig::default());
+        return Ok((CapiTlsConfig::default(), unread));
     }
-    let read = |path: Option<&String>| path.map(read_pem_file).transpose();
-    Ok(CapiTlsConfig {
-        root_ca_pem: read(node.tls_root_ca.as_ref())?,
+    let at_link = at_link && E::CARRIES.tls_at_link;
+    let read = |path: Option<&String>, kept: &mut Option<TlsFileUnread>| match path {
+        None => Ok(None),
+        Some(path) if at_link => match read_at_link(path) {
+            Ok(pem) => Ok(Some(pem)),
+            Err(why) => {
+                *kept = Some(why);
+                Ok(None)
+            }
+        },
+        Some(path) => read_pem_file(path).map(Some),
+    };
+    let tls = CapiTlsConfig {
+        root_ca_pem: read(node.tls_root_ca.as_ref(), &mut unread.root_ca_certificate)?,
         verify_name_on_connect: node.tls_verify_name_on_connect.unwrap_or(true),
-        connect_cert_pem: read(node.tls_connect_certificate.as_ref())?,
-        connect_key_pem: read(node.tls_connect_private_key.as_ref())?,
-        listen_cert_pem: read(node.tls_listen_certificate.as_ref())?,
-        listen_key_pem: read(node.tls_listen_private_key.as_ref())?,
+        connect_cert_pem: read(
+            node.tls_connect_certificate.as_ref(),
+            &mut unread.connect_certificate,
+        )?,
+        connect_key_pem: read(
+            node.tls_connect_private_key.as_ref(),
+            &mut unread.connect_private_key,
+        )?,
+        listen_cert_pem: read(
+            node.tls_listen_certificate.as_ref(),
+            &mut unread.listen_certificate,
+        )?,
+        listen_key_pem: read(
+            node.tls_listen_private_key.as_ref(),
+            &mut unread.listen_private_key,
+        )?,
         require_client_auth: node.tls_enable_mtls.unwrap_or(false),
-    })
+        // The session's policy, not the document's material: the open states it over this.
+        refuse_empty_roots: false,
+    };
+    Ok((tls, unread))
+}
+
+/// The PEM of the file at `path`, read as [`read_pem_file`] reads it, or why it was not: what
+/// reading it answered, in the host's words, which upstream's link quotes as it reads the file
+/// there, or that it holds nothing, the one refusal [`wz_tls_pem::pem_of_file`] gives.
+fn read_at_link(path: &str) -> Result<Vec<u8>, TlsFileUnread> {
+    let bytes = std::fs::read(path).map_err(|error| TlsFileUnread::Failed(error.to_string()))?;
+    wz_tls_pem::pem_of_file(bytes).map_err(|_| TlsFileUnread::Empty)
+}
+
+/// Why the open did not read a certificate file the config names, under the
+/// `tls-material-at-link` policy: kept for the link made of it, which fails when it is made, as
+/// upstream's fails where it reads the file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TlsFileUnread {
+    /// Reading it failed, in the words the host's file system gives (`std::io::Error`'s).
+    Failed(String),
+    /// It holds nothing.
+    Empty,
+}
+
+/// The certificate files of the config's `transport/link/tls` keys the open did not read, by key
+/// ([`TlsFileUnread`]); every one `None` outside the `tls-material-at-link` policy, where a file
+/// that cannot be read refuses the open.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TlsUnread {
+    /// `root_ca_certificate`.
+    pub root_ca_certificate: Option<TlsFileUnread>,
+    /// `connect_certificate`.
+    pub connect_certificate: Option<TlsFileUnread>,
+    /// `connect_private_key`.
+    pub connect_private_key: Option<TlsFileUnread>,
+    /// `listen_certificate`.
+    pub listen_certificate: Option<TlsFileUnread>,
+    /// `listen_private_key`.
+    pub listen_private_key: Option<TlsFileUnread>,
 }
 
 /// The files [`tls_of`] and [`node_security_of`] read, for what the engine carries as they read
@@ -1043,6 +1351,7 @@ impl StatedTxQueue {
 }
 
 /// What a configuration document means for an open. See the module documentation.
+#[derive(Debug)]
 pub struct OpenPlan {
     /// The role the node dials as. The roles are a set at run time (a peer that lists endpoints
     /// both listens and dials); this is the one the dial phase and the defaults are read for.
@@ -1084,6 +1393,20 @@ pub struct OpenPlan {
     /// What the session's links rejoin from fragments: `transport/link/rx/max_message_size`. A
     /// config that states none is zenoh's default.
     pub link_rx: LinkRxConf,
+    /// The mode the FIFOs of a `unixpipe/` link are made with where its locator states no
+    /// `file_mask`: `transport/link/unixpipe/file_access_mask`, which upstream renders into the
+    /// configuration of every unixpipe endpoint
+    /// (`io/zenoh-links/zenoh-link-unixpipe/src/unix/mod.rs` @ `properties.push((config::FILE_ACCESS_MASK, &file_access_mask_));`).
+    /// `None` when the document states none, which leaves the engine's own mode; a build without
+    /// the link refuses the key (`OpenRefusal::LinkNotInBuild`).
+    pub unixpipe_file_mask: Option<u32>,
+    /// The kernel buffers of every `tcp/` and every `tls/` link's socket:
+    /// `transport/link/{tcp,tls}/{so_rcvbuf,so_sndbuf}`, which upstream renders into the
+    /// configuration of every endpoint of the kind (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @
+    /// `ps.push((TCP_SO_RCV_BUF, &rx_buffer_size));`). A size the document does not state is
+    /// `None`, the kernel's own; an engine that cannot give them refuses the keys
+    /// ([`EngineCarries::link_socket_buffers`]).
+    pub link_socket_buffers: LinkSocketBuffers,
     /// The transmit-queue keys the document states away from upstream's defaults, laid over the
     /// ABI's transmit model when the plan becomes the open's arguments.
     pub tx_queue: StatedTxQueue,
@@ -1094,6 +1417,11 @@ pub struct OpenPlan {
     /// multilink extension, as upstream's open and accept do when the count is above one; an
     /// engine that holds one link to a peer and makes nothing of the count reads only that.
     pub max_links: usize,
+    /// The most unicast sessions the node holds at once, `transport/unicast/max_sessions`, when
+    /// the document states a count other than upstream's default; `None` leaves the engine its
+    /// own bound. A document rendered from a whole configuration states every key at its
+    /// default, so upstream's own count there is no instruction.
+    pub max_sessions: Option<usize>,
     /// The `transport/shared_memory` keys. Facts about the document; whether they reach the
     /// handshake offer and the groups' transports is the build's, stated by the ABI that opens
     /// it, and the session's own provider is built from them by the ABI that has one.
@@ -1104,6 +1432,12 @@ pub struct OpenPlan {
     /// because only the ingest knows whether the key was NAMED: the field reads `false` for a
     /// document that never mentioned it, and a router's own default is on.
     pub timestamping: TimestampingEnabled,
+    /// Whether the node drops a Put whose timestamp its clock refuses as too far ahead, rather
+    /// than stamping it again: `timestamping/drop_future_timestamp`, a single node-scoped value
+    /// upstream reads once (`zenoh/src/net/routing/dispatcher/tables.rs` @
+    /// `unwrap_or_default!(config.timestamping().drop_future_timestamp());`), `false` when the
+    /// document states none.
+    pub drop_future_timestamp: bool,
     /// What the session does with multicast scouting, or `None` when it does not scout, which a
     /// session of an engine without scouting ([`EngineCarries::scout`]) never does.
     pub scouting: Option<ScoutingPlan>,
@@ -1127,6 +1461,9 @@ pub struct OpenPlan {
     pub gateway_south: SouthPartition,
     /// The certificate material for the `tls/` and `quic/` links.
     pub tls: CapiTlsConfig,
+    /// The files of that material the open did not read, under the `tls-material-at-link`
+    /// policy, for the link made of each to fail when it is made.
+    pub tls_unread: TlsUnread,
     /// The files [`Self::resolve`] read for the material above and for the authentication, in the
     /// order of their keys: what the open asks of the file system, and cannot go on without, since
     /// an unreadable one is refused (`crate::open_facilities`).
@@ -1380,7 +1717,10 @@ impl OpenPlan {
                 ingest
                     .named
                     .iter()
-                    .filter(|key| NODE_KEYS_THE_ENGINE_DOES_NOT_ACT_ON.contains(key))
+                    .filter(|key| {
+                        NODE_KEYS_THE_ENGINE_DOES_NOT_ACT_ON.contains(key)
+                            || engine_key_state::<E>(key) == Some(KeyState::Unmapped)
+                    })
                     .map(|key| String::from(*key)),
             );
             ignored.sort_unstable();
@@ -1418,6 +1758,12 @@ impl OpenPlan {
         let link_rx = node
             .as_ref()
             .map_or_else(LinkRxConf::default, |node| node.link_rx);
+        let unixpipe_file_mask = node
+            .as_ref()
+            .and_then(|node| node.unixpipe_file_access_mask);
+        let link_socket_buffers = node
+            .as_ref()
+            .map_or_else(LinkSocketBuffers::default, |node| node.link_socket_buffers);
         let tx_queue = node
             .as_ref()
             .map_or_else(StatedTxQueue::default, StatedTxQueue::of);
@@ -1441,11 +1787,20 @@ impl OpenPlan {
             None => (None, PolicyStatement::default()),
         };
         // The certificate material the config names for the `tls/` and `quic/` links, refused
-        // like a credential file when it cannot be read.
-        let tls = match node.as_ref().map(tls_of::<E>).transpose() {
+        // like a credential file when it cannot be read, or kept unread for its link where the
+        // session's policy reads it there.
+        let at_link = session_policy.tls_material_at_link();
+        let (mut tls, tls_unread) = match node
+            .as_ref()
+            .map(|node| tls_of::<E>(node, at_link))
+            .transpose()
+        {
             Ok(tls) => tls.unwrap_or_default(),
             Err(_) => return Err(OpenRefusal::TlsMaterial),
         };
+        // Whether a dial refuses roots that hold no certificate, as zenoh-pico's does and zenoh's
+        // does not.
+        tls.refuse_empty_roots = session_policy.tls_empty_roots_refused();
         let read_files = node
             .as_ref()
             .map_or_else(Vec::new, files_read_by_resolve::<E>);
@@ -1475,6 +1830,12 @@ impl OpenPlan {
             None => SessionOffer::universal(),
         };
         let max_links = node.as_ref().map_or(1, |node| node.max_links);
+        let upstream_sessions = ZenohNodeConfig::default().max_sessions;
+        let max_sessions = node
+            .as_ref()
+            .map(|node| node.max_sessions)
+            .filter(|stated| *stated != upstream_sessions);
+        let drop_future_timestamp = node.as_ref().is_some_and(|node| node.drop_future_timestamp);
 
         // What the session does with multicast scouting: look for the nodes it should connect to
         // when its config says to. A group the config names that this host cannot scout on is
@@ -1677,12 +2038,16 @@ impl OpenPlan {
             sn_resolution,
             accept,
             link_rx,
+            unixpipe_file_mask,
+            link_socket_buffers,
             tx_queue,
             offer,
             max_links,
+            max_sessions,
             shm,
             zid,
             timestamping,
+            drop_future_timestamp,
             scouting,
             gossip,
             auth,
@@ -1690,6 +2055,7 @@ impl OpenPlan {
             namespace,
             gateway_south,
             tls,
+            tls_unread,
             read_files,
             ignored,
             session,
@@ -1858,6 +2224,18 @@ mod tests {
     impl EngineBuild for NoGroupCompression {
         const CARRIES: EngineCarries = EngineCarries {
             multicast_compression: false,
+            ..EngineCarries::EVERYTHING
+        };
+    }
+
+    /// An engine that carries everything but links that read their material where each is made.
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    enum NoTlsAtLink {}
+
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    impl EngineBuild for NoTlsAtLink {
+        const CARRIES: EngineCarries = EngineCarries {
+            tls_at_link: false,
             ..EngineCarries::EVERYTHING
         };
     }
@@ -2256,6 +2634,326 @@ mod tests {
         }
     }
 
+    /// A key the reader honours is answered for the engine asked: honoured by an engine that acts
+    /// on it (the CONTROL) and for a key no engine decides, declared unhonoured by one that drops
+    /// it for a capability it does not carry, and out of the build by one with no scout for a
+    /// scouting key to shape; a session's key is answered by what the session reaches. The list of
+    /// the keys an engine honours leaves out the ones it drops. Turned red by
+    /// `config_key_disposition_of` answering the reader's word whatever the engine, or by
+    /// `honoured_config_keys_of` listing a key the engine drops.
+    #[test]
+    fn a_key_the_engine_drops_is_answered_as_dropped() {
+        use ConfigKeyDisposition as D;
+        const BUFFER: &str = "transport/link/tcp/so_rcvbuf";
+        const LEASE: &str = "transport/link/tx/lease";
+        const SCOUT_WAIT: &str = "scouting/timeout";
+        let reach = SessionReach::default();
+        for key in [BUFFER, LEASE, SCOUT_WAIT] {
+            assert_eq!(config_key_disposition(key), D::Honoured, "CONTROL: {key}");
+            assert_eq!(
+                config_key_disposition_of::<Everything>(key, reach),
+                D::Honoured,
+                "CONTROL: {key}"
+            );
+        }
+        assert_eq!(
+            config_key_disposition_of::<Nothing>(BUFFER, reach),
+            D::DeclaredUnhonoured
+        );
+        assert_eq!(
+            config_key_disposition_of::<Nothing>(LEASE, reach),
+            D::Honoured
+        );
+        assert_eq!(
+            config_key_disposition_of::<Nothing>(SCOUT_WAIT, reach),
+            D::NotInBuild
+        );
+        assert_eq!(
+            config_key_disposition_of::<Everything>("qos/publication", reach),
+            D::DeclaredUnhonoured
+        );
+        let publishing = SessionReach {
+            publication_qos: true,
+            ..reach
+        };
+        assert_eq!(
+            config_key_disposition_of::<Everything>("qos/publication", publishing),
+            D::Honoured
+        );
+        assert_eq!(
+            honoured_config_keys_of::<Everything>().collect::<Vec<_>>(),
+            honoured_config_keys_in_build().collect::<Vec<_>>(),
+            "CONTROL: an engine that carries everything drops nothing"
+        );
+        let nothing: Vec<_> = honoured_config_keys_of::<Nothing>().collect();
+        assert!(nothing.contains(&LEASE), "CONTROL");
+        assert!(!nothing.contains(&BUFFER));
+        assert!(!nothing.contains(&SCOUT_WAIT));
+    }
+
+    /// A key of a link kind's configuration is acted on by an engine that carries the kind's
+    /// capability and by no other: it is `Mapped` for the engine that does (the CONTROL), and for
+    /// one that does not it is `Unmapped` and among the plan's ignored keys, so an open that
+    /// refuses what it does not act on refuses it. Turned red by `engine_key_state` answering for a
+    /// key whatever the engine, or by `resolve` leaving such a key out of `ignored`.
+    #[test]
+    fn a_link_kinds_key_is_acted_on_only_by_an_engine_that_carries_it() {
+        const BUFFER: &str = "transport/link/tcp/so_rcvbuf";
+        let reach = SessionReach::default();
+        assert_eq!(engine_key_state::<Everything>(BUFFER), None, "CONTROL");
+        assert_eq!(
+            key_state::<Everything>(BUFFER, reach),
+            Some(KeyState::Mapped)
+        );
+        for key in [
+            BUFFER,
+            "transport/link/tcp/so_sndbuf",
+            "transport/link/tls/so_rcvbuf",
+            "transport/link/tls/so_sndbuf",
+            "transport/link/tls/close_link_on_expiration",
+            "transport/link/unixpipe/file_access_mask",
+        ] {
+            assert_eq!(engine_key_state::<Everything>(key), None, "{key}");
+            assert_eq!(
+                engine_key_state::<Nothing>(key),
+                Some(KeyState::Unmapped),
+                "{key}"
+            );
+        }
+        assert_eq!(
+            key_state::<Nothing>(BUFFER, reach),
+            Some(KeyState::Unmapped)
+        );
+        assert_eq!(engine_key_state::<Nothing>("connect/timeout_ms"), None);
+        let ignored = |document: &str| {
+            plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], document)
+                .expect("a plan")
+                .ignored
+        };
+        let stated =
+            format!("{{ {OFF}, transport: {{ link: {{ tcp: {{ so_rcvbuf: 4096 }} }} }} }}");
+        assert!(ignored(&format!("{{ {OFF} }}")).is_empty(), "CONTROL");
+        assert_eq!(ignored(&stated), vec![BUFFER.to_owned()]);
+        let everything = OpenPlan::resolve::<Everything>(
+            WhatAmI::Client,
+            StatedEndpoints {
+                connect: vec![DIAL.to_owned()],
+                listen: Vec::new(),
+            },
+            Some(stated.as_str()),
+            Original::ZenohC,
+        )
+        .expect("a plan");
+        assert!(everything.ignored.is_empty(), "{:?}", everything.ignored);
+    }
+
+    /// A routing key whose capability the engine does not carry is `Unmapped` for it and among
+    /// the plan's ignored keys, and acted on by an engine that carries it (the CONTROL): the wait
+    /// for an interest's answers, a linkstate router's link weights, a linkstate peer, and a host
+    /// of plugins. Turned red by `engine_key_state` leaving one of them to the reader.
+    #[test]
+    fn a_routing_key_is_acted_on_only_by_an_engine_that_carries_its_capability() {
+        let reach = SessionReach::default();
+        for key in [
+            "routing/interests/timeout",
+            "routing/router/linkstate/transport_weights",
+            "routing/peer/mode",
+            "plugins",
+            "plugins/storage_manager/storages",
+        ] {
+            assert_eq!(engine_key_state::<Everything>(key), None, "CONTROL: {key}");
+            assert_eq!(
+                engine_key_state::<Nothing>(key),
+                Some(KeyState::Unmapped),
+                "{key}"
+            );
+        }
+        assert_eq!(
+            key_state::<Everything>("routing/interests/timeout", reach),
+            Some(KeyState::Mapped),
+            "CONTROL"
+        );
+        assert_eq!(
+            key_state::<Nothing>("routing/interests/timeout", reach),
+            Some(KeyState::Unmapped)
+        );
+        let ignored = |document: &str| {
+            plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], document)
+                .expect("a plan")
+                .ignored
+        };
+        assert!(ignored(&format!("{{ {OFF} }}")).is_empty(), "CONTROL");
+        assert_eq!(
+            ignored(&format!(
+                "{{ {OFF}, routing: {{ interests: {{ timeout: 9000 }} }} }}"
+            )),
+            vec!["routing/interests/timeout".to_owned()]
+        );
+    }
+
+    /// The keys that shape a multicast scout are `Inert` for an engine that never scouts, and left
+    /// to the reader for one that does (the CONTROL); being inert, they are not among the plan's
+    /// ignored keys, as a shared-memory key is not in a build without shared memory. Turned red by
+    /// `engine_key_state` leaving a scout key `Mapped` for an engine without a scout, which no plan
+    /// of it reads.
+    #[test]
+    fn a_scout_key_is_inert_for_an_engine_that_never_scouts() {
+        let reach = SessionReach::default();
+        for key in [
+            "scouting/multicast/enabled",
+            "scouting/multicast/address",
+            "scouting/multicast/autoconnect",
+            "scouting/timeout",
+        ] {
+            assert_eq!(engine_key_state::<Everything>(key), None, "CONTROL: {key}");
+            assert_eq!(
+                engine_key_state::<Nothing>(key),
+                Some(KeyState::Inert),
+                "{key}"
+            );
+        }
+        assert_eq!(
+            key_state::<Nothing>("scouting/multicast/address", reach),
+            Some(KeyState::Inert)
+        );
+        assert_eq!(engine_key_state::<Nothing>("scouting/delay"), None);
+        let plan = plan_of::<Nothing>(
+            WhatAmI::Client,
+            &[DIAL],
+            &[],
+            "{ scouting: { timeout: 2500, multicast: { enabled: false, ttl: 4 } } }",
+        )
+        .expect("a plan");
+        assert!(plan.ignored.is_empty(), "{:?}", plan.ignored);
+    }
+
+    /// The plan carries the socket buffers a document states for its `tcp/` and `tls/` links,
+    /// each kind its own, and none when the document states none (the CONTROL). Turned red by
+    /// `resolve` leaving them out or crossing the two kinds.
+    #[test]
+    fn the_plan_carries_the_documents_link_socket_buffers() {
+        let plan = |document: &str| {
+            plan_of::<Everything>(WhatAmI::Client, &[DIAL], &[], document).expect("a plan")
+        };
+        let unstated = plan(&format!("{{ {OFF} }}"));
+        assert_eq!(
+            unstated.link_socket_buffers,
+            LinkSocketBuffers::default(),
+            "CONTROL"
+        );
+        let tcp = plan(&format!(
+            "{{ {OFF}, transport: {{ link: {{ tcp: {{ so_rcvbuf: 4096, so_sndbuf: 8192 }} }} }} }}"
+        ));
+        assert_eq!(
+            tcp.link_socket_buffers,
+            LinkSocketBuffers {
+                tcp_so_rcvbuf: Some(4096),
+                tcp_so_sndbuf: Some(8192),
+                ..LinkSocketBuffers::default()
+            }
+        );
+        // A build without the `tls/` link refuses its keys, so only a build with it plans them.
+        #[cfg(feature = "transport-link-tls")]
+        {
+            let tls = plan(&format!(
+                "{{ {OFF}, transport: {{ link: {{ tls: {{ so_rcvbuf: 16384 }} }} }} }}"
+            ));
+            assert_eq!(
+                tls.link_socket_buffers,
+                LinkSocketBuffers {
+                    tls_so_rcvbuf: Some(16384),
+                    ..LinkSocketBuffers::default()
+                }
+            );
+        }
+    }
+
+    /// The plan carries the node's `timestamping/drop_future_timestamp` and the
+    /// `transport/unicast/max_sessions` a document states away from upstream's default, and
+    /// neither when the document states none (the CONTROL) or states the default. Turned red by
+    /// `resolve` leaving either out, or taking upstream's own count for an instruction.
+    #[test]
+    fn the_plan_carries_the_documents_future_timestamps_and_session_bound() {
+        let plan = |document: &str| {
+            plan_of::<Everything>(WhatAmI::Client, &[DIAL], &[], document).expect("a plan")
+        };
+        let unstated = plan(&format!("{{ {OFF} }}"));
+        assert!(!unstated.drop_future_timestamp, "CONTROL");
+        assert_eq!(unstated.max_sessions, None, "CONTROL");
+        let stated = plan(&format!(
+            "{{ {OFF}, timestamping: {{ drop_future_timestamp: true }}, \
+               transport: {{ unicast: {{ max_sessions: 9 }} }} }}"
+        ));
+        assert!(stated.drop_future_timestamp);
+        assert_eq!(stated.max_sessions, Some(9));
+        let at_default = plan(&format!(
+            "{{ {OFF}, transport: {{ unicast: {{ max_sessions: {} }} }} }}",
+            crate::node_defaults::DEFAULT_MAX_SESSIONS
+        ));
+        assert_eq!(at_default.max_sessions, None);
+        assert_eq!(
+            OpenRefusal::SessionsPastBuild.key(),
+            "transport/unicast/max_sessions"
+        );
+    }
+
+    /// The session's defaults carry the document's `queries_default_timeout`, which a query that
+    /// states no timeout waits; one that states none waits upstream's ten seconds (the CONTROL),
+    /// and one past the 32 bits of a deadline waits as long as a deadline can. Turned red by
+    /// `session_defaults_of` leaving the key out, or by a default other than upstream's.
+    #[test]
+    fn the_session_defaults_carry_the_documents_query_timeout() {
+        let session = |document: &str| {
+            plan_of::<Everything>(WhatAmI::Client, &[DIAL], &[], document)
+                .expect("a plan")
+                .session
+        };
+        let unstated = session(&format!("{{ {OFF} }}"));
+        assert_eq!(unstated.queries_default_timeout_ms, None, "CONTROL");
+        assert_eq!(unstated.query_timeout_ms(), 10_000, "CONTROL");
+        let stated = session(&format!("{{ {OFF}, queries_default_timeout: 12000 }}"));
+        assert_eq!(stated.queries_default_timeout_ms, Some(12_000));
+        assert_eq!(stated.query_timeout_ms(), 12_000);
+        let past = session(&format!("{{ {OFF}, queries_default_timeout: 5000000000 }}"));
+        assert_eq!(past.query_timeout_ms(), u32::MAX);
+    }
+
+    /// The FIFO mode the document states for the `unixpipe/` links is the plan's, and none is when
+    /// it states none (the CONTROL). Turned red by `resolve` leaving the document's mode out.
+    #[cfg(all(feature = "transport-link-unixpipe", unix))]
+    #[test]
+    fn the_unixpipe_file_mask_is_the_documents() {
+        let mask = |document: &str| {
+            plan_of::<Everything>(WhatAmI::Client, &[DIAL], &[], document)
+                .expect("a plan")
+                .unixpipe_file_mask
+        };
+        assert_eq!(mask(&format!("{{ {OFF} }}")), None, "CONTROL");
+        assert_eq!(
+            mask(&format!(
+                "{{ {OFF}, transport: {{ link: {{ unixpipe: {{ file_access_mask: 416 }} }} }} }}"
+            )),
+            Some(416)
+        );
+    }
+
+    /// A build without the `unixpipe/` link refuses a document that states the FIFO mode, where
+    /// the same document without it opens (the CONTROL). Turned red by a key the build cannot act
+    /// on read as if it were acted on.
+    #[cfg(not(all(feature = "transport-link-unixpipe", unix)))]
+    #[test]
+    fn a_build_without_unixpipe_refuses_the_file_mask() {
+        let plan = |document: &str| plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], document);
+        assert!(plan(&format!("{{ {OFF} }}")).is_ok(), "CONTROL");
+        assert_eq!(
+            plan(&format!(
+                "{{ {OFF}, transport: {{ link: {{ unixpipe: {{ file_access_mask: 416 }} }} }} }}"
+            ))
+            .map(|plan| plan.unixpipe_file_mask),
+            Err(OpenRefusal::LinkNotInBuild)
+        );
+    }
+
     /// The count of links to one peer is the document's, and upstream's one when it states none.
     /// Turned red by a plan that leaves the stated count out.
     #[test]
@@ -2432,7 +3130,8 @@ mod tests {
     #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
     #[test]
     fn a_config_that_names_no_certificate_reads_none() {
-        let tls = tls_of::<Everything>(&node_of("{}")).expect("nothing to read");
+        let (tls, unread) = tls_of::<Everything>(&node_of("{}"), false).expect("nothing to read");
+        assert_eq!(unread, TlsUnread::default());
         assert!(tls.root_ca_pem.is_none());
         assert!(tls.listen_cert_pem.is_none());
         assert!(tls.listen_key_pem.is_none());
@@ -2454,7 +3153,7 @@ mod tests {
             "listen_certificate",
             "listen_private_key",
         ] {
-            let tls = tls_of::<Everything>(&node_of(&tls_document(key, file.path())))
+            let (tls, _) = tls_of::<Everything>(&node_of(&tls_document(key, file.path())), false)
                 .expect("a readable file");
             let slots = [
                 ("root_ca_certificate", tls.root_ca_pem),
@@ -2476,14 +3175,17 @@ mod tests {
     #[test]
     fn a_certificate_path_that_cannot_be_read_is_refused() {
         let missing = std::path::Path::new("/nonexistent/wz-tls-ca.pem");
-        assert!(
-            tls_of::<Everything>(&node_of(&tls_document("root_ca_certificate", missing))).is_err()
-        );
+        assert!(tls_of::<Everything>(
+            &node_of(&tls_document("root_ca_certificate", missing)),
+            false
+        )
+        .is_err());
         let empty = file_of("");
-        assert!(
-            tls_of::<Everything>(&node_of(&tls_document("listen_certificate", empty.path())))
-                .is_err()
-        );
+        assert!(tls_of::<Everything>(
+            &node_of(&tls_document("listen_certificate", empty.path())),
+            false
+        )
+        .is_err());
         // And the open names it.
         assert_eq!(
             refusal_of::<Everything>(
@@ -2494,6 +3196,156 @@ mod tests {
             ),
             OpenRefusal::TlsMaterial
         );
+    }
+
+    /// Read at the link (`tls-material-at-link` on), a file the open cannot read is kept unread
+    /// for the link made of it, under its own key and with what reading it answered, and the open
+    /// goes on; a readable file is read as at the open (the control), and with the policy off the
+    /// same missing file is refused. Turned red by a `tls_of` that refuses under the policy, keeps
+    /// the reason under another key, or loses the host's words.
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    #[test]
+    fn a_file_read_at_the_link_is_kept_unread_with_what_reading_it_answered() {
+        let readable = file_of("PEM TEXT");
+        let (tls, unread) = tls_of::<Everything>(
+            &node_of(&tls_document("root_ca_certificate", readable.path())),
+            true,
+        )
+        .expect("CONTROL: a readable file");
+        assert_eq!(tls.root_ca_pem.as_deref(), Some(&b"PEM TEXT"[..]));
+        assert_eq!(unread, TlsUnread::default());
+
+        let missing = std::path::Path::new("/nonexistent/wz-tls-key.pem");
+        let words = std::fs::read(missing)
+            .expect_err("no such file")
+            .to_string();
+        let (tls, unread) =
+            tls_of::<Everything>(&node_of(&tls_document("listen_private_key", missing)), true)
+                .expect("kept for the link");
+        assert!(tls.listen_key_pem.is_none());
+        assert_eq!(
+            unread,
+            TlsUnread {
+                listen_private_key: Some(TlsFileUnread::Failed(words)),
+                ..TlsUnread::default()
+            }
+        );
+
+        let empty = file_of("");
+        let (tls, unread) = tls_of::<Everything>(
+            &node_of(&tls_document("root_ca_certificate", empty.path())),
+            true,
+        )
+        .expect("kept for the link");
+        assert!(tls.root_ca_pem.is_none());
+        assert_eq!(
+            unread,
+            TlsUnread {
+                root_ca_certificate: Some(TlsFileUnread::Empty),
+                ..TlsUnread::default()
+            }
+        );
+
+        assert!(tls_of::<Everything>(
+            &node_of(&tls_document("listen_private_key", missing)),
+            false
+        )
+        .is_err());
+        // Links that cannot read the material where each is made are never handed a file left
+        // unread: their engine reads it at the open under the policy too.
+        assert!(tls_of::<NoTlsAtLink>(
+            &node_of(&tls_document("listen_private_key", missing)),
+            true
+        )
+        .is_err());
+    }
+
+    /// Where a session reads its certificate files is its policy's: a session of an original whose
+    /// snapshot holds `tls-material-at-link` on opens past a file it cannot read and keeps it
+    /// unread, one whose snapshot holds off is refused. The zenoh and zenoh-c presets hold on and
+    /// the zenoh-pico ABI off where the build states neither and its domain holds the value. Turned
+    /// red by
+    /// `resolve_under` reading the files at the open whatever the snapshot holds, or by an
+    /// original's own value moving.
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    #[test]
+    fn the_session_policy_decides_where_its_certificate_files_are_read() {
+        use wz_session_core::policy::TlsMaterialAtLink;
+        use wz_session_core::policy_binding::PolicyValue;
+
+        let missing = std::path::Path::new("/nonexistent/wz-tls-ca.pem");
+        let document = tls_document("root_ca_certificate", missing);
+        if !TlsMaterialAtLink::STATED {
+            assert!(!SessionPolicy::of_original(Original::ZenohPico).tls_material_at_link());
+            if TlsMaterialAtLink::DOMAIN.contains(TlsMaterialAtLink::On) {
+                assert!(SessionPolicy::of_original(Original::Zenoh).tls_material_at_link());
+                assert!(SessionPolicy::of_original(Original::ZenohC).tls_material_at_link());
+            }
+        }
+        for original in [Original::ZenohPico, Original::ZenohC, Original::Zenoh] {
+            let at_link = SessionPolicy::of_original(original).tls_material_at_link();
+            let opened = OpenPlan::resolve::<Everything>(
+                WhatAmI::Client,
+                StatedEndpoints {
+                    connect: vec![DIAL.to_owned()],
+                    listen: Vec::new(),
+                },
+                Some(document.as_str()),
+                original,
+            );
+            match opened {
+                Ok(plan) => {
+                    assert!(at_link, "{}: opened reading at the open", original.id());
+                    assert!(plan.tls.root_ca_pem.is_none());
+                    assert!(matches!(
+                        plan.tls_unread.root_ca_certificate,
+                        Some(TlsFileUnread::Failed(_))
+                    ));
+                }
+                Err(refusal) => {
+                    assert!(!at_link, "{}: refused reading at the link", original.id());
+                    assert_eq!(refusal, OpenRefusal::TlsMaterial);
+                }
+            }
+        }
+    }
+
+    /// Whether a dial refuses roots that hold no certificate is the session's policy, written over
+    /// the material the document states: off for zenoh's and zenoh-c's sessions, whose dials
+    /// verify against the public authorities alone, and on for zenoh-pico's, where the build
+    /// states none and its domain holds the value. Turned red by `resolve_under` leaving the
+    /// material's own value whatever the snapshot holds, or by an original's own value moving.
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    #[test]
+    fn the_session_policy_decides_whether_a_dial_refuses_empty_roots() {
+        use wz_session_core::policy::TlsEmptyRootsRefused;
+        use wz_session_core::policy_binding::PolicyValue;
+
+        if !TlsEmptyRootsRefused::STATED {
+            assert!(!SessionPolicy::of_original(Original::Zenoh).tls_empty_roots_refused());
+            assert!(!SessionPolicy::of_original(Original::ZenohC).tls_empty_roots_refused());
+            if TlsEmptyRootsRefused::DOMAIN.contains(TlsEmptyRootsRefused::On) {
+                assert!(SessionPolicy::of_original(Original::ZenohPico).tls_empty_roots_refused());
+            }
+        }
+        for original in [Original::Zenoh, Original::ZenohC, Original::ZenohPico] {
+            let plan = OpenPlan::resolve::<Everything>(
+                WhatAmI::Client,
+                StatedEndpoints {
+                    connect: vec![DIAL.to_owned()],
+                    listen: Vec::new(),
+                },
+                Some("{}"),
+                original,
+            )
+            .expect("a plan of an empty document");
+            assert_eq!(
+                plan.tls.refuse_empty_roots,
+                plan.session_policy.tls_empty_roots_refused(),
+                "{}",
+                original.id()
+            );
+        }
     }
 
     /// A config naming a pubkey file pair that cannot be loaded is refused: by the loader where the

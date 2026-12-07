@@ -9479,6 +9479,521 @@ fn push_endpoints(endpoints: &[String], out: &mut String) {
     out.push(']');
 }
 
+/// A document per key of [`HONOURED_CONFIG_KEYS`] and [`WZ_EXTENSION_HONOURED_KEYS`], in that
+/// order, that drives the key alone to a value other than its default: the reader's own check that
+/// each key is read, and an engine's that each key it acts on reaches the plan of its open
+/// (`crate::open_plan::mapped_keys_the_plan_does_not_read`).
+pub const HONOURED_KEY_PROBES: &[(&str, &str)] = &[
+    ("mode", r#"{ "mode": "client" }"#),
+    (
+        "connect/endpoints",
+        r#"{ "connect": { "endpoints": ["tcp/1.2.3.4:7447"] } }"#,
+    ),
+    (
+        "listen/endpoints",
+        r#"{ "listen": { "endpoints": ["tcp/1.2.3.4:7447"] } }"#,
+    ),
+    // R2567 — the usrpwd responder dictionary. Driven off a PATH that
+    // need not exist: this reader takes the path and nothing else, and
+    // the file is read later by `UsrPwdStore::from_dictionary_file`. A
+    // fixture that required a real file would make config VALIDATION
+    // depend on the machine validating it, which is the thing the
+    // reader/loader split exists to avoid.
+    (
+        "transport/auth/usrpwd/dictionary_file",
+        r#"{ "transport": { "auth": { "usrpwd": { "dictionary_file": "/etc/wz/creds" } } } }"#,
+    ),
+    // The usrpwd initiator credential, one fixture each: the reader takes each key
+    // on its own, and a fixture naming both would let one key's arm stand for the
+    // other's.
+    (
+        "transport/auth/usrpwd/user",
+        r#"{ "transport": { "auth": { "usrpwd": { "user": "alice" } } } }"#,
+    ),
+    (
+        "transport/auth/usrpwd/password",
+        r#"{ "transport": { "auth": { "usrpwd": { "password": "s3cret" } } } }"#,
+    ),
+    // R2627 — the four pubkey identity keys, driven the way the
+    // dictionary above is and for the same reason: the reader takes TEXT
+    // and PATHS, and `keypair_from_config` pairs and decodes them later.
+    // So these values are deliberately not valid PEM and name no real
+    // file — a fixture needing a real key would make validating a config
+    // depend on key material, and would be testing the loader here
+    // rather than the reader. The loader has its own tests.
+    (
+        "transport/auth/pubkey/private_key_file",
+        r#"{ "transport": { "auth": { "pubkey": { "private_key_file": "/etc/wz/pri.pem" } } } }"#,
+    ),
+    (
+        "transport/auth/pubkey/private_key_pem",
+        r#"{ "transport": { "auth": { "pubkey": { "private_key_pem": "PRIVATE" } } } }"#,
+    ),
+    (
+        "transport/auth/pubkey/public_key_file",
+        r#"{ "transport": { "auth": { "pubkey": { "public_key_file": "/etc/wz/pub.pem" } } } }"#,
+    ),
+    (
+        "transport/auth/pubkey/public_key_pem",
+        r#"{ "transport": { "auth": { "pubkey": { "public_key_pem": "PUBLIC" } } } }"#,
+    ),
+    (
+        "scouting/multicast/enabled",
+        r#"{ "scouting": { "multicast": { "enabled": false } } }"#,
+    ),
+    (
+        "timestamping/enabled",
+        r#"{ "timestamping": { "enabled": true } }"#,
+    ),
+    // R2626 — `true`, because the shipped default is `false` and this
+    // gate requires the ingest to MOVE: a fixture naming the default
+    // would report the key honoured while proving only that the reader
+    // did not crash. Note the value is a PLAIN BOOL and not a mode
+    // table — unlike its sibling above, upstream reads this one once.
+    (
+        "timestamping/drop_future_timestamp",
+        r#"{ "timestamping": { "drop_future_timestamp": true } }"#,
+    ),
+    (
+        "transport/unicast/max_links",
+        r#"{ "transport": { "unicast": { "max_links": 7 } } }"#,
+    ),
+    // R2758 — 9, NOT the 1000 default, per the R2063 rule above: a
+    // fixture naming the default reports the key honoured while
+    // proving only that the reader did not crash. The ingest must MOVE.
+    (
+        "transport/unicast/max_sessions",
+        r#"{ "transport": { "unicast": { "max_sessions": 9 } } }"#,
+    ),
+    // 2.5 s against upstream's ten.
+    (
+        "transport/unicast/open_timeout",
+        r#"{ "transport": { "unicast": { "open_timeout": 2500 } } }"#,
+    ),
+    (
+        "transport/unicast/lowlatency",
+        r#"{ "transport": { "unicast": { "lowlatency": true } } }"#,
+    ),
+    (
+        "transport/unicast/qos/enabled",
+        r#"{ "transport": { "unicast": { "qos": { "enabled": false } } } }"#,
+    ),
+    (
+        "transport/unicast/compression/enabled",
+        r#"{ "transport": { "unicast": { "compression": { "enabled": true } } } }"#,
+    ),
+    (
+        "transport/link/tx/batch_size",
+        r#"{ "transport": { "link": { "tx": { "batch_size": 4096 } } } }"#,
+    ),
+    (
+        "transport/link/tx/lease",
+        r#"{ "transport": { "link": { "tx": { "lease": 7000 } } } }"#,
+    ),
+    // 16 bits against upstream's 32, so the ingest has to move.
+    (
+        "transport/link/tx/sequence_number_resolution",
+        r#"{ "transport": { "link": { "tx": { "sequence_number_resolution": "16bit" } } } }"#,
+    ),
+    (
+        "transport/link/tx/queue/size/control",
+        r#"{ "transport": { "link": { "tx": { "queue": { "size": { "control": 3 } } } } } }"#,
+    ),
+    (
+        "transport/link/tx/queue/size/real_time",
+        r#"{ "transport": { "link": { "tx": { "queue": { "size": { "real_time": 3 } } } } } }"#,
+    ),
+    (
+        "transport/link/tx/queue/size/interactive_high",
+        r#"{ "transport": { "link": { "tx": { "queue": { "size": { "interactive_high": 3 } } } } } }"#,
+    ),
+    (
+        "transport/link/tx/queue/size/interactive_low",
+        r#"{ "transport": { "link": { "tx": { "queue": { "size": { "interactive_low": 3 } } } } } }"#,
+    ),
+    (
+        "transport/link/tx/queue/size/data_high",
+        r#"{ "transport": { "link": { "tx": { "queue": { "size": { "data_high": 3 } } } } } }"#,
+    ),
+    (
+        "transport/link/tx/queue/size/data",
+        r#"{ "transport": { "link": { "tx": { "queue": { "size": { "data": 3 } } } } } }"#,
+    ),
+    (
+        "transport/link/tx/queue/size/data_low",
+        r#"{ "transport": { "link": { "tx": { "queue": { "size": { "data_low": 3 } } } } } }"#,
+    ),
+    (
+        "transport/link/tx/queue/size/background",
+        r#"{ "transport": { "link": { "tx": { "queue": { "size": { "background": 3 } } } } } }"#,
+    ),
+    (
+        "transport/link/tx/queue/congestion_control/drop/wait_before_drop",
+        r#"{ "transport": { "link": { "tx": { "queue": { "congestion_control": { "drop": { "wait_before_drop": 2000 } } } } } } }"#,
+    ),
+    (
+        "transport/link/tx/queue/congestion_control/drop/max_wait_before_drop_fragments",
+        r#"{ "transport": { "link": { "tx": { "queue": { "congestion_control": { "drop": { "max_wait_before_drop_fragments": 40000 } } } } } } }"#,
+    ),
+    (
+        "transport/link/tx/queue/congestion_control/block/wait_before_close",
+        r#"{ "transport": { "link": { "tx": { "queue": { "congestion_control": { "block": { "wait_before_close": 6000000 } } } } } } }"#,
+    ),
+    // `false` against upstream's `true`.
+    (
+        "transport/link/tx/queue/batching/enabled",
+        r#"{ "transport": { "link": { "tx": { "queue": { "batching": { "enabled": false } } } } } }"#,
+    ),
+    // 5 ms against upstream's 1.
+    (
+        "transport/link/tx/queue/batching/time_limit",
+        r#"{ "transport": { "link": { "tx": { "queue": { "batching": { "time_limit": 5 } } } } } }"#,
+    ),
+    // `init` against upstream's `lazy`.
+    (
+        "transport/link/tx/queue/allocation/mode",
+        r#"{ "transport": { "link": { "tx": { "queue": { "allocation": { "mode": "init" } } } } } }"#,
+    ),
+    (
+        "transport/link/rx/max_message_size",
+        r#"{ "transport": { "link": { "rx": { "max_message_size": 65536 } } } }"#,
+    ),
+    // Four widest batches of read storage; upstream's default is one.
+    (
+        "transport/link/rx/buffer_size",
+        r#"{ "transport": { "link": { "rx": { "buffer_size": 262140 } } } }"#,
+    ),
+    (
+        "adminspace/enabled",
+        r#"{ "adminspace": { "enabled": true } }"#,
+    ),
+    (
+        "adminspace/permissions/read",
+        r#"{ "adminspace": { "enabled": true, "permissions": { "read": false } } }"#,
+    ),
+    (
+        "adminspace/permissions/write",
+        r#"{ "adminspace": { "enabled": true, "permissions": { "write": true } } }"#,
+    ),
+    // R311y844 — the ten wz already acted on and could not be told.
+    ("id", r#"{ "id": "0102030405060708" }"#),
+    ("namespace", r#"{ "namespace": "demo/ns" }"#),
+    (
+        "queries_default_timeout",
+        r#"{ "queries_default_timeout": 12000 }"#,
+    ),
+    (
+        "routing/interests/timeout",
+        r#"{ "routing": { "interests": { "timeout": 9000 } } }"#,
+    ),
+    // R2633 — a NON-EMPTY list, for the reason the `routing/peer/mode`
+    // row at the tail gives: the default is the empty list, so a fixture
+    // stating `[]` would report the key honoured while proving only that
+    // the reader did not crash. The weight is written UNQUOTED because
+    // upstream's own commented example writes it quoted and a real
+    // zenohd cannot load that (measured, R2633) — a fixture copied from
+    // that comment would pin wz to a document zenoh refuses.
+    (
+        "routing/router/linkstate/transport_weights",
+        r#"{ "routing": { "router": { "linkstate": { "transport_weights":
+             [ { "dst_zid": "1", "weight": 200 } ] } } } }"#,
+    ),
+    // R2650 — NON-EMPTY for the reason the weights row above gives: the
+    // default here is the empty list too, so a fixture stating `[]` would
+    // report the key honoured while proving only that the reader did not
+    // crash. `size_limit` is UNQUOTED for that row's other reason.
+    (
+        "low_pass_filter",
+        r#"{ "low_pass_filter": [ { "messages": ["put"],
+             "key_exprs": ["demo/**"], "size_limit": 8192 } ] }"#,
+    ),
+    // R2651 — NON-EMPTY for the reason the two rows above give: the
+    // default is the empty list, so `[]` would report the key honoured
+    // while proving only that the reader did not crash.
+    (
+        "downsampling",
+        r#"{ "downsampling": [ { "messages": ["put"],
+             "rules": [ { "key_expr": "demo/**", "freq": 0.5 } ] } ] }"#,
+    ),
+    // `qos/network`, in the position `HONOURED_CONFIG_KEYS` lists it, with a rule that is
+    // not the empty list so the ingest has to MOVE.
+    (
+        "qos/network",
+        r#"{ "qos": { "network": [ { "messages": ["put"],
+             "overwrite": { "priority": "real_time" } } ] } }"#,
+    ),
+    // R2652 — the five `access_control/*` keys, each driven off a value
+    // its own slice does not default to, and in the ALPHABETICAL order
+    // `HONOURED_CONFIG_KEYS` lists them: this table's rows are compared
+    // to that list as a SEQUENCE, so a row out of order reds here with
+    // the whole surface printed twice.
+    //
+    // `allow` because the resolved default is `deny`, and `enabled` is
+    // `true` because upstream's default is FALSE — both measured off a
+    // real zenohd. A row stating the default would report the key
+    // honoured while proving only that the reader parsed a scalar.
+    (
+        "access_control/default_permission",
+        r#"{ "access_control": { "default_permission": "allow" } }"#,
+    ),
+    (
+        "access_control/enabled",
+        r#"{ "access_control": { "enabled": true } }"#,
+    ),
+    (
+        "access_control/policies",
+        r#"{ "access_control": { "policies": [ { "rules": ["r1"],
+             "subjects": ["s1"] } ] } }"#,
+    ),
+    (
+        "access_control/rules",
+        r#"{ "access_control": { "rules": [ { "id": "r1",
+             "key_exprs": ["demo/**"], "messages": ["put"],
+             "permission": "deny" } ] } }"#,
+    ),
+    (
+        "access_control/subjects",
+        r#"{ "access_control": { "subjects": [ { "id": "s1",
+             "usernames": ["alice"] } ] } }"#,
+    ),
+    ("scouting/timeout", r#"{ "scouting": { "timeout": 2500 } }"#),
+    ("scouting/delay", r#"{ "scouting": { "delay": 1500 } }"#),
+    (
+        "open/return_conditions/connect_scouted",
+        r#"{ "open": { "return_conditions": { "connect_scouted": false } } }"#,
+    ),
+    (
+        "transport/multicast/qos/enabled",
+        r#"{ "transport": { "multicast": { "qos": { "enabled": true } } } }"#,
+    ),
+    (
+        "transport/multicast/max_sessions",
+        r#"{ "transport": { "multicast": { "max_sessions": 9 } } }"#,
+    ),
+    (
+        "transport/shared_memory/enabled",
+        r#"{ "transport": { "shared_memory": { "enabled": false } } }"#,
+    ),
+    (
+        "transport/link/tls/root_ca_certificate",
+        r#"{ "transport": { "link": { "tls": { "root_ca_certificate": "/etc/ca.pem" } } } }"#,
+    ),
+    (
+        "transport/link/tls/listen_certificate",
+        r#"{ "transport": { "link": { "tls": { "listen_certificate": "/etc/srv.pem" } } } }"#,
+    ),
+    (
+        "transport/link/tls/listen_private_key",
+        r#"{ "transport": { "link": { "tls": { "listen_private_key": "/etc/srv.key" } } } }"#,
+    ),
+    // The mutual-TLS half of the tls block and the whitelist of link protocols, each
+    // driven to a value that is not its default (`false`, `true`, absent, absent).
+    (
+        "transport/link/tls/connect_certificate",
+        r#"{ "transport": { "link": { "tls": { "connect_certificate": "/etc/cli.pem" } } } }"#,
+    ),
+    (
+        "transport/link/tls/connect_private_key",
+        r#"{ "transport": { "link": { "tls": { "connect_private_key": "/etc/cli.key" } } } }"#,
+    ),
+    (
+        "transport/link/tls/enable_mtls",
+        r#"{ "transport": { "link": { "tls": { "enable_mtls": true } } } }"#,
+    ),
+    (
+        "transport/link/tls/verify_name_on_connect",
+        r#"{ "transport": { "link": { "tls": { "verify_name_on_connect": false } } } }"#,
+    ),
+    // The expiry teardown, to `true`; upstream's default is `false`.
+    (
+        "transport/link/tls/close_link_on_expiration",
+        r#"{ "transport": { "link": { "tls": { "close_link_on_expiration": true } } } }"#,
+    ),
+    (
+        "transport/link/protocols",
+        r#"{ "transport": { "link": { "protocols": ["tls", "quic"] } } }"#,
+    ),
+    // R2593 — the four socket buffers, each to a size no kernel
+    // defaults to.
+    (
+        "transport/link/tcp/so_rcvbuf",
+        r#"{ "transport": { "link": { "tcp": { "so_rcvbuf": 4096 } } } }"#,
+    ),
+    (
+        "transport/link/tcp/so_sndbuf",
+        r#"{ "transport": { "link": { "tcp": { "so_sndbuf": 8192 } } } }"#,
+    ),
+    (
+        "transport/link/tls/so_rcvbuf",
+        r#"{ "transport": { "link": { "tls": { "so_rcvbuf": 4096 } } } }"#,
+    ),
+    (
+        "transport/link/tls/so_sndbuf",
+        r#"{ "transport": { "link": { "tls": { "so_sndbuf": 8192 } } } }"#,
+    ),
+    // The unixpipe FIFO mode, to 0o660 (decimal, upstream's spelling); absent is the
+    // default.
+    (
+        "transport/link/unixpipe/file_access_mask",
+        r#"{ "transport": { "link": { "unixpipe": { "file_access_mask": 432 } } } }"#,
+    ),
+    // R311y845 — WHERE the node looks. Each is driven to a value that
+    // is NOT the upstream default (`224.0.0.224:7446` / `auto` / `1`),
+    // so a reader that quietly kept the compiled-in group would fail
+    // here instead of reporting the key honoured.
+    (
+        "scouting/multicast/address",
+        r#"{ "scouting": { "multicast": { "address": "224.0.0.99:7999" } } }"#,
+    ),
+    (
+        "scouting/multicast/interface",
+        r#"{ "scouting": { "multicast": { "interface": "eth0" } } }"#,
+    ),
+    (
+        "scouting/multicast/ttl",
+        r#"{ "scouting": { "multicast": { "ttl": 4 } } }"#,
+    ),
+    // R311y846 — whether the node is FINDABLE. Driven to `false`, which
+    // is the non-default (upstream's is `true`), so a reader that
+    // hardcoded "always answer" fails here rather than reporting the key
+    // honoured while ignoring what it said.
+    (
+        "scouting/multicast/listen",
+        r#"{ "scouting": { "multicast": { "listen": false } } }"#,
+    ),
+    // R311y849 — the re-dial PACING. All three fields driven off
+    // zenoh's own `1000 / 4000 / 2`, and the factor given as `1.5` so it
+    // is a value `want_u64` could not have carried: a reader that read
+    // the factor as an integer would fail here rather than report the
+    // key honoured while rounding what the file said.
+    (
+        "connect/retry",
+        r#"{ "connect": { "retry": { "period_init_ms": 250,
+                                    "period_max_ms": 9000,
+                                    "period_increase_factor": 1.5 } } }"#,
+    ),
+    // R2141 (open-debt item 223) — the two keys that make the multicast
+    // plane DIAL. Each is driven off the default a document that says
+    // nothing resolves to for THIS reader's default mode (`peer`):
+    // `["router", "peer"]` and `Unique(Always)`.
+    //
+    // The matcher fixture is `["client"]` — a set the peer default does
+    // NOT contain in either direction, so a reader that ignored the list
+    // and installed the default fails here. The strategy fixture is the
+    // TARGET TABLE, which is the shape that could not be represented at
+    // all before this round: a reader that flattened it to one strategy
+    // would parse the document and store a value that answers every
+    // target alike.
+    (
+        "scouting/multicast/autoconnect",
+        r#"{ "scouting": { "multicast": { "autoconnect": ["client"] } } }"#,
+    ),
+    (
+        "scouting/multicast/autoconnect_strategy",
+        r#"{ "scouting": { "multicast": { "autoconnect_strategy":
+             { "to_router": "always", "to_peer": "greater-zid" } } } }"#,
+    ),
+    // R2159 (open-debt item 229) — the connection-retry LIFECYCLE. Every
+    // fixture here is a NON-default for this reader's default mode
+    // (`peer`), which is what this gate requires of them and is also the
+    // whole of what item 229 was: the defaults were parity already.
+    //
+    // `true` against a peer's `false`. A reader that hardcoded either
+    // answer fails on one of the two `exit_on_failure` rows here.
+    (
+        "connect/exit_on_failure",
+        r#"{ "connect": { "exit_on_failure": true } }"#,
+    ),
+    // `5000` against a peer's `-1`, and deliberately a POSITIVE number
+    // rather than another negative: the three readings of this integer
+    // are `< 0`, `== 0` and `> 0`, and only the third produces a
+    // deadline a host can spend.
+    (
+        "connect/timeout_ms",
+        r#"{ "connect": { "timeout_ms": 5000 } }"#,
+    ),
+    // `false` against every mode's `true`, so the two `exit_on_failure`
+    // rows here push in OPPOSITE directions.
+    (
+        "listen/exit_on_failure",
+        r#"{ "listen": { "exit_on_failure": false } }"#,
+    ),
+    // The bind pacing, driven off zenoh's `1000 / 4000 / 2` on all
+    // three fields, with the factor given as `1.5` for `connect/retry`'s
+    // reason: an integer-only reader would round it and still report the
+    // key honoured.
+    (
+        "listen/retry",
+        r#"{ "listen": { "retry": { "period_init_ms": 250,
+                                   "period_max_ms": 9000,
+                                   "period_increase_factor": 1.5 } } }"#,
+    ),
+    (
+        "listen/timeout_ms",
+        r#"{ "listen": { "timeout_ms": 1500 } }"#,
+    ),
+    // R2063 (open-debt item 214) — the non-default value, because this
+    // gate requires the ingest to MOVE. A fixture naming the default
+    // would report the key honoured while proving only that the reader
+    // did not crash. R2896 (item 751): the default is now `peer-to-peer`,
+    // so the `routing/peer/mode` row names `linkstate`.
+    //
+    // R2788 — one storage in the storage manager's document, every leaf
+    // of which is one the partition calls honoured, so `ignored` stays
+    // empty; a leaf it did not would fail this row by name.
+    (
+        "plugins",
+        r#"{ "plugins": { "storage_manager": { "storages": { "demo":
+             { "key_expr": "demo/**", "volume": "memory" } } } } }"#,
+    ),
+    // By-name lookup on; the library's default is off.
+    (
+        "plugins_loading/enabled",
+        r#"{ "plugins_loading": { "enabled": true } }"#,
+    ),
+    // §5.23 `adminspace-core` — a nested value with a number, so the
+    // leaves below the key are exercised and `ignored` must stay empty.
+    (
+        "metadata",
+        r#"{ "metadata": { "name": "strawberry", "floor": 3 } }"#,
+    ),
+    // Item 751 — a custom partition, because the shipped default is the
+    // `auto` preset and this gate requires the ingest to MOVE. In the
+    // table's order, which is `HONOURED_CONFIG_KEYS`'s.
+    (
+        "gateway/south",
+        r#"{ "gateway": { "south": [{ "filters": [{ "modes": ["peer"] }] }] } }"#,
+    ),
+    (
+        "plugins_loading/search_dirs",
+        r#"{ "plugins_loading": { "search_dirs": ["/opt/wz/plugins"] } }"#,
+    ),
+    (
+        "aggregation/subscribers",
+        r#"{ "aggregation": { "subscribers": ["demo/**"] } }"#,
+    ),
+    (
+        "aggregation/publishers",
+        r#"{ "aggregation": { "publishers": ["demo/**"] } }"#,
+    ),
+    (
+        "stats/filters",
+        r#"{ "stats": { "filters": [{ "key": "demo/**" }] } }"#,
+    ),
+    // R2230 (items 579 / 582) — this row MOVED to the tail of the table
+    // when the key left `HONOURED_CONFIG_KEYS` for
+    // `WZ_EXTENSION_HONOURED_KEYS`. It is still driven, and driven the
+    // same way: what the key MEANS to wz did not change, only whose
+    // surface it is on. Dropping the row instead would have retired the
+    // only proof that a honoured extension is genuinely read — which is
+    // the exact failure this whole test exists to prevent, reintroduced
+    // through the exemption list.
+    (
+        "routing/peer/mode",
+        r#"{ "routing": { "peer": { "mode": "linkstate" } } }"#,
+    ),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -10685,516 +11200,7 @@ mod tests {
     /// is required to move.
     #[test]
     fn every_honoured_key_is_actually_read() {
-        let cases: &[(&str, &str)] = &[
-            ("mode", r#"{ "mode": "client" }"#),
-            (
-                "connect/endpoints",
-                r#"{ "connect": { "endpoints": ["tcp/1.2.3.4:7447"] } }"#,
-            ),
-            (
-                "listen/endpoints",
-                r#"{ "listen": { "endpoints": ["tcp/1.2.3.4:7447"] } }"#,
-            ),
-            // R2567 — the usrpwd responder dictionary. Driven off a PATH that
-            // need not exist: this reader takes the path and nothing else, and
-            // the file is read later by `UsrPwdStore::from_dictionary_file`. A
-            // fixture that required a real file would make config VALIDATION
-            // depend on the machine validating it, which is the thing the
-            // reader/loader split exists to avoid.
-            (
-                "transport/auth/usrpwd/dictionary_file",
-                r#"{ "transport": { "auth": { "usrpwd": { "dictionary_file": "/etc/wz/creds" } } } }"#,
-            ),
-            // The usrpwd initiator credential, one fixture each: the reader takes each key
-            // on its own, and a fixture naming both would let one key's arm stand for the
-            // other's.
-            (
-                "transport/auth/usrpwd/user",
-                r#"{ "transport": { "auth": { "usrpwd": { "user": "alice" } } } }"#,
-            ),
-            (
-                "transport/auth/usrpwd/password",
-                r#"{ "transport": { "auth": { "usrpwd": { "password": "s3cret" } } } }"#,
-            ),
-            // R2627 — the four pubkey identity keys, driven the way the
-            // dictionary above is and for the same reason: the reader takes TEXT
-            // and PATHS, and `keypair_from_config` pairs and decodes them later.
-            // So these values are deliberately not valid PEM and name no real
-            // file — a fixture needing a real key would make validating a config
-            // depend on key material, and would be testing the loader here
-            // rather than the reader. The loader has its own tests.
-            (
-                "transport/auth/pubkey/private_key_file",
-                r#"{ "transport": { "auth": { "pubkey": { "private_key_file": "/etc/wz/pri.pem" } } } }"#,
-            ),
-            (
-                "transport/auth/pubkey/private_key_pem",
-                r#"{ "transport": { "auth": { "pubkey": { "private_key_pem": "PRIVATE" } } } }"#,
-            ),
-            (
-                "transport/auth/pubkey/public_key_file",
-                r#"{ "transport": { "auth": { "pubkey": { "public_key_file": "/etc/wz/pub.pem" } } } }"#,
-            ),
-            (
-                "transport/auth/pubkey/public_key_pem",
-                r#"{ "transport": { "auth": { "pubkey": { "public_key_pem": "PUBLIC" } } } }"#,
-            ),
-            (
-                "scouting/multicast/enabled",
-                r#"{ "scouting": { "multicast": { "enabled": false } } }"#,
-            ),
-            (
-                "timestamping/enabled",
-                r#"{ "timestamping": { "enabled": true } }"#,
-            ),
-            // R2626 — `true`, because the shipped default is `false` and this
-            // gate requires the ingest to MOVE: a fixture naming the default
-            // would report the key honoured while proving only that the reader
-            // did not crash. Note the value is a PLAIN BOOL and not a mode
-            // table — unlike its sibling above, upstream reads this one once.
-            (
-                "timestamping/drop_future_timestamp",
-                r#"{ "timestamping": { "drop_future_timestamp": true } }"#,
-            ),
-            (
-                "transport/unicast/max_links",
-                r#"{ "transport": { "unicast": { "max_links": 7 } } }"#,
-            ),
-            // R2758 — 9, NOT the 1000 default, per the R2063 rule above: a
-            // fixture naming the default reports the key honoured while
-            // proving only that the reader did not crash. The ingest must MOVE.
-            (
-                "transport/unicast/max_sessions",
-                r#"{ "transport": { "unicast": { "max_sessions": 9 } } }"#,
-            ),
-            // 2.5 s against upstream's ten.
-            (
-                "transport/unicast/open_timeout",
-                r#"{ "transport": { "unicast": { "open_timeout": 2500 } } }"#,
-            ),
-            (
-                "transport/unicast/lowlatency",
-                r#"{ "transport": { "unicast": { "lowlatency": true } } }"#,
-            ),
-            (
-                "transport/unicast/qos/enabled",
-                r#"{ "transport": { "unicast": { "qos": { "enabled": false } } } }"#,
-            ),
-            (
-                "transport/unicast/compression/enabled",
-                r#"{ "transport": { "unicast": { "compression": { "enabled": true } } } }"#,
-            ),
-            (
-                "transport/link/tx/batch_size",
-                r#"{ "transport": { "link": { "tx": { "batch_size": 4096 } } } }"#,
-            ),
-            (
-                "transport/link/tx/lease",
-                r#"{ "transport": { "link": { "tx": { "lease": 7000 } } } }"#,
-            ),
-            // 16 bits against upstream's 32, so the ingest has to move.
-            (
-                "transport/link/tx/sequence_number_resolution",
-                r#"{ "transport": { "link": { "tx": { "sequence_number_resolution": "16bit" } } } }"#,
-            ),
-            (
-                "transport/link/tx/queue/size/control",
-                r#"{ "transport": { "link": { "tx": { "queue": { "size": { "control": 3 } } } } } }"#,
-            ),
-            (
-                "transport/link/tx/queue/size/real_time",
-                r#"{ "transport": { "link": { "tx": { "queue": { "size": { "real_time": 3 } } } } } }"#,
-            ),
-            (
-                "transport/link/tx/queue/size/interactive_high",
-                r#"{ "transport": { "link": { "tx": { "queue": { "size": { "interactive_high": 3 } } } } } }"#,
-            ),
-            (
-                "transport/link/tx/queue/size/interactive_low",
-                r#"{ "transport": { "link": { "tx": { "queue": { "size": { "interactive_low": 3 } } } } } }"#,
-            ),
-            (
-                "transport/link/tx/queue/size/data_high",
-                r#"{ "transport": { "link": { "tx": { "queue": { "size": { "data_high": 3 } } } } } }"#,
-            ),
-            (
-                "transport/link/tx/queue/size/data",
-                r#"{ "transport": { "link": { "tx": { "queue": { "size": { "data": 3 } } } } } }"#,
-            ),
-            (
-                "transport/link/tx/queue/size/data_low",
-                r#"{ "transport": { "link": { "tx": { "queue": { "size": { "data_low": 3 } } } } } }"#,
-            ),
-            (
-                "transport/link/tx/queue/size/background",
-                r#"{ "transport": { "link": { "tx": { "queue": { "size": { "background": 3 } } } } } }"#,
-            ),
-            (
-                "transport/link/tx/queue/congestion_control/drop/wait_before_drop",
-                r#"{ "transport": { "link": { "tx": { "queue": { "congestion_control": { "drop": { "wait_before_drop": 2000 } } } } } } }"#,
-            ),
-            (
-                "transport/link/tx/queue/congestion_control/drop/max_wait_before_drop_fragments",
-                r#"{ "transport": { "link": { "tx": { "queue": { "congestion_control": { "drop": { "max_wait_before_drop_fragments": 40000 } } } } } } }"#,
-            ),
-            (
-                "transport/link/tx/queue/congestion_control/block/wait_before_close",
-                r#"{ "transport": { "link": { "tx": { "queue": { "congestion_control": { "block": { "wait_before_close": 6000000 } } } } } } }"#,
-            ),
-            // `false` against upstream's `true`.
-            (
-                "transport/link/tx/queue/batching/enabled",
-                r#"{ "transport": { "link": { "tx": { "queue": { "batching": { "enabled": false } } } } } }"#,
-            ),
-            // 5 ms against upstream's 1.
-            (
-                "transport/link/tx/queue/batching/time_limit",
-                r#"{ "transport": { "link": { "tx": { "queue": { "batching": { "time_limit": 5 } } } } } }"#,
-            ),
-            // `init` against upstream's `lazy`.
-            (
-                "transport/link/tx/queue/allocation/mode",
-                r#"{ "transport": { "link": { "tx": { "queue": { "allocation": { "mode": "init" } } } } } }"#,
-            ),
-            (
-                "transport/link/rx/max_message_size",
-                r#"{ "transport": { "link": { "rx": { "max_message_size": 65536 } } } }"#,
-            ),
-            // Four widest batches of read storage; upstream's default is one.
-            (
-                "transport/link/rx/buffer_size",
-                r#"{ "transport": { "link": { "rx": { "buffer_size": 262140 } } } }"#,
-            ),
-            (
-                "adminspace/enabled",
-                r#"{ "adminspace": { "enabled": true } }"#,
-            ),
-            (
-                "adminspace/permissions/read",
-                r#"{ "adminspace": { "enabled": true, "permissions": { "read": false } } }"#,
-            ),
-            (
-                "adminspace/permissions/write",
-                r#"{ "adminspace": { "enabled": true, "permissions": { "write": true } } }"#,
-            ),
-            // R311y844 — the ten wz already acted on and could not be told.
-            ("id", r#"{ "id": "0102030405060708" }"#),
-            ("namespace", r#"{ "namespace": "demo/ns" }"#),
-            (
-                "queries_default_timeout",
-                r#"{ "queries_default_timeout": 12000 }"#,
-            ),
-            (
-                "routing/interests/timeout",
-                r#"{ "routing": { "interests": { "timeout": 9000 } } }"#,
-            ),
-            // R2633 — a NON-EMPTY list, for the reason the `routing/peer/mode`
-            // row at the tail gives: the default is the empty list, so a fixture
-            // stating `[]` would report the key honoured while proving only that
-            // the reader did not crash. The weight is written UNQUOTED because
-            // upstream's own commented example writes it quoted and a real
-            // zenohd cannot load that (measured, R2633) — a fixture copied from
-            // that comment would pin wz to a document zenoh refuses.
-            (
-                "routing/router/linkstate/transport_weights",
-                r#"{ "routing": { "router": { "linkstate": { "transport_weights":
-                     [ { "dst_zid": "1", "weight": 200 } ] } } } }"#,
-            ),
-            // R2650 — NON-EMPTY for the reason the weights row above gives: the
-            // default here is the empty list too, so a fixture stating `[]` would
-            // report the key honoured while proving only that the reader did not
-            // crash. `size_limit` is UNQUOTED for that row's other reason.
-            (
-                "low_pass_filter",
-                r#"{ "low_pass_filter": [ { "messages": ["put"],
-                     "key_exprs": ["demo/**"], "size_limit": 8192 } ] }"#,
-            ),
-            // R2651 — NON-EMPTY for the reason the two rows above give: the
-            // default is the empty list, so `[]` would report the key honoured
-            // while proving only that the reader did not crash.
-            (
-                "downsampling",
-                r#"{ "downsampling": [ { "messages": ["put"],
-                     "rules": [ { "key_expr": "demo/**", "freq": 0.5 } ] } ] }"#,
-            ),
-            // `qos/network`, in the position `HONOURED_CONFIG_KEYS` lists it, with a rule that is
-            // not the empty list so the ingest has to MOVE.
-            (
-                "qos/network",
-                r#"{ "qos": { "network": [ { "messages": ["put"],
-                     "overwrite": { "priority": "real_time" } } ] } }"#,
-            ),
-            // R2652 — the five `access_control/*` keys, each driven off a value
-            // its own slice does not default to, and in the ALPHABETICAL order
-            // `HONOURED_CONFIG_KEYS` lists them: this table's rows are compared
-            // to that list as a SEQUENCE, so a row out of order reds here with
-            // the whole surface printed twice.
-            //
-            // `allow` because the resolved default is `deny`, and `enabled` is
-            // `true` because upstream's default is FALSE — both measured off a
-            // real zenohd. A row stating the default would report the key
-            // honoured while proving only that the reader parsed a scalar.
-            (
-                "access_control/default_permission",
-                r#"{ "access_control": { "default_permission": "allow" } }"#,
-            ),
-            (
-                "access_control/enabled",
-                r#"{ "access_control": { "enabled": true } }"#,
-            ),
-            (
-                "access_control/policies",
-                r#"{ "access_control": { "policies": [ { "rules": ["r1"],
-                     "subjects": ["s1"] } ] } }"#,
-            ),
-            (
-                "access_control/rules",
-                r#"{ "access_control": { "rules": [ { "id": "r1",
-                     "key_exprs": ["demo/**"], "messages": ["put"],
-                     "permission": "deny" } ] } }"#,
-            ),
-            (
-                "access_control/subjects",
-                r#"{ "access_control": { "subjects": [ { "id": "s1",
-                     "usernames": ["alice"] } ] } }"#,
-            ),
-            ("scouting/timeout", r#"{ "scouting": { "timeout": 2500 } }"#),
-            ("scouting/delay", r#"{ "scouting": { "delay": 1500 } }"#),
-            (
-                "open/return_conditions/connect_scouted",
-                r#"{ "open": { "return_conditions": { "connect_scouted": false } } }"#,
-            ),
-            (
-                "transport/multicast/qos/enabled",
-                r#"{ "transport": { "multicast": { "qos": { "enabled": true } } } }"#,
-            ),
-            (
-                "transport/multicast/max_sessions",
-                r#"{ "transport": { "multicast": { "max_sessions": 9 } } }"#,
-            ),
-            (
-                "transport/shared_memory/enabled",
-                r#"{ "transport": { "shared_memory": { "enabled": false } } }"#,
-            ),
-            (
-                "transport/link/tls/root_ca_certificate",
-                r#"{ "transport": { "link": { "tls": { "root_ca_certificate": "/etc/ca.pem" } } } }"#,
-            ),
-            (
-                "transport/link/tls/listen_certificate",
-                r#"{ "transport": { "link": { "tls": { "listen_certificate": "/etc/srv.pem" } } } }"#,
-            ),
-            (
-                "transport/link/tls/listen_private_key",
-                r#"{ "transport": { "link": { "tls": { "listen_private_key": "/etc/srv.key" } } } }"#,
-            ),
-            // The mutual-TLS half of the tls block and the whitelist of link protocols, each
-            // driven to a value that is not its default (`false`, `true`, absent, absent).
-            (
-                "transport/link/tls/connect_certificate",
-                r#"{ "transport": { "link": { "tls": { "connect_certificate": "/etc/cli.pem" } } } }"#,
-            ),
-            (
-                "transport/link/tls/connect_private_key",
-                r#"{ "transport": { "link": { "tls": { "connect_private_key": "/etc/cli.key" } } } }"#,
-            ),
-            (
-                "transport/link/tls/enable_mtls",
-                r#"{ "transport": { "link": { "tls": { "enable_mtls": true } } } }"#,
-            ),
-            (
-                "transport/link/tls/verify_name_on_connect",
-                r#"{ "transport": { "link": { "tls": { "verify_name_on_connect": false } } } }"#,
-            ),
-            // The expiry teardown, to `true`; upstream's default is `false`.
-            (
-                "transport/link/tls/close_link_on_expiration",
-                r#"{ "transport": { "link": { "tls": { "close_link_on_expiration": true } } } }"#,
-            ),
-            (
-                "transport/link/protocols",
-                r#"{ "transport": { "link": { "protocols": ["tls", "quic"] } } }"#,
-            ),
-            // R2593 — the four socket buffers, each to a size no kernel
-            // defaults to.
-            (
-                "transport/link/tcp/so_rcvbuf",
-                r#"{ "transport": { "link": { "tcp": { "so_rcvbuf": 4096 } } } }"#,
-            ),
-            (
-                "transport/link/tcp/so_sndbuf",
-                r#"{ "transport": { "link": { "tcp": { "so_sndbuf": 8192 } } } }"#,
-            ),
-            (
-                "transport/link/tls/so_rcvbuf",
-                r#"{ "transport": { "link": { "tls": { "so_rcvbuf": 4096 } } } }"#,
-            ),
-            (
-                "transport/link/tls/so_sndbuf",
-                r#"{ "transport": { "link": { "tls": { "so_sndbuf": 8192 } } } }"#,
-            ),
-            // The unixpipe FIFO mode, to 0o660 (decimal, upstream's spelling); absent is the
-            // default.
-            (
-                "transport/link/unixpipe/file_access_mask",
-                r#"{ "transport": { "link": { "unixpipe": { "file_access_mask": 432 } } } }"#,
-            ),
-            // R311y845 — WHERE the node looks. Each is driven to a value that
-            // is NOT the upstream default (`224.0.0.224:7446` / `auto` / `1`),
-            // so a reader that quietly kept the compiled-in group would fail
-            // here instead of reporting the key honoured.
-            (
-                "scouting/multicast/address",
-                r#"{ "scouting": { "multicast": { "address": "224.0.0.99:7999" } } }"#,
-            ),
-            (
-                "scouting/multicast/interface",
-                r#"{ "scouting": { "multicast": { "interface": "eth0" } } }"#,
-            ),
-            (
-                "scouting/multicast/ttl",
-                r#"{ "scouting": { "multicast": { "ttl": 4 } } }"#,
-            ),
-            // R311y846 — whether the node is FINDABLE. Driven to `false`, which
-            // is the non-default (upstream's is `true`), so a reader that
-            // hardcoded "always answer" fails here rather than reporting the key
-            // honoured while ignoring what it said.
-            (
-                "scouting/multicast/listen",
-                r#"{ "scouting": { "multicast": { "listen": false } } }"#,
-            ),
-            // R311y849 — the re-dial PACING. All three fields driven off
-            // zenoh's own `1000 / 4000 / 2`, and the factor given as `1.5` so it
-            // is a value `want_u64` could not have carried: a reader that read
-            // the factor as an integer would fail here rather than report the
-            // key honoured while rounding what the file said.
-            (
-                "connect/retry",
-                r#"{ "connect": { "retry": { "period_init_ms": 250,
-                                            "period_max_ms": 9000,
-                                            "period_increase_factor": 1.5 } } }"#,
-            ),
-            // R2141 (open-debt item 223) — the two keys that make the multicast
-            // plane DIAL. Each is driven off the default a document that says
-            // nothing resolves to for THIS reader's default mode (`peer`):
-            // `["router", "peer"]` and `Unique(Always)`.
-            //
-            // The matcher fixture is `["client"]` — a set the peer default does
-            // NOT contain in either direction, so a reader that ignored the list
-            // and installed the default fails here. The strategy fixture is the
-            // TARGET TABLE, which is the shape that could not be represented at
-            // all before this round: a reader that flattened it to one strategy
-            // would parse the document and store a value that answers every
-            // target alike.
-            (
-                "scouting/multicast/autoconnect",
-                r#"{ "scouting": { "multicast": { "autoconnect": ["client"] } } }"#,
-            ),
-            (
-                "scouting/multicast/autoconnect_strategy",
-                r#"{ "scouting": { "multicast": { "autoconnect_strategy":
-                     { "to_router": "always", "to_peer": "greater-zid" } } } }"#,
-            ),
-            // R2159 (open-debt item 229) — the connection-retry LIFECYCLE. Every
-            // fixture here is a NON-default for this reader's default mode
-            // (`peer`), which is what this gate requires of them and is also the
-            // whole of what item 229 was: the defaults were parity already.
-            //
-            // `true` against a peer's `false`. A reader that hardcoded either
-            // answer fails on one of the two `exit_on_failure` rows here.
-            (
-                "connect/exit_on_failure",
-                r#"{ "connect": { "exit_on_failure": true } }"#,
-            ),
-            // `5000` against a peer's `-1`, and deliberately a POSITIVE number
-            // rather than another negative: the three readings of this integer
-            // are `< 0`, `== 0` and `> 0`, and only the third produces a
-            // deadline a host can spend.
-            (
-                "connect/timeout_ms",
-                r#"{ "connect": { "timeout_ms": 5000 } }"#,
-            ),
-            // `false` against every mode's `true`, so the two `exit_on_failure`
-            // rows here push in OPPOSITE directions.
-            (
-                "listen/exit_on_failure",
-                r#"{ "listen": { "exit_on_failure": false } }"#,
-            ),
-            // The bind pacing, driven off zenoh's `1000 / 4000 / 2` on all
-            // three fields, with the factor given as `1.5` for `connect/retry`'s
-            // reason: an integer-only reader would round it and still report the
-            // key honoured.
-            (
-                "listen/retry",
-                r#"{ "listen": { "retry": { "period_init_ms": 250,
-                                           "period_max_ms": 9000,
-                                           "period_increase_factor": 1.5 } } }"#,
-            ),
-            (
-                "listen/timeout_ms",
-                r#"{ "listen": { "timeout_ms": 1500 } }"#,
-            ),
-            // R2063 (open-debt item 214) — the non-default value, because this
-            // gate requires the ingest to MOVE. A fixture naming the default
-            // would report the key honoured while proving only that the reader
-            // did not crash. R2896 (item 751): the default is now `peer-to-peer`,
-            // so the `routing/peer/mode` row names `linkstate`.
-            //
-            // R2788 — one storage in the storage manager's document, every leaf
-            // of which is one the partition calls honoured, so `ignored` stays
-            // empty; a leaf it did not would fail this row by name.
-            (
-                "plugins",
-                r#"{ "plugins": { "storage_manager": { "storages": { "demo":
-                     { "key_expr": "demo/**", "volume": "memory" } } } } }"#,
-            ),
-            // By-name lookup on; the library's default is off.
-            (
-                "plugins_loading/enabled",
-                r#"{ "plugins_loading": { "enabled": true } }"#,
-            ),
-            // §5.23 `adminspace-core` — a nested value with a number, so the
-            // leaves below the key are exercised and `ignored` must stay empty.
-            (
-                "metadata",
-                r#"{ "metadata": { "name": "strawberry", "floor": 3 } }"#,
-            ),
-            // Item 751 — a custom partition, because the shipped default is the
-            // `auto` preset and this gate requires the ingest to MOVE. In the
-            // table's order, which is `HONOURED_CONFIG_KEYS`'s.
-            (
-                "gateway/south",
-                r#"{ "gateway": { "south": [{ "filters": [{ "modes": ["peer"] }] }] } }"#,
-            ),
-            (
-                "plugins_loading/search_dirs",
-                r#"{ "plugins_loading": { "search_dirs": ["/opt/wz/plugins"] } }"#,
-            ),
-            (
-                "aggregation/subscribers",
-                r#"{ "aggregation": { "subscribers": ["demo/**"] } }"#,
-            ),
-            (
-                "aggregation/publishers",
-                r#"{ "aggregation": { "publishers": ["demo/**"] } }"#,
-            ),
-            (
-                "stats/filters",
-                r#"{ "stats": { "filters": [{ "key": "demo/**" }] } }"#,
-            ),
-            // R2230 (items 579 / 582) — this row MOVED to the tail of the table
-            // when the key left `HONOURED_CONFIG_KEYS` for
-            // `WZ_EXTENSION_HONOURED_KEYS`. It is still driven, and driven the
-            // same way: what the key MEANS to wz did not change, only whose
-            // surface it is on. Dropping the row instead would have retired the
-            // only proof that a honoured extension is genuinely read — which is
-            // the exact failure this whole test exists to prevent, reintroduced
-            // through the exemption list.
-            (
-                "routing/peer/mode",
-                r#"{ "routing": { "peer": { "mode": "linkstate" } } }"#,
-            ),
-        ];
+        let cases = HONOURED_KEY_PROBES;
         // The case list IS the table, so a key added to one and not the other
         // fails here rather than going unmeasured. R2230 widened the table to
         // both honoured lists in ONE expression, so an extension key cannot be

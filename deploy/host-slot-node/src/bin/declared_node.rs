@@ -993,7 +993,8 @@ fn run() -> i32 {
     // Every IPv4 interface; a dial to an IPv6 locator binds the unspecified IPv6 address.
     let every = core::net::IpAddr::V4(core::net::Ipv4Addr::UNSPECIFIED);
     #[cfg(not(feature = "tls"))]
-    let stack = Stack::new(every, &NODE.rx, &NODE.tx, PosixTcpDial).with_idle_wait_ms(IDLE_WAIT_MS);
+    let stack = Stack::new(every, &NODE.rx, &NODE.tx, PosixTcpDial::DEFAULT)
+        .with_idle_wait_ms(IDLE_WAIT_MS);
     #[cfg(feature = "tls")]
     let stack = tls::stack(every, &NODE.rx, &NODE.tx, &TLS_RINGS, channel_identity)
         .with_idle_wait_ms(IDLE_WAIT_MS);
@@ -1002,33 +1003,35 @@ fn run() -> i32 {
     #[cfg(feature = "listen")]
     let listen_at = core::net::SocketAddr::new(LISTEN_ADDR, LISTEN_PORT);
     #[cfg(all(feature = "listen", not(feature = "listen-tls")))]
-    let listening = match PosixTcpListener::bind(listen_at) {
-        Ok(listener) => Listening::<_, ACCEPTS>::new(stack.acceptor(listener)),
-        Err(why) => {
-            log_args(format_args!(
-                "wz: FAIL - cannot listen on {LISTEN}: {why:?}"
-            ));
-            return 3;
-        }
-    };
+    let listening =
+        match PosixTcpListener::bind(listen_at, wz_runtime_posix::SocketBuffers::DEFAULT) {
+            Ok(listener) => Listening::<_, ACCEPTS>::new(stack.acceptor(listener)),
+            Err(why) => {
+                log_args(format_args!(
+                    "wz: FAIL - cannot listen on {LISTEN}: {why:?}"
+                ));
+                return 3;
+            }
+        };
     // Over the secure channel, each connection is a handshake that proves the zid of the node
     // that opened it before its session is made.
     #[cfg(feature = "listen-tls")]
-    let listening = match PosixTcpListener::bind(listen_at) {
-        Ok(port) => match tls::listener(port, &TLS_RINGS, channel_identity) {
-            Ok(listener) => Listening::<_, ACCEPTS>::new(stack.tls_acceptor(listener)),
+    let listening =
+        match PosixTcpListener::bind(listen_at, wz_runtime_posix::SocketBuffers::DEFAULT) {
+            Ok(port) => match tls::listener(port, &TLS_RINGS, channel_identity) {
+                Ok(listener) => Listening::<_, ACCEPTS>::new(stack.tls_acceptor(listener)),
+                Err(why) => {
+                    log(why);
+                    return 3;
+                }
+            },
             Err(why) => {
-                log(why);
+                log_args(format_args!(
+                    "wz: FAIL - cannot listen on {LISTEN}: {why:?}"
+                ));
                 return 3;
             }
-        },
-        Err(why) => {
-            log_args(format_args!(
-                "wz: FAIL - cannot listen on {LISTEN}: {why:?}"
-            ));
-            return 3;
-        }
-    };
+        };
     #[cfg(not(feature = "listen"))]
     let listening = Listening::NONE;
     // The group is joined by the node's first round, and the line a lab waits for says when.

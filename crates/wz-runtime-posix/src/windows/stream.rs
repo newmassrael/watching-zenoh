@@ -33,8 +33,29 @@ use wz_session_core::transport_refusal::LinkOpenError;
 
 use super::{
     close, keep_from_children, last_error, name_of, open_socket, poll_readable, poll_writable,
-    set_flag, set_nonblocking, RawAddr, WindowsNetError,
+    set_flag, set_nonblocking, set_option, RawAddr, WindowsNetError,
 };
+use crate::{KernelBuffers, SocketBuffers, StreamBuffers};
+
+/// Give `socket` the buffers `buffers` asks for, before it connects or listens, as the POSIX
+/// half's socket is given them (`crate::stream`); a socket a listener accepts takes the
+/// listener's. A size Winsock refuses refuses the socket.
+fn give_buffers<B: StreamBuffers>(socket: ws::SOCKET, buffers: B) -> Result<(), WindowsNetError> {
+    if !B::ASKS {
+        return Ok(());
+    }
+    let buffers = buffers.asked();
+    for (option, bytes) in [
+        (ws::SO_SNDBUF, buffers.send),
+        (ws::SO_RCVBUF, buffers.receive),
+    ] {
+        if let Some(bytes) = bytes {
+            let value: i32 = SocketBuffers::option_value(bytes);
+            set_option(socket, ws::SOL_SOCKET, option, &value).map_err(WindowsNetError::Buffer)?;
+        }
+    }
+    Ok(())
+}
 
 /// One connected TCP socket on the host, of the family of the address it connected to.
 pub struct WindowsTcpSocket {
@@ -59,8 +80,9 @@ fn open_refused(error: WindowsNetError) -> LinkOpenError {
 }
 
 impl WindowsTcpSocket {
-    /// Connect to `to`, blocking until the connection is made or refused.
-    pub fn connect(to: SocketAddr) -> Result<Self, WindowsNetError> {
+    /// Connect to `to` over a socket given `buffers`, blocking until the connection is made or
+    /// refused.
+    pub fn connect<B: StreamBuffers>(to: SocketAddr, buffers: B) -> Result<Self, WindowsNetError> {
         let socket = open_socket(&to, ws::SOCK_STREAM, ws::IPPROTO_TCP)?;
         // Owned from here, so an early return closes it.
         let mut this = Self {
@@ -70,6 +92,7 @@ impl WindowsTcpSocket {
             posted: super::Standing::stream(socket),
         };
         set_flag(socket, ws::IPPROTO_TCP, ws::TCP_NODELAY).map_err(WindowsNetError::NoDelay)?;
+        give_buffers(socket, buffers)?;
         let peer = RawAddr::of(to);
         // SAFETY: `peer` is a live socket address of the length passed.
         if unsafe { ws::connect(socket, peer.as_ptr(), peer.size()) } != 0 {
@@ -83,11 +106,14 @@ impl WindowsTcpSocket {
 }
 
 impl WindowsTcpSocket {
-    /// Begin a connection to `to` and return without waiting for it: the socket is non-blocking
-    /// from here on, as a socket [`Self::connect`] made is once connected, and
-    /// [`StreamSocket::connected`] tells when the connection is made. A refusal Winsock knows at
-    /// once is the error here.
-    pub fn connect_started(to: SocketAddr) -> Result<Self, WindowsNetError> {
+    /// Begin a connection to `to` over a socket given `buffers` and return without waiting for
+    /// it: the socket is non-blocking from here on, as a socket [`Self::connect`] made is once
+    /// connected, and [`StreamSocket::connected`] tells when the connection is made. A refusal
+    /// Winsock knows at once is the error here.
+    pub fn connect_started<B: StreamBuffers>(
+        to: SocketAddr,
+        buffers: B,
+    ) -> Result<Self, WindowsNetError> {
         let socket = open_socket(&to, ws::SOCK_STREAM, ws::IPPROTO_TCP)?;
         // Owned from here, so an early return closes it.
         let this = Self {
@@ -97,6 +123,7 @@ impl WindowsTcpSocket {
             posted: super::Standing::stream(socket),
         };
         set_flag(socket, ws::IPPROTO_TCP, ws::TCP_NODELAY).map_err(WindowsNetError::NoDelay)?;
+        give_buffers(socket, buffers)?;
         set_nonblocking(socket, true).map_err(WindowsNetError::NonBlocking)?;
         let peer = RawAddr::of(to);
         // SAFETY: `peer` is a live socket address of the length passed.
@@ -159,19 +186,43 @@ impl WindowsTcpSocket {
 }
 
 /// The host's TCP connect as a stack's dial: the stream a `tcp/` link runs over is a plain
-/// connection.
+/// connection, and every socket it dials or listens on is given its buffers `B`: the system's
+/// own by default, or the [`SocketBuffers`] a document states.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct WindowsTcpDial;
+pub struct WindowsTcpDial<B = KernelBuffers> {
+    buffers: B,
+}
 
-impl StreamDial for WindowsTcpDial {
+impl WindowsTcpDial {
+    /// The dial whose sockets keep the system's own buffers.
+    pub const DEFAULT: Self = Self {
+        buffers: KernelBuffers,
+    };
+}
+
+impl WindowsTcpDial<SocketBuffers> {
+    /// The dial whose sockets, dialled or listening, are given `buffers`.
+    pub const fn with_buffers(buffers: SocketBuffers) -> Self {
+        Self { buffers }
+    }
+}
+
+impl<B: StreamBuffers> WindowsTcpDial<B> {
+    /// The buffers its sockets are given.
+    pub fn buffers(&self) -> SocketBuffers {
+        self.buffers.asked()
+    }
+}
+
+impl<B: StreamBuffers> StreamDial for WindowsTcpDial<B> {
     type Stream = WindowsTcpSocket;
 
     fn dial(&self, to: SocketAddr) -> Result<WindowsTcpSocket, LinkOpenError> {
-        WindowsTcpSocket::connect(to).map_err(open_refused)
+        WindowsTcpSocket::connect(to, self.buffers).map_err(open_refused)
     }
 
     fn dial_started(&self, to: SocketAddr) -> Result<WindowsTcpSocket, LinkOpenError> {
-        WindowsTcpSocket::connect_started(to).map_err(open_refused)
+        WindowsTcpSocket::connect_started(to, self.buffers).map_err(open_refused)
     }
 
     wz_runtime_coop::with_heap_link_seams! {
@@ -181,7 +232,7 @@ impl StreamDial for WindowsTcpDial {
             at: SocketAddr,
         ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = WindowsTcpSocket>>, LinkOpenError>
         {
-            WindowsTcpListener::bind(at)
+            WindowsTcpListener::bind(at, self.buffers)
                 .map(|listener| {
                     alloc::boxed::Box::new(listener)
                         as alloc::boxed::Box<dyn StreamListen<Stream = WindowsTcpSocket>>
@@ -211,9 +262,9 @@ impl WindowsTcpListener {
     /// takes them off in its next loop pass, so a handful covers clients arriving together.
     const BACKLOG: i32 = 8;
 
-    /// Listen on `at`, over a socket of its family (port 0: the system picks one, read back with
-    /// [`StreamListen::local`]).
-    pub fn bind(at: SocketAddr) -> Result<Self, WindowsNetError> {
+    /// Listen on `at`, over a socket of its family given `buffers`, which each connection it
+    /// accepts takes (port 0: the system picks one, read back with [`StreamListen::local`]).
+    pub fn bind<B: StreamBuffers>(at: SocketAddr, buffers: B) -> Result<Self, WindowsNetError> {
         let socket = open_socket(&at, ws::SOCK_STREAM, ws::IPPROTO_TCP)?;
         // Owned from here, so an early return closes it.
         let mut this = Self {
@@ -225,6 +276,7 @@ impl WindowsTcpListener {
         // answer.
         set_nonblocking(socket, true).map_err(WindowsNetError::NonBlocking)?;
         set_flag(socket, ws::SOL_SOCKET, ws::SO_REUSEADDR).map_err(WindowsNetError::ReuseAddr)?;
+        give_buffers(socket, buffers)?;
         let raw = RawAddr::of(at);
         // SAFETY: `raw` is a live socket address of the length passed.
         if unsafe { ws::bind(socket, raw.as_ptr(), raw.size()) } != 0 {
@@ -546,7 +598,8 @@ mod tests {
     fn pair() -> (WindowsTcpSocket, TcpStream) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
         let port = listener.local_addr().expect("its port").port();
-        let near = WindowsTcpSocket::connect(at(port)).expect("a connection");
+        let near =
+            WindowsTcpSocket::connect(at(port), SocketBuffers::DEFAULT).expect("a connection");
         let (far, _) = listener.accept().expect("the far end");
         (near, far)
     }
@@ -588,7 +641,7 @@ mod tests {
 
     /// A listener on a port the system picked, and that port.
     fn listening() -> (WindowsTcpListener, u16) {
-        let listener = WindowsTcpListener::bind(at(0)).expect("a listener");
+        let listener = WindowsTcpListener::bind(at(0), SocketBuffers::DEFAULT).expect("a listener");
         let local = listener.local();
         assert_eq!(local.ip(), LOOPBACK);
         assert_ne!(local.port(), 0, "the system's choice is read back");
@@ -618,13 +671,17 @@ mod tests {
     #[test]
     fn an_ipv6_connection_and_listener_name_their_ends_in_their_family() {
         let far = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).expect("an IPv6 listener");
-        let near = WindowsTcpSocket::connect(far.local_addr().unwrap()).expect("a connection");
+        let near = WindowsTcpSocket::connect(far.local_addr().unwrap(), SocketBuffers::DEFAULT)
+            .expect("a connection");
         let (_taken, from) = far.accept().expect("the far end");
         assert_eq!(ip_ends(&near).1, far.local_addr().unwrap());
         assert_eq!(ip_ends(&near).0, from);
 
-        let listener = WindowsTcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, 0)))
-            .expect("a listener");
+        let listener = WindowsTcpListener::bind(
+            SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
+            SocketBuffers::DEFAULT,
+        )
+        .expect("a listener");
         assert!(listener.local().is_ipv6());
         let dialler = TcpStream::connect(listener.local()).expect("a connection");
         let accepted = accepted(&listener);
@@ -692,7 +749,8 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
         let port = listener.local_addr().expect("its port").port();
-        let mut near = WindowsTcpSocket::connect_started(at(port)).expect("a connect begun");
+        let mut near = WindowsTcpSocket::connect_started(at(port), SocketBuffers::DEFAULT)
+            .expect("a connect begun");
         let until = Instant::now() + Duration::from_secs(5);
         while !near.connected().expect("the connect is not refused") {
             assert!(Instant::now() < until, "the connect was never made");
@@ -708,7 +766,7 @@ mod tests {
         assert_eq!(&got, b"made");
 
         let held = RefusingPort::hold();
-        match WindowsTcpSocket::connect_started(at(held.port)) {
+        match WindowsTcpSocket::connect_started(at(held.port), SocketBuffers::DEFAULT) {
             Err(WindowsNetError::Connect(e)) => assert_eq!(e, ws::WSAECONNREFUSED),
             Err(other) => panic!("a different error: {other:?}"),
             Ok(mut refused) => {
@@ -733,7 +791,7 @@ mod tests {
     #[test]
     fn a_connection_to_a_port_nobody_listens_on_is_refused() {
         let held = RefusingPort::hold();
-        match WindowsTcpSocket::connect(at(held.port)) {
+        match WindowsTcpSocket::connect(at(held.port), SocketBuffers::DEFAULT) {
             Err(WindowsNetError::Connect(e)) => assert_eq!(e, ws::WSAECONNREFUSED),
             Err(other) => panic!("a different error: {other:?}"),
             Ok(_) => panic!("nothing listens there"),
@@ -916,7 +974,8 @@ mod tests {
         drop(listener);
         drop(near);
         drop(far);
-        WindowsTcpListener::bind(at(port)).expect("the closed connections do not hold the port");
+        WindowsTcpListener::bind(at(port), SocketBuffers::DEFAULT)
+            .expect("the closed connections do not hold the port");
     }
 
     wz_runtime_coop::with_heap_link_seams! {

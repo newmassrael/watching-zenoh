@@ -416,6 +416,66 @@ macro_rules! posix_image_no_heap {
     };
 }
 
+/// The kernel buffers a stream socket is given before it connects or listens, as zenoh's `tcp/`
+/// and `tls/` links give theirs from `transport/link/{tcp,tls}/so_{sndbuf,rcvbuf}`
+/// (`io/zenoh-link-commons/src/tcp.rs` @ `socket.set_recv_buffer_size(size)?;`): `None` leaves
+/// the kernel's own. A connection a listener accepts takes the listener's, as both kernels copy a
+/// listening socket's buffers into each connection it hands over.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SocketBuffers {
+    /// `SO_SNDBUF`, in bytes.
+    pub send: Option<u32>,
+    /// `SO_RCVBUF`, in bytes.
+    pub receive: Option<u32>,
+}
+
+impl SocketBuffers {
+    /// No buffer asked for: the kernel's own.
+    pub const DEFAULT: Self = Self {
+        send: None,
+        receive: None,
+    };
+
+    /// `bytes` as the option's `int`. A size past it asks for the largest the option holds, which
+    /// the kernel holds to its own ceiling (`net.core.wmem_max`, `net.core.rmem_max`) as it holds
+    /// any size past that, so the socket is given what upstream's is for the same size.
+    pub(crate) fn option_value(bytes: u32) -> i32 {
+        i32::try_from(bytes).unwrap_or(i32::MAX)
+    }
+}
+
+/// What a stream socket is asked for of its kernel buffers before it connects or listens: the
+/// kernel's own, fixed when the build is made ([`KernelBuffers`]), or the sizes a document
+/// states ([`SocketBuffers`]). A dial of the kernel's own carries no sizes and its sockets ask
+/// for nothing, so an ABI whose sessions state none, as zenoh-pico's, pays for no asking.
+pub trait StreamBuffers: Copy {
+    /// Whether a socket asks for any buffer at all; `false` leaves the asking out of the build.
+    const ASKS: bool;
+
+    /// The sizes asked for.
+    fn asked(self) -> SocketBuffers;
+}
+
+/// The kernel's own buffers for every socket, chosen when the build is made.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KernelBuffers;
+
+impl StreamBuffers for KernelBuffers {
+    const ASKS: bool = false;
+
+    fn asked(self) -> SocketBuffers {
+        SocketBuffers::DEFAULT
+    }
+}
+
+impl StreamBuffers for SocketBuffers {
+    const ASKS: bool = true;
+
+    fn asked(self) -> SocketBuffers {
+        self
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

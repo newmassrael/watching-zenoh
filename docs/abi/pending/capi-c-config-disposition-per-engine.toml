@@ -1,0 +1,20 @@
+summary = '''
+wz_capi_c_config_disposition answers a key the reader honours for the engine the library's
+sessions run on: a key that engine drops, for a capability it does not carry, is
+WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED, and one it has nothing to shape with (a scouting key on an
+engine that does not scout) WZ_CAPI_C_CONFIG_NOT_IN_BUILD, where both were
+WZ_CAPI_C_CONFIG_HONOURED. wz_capi_c_config_honoured and wz_capi_c_config_honoured_count leave
+those keys out. On the tokio engine they are the socket buffers of the tcp/ and tls/ links and
+the mode of the unixpipe/ FIFOs; on the cooperative engine an interest's wait, a linkstate
+router's link weights, a linkstate peer and the plugins; on both, the close of a link whose peer's
+chain expires.
+'''
+change = "meaning"
+family = "capi-c"
+reason = '''
+The doors said HONOURED for keys the library's sessions leave undone, which the open of the same
+library already lists as ignored (wz_open_plan::open_plan::key_state): the door now gives the
+answer the open acts by. No signature, value or layout changes; the four answers keep their
+numbers.
+'''
+approved_by = "coordinator under owner delegation 2026-12-05 (the door answers for the engine the library runs on)"

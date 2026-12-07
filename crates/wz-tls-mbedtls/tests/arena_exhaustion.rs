@@ -44,7 +44,7 @@ fn a_handshake_the_arena_has_no_room_for_is_dropped_counted_and_names_a_code() {
     let identity: &'static Identity = Box::leak(Box::new(server.identity()));
 
     let dial = TlsDial::chain(
-        PosixTcpDial,
+        PosixTcpDial::DEFAULT,
         ChainTrust {
             identity: Some(identity),
             roots: None,

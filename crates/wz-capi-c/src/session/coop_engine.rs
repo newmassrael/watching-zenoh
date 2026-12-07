@@ -5,15 +5,16 @@
 //! the host's sockets, and its open.
 //!
 //! The config is read into the plan by the door the engines share (`super::plan_of`), for what
-//! this engine carries (`wz_capi_coop::open_plan::CoopBuild`), and made into the engine's config
+//! this engine carries (`Build`), and made into the engine's config
 //! by its factory (`PlannedOpen`) with the choices that are zenoh-c's. The session is opened on
 //! the host's sockets and clock, and its read task starts with the open, as zenoh-c's runtime
 //! drives a session from its open.
 
 use wz_capi_coop::arena::{ArenaRefused, HostPages};
+use wz_capi_coop::endpoint_tails::SocketSizes;
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::{ComposedLinks, CoopDrive, CoopEngine, LeaseBesideRead, LeaseTask, OpenError};
-use wz_open_plan::open_plan::{OpenPlan, OpenRefusal};
+use wz_open_plan::open_plan::{EngineBuild, EngineCarries, OpenPlan, OpenRefusal};
 #[cfg(feature = "scout")]
 use wz_open_plan::scouting_plan::ScoutingPlan;
 use wz_open_plan::session_defaults::SessionDefaults;
@@ -52,21 +53,22 @@ mod posix_host {
     /// The host's sockets as the engine makes its links of them: without its datagram links in a
     /// build that dials no `udp/`, which refuses such an endpoint by its scheme.
     #[cfg(feature = "link-udp")]
-    type Made = wz_runtime_posix::links::PosixLinks;
+    type Made<N> = wz_runtime_posix::links::PosixLinks<N, TcpDial>;
     #[cfg(not(feature = "link-udp"))]
-    type Made = wz_runtime_posix::links::PosixStreamLinks;
+    type Made<N> = wz_runtime_posix::links::PosixStreamLinks<N, TcpDial>;
     pub(super) type Clock = wz_runtime_posix::PosixClock;
     pub(super) type Entropy = wz_runtime_posix::PosixEntropy;
     /// The host's datagram socket a scout asks and listens on.
     #[cfg(any(feature = "scout", feature = "multicast-transport"))]
     pub(super) type Multicast = wz_runtime_posix::net::PosixUdpSocket;
     /// [`Made`], counted as the engine's sessions count the parts of a link.
-    #[cfg(feature = "link-udp")]
-    pub(super) type Counted = wz_runtime_posix::links::PosixLinks<wz_capi_coop::LinkCount>;
-    #[cfg(not(feature = "link-udp"))]
-    pub(super) type Counted = wz_runtime_posix::links::PosixStreamLinks<wz_capi_coop::LinkCount>;
-    /// The host's `tcp/` dial, which a `tls/` link's secure channel runs over too.
-    pub(super) type TcpDial = wz_runtime_posix::stream::PosixTcpDial;
+    pub(super) type Counted = Made<wz_capi_coop::LinkCount>;
+    /// The host's dial of a TCP stream, its sockets given the buffers it is made with.
+    pub(super) type HostDial =
+        wz_runtime_posix::stream::PosixTcpDial<wz_runtime_posix::SocketBuffers>;
+    /// The host's `tcp/` dial, which a `tls/` link's secure channel runs over too:
+    /// [`HostDial`] for every endpoint, made with the buffers each states of its own.
+    pub(super) type TcpDial = wz_capi_coop::endpoint_tails::EndpointDials<HostDial>;
     /// [`Counted`], joining the UDP multicast groups a session listens on where the build joins
     /// them (`multicast-transport`), under the session's two link policies, as the tokio engine's
     /// group sockets are; without it a listened group is refused at the open.
@@ -96,11 +98,11 @@ mod posix_host {
     pub(super) type SockStream = wz_runtime_posix::sock_stream::PosixSockStream;
 
     /// Links bound on every IPv4 interface of the host, counted as the engine's sessions count the
-    /// parts of a link, and joining the session's groups under `policy` where the build joins
-    /// them; a dial to an IPv6 locator binds the unspecified IPv6 address, so both families are
-    /// reached.
-    pub(super) fn links(policy: &wz_session_core::policy::SessionPolicy) -> Joined {
-        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial())
+    /// parts of a link, their `tcp/` streams dialled by `dial`, and joining the session's groups
+    /// under `policy` where the build joins them; a dial to an IPv6 locator binds the
+    /// unspecified IPv6 address, so both families are reached.
+    pub(super) fn links(policy: &wz_session_core::policy::SessionPolicy, dial: TcpDial) -> Joined {
+        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, dial)
             .counted_by::<wz_capi_coop::LinkCount>();
         #[cfg(feature = "multicast-transport")]
         let counted = counted
@@ -110,8 +112,12 @@ mod posix_host {
         counted
     }
 
-    pub(super) fn tcp_dial() -> TcpDial {
-        wz_runtime_posix::stream::PosixTcpDial
+    /// The host's dial of a TCP stream, its sockets given `sizes`.
+    pub(super) fn tcp_dial(sizes: wz_capi_coop::endpoint_tails::SocketSizes) -> HostDial {
+        HostDial::with_buffers(wz_runtime_posix::SocketBuffers {
+            send: sizes.send,
+            receive: sizes.receive,
+        })
     }
 
     /// `links`, and links over the host's Unix-domain stream sockets beside them, each listener
@@ -190,23 +196,21 @@ mod posix_host {
 mod windows_host {
     /// See the POSIX host's.
     #[cfg(feature = "link-udp")]
-    type Made = wz_runtime_posix::windows::links::WindowsLinks;
+    type Made<N> = wz_runtime_posix::windows::links::WindowsLinks<N, TcpDial>;
     #[cfg(not(feature = "link-udp"))]
-    type Made = wz_runtime_posix::windows::links::WindowsStreamLinks;
+    type Made<N> = wz_runtime_posix::windows::links::WindowsStreamLinks<N, TcpDial>;
     pub(super) type Clock = wz_runtime_posix::windows::WindowsClock;
     pub(super) type Entropy = wz_runtime_posix::windows::WindowsEntropy;
     /// See the POSIX host's.
     #[cfg(any(feature = "scout", feature = "multicast-transport"))]
     pub(super) type Multicast = wz_runtime_posix::windows::net::WindowsUdpSocket;
     /// See the POSIX host's.
-    #[cfg(feature = "link-udp")]
-    pub(super) type Counted =
-        wz_runtime_posix::windows::links::WindowsLinks<wz_capi_coop::LinkCount>;
-    #[cfg(not(feature = "link-udp"))]
-    pub(super) type Counted =
-        wz_runtime_posix::windows::links::WindowsStreamLinks<wz_capi_coop::LinkCount>;
-    /// Winsock's `tcp/` dial, which a `tls/` link's secure channel runs over too.
-    pub(super) type TcpDial = wz_runtime_posix::windows::stream::WindowsTcpDial;
+    pub(super) type Counted = Made<wz_capi_coop::LinkCount>;
+    /// Winsock's dial of a TCP stream, its sockets given the buffers it is made with.
+    pub(super) type HostDial =
+        wz_runtime_posix::windows::stream::WindowsTcpDial<wz_runtime_posix::SocketBuffers>;
+    /// See the POSIX host's.
+    pub(super) type TcpDial = wz_capi_coop::endpoint_tails::EndpointDials<HostDial>;
     /// See the POSIX host's.
     #[cfg(feature = "multicast-transport")]
     pub(super) type Joined = <Counted as wz_capi_coop::ComposedLinks>::WithGroups<
@@ -216,11 +220,11 @@ mod windows_host {
     pub(super) type Joined = Counted;
 
     /// Links bound on every IPv4 interface of the host, counted as the engine's sessions count the
-    /// parts of a link, and joining the session's groups under `policy` where the build joins
-    /// them; a dial to an IPv6 locator binds the unspecified IPv6 address, so both families are
-    /// reached.
-    pub(super) fn links(policy: &wz_session_core::policy::SessionPolicy) -> Joined {
-        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial())
+    /// parts of a link, their `tcp/` streams dialled by `dial`, and joining the session's groups
+    /// under `policy` where the build joins them; a dial to an IPv6 locator binds the
+    /// unspecified IPv6 address, so both families are reached.
+    pub(super) fn links(policy: &wz_session_core::policy::SessionPolicy, dial: TcpDial) -> Joined {
+        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, dial)
             .counted_by::<wz_capi_coop::LinkCount>();
         #[cfg(feature = "multicast-transport")]
         let counted = counted
@@ -230,8 +234,12 @@ mod windows_host {
         counted
     }
 
-    pub(super) fn tcp_dial() -> TcpDial {
-        wz_runtime_posix::windows::stream::WindowsTcpDial
+    /// See the POSIX host's.
+    pub(super) fn tcp_dial(sizes: wz_capi_coop::endpoint_tails::SocketSizes) -> HostDial {
+        HostDial::with_buffers(wz_runtime_posix::SocketBuffers {
+            send: sizes.send,
+            receive: sizes.receive,
+        })
     }
 
     /// The links `S` with WebSocket links over Winsock's TCP beside them, which `ws/` locators
@@ -283,8 +291,32 @@ mod windows_host {
     }
 }
 
-/// This engine, as a plan is read for it.
-pub(crate) type Build = CoopBuild;
+/// This engine, as a plan is read for it: [`CoopBuild`]'s carriage, with links that read the
+/// certificate material where each is made, from what the plan kept unread (`open_planned`),
+/// where the build has a `tls/` or a `quic/` link, as zenoh-c's links read it.
+pub(crate) enum Build {}
+
+impl EngineBuild for Build {
+    const CARRIES: EngineCarries = EngineCarries {
+        tls_at_link: cfg!(any(feature = "transport_tls", feature = "transport_quic")),
+        ..CoopBuild::CARRIES
+    };
+}
+
+/// The secure listeners this build's links carry, which the material read at the link
+/// (`wz_capi_coop::secure_material::material_of`) reads a listener's half for.
+#[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+const CARRIED_SECURE: &[wz_capi_coop::secure_material::Secure] =
+    if cfg!(all(feature = "transport_tls", feature = "transport_quic")) {
+        &[
+            wz_capi_coop::secure_material::Secure::Tls,
+            wz_capi_coop::secure_material::Secure::Quic,
+        ]
+    } else if cfg!(feature = "transport_tls") {
+        &[wz_capi_coop::secure_material::Secure::Tls]
+    } else {
+        &[wz_capi_coop::secure_material::Secure::Quic]
+    };
 
 /// What this ABI's session applies itself of the keys only a session applies, for
 /// [`wz_open_plan::open_plan::session_key_state`]: the QoS `qos/publication` gives its
@@ -614,6 +646,13 @@ impl SessionHandle {
         &self.defaults
     }
 
+    /// How long a query whose call states no timeout waits, in milliseconds: the
+    /// `queries_default_timeout` the open compiled from the configuration.
+    #[cfg(any(feature = "query", feature = "liveliness-get"))]
+    pub(crate) fn queries_default_timeout_ms(&self) -> u32 {
+        self.defaults.query_timeout_ms()
+    }
+
     /// The limits the session runs under, as its open resolved them, as the tokio engine's session
     /// answers them: an offloaded subscriber's lane is held to them.
     #[cfg(feature = "rx-callback-offload")]
@@ -728,7 +767,7 @@ mod lookup {
     use wz_session_core::scouting_host::ScoutedHello;
 
     use super::{
-        open_planned, plan_of, CoopBuild, LeaseBesideRead, NotOpened, SessionHandle, ShmClients,
+        open_planned, plan_of, Build, LeaseBesideRead, NotOpened, SessionHandle, ShmClients,
     };
     use crate::config::ConfigState;
 
@@ -774,7 +813,7 @@ mod lookup {
         if hello.locators.is_empty() {
             return None;
         }
-        let mut plan = plan_of::<CoopBuild>(cfg).ok()?;
+        let mut plan = plan_of::<Build>(cfg).ok()?;
         plan.connect = hello.locators.clone();
         let session = open_planned(plan, super::ConfigKeeps::of(cfg), shm_clients, lease).ok()?;
         // zenoh opens to a scouted node expecting its zid, and closes a link another node
@@ -866,6 +905,11 @@ enum NotOpened {
     Planned(PlanNotOpened),
     /// The engine refused the open.
     Engine(OpenError),
+    /// A secure listener whose half of the material read at the link cannot be made, which
+    /// zenoh-c's listener is not added for. The ABI answers a code alone, so the words upstream
+    /// says it in (`wz_capi_coop::secure_material::MaterialRefused`) are not kept.
+    #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+    SecureListener,
     /// The session's read task did not start.
     ReadTask,
     /// A client's lookup found no node it could open a session to within `scouting/timeout`.
@@ -906,11 +950,13 @@ impl NotOpened {
             }
             // A capability the document asks of the links and this build does not carry is a
             // setting the open cannot honour, refused before anything is dialled, as is one the
-            // node asks of the router that it does not carry yet, as the tokio node refuses it.
+            // node asks of the router that it does not carry yet, as the tokio node refuses it,
+            // and a key of an endpoint's config its links would drop.
             Self::Planned(
                 PlanNotOpened::Arena(_)
                 | PlanNotOpened::NotInBuild(_)
-                | PlanNotOpened::NotOnNode(_),
+                | PlanNotOpened::NotOnNode(_)
+                | PlanNotOpened::EndpointKey(_),
             ) => Z_EINVAL,
             Self::Engine(
                 OpenError::NoEndpoint
@@ -926,6 +972,10 @@ impl NotOpened {
             | Self::ReadTask
             | Self::LeaseTask
             | Self::Aggregation => Z_ENETWORK,
+            // A listener that could not be added is a port not opened, as zenoh-c's open answers
+            // a listener its link refused (`src/session.rs` @ `result::Z_ENETWORK`).
+            #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+            Self::SecureListener => Z_ENETWORK,
             // A session with no room for the admin space's queryable is one the host did not
             // give what it runs on.
             #[cfg(feature = "queryable")]
@@ -1073,7 +1123,7 @@ fn open_keeping(
     shm_clients: ShmClients,
     lease: Option<LeaseBesideRead>,
 ) -> Result<SessionHandle, NotOpened> {
-    let plan = plan_of::<CoopBuild>(&cfg).map_err(NotOpened::Read)?;
+    let plan = plan_of::<Build>(&cfg).map_err(NotOpened::Read)?;
     plan.admit_process_limits().map_err(NotOpened::Read)?;
     #[cfg(feature = "scout")]
     if let Some(scouting) = lookup_of(&plan) {
@@ -1263,6 +1313,21 @@ impl ConfigKeeps {
     }
 }
 
+/// The host's dial of the streams of `scheme`'s links, its sockets given the sizes `kind` states
+/// for the scheme, and for each endpoint of the scheme `plan` dials or listens on that states
+/// sizes of its own, those laid over them, as upstream's link lays an endpoint's keys over its
+/// kind's (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @ `ps.push((TCP_SO_RCV_BUF, &rx_buffer_size));`).
+fn stream_dial(plan: &OpenPlan, scheme: &str, kind: SocketSizes) -> host::TcpDial {
+    wz_capi_coop::endpoint_tails::EndpointDials::of(
+        host::tcp_dial(kind),
+        scheme,
+        kind,
+        &plan.connect,
+        &plan.listen,
+        host::tcp_dial,
+    )
+}
+
 /// Open the session `plan` states over the host, with what `keeps` kept of its config, reading
 /// shared memory through `shm_clients` and its keep-alives sent where `lease` says.
 fn open_planned(
@@ -1273,11 +1338,15 @@ fn open_planned(
 ) -> Result<SessionHandle, NotOpened> {
     // The certificate material the plan read, which makes the `tls/` links' channel once the
     // session's clock is made, and the `quic/` links' TLS; the engine's factory has no use for it.
+    // Under the `tls-material-at-link` policy the files the open could not read are kept unread,
+    // for the link made of each to fail as zenoh-c's does where it reads the file.
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-    let (plan, tls) = {
+    let (plan, tls, unread, at_link) = {
         let mut plan = plan;
         let tls = core::mem::take(&mut plan.tls);
-        (plan, tls)
+        let unread = core::mem::take(&mut plan.tls_unread);
+        let at_link = plan.session_policy.tls_material_at_link();
+        (plan, tls, unread, at_link)
     };
     let ConfigKeeps {
         #[cfg(feature = "time-base")]
@@ -1318,6 +1387,46 @@ fn open_planned(
     };
     #[cfg(feature = "peer")]
     let scouting = scouted::ScoutedPlan::of(&plan);
+    // The mode the document states for the FIFOs of every `unixpipe/` link, which the links are
+    // made with below once the plan is the open's.
+    #[cfg(all(feature = "transport_unixpipe", unix))]
+    let unixpipe_file_mask = plan.unixpipe_file_mask;
+    // The kernel buffers the document states for the sockets of each kind of IP stream link, and
+    // those an endpoint states of its own, which the `tcp/` dial and the dial under the `tls/`
+    // channel are made with below.
+    let buffers = plan.link_socket_buffers;
+    let tcp_dial = stream_dial(
+        &plan,
+        "tcp",
+        SocketSizes {
+            send: buffers.tcp_so_sndbuf,
+            receive: buffers.tcp_so_rcvbuf,
+        },
+    );
+    #[cfg(feature = "transport_tls")]
+    let tls_dial = stream_dial(
+        &plan,
+        "tls",
+        SocketSizes {
+            send: buffers.tls_so_sndbuf,
+            receive: buffers.tls_so_rcvbuf,
+        },
+    );
+    // Read at the link, the material is what the links take of it: a dial whose files could not
+    // be read is left unmade and refused as it is made, as zenoh-c's dial fails alone
+    // (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
+    // `let client_config = TlsClientConfig::new(&epconf)`), and a listener's half that cannot
+    // be made refuses the open before anything is bound, as zenoh-c's listener is not added and
+    // its open fails (`let tls_server_config = TlsServerConfig::new(&epconf)`).
+    #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+    let material = if at_link {
+        Some(
+            wz_capi_coop::secure_material::material_of(&tls, &unread, &plan.listen, CARRIED_SECURE)
+                .map_err(|_| NotOpened::SecureListener)?,
+        )
+    } else {
+        None
+    };
     let PlannedOpen {
         config,
         policy,
@@ -1372,7 +1481,7 @@ fn open_planned(
     let opened_policy = policy;
     #[cfg(feature = "peer")]
     let scouting_policy = policy;
-    let links = host::links(&policy);
+    let links = host::links(&policy, tcp_dial);
     // The `tls/` links' secure channel over the host's streams, for the dial and the listen. A
     // material that cannot make one (a key that is not a key, roots that hold no certificate)
     // refuses the open as material that cannot be read does, and never degrades to a session
@@ -1380,12 +1489,21 @@ fn open_planned(
     // timeout, on its clock.
     #[cfg(feature = "transport_tls")]
     let links = links.with_tls(
-        wz_capi_coop::tls::HostTls::from_config(
-            host::tcp_dial(),
-            &tls,
-            config.timeouts.accepting_inactivity_ms,
-            &clock,
-        )
+        match &material {
+            Some(material) => wz_capi_coop::tls::HostTls::from_config_at_link(
+                tls_dial,
+                &material.tls,
+                config.timeouts.accepting_inactivity_ms,
+                &clock,
+                material.dials,
+            ),
+            None => wz_capi_coop::tls::HostTls::from_config(
+                tls_dial,
+                &tls,
+                config.timeouts.accepting_inactivity_ms,
+                &clock,
+            ),
+        }
         .map_err(|_| NotOpened::Read(OpenRefusal::TlsMaterial))?,
     );
     // Every link the session reads is the one type the host's links are, a line, a FIFO pair or a
@@ -1426,9 +1544,12 @@ fn open_planned(
     #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
     let links: FamLinks = host::with_vsock(links).waited_by_owner();
     // The host's named FIFOs are links beside those, waited for the same way: a `unixpipe/`
-    // locator is dialled and listened on over them.
+    // locator is dialled and listened on over them, its FIFOs made with the document's mode where
+    // the locator states none.
     #[cfg(all(feature = "transport_unixpipe", unix))]
-    let links: PipeLinks = wz_capi_coop::host_unixpipe::with_unixpipe(links).waited_by_owner();
+    let links: PipeLinks = wz_capi_coop::host_unixpipe::with_unixpipe(links)
+        .with_file_mask(unixpipe_file_mask)
+        .waited_by_owner();
     // The host's QUIC connections are links beside those, over its UDP sockets and waited for the
     // same way, under the TLS the config's material makes for its `tls/` links too, as zenoh
     // feeds one block to both: material that cannot make it refuses the open as a `tls/` link's
@@ -1436,8 +1557,11 @@ fn open_planned(
     #[cfg(feature = "transport_quic")]
     let links: Links = host::with_quic(
         links,
-        wz_capi_coop::quic::quic_tls(&tls)
-            .map_err(|_| NotOpened::Read(OpenRefusal::TlsMaterial))?,
+        match &material {
+            Some(material) => wz_capi_coop::quic::quic_tls_at_link(&material.tls, material.dials),
+            None => wz_capi_coop::quic::quic_tls(&tls),
+        }
+        .map_err(|_| NotOpened::Read(OpenRefusal::TlsMaterial))?,
     )
     .waited_by_owner();
     // The arena in the system's fresh pages: reserved whole here, its bounds and its address space,
@@ -1532,6 +1656,37 @@ mod tests {
         Box::new(cfg)
     }
 
+    /// A session holds the `queries_default_timeout` its configuration states, which a query
+    /// whose call states none waits, and upstream's ten seconds where it states none (the
+    /// CONTROL). Turned red by an open that leaves the key out of the session's defaults.
+    #[cfg(all(feature = "peer", feature = "query"))]
+    #[test]
+    fn a_session_holds_the_query_timeout_its_configuration_states() {
+        let alone = |extra: &[(&str, &str)]| {
+            let mut entries = vec![
+                ("mode", "\"peer\""),
+                ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
+                ("scouting/multicast/enabled", "false"),
+            ];
+            entries.extend_from_slice(extra);
+            open_config(stating(&entries), NO_SHM_CLIENTS).expect("a listening peer opens")
+        };
+        let unstated = alone(&[]);
+        assert_eq!(unstated.queries_default_timeout_ms(), 10_000, "CONTROL");
+        let stated = alone(&[("queries_default_timeout", "1234")]);
+        assert_eq!(stated.queries_default_timeout_ms(), 1234);
+        let opts = crate::get::with_session_timeout(
+            wz_session_core::query_options::QueryOptions::default(),
+            stated.queries_default_timeout_ms(),
+        );
+        assert_eq!(
+            opts.timeout_ms,
+            wz_session_core::query_options::QueryOptions::default()
+                .with_timeout_ms(1234)
+                .timeout_ms
+        );
+    }
+
     /// A port of the loopback nobody listens on: bound, read and let go.
     fn refused_port() -> u16 {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
@@ -1592,8 +1747,8 @@ mod tests {
                 ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
             ])
         };
-        if CoopBuild::CARRIES.peer {
-            let read = plan_of::<CoopBuild>(&peer()).err();
+        if Build::CARRIES.peer {
+            let read = plan_of::<Build>(&peer()).err();
             assert_eq!(read, None, "a peer of a build that listens is read");
         } else {
             let refused = open_config(peer(), NO_SHM_CLIENTS).err();
@@ -1625,7 +1780,7 @@ mod tests {
     #[test]
     fn only_a_client_with_nothing_to_dial_looks_for_a_node() {
         let planned = |entries: &[(&str, &str)]| {
-            plan_of::<CoopBuild>(&stating(entries)).expect("the document plans")
+            plan_of::<Build>(&stating(entries)).expect("the document plans")
         };
         assert!(lookup_of(&planned(&[("mode", "\"client\"")])).is_some());
         assert!(lookup_of(&planned(&[
@@ -1638,7 +1793,7 @@ mod tests {
             ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
         ]))
         .is_none());
-        assert!(plan_of::<CoopBuild>(&stating(&[
+        assert!(plan_of::<Build>(&stating(&[
             ("mode", "\"client\""),
             ("scouting/multicast/enabled", "false"),
         ]))
@@ -2060,6 +2215,10 @@ mod tests {
                 }
             ))
             .code(),
+            Z_EINVAL
+        );
+        assert_eq!(
+            NotOpened::Planned(PlanNotOpened::EndpointKey("iface")).code(),
             Z_EINVAL
         );
     }
@@ -9034,6 +9193,109 @@ mod tests {
         assert_eq!(refused.map(|refused| refused.code()), Some(Z_EINVAL));
     }
 
+    /// Read at the link, as zenoh-c's open reads it, a dial whose roots file is not there is
+    /// refused as it is made and nothing else: a client of it is refused as one that reached no
+    /// node, as zenoh-c's client is when its only endpoint fails, and a peer of it opens, as
+    /// zenoh-c's peer does; a client of the listener's own roots opens first (the CONTROL).
+    /// Turned red by the roots file read at the open (`Build::CARRIES.tls_at_link` off, or the
+    /// zenoh-c original's `tls-material-at-link` off), which refuses both as unreadable material.
+    #[cfg(feature = "transport_tls")]
+    #[test]
+    fn a_dial_whose_roots_file_is_not_there_is_refused_alone() {
+        use crate::abi::z_moved_session_t;
+
+        let (cert, key) = wz_runtime_tokio_test_support::localhost_cert_key_pem();
+        let (cert, key) = (file_of(&cert), file_of(&key));
+        let gone = tempfile::tempdir().expect("a temp dir");
+        let no_roots = format!(
+            "{:?}",
+            gone.path()
+                .join("no-such-roots.pem")
+                .to_str()
+                .expect("a UTF-8 path")
+        );
+        let port = wz_runtime_tokio_test_support::free_port();
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = tls_listener(port, &cert, &key);
+            assert_eq!(code, Z_OK, "the peer listens on tls/");
+            let (code, mut trusting) = tls_client(port, &cert);
+            assert_eq!(
+                code, Z_OK,
+                "CONTROL: a client of the listener's roots opens"
+            );
+            z_session_drop((&mut trusting as *mut z_owned_session_t).cast::<z_moved_session_t>());
+
+            let endpoint = format!("[\"tls/localhost:{port}\"]");
+            let (code, refused) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint.clone()),
+                ("transport/link/tls/root_ca_certificate", no_roots.clone()),
+            ]);
+            assert_eq!(code, Z_ENETWORK, "the client's one dial is refused");
+            assert!(!crate::session::z_internal_session_check(&refused));
+
+            let (code, mut unrooted) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("scouting/multicast/enabled", "false".to_owned()),
+                ("connect/endpoints", endpoint),
+                ("transport/link/tls/root_ca_certificate", no_roots),
+            ]);
+            assert_eq!(code, Z_OK, "a peer whose roots file is not there opens");
+            z_session_drop((&mut unrooted as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// Read at the link, a `tls/` listener whose key file is not there refuses the open before
+    /// anything is bound, as a listener zenoh-c's link would not add, with zenoh-c's code for a
+    /// port not opened; the same listener of the whole material opens (the CONTROL).
+    /// Turned red by the key file read at the open, which refuses it as unreadable material
+    /// (`OpenRefusal::TlsMaterial`, `Z_EINVAL`).
+    #[cfg(feature = "transport_tls")]
+    #[test]
+    fn a_tls_listener_whose_key_file_is_not_there_refuses_the_open_as_a_port() {
+        use crate::abi::z_moved_session_t;
+
+        let (cert, key) = wz_runtime_tokio_test_support::localhost_cert_key_pem();
+        let (cert, key) = (file_of(&cert), file_of(&key));
+        let port = wz_runtime_tokio_test_support::free_port();
+        // SAFETY: the handle is a local of the test's, dropped by move.
+        unsafe {
+            let (code, mut whole) = tls_listener(port, &cert, &key);
+            assert_eq!(
+                code, Z_OK,
+                "CONTROL: the listener of the whole material opens"
+            );
+            z_session_drop((&mut whole as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+        let gone = tempfile::tempdir().expect("a temp dir");
+        let no_key = format!(
+            "{:?}",
+            gone.path()
+                .join("no-such-key.pem")
+                .to_str()
+                .expect("a UTF-8 path")
+        );
+        let listen = format!("[\"tls/127.0.0.1:{port}\"]");
+        let cert_path = path_value(&cert);
+        let refused = open_config(
+            stating(&[
+                ("mode", "\"peer\""),
+                ("listen/endpoints", listen.as_str()),
+                ("transport/link/tls/listen_certificate", cert_path.as_str()),
+                ("transport/link/tls/listen_private_key", no_key.as_str()),
+            ]),
+            NO_SHM_CLIENTS,
+        )
+        .err();
+        assert!(
+            matches!(refused, Some(NotOpened::SecureListener)),
+            "{refused:?}"
+        );
+        assert_eq!(refused.map(|refused| refused.code()), Some(Z_ENETWORK));
+    }
+
     /// A build without `transport_tls` and `transport_quic` has no reader of the
     /// `transport/link/tls` keys: a peer told to listen on `tls/` with the certificate and key
     /// that open it in a build with the feature is refused by those keys, a setting the open cannot
@@ -9580,6 +9842,17 @@ mod tests {
         }
     }
 
+    /// The umask of this process, which every `mkfifo` clears from the mode it is asked for.
+    #[cfg(all(feature = "transport_unixpipe", target_os = "linux"))]
+    fn process_umask() -> u32 {
+        let status = std::fs::read_to_string("/proc/self/status").expect("the process's status");
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("Umask:"))
+            .map(|mask| u32::from_str_radix(mask.trim(), 8).expect("an octal umask"))
+            .expect("the kernel states the umask")
+    }
+
     /// A listener's request FIFO is its owner's alone unless the locator states a mode, and a
     /// stated `file_mask=511` (upstream's `0o777`) is the mode it is made with, both less the
     /// process's umask as every `mkfifo` is. Turned red by a default wider than the owner's, or a
@@ -9590,12 +9863,7 @@ mod tests {
         use crate::abi::z_moved_session_t;
         use std::os::unix::fs::PermissionsExt;
 
-        let status = std::fs::read_to_string("/proc/self/status").expect("the process's status");
-        let umask = status
-            .lines()
-            .find_map(|line| line.strip_prefix("Umask:"))
-            .map(|mask| u32::from_str_radix(mask.trim(), 8).expect("an octal umask"))
-            .expect("the kernel states the umask");
+        let umask = process_umask();
         for (suffix, mode) in [("", 0o600), ("#file_mask=511", 0o777)] {
             let base = pipe_base();
             // SAFETY: the session is a local of the test's, dropped by move.
@@ -9612,6 +9880,54 @@ mod tests {
                     .mode()
                     & 0o777;
                 assert_eq!(made, mode & !umask, "the request FIFO of {suffix:?}");
+                z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            }
+        }
+    }
+
+    /// A listener's request FIFO takes the mode the document states for every `unixpipe/` link
+    /// (`transport/link/unixpipe/file_access_mask`) where its locator states none, and the
+    /// locator's own over it; owner only where neither states one (the CONTROL). Each is less the
+    /// process's umask. Turned red by links made without the plan's mode (`open_planned`'s
+    /// `with_file_mask`), or by the document's mode laid over the locator's.
+    #[cfg(all(feature = "transport_unixpipe", target_os = "linux"))]
+    #[test]
+    fn a_unixpipe_listeners_fifo_takes_the_documents_mode() {
+        use crate::abi::z_moved_session_t;
+        use std::os::unix::fs::PermissionsExt;
+
+        let umask = process_umask();
+        let cases = [
+            (None, "", 0o600),
+            (Some("416"), "", 0o640),
+            (Some("416"), "#file_mask=511", 0o777),
+        ];
+        for (stated, suffix, mode) in cases {
+            let base = pipe_base();
+            let mut entries = vec![
+                ("mode", "\"peer\"".to_owned()),
+                ("listen/endpoints", format!("[\"unixpipe/{base}{suffix}\"]")),
+            ];
+            if let Some(mask) = stated {
+                entries.push(("transport/link/unixpipe/file_access_mask", mask.to_owned()));
+            }
+            // SAFETY: the session is a local of the test's, dropped by move.
+            unsafe {
+                let (code, mut peer) = open_stating(&entries);
+                assert_eq!(
+                    code, Z_OK,
+                    "the peer listens under {stated:?} and {suffix:?}"
+                );
+                let made = std::fs::metadata(format!("{base}_uplink"))
+                    .expect("the request FIFO is there")
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(
+                    made,
+                    mode & !umask,
+                    "the document's {stated:?} and {suffix:?}"
+                );
                 z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
             }
         }

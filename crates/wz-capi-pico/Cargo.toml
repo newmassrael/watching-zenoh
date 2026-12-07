@@ -1293,7 +1293,12 @@ transport-link-unixpipe = ["wz-capi-coop?/unixpipe-host"]
 # opt-in that says the library is a `std` one, and refused by name without it (`src/lib.rs`); a
 # Zephyr image is refused it by name too. Without it a `quic/` endpoint is a scheme the build has
 # no link for.
-transport-link-quic = ["dep:wz-tls-pem", "wz-capi-coop?/quic"]
+transport-link-quic = [
+    "dep:wz-tls-pem",
+    "wz-capi-coop?/quic",
+    "tls-material-at-link",
+    "tls-empty-roots-refused",
+]
 # The cooperative library on a host as a library with `std`: its allocator, panic handler and C
 # runtime are `std`'s (`c_library_runtime!` names none), so a link whose code links `std`
 # (`transport-link-quic`) can be built into it. The library a release ships has no `std`
@@ -1315,7 +1320,12 @@ transport-link-tls = ["dep:wz-tls-pem", "wz-capi-coop?/tls-rustls", "link-tls"]
 # switch maps to (`deploy/wz-config.toml`). It carries no code: a secure channel provides the link
 # and turns it on, `tls-mbedtls` (Mbed TLS) or `transport-link-tls` (rustls),
 # and a build that names it with neither is refused (`src/lib.rs`).
-link-tls = []
+link-tls = ["tls-material-at-link", "tls-empty-roots-refused"]
+# The session's policies of the same names over the certificate material of the `tls/` and
+# `quic/` links, which a TLS link provides (`deploy/wz-config.toml`): each puts `on` in its
+# policy's domain, so a build with no TLS link has neither policy's row.
+tls-material-at-link = ["wz-session-core/carries-tls-material-at-link"]
+tls-empty-roots-refused = ["wz-session-core/carries-tls-empty-roots-refused"]
 # The `tls/` link on the COOPERATIVE engine (step T4 of L6, docs/capi-pico-on-coop-engine.md): the
 # same twelve `Z_CONFIG_TLS_*` keys as `transport-link-tls`, resolved once to PEM bytes, run over
 # the Mbed TLS channel the cooperative engine's stack is given (`wz-capi-coop`'s `tls::HostTls`),

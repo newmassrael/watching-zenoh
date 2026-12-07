@@ -1339,6 +1339,14 @@ pub(crate) fn read_open<'cfg>(
     let tls =
         crate::tls_config::resolve_session_tls(cfg, &open).map_err(OpenRefused::TlsMaterial)?;
     let policy = resolve_open(cfg, stated).map_err(OpenRefused::Resolution)?;
+    // Whether a dial refuses roots that hold no certificate is the session's policy, on in
+    // zenoh-pico's own reading.
+    #[cfg(any(
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "transport-link-quic"
+    ))]
+    let tls = tls.refusing_empty_roots(policy.tls_empty_roots_refused());
     // A table that gives entities their sets, lent or stated by the document, asks for the
     // policy that lets an entity have one.
     #[cfg(feature = "entity-link-table")]
@@ -4173,6 +4181,8 @@ fn coop_node_clock_ask(policy: &SessionPolicy) -> Option<wz_capi_coop::NodeClock
         limits: wz_node_time::node_clock::NodeClockLimits::BUILD,
         // pico's config states no bound: the build's, which `UHLC_MAX_DELTA_MS` may move.
         max_delta_ms: None,
+        // pico's config has no such key: upstream's default, which stamps such a Put again.
+        drop_future_timestamp: false,
     })
 }
 

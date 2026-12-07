@@ -40,10 +40,24 @@ impl EngineBuild for TokioEngine {
         namespace: cfg!(feature = "routing-namespace"),
         multicast_compression: cfg!(feature = "transport_compression"),
         tls: cfg!(any(feature = "transport_tls", feature = "transport_quic")),
+        // The runtime's TLS configs are made of the material at the open.
+        tls_at_link: false,
         auth_usrpwd: cfg!(feature = "auth_usrpwd"),
         auth_pubkey: cfg!(feature = "auth_pubkey"),
         interceptors: cfg!(feature = "interceptors"),
         shared_memory: cfg!(feature = "transport-shm"),
+        // The runtime lays a link kind's keys under its locators where its session's config is
+        // given them (`LinkDefaults`), and the arguments of an open give it none.
+        link_socket_buffers: false,
+        link_expiry: false,
+        unixpipe_mode: false,
+        // Stated as this engine was read before they were named, and not checked against its
+        // open: no plan check runs for this engine, which is leaving
+        // (docs/design/tokio-engine-exit.md).
+        interest_timeout: true,
+        link_weights: true,
+        peer_linkstate: true,
+        plugin_host: true,
     };
 }
 

@@ -149,7 +149,11 @@ const char *wz_capi_c_layout_name(size_t index);
  * `interceptors`, transport/link/tls in one with no tls/ or quic/ link,
  * gateway/south in one without `router-node`. For such a key
  * wz_capi_c_config_disposition answers WZ_CAPI_C_CONFIG_NOT_IN_BUILD.
- * Since revision 15. */
+ * Nor is a key the engine this library's sessions run on drops: the
+ * socket buffers of a link on the tokio engine, an interest's wait and
+ * the plugins on the cooperative one. For such a key
+ * wz_capi_c_config_disposition answers
+ * WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED. Since revision 15. */
 size_t wz_capi_c_config_honoured_count(void);
 
 /* The name of honoured key `index`, or NULL past the end. Walk it until
