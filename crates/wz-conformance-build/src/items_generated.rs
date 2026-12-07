@@ -514,6 +514,18 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "WZ_LIMIT_PICO_KEEPALIVES_PER_LEASE",
         3,
     ),
+    ("QUIC_SENT_ROWS", "WZ_LIMIT_QUIC_SENT_ROWS", 16),
+    ("QUIC_RANGE_ROWS", "WZ_LIMIT_QUIC_RANGE_ROWS", 4),
+    (
+        "QUIC_SEND_RING_BYTES",
+        "WZ_LIMIT_QUIC_SEND_RING_BYTES",
+        2920,
+    ),
+    (
+        "QUIC_RECEIVE_RING_BYTES",
+        "WZ_LIMIT_QUIC_RECEIVE_RING_BYTES",
+        3072,
+    ),
 ];
 
 /// The name the session core states by whether it was built for a zenoh preset (`1`) or
