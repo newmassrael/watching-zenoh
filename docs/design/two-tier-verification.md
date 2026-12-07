@@ -304,10 +304,16 @@ runner. So a lane also declares its hosted cadence (`cadence` in `lanes.toml`, s
 `wz-lanes/4`):
 
 - `push`, the default: judged on every push to main.
-- `nightly`: judged once a day by `ci.yml`'s scheduled run (or by `mutation.yml`).
+- `nightly`: judged once a day by a scheduled run: `ci.yml`'s own, `nightly.yml` (the lanes
+  `ci.yml` has no room for, under GitHub's 500 KB per workflow file) or `mutation.yml`.
 
-Only a postsubmit lane may be nightly. The cadence is not part of a lane's key: it says when the
-lane runs, not what it judges.
+A presubmit lane may be nightly too. The tier and the cadence answer two questions: the tier
+says whether the lane gates the landing of a branch that moves it, in the fleet, and the cadence
+says how often a hosted runner judges it again on main. A push may hold only six runners for 60
+minutes (owner decision 2026-12-06; `docs/verdicts-in-the-fleet.md`, "One push in six slots"),
+so most lanes of either tier are judged on main once a night, and the presubmit ones are still
+judged at every landing that moves them. The cadence is not part of a lane's key: it says when
+the lane runs, not what it judges.
 
 `lanes_gate.py` holds the cadence to the workflows (CADENCE):
 
@@ -320,5 +326,7 @@ and Cmut, which was already nightly. On 2026-12-07 C0mut, C1ob, Vasan, Vtsan, Vc
 C1bn followed, so that a push fits in about six of the account's slots
 (`docs/verdicts-in-the-fleet.md`, "One push in six slots", which lists each lane with what a
 push still judges of it). `ci.yml` writes, for each of them, what a push still judges
-of its defect class. A nightly red is printed on the push runs that follow it (`ci.yml`'s
+of its defect class. The same day every job of `ci.yml` but six moved to its scheduled run
+(PUSH TIER in `ci.yml`), presubmit lanes with them, and `soft_job_gate.py` fails a push that
+could hold more than six runners at once or run past 60 minutes (PUSH_JOBS, PUSH_TIME). A nightly red is printed on the push runs that follow it (`ci.yml`'s
 `nightly-verdict` job).

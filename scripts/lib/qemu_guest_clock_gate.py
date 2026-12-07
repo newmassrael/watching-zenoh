@@ -61,6 +61,7 @@ SUFFIXES = (".sh", ".py", ".rs", ".toml", ".yml", ".yaml")
 # Files that spell a start of QEMU no one runs, with the reason.
 EXEMPT = {
     "scripts/lib/zephyr_board_table_gate.py": "a fixture of run-ci.sh text its selftest parses; nothing runs it",
+    "tools/wz-verify/wz-verify/src/gates/zephyr_board_table_gate.rs": "the board table gate's Rust port: the same run-ci.sh fixture; nothing runs it",
     "scripts/lib/qemu_guest_clock_gate.py": "this gate's own fixtures",
     "tools/wz-verify/wz-verify/src/gates/qemu_guest_clock_gate.rs": "the Rust port of this gate: its own fixtures",
 }

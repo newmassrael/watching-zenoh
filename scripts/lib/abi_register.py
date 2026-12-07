@@ -1,23 +1,24 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""R4969 (no register item) -- the numbers of the pico C ABI, kept in one register and written into
-the files that state them by this program alone.
+"""R4969 (no register item) -- the numbers of each C ABI of the repository, kept in one register a
+family and written into the files that state them by this program alone.
 
-Design: docs/design/abi-revision-at-landing.md. The revision, the major and the id of each
-capability are facts of the order in which changes reach main, which only the landing queue knows,
-so a lane never writes one. A lane declares its change in a pending record; the landing numbers it
-into the register; every file that states a number is generated from the register.
+Design: docs/design/abi-revision-at-landing.md. The revision, the major and the rows of a family
+(the id of each pico capability, the revision each wz-capi-c door arrived at) are facts of the order
+in which changes reach main, which only the landing queue knows, so a lane never writes one. A lane
+declares its change in a pending record; the landing numbers it into its family's register; every
+file that states a number is generated from the register.
 
-    abi_register.py generate     write the generated files from the register and the pending
+    abi_register.py generate     write the generated files from the registers and the pending
                                  records, each record numbered as a landing on this tree would
                                  number it: what a verification tree runs before its lanes
     abi_register.py file         file the pending records as a landing does (section Filing):
                                  the bx action `abi-file` runs it through scripts/abi-file.sh
     abi_register.py --pending    print the names of the checkout's pending records, one a line:
                                  scripts/abi-file.sh asks it before it needs any tool
-    abi_register.py --check [S]  the register, the pending records, the generated files, the
-                                 catalog and the tokens (section Check), of the checkout, or of
+    abi_register.py --check [S]  the registers, the pending records, the generated files, the
+                                 catalogs and the tokens (section Check), of the checkout, or of
                                  the index (S ':', the pre-commit hook) or a commit (S '<rev>:');
                                  reads no compiler
     abi_register.py --landed S   refuse a commit (S '<rev>:') that holds a pending record: main
@@ -25,11 +26,32 @@ into the register; every file that states a number is generated from the registe
     abi_register.py --selftest   every rule on fixture trees, and two landings on a temporary
                                  git repository
 
+## The families
+
+FAMILIES names each C ABI whose numbers a register holds, and for each: its register, the kind of
+its rows, its catalog (what a lane edits, read with no compiler), its generated files and the
+directories its token may stand in.
+
+  capi-pico  docs/abi/capi-pico/register.toml. Rows: [[capability]], each numbered by an id. The
+             catalog is the [[capability]] rows of deploy/wz-config.toml whose abis hold "pico".
+             Generated: zext/revision.h, revision_generated.rs and capabilities_generated.rs. Its
+             baselines are written at filing by capi_abi_baseline_gate.py --write.
+  capi-c     docs/abi/capi-c/register.toml. Rows: [[symbol]], each a wz_capi_c_* door with the
+             revision that brought it. The catalog is the doors crates/wz-capi-c/include/wz_capi_c.h
+             declares with the prefix its include guard names (capi_c_wz_door_header.declared);
+             that the built library exports exactly these is capi_c_abi_pin.py's, a lane's, which
+             reads the library with nm and asks its revision. Generated: wz_capi_c_revision.h and
+             crates/wz-capi-c/src/revision_generated.rs. It has no baselines.
+
+The other C libraries keep their own pins (section 11 of the design says why): wz-capi-dissect
+(capi_abi_pin.py) and wz-capi-replay (capi_replay_abi_pin.py), whose tables a port in
+tools/wz-verify reads too; wz-capi-pico-lib and wz-capi-pico-ext are forms of the pico ABI.
+
 ## The register
 
-docs/abi/capi-pico/register.toml, in the one form render_register writes:
+docs/abi/<family>/register.toml, in the one form render_register writes:
 
-    family = "capi-pico"
+    family = "<family>"
     released_majors = [<major>, ...]     the majors a release has shipped, ascending
 
     [[revision]]                         one row a revision, from 1, one by one
@@ -38,14 +60,19 @@ docs/abi/capi-pico/register.toml, in the one form render_register writes:
     records = ["<name>", ...]            optional: the pending records it was filed from
     summary = '''...'''                  what the revision added or changed
 
-    [[capability]]                       one row an id ever given, ascending
+    [[capability]]                       capi-pico: one row an id ever given, ascending
     id = <id>
     name = "<catalog id>"
     since = <n>                          optional: the revision that gave the id
     retired = <n>                        optional: the revision that retired it
 
-The current revision and major are the last row's. A retired row keeps its id, so the id is never
-given again.
+    [[symbol]]                           capi-c: one row a door ever exported, in the order
+    name = "<door>"                      of their since
+    since = <n>                          the revision that brought it
+    retired = <n>                        optional: the revision that took it out
+
+The current revision and major are the last row's. A retired row stays, so an id is never given
+again and a door's history is kept.
 
 ## A pending record
 
@@ -53,52 +80,57 @@ docs/abi/pending/<name>.toml, the change a lane declares, with exactly these key
 
     summary = '''...'''                  required
     change = "addition"                  required: "addition", "meaning" or "break"
+    family = "capi-c"                    the family it changes; a record without one is capi-pico's
     reason = "..."                       required of a meaning and a break, refused of an addition
     approved_by = "..."                  required of a meaning and a break, refused of an addition:
                                          who approved it (the coordinator), on one line
-    adds = ["<catalog id>", ...]         pico capabilities of the catalog to number
-    retires = ["<catalog id>", ...]      numbered capabilities to retire
+    adds = ["<catalog name>", ...]       rows of the family's catalog to give a row
+    retires = ["<catalog name>", ...]    rows of the register to retire
     release = true                       the current major has shipped
 
-The kinds of change, which capi_abi_baseline_gate.py holds to what the headers show (its section
-Declared changes):
+The kinds of change, which capi_abi_baseline_gate.py holds to what the pico headers show (its
+section Declared changes):
   addition  new names only: a function, a type, a macro, an enumerator of an open enum, a member
-            appended to a sized struct, or a capability it numbers;
+            appended to a sized struct, or a row it gives;
   meaning   what a door or a value does changes as its documentation states it, and no signature,
             value or layout changes;
-  break     a signature, a value or a layout changes, or a capability is retired.
+  break     a signature, a value or a layout changes, or a row is retired.
 A meaning and a break are a decision of the coordinator: the record names who approved it and why.
-The register's row keeps both with the record's summary, and a break's reason goes to the
+The register's row keeps both with the record's summary, and a pico break's reason goes to the
 baselines' changes as well.
 
 ## How a landing numbers the pending records (assign)
 
-All the records of one tree make one revision, the last + 1. A release records the current major
-as released; then a break moves the major by one when the current major is released, so two
-breaks of an unreleased major leave it. Each added capability takes the largest id ever given + 1,
-records in name order and ids in the order a record lists them. A retired row is marked with the
-new revision.
+All the records of one family on one tree make one revision of that family, its last + 1. A
+release records the current major as released; then a break moves the major by one when the
+current major is released, so two breaks of an unreleased major leave it. Each added capability
+takes the largest id ever given + 1, records in name order and ids in the order a record lists
+them; each added door is a row since the new revision, in the same order. A retired row is marked
+with the new revision.
 
 ## Filing
 
-A landing runs `file` on the candidate: it numbers the pending records (assign), writes the register
-and the generated files, puts the new revision where a header or a source holds the token
-@abi-revision, writes the baselines with `capi_abi_baseline_gate.py --write` from the headers as
-filed (the breaks' reasons are the baseline's reason), and deletes the records. The baselines need
-the pinned compiler, which bx places the action by; when the gate refuses, every file the filing
-wrote is put back as it was and the item is returned. A tree with no pending record writes nothing.
+A landing runs `file` on the candidate: for each family that has a pending record it numbers them
+(assign), writes the register and the generated files and puts the new revision where a header or
+a source of the family's token directories holds the token @abi-revision; for capi-pico it writes
+the baselines with `capi_abi_baseline_gate.py --write` from the headers as filed (the breaks'
+reasons are the baseline's reason). Then it deletes the records. The baselines need the pinned
+compiler, which bx places the action by; when the gate refuses, every file the filing wrote is put
+back as it was and the item is returned. A tree with no pending record writes nothing.
 
 ## Check
 
+For each family:
 1. the register reads by the rules above and is in the form render_register writes;
-2. each pending record reads by the rules above, against the register and the catalog;
+2. each pending record reads by the rules above, against its family's register and catalog;
 3. the generated files are, all of them, what generate writes from the register, or all of them
-   what it writes from the register and the pending records (a verification tree);
-4. the pico capabilities of the catalog are the ids of the register that are not retired, less
-   the ones a pending record retires, and the ones a pending record adds;
-5. the token @abi-revision stands only in a tree that holds a pending record;
+   what it writes from the register and the family's pending records (a verification tree);
+4. the catalog is the rows of the register that are not retired, less the ones a pending record
+   retires, and the ones a pending record adds;
+5. the token @abi-revision stands in the family's directories only in a tree that holds a pending
+   record of the family;
 6. against the merge base with origin/main, the register only grows (growth_findings): no row
-   the base holds changes, but for the retired mark of a new revision, new revisions and ids
+   the base holds changes, but for the retired mark of a new revision, new revisions and rows
    follow the base's last ones, and the released majors start with the base's.
 
 7. (--landed) main holds no pending record: a filing deletes the ones it numbers.
@@ -114,56 +146,105 @@ import re
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 # The repository's reader of TOML for the floor interpreter, as round_descriptor.py reads it.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from wz_config import read_decl_toml  # noqa: E402
+import capi_c_wz_door_header  # noqa: E402  the reader of wz_capi_c.h's declared doors
 
 ROOT = Path(__file__).resolve().parents[2]
-FAMILY = "capi-pico"
-ABI = "pico"
-REGISTER = Path("docs/abi/capi-pico/register.toml")
 PENDING = Path("docs/abi/pending")
-CATALOG = Path("deploy/wz-config.toml")
-REVISION_H = Path("crates/wz-capi-core/include/zext/revision.h")
-REVISION_RS = Path("crates/wz-capi-pico/src/revision_generated.rs")
-CAPABILITIES_RS = Path("crates/wz-capi-pico/src/capabilities_generated.rs")
-GENERATED = (REVISION_H, REVISION_RS, CAPABILITIES_RS)
-# The baselines' directory, which a filing writes through capi_abi_baseline_gate.py --write.
-BASELINES = Path("docs/abi/capi-pico")
 TOKEN = "@abi-revision"
-TOKEN_DIRS = (Path("crates/wz-capi-core/include"), Path("crates/wz-capi-pico/src"))
 TOKEN_SUFFIXES = (".h", ".rs")
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 CHANGES = ("addition", "meaning", "break")
 # The kinds the coordinator approves: each names who approved it and why.
 APPROVED = ("meaning", "break")
-REGISTER_KEYS = ("family", "released_majors", "revision", "capability")
 REVISION_KEYS = ("revision", "major", "records", "summary")
 REVISION_REQUIRED = ("revision", "major", "summary")
 CAPABILITY_KEYS = ("id", "name", "since", "retired")
-RECORD_KEYS = ("summary", "change", "reason", "approved_by", "adds", "retires", "release")
+SYMBOL_KEYS = ("name", "since", "retired")
+RECORD_KEYS = ("summary", "change", "family", "reason", "approved_by", "adds", "retires", "release")
+# The family of a record that names none: every record was the pico ABI's before capi-c joined.
+DEFAULT_FAMILY = "capi-pico"
 #: What a ''' string cannot hold as it is (round_descriptor.py says why).
 _NOT_LITERAL = re.compile("'''|[\x00-\x08\x0b-\x1f\x7f\x85\U00002028\U00002029]")
 
-REGISTER_HEAD = (
+# The pico family's files.
+CATALOG = Path("deploy/wz-config.toml")
+ABI = "pico"
+REVISION_H = Path("crates/wz-capi-core/include/zext/revision.h")
+REVISION_RS = Path("crates/wz-capi-pico/src/revision_generated.rs")
+CAPABILITIES_RS = Path("crates/wz-capi-pico/src/capabilities_generated.rs")
+# The baselines' directory, which a filing writes through capi_abi_baseline_gate.py --write.
+BASELINES = Path("docs/abi/capi-pico")
+
+# The capi-c family's files.
+C_HEADER = Path("crates/wz-capi-c/include/wz_capi_c.h")
+C_REVISION_H = Path("crates/wz-capi-c/include/wz_capi_c_revision.h")
+C_REVISION_RS = Path("crates/wz-capi-c/src/revision_generated.rs")
+C_DOOR_RE = re.compile(r"wz_capi_c_[a-z0-9_]+")
+
+PICO_HEAD = (
     "# The numbers of the pico C ABI: each revision with its major and what it changed, and the id\n"
     "# of each capability. Written by the landing of each change (scripts/lib/abi_register.py),\n"
     "# never by hand; every file that states a number is generated from it\n"
     "# (docs/design/abi-revision-at-landing.md).\n"
 )
-RUST_HEAD = (
-    "// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial\n"
-    "// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael\n"
-    "//\n"
-    "// GENERATED from docs/abi/capi-pico/register.toml by scripts/lib/abi_register.py.\n"
-    "// Do not edit: `abi_register.py --check` fails when this file is stale.\n"
+C_HEAD = (
+    "# The numbers of wz-capi-c's own C ABI: each revision with its major and what it changed, and\n"
+    "# each wz_capi_c_* door with the revision that brought it. Written by the landing of each\n"
+    "# change (scripts/lib/abi_register.py), never by hand; the revision the library and its header\n"
+    "# state is generated from it (docs/design/abi-revision-at-landing.md).\n"
+    "#\n"
+    "# The doors are the functions crates/wz-capi-c/include/wz_capi_c.h declares with the prefix\n"
+    "# its include guard names (capi_c_wz_door_header.declared), read with no compiler. That the\n"
+    "# built library exports exactly these, in every profile, and answers this revision from\n"
+    "# wz_capi_c_abi_version is held by scripts/lib/capi_c_abi_pin.py, which reads the library\n"
+    "# with nm and loads it. The z_* / zc_* / ze_* doors are upstream zenoh-c's contract and have\n"
+    "# no row; a change of what one does, as wz_capi_c.h states it, is a revision of meaning.\n"
 )
+
+
+def rust_head(register: Path) -> str:
+    return (
+        "// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial\n"
+        "// SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael\n"
+        "//\n"
+        f"// GENERATED from {register.as_posix()} by scripts/lib/abi_register.py.\n"
+        "// Do not edit: `abi_register.py --check` fails when this file is stale.\n"
+    )
 
 
 class Refusal(Exception):
     """The tree does not hold its ABI numbers as this program states; the message names the rule."""
+
+
+@dataclass(frozen=True)
+class Family:
+    """One C ABI whose numbers a register holds (section The families)."""
+
+    name: str
+    register: Path
+    # "capability": rows numbered by an id; "symbol": rows named by an exported door.
+    rows: str
+    head: str
+    catalog: Path
+    read_catalog: Callable[[str, str], list[str]]
+    # What a name of the catalog is, in a finding: "a <catalog_noun>".
+    catalog_noun: str
+    row_re: re.Pattern
+    render: Callable[[dict], dict[Path, str]]
+    token_dirs: tuple[Path, ...]
+    # The directory capi_abi_baseline_gate.py --write writes at filing, or None.
+    baselines: Path | None
+
+    @property
+    def numbered(self) -> bool:
+        return self.rows == "capability"
 
 
 def _toml(text: str, where: str) -> dict:
@@ -185,8 +266,8 @@ def _line(value: object) -> bool:
     return _prose(value) and "\n" not in value.strip()
 
 
-def _names(value: object) -> bool:
-    return (isinstance(value, list) and all(isinstance(v, str) and NAME_RE.fullmatch(v) for v in value)
+def _names(value: object, pattern: re.Pattern = NAME_RE) -> bool:
+    return (isinstance(value, list) and all(isinstance(v, str) and pattern.fullmatch(v) for v in value)
             and len(set(value)) == len(value))
 
 
@@ -199,12 +280,16 @@ def _keys(row: dict, known: tuple[str, ...], required: tuple[str, ...], where: s
         raise Refusal(f"{where}: key(s) {', '.join(missing)} missing")
 
 
-def read_register(text: str, where: str = str(REGISTER)) -> dict:
-    """The register as {released, revisions, capabilities}, or Refusal naming the rule broken."""
+def read_register(text: str, family: Family | None = None, where: str | None = None) -> dict:
+    """The register of 'family' (the pico one by default) as {released, revisions, rows}, or
+    Refusal naming the rule broken."""
+    family = family or PICO
+    where = where or str(family.register)
     data = _toml(text, where)
-    _keys(data, REGISTER_KEYS, REGISTER_KEYS[:2], where)
-    if data["family"] != FAMILY:
-        raise Refusal(f"{where}: family is {data['family']!r}, not {FAMILY!r}")
+    keys = ("family", "released_majors", "revision", family.rows)
+    _keys(data, keys, keys[:2], where)
+    if data["family"] != family.name:
+        raise Refusal(f"{where}: family is {data['family']!r}, not {family.name!r}")
     released = data["released_majors"]
     if not isinstance(released, list) or not all(_count(m) for m in released) \
             or released != sorted(set(released)):
@@ -228,48 +313,58 @@ def read_register(text: str, where: str = str(REGISTER)) -> dict:
         revisions.append({"revision": at, "major": row["major"], "records": row.get("records"),
                           "summary": row["summary"].strip("\n") + "\n"})
     last = revisions[-1]["revision"]
-    rows = data.get("capability", [])
+    rows = data.get(family.rows, [])
     if not isinstance(rows, list):
-        raise Refusal(f"{where}: capability must be [[capability]] rows")
-    capabilities: list[dict] = []
+        raise Refusal(f"{where}: {family.rows} must be [[{family.rows}]] rows")
+    out: list[dict] = []
     for at, row in enumerate(rows, start=1):
-        here = f"{where}: capability row {at}"
-        _keys(row, CAPABILITY_KEYS, CAPABILITY_KEYS[:2], here)
-        if not _count(row["id"]) or (capabilities and row["id"] <= capabilities[-1]["id"]):
-            raise Refusal(f"{here}: id {row['id']!r}; the ids ascend, each given once")
-        if not isinstance(row["name"], str) or not NAME_RE.fullmatch(row["name"]) \
-                or any(c["name"] == row["name"] for c in capabilities):
-            raise Refusal(f"{here}: name {row['name']!r}; each capability has one row, named by its "
-                          "catalog id")
+        here = f"{where}: {family.rows} row {at}"
+        if family.numbered:
+            _keys(row, CAPABILITY_KEYS, CAPABILITY_KEYS[:2], here)
+            if not _count(row["id"]) or (out and row["id"] <= out[-1]["id"]):
+                raise Refusal(f"{here}: id {row['id']!r}; the ids ascend, each given once")
+        else:
+            _keys(row, SYMBOL_KEYS, SYMBOL_KEYS[:2], here)
+        if not isinstance(row["name"], str) or not family.row_re.fullmatch(row["name"]) \
+                or any(r["name"] == row["name"] for r in out):
+            raise Refusal(f"{here}: name {row['name']!r}; each {family.rows} has one row, named by "
+                          "its name in the catalog")
         for key in ("since", "retired"):
             if key in row and (not _count(row[key]) or row[key] > last):
                 raise Refusal(f"{here}: {key} {row[key]!r} is no revision of the register")
         if "since" in row and "retired" in row and row["retired"] <= row["since"]:
             raise Refusal(f"{here}: retired at {row['retired']}, not after it was given at {row['since']}")
-        capabilities.append({"id": row["id"], "name": row["name"], "since": row.get("since"),
-                             "retired": row.get("retired")})
+        if not family.numbered and out and row["since"] < out[-1]["since"]:
+            raise Refusal(f"{here}: since {row['since']} after a row since {out[-1]['since']}; the rows "
+                          "run in the order the revisions gave them")
+        out.append({"id": row.get("id"), "name": row["name"], "since": row.get("since"),
+                    "retired": row.get("retired")})
     if released and released[-1] > revisions[-1]["major"]:
         raise Refusal(f"{where}: released major {released[-1]} is past the major {revisions[-1]['major']}")
-    return {"released": list(released), "revisions": revisions, "capabilities": capabilities}
+    return {"released": list(released), "revisions": revisions, "rows": out}
 
 
 def _ints(values: list[int]) -> str:
     return "[" + ", ".join(str(v) for v in values) + "]"
 
 
-def render_register(register: dict) -> str:
+def render_register(register: dict, family: Family | None = None) -> str:
     """The register's text: the one form read_register reads back as register."""
-    out = [REGISTER_HEAD, f'family = "{FAMILY}"\n', f"released_majors = {_ints(register['released'])}\n"]
+    family = family or PICO
+    out = [family.head, f'family = "{family.name}"\n', f"released_majors = {_ints(register['released'])}\n"]
     for row in register["revisions"]:
         out.append(f"\n[[revision]]\nrevision = {row['revision']}\nmajor = {row['major']}\n")
         if row["records"] is not None:
             out.append(f"records = {json.dumps(row['records'])}\n")
         out.append(f"summary = '''\n{row['summary']}'''\n")
-    for cap in register["capabilities"]:
-        out.append(f"\n[[capability]]\nid = {cap['id']}\nname = {json.dumps(cap['name'])}\n")
+    for row in register["rows"]:
+        out.append(f"\n[[{family.rows}]]\n")
+        if family.numbered:
+            out.append(f"id = {row['id']}\n")
+        out.append(f"name = {json.dumps(row['name'])}\n")
         for key in ("since", "retired"):
-            if cap[key] is not None:
-                out.append(f"{key} = {cap[key]}\n")
+            if row[key] is not None:
+                out.append(f"{key} = {row[key]}\n")
     return "".join(out)
 
 
@@ -281,13 +376,30 @@ def catalog_pico(text: str, where: str = str(CATALOG)) -> list[str]:
     return [row["id"] for row in rows if ABI in row.get("abis", [])]
 
 
-def read_record(text: str, name: str, register: dict, catalog: list[str]) -> dict:
-    """The pending record 'name', or Refusal naming the rule broken."""
+def catalog_capi_c(text: str, where: str = str(C_HEADER)) -> list[str]:
+    """The wz-own doors wz_capi_c.h declares, by the prefix its include guard names, sorted."""
+    try:
+        prefix = capi_c_wz_door_header.prefix_of(text, where)
+    except capi_c_wz_door_header.Fatal as err:
+        raise Refusal(str(err)) from err
+    doors = sorted(capi_c_wz_door_header.declared(text, prefix))
+    if not doors:
+        raise Refusal(f"{where}: declares no {prefix}* door, so the reader has stopped reading it")
+    return doors
+
+
+def read_record(text: str, name: str, trees: dict[str, dict]) -> dict:
+    """The pending record 'name', or Refusal naming the rule broken; 'trees' holds each family's
+    register and catalog by its name (_trees)."""
     where = (PENDING / f"{name}.toml").as_posix()
     if not NAME_RE.fullmatch(name):
         raise Refusal(f"{where}: a record is named by lowercase letters, digits and '-'")
     data = _toml(text, where)
     _keys(data, RECORD_KEYS, RECORD_KEYS[:2], where)
+    family_name = data.get("family", DEFAULT_FAMILY)
+    if family_name not in trees:
+        raise Refusal(f"{where}: family {family_name!r}; it is one of {', '.join(sorted(trees))}")
+    family, register, catalog = (trees[family_name][key] for key in ("family", "register", "catalog"))
     if not _prose(data["summary"]):
         raise Refusal(f"{where}: summary must be prose a ''' string holds")
     change = data["change"]
@@ -304,27 +416,30 @@ def read_record(text: str, name: str, register: dict, catalog: list[str]) -> dic
     lists = {}
     for key in ("adds", "retires"):
         lists[key] = data.get(key, [])
-        if not _names(lists[key]):
-            raise Refusal(f"{where}: {key} must be catalog ids, each once")
+        if not _names(lists[key], family.row_re):
+            raise Refusal(f"{where}: {key} must be names of the {family.name} catalog, each once")
     release = data.get("release", False)
     if not isinstance(release, bool):
         raise Refusal(f"{where}: release is true or false")
-    numbered = {cap["name"]: cap for cap in register["capabilities"]}
-    for cap in lists["adds"]:
-        if cap in numbered:
-            raise Refusal(f"{where}: adds {cap}, which the register numbered as id {numbered[cap]['id']}")
-        if cap not in catalog:
-            raise Refusal(f"{where}: adds {cap}, which the catalog does not hold as a pico capability")
-    for cap in lists["retires"]:
-        if cap not in numbered:
-            raise Refusal(f"{where}: retires {cap}, which the register never numbered")
-        if numbered[cap]["retired"] is not None:
-            raise Refusal(f"{where}: retires {cap}, which revision {numbered[cap]['retired']} retired")
+    held = {row["name"]: row for row in register["rows"]}
+    for item in lists["adds"]:
+        if item in held:
+            given = f"numbered as id {held[item]['id']}" if family.numbered \
+                else f"holds since revision {held[item]['since']}"
+            raise Refusal(f"{where}: adds {item}, which the register {given}")
+        if item not in catalog:
+            raise Refusal(f"{where}: adds {item}, which the catalog does not hold as a {family.catalog_noun}")
+    for item in lists["retires"]:
+        if item not in held:
+            raise Refusal(f"{where}: retires {item}, which the register never "
+                          + ("numbered" if family.numbered else "held"))
+        if held[item]["retired"] is not None:
+            raise Refusal(f"{where}: retires {item}, which revision {held[item]['retired']} retired")
     major = register["revisions"][-1]["major"]
     if release and major in register["released"]:
         raise Refusal(f"{where}: releases major {major}, which the register records as released")
-    return {"name": name, "summary": data["summary"].strip("\n") + "\n", "change": change,
-            "reason": data.get("reason"), "approved_by": data.get("approved_by"),
+    return {"name": name, "family": family_name, "summary": data["summary"].strip("\n") + "\n",
+            "change": change, "reason": data.get("reason"), "approved_by": data.get("approved_by"),
             "adds": lists["adds"], "retires": lists["retires"], "release": release}
 
 
@@ -337,7 +452,7 @@ def approval(record: dict) -> str:
             f"{record['reason'].strip()}\n")
 
 
-def pending_records(read, names: list[str], register: dict, catalog: list[str]) -> list[dict]:
+def pending_records(read, names: list[str], trees: dict[str, dict]) -> list[dict]:
     """The pending records 'names' (each a file of PENDING without its suffix, in name order),
     read with 'read', which answers a path's text or None."""
     records = []
@@ -345,23 +460,27 @@ def pending_records(read, names: list[str], register: dict, catalog: list[str]) 
         text = read(PENDING / f"{name}.toml")
         if text is None:
             raise Refusal(f"{(PENDING / name).as_posix()}.toml: cannot be read")
-        records.append(read_record(text, name, register, catalog))
+        records.append(read_record(text, name, trees))
     for key in ("adds", "retires"):
-        seen: dict[str, str] = {}
+        seen: dict[tuple[str, str], str] = {}
         for record in records:
-            for cap in record[key]:
-                if cap in seen:
-                    raise Refusal(f"{cap}: {key} by two records, {seen[cap]} and {record['name']}")
-                seen[cap] = record["name"]
+            for item in record[key]:
+                if (record["family"], item) in seen:
+                    raise Refusal(f"{item}: {key} by two records, {seen[record['family'], item]} and "
+                                  f"{record['name']}")
+                seen[record["family"], item] = record["name"]
     return records
 
 
-def assign(register: dict, records: list[dict]) -> dict:
-    """The register once a landing has numbered 'records' on it: one revision for all of them."""
+def assign(register: dict, records: list[dict], family: Family | None = None) -> dict:
+    """The register of 'family' once a landing has numbered its records among 'records' on it: one
+    revision for all of them."""
+    family = family or PICO
+    records = [record for record in records if record["family"] == family.name]
     if not records:
         return register
     revisions = [dict(row) for row in register["revisions"]]
-    capabilities = [dict(cap) for cap in register["capabilities"]]
+    rows = [dict(row) for row in register["rows"]]
     released = list(register["released"])
     revision = revisions[-1]["revision"] + 1
     major = revisions[-1]["major"]
@@ -369,18 +488,19 @@ def assign(register: dict, records: list[dict]) -> dict:
         released.append(major)
     if any(record["change"] == "break" for record in records) and major in released:
         major += 1
-    by_name = {cap["name"]: cap for cap in capabilities}
-    next_id = max((cap["id"] for cap in capabilities), default=0) + 1
+    by_name = {row["name"]: row for row in rows}
+    next_id = max((row["id"] for row in rows), default=0) + 1 if family.numbered else None
     for record in records:
         for name in record["adds"]:
-            capabilities.append({"id": next_id, "name": name, "since": revision, "retired": None})
-            next_id += 1
+            rows.append({"id": next_id, "name": name, "since": revision, "retired": None})
+            if next_id is not None:
+                next_id += 1
         for name in record["retires"]:
             by_name[name]["retired"] = revision
     revisions.append({"revision": revision, "major": major,
                       "records": [record["name"] for record in records],
                       "summary": "\n".join(record["summary"] + approval(record) for record in records)})
-    return {"released": released, "revisions": revisions, "capabilities": capabilities}
+    return {"released": released, "revisions": revisions, "rows": rows}
 
 
 def cap_macro(name: str) -> str:
@@ -389,8 +509,8 @@ def cap_macro(name: str) -> str:
 
 def render_header(register: dict) -> str:
     last = register["revisions"][-1]
-    live = [cap for cap in register["capabilities"] if cap["retired"] is None]
-    retired = [cap for cap in register["capabilities"] if cap["retired"] is not None]
+    live = [cap for cap in register["rows"] if cap["retired"] is None]
+    retired = [cap for cap in register["rows"] if cap["retired"] is not None]
     lines = [
         "/*",
         " * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial",
@@ -427,7 +547,7 @@ def render_header(register: dict) -> str:
 
 def render_revision_rs(register: dict) -> str:
     last = register["revisions"][-1]
-    return (RUST_HEAD
+    return (rust_head(PICO_REGISTER)
             + "// Included by `revision.rs`, which says what each number means.\n"
             + "\n"
             + "/// The ABI major: what a program compiled against `ZEXT_ABI_MAJOR` runs on.\n"
@@ -441,11 +561,11 @@ def render_revision_rs(register: dict) -> str:
 
 
 def render_capabilities_rs(register: dict) -> str:
-    live = [cap for cap in register["capabilities"] if cap["retired"] is None]
-    retired = [cap for cap in register["capabilities"] if cap["retired"] is not None]
+    live = [cap for cap in register["rows"] if cap["retired"] is None]
+    retired = [cap for cap in register["rows"] if cap["retired"] is not None]
     # Both lists are macro calls in braces, which rustfmt leaves as written, so the text is the same
     # whatever the number of rows.
-    return (RUST_HEAD
+    return (rust_head(PICO_REGISTER)
             + "// Included by `capability.rs`: every id given and not retired, and the retired ones.\n"
             + "\n"
             + "capabilities! {\n"
@@ -457,15 +577,71 @@ def render_capabilities_rs(register: dict) -> str:
                + "}\n" if retired else "retired_capabilities! {}\n"))
 
 
-def generated(register: dict) -> dict[Path, str]:
-    """Each generated file's text, from 'register'."""
-    return {REVISION_H: render_header(register), REVISION_RS: render_revision_rs(register),
-            CAPABILITIES_RS: render_capabilities_rs(register)}
+def render_c_header(register: dict) -> str:
+    last = register["revisions"][-1]
+    return "\n".join([
+        "/*",
+        " * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial",
+        " * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael",
+        " *",
+        " * wz_capi_c_revision.h -- the revision of this library's wz-own door set,",
+        " * whose meaning wz_capi_c.h states.",
+        " *",
+        " * GENERATED from the register of the ABI; do not edit. The landing of",
+        " * each change numbers it.",
+        " *",
+        " * Part of wz_capi_c.h, which includes it; a program includes wz_capi_c.h.",
+        " */",
+        "",
+        "#ifndef WZ_CAPI_C_REVISION_H",
+        "#define WZ_CAPI_C_REVISION_H",
+        "",
+        f"#define WZ_CAPI_C_ABI_REVISION {last['revision']}",
+        "",
+        "#endif /* WZ_CAPI_C_REVISION_H */",
+        "",
+    ])
+
+
+def render_c_revision_rs(register: dict) -> str:
+    last = register["revisions"][-1]
+    return (rust_head(C_REGISTER)
+            + "// Included by `abi.rs`, which says what the number is about.\n"
+            + "\n"
+            + "/// The revision `wz_capi_c_abi_version` reports and `wz_capi_c.h` states as\n"
+            + "/// `WZ_CAPI_C_ABI_REVISION`; what each revision changed is its row of the register.\n"
+            + f"pub const WZ_CAPI_C_ABI_REVISION: i32 = {last['revision']};\n")
+
+
+PICO_REGISTER = Path("docs/abi/capi-pico/register.toml")
+C_REGISTER = Path("docs/abi/capi-c/register.toml")
+PICO = Family(
+    name="capi-pico", register=PICO_REGISTER, rows="capability", head=PICO_HEAD, catalog=CATALOG,
+    read_catalog=catalog_pico, catalog_noun="pico capability", row_re=NAME_RE,
+    render=lambda register: {REVISION_H: render_header(register),
+                             REVISION_RS: render_revision_rs(register),
+                             CAPABILITIES_RS: render_capabilities_rs(register)},
+    token_dirs=(Path("crates/wz-capi-core/include"), Path("crates/wz-capi-pico/src")),
+    baselines=BASELINES)
+CAPI_C = Family(
+    name="capi-c", register=C_REGISTER, rows="symbol", head=C_HEAD, catalog=C_HEADER,
+    read_catalog=catalog_capi_c, catalog_noun="door wz_capi_c.h declares", row_re=C_DOOR_RE,
+    render=lambda register: {C_REVISION_H: render_c_header(register),
+                             C_REVISION_RS: render_c_revision_rs(register)},
+    token_dirs=(Path("crates/wz-capi-c/include"), Path("crates/wz-capi-c/src")),
+    baselines=None)
+FAMILIES = (PICO, CAPI_C)
+BY_NAME = {family.name: family for family in FAMILIES}
+
+
+def generated(register: dict, family: Family | None = None) -> dict[Path, str]:
+    """Each generated file of 'family' (the pico one by default), from 'register'."""
+    return (family or PICO).render(register)
 
 
 # The tree a check reads, as three functions: the text of a path (None when there is none), the
-# names of the pending records and the files that hold the token. The checkout's are below; the
-# index's and a commit's are read with git (`read_git`), by --check alone.
+# names of the pending records and the files of a family that hold the token. The checkout's are
+# below; the index's and a commit's are read with git (`read_git`), by --check alone.
 
 def read_fs(root: Path):
     def read_file(path: Path) -> str | None:
@@ -481,10 +657,10 @@ def pending_fs(root: Path) -> list[str]:
     return sorted(path.stem for path in directory.glob("*.toml")) if directory.is_dir() else []
 
 
-def tokens_fs(root: Path) -> list[str]:
-    """The files of the token directories under 'root' that hold the token."""
+def tokens_fs(root: Path, family: Family | None = None) -> list[str]:
+    """The files of the token directories of 'family' under 'root' that hold the token."""
     found = []
-    for directory in TOKEN_DIRS:
+    for directory in (family or PICO).token_dirs:
         for path in sorted((root / directory).rglob("*")):
             if path.is_file() and path.suffix in TOKEN_SUFFIXES \
                     and TOKEN in path.read_text(encoding="utf-8", errors="replace"):
@@ -492,8 +668,9 @@ def tokens_fs(root: Path) -> list[str]:
     return found
 
 
-def growth_findings(base: dict, now: dict) -> list[str]:
+def growth_findings(base: dict, now: dict, family: Family | None = None) -> list[str]:
     """How the register 'now' grew from the merge base's 'base' other than by appending."""
+    family = family or PICO
     out = []
     old = base["revisions"]
     for row in old:
@@ -501,142 +678,197 @@ def growth_findings(base: dict, now: dict) -> list[str]:
         if at > len(now["revisions"]) or now["revisions"][at - 1] != row:
             out.append(f"revision {at} is not the merge base's: a filed revision never changes")
     first_new = len(old) + 1
-    old_caps = {cap["id"]: cap for cap in base["capabilities"]}
-    new_caps = {cap["id"]: cap for cap in now["capabilities"]}
-    for cap_id, cap in old_caps.items():
-        have = new_caps.get(cap_id)
+
+    def key(row: dict) -> object:
+        return row["id"] if family.numbered else row["name"]
+
+    def label(row: dict) -> str:
+        return f"id {row['id']} ({row['name']})" if family.numbered else row["name"]
+
+    kept = "an id stays given" if family.numbered else "a row stays in the register"
+    old_rows = {key(row): row for row in base["rows"]}
+    new_rows = {key(row): row for row in now["rows"]}
+    for k, row in old_rows.items():
+        have = new_rows.get(k)
         if have is None:
-            out.append(f"id {cap_id} ({cap['name']}) is gone: an id stays given")
-        elif dict(have, retired=cap["retired"]) != cap:
-            out.append(f"id {cap_id} ({cap['name']}) changed: a given id keeps its row")
-        elif have["retired"] != cap["retired"] and (cap["retired"] is not None
+            out.append(f"{label(row)} is gone: {kept}")
+        elif dict(have, retired=row["retired"]) != row:
+            out.append(f"{label(row)} changed: a given {'id' if family.numbered else 'row'} keeps its row")
+        elif have["retired"] != row["retired"] and (row["retired"] is not None
                                                     or have["retired"] < first_new):
-            out.append(f"id {cap_id} ({cap['name']}) took a retired mark of no new revision")
-    next_id = max(old_caps, default=0) + 1
-    for cap_id in sorted(set(new_caps) - set(old_caps)):
-        cap = new_caps[cap_id]
-        if cap_id != next_id:
-            out.append(f"id {cap_id} ({cap['name']}) is not the next free id, {next_id}")
-        if cap["since"] is None or cap["since"] < first_new:
-            out.append(f"id {cap_id} ({cap['name']}) names no new revision as its since")
-        next_id = cap_id + 1
+            out.append(f"{label(row)} took a retired mark of no new revision")
+    if family.numbered:
+        next_id = max(old_rows, default=0) + 1
+        for cap_id in sorted(set(new_rows) - set(old_rows)):
+            if cap_id != next_id:
+                out.append(f"{label(new_rows[cap_id])} is not the next free id, {next_id}")
+            next_id = cap_id + 1
+    elif [key(row) for row in now["rows"][:len(base["rows"])]] != [key(row) for row in base["rows"]]:
+        out.append("the merge base's rows are not the first rows: a new row is appended")
+    for k in [key(row) for row in now["rows"] if key(row) not in old_rows]:
+        row = new_rows[k]
+        if row["since"] is None or row["since"] < first_new:
+            out.append(f"{label(row)} names no new revision as its since")
     if now["released"][:len(base["released"])] != base["released"]:
         out.append("the released majors do not start with the merge base's: a release stays recorded")
     return out
 
 
-def check(read, names: list[str], tokens: list[str], base_text: str | None) -> list[str]:
-    """The findings of a tree (section Check), read with 'read', whose pending records are 'names'
-    and whose files holding the token are 'tokens'; 'base_text' is the merge base's register."""
-    try:
-        text = read(REGISTER)
+def _trees(read, families: tuple[Family, ...] = FAMILIES) -> dict[str, dict]:
+    """Each family's register text, register and catalog by its name, read with 'read'."""
+    trees = {}
+    for family in families:
+        text = read(family.register)
         if text is None:
-            raise Refusal(f"{REGISTER}: no register")
-        register = read_register(text)
-        catalog_text = read(CATALOG)
+            raise Refusal(f"{family.register}: no register")
+        catalog_text = read(family.catalog)
         if catalog_text is None:
-            raise Refusal(f"{CATALOG}: no catalog")
-        catalog = catalog_pico(catalog_text)
-        records = pending_records(read, names, register, catalog)
+            raise Refusal(f"{family.catalog}: no catalog")
+        trees[family.name] = {"family": family, "text": text, "register": read_register(text, family),
+                              "catalog": family.read_catalog(catalog_text, str(family.catalog))}
+    return trees
+
+
+def check(read, names: list[str], tokens: dict[str, list[str]], bases: dict[str, str | None],
+          families: tuple[Family, ...] = FAMILIES) -> list[str]:
+    """The findings of a tree (section Check), read with 'read', whose pending records are 'names';
+    'tokens' are the files of each family that hold the token and 'bases' the merge base's register
+    of each family, by its name."""
+    try:
+        trees = _trees(read, families)
+        records = pending_records(read, names, trees)
     except Refusal as err:
         return [str(err)]
     findings = []
-    if text != render_register(register):
-        findings.append(f"{REGISTER}: not in the form render_register writes")
-    have = {path: read(path) for path in GENERATED}
-    now = generated(register)
-    preview = generated(assign(register, records))
-    if have != now and have != preview:
-        want = preview if records else now
-        stale = [path.as_posix() for path in GENERATED if have[path] != want[path]]
-        findings.append(f"{', '.join(stale)}: not what `abi_register.py generate` writes from the "
-                        "register" + (" and the pending records" if records else ""))
-    retiring = {cap for record in records for cap in record["retires"]}
-    want_caps = {cap["name"] for cap in register["capabilities"] if cap["retired"] is None} - retiring
-    want_caps |= {cap for record in records for cap in record["adds"]}
-    for cap in sorted(want_caps - set(catalog)):
-        findings.append(f"{cap}: numbered by the register or added by a record, and no pico "
-                        "capability of the catalog")
-    for cap in sorted(set(catalog) - want_caps):
-        findings.append(f"{cap}: a pico capability of the catalog that no id numbers and no pending "
-                        "record adds")
-    if not records:
-        findings += [f"{path}: holds {TOKEN} and no pending record numbers it" for path in tokens]
-    if base_text is not None:
-        try:
-            findings += growth_findings(read_register(base_text, "the merge base's register"), register)
-        except Refusal as err:
-            findings.append(str(err))
+    for family in families:
+        text, register, catalog = (trees[family.name][key] for key in ("text", "register", "catalog"))
+        mine = [record for record in records if record["family"] == family.name]
+        if text != render_register(register, family):
+            findings.append(f"{family.register}: not in the form render_register writes")
+        now = generated(register, family)
+        preview = generated(assign(register, mine, family), family)
+        have = {path: read(path) for path in now}
+        if have != now and have != preview:
+            want = preview if mine else now
+            stale = [path.as_posix() for path in now if have[path] != want[path]]
+            findings.append(f"{', '.join(stale)}: not what `abi_register.py generate` writes from the "
+                            "register" + (" and the pending records" if mine else ""))
+        retiring = {item for record in mine for item in record["retires"]}
+        want_rows = {row["name"] for row in register["rows"] if row["retired"] is None} - retiring
+        want_rows |= {item for record in mine for item in record["adds"]}
+        held = "numbered by the register" if family.numbered else "held by the register"
+        unheld = "no id numbers" if family.numbered else "no row of the register holds"
+        for item in sorted(want_rows - set(catalog)):
+            findings.append(f"{item}: {held} or added by a record, and no {family.catalog_noun}")
+        for item in sorted(set(catalog) - want_rows):
+            findings.append(f"{item}: a {family.catalog_noun} that {unheld} and no pending record adds")
+        if not mine:
+            findings += [f"{path}: holds {TOKEN} and no pending record of {family.name} numbers it"
+                         for path in tokens.get(family.name, [])]
+        base_text = bases.get(family.name)
+        if base_text is not None:
+            try:
+                findings += growth_findings(read_register(base_text, family, "the merge base's register"),
+                                            register, family)
+            except Refusal as err:
+                findings.append(str(err))
     return findings
 
 
-def generate(root: Path) -> list[str]:
-    """Write the generated files from the register and the pending records; the ones written."""
+def generate(root: Path, families: tuple[Family, ...] = FAMILIES) -> list[str]:
+    """Write the generated files from the registers and the pending records; the ones written."""
     read = read_fs(root)
-    register, records = _tree(read, pending_fs(root))
+    trees = _trees(read, families)
+    records = pending_records(read, pending_fs(root), trees)
     written = []
-    for path, text in generated(assign(register, records)).items():
-        if read(path) != text:
-            (root / path).parent.mkdir(parents=True, exist_ok=True)
-            (root / path).write_text(text, encoding="utf-8")
-            written.append(path.as_posix())
+    for family in families:
+        for path, text in generated(assign(trees[family.name]["register"], records, family), family).items():
+            if read(path) != text:
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text, encoding="utf-8")
+                written.append(path.as_posix())
     return written
 
 
-def _tree(read, names: list[str]) -> tuple[dict, list[dict]]:
-    text = read(REGISTER)
-    catalog_text = read(CATALOG)
-    if text is None or catalog_text is None:
-        raise Refusal(f"{REGISTER} or {CATALOG} cannot be read")
-    register = read_register(text)
-    return register, pending_records(read, names, register, catalog_pico(catalog_text))
-
-
-def records_fs(root: Path) -> list[dict]:
-    """The pending records of the checkout at 'root', each held to the rules of a record."""
-    return _tree(read_fs(root), pending_fs(root))[1]
-
-
-def file_tree(root: Path, write_baselines) -> dict | None:
-    """File the pending records of the checkout at 'root', as a landing does (section Filing): the
-    revision row it filed, or None when there is no pending record and nothing is written.
-    'write_baselines(root, reason)' writes the baselines from the headers as they now stand and
-    raises Refusal when it cannot. On any refusal every file is put back as it was."""
+def records_fs(root: Path, family: str = DEFAULT_FAMILY,
+               families: tuple[Family, ...] = FAMILIES) -> list[dict]:
+    """The pending records of 'family' in the checkout at 'root', every record held to the rules of
+    a record: what capi_abi_baseline_gate.py holds to the pico headers."""
     read = read_fs(root)
-    register, records = _tree(read, pending_fs(root))
+    return [record for record in pending_records(read, pending_fs(root), _trees(read, families))
+            if record["family"] == family]
+
+
+def stated_register(root: Path, family: str) -> dict:
+    """The register of 'family' as the generated files of the checkout at 'root' state it: with the
+    family's pending records numbered when `generate` has numbered them (a verification tree,
+    section 6.1 of the design), else as filed. What a gate of the built library pins."""
+    read = read_fs(root)
+    trees = _trees(read)
+    chosen = BY_NAME[family]
+    register = trees[family]["register"]
+    preview = assign(register, pending_records(read, pending_fs(root), trees), chosen)
+    if preview is not register and all(read(path) == text for path, text in generated(preview, chosen).items()):
+        return preview
+    return register
+
+
+def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILIES) -> list[tuple[str, dict]]:
+    """File the pending records of the checkout at 'root', as a landing does (section Filing): the
+    family and revision row of each family it filed, none when there is no pending record and
+    nothing is written. 'write_baselines(root, reason)' writes the pico baselines from the headers
+    as they now stand and raises Refusal when it cannot. On any refusal every file is put back as it
+    was."""
+    read = read_fs(root)
+    trees = _trees(read, families)
+    records = pending_records(read, pending_fs(root), trees)
     if not records:
-        return None
-    filed = assign(register, records)
-    row = filed["revisions"][-1]
-    writes = {REGISTER: render_register(filed), **generated(filed)}
-    for name in tokens_fs(root):
-        text = read(Path(name))
-        if text is not None:
-            writes[Path(name)] = text.replace(TOKEN, str(row["revision"]))
+        return []
+    writes: dict[Path, str] = {}
+    filed_rows: list[tuple[str, dict]] = []
+    baselines: list[tuple[Path, str | None]] = []
+    for family in families:
+        mine = [record for record in records if record["family"] == family.name]
+        if not mine:
+            continue
+        filed = assign(trees[family.name]["register"], mine, family)
+        row = filed["revisions"][-1]
+        writes[family.register] = render_register(filed, family)
+        writes.update(generated(filed, family))
+        for name in tokens_fs(root, family):
+            text = read(Path(name))
+            if text is not None:
+                writes[Path(name)] = text.replace(TOKEN, str(row["revision"]))
+        filed_rows.append((family.name, row))
+        if family.baselines is not None:
+            breaks = [f"{record['name']}: {approval(record).strip()}" for record in mine
+                      if record["change"] == "break"]
+            baselines.append((family.baselines, "; ".join(breaks) or None))
     gone = [PENDING / f"{record['name']}.toml" for record in records]
-    held = sorted(set(writes) | set(gone) | {path.relative_to(root) for path in (root / BASELINES).glob("*")
-                                              if path.is_file()})
+    in_baselines = {path.relative_to(root) for directory, _ in baselines
+                    for path in (root / directory).glob("*") if path.is_file()}
+    held = sorted(set(writes) | set(gone) | in_baselines)
     before = {path: (root / path).read_bytes() if (root / path).is_file() else None for path in held}
-    breaks = [f"{record['name']}: {approval(record).strip()}" for record in records
-              if record["change"] == "break"]
     try:
         for path, text in writes.items():
             (root / path).parent.mkdir(parents=True, exist_ok=True)
             (root / path).write_text(text, encoding="utf-8")
-        write_baselines(root, "; ".join(breaks) or None)
+        for _, reason in baselines:
+            write_baselines(root, reason)
         for path in gone:
             (root / path).unlink()
     except BaseException:
-        for path in sorted((root / BASELINES).glob("*")):
-            if path.is_file() and path.relative_to(root) not in before:
-                path.unlink()
+        for directory, _ in baselines:
+            for path in sorted((root / directory).glob("*")):
+                if path.is_file() and path.relative_to(root) not in before:
+                    path.unlink()
         for path, data in before.items():
             if data is None:
                 (root / path).unlink(missing_ok=True)
             else:
                 (root / path).write_bytes(data)
         raise
-    return row
+    return filed_rows
 
 
 def write_baselines_with_the_gate(root: Path, reason: str | None) -> None:
@@ -651,14 +883,15 @@ def write_baselines_with_the_gate(root: Path, reason: str | None) -> None:
                       "are not written, so nothing is filed")
 
 
-def merge_base_register(head: str = "HEAD") -> tuple[str | None, str]:
-    """The register at the merge base of 'head' with origin/main, and what was compared."""
+def merge_base_register(family: Family, head: str = "HEAD") -> tuple[str | None, str]:
+    """The register of 'family' at the merge base of 'head' with origin/main, and what was
+    compared."""
     done = subprocess.run(["git", "merge-base", head, "origin/main"], cwd=ROOT,
                           capture_output=True, text=True)
     if done.returncode != 0:
         return None, "no merge base with origin/main: the register's growth is not judged"
     base = done.stdout.strip()
-    shown = subprocess.run(["git", "show", f"{base}:{REGISTER.as_posix()}"], cwd=ROOT,
+    shown = subprocess.run(["git", "show", f"{base}:{family.register.as_posix()}"], cwd=ROOT,
                            capture_output=True, text=True, encoding="utf-8")
     if shown.returncode != 0:
         return None, f"the merge base {base[:10]} holds no register: nothing it grew from"
@@ -686,10 +919,10 @@ def pending_git(spec: str) -> list[str]:
     return sorted(path.stem for path in paths if path.parent == PENDING and path.suffix == ".toml")
 
 
-def tokens_git(spec: str) -> list[str]:
+def tokens_git(spec: str, family: Family | None = None) -> list[str]:
     index, rev = (["--cached"], []) if spec == ":" else ([], [spec[:-1]])
     done = subprocess.run(["git", "grep", "-l", *index, "-F", "-e", TOKEN, *rev, "--",
-                           *(d.as_posix() for d in TOKEN_DIRS)],
+                           *(d.as_posix() for d in (family or PICO).token_dirs)],
                           cwd=ROOT, capture_output=True, text=True)
     if done.returncode not in (0, 1):
         raise Refusal(f"git grep for {TOKEN} exited {done.returncode}")
@@ -716,7 +949,7 @@ def fixture_register() -> dict:
     return {"released": [],
             "revisions": [{"revision": 1, "major": 1, "records": None, "summary": "First.\n"},
                           {"revision": 2, "major": 1, "records": None, "summary": "Second.\n"}],
-            "capabilities": [{"id": 1, "name": "alpha", "since": None, "retired": None},
+            "rows": [{"id": 1, "name": "alpha", "since": None, "retired": None},
                              {"id": 2, "name": "beta", "since": None, "retired": None},
                              {"id": 3, "name": "gamma", "since": 1, "retired": 2}]}
 
@@ -749,7 +982,7 @@ def selftest() -> int:
     text = render_register(base)
     arm("the register reads back as it is written", read_register(text) == base, text)
     arm("a written register is written again byte for byte", render_register(read_register(text)) == text)
-    head = REGISTER_HEAD + 'family = "capi-pico"\nreleased_majors = []\n'
+    head = PICO_HEAD + 'family = "capi-pico"\nreleased_majors = []\n'
     row1 = "\n[[revision]]\nrevision = 1\nmajor = 1\nsummary = '''\nFirst.\n'''\n"
     register_refusals = [
         ("an unknown key", head + "next_id = 4\n" + row1, "unknown key(s) next_id"),
@@ -776,6 +1009,10 @@ def selftest() -> int:
         arm(f"register: {name} is refused", ok, detail)
 
     catalog = catalog_pico(CATALOG_FIXTURE)
+
+    def pico_trees(register: dict) -> dict[str, dict]:
+        return {PICO.name: {"family": PICO, "register": register, "catalog": catalog}}
+
     arm("the catalog's pico capabilities are read in order", catalog == ["alpha", "beta", "delta", "epsilon"],
         catalog)
     record_refusals = [
@@ -801,37 +1038,37 @@ def selftest() -> int:
         ("a name of capitals", "Big", record_text(), "lowercase"),
     ]
     for name, stem, bad, needle in record_refusals:
-        ok, detail = refused(lambda stem=stem, bad=bad: read_record(bad, stem, base, catalog), needle)
+        ok, detail = refused(lambda stem=stem, bad=bad: read_record(bad, stem, pico_trees(base)), needle)
         arm(f"record: {name} is refused", ok, detail)
     released = dict(base, released=[1])
-    ok, detail = refused(lambda: read_record(record_text(release=True), "r", released, catalog),
+    ok, detail = refused(lambda: read_record(record_text(release=True), "r", pico_trees(released)),
                          "records as released")
     arm("record: a release of a released major is refused", ok, detail)
 
     def record(name: str, change: str = "addition", **keys: object) -> dict:
-        return read_record(record_text(change, **keys), name, base, catalog)
+        return read_record(record_text(change, **keys), name, pico_trees(base))
 
     arm("assign: no record changes nothing", assign(base, []) == base)
     one = assign(base, [record("one", adds=["delta"])])
     arm("assign: one record is the next revision, its id the next after the retired one",
         one["revisions"][-1]["revision"] == 3 and one["revisions"][-1]["records"] == ["one"]
-        and one["capabilities"][-1] == {"id": 4, "name": "delta", "since": 3, "retired": None}, one)
+        and one["rows"][-1] == {"id": 4, "name": "delta", "since": 3, "retired": None}, one)
     two = assign(base, [record("a-one", adds=["delta"]), record("b-two", adds=["epsilon"])])
     arm("assign: two records are one revision, ids in record-name order",
         [r["revision"] for r in two["revisions"]] == [1, 2, 3]
-        and [(c["id"], c["name"]) for c in two["capabilities"][3:]] == [(4, "delta"), (5, "epsilon")]
+        and [(c["id"], c["name"]) for c in two["rows"][3:]] == [(4, "delta"), (5, "epsilon")]
         and two["revisions"][-1]["summary"] == "What it does.\n\nWhat it does.\n", two)
     retire = assign(base, [record("r", retires=["beta"])])
     arm("assign: a retire marks the row with the new revision and keeps its id",
-        retire["capabilities"][1] == {"id": 2, "name": "beta", "since": None, "retired": 3}, retire)
+        retire["rows"][1] == {"id": 2, "name": "beta", "since": None, "retired": 3}, retire)
     unreleased = assign(base, [record("a", "break", reason="why", approved_by="the coordinator"),
                                record("b", "break", reason="why", approved_by="the coordinator")])
     arm("assign: breaks of an unreleased major leave the major", unreleased["revisions"][-1]["major"] == 1)
-    moved = assign(released, [read_record(record_text("break", reason="why", approved_by="the coordinator"), "a", released,
-                                          catalog)])
+    moved = assign(released, [read_record(record_text("break", reason="why", approved_by="the coordinator"), "a",
+                                          pico_trees(released))])
     arm("assign: a break of a released major moves it by one", moved["revisions"][-1]["major"] == 2)
     meant = assign(released, [read_record(record_text("meaning", reason="Sends in place.", approved_by="the coordinator"),
-                                          "m", released, catalog)])
+                                          "m", pico_trees(released))])
     arm("assign: a meaning of a released major moves the revision and leaves the major",
         meant["revisions"][-1]["revision"] == 3 and meant["revisions"][-1]["major"] == 1, meant)
     arm("assign: the row keeps the kind, the approval and the reason of a meaning",
@@ -848,13 +1085,13 @@ def selftest() -> int:
         and shipped["revisions"][-1]["major"] == 1)
     a_first = assign(assign(base, [record("lane-a", adds=["delta"])]),
                      [read_record(record_text(adds=["epsilon"]), "lane-b",
-                                  assign(base, [record("lane-a", adds=["delta"])]), catalog)])
+                                  pico_trees(assign(base, [record("lane-a", adds=["delta"])])))])
     b_first = assign(assign(base, [record("lane-b", adds=["epsilon"])]),
                      [read_record(record_text(adds=["delta"]), "lane-a",
-                                  assign(base, [record("lane-b", adds=["epsilon"])]), catalog)])
+                                  pico_trees(assign(base, [record("lane-b", adds=["epsilon"])])))])
     arm("assign: two lanes from one base are numbered in the order they land",
-        [(c["id"], c["name"]) for c in a_first["capabilities"][3:]] == [(4, "delta"), (5, "epsilon")]
-        and [(c["id"], c["name"]) for c in b_first["capabilities"][3:]] == [(4, "epsilon"), (5, "delta")]
+        [(c["id"], c["name"]) for c in a_first["rows"][3:]] == [(4, "delta"), (5, "epsilon")]
+        and [(c["id"], c["name"]) for c in b_first["rows"][3:]] == [(4, "epsilon"), (5, "delta")]
         and a_first["revisions"][-1]["revision"] == b_first["revisions"][-1]["revision"] == 4)
 
     files = generated(base)
@@ -871,7 +1108,7 @@ def selftest() -> int:
     arm("generate: the table rows are the live ids, the retired ones apart",
         'capabilities! {\n    1 "alpha"\n    2 "beta"\n}\n' in files[CAPABILITIES_RS]
         and 'retired_capabilities! {\n    3 "gamma"\n}\n' in files[CAPABILITIES_RS], files[CAPABILITIES_RS])
-    none_retired = generated(dict(base, capabilities=base["capabilities"][:2], released=[1]))
+    none_retired = generated(dict(base, rows=base["rows"][:2], released=[1]))
     arm("generate: no retired id and a released major",
         "/* No capability id has been retired. */\n" in none_retired[REVISION_H]
         and "retired_capabilities! {}\n" in none_retired[CAPABILITIES_RS]
@@ -887,14 +1124,14 @@ def selftest() -> int:
         def clean() -> None:
             for path in sorted(root.rglob("*"), reverse=True):
                 path.unlink() if path.is_file() else path.rmdir()
-            put(REGISTER, text)
+            put(PICO_REGISTER, text)
             put(CATALOG, CATALOG_FIXTURE.replace('id = "delta"\nabis = ["pico"]', 'id = "delta"\nabis = []')
                 .replace('id = "epsilon"\nabis = ["pico", "c"]', 'id = "epsilon"\nabis = ["c"]'))
             for path, content in generated(base).items():
                 put(path, content)
 
         def findings() -> list[str]:
-            return check(read_fs(root), pending_fs(root), tokens_fs(root), None)
+            return check(read_fs(root), pending_fs(root), {PICO.name: tokens_fs(root)}, {}, (PICO,))
 
         clean()
         arm("check: a tree as generate writes it passes", findings() == [], findings())
@@ -902,7 +1139,7 @@ def selftest() -> int:
         arm("check: a generated file edited by hand is refused",
             any("revision_generated.rs" in f for f in findings()), findings())
         clean()
-        put(REGISTER, text + "\n")
+        put(PICO_REGISTER, text + "\n")
         arm("check: a register in another form is refused", any("not in the form" in f for f in findings()))
         clean()
         put(CATALOG, CATALOG_FIXTURE)
@@ -912,11 +1149,11 @@ def selftest() -> int:
         arm("check: a pending record numbers it, and the generated files may stay as committed",
             findings() == [], findings())
         arm("records: the checkout's records are read as a landing reads them",
-            [(r["name"], r["change"], r["adds"]) for r in records_fs(root)]
+            [(r["name"], r["change"], r["adds"]) for r in records_fs(root, families=(PICO,))]
             == [("lane", "addition", ["delta", "epsilon"])])
-        written = generate(root)
+        written = generate(root, (PICO,))
         arm("check: generate numbers the record on this tree, and the tree passes",
-            written == [p.as_posix() for p in GENERATED] and findings() == []
+            written == [p.as_posix() for p in generated(base)] and findings() == []
             and "#define ZEXT_CAP_EPSILON ((zext_capability_t)5)" in (root / REVISION_H).read_text(),
             findings())
         put(REVISION_RS, files[REVISION_RS])
@@ -947,16 +1184,16 @@ def selftest() -> int:
     changed = dict(base, revisions=[base["revisions"][0], dict(base["revisions"][1], summary="Other.\n")])
     growth_refusals = [
         ("a filed revision rewritten", changed, "never changes"),
-        ("an id gone", dict(base, capabilities=base["capabilities"][:2]), "is gone"),
-        ("an id renamed", dict(base, capabilities=[dict(base["capabilities"][0], name="omega")]
-                                + base["capabilities"][1:]), "keeps its row"),
-        ("a retired mark of a filed revision", dict(base, capabilities=[
-            base["capabilities"][0], dict(base["capabilities"][1], retired=2), base["capabilities"][2]]),
+        ("an id gone", dict(base, rows=base["rows"][:2]), "is gone"),
+        ("an id renamed", dict(base, rows=[dict(base["rows"][0], name="omega")]
+                                + base["rows"][1:]), "keeps its row"),
+        ("a retired mark of a filed revision", dict(base, rows=[
+            base["rows"][0], dict(base["rows"][1], retired=2), base["rows"][2]]),
          "no new revision"),
-        ("a new id past the next free one", dict(grew, capabilities=grew["capabilities"][:3]
-                                                  + [dict(grew["capabilities"][3], id=7)]), "next free id"),
-        ("a new id with no since", dict(grew, capabilities=grew["capabilities"][:3]
-                                         + [dict(grew["capabilities"][3], since=None)]), "no new revision"),
+        ("a new id past the next free one", dict(grew, rows=grew["rows"][:3]
+                                                  + [dict(grew["rows"][3], id=7)]), "next free id"),
+        ("a new id with no since", dict(grew, rows=grew["rows"][:3]
+                                         + [dict(grew["rows"][3], since=None)]), "no new revision"),
         ("a release forgotten", dict(released, released=[]), "stays recorded"),
     ]
     for name, now, needle in growth_refusals:
@@ -970,6 +1207,7 @@ def selftest() -> int:
         len(found) == 1 and "docs/abi/pending/lane.toml" in found[0], found)
     filing_arms(arm, base, text)
     landing_arms(arm, base, text)
+    capi_c_arms(arm, base, text)
 
     print(f"abi_register selftest: {total - failed}/{total} arm(s) pass")
     return 1 if failed else 0
@@ -986,7 +1224,7 @@ def filing_arms(arm, base: dict, text: str) -> None:
         def lay(*pending: tuple[str, str]) -> None:
             for path in sorted(root.rglob("*"), reverse=True):
                 path.unlink() if path.is_file() else path.rmdir()
-            files = {REGISTER: text, CATALOG: catalog_text, baseline: "{}\n",
+            files = {PICO_REGISTER: text, CATALOG: catalog_text, baseline: "{}\n",
                      door: "/// Since revision " + TOKEN + ".\n", **generated(base)}
             files.update({PENDING / f"{name}.toml": record for name, record in pending})
             for path, content in files.items():
@@ -1003,11 +1241,12 @@ def filing_arms(arm, base: dict, text: str) -> None:
             (at / baseline).write_text('{"revision": 3}\n', encoding="utf-8")
 
         lay(("lane", record_text(adds=["delta"])), ("fix", record_text("break", reason="why", approved_by="the coordinator")))
-        row = file_tree(root, writer)
-        filed = read_register((root / REGISTER).read_text(encoding="utf-8"))
+        filed_rows = file_tree(root, writer, (PICO,))
+        row = filed_rows[0][1] if len(filed_rows) == 1 and filed_rows[0][0] == PICO.name else filed_rows
+        filed = read_register((root / PICO_REGISTER).read_text(encoding="utf-8"))
         arm("file: the records are one revision, numbered on the tree",
             row == filed["revisions"][-1] and row["revision"] == 3 and row["records"] == ["fix", "lane"]
-            and filed["capabilities"][-1] == {"id": 4, "name": "delta", "since": 3, "retired": None}, row)
+            and filed["rows"][-1] == {"id": 4, "name": "delta", "since": 3, "retired": None}, row)
         arm("file: the generated files are the filed register's",
             all((root / path).read_text(encoding="utf-8") == content
                 for path, content in generated(filed).items()))
@@ -1018,10 +1257,10 @@ def filing_arms(arm, base: dict, text: str) -> None:
         arm("file: the baselines are written once, with the breaks' reasons and approvals",
             reasons == [approved] and (root / baseline).read_text(encoding="utf-8") == '{"revision": 3}\n',
             reasons)
-        found = check(read_fs(root), pending_fs(root), tokens_fs(root), text)
+        found = check(read_fs(root), pending_fs(root), {PICO.name: tokens_fs(root)}, {PICO.name: text}, (PICO,))
         arm("file: the filed tree passes the check and grew from the one before", found == [], found)
         arm("file: a tree with no pending record files nothing",
-            file_tree(root, writer) is None and reasons == [approved])
+            file_tree(root, writer, (PICO,)) == [] and reasons == [approved])
 
         lay(("lane", record_text(adds=["delta"])))
         held = tree()
@@ -1032,7 +1271,7 @@ def filing_arms(arm, base: dict, text: str) -> None:
             raise Refusal("the baseline gate refused")
 
         try:
-            file_tree(root, refusing)
+            file_tree(root, refusing, (PICO,))
             refused = False
         except Refusal:
             refused = True
@@ -1060,7 +1299,7 @@ def landing_arms(arm, base: dict, text: str) -> None:
             (repo / path).write_text(content, encoding="utf-8")
 
         steps = [git("init", "-q"), git("checkout", "-q", "-b", "trunk")]
-        for path, content in {REGISTER: text, CATALOG: catalog_text, **generated(base)}.items():
+        for path, content in {PICO_REGISTER: text, CATALOG: catalog_text, **generated(base)}.items():
             put(path, content)
         steps += [git("add", "-A"), git("commit", "-q", "-m", "trunk")]
         for lane, (cap, was, now) in lanes.items():
@@ -1075,11 +1314,12 @@ def landing_arms(arm, base: dict, text: str) -> None:
             findings, filed = [], []
             for lane in order:
                 codes.append(git("merge", "-q", "--no-edit", lane))
-                row = file_tree(repo, lambda at, reason: None)
+                rows = file_tree(repo, lambda at, reason: None, (PICO,))
+                row = rows[0][1] if rows else None
                 codes += [git("add", "-A"), git("commit", "-q", "-m", f"filed {lane}")]
-                register = read_register((repo / REGISTER).read_text(encoding="utf-8"))
-                filed.append((lane, row and row["revision"], register["capabilities"][-1]["id"]))
-                findings += check(read_fs(repo), pending_fs(repo), tokens_fs(repo), text)
+                register = read_register((repo / PICO_REGISTER).read_text(encoding="utf-8"))
+                filed.append((lane, row and row["revision"], register["rows"][-1]["id"]))
+                findings += check(read_fs(repo), pending_fs(repo), {PICO.name: tokens_fs(repo)}, {PICO.name: text}, (PICO,))
             return codes, findings, filed
 
         for order in (["lane-a", "lane-b"], ["lane-b", "lane-a"]):
@@ -1088,6 +1328,238 @@ def landing_arms(arm, base: dict, text: str) -> None:
                 codes == [0] * len(codes) and findings == [], (codes, findings))
             arm(f"landing: {' then '.join(order)} take revisions 3 and 4 and ids 4 and 5 in queue order",
                 filed == [(order[0], 3, 4), (order[1], 4, 5)], filed)
+
+
+C_HEADER_FIXTURE = (
+    "#ifndef WZ_CAPI_C_H\n#define WZ_CAPI_C_H\n"
+    "/* wz_capi_c_mentioned(void) is prose, not a declaration. */\n"
+    "int32_t wz_capi_c_abi_version(void);\n"
+    "size_t wz_capi_c_layout(size_t *out, size_t cap);\n"
+    "#endif\n"
+)
+
+
+def fixture_c_register() -> dict:
+    return {"released": [],
+            "revisions": [{"revision": 1, "major": 1, "records": None, "summary": "First.\n"},
+                          {"revision": 2, "major": 1, "records": None, "summary": "Second.\n"}],
+            "rows": [{"id": None, "name": "wz_capi_c_abi_version", "since": 1, "retired": None},
+                     {"id": None, "name": "wz_capi_c_old", "since": 1, "retired": 2},
+                     {"id": None, "name": "wz_capi_c_layout", "since": 2, "retired": None}]}
+
+
+def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
+    """The capi-c family: rows named by doors, its catalog read from a header, and a tree that holds
+    both families, checked, generated and filed together."""
+
+    def refused(call, needle: str) -> tuple[bool, str]:
+        try:
+            call()
+        except Refusal as err:
+            return needle in str(err), str(err)
+        return False, "not refused"
+
+    base = fixture_c_register()
+    text = render_register(base, CAPI_C)
+    arm("capi-c: the register reads back as it is written", read_register(text, CAPI_C) == base, text)
+    arm("capi-c: a written register is written again byte for byte",
+        render_register(read_register(text, CAPI_C), CAPI_C) == text)
+    arm("capi-c: the register's head names the header its doors are read from",
+        text.startswith(C_HEAD) and "wz_capi_c.h" in C_HEAD and "nm" in C_HEAD)
+    register_refusals = [
+        ("a row with an id", text.replace('name = "wz_capi_c_layout"', 'id = 3\nname = "wz_capi_c_layout"'),
+         "unknown key(s) id"),
+        ("a row with no since", text.replace("since = 2\n", ""), "since missing"),
+        ("a row before one it follows",
+         text.replace('name = "wz_capi_c_abi_version"\nsince = 1', 'name = "wz_capi_c_abi_version"\nsince = 2'),
+         "in the order the revisions gave them"),
+        ("a name that is no door", text.replace('"wz_capi_c_layout"', '"z_put"'), "each symbol has one row"),
+        ("the pico family's name", text.replace('family = "capi-c"', 'family = "capi-pico"'), "not 'capi-c'"),
+        ("a capability row", text + '\n[[capability]]\nid = 1\nname = "alpha"\n', "unknown key(s) capability"),
+    ]
+    for name, bad, needle in register_refusals:
+        ok, detail = refused(lambda bad=bad: read_register(bad, CAPI_C), needle)
+        arm(f"capi-c: register: {name} is refused", ok, detail)
+
+    catalog = catalog_capi_c(C_HEADER_FIXTURE)
+    arm("capi-c: the catalog is the doors the header declares, a mention in prose not among them",
+        catalog == ["wz_capi_c_abi_version", "wz_capi_c_layout"], catalog)
+    for name, bad, needle in [
+        ("a header with no guard", "size_t wz_capi_c_layout(void);\n", "guard"),
+        ("a header declaring no door", "#ifndef WZ_CAPI_C_H\n#endif\n", "declares no wz_capi_c_* door"),
+    ]:
+        ok, detail = refused(lambda bad=bad: catalog_capi_c(bad), needle)
+        arm(f"capi-c: catalog: {name} is refused", ok, detail)
+
+    pico_catalog = catalog_pico(CATALOG_FIXTURE)
+    trees = {PICO.name: {"family": PICO, "register": pico_base, "catalog": pico_catalog},
+             CAPI_C.name: {"family": CAPI_C, "register": base, "catalog": catalog + ["wz_capi_c_new"]}}
+
+    def c_record(change: str = "addition", **keys: object) -> str:
+        return record_text(change, family="capi-c", **keys)
+
+    record_refusals = [
+        ("a family of no register", record_text(family="capi-x"), "family 'capi-x'; it is one of capi-c, capi-pico"),
+        ("a door the header lacks", c_record(adds=["wz_capi_c_absent"]), "does not hold as a door"),
+        ("a door the register holds", c_record(adds=["wz_capi_c_layout"]), "holds since revision 2"),
+        ("a name that is no door", c_record(adds=["alpha"]), "must be names of the capi-c catalog"),
+        ("a retire of a door never held", c_record("break", reason="why", approved_by="the coordinator",
+                                                   retires=["wz_capi_c_new"]), "never held"),
+        ("a retire of a retired door", c_record("break", reason="why", approved_by="the coordinator",
+                                                retires=["wz_capi_c_old"]), "revision 2 retired"),
+        ("a meaning with no approval", c_record("meaning", reason="why"), "names who approved it"),
+        ("a meaning with no reason", c_record("meaning", approved_by="the owner"), "names its reason"),
+        ("a pico capability", record_text(family="capi-c", adds=["delta"]), "must be names of the capi-c catalog"),
+    ]
+    for name, bad, needle in record_refusals:
+        ok, detail = refused(lambda bad=bad: read_record(bad, "r", trees), needle)
+        arm(f"capi-c: record: {name} is refused", ok, detail)
+    plain = read_record(record_text(adds=["delta"]), "p", trees)
+    arm("capi-c: a record that names no family is the pico family's", plain["family"] == PICO.name, plain)
+    ok, detail = refused(lambda: pending_records(lambda path: c_record(adds=["wz_capi_c_new"]), ["a", "b"], trees),
+                         "adds by two records")
+    arm("capi-c: one door added by two records is refused", ok, detail)
+    same = pending_records(lambda path: record_text(adds=["delta"]) if path.stem == "a"
+                           else c_record(adds=["wz_capi_c_new"]), ["a", "b"], trees)
+    arm("capi-c: records of two families are read together", [r["family"] for r in same] == ["capi-pico", "capi-c"],
+        same)
+
+    added = assign(base, [read_record(c_record(adds=["wz_capi_c_new"]), "n", trees)], CAPI_C)
+    arm("capi-c: an added door is a row since the new revision, with no id",
+        added["revisions"][-1]["revision"] == 3 and added["rows"][-1]
+        == {"id": None, "name": "wz_capi_c_new", "since": 3, "retired": None}, added)
+    meant = assign(base, [read_record(c_record("meaning", reason="Answers in place.", approved_by="the owner"),
+                                      "m", trees)], CAPI_C)
+    arm("capi-c: a meaning moves the revision, leaves the major and keeps its approval",
+        meant["revisions"][-1]["revision"] == 3 and meant["revisions"][-1]["major"] == 1
+        and meant["revisions"][-1]["summary"]
+        == "What it does.\nA change of meaning, approved by the owner: Answers in place.\n", meant)
+    arm("capi-c: a pico record numbers nothing of capi-c",
+        assign(base, [plain], CAPI_C) is base and assign(pico_base, [read_record(
+            c_record(adds=["wz_capi_c_new"]), "n", trees)], PICO) is pico_base)
+    retired = assign(base, [read_record(c_record("break", reason="why", approved_by="the owner",
+                                                 retires=["wz_capi_c_layout"]), "b", trees)], CAPI_C)
+    arm("capi-c: a retire marks the row and keeps it; a break of an unreleased major leaves it",
+        retired["rows"][2]["retired"] == 3 and retired["revisions"][-1]["major"] == 1, retired)
+
+    files = generated(base, CAPI_C)
+    arm("capi-c: the header and the Rust constant state the last revision",
+        "#define WZ_CAPI_C_ABI_REVISION 2\n" in files[C_REVISION_H]
+        and "pub const WZ_CAPI_C_ABI_REVISION: i32 = 2;\n" in files[C_REVISION_RS]
+        and "GENERATED from docs/abi/capi-c/register.toml" in files[C_REVISION_RS], files)
+
+    arm("capi-c: growth: an appended row and a retired mark of a new revision are growth",
+        growth_findings(base, added, CAPI_C) == [] and growth_findings(base, retired, CAPI_C) == [])
+    growth_refusals = [
+        ("a row gone", dict(base, rows=base["rows"][:2]), "is gone"),
+        ("a row put before the base's", dict(added, rows=[added["rows"][3]] + added["rows"][:3]), "first rows"),
+        ("a new row of a filed revision", dict(added, rows=added["rows"][:3] + [dict(added["rows"][3], since=2)]),
+         "no new revision"),
+        ("a since moved", dict(base, rows=[dict(base["rows"][0], since=2)] + base["rows"][1:]), "keeps its row"),
+    ]
+    for name, now, needle in growth_refusals:
+        found = growth_findings(base, now, CAPI_C)
+        arm(f"capi-c: growth: {name} is refused", any(needle in f for f in found), found)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        door = Path("crates/wz-capi-c/src/door.rs")
+        pico_door = Path("crates/wz-capi-pico/src/door.rs")
+        with_delta = CATALOG_FIXTURE.replace('id = "epsilon"\nabis = ["pico", "c"]', 'id = "epsilon"\nabis = ["c"]')
+        without_delta = with_delta.replace('id = "delta"\nabis = ["pico"]', 'id = "delta"\nabis = []')
+        c_three = dict(base, revisions=base["revisions"] + [
+            {"revision": 3, "major": 1, "records": None, "summary": "Third.\n"}])
+
+        def put(path: Path, content: str) -> None:
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(content, encoding="utf-8")
+
+        def lay(*pending: tuple[str, str], header: str = C_HEADER_FIXTURE, c_register: dict = base) -> None:
+            for path in sorted(root.rglob("*"), reverse=True):
+                path.unlink() if path.is_file() else path.rmdir()
+            pico_adds = any("family" not in record for _, record in pending)
+            files = {PICO_REGISTER: pico_text, CATALOG: with_delta if pico_adds else without_delta,
+                     C_REGISTER: render_register(c_register, CAPI_C), C_HEADER: header,
+                     BASELINES / "arm--target.json": "{}\n", **generated(pico_base),
+                     **generated(c_register, CAPI_C)}
+            files.update({PENDING / f"{name}.toml": record for name, record in pending})
+            for path, content in files.items():
+                put(path, content)
+
+        def findings() -> list[str]:
+            return check(read_fs(root), pending_fs(root), {f.name: tokens_fs(root, f) for f in FAMILIES},
+                         {PICO.name: pico_text, CAPI_C.name: text})
+
+        with_new = C_HEADER_FIXTURE.replace("#endif", "int wz_capi_c_new(void);\n#endif")
+        lay()
+        arm("capi-c: check: a tree of both families as generate writes them passes", findings() == [], findings())
+        put(C_REVISION_RS, files[C_REVISION_RS].replace("= 2;", "= 3;"))
+        arm("capi-c: check: its generated file edited by hand is refused",
+            any("crates/wz-capi-c/src/revision_generated.rs" in f for f in findings()), findings())
+        lay(header=with_new)
+        arm("capi-c: check: a door the header declares and no row holds is refused",
+            any(f.startswith("wz_capi_c_new: a door wz_capi_c.h declares that no row") for f in findings()),
+            findings())
+        lay(header=C_HEADER_FIXTURE.replace("size_t wz_capi_c_layout(size_t *out, size_t cap);\n", ""))
+        arm("capi-c: check: a door the header lost is refused",
+            any(f.startswith("wz_capi_c_layout: held by the register") for f in findings()), findings())
+        lay(("lane", c_record(adds=["wz_capi_c_new"])), header=with_new)
+        arm("capi-c: check: a pending record adds it, and the generated files may stay as committed",
+            findings() == [], findings())
+        arm("capi-c: records: the baseline gate's reading is the pico family's records alone",
+            records_fs(root) == [] and [r["name"] for r in records_fs(root, CAPI_C.name)] == ["lane"])
+        arm("capi-c: stated: a tree as committed states the register", stated_register(root, CAPI_C.name) == base)
+        written = generate(root)
+        arm("capi-c: generate writes the capi-c files alone, numbered on this tree",
+            written == [C_REVISION_H.as_posix(), C_REVISION_RS.as_posix()] and findings() == []
+            and "#define WZ_CAPI_C_ABI_REVISION 3\n" in (root / C_REVISION_H).read_text(), (written, findings()))
+        stated = stated_register(root, CAPI_C.name)
+        arm("capi-c: stated: a tree after generate states the record numbered",
+            stated["revisions"][-1]["revision"] == 3 and stated["rows"][-1]["name"] == "wz_capi_c_new"
+            and stated_register(root, PICO.name) == pico_base, stated["revisions"][-1])
+        lay(("lane", record_text(adds=["delta"])))
+        put(door, "/// Since revision " + TOKEN + ".\n")
+        arm("capi-c: check: its token beside a record of the other family alone is refused",
+            any("crates/wz-capi-c/src/door.rs: holds" in f and "of capi-c" in f for f in findings()), findings())
+
+        lay(("pico-lane", record_text(adds=["delta"])), ("c-lane", c_record(adds=["wz_capi_c_new"])),
+            ("c-meaning", c_record("meaning", reason="why", approved_by="the owner")), header=with_new,
+            c_register=c_three)
+        put(door, "/// Since revision " + TOKEN + ".\n")
+        put(pico_door, "/// Since revision " + TOKEN + ".\n")
+        reasons: list[str | None] = []
+        rows = file_tree(root, lambda at, reason: reasons.append(reason))
+        c_filed = read_register((root / C_REGISTER).read_text(encoding="utf-8"), CAPI_C)
+        arm("capi-c: file: one revision a family, the baselines written once, for the pico family",
+            [(name, row["revision"], row["records"]) for name, row in rows]
+            == [("capi-pico", 3, ["pico-lane"]), ("capi-c", 4, ["c-lane", "c-meaning"])] and reasons == [None], rows)
+        arm("capi-c: file: the door is a row since the revision, and the meaning is on its line",
+            c_filed["rows"][-1] == {"id": None, "name": "wz_capi_c_new", "since": 4, "retired": None}
+            and "A change of meaning, approved by the owner: why\n" in c_filed["revisions"][-1]["summary"],
+            c_filed["revisions"][-1])
+        arm("capi-c: file: each family's token takes its family's revision, and the records are gone",
+            (root / door).read_text() == "/// Since revision 4.\n"
+            and (root / pico_door).read_text() == "/// Since revision 3.\n" and pending_fs(root) == [])
+        found = check(read_fs(root), pending_fs(root), {f.name: tokens_fs(root, f) for f in FAMILIES},
+                      {PICO.name: pico_text, CAPI_C.name: render_register(c_three, CAPI_C)})
+        arm("capi-c: file: the filed tree passes the check and grew from the one before", found == [], found)
+
+        lay(("c-lane", c_record(adds=["wz_capi_c_new"])), header=with_new)
+        held = {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+        def broken(at: Path, reason: str | None) -> None:
+            raise Refusal("never asked")
+
+        try:
+            file_tree(root, broken, (PICO, CAPI_C, Family(
+                name="capi-x", register=Path("docs/abi/capi-x/register.toml"), rows="symbol", head="",
+                catalog=C_HEADER, read_catalog=catalog_capi_c, catalog_noun="door", row_re=C_DOOR_RE,
+                render=lambda register: {}, token_dirs=(), baselines=None)))
+            gone = False
+        except Refusal:
+            gone = True
+        arm("capi-c: file: a family whose register is missing refuses, and nothing is written",
+            gone and held == {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()})
 
 
 def main(argv: list[str]) -> int:
@@ -1107,14 +1579,14 @@ def main(argv: list[str]) -> int:
         return 0
     if argv == ["file"]:
         try:
-            row = file_tree(ROOT, write_baselines_with_the_gate)
+            rows = file_tree(ROOT, write_baselines_with_the_gate)
         except (OSError, Refusal) as err:
             print(f"abi_register: REFUSED {err}; every file is as it was", file=sys.stderr)
             return 1
-        if row is None:
+        if not rows:
             print("abi_register: no pending record; nothing to file")
-        else:
-            print(f"abi_register: filed {', '.join(row['records'])} as revision {row['revision']}, "
+        for family, row in rows:
+            print(f"abi_register: filed {', '.join(row['records'])} as {family} revision {row['revision']}, "
                   f"major {row['major']}")
         return 0
     if argv[:1] == ["--check"] and len(argv) <= 2:
@@ -1124,23 +1596,31 @@ def main(argv: list[str]) -> int:
             return 2
         try:
             if spec is None:
-                read, names, tokens = read_fs(ROOT), pending_fs(ROOT), tokens_fs(ROOT)
+                read, names = read_fs(ROOT), pending_fs(ROOT)
+                tokens = {family.name: tokens_fs(ROOT, family) for family in FAMILIES}
             else:
-                read, names, tokens = read_git(spec), pending_git(spec), tokens_git(spec)
+                read, names = read_git(spec), pending_git(spec)
+                tokens = {family.name: tokens_git(spec, family) for family in FAMILIES}
         except Refusal as err:
             print(f"abi_register: FAIL {err}", file=sys.stderr)
             return 1
-        base_text, compared = merge_base_register("HEAD" if spec in (None, ":") else spec[:-1])
-        findings = check(read, names, tokens, base_text)
-        print(f"abi_register: {compared}")
+        bases = {}
+        for family in FAMILIES:
+            bases[family.name], compared = merge_base_register(family, "HEAD" if spec in (None, ":") else spec[:-1])
+            print(f"abi_register: {family.name}: {compared}")
+        findings = check(read, names, tokens, bases)
         for finding in findings:
             print(f"abi_register: FAIL {finding}", file=sys.stderr)
         if findings:
             return 1
-        register = read_register(read(REGISTER))
-        last = register["revisions"][-1]
-        print(f"abi_register: PASS revision {last['revision']}, major {last['major']}, "
-              f"{len(register['capabilities'])} id(s), {len(names)} pending record(s)")
+        trees = _trees(read)
+        records = pending_records(read, names, trees)
+        for family in FAMILIES:
+            register = trees[family.name]["register"]
+            last = register["revisions"][-1]
+            print(f"abi_register: PASS {family.name} revision {last['revision']}, major {last['major']}, "
+                  f"{len(register['rows'])} {family.rows} row(s), "
+                  f"{sum(r['family'] == family.name for r in records)} pending record(s)")
         return 0
     if len(argv) == 2 and argv[0] == "--landed" and argv[1].endswith(":") and argv[1] != ":":
         try:

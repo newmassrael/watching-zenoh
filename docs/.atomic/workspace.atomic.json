@@ -14090,6 +14090,39 @@
         "Owner rulings the active reasons wait on: per-call source info, the ordinary subscriber late-join, the dispatcher task per link, several tasks per role and a confirm.",
         "The package repository parity mapping (gates/parity/mapping.tsv) still counts 76 planned rows; the doors paid here move its rows to mapped there."
       ]
+    },
+    "Round 4974": {
+      "decision_summary": "- The gate-provenance job's Layer C0 reds of run 47576409937 are repaid, each by its own cause, in the gate's own words. A module name both platform twins declared is now one name per host. Test modules that reached the host have moved to the simulated world where they can, and the rest have a row whose reason says why the host is their subject. The C ABI baseline read UINT64_MAX as -1 because binutils 2.38 prints a DW_FORM_udata signed. The value never changed, so the gate now reads a udata unsigned on every binutils.\n- The QEMU-start gate exempts the board table gate's Rust port, whose fixture spells a start. The stack-bound accept-clock rule anchors where the call moved. The plan store names a git-less checkout's products through artifact(). Four comments say their facts without the undone-work phrases.\n- The config-verdict population gate finds its enums in the reader's directory, named once by config_reader_source, whose selftest now holds that path to the tree and to its Rust twin in a C0 leg. The tokio share gate registers its modes one call each, so the determinism reader sees its selftest. Fixture commits carry fixed dates, so the merge gate's selftest prints the same ids on every run. The archive-arm gate classifies the C library's two engine features and two session behaviours. Two sentences of the tokio exit design name a dependency without a clause the prose graph gate cannot read. The facade forwards compression, lowlatency, multilink and shm to the cooperative runtime too.\n- This round is also the ledger record of four gates of the tokio engine's exit, whose 2026-12-05 landings filed no round. scripts/lib/tokio_share_gate.py holds the tokio engine's share of the capic cases. tokio_exit_ratchet.py holds its exit as a ratchet over the manifests. engine_swap_perf_gate.py holds an engine swap to its cells on both engines. config_reader_source.py names the one path of the configuration reader lifted out of tokio. Each answers for no register item; its header cites R<landing>, which this landing's filing numbers with this round.",
+      "changes_bullets": [
+        "crates/wz-capi-c/src/session/coop_engine.rs, crates/wz-zenoh/src/api/session/coop_engine.rs, crates/wz-capi-c/src/scout.rs: posix_host/windows_host and tokio_window/coop_window under one alias.",
+        "crates/wz-capi-coop/src/tests/{sim,compression,transport_mode,namespace,atomic_tx,close_ports,listen_locators,router_role}.rs: refused opens and world-able cases in tests::sim.",
+        "docs/deterministic-tests/system-layer.tsv: rows with their own reasons for the modules that reach the host, seven capi-pico rows' sources, the option-layout row's path.",
+        "scripts/lib/capi_abi_baseline_gate.py: a udata constant read unsigned, and the selftest of both printings.",
+        "scripts/lib/qemu_guest_clock_gate.py, tools/wz-verify/wz-verify/src/gates/qemu_guest_clock_gate.rs: one EXEMPT row.",
+        "deploy/stack_call_contracts.json, scripts/lib/plan_store.py, and three comments in wz-capi-coop, wz-runtime-coop and wz-session-core.",
+        "scripts/lib/capi_c_config_verdict_population.py and its Rust port: the enum search is the reader's directory.",
+        "scripts/lib/config_reader_source.py: a selftest of its path and its Rust twin; scripts/run-ci.sh: its C0 leg.",
+        "scripts/lib/tokio_share_gate.py: four add_argument calls. scripts/lib/git_tree.py, merge_keeps_parents_gate.py: fixed fixture dates.",
+        "scripts/lib/zenoh_c_archive_arm.py: ENGINE_FEATURES and two capability rows; scripts/run-ci.sh: one comment names the archive's arm.",
+        "docs/design/tokio-engine-exit.md: two sentences. crates/wz/Cargo.toml: four wz-runtime-coop?/ forwards.",
+        "scripts/lib/{config_reader_source,engine_swap_perf_gate,tokio_exit_ratchet,tokio_share_gate}.py: R<landing> (no register item) at the head."
+      ],
+      "verification_bullets": [
+        "deterministic_test_layer_gate.py --check on 9a4574a7c3: rc 0 (992 modules, 615 rows), --rows: 0.",
+        "capi_abi_baseline_gate.py --selftest: PASS, and FAIL with the unsigned read taken out; --check DEFERRED (no kconfiglib).",
+        "qemu_guest_clock_gate.py --selftest and --check, plan_store.py --selftest: pass; bx cargo check of wz-verify, wz-zenoh and wz-capi-c (os-host): pass.",
+        "bx cargo test of the moved wz-capi-coop modules by name: 14, 5 and 1 passed, again 5 and 1 after the merge of main.",
+        "capi_c_config_verdict_population.py --selftest: OK; bx cargo test -p wz-verify capi_c_config_verdict_population: 4 passed.",
+        "--selftest of config_reader_source (ok), tokio_share_gate (14 cases), git_tree (17 cases), merge_keeps_parents_gate (OK, same output on two runs), zenoh_c_archive_arm (41/41); zenoh_c_archive_arm --check: rc 0; merge_keeps_parents_gate --check: 20 merges, 0 refused.",
+        "bx cargo check -p wz --no-default-features --features runtime-coop-core and the four transport features: pass.",
+        "After the merge of main at 8474c884e5: every one of the 330 gate scripts carries a citation by gate_provenance_lint's pattern, the four tokio-exit gates by R<landing>; the lint itself and those four selftests were not run on the merged tree."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "None from this round's own work beyond what the decision states."
+      ]
     }
   },
   "inventory_entries": {
