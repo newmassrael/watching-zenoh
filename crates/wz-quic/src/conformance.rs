@@ -56,7 +56,7 @@ const fn unprotected<const N: usize>(header: &[u8], payload: &[u8]) -> [u8; N] {
 }
 
 /// The destination connection id of the appendix's connection.
-pub const DESTINATION: [u8; 8] = hex("8394c8f03e515708");
+pub(crate) const DESTINATION: [u8; 8] = hex("8394c8f03e515708");
 
 /// A.1: the secrets Initial packets are under.
 const DIALER_SECRET: Secret =
@@ -165,7 +165,7 @@ const NONCE: [u8; IV_LEN] = hex("e0459b3474bdd0e46d417eb0");
 ///
 /// On the first value that is not the appendix's, naming its section, and on a call the library
 /// refuses.
-pub fn rfc9001<C: Crypto>(crypto: &C) {
+pub(crate) fn rfc9001<C: Crypto>(crypto: &C) {
     let secrets = initial_secrets(crypto, &DESTINATION).expect("A.1: the Initial secrets");
     assert!(
         secrets.dialer == DIALER_SECRET,

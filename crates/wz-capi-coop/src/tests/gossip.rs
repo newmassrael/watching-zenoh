@@ -170,11 +170,11 @@ fn two_peers_stay_apart_where_gossip_introduces_neither() {
     }
 }
 
-/// What the reads of a listening peer that gossips under `gossip` allocate while a client's face
-/// comes up on it, in a world of `seed`. The listener is read on the test's thread, each of its
-/// reads counted; the client dialling it is a stand-in of the world, whose work is left out of the
-/// count.
-fn a_clients_face_counted(seed: u64, gossip: Option<GossipPolicy>) -> u64 {
+/// What the reads of a listening peer that gossips under `gossip` allocate while the face of a
+/// node that announces itself as `whatami` comes up on it, in a world of `seed`. The listener is
+/// read on the test's thread, each of its reads counted; the node dialling it is a stand-in of the
+/// world, whose work is left out of the count.
+fn a_face_counted(seed: u64, whatami: WhatAmI, gossip: Option<GossipPolicy>) -> u64 {
     let sim = Sim::new(seed);
     let at = host(2);
     let listener = sim.open_ip_on(
@@ -192,9 +192,9 @@ fn a_clients_face_counted(seed: u64, gossip: Option<GossipPolicy>) -> u64 {
         .trim_start_matches("tcp/")
         .parse()
         .expect("a tcp endpoint names an address");
-    let _client = sim.tcp_stand_in_dialling(host(3), to, 0xc1, WhatAmI::Client);
+    let _dialler = sim.tcp_stand_in_dialling(host(3), to, 0xc1, whatami);
     counted(|| {
-        sim.reads_until(&listener, "CONTROL: the client's face", || {
+        sim.reads_until(&listener, "CONTROL: the dialler's face", || {
             listener.faces_up() == 1
         });
     })
@@ -208,12 +208,98 @@ fn a_clients_face_counted(seed: u64, gossip: Option<GossipPolicy>) -> u64 {
 #[test]
 fn a_peer_that_gossips_takes_a_clients_face_with_nothing_allocated_for_gossip() {
     each_seed(|seed| {
-        let without = a_clients_face_counted(seed, None);
-        let with = a_clients_face_counted(seed, shipped());
+        let without = a_face_counted(seed, WhatAmI::Client, None);
+        let with = a_face_counted(seed, WhatAmI::Client, shipped());
         assert_eq!(
             with, without,
             "a client's face coming up on a peer that gossips takes nothing of the heap for \
              gossip ({with} allocations with gossip, {without} without)"
+        );
+    });
+}
+
+/// A peer that gossips, in a build that holds what its peers add to the rows it fixed
+/// (`crate::PeerGrowth`), takes a peer's face with no more of the heap than a peer that gossips
+/// with nobody: the face, the node at its far end and the list the face is told are held in the
+/// memory the session's open reserved. CONTROL: the peer's face comes up within the counted
+/// reads of either. Turned red by a face coming up whose identity, whose row among the gossip's
+/// faces, whose node, or whose list is taken of the allocator.
+#[cfg(not(feature = "grow-with-peers"))]
+#[test]
+fn a_peer_that_gossips_takes_a_peers_face_with_nothing_allocated_for_gossip() {
+    each_seed(|seed| {
+        let without = a_face_counted(seed, WhatAmI::Peer, None);
+        let with = a_face_counted(seed, WhatAmI::Peer, shipped());
+        assert_eq!(
+            with, without,
+            "a peer's face coming up on a peer that gossips takes nothing of the heap for \
+             gossip ({with} allocations with gossip, {without} without)"
+        );
+    });
+}
+
+/// What the reads of a peer allocate from where it holds its face to a hub alone to where it
+/// holds one to a second peer of the hub too, in a world of `seed`. Under `gossip` the hub's
+/// list names the second peer and the session dials it; with none the test dials it, as a
+/// program that attaches a face does (`CoopEngine::attach_face`, which takes nothing of the
+/// heap), so the two differ by what gossip itself takes: the lists the session hears and sends,
+/// the nodes and locators it keeps of them, and the dial it is named. The hub and the second
+/// peer are the world's, handed to it, their work left out of the count; the second peer dials
+/// nobody it is told of, so the face between the two is the counted session's dial alone.
+#[cfg(not(feature = "grow-with-peers"))]
+fn an_introduction_counted(seed: u64, gossip: Option<GossipPolicy>) -> u64 {
+    let sim = Sim::new(seed);
+    let (hub, hub_at) = peer(&sim, 2, 0xa1, None, shipped());
+    let at = host(3);
+    let told = sim.open_ip_on(
+        at,
+        CoopConfig {
+            whatami: WhatAmI::Peer,
+            zid: config_zid(0xb2),
+            listen: vec![format!("tcp/{at}:0")],
+            endpoints: vec![hub_at.clone()],
+            gossip,
+            ..client_config()
+        },
+    );
+    let mut nobody = GossipPolicy::shipped(WhatAmI::Peer);
+    nobody.autoconnect = WhatAmIMatcher::empty();
+    let (other, other_at) = peer(&sim, 4, 0xc3, Some(&hub_at), Some(nobody));
+    sim.turns_until("the hub to hold both", || {
+        hub.faces_up() == 2 && other.faces_up() == 1
+    });
+    assert_eq!(
+        told.faces_up(),
+        1,
+        "CONTROL: the session holds its face to the hub alone"
+    );
+    counted(|| {
+        if gossip.is_none() {
+            told.attach_face(&other_at)
+                .expect("CONTROL: the session dials the second peer");
+        }
+        sim.reads_until(&told, "the face to the second peer", || {
+            told.faces_up() == 2
+        });
+    })
+}
+
+/// A peer that gossips, in a build that holds what its peers add to the rows it fixed, is told
+/// of a node by the hub it dialled and dials it with no more of the heap than a peer that
+/// gossips with nobody and dials the node itself: what it hears, keeps and sends for gossip lies
+/// in the memory its open reserved. CONTROL: the face to the second peer comes up within the
+/// counted reads of either. Turned red by a list heard in an owned copy, a node or a locator
+/// kept on the allocator, a list built there, or a dial named in a text of the heap.
+#[cfg(not(feature = "grow-with-peers"))]
+#[test]
+fn a_peer_told_of_a_node_dials_it_with_nothing_allocated_for_gossip() {
+    each_seed(|seed| {
+        let without = an_introduction_counted(seed, None);
+        let with = an_introduction_counted(seed, shipped());
+        assert_eq!(
+            with, without,
+            "a peer told of a node and dialling it takes nothing of the heap for gossip \
+             ({with} allocations with gossip, {without} without)"
         );
     });
 }

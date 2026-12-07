@@ -72,6 +72,22 @@
       "note": "The pinned zenohd and zenoh-c builds and the generated opaque-size tables. Each is a pure function of a version plus a script hash and each is a source build: the unixpipe and vsock routers took 292 s each to rebuild in three of the last four interop runs because the entry had been evicted (6 MB each)."
     },
     {
+      "id": "mnemosyne-cli",
+      "kind": "actions-cache",
+      "prefixes": ["mnemosyne-cli-"],
+      "owners": ["ci.yml:validate-codegen", "ci.yml:gate-provenance"],
+      "budget_mb": 20,
+      "measured_mb": 12.2,
+      "measured_on": "2026-12-07",
+      "churn": "pinned",
+      "generation_suffix": "-[0-9a-f]{64}$",
+      "keep": 1,
+      "protect": true,
+      "evict_priority": 100,
+      "allow_run_scoped": false,
+      "note": "The pinned mnemosyne-cli binary (scripts/install-mnemosyne-cli.sh, WZ_MNEMOSYNE_CLI_CACHE), keyed by the hash of that script, which holds the pin, and of rust-toolchain.toml. Its cargo build was about 110 s of the 130 to 161 s install step of both jobs on hosted run 47750295603. The size is the 58 MB binary of the pin compressed with zstd on a workstation, 2026-12-07; the first hosted save is the reading to take. Both jobs save it on a miss, and the key moves only when the pin, the script or the toolchain does."
+    },
+    {
       "id": "apt-archives",
       "kind": "actions-cache",
       "prefixes": ["apt-debs-"],
