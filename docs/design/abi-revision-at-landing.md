@@ -300,7 +300,23 @@ numbers main holds today, and from the second on only the filer writes them.
 
 ## 11. Not in scope
 
-- `capi-c` keeps its revision by hand (`WZ_CAPI_C_ABI_REVISION`, `capi_c_abi_pin.EXPECTED_REVISION`).
-  The register is keyed by family (`docs/abi/<family>/register.toml`) so it can join later.
+- `capi-c` joined the register on 2026-12-07, after the owner's decision of 2026-12-06 that the
+  interface of the library is stable and that a change of meaning or a break names who approved
+  it: `docs/abi/capi-c/register.toml`, family `capi-c` of `abi_register.py`. Its revisions 1 to 21
+  were backfilled from the history prose of `crates/wz-capi-c/src/abi.rs` and the revision of each
+  door from `capi_c_abi_pin.EXPECTED_SYMBOLS`, so no number moved. Its rows are `[[symbol]]`
+  rows, the `wz_capi_c_*` doors `wz_capi_c.h` declares (read with no compiler; the built
+  library's export list stays `capi_c_abi_pin.py`'s, by `nm`). The filer generates
+  `WZ_CAPI_C_ABI_REVISION` into `crates/wz-capi-c/include/wz_capi_c_revision.h` (included by
+  `wz_capi_c.h`) and `crates/wz-capi-c/src/revision_generated.rs` (included by `abi.rs`), and
+  `capi_c_abi_pin.py` and `abi_stamp_gate.py` read the revision and the doors from the register.
+  A pending record of the family names `family = "capi-c"`; a record without one is capi-pico's.
+  It has no baselines, so its filing needs no compiler.
+- `wz-capi-dissect` and `wz-capi-replay` keep their revisions by hand (`capi_abi_pin.py`,
+  `capi_replay_abi_pin.py`): each pins a record layout beside its symbols, a row kind no register
+  has, and the dissect pin's table is read from the script's syntax by its port in
+  `tools/wz-verify` (`capi_abi_pin.rs`), which would move in the same commit. The register is
+  keyed by family (`docs/abi/<family>/register.toml`) so either can join later.
+  `wz-capi-pico-lib` and `wz-capi-pico-ext` are forms of the pico ABI, whose family covers them.
 - Text conflicts in lists a lane appends to by name (the catalog, Cargo features) are ordinary
   merges; no number is in them.

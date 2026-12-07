@@ -300,6 +300,10 @@ enum Command {
     Close,
     /// Ask a query of request id `.0` on the key.
     Query(wz_session_core::wire_id::RequestId, &'static str),
+    /// Ask `.1` queries on the key in one batch window, so that one frame carries them all; their
+    /// request ids count up from `.0`.
+    #[cfg(feature = "queryable")]
+    QueryBatch(wz_session_core::wire_id::RequestId, u8, &'static str),
     /// In one batch window, so that one frame carries all three: push on the key `.0`, ask a
     /// query of request id `.1` on the key `.2`, and push on `.0` again.
     #[cfg(feature = "queryable")]
@@ -1317,6 +1321,15 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                 let _ = self.actions.send_request_query(rid, 0, Some(key));
             }
             #[cfg(feature = "queryable")]
+            Command::QueryBatch(first, count, key) => {
+                let _ = self.actions.batch_start();
+                for index in 0..count {
+                    let rid = first + wz_session_core::wire_id::RequestId::from(index);
+                    let _ = self.actions.send_request_query(rid, 0, Some(key));
+                }
+                let _ = self.actions.batch_stop();
+            }
+            #[cfg(feature = "queryable")]
             Command::QueryBetweenPushes(pushed, rid, asked) => {
                 let _ = self.actions.batch_start();
                 let _ = self.actions.send_push_literal(pushed, b"before", true);
@@ -2160,10 +2173,9 @@ fn a_subscriber_is_undeclared_in_one_hold_of_the_session() {
     assert_eq!(takes() - declared, 1, "one hold for the undeclaration");
 }
 
-/// Each operation lets the session go as it ends, its round sealed and its lock let go in the one
-/// drop of its hold: the same operation on another thread right after takes the session at once.
-/// Turned red by a hold whose drop seals the round and leaves the lock held, where the other
-/// thread waits past the bound.
+/// Each operation lets the session go as it ends, its lock let go in the drop of its hold: the same
+/// operation on another thread right after takes the session at once. Turned red by a hold whose
+/// drop leaves the lock held, where the other thread waits past the bound.
 #[test]
 fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
     let router = Router::start(CatchAll::None);
@@ -2558,10 +2570,9 @@ fn a_retraction_after_a_push_in_one_batch_is_applied_after_the_pushs_callback() 
 }
 
 /// The samples of one batch are handed in the read that hands the first of them, in a build of one
-/// thread as in one of threads: a round of one thread takes one record at a time, and the read
-/// steps on while the link still holds the rest of the batch it read, which the round's gate tells
-/// the read (`holds_input`). Turned red by a read that ends after the first record while the link
-/// holds the rest.
+/// thread as in one of threads: the read hands each record out as it reads it, and steps on while
+/// the link still holds the rest of the batch it read. Turned red by a read that ends after the
+/// first record while the link holds the rest.
 #[test]
 fn the_samples_of_one_batch_are_handed_in_the_read_that_hands_the_first() {
     const SAMPLES: u8 = 3;
@@ -3160,7 +3171,7 @@ fn a_listener_declared_on_a_matching_filter_is_told_as_it_is_declared() {
 /// A listener's verdict is called by the read whose bookkeeping read the peer's declaration that
 /// moved it, once that read let the session's lock go: the verdict finds the session free. The
 /// CONTROL is the verdict itself, `true`. Turned red by a verdict called under the session's lock,
-/// or left to a hand-out after the read, which no form without the round has: it is never called.
+/// or left to a hand-out after the read, which no form has: it is never called.
 #[test]
 fn a_matching_verdict_is_called_by_its_reader_with_no_lock() {
     let router = Router::start(CatchAll::None);

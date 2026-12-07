@@ -1612,16 +1612,34 @@
 "wz-capi-coop:tests::router_role:::240be29a router" = ""
 "wz-capi-coop:tests::router_role:::240be29a routing-namespace" = ""
 
-# A node refused the key ids every node shares and a key-wire form other than `declared`.
-"wz-capi-coop:tests::router_role::a_node_handed_shared_key_ids_or_another_key_form_is_refused:0d4f52c6" = "wz-capi-coop|hook|tests::router_role::a_node_handed_shared_key_ids_or_another_key_form_is_refused|"
-"wz-capi-coop:tests::router_role::a_node_handed_shared_key_ids_or_another_key_form_is_refused:0d4f52c6 router" = ""
-"wz-capi-coop:tests::router_role::a_node_handed_shared_key_ids_or_another_key_form_is_refused:0d4f52c6 shared-key-ids" = ""
+# A node opened under every key-wire form, the session's or one endpoint's, with the dictionary
+# or without it.
+"wz-capi-coop:tests::router_role::a_node_opens_under_every_key_wire_form:0d4f52c6" = "wz-capi-coop|hook|tests::router_role::a_node_opens_under_every_key_wire_form|"
+"wz-capi-coop:tests::router_role::a_node_opens_under_every_key_wire_form:0d4f52c6 router" = ""
+"wz-capi-coop:tests::router_role::a_node_opens_under_every_key_wire_form:0d4f52c6 shared-key-ids" = ""
+
+# Two router nodes linked by a dial with what each router's faces counted (`resource-snapshot`):
+# the put one router routes to the other is read off the second router's count.
+"wz-capi-coop:tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other:95cd6010" = "wz-capi-coop|hook|tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other|"
+"wz-capi-coop:tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other:95cd6010 resource-snapshot" = ""
+"wz-capi-coop:tests::router_role::a_put_crosses_two_router_nodes_one_of_which_dialled_the_other:95cd6010 router" = ""
 
 # A node's own gossip (`gossip`): the peers its router's link-state names, dialled as its
 # autoconnect admits, and its ports named in the lists it sends.
 "wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f" = "wz-capi-coop|hook|tests::router_role::node_autoconnect::|"
 "wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f gossip" = ""
 "wz-capi-coop:tests::router_role::node_autoconnect:::aed8566f router" = ""
+
+# A node that holds the dictionary (`shared-key-ids`) reads a peer's put named by its ids, on a
+# face it took and on one it dialled, and one without the dictionary routes none of them; a node
+# under `shared` routes puts, gets and their replies (`query`, `queryable`) and tokens
+# (`liveliness`) between faces that read keys by the dictionary.
+"wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6" = "wz-capi-coop|hook|tests::router_role::node_shared_key_ids::|"
+"wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6 liveliness" = ""
+"wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6 query" = ""
+"wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6 queryable" = ""
+"wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6 router" = ""
+"wz-capi-coop:tests::router_role::node_shared_key_ids:::0d4f52c6 shared-key-ids" = ""
 
 # A node's traffic policy installed on its router (`interceptors`): what a face reads judged by
 # the ingress rules before it is routed, what the router sends on a face by the egress rules.
@@ -2408,6 +2426,16 @@
 "wz-capi-pico:files::coop_gossip_mesh:::941f65f7 config-document" = ""
 "wz-capi-pico:files::coop_gossip_mesh:::941f65f7 gossip" = ""
 "wz-capi-pico:files::coop_gossip_mesh:::941f65f7 object-pool" = ""
+
+# Sends of one session that overlap on its faces (`files::coop_sends_overlap::`, the `it`
+# target): threads that put, by key and through publishers, blocking and dropping, and get on a
+# listener and its diallers at once, on the build the host library is (the pools' door and the
+# shared key ids). A blocking put's chain that meets a full link waits for room between its
+# fragments, and every reply made reaches its get. Threads and the wall clock, so the lane's: 1
+# passed in 29 s, 114 s through bx with the build (2026-12-07).
+"wz-capi-pico:files::coop_sends_overlap:::77c630eb" = "wz-capi-pico|lane|files::coop_sends_overlap::|"
+"wz-capi-pico:files::coop_sends_overlap:::77c630eb object-pool" = ""
+"wz-capi-pico:files::coop_sends_overlap:::77c630eb shared-key-ids" = ""
 "wz-capi-pico:files::decl_watch_doors:::095ffda9" = "wz-capi-pico|lane|files::decl_watch_doors::|"
 "wz-capi-pico:files::decl_watch_doors:::095ffda9 -default" = ""
 "wz-capi-pico:files::decl_watch_doors:::095ffda9 advanced" = ""
@@ -3239,6 +3267,7 @@
 "wz-router-core:*:b9786d2c routing-token-tables" = ""
 "wz-router-core:*:b9786d2c session-extauth" = ""
 "wz-router-core:*:b9786d2c session-extshm" = ""
+"wz-router-core:*:b9786d2c shared-key-ids" = ""
 "wz-router-core:*:b9786d2c time-hlc" = ""
 "wz-router-core:*:b9786d2c transport-batching" = ""
 "wz-router-core:*:b9786d2c transport-fragmentation" = ""

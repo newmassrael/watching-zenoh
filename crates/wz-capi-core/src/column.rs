@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 //! The subscribers whose callbacks share one machine on this crate's engines, held as a column of
 //! the subscriber's row (`wz_capi_port::SessionApi::attach_column`): an advanced subscriber's ordering of its
-//! sources. These engines call their callbacks on the threads of a runtime, with no round of
-//! deliveries to order them, so each column has a lock of its own: every entry of the machine is
+//! sources. These engines call their callbacks on the threads of a runtime, with nothing to order
+//! them, so each column has a lock of its own: every entry of the machine is
 //! walked under it, and what the walk kept is handed on before it is let go of, so the machine's
 //! hand-outs keep the order of its walks, and a callback the hand-out reaches runs with no lock of
 //! the session held. A walk made from inside one of the column's own hand-outs, on the thread that

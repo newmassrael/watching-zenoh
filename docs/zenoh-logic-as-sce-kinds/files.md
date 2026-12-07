@@ -72,6 +72,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-app-frame/src/e2e_crc.rs` | S10 | |
 | `crates/wz-app-frame/src/e2e_frame.rs` | S10 | |
 | `crates/wz-app-frame/src/e2e_judge.rs` | S10, S11 | |
+| `crates/wz-app-frame/src/e2e_optional_rules_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-app-frame/src/e2e_receiver.rs` | S11 | |
 | `crates/wz-app-frame/src/e2e_rules_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-app-frame/src/e2e_stream_sender.rs` | S11 | |
@@ -152,6 +153,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/query.rs` | S8 | |
 | `crates/wz-capi-c/src/reply_keyexpr.rs` | S8 | |
 | `crates/wz-capi-c/src/result.rs` | S8 | |
+| `crates/wz-capi-c/src/revision_generated.rs` | excluded: generated | generated from docs/abi/capi-c/register.toml |
 | `crates/wz-capi-c/src/sample.rs` | S8 | |
 | `crates/wz-capi-c/src/scout.rs` | S8 | |
 | `crates/wz-capi-c/src/segment_sender.rs` | S8 | |
@@ -708,6 +710,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-router-core/src/router_forward/declaration_ids.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/egress.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/egress_tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-router-core/src/router_forward/face_key_form.rs` | S4 | |
+| `crates/wz-router-core/src/router_forward/face_key_form_tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-router-core/src/router_forward/face_rates.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/face_runtime.rs` | S4 | |
 | `crates/wz-router-core/src/router_forward/face_table.rs` | S4 | |

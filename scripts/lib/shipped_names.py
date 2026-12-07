@@ -22,10 +22,14 @@ checked file by file.
   under the ship rule's neutral name, which the pinned toolchain cannot list file by file) and are
   not a finding, for the crates of its library a shipped library links (`TOOLCHAIN_LINKED_CRATES`;
   another, such as `test`, and any crate under another commit's root, is a finding); nor are the
-  sources of the published crates its prebuilt standard library is built from, which the toolchain
-  names under `/rust/deps/<crate>-<version>/` and a library that links `std` carries.
-  `--selftest` holds every source path the pinned toolchain's prebuilt Windows libraries name, read
-  from them as `strings` reads them, to this rule.
+  sources of the published crates its prebuilt libraries are built from, which the toolchain names
+  under `/rust/deps/<crate>-<version>/` and a library that links `std` carries, for the directories
+  the pinned toolchain's own prebuilt libraries name there (another version, or another crate, is a
+  finding). A root is read wherever it stands in a run: a string's bytes carry no end, so a run
+  is the strings the linker laid one after another, and the root is the toolchain's by its own
+  words, not by what comes before it. `--selftest` holds every source path the pinned toolchain's
+  prebuilt Windows libraries name, and every run they hold one in, read from them as `strings` reads
+  them, to this rule.
 * An internal name: by default the names of the path packages of the library's graph in both
   spellings (wz's crates and the trees vendored beside them), and the names of the engine's
   machines (`wz-<word>` standing alone); a caller adds its own. The library's own names (its file
@@ -98,39 +102,67 @@ SOURCE_FILE = re.compile(r"[A-Za-z0-9_-]+\.(?:rs|py|ld)(?![A-Za-z0-9_])")
 #: of the library no shipped library links (`test`, `proc_macro`) is not one.
 TOOLCHAIN_LINKED_CRATES = ("core", "alloc", "std", "compiler-builtins", "panic_abort", "panic_unwind",
                            "unwind", "std_detect", "windows_link")
-#: The sources of the published crates the prebuilt standard library is built from, under the root the
-#: toolchain's own build names them by (`/rust/deps/<crate>-<version>/`), which a library that links
-#: `std` (the split form's additional library) carries with it.
-TOOLCHAIN_DEPS = r"(?<![A-Za-z0-9_.-])/rust/deps[\\/][A-Za-z0-9_.-]+-[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9_.+-]*[\\/]"
+#: The root the toolchain's own build names the sources of the published crates its prebuilt
+#: libraries are built from by, which a library that links `std` (the split form's additional
+#: library) carries with it.
+TOOLCHAIN_DEPS_ROOT = "/rust/deps"
+#: A directory under `TOOLCHAIN_DEPS_ROOT` as a prebuilt library names it: a crate and its version.
+TOOLCHAIN_DEP = re.compile(re.escape(TOOLCHAIN_DEPS_ROOT.encode("ascii"))
+                           + rb"[\\/]([A-Za-z0-9_.-]+-[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9_.+-]*)[\\/]")
 #: The Windows targets of the package (`pico_windows_package.py --arch`), whose prebuilt libraries
 #: `--selftest` reads.
 WINDOWS_TARGETS = ("x86_64-pc-windows-msvc", "i686-pc-windows-msvc")
 
 
-def toolchain_library(commit: str | None) -> re.Pattern[str]:
+def toolchain_library(commit: str | None, deps: Iterable[str] = ()) -> re.Pattern[str]:
     """The toolchain's library sources of `TOOLCHAIN_LINKED_CRATES`, under the ship rule's token for
     the toolchain's root or under the virtual root `/rustc/<commit>` of the toolchain of `commit`
-    (none when it is None), and the sources of `TOOLCHAIN_DEPS`."""
-    roots = [r"(?<![A-Za-z0-9_])"
-             + re.escape(build_normalization.ship_role_token(build_normalization.SHIP_TOOLCHAIN_ROLE))]
+    (none when it is None), and the sources under `TOOLCHAIN_DEPS_ROOT` in the directories `deps`
+    (`toolchain_deps`). No root asks what stands before it (module doc)."""
+    roots = [re.escape(build_normalization.ship_role_token(build_normalization.SHIP_TOOLCHAIN_ROLE))]
     if commit:
         roots.append(re.escape(f"/rustc/{commit}"))
     crates = "|".join(re.escape(crate) for crate in TOOLCHAIN_LINKED_CRATES)
-    return re.compile(r"(?:" + "|".join(roots) + r")[\\/]library[\\/](?:" + crates + r")[\\/]|"
-                      + TOOLCHAIN_DEPS)
+    library = r"(?:" + "|".join(roots) + r")[\\/]library[\\/](?:" + crates + r")[\\/]"
+    named = sorted(set(deps))
+    if not named:
+        return re.compile(library)
+    return re.compile(library + r"|" + re.escape(TOOLCHAIN_DEPS_ROOT) + r"[\\/](?:"
+                      + "|".join(re.escape(dep) for dep in named) + r")[\\/]")
+
+
+def toolchain_deps(data: bytes) -> set[str]:
+    """The directories `<crate>-<version>` under `TOOLCHAIN_DEPS_ROOT` the bytes of a prebuilt
+    library of the toolchain name."""
+    return {match.group(1).decode("ascii") for match in TOOLCHAIN_DEP.finditer(data)}
 
 
 @functools.lru_cache(maxsize=None)
-def pinned_toolchain_commit() -> str | None:
-    """The commit of the toolchain this checkout pins (`rust-toolchain.toml`), as its compiler
-    states it, so the toolchain's root moves with the pin; None when no compiler answers."""
-    return build_normalization.rustc_facts(build_normalization.CHECKOUT)[1]
+def pinned_toolchain_facts() -> tuple[str | None, str | None]:
+    """The sysroot and the commit of the toolchain this checkout pins (`rust-toolchain.toml`), as
+    its compiler states them, so the toolchain's roots move with the pin; None for what no compiler
+    states."""
+    return build_normalization.rustc_facts(build_normalization.CHECKOUT)
+
+
+@functools.lru_cache(maxsize=None)
+def pinned_toolchain_deps() -> tuple[str, ...]:
+    """`toolchain_deps` of every prebuilt library of every target of the pinned toolchain, which
+    are the libraries a shipped library of any of them links; none when no compiler states its
+    sysroot, so their sources are then a finding."""
+    sysroot = pinned_toolchain_facts()[0]
+    if not sysroot:
+        return ()
+    found: set[str] = set()
+    for rlib in sorted(pathlib.Path(sysroot, "lib", "rustlib").glob("*/lib/*.rlib")):
+        found |= toolchain_deps(rlib.read_bytes())
+    return tuple(sorted(found))
 
 
 @functools.lru_cache(maxsize=None)
 def pinned_toolchain_library() -> re.Pattern[str]:
     """`toolchain_library` of the pinned toolchain."""
-    return toolchain_library(pinned_toolchain_commit())
+    return toolchain_library(pinned_toolchain_facts()[1], pinned_toolchain_deps())
 
 
 #: The compiler's message for a value of a type that has none, which an unoptimised build keeps where
@@ -455,12 +487,30 @@ def linked_source(path: str, commit: str) -> bool:
     return len(parts) > 1 and parts[0] == "library" and parts[1] in TOOLCHAIN_LINKED_CRATES
 
 
+def runs_holding(data: bytes, needle: bytes) -> list[str]:
+    """The ASCII runs of `data` (`runs`) that hold `needle`, each once, read outward from each
+    place it stands, so a large file is not read run by run."""
+    out: dict[str, None] = {}
+    at = data.find(needle)
+    while at >= 0:
+        start, end = at, at + len(needle)
+        while start > 0 and 0x20 <= data[start - 1] <= 0x7e:
+            start -= 1
+        while end < len(data) and 0x20 <= data[end] <= 0x7e:
+            end += 1
+        if end - start >= MIN_RUN:
+            out.setdefault(data[start:end].decode("ascii"))
+        at = data.find(needle, end)
+    return list(out)
+
+
 def toolchain_arms(expect) -> str | None:
     """The rule on the pinned toolchain's prebuilt Windows libraries, as the package's check reads a
     DLL linked from them: each source path they name is no finding when its crate is one a shipped
-    library links and a finding otherwise, the same path under another commit's root is a finding,
-    and `panic_abort`'s panic location is no finding. Why the arms could not run, or None."""
-    sysroot, commit = build_normalization.rustc_facts(build_normalization.CHECKOUT)
+    library links and a finding otherwise, a run that names only such paths is no finding whatever
+    string stands before them in it, the same path under another commit's root is a finding, and
+    `panic_abort`'s panic location is no finding. Why the arms could not run, or None."""
+    sysroot, commit = pinned_toolchain_facts()
     if not sysroot or not commit:
         return "no pinned compiler states its sysroot and commit"
     libs = [d for d in (pathlib.Path(sysroot, "lib", "rustlib", t, "lib") for t in WINDOWS_TARGETS) if d.is_dir()]
@@ -469,6 +519,7 @@ def toolchain_arms(expect) -> str | None:
     other = "f" * 40 if commit != "f" * 40 else "e" * 40
     rule = Rule()
     wrong: list[str] = []
+    wrong_runs: list[str] = []
     unmoved: list[str] = []
     paths = moved = 0
     cleanup: list[bool] = []
@@ -489,6 +540,13 @@ def toolchain_arms(expect) -> str | None:
                     elsewhere = path.replace(commit, other, 1).encode("ascii")
                     if findings(b"\x00" + elsewhere + b"\x00", rule, "p") == []:
                         unmoved.append(path)
+            for needle in (f"/rustc/{commit}".encode("ascii"), TOOLCHAIN_DEPS_ROOT.encode("ascii")):
+                for run in runs_holding(data, needle):
+                    sources = toolchain_source_paths(run.encode("ascii"), commit)
+                    if sources and all(linked_source(path, commit) for path in sources) and any(
+                            kind in ("a source file name", "a directory of the repository")
+                            for kind, _ in run_findings(run, rule)):
+                        wrong_runs.append(f"{lib.parent.name}/{rlib.name}: {run}")
             if rlib.name.startswith("libpanic_abort-"):
                 located = [run for run in runs(data)
                            if "entered unreachable code" in run and f"/rustc/{commit}" in run]
@@ -498,6 +556,13 @@ def toolchain_arms(expect) -> str | None:
         print(f"  shipped-names selftest: judged against the table: {line}", file=sys.stderr)
     expect("every source path of the pinned toolchain's prebuilt Windows libraries is judged by the table "
            "of the crates a shipped library links", paths > 0 and not wrong)
+    for line in wrong_runs[:SHOWN]:
+        print(f"  shipped-names selftest: a run of linked sources found: {line}", file=sys.stderr)
+    expect("every run of the pinned toolchain's prebuilt Windows libraries that names only sources of the "
+           "crates a shipped library links is no finding, whatever string stands before them",
+           not wrong_runs)
+    expect("the pinned toolchain's prebuilt libraries name the directories of the crates they are built "
+           "from", bool(pinned_toolchain_deps()))
     expect("panic_abort's panic location, which a library that links std carries, is the toolchain's",
            bool(cleanup) and all(cleanup))
     expect("the linked crates' sources under another commit's root are found", moved > 0 and not unmoved)
@@ -524,8 +589,9 @@ def selftest() -> int:
     # The fixtures' toolchain is one of a stated commit, so the arms read the same on every machine;
     # the pinned toolchain's own libraries are read by `toolchain_arms`.
     fixture = "0123456789abcdef0123456789abcdef01234567"
+    fixture_deps = ("rustc-demangle-0.1.27", "hashbrown-0.15.2")
     rule = Rule(forbidden=("/srv/tree/crates/a/src/lib.rs",), internal=("wz-session-core", "wz_capi_pico"),
-                own=("wz_capi_pico",), toolchain=toolchain_library(fixture))
+                own=("wz_capi_pico",), toolchain=toolchain_library(fixture, fixture_deps))
     clean = b"\x00z_open\x00wz_capi_pico.dll\x00__IMPORT_DESCRIPTOR_wz_capi_pico\x00tx-expiry-keeps-session\x00"
     expect("a library holding its exports, its own name and the configuration's words is clean",
            findings(clean, rule, "f") == [])
@@ -557,9 +623,26 @@ def selftest() -> int:
     expect("the sources of the crates the prebuilt standard library is built from are the toolchain's",
            findings(b"\x00`fmt::Formatter`/rust/deps\\rustc-demangle-0.1.27\\src\\v0.rs\x00"
                     b"/rust/deps/hashbrown-0.15.2/src/raw/mod.rs\x00", rule, "f") == [])
-    expect("a source file under a /rust/deps that names no crate and version is found",
+    expect("the toolchain's roots are its own wherever they stand in a run, after the bytes of the "
+           "string the linker laid before them",
+           findings(b"\x00 + : punycode{}.llvm./rust/deps\\rustc-demangle-0.1.27\\src\\lib.rs\x00"
+                    b"Hash table capacity overflow/rust/deps\\hashbrown-0.15.2\\src\\raw.rs\x00"
+                    b"overflow_rustc\\library\\alloc\\src\\vec\\mod.rs\x00"
+                    b"unreachable/rustc/" + fixture.encode() + b"/library\\core\\src\\ptr\\mod.rs\x00",
+                    rule, "f") == [])
+    expect("a source file under a /rust/deps directory the toolchain's libraries do not name is found: "
+           "no crate and version, another version, another crate",
            one(b"\x00/rust/deps/m.rs\x00", "a source file name")
-           and one(b"\x00x/rust/deps/c-1.0.0/m.rs\x00", "a source file name"))
+           and one(b"\x00/rust/deps/hashbrown-0.15.3/src/raw.rs\x00", "a source file name")
+           and one(b"\x00x/rust/deps/c-1.0.0/m.rs\x00", "a source file name")
+           and findings(b"\x00/rust/deps/rustc-demangle-0.1.27/src/lib.rs\x00",
+                        Rule(toolchain=toolchain_library(fixture)), "f")
+           == ["f: a source file name: 'lib.rs'"])
+    expect("a prebuilt library's /rust/deps directories are read by crate and version, in either "
+           "separator, a name with no version left out",
+           toolchain_deps(b"x/rust/deps\\cfg-if-1.0.4\\src\\lib.rs\x00/rust/deps/hashbrown-0.17.1/src\\raw.rs"
+                          b"\x00/rust/deps/m.rs\x00/rust/deps/a-b/c.rs\x00")
+           == {"cfg-if-1.0.4", "hashbrown-0.17.1"})
     expect("a crates directory inside the toolchain's library sources is the toolchain's",
            findings(b"\x00/rustc/0123456789abcdef0123456789abcdef01234567/library\\core\\src\\..\\..\\"
                     b"stdarch\\crates\\core_arch\\src\\x86\\sse2.rs\x00", rule, "f") == []

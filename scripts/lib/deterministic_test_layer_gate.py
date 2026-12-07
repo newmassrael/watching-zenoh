@@ -75,6 +75,22 @@ deletes a row; a row is added only for a module whose subject is the host.
   impl block is in another file, or code outside the population (a product item) is not seen;
   a module an `include!` brings, or a `path` given by `cfg_attr`, is not walked.
 - That a `cfg` builds the module: a source under a `cfg` no lane builds still counts.
+- An inline test module of a crate outside `INLINE_CRATES`, nor one a `cfg_attr` or a macro
+  makes a test module.
+
+## Inline test modules (no register item)
+
+A product file of a crate in `INLINE_CRATES` holds test modules of its own: an inline module that
+a `cfg` naming `test` (and not as `not(test)`) compiles only into a test build, `#[cfg(test)]
+mod tests { .. }`. Each outermost one is a module of the population, its text the module with the
+attributes on it, its path the file's followed by the inline modules that hold it and its own name
+(`crates/wz-session-core/src/held_tick.rs::tests`); an inline module inside it is part of its
+text. It reaches what its text names: it has no place, so what it takes from its file's product
+items is not read, as a product item never is. A crate joins `INLINE_CRATES` with a row for each
+of its inline modules that reaches a source, as a crate joined the gate.
+
+The thread source names `thread::scope` too: a scoped thread is a thread of the test's own as much
+as one `thread::spawn` starts.
 
 ## R4745 (no register item) -- every crate
 
@@ -118,11 +134,17 @@ SOURCES: dict[str, tuple[str, ...]] = {
     "clock": (r"\bInstant::now\b", r"\bSystemTime\b", r"\bthread::sleep\b", r"\bPosixClock\b"),
     "socket": (r"\bUdpSocket\b", r"\bTcpListener\b", r"\bTcpStream\b", r"\bPosixLinks\b",
                r"\bhost_links\b", r"\bPosixTcpDial\b", r"\bRouter::start"),
-    "thread": (r"\bthread::spawn\b", r"\bthread::Builder\b"),
+    "thread": (r"\bthread::spawn\b", r"\bthread::Builder\b", r"\bthread::scope\b"),
     "random": (r"\bPosixEntropy\b", r"\brand::", r"\bOsRng\b", r"\bgetrandom\b"),
     "process": (r"\bCommand::new\b",),
 }
 NEEDLES = {source: [re.compile(p) for p in patterns] for source, patterns in SOURCES.items()}
+
+# The crates whose product files' inline test modules are modules of the population: a crate is
+# added with a row for each of its inline modules that reaches a source.
+INLINE_CRATES = ("crates/wz-session-core",)
+# What joins a product file's path to the inline modules that hold an inline test module.
+INLINE_SEP = "::"
 
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
 # A top-level item of a file: rustfmt puts each at the first column, and an item of an inline
@@ -136,6 +158,10 @@ MOD_DECL = re.compile(r"^[ \t]*(?:#\[[^\]\n]*\][ \t]*)*(?:pub(?:\([^)]*\))?[ \t]
                       + IDENT + r")[ \t]*;", re.M)
 MOD_DECL_HINT = re.compile(r"\bmod\s+" + IDENT + r"\s*;")
 PATH_ATTR = re.compile(r'#\[\s*path\s*=\s*"([^"\\]*)"\s*\]')
+CFG_ATTR = re.compile(r"#\[\s*cfg\s*\(([^\]]*)\)\s*\]")
+NOT_TEST = re.compile(r"\bnot\s*\(\s*test\s*\)")
+# A visibility that ends where an item's keyword starts.
+VIS_TAIL = re.compile(r"pub(?:\([^)]*\))?\s+$")
 PACKAGE = re.compile(r"^\s*\[package\]\s*$", re.M)
 # A target root cargo finds by itself, as a path below its crate's directory.
 TARGET_ROOT = re.compile(r"^(?:src/(?:lib|main)\.rs|(?:src/bin|tests|benches|examples)/"
@@ -333,6 +359,53 @@ def declared(source: str, blanked: str | None = None) -> list[tuple[str, tuple[s
             values = PATH_ATTR.findall(kept[head:m.start(1)])
             attr = values[-1] if values else None
         out.append((m.group(1), names, attr))
+    return out
+
+
+def under_test_cfg(attrs: str) -> bool:
+    """Whether outer attributes hold a `cfg` that names `test` other than as `not(test)`."""
+    return any(re.search(r"\btest\b", NOT_TEST.sub("", predicate))
+               for predicate in CFG_ATTR.findall(attrs))
+
+
+def inline_test_modules(source: str) -> list[tuple[tuple[str, ...], str]]:
+    """Each outermost inline module of a file that a `cfg` naming `test` compiles only into a
+    test build: the inline modules that hold it and its own name, outermost first, and its text
+    with the attributes on it and the comments taken out. The scopes are found in the text with
+    literal bodies blanked as well, which has the same length."""
+    if "test" not in source or not INLINE_MOD.search(source):
+        return []
+    kept = strip_comments(source)
+    text = strip_comments(source, blank_literals=True)
+    inline = [(m.start(), span_end(text, m.end() - 1), m.group(1))
+              for m in INLINE_MOD.finditer(text)]
+    taken: list[tuple[int, int]] = []
+    out: list[tuple[tuple[str, ...], str]] = []
+    for start, end, name in inline:
+        if any(a < start < b for a, b in taken):
+            continue
+        vis = VIS_TAIL.search(text, max(0, start - 40), start)
+        head = attrs_before(text, vis.start() if vis else start)
+        if not under_test_cfg(text[head:start]):
+            continue
+        taken.append((start, end))
+        chain = tuple(n for a, b, n in inline if a < start < b) + (name,)
+        out.append((chain, kept[head:end]))
+    return out
+
+
+def inline_files(tree: Mapping[str, str], crates: Iterable[str]) -> dict[str, str]:
+    """The inline test modules of the product files of the covered crates in `INLINE_CRATES`, by
+    their path: the file's, then each inline module's name, joined by `INLINE_SEP`."""
+    known = list(crates)
+    out: dict[str, str] = {}
+    for path in tree:
+        crate = owner(path, known)
+        if (crate not in known or crate not in INLINE_CRATES or not path.endswith(".rs")
+                or is_test_path(path[len(crate) + 1:])):
+            continue
+        for chain, text in inline_test_modules(tree[path]):
+            out[INLINE_SEP.join((path, *chain))] = text
     return out
 
 
@@ -760,6 +833,7 @@ def tracked(root: Path) -> tuple[dict[str, str], TrackedTree, list[str], list[st
         crate = owner(path, crates)
         if crate in covered and is_test_path(path[len(crate) + 1:]):
             files[path] = tree[path]
+    files.update(inline_files(tree, crates))
     roots = sorted({posixpath.normpath(posixpath.join(posixpath.dirname(manifest), target))
                     for manifest, text in manifests.items()
                     if posixpath.dirname(manifest) in covered for target in target_paths(text)})
@@ -1100,6 +1174,46 @@ def selftest() -> int:
            target_paths("[package]\nname = \"x\"\n\n[dependencies.y]\npath = \"../y\"\n\n"
                         "[[test]]\nname = \"it\"\npath = \"tests/it/main.rs\"\n"),
            ["tests/it/main.rs"])
+    product = ("use std::time::Instant;\n\npub fn stamp() -> u64 {\n    let _ = Instant::now();\n"
+               "    0\n}\n\nmod imp {\n    fn f() {\n        std::thread::spawn(|| {});\n    }\n}\n\n"
+               "// #[cfg(test)] mod quoted { fn q() { std::thread::spawn(|| {}); } }\n\n"
+               "#[cfg(test)]\nmod tests {\n    use super::stamp;\n\n    #[test]\n    fn t() {\n"
+               "        let _ = stamp();\n        let s = \"mod fake {\";\n"
+               "        std::thread::scope(|_| {});\n    }\n\n    mod nested {\n"
+               "        fn n() {\n            let _ = std::process::Command::new;\n        }\n"
+               "    }\n}\n\n#[cfg(not(test))]\nmod live {\n    fn l() {\n"
+               "        std::thread::sleep(D);\n    }\n}\n\n"
+               "#[cfg(all(test, feature = \"x\"))]\npub(crate) mod gated_tests {\n    fn g() {\n"
+               "        let _ = std::net::UdpSocket::bind;\n    }\n}\n\n"
+               "mod outer {\n    #[cfg(test)]\n    mod tests {\n        fn o() {}\n    }\n}\n")
+    inline_tree = {"crates/wz-session-core/src/held.rs": product,
+                   "crates/wz-session-core/src/held_tests.rs": "#[cfg(test)]\nmod t {\n}\n",
+                   "crates/wz-other/src/held.rs": product}
+    inline = inline_files(inline_tree, ["crates/wz-other", "crates/wz-session-core"])
+    held = "crates/wz-session-core/src/held.rs"
+    expect("each outermost inline test module of a product file of an inline crate is a module",
+           sorted(inline), [f"{held}::gated_tests", f"{held}::outer::tests", f"{held}::tests"])
+    expect("an inline test module's text starts at its attributes and keeps its literals",
+           (inline[f"{held}::tests"].startswith("#[cfg(test)]\nmod tests {"),
+            '"mod fake {"' in inline[f"{held}::tests"]), (True, True))
+    inline_reach = reach_of(inline, inline_tree, ["crates/wz-session-core"])
+    expect("an inline test module reaches what it and the modules inside it name, and no "
+           "product item's needle", inline_reach[f"{held}::tests"], ["thread", "process"])
+    expect("a test cfg among others, before a visibility, makes an inline test module",
+           inline_reach[f"{held}::gated_tests"], ["socket"])
+    expect("CONTROL: an inline test module that names no needle reaches nothing",
+           inline_reach[f"{held}::outer::tests"], [])
+    expect("CONTROL: not(test), no cfg or a comment makes no inline test module",
+           [chain for chain, _ in inline_test_modules(product)],
+           [("tests",), ("gated_tests",), ("outer", "tests")])
+    inline_table = (f"{header}\n{held}::tests\tsystem\tthread,process\tits threads are its "
+                    f"subject\n{held}::gated_tests\tpending\tsocket\tbinds a socket\n")
+    expect("an inline test module is judged against its row", judge(inline, inline_table)[0], [])
+    expect("an inline test module that reaches a source with no row is a finding",
+           any(f"{held}::gated_tests` reaches socket and has no row" in f for f in
+               judge(inline, inline_table.replace("gated_tests\t", "gone\t"))[0]), True)
+    expect("a scoped thread is a thread of the test's own",
+           direct("std::thread::scope(|s| { s.spawn(|| {}); });"), ["thread"])
     print(f"deterministic-test-layer selftest: "
           f"{'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0

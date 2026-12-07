@@ -10,7 +10,9 @@ width of Windows: x64 and x86.
                             [--ext-header NAME] [--ext-library NAME]
                             --license-file PATH [--license-file PATH ...] --notice-name NAME
                             --spdx-id EXPRESSION --copyright TEXT
+    pico_windows_package.py --build OUT --profile-file PATH [the options of --profile ID]
     pico_windows_package.py --build OUT --preset ORIGINAL [--with FEATURE] [--arch x64|x86] [--form single]
+    pico_windows_package.py --type-check ID [ID ...] [--arch x64|x86] [--form single|split]
     pico_windows_package.py --measure [--arch x64|x86]
     pico_windows_package.py --size-plan ZIP PLAN
     pico_windows_package.py --size-judge ZIP READING-DIR
@@ -18,6 +20,7 @@ width of Windows: x64 and x86.
     pico_windows_package.py --verify DIR|ZIP
     pico_windows_package.py --test ZIP [--sanitizer address]
     pico_windows_package.py --release DIR TAG
+    pico_windows_package.py --runtime-needs ARCHIVE
     pico_windows_package.py --selftest
 
 `--build` makes, on a Windows host with the MSVC toolchain, a package of the pico C library
@@ -37,6 +40,15 @@ is set), under `pico-nostd` and `pico-split`; one whose deepest path, a CMake ch
 of a crate that builds C with CMake, would pass Windows' limit of 260 characters is refused before
 it starts (`path_budget_refusal`), naming the directory: set `CARGO_TARGET_DIR` to a shorter one.
 
+`--type-check ID [ID ...]` compiles, without linking and on any host, what `--build` would build of
+each registered profile for each width `--arch` names in each form `--form` names (both when
+it names none): `cargo check` of each library of the form, for the debug and the release build, with
+the profile's features and environment, the library's profile and configuration, and every warning
+of the library's own crates an error (`type_check_commands`). A width is checked where the
+toolchain has its standard library (`rust-toolchain.toml` `targets`), so a Windows compile error
+of a package is found on a Linux host before a Windows runner builds it. One verdict line each;
+exit 1 when any failed.
+
 `--build OUT --preset ORIGINAL` makes the same package of ORIGINAL's own default build in wz in the
 place of a profile's: its defconfig alone (`configs/<ORIGINAL>_defconfig`, resolved by the same
 interpreter with no preset), the build the host benches measure as arm W
@@ -53,6 +65,14 @@ statement stay the preset's. The manifest states them (`with`, written only when
 name says `<ORIGINAL>-preset-with-<FEATURE>`. The performance matrix measures arm W's udp cells on the
 preset with `udp-listen` (`perf_matrix.py windows-plan` takes that package beside the preset's), because
 the preset itself has no `udp/` listener, as zenoh-pico's peer has none.
+
+`--build OUT --profile-file PATH` makes the package of a profile kept outside this tree
+(`<ID>.conf`), read as a registered profile is and named by the file's stem. Which of wz's
+extensions a shipped library turns on is the input of the repository that ships it, as the
+library's name is (below), and `configs/profiles` holds only the combinations wz's own lanes
+build. A stem that names a registered profile or is a preset's word is refused, so a package's
+name says one build. `--release` holds a release to the profiles registered here
+(`RELEASE_PROFILES`), so it carries no package of a profile file.
 
 `--library`, `--crate`, `--manifest-path` and `--ext-header` name the package (`Naming`): the
 library, which is the cdylib target of `--crate` in the cargo workspace of `--manifest-path` (a
@@ -203,6 +223,17 @@ on a finding.
   machine has only with Visual Studio's redistributable), and a name of the C runtime it exports
   (`RUNTIME_SYMBOLS`), refuse the package. The headers' build and `--test` still compile C with
   MSVC's `cl`; the split form's additional library links `std` and the C runtime with it.
+* What the compiler's own code asks of the C runtime is that runtime's (`wz-msvc-runtime`), so a
+  call of a function it has no label of fails the DLL's link, and only on a Windows host.
+  `--runtime-needs ARCHIVE` asks it on Linux of the static library of the same library's debug
+  build, which holds every object of that build: each function of the C math library its objects
+  call (`archive_needs`, `math_library_names`; the compiler calls `fmod` for a float's `%`) must
+  have a label in `MSVC_RUNTIME_LABELS` for each width, by the name that width's compiler calls
+  (`runtime_findings`), or it fails, naming the object. A Linux link resolves such a call from
+  `libm` without a word, and its `--gc-sections` drops a reference whose code no export reaches,
+  so neither the Linux library nor its symbol table shows it; the Windows debug link refuses every
+  name its loaded objects leave unresolved, kept or not. Layer C1st runs it on the debug build it
+  makes as the Windows package makes its own.
 * The DLL is linked with `/Brepro` (no clock reading in the image) and `/PDBALTPATH:%_PDB%` (the
   symbols are named by file name, not by the build machine's path), and every crate of it is
   compiled with the ship rule of `build_normalization.py`: each source file of the library's graph
@@ -235,7 +266,7 @@ on a finding.
 * The zip is deterministic for one staged tree: entries in path order, every timestamp the
   commit's (`SOURCE_DATE_EPOCH` when set), one file mode, no directory entries.
 
-Exit 0 on success, 1 on a failed verify or test, 2 on a refusal.
+Exit 0 on success, 1 on a failed verify, test or runtime check, 2 on a refusal.
 """
 
 from __future__ import annotations
@@ -407,10 +438,12 @@ LAYOUT_ARMS = {
 RELEASE_PROFILES = (wz_config.PACKAGE_PICO_PROFILE.stem, "host-peer-ext-admin-st")
 # The single-threaded arm of a profile of the release: the multi-threaded profile it is, with
 # `THREAD_SWITCH` off and what implies it left out, and nothing else (the selftest holds each pair
-# to that difference): the second release library and its like-for-like twin.
+# to that difference): the second release library, its like-for-like twin, and the single-threaded
+# arm of the build with every extension on (configs/profiles/host-peer-all.conf).
 THREAD_ARMS = {
     "host-peer-ext-admin-st": "host-peer-ext-admin",
     "host-peer-admin-st": "host-peer-admin",
+    "host-peer-all-st": "host-peer-all",
 }
 # zenoh-pico's threading switch, the capability that is it, and the one door of each arm the library
 # exports and the other arm's library does not (`zp_start_read_task` of the multi-threaded arm,
@@ -540,12 +573,23 @@ RUNTIME_SYMBOLS = frozenset({
     "__security_cookie", "__security_check_cookie", "__GSHandlerCheck", "__report_rangecheckfailure",
     "_alldiv", "_aulldiv", "_allrem", "_aullrem", "_allmul",
 })
+# The source of the C runtime the DLL links in Visual Studio's place (`wz-msvc-runtime`), each of its
+# names an assembly label there, which `--runtime-needs` reads the names it defines from.
+MSVC_RUNTIME_LABELS = ROOT / "crates/wz-msvc-runtime/src/symbols.rs"
+# The name x86's compiler calls in place of the one an object of another target names: an `f32`
+# remainder is the `f64` one, as that target's C runtime has no `fmodf` (an x86 link of the DLL
+# asks for `_fmod` alone where the x64 link of the same code asks for `fmod` and `fmodf`).
+X86_WIDENED = {"fmodf": "fmod"}
+# The members of a static library that hold the toolchain's builtins: on Linux they define the math
+# functions (weakly), on the MSVC targets they do not, so no definition of theirs is one the DLL has.
+BUILTINS_MEMBER = "compiler_builtins-"
 PROFILE_ID_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 # The originals a package is made as the own default build in wz of (`--preset`): those built
 # through the pico ABI.
 PRESETS = tuple(original for original, abi in wz_config.BASE_ABI.items() if abi == "pico")
-# The options of `--build` that name its build: a registered profile, or an original's preset.
-BUILD_OPTIONS = ("--profile", "--preset")
+# The options of `--build` that name its build: a registered profile, a profile kept outside this
+# tree (a file), or an original's preset.
+BUILD_OPTIONS = ("--profile", "--profile-file", "--preset")
 # The capability whose door answers the build's conformance digest to a program.
 DIGEST_DOOR = "conformance-digest"
 FORMAT = "pico-windows-package"
@@ -1929,6 +1973,118 @@ def library_findings(image: bytes) -> list[str]:
     return findings
 
 
+def runtime_labels(source: str) -> dict[str, frozenset[str]]:
+    """The C names the MSVC runtime's labels (`source`, `MSVC_RUNTIME_LABELS`) define, for each width
+    (`ARCHES`): each `jump_label!` and each `.globl` of a `global_asm!` at the top of the file, under
+    the width a `#[cfg(target_arch = ...)]` right above it names, under both when none does. A
+    label's x86 decoration (the leading underscore, a `stdcall` or `fastcall` suffix) is that
+    target's spelling of the same C name, which the macros add; a `global_asm!` inside a macro's body
+    names no label of its own."""
+    widths = {"x86_64": ("x64",), "x86": ("x86",)}
+    labels: dict[str, set[str]] = {arch: set() for arch in ARCHES}
+    pending: tuple[str, ...] | None = None
+    block: tuple[str, ...] | None = None
+    for line in source.splitlines():
+        if block is not None:
+            if line.startswith(");"):
+                block = None
+                continue
+            globl = re.search(r'"\.globl ",\s*(?:fastcall_)?symbol!\("(\w+)"', line)
+            if globl:
+                for arch in block:
+                    labels[arch].add(globl.group(1))
+            continue
+        cfg = re.fullmatch(r'#\[cfg\(target_arch = "(x86_64|x86)"\)\]', line.rstrip())
+        if cfg:
+            pending = widths[cfg.group(1)]
+            continue
+        if not line.strip() or line.lstrip().startswith("//"):
+            continue
+        under = pending or tuple(ARCHES)
+        pending = None
+        jump = re.match(r'jump_label!\("(\w+)"', line)
+        if jump:
+            for arch in under:
+                labels[arch].add(jump.group(1))
+        elif line.startswith("global_asm!("):
+            block = under
+    return {arch: frozenset(names) for arch, names in labels.items()}
+
+
+def archive_needs(listing: str) -> dict[str, str]:
+    """What the objects of a static library ask of something else, from `nm -A -P -g`'s `listing`
+    of it: each name a member leaves undefined (`U`) that no member defines, with the first member
+    that names it. Every object is read, none dropped: a debug link of the DLL loads an object for
+    any one function of it, and the linker refuses every name the objects it loaded leave unresolved,
+    whether or not the code that names it is kept. The toolchain's builtins (`BUILTINS_MEMBER`) are
+    left out on both sides, since they are the target's own. A listing that names no other member is
+    refused: it is no listing of the library's objects."""
+    undefined: dict[str, str] = {}
+    defined: set[str] = set()
+    own = 0
+    for line in listing.splitlines():
+        row = re.match(r"^.*\[([^\[\]]+)\]: (\S+) (\S)(?: |$)", line)
+        if not row or row.group(1).startswith(BUILTINS_MEMBER):
+            continue
+        own += 1
+        member, name, kind = row.groups()
+        if kind == "U":
+            undefined.setdefault(name, member)
+        elif kind.isupper() or kind == "i":
+            defined.add(name)
+    if not own:
+        raise Refusal("the listing names no symbol of an object of the library's own")
+    return {name: member for name, member in undefined.items() if name not in defined}
+
+
+def tool_output(cmd: list[str]) -> str:
+    """What `cmd` writes, read as UTF-8; a command that fails is refused with what it said."""
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
+                              errors="replace")
+    except OSError as err:
+        raise Refusal(f"`{cmd[0]}` could not be run: {err}") from err
+    if proc.returncode != 0:
+        said = proc.stderr.strip().splitlines()
+        raise Refusal(f"`{' '.join(cmd[:2])}` failed with exit status {proc.returncode}"
+                      + (f": {said[0]}" if said else ""))
+    return proc.stdout
+
+
+def math_library_names() -> frozenset[str]:
+    """The names the host's C math library (`libm.so.6`, where the C compiler finds it) defines,
+    without their versions: what a Linux link resolves an object's call of a math function to
+    without a word, and a link of the DLL without the C runtime finds nowhere but in the runtime it
+    links. A library this cannot find or read, or one with no `fmod`, is refused."""
+    path = pathlib.Path(tool_output(["cc", "-print-file-name=libm.so.6"]).strip())
+    if not path.is_absolute() or not path.is_file():
+        raise Refusal(f"the C compiler finds no libm.so.6 ({path}), whose functions are the math library's")
+    names = frozenset(line.split()[0].split("@")[0]
+                      for line in tool_output(["nm", "-D", "--defined-only", "-P", str(path)]).splitlines()
+                      if line.strip())
+    if "fmod" not in names:
+        raise Refusal(f"{path} defines no fmod: it is no C math library this check can read")
+    return names
+
+
+def runtime_findings(needs: dict[str, str], math: frozenset[str],
+                     labels: dict[str, frozenset[str]]) -> list[str]:
+    """What keeps the DLL of a library whose objects ask `needs` (`archive_needs`) from linking
+    without the C runtime: a function of the math library (`math`) they call that the MSVC runtime
+    defines no label of (`labels`, `runtime_labels`) for a width, by the name that width's compiler
+    calls it by (`X86_WIDENED`), one finding a width."""
+    source = MSVC_RUNTIME_LABELS.relative_to(ROOT).as_posix()
+    findings = []
+    for name in sorted(set(needs) & math):
+        for arch in ARCHES:
+            asked = X86_WIDENED.get(name, name) if arch == "x86" else name
+            if asked not in labels[arch]:
+                findings.append(f"{needs[name]} calls {name}, which the {arch} DLL asks of the C runtime as "
+                                f"{asked} and {source} defines no label of: its link without the C runtime "
+                                f"leaves {asked} unresolved")
+    return findings
+
+
 def unwind_bytes(image: bytes) -> int:
     """The bytes of a PE image's exception directory (`.pdata`), the table of every function's
     unwind data that x64 requires and x86 has no form of."""
@@ -2209,19 +2365,80 @@ def run(cmd: list[str], cwd: pathlib.Path, env: dict[str, str] | None = None) ->
     return proc.stdout
 
 
+def profile_name_refusal(profile: str) -> str | None:
+    """Why `profile` cannot name a profile's build, or None: a name that is no word list, or that a
+    preset package's name gives its build (`preset_word`), is refused, so a package's name tells the
+    two apart."""
+    if not PROFILE_ID_RE.match(profile):
+        return f"`{profile}` is not the name of a profile (lower-case words joined by single dashes)"
+    if profile in {preset_word(original) for original in PRESETS}:
+        return f"`{profile}` is the word of a preset package's name, not a profile's"
+    return None
+
+
 def resolve_profile(decl: dict, profile: str, extra: tuple[pathlib.Path, ...] = ()) -> dict:
     """The build of the registered profile `profile` (`resolve_build`), with the fragments `extra`
     merged after it, each overriding what it states (a run's own values of the build's limits). A
-    name that is no word list, or that a preset package's name gives its build (`preset_word`), is
-    refused, so a package's name tells the two apart."""
-    if not PROFILE_ID_RE.match(profile):
-        raise Refusal(f"`{profile}` is not the name of a registered profile")
-    if profile in {preset_word(original) for original in PRESETS}:
-        raise Refusal(f"`{profile}` is the word of a preset package's name, not a profile's")
+    name `profile_name_refusal` refuses is refused."""
+    refused = profile_name_refusal(profile)
+    if refused:
+        raise Refusal(refused)
     path = wz_config.PROFILES / f"{profile}.conf"
     if not path.is_file():
         known = sorted(p.stem for p in wz_config.PROFILES.glob("*.conf"))
         raise Refusal(f"no registered profile `{profile}` (known: {', '.join(known)})")
+    return resolve_profile_at(decl, profile, path, extra)
+
+
+def profile_file_refusal(path: pathlib.Path) -> str | None:
+    """Why the file `path` cannot be `--profile-file`'s profile, or None: it is a profile
+    (`<ID>.conf`, a file), its stem a name `profile_name_refusal` takes, and that name is no
+    registered profile's, so one package name never says two builds."""
+    if path.suffix != ".conf" or not path.is_file():
+        return f"`{path}` is no profile file (a file `<ID>.conf`)"
+    refused = profile_name_refusal(path.stem)
+    if refused:
+        return refused
+    if (wz_config.PROFILES / path.name).is_file():
+        return (f"`{path.stem}` is the name of a registered profile (configs/profiles/{path.name}); "
+                "a profile kept outside this tree takes a name of its own")
+    return None
+
+
+def resolve_profile_file(decl: dict, path: pathlib.Path) -> dict:
+    """The build of a profile kept outside this tree (`--profile-file PATH`), named by its file's
+    stem and read as a registered profile is (`resolve_profile_at`). Which extensions a shipped
+    library turns on is the input of the repository that ships it, as its library's name is
+    (`Naming`): wz registers only the combinations its own lanes build. A file
+    `profile_file_refusal` refuses is refused."""
+    refused = profile_file_refusal(path)
+    if refused:
+        raise Refusal(refused)
+    plan = resolve_profile_at(decl, path.stem, path)
+    findings = shipped_build_findings(path.stem, plan["features"],
+                                      wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
+    if findings:
+        raise Refusal("; ".join(findings))
+    return plan
+
+
+def shipped_build_findings(profile: str, features: list[str], table: dict) -> list[str]:
+    """What a profile kept outside this tree may not put into a library that ships, held as
+    `wz_config.py --check` holds the release profiles registered here: a feature that links `std`
+    (`wz_config.release_std_only_findings`) and wz's test doors (`wz_config.TEST_DOORS`), named or
+    reached through another feature of `features` (`table` is the ABI crate's)."""
+    out = wz_config.release_std_only_findings({profile: features}, table)
+    if wz_config.TEST_DOORS in wz_config.enabled_features(table, features):
+        out.append(f"profile {profile} builds the pico library with `{wz_config.TEST_DOORS}`, wz's "
+                   "test doors, which no library that ships carries")
+    return out
+
+
+def resolve_profile_at(decl: dict, profile: str, path: pathlib.Path,
+                       extra: tuple[pathlib.Path, ...] = ()) -> dict:
+    """The build of the profile `profile` read from `path`, with the fragments `extra` merged
+    after it (`resolve_profile`): its features, the environment of its limits and policies and
+    its conformance statement, which names the file it was derived from."""
     base = wz_config.preset_header(path.read_text(encoding="utf-8")).get("base")
     if wz_config.BASE_ABI.get(base) != "pico":
         raise Refusal(f"profile {profile} is built through the {wz_config.BASE_ABI.get(base)} ABI; "
@@ -2272,17 +2489,19 @@ def resolve_preset(decl: dict, original: str, with_features: tuple[str, ...] = (
 
 
 def resolve_build(decl: dict, option: str, name: str, with_features: tuple[str, ...] = ()) -> dict:
-    """The build `--build`'s `--profile ID` (`resolve_profile`) or `--preset ORIGINAL`
-    (`resolve_preset`, with the features `--with` adds) names: its features, the environment of its limits
+    """The build `--build`'s `--profile ID` (`resolve_profile`), `--profile-file PATH`
+    (`resolve_profile_file`) or `--preset ORIGINAL` (`resolve_preset`, with the features `--with` adds) names: its features, the environment of its limits
     and policies, its conformance statement, the `profile` and `preset` its manifest states (one of them
     None), the features added to a preset (`with`), the `word` its package's name gives it and what it is
     in words (`said`). `--with` beside a profile is refused: a profile's build is its own."""
     if option not in BUILD_OPTIONS:
         raise Refusal(f"`{option}` names no build ({', '.join(BUILD_OPTIONS)})")
+    if option != "--preset" and with_features:
+        raise Refusal("`--with` adds features to a preset; a profile's build is its own")
     if option == "--profile":
-        if with_features:
-            raise Refusal("`--with` adds features to a preset; a profile's build is its own")
         return resolve_profile(decl, name)
+    if option == "--profile-file":
+        return resolve_profile_file(decl, pathlib.Path(name))
     return resolve_preset(decl, name, with_features)
 
 
@@ -2620,6 +2839,106 @@ def merged_metadata(*metadatas: dict) -> dict:
     packages = {pkg["id"]: pkg for metadata in metadatas for pkg in metadata["packages"]}
     members = list(dict.fromkeys(m for metadata in metadatas for m in metadata["workspace_members"]))
     return {**metadatas[0], "packages": list(packages.values()), "workspace_members": members}
+
+
+# What `--type-check` adds to each build's configuration: every warning of the library's own crates
+# is an error. A key of the configuration's and not `RUSTFLAGS`: cargo joins the flags of every
+# table that matches the target, so these join the configuration's own (the split form's cfg
+# among them), where `RUSTFLAGS` would replace them all.
+TYPE_CHECK_CONFIG = "target.'cfg(windows)'.rustflags = ['-D', 'warnings']"
+# The directory under cargo's target directory the type checks write in, apart from the builds.
+TYPE_CHECK_DIR = "pico-type-check"
+# The native libraries a type check does not build, by package and by its `links` name: a check
+# links nothing, and each is C its build script compiles for the target (Mbed TLS through CMake),
+# which a host with no C compiler of that target cannot. Cargo runs no build script of a `links`
+# name the configuration overrides for the target (`target.<triple>.<links>`), so an override that
+# links nothing stands in for it. That holds the check to the build only while the build script's
+# output is link directives and metadata alone; a `rustc-cfg` or `rustc-env` would change what
+# the crate compiles to, and the selftest refuses one (`override_findings`). The C side itself is
+# compiled by the package's build on Windows.
+UNBUILT_LINKS = (("wz-tls-mbedtls", "wz_tls_mbedtls"),)
+
+
+def unbuilt_config(target: str, links: str) -> str:
+    """The configuration that stands in for the build script of the `links` name `links` for
+    `target`: no library linked."""
+    return f"target.{target}.{links}.rustc-link-lib = []"
+
+
+def override_findings(manifest: str, build_script: str, links: str) -> list[str]:
+    """Why a package whose manifest is `manifest` and build script `build_script` cannot have its
+    build script stood in for in a type check under the `links` name `links`: the manifest names
+    another, or the script prints what changes the crate's compile and not only its link."""
+    findings = []
+    if not re.search(rf'^links\s*=\s*"{re.escape(links)}"\s*$', manifest, re.MULTILINE):
+        findings.append(f"its manifest names no `links = \"{links}\"`")
+    for key in ("rustc-cfg", "rustc-env"):
+        if re.search(rf"cargo::?{key}=", build_script):
+            findings.append(f"its build script prints `{key}`, which a stand-in would not")
+    return findings
+
+
+def type_check_commands(features: list[str], env: dict[str, str], ext_declared: set[str], target: str,
+                        form: str, target_root: pathlib.Path) -> list[tuple[str, list[str], dict[str, str]]]:
+    """The cargo checks `--type-check` runs of a profile's build for `target` in `form`: each build
+    of `NOSTD_BUILDS` of each library of the form, composed as `build` composes that library's
+    link (`capi_library_build.cargo_command`: the profile, the configuration, the profile's feature
+    list and its environment `env`, the debug build's own beside it), with `cargo check` in the
+    place of the link, `TYPE_CHECK_CONFIG` after the configuration and the native libraries of
+    `UNBUILT_LINKS` stood in for (`unbuilt_config`); the additional library takes
+    the features of the list it declares (`ext_declared`). The ship rule's configuration is left
+    out: it maps the paths a build writes, which no check reads. Each check is (what it checks, the
+    command, its environment over the caller's)."""
+    lib_args = library_args(features)
+    ext_list = ext_features(features, ext_declared)
+    ext_args = ["--no-default-features"] + (["--features", ",".join(ext_list)] if ext_list else [])
+    crates = [(LIB_CRATE, lib_args)] + ([(EXT_CRATE, ext_args)] if form == "split" else [])
+    configs: list[pathlib.Path | str] = [capi_library_build.NOSTD_CONFIG,
+                                         *([APART_CONFIG] if form == "split" else []), TYPE_CHECK_CONFIG,
+                                         *(unbuilt_config(target, links) for _, links in UNBUILT_LINKS)]
+    checks = []
+    for where, profile_args in NOSTD_BUILDS:
+        profile = profile_args[profile_args.index("--profile") + 1] if "--profile" in profile_args else None
+        build_env = {**env, **NOSTD_DEBUG_ENV} if where == "debug" else dict(env)
+        for crate, args in crates:
+            checks.append((f"{crate} {where}", capi_library_build.cargo_command(
+                CRATES / "Cargo.toml", crate, target, list(configs), args, profile=profile, tool="check",
+                target_dir=target_root / TYPE_CHECK_DIR), build_env))
+    return checks
+
+
+def type_check(profiles: list[str], arches: list[str], forms: list[str]) -> int:
+    """`--type-check`: every check `type_check_commands` composes of each registered profile of
+    `profiles` for each width of `arches` in each form of `forms`, on any host the target's
+    standard library is installed on, each with its verdict line; 1 when any failed. The profile
+    is resolved as `build` resolves it, and an environment that states a limit or a policy is
+    refused as there."""
+    stated = stated_in_environment(dict(os.environ))
+    if stated:
+        raise Refusal(f"the environment states {', '.join(stated)}; the package's build is its profile's "
+                      "alone, so unset them")
+    decl = wz_config.load_decl()
+    table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
+    metadata = json.loads(run(["cargo", "metadata", "--format-version", "1", "--no-deps",
+                               "--manifest-path", str(CRATES / "Cargo.toml")], CRATES))
+    ext = next((p for p in metadata["packages"] if p["name"] == EXT_CRATE), None)
+    if ext is None:
+        raise Refusal(f"{EXT_CRATE} is no package of the crates workspace")
+    declared = set(ext["features"]) - {"default"}
+    target_root = pathlib.Path(metadata["target_directory"])
+    failed = 0
+    for name in profiles:
+        plan = resolve_build(decl, "--profile", name)
+        features = library_features(plan["features"], table)
+        for arch in arches:
+            for form in forms:
+                for what, cmd, env in type_check_commands(features, plan["env"], declared, ARCHES[arch][0],
+                                                          form, target_root):
+                    print("+ " + " ".join(cmd), flush=True)
+                    code = subprocess.run(cmd, cwd=CRATES, env={**os.environ, **env}).returncode
+                    failed += code != 0
+                    say(f"pico-type-check: {name} {arch} {form}: {what}: {'OK' if code == 0 else 'FAIL'}")
+    return 1 if failed else 0
 
 
 def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
@@ -4339,9 +4658,58 @@ def selftest() -> int:
     except Refusal:
         pass
 
+    # A profile's type checks: each build of each library of the form, composed as its link is.
+    root = pathlib.Path("/t")
+    single = type_check_commands(["os-host", "door"], {"WZ_LIMIT_X": "3"}, {"door"}, "i686-pc-windows-msvc",
+                                 "single", root)
+    expect("the single form is checked once for each build, the core alone",
+           [what for what, _, _ in single] == [f"{LIB_CRATE} {where}" for where, _ in NOSTD_BUILDS])
+    checked = {what: (cmd, env) for what, cmd, env in single}
+    release_cmd, release_env = checked[f"{LIB_CRATE} release"]
+    debug_cmd, debug_env = checked[f"{LIB_CRATE} debug"]
+    expect("the release check is the library's build command with check in the place of the link",
+           release_cmd == capi_library_build.cargo_command(
+               CRATES / "Cargo.toml", LIB_CRATE, "i686-pc-windows-msvc",
+               [capi_library_build.NOSTD_CONFIG, TYPE_CHECK_CONFIG,
+                *(unbuilt_config("i686-pc-windows-msvc", links) for _, links in UNBUILT_LINKS)],
+               library_args(["os-host", "door"]),
+               profile=NOSTD_PROFILE, tool="check", target_dir=root / TYPE_CHECK_DIR))
+    expect("the debug check names no profile, the dev one, and aborts as the debug build does",
+           "--profile" not in debug_cmd and debug_cmd[1] == "check"
+           and debug_env == {"WZ_LIMIT_X": "3", **NOSTD_DEBUG_ENV})
+    expect("the release check carries the profile's environment and nothing of the debug build's",
+           release_env == {"WZ_LIMIT_X": "3"})
+    expect("a warning is an error by a configuration key, so no RUSTFLAGS replaces the configuration's flags",
+           all(TYPE_CHECK_CONFIG in cmd and "RUSTFLAGS" not in env for _, cmd, env in single)
+           and "'-D', 'warnings'" in TYPE_CHECK_CONFIG)
+    split = type_check_commands(["os-host", "door"], {}, {"door"}, "x86_64-pc-windows-msvc", "split", root)
+    expect("the split form checks the core and the additional library in each build",
+           [what for what, _, _ in split] == [f"{crate} {where}" for where, _ in NOSTD_BUILDS
+                                              for crate in (LIB_CRATE, EXT_CRATE)])
+    expect("the split form's core and additional library are checked with its cfg",
+           all(APART_CONFIG in cmd for _, cmd, _ in split) and all(APART_CONFIG not in cmd for _, cmd, _ in single))
+    ext_cmd = next(cmd for what, cmd, _ in split if what == f"{EXT_CRATE} release")
+    expect("the additional library is checked with the list's features it declares alone",
+           ext_cmd[ext_cmd.index("--features") + 1] == "door" and "--no-default-features" in ext_cmd)
+    bare = type_check_commands(["os-host"], {}, {"door"}, "x86_64-pc-windows-msvc", "split", root)
+    expect("an additional library that declares none of the list's features is checked with none",
+           "--features" not in next(cmd for what, cmd, _ in bare if what == f"{EXT_CRATE} release"))
+    expect("a type check that names no profile is refused", main(["p", "--type-check", "--arch", "x86"]) == 2)
+    expect("a native library a check does not build is stood in for for the check's own target",
+           all(unbuilt_config("x86_64-pc-windows-msvc", links) in cmd for _, cmd, _ in split for _, links in UNBUILT_LINKS)
+           and unbuilt_config("x86_64-pc-windows-msvc", "n") == "target.x86_64-pc-windows-msvc.n.rustc-link-lib = []")
+    for package, links in UNBUILT_LINKS:
+        found = override_findings((CRATES / package / "Cargo.toml").read_text(encoding="utf-8"),
+                                  (CRATES / package / "build.rs").read_text(encoding="utf-8"), links)
+        expect(f"{package}'s build script is stood in for by its links name and only links: {found}", not found)
+    expect("a manifest of another links name, and a script that sets a cfg or an env, are not stood in for",
+           len(override_findings('links = "b"\n', 'println!("cargo:rustc-cfg=x");\n'
+                                 'println!("cargo::rustc-env=Y=1");', "a")) == 3
+           and override_findings('links = "a"\n', 'println!("cargo:rustc-link-lib=static=a");', "a") == [])
+
     expect("a package is made as the preset of the original a bench measures, the pico ABI's alone",
            PRESETS == ("zenoh-pico",) and wz_config.PICO_BENCH_ORIGINAL in PRESETS
-           and BUILD_OPTIONS == ("--profile", "--preset"))
+           and BUILD_OPTIONS == ("--profile", "--profile-file", "--preset"))
     expect("a preset package's name says the original's preset where a profile's says the profile",
            package_name("0.1.0", preset_word("zenoh-pico"), "x64", "0123456789abc")
            == "wz-capi-pico-0.1.0-zenoh-pico-preset-windows-x64-nostd-0123456789")
@@ -4392,6 +4760,60 @@ def selftest() -> int:
             expect(f"a build of {word} is refused before anything is resolved", False)
         except Refusal as err:
             expect(f"the refusal names {word} ({err})", word in str(err))
+    with tempfile.TemporaryDirectory() as tmp:
+        outside = pathlib.Path(tmp)
+        registered = wz_config.PACKAGE_PICO_PROFILE
+        kept = outside / "pkg-release.conf"
+        kept.write_text(registered.read_text(encoding="utf-8"), encoding="utf-8")
+        (outside / "not-a-profile.txt").write_text("", encoding="utf-8")
+        (outside / "Bad_Name.conf").write_text("", encoding="utf-8")
+        (outside / f"{preset_word('zenoh-pico')}.conf").write_text("", encoding="utf-8")
+        (outside / registered.name).write_text("", encoding="utf-8")
+        expect("a profile file outside this tree with a name of its own is taken",
+               profile_file_refusal(kept) is None)
+        for path, word in ((outside / "not-a-profile.txt", "no profile file"),
+                           (outside / "absent.conf", "no profile file"),
+                           (outside / "Bad_Name.conf", "not the name of a profile"),
+                           (outside / f"{preset_word('zenoh-pico')}.conf", "preset package"),
+                           (outside / registered.name, "registered profile")):
+            refused = profile_file_refusal(path)
+            expect(f"the profile file {path.name} is refused, naming {word} ({refused})",
+                   refused is not None and word in refused)
+            try:
+                resolve_build({}, "--profile-file", str(path))
+                expect(f"a build of the profile file {path.name} is refused before anything is resolved", False)
+            except Refusal as err:
+                expect(f"the build's refusal of {path.name} names {word} ({err})", word in str(err))
+        pico_table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
+        expect("a shipped build takes neither wz's test doors nor a feature that links std",
+               shipped_build_findings("p", ["query"], pico_table) == []
+               and "test doors" in " ".join(shipped_build_findings("p", [wz_config.TEST_DOORS], pico_table))
+               and "std" in " ".join(shipped_build_findings("p", ["host-std"], pico_table)))
+        try:
+            resolve_build({}, "--profile-file", str(kept), ("udp-listen",))
+            expect("--with beside a profile file is refused", False)
+        except Refusal as err:
+            expect(f"the refusal of --with beside a profile file names --with ({err})", "--with" in str(err))
+        if wz_config.kconfiglib_module() is not None:
+            decl = wz_config.load_decl()
+            outside_plan = resolve_build(decl, "--profile-file", str(kept))
+            inside_plan = resolve_profile(decl, registered.stem)
+            expect("a profile file builds what the same lines registered build, under the file's name",
+                   outside_plan["features"] == inside_plan["features"]
+                   and outside_plan["env"] == inside_plan["env"]
+                   and outside_plan["profile"] == "pkg-release" == outside_plan["word"]
+                   and outside_plan["preset"] is None and outside_plan["with"] == []
+                   and outside_plan["statement"]["derived_from"] == {"kind": "presets",
+                                                                     "inputs": [kept.name]})
+            test_kconfig = decl["caps"][wz_config.TEST_DOORS]["kconfig"]
+            tested = outside / "pkg-tested.conf"
+            tested.write_text(registered.read_text(encoding="utf-8") + f"CONFIG_{test_kconfig}=y\n",
+                              encoding="utf-8")
+            try:
+                resolve_build(decl, "--profile-file", str(tested))
+                expect("a profile file that turns on wz's test doors is refused", False)
+            except Refusal as err:
+                expect(f"the refusal of the test doors names them ({err})", "test doors" in str(err))
     if wz_config.kconfiglib_module() is not None:
         # The preset's package is the build `perf_matrix.py windows-plan` holds it to: the features
         # and the statement a bench derives for arm W from the same defconfig.
@@ -4556,6 +4978,78 @@ def selftest() -> int:
     exported = library_findings(pe_with_tables(system, ["z_open", "memcpy", "_DllMainCRTStartup", "__chkstk"]))
     expect("an export of a name of the C runtime is a finding, each one",
            len(exported) == 3 and all(f.startswith("exports ") for f in exported))
+
+    # The C runtime the DLL links in Visual Studio's place, read from its source: the names of each
+    # width, every one of which the export check refuses, and the math functions the library's
+    # objects call held to them.
+    labels = runtime_labels(MSVC_RUNTIME_LABELS.read_text(encoding="utf-8"))
+    expect(f"the runtime's labels are read for each width ({sorted(labels['x64'])}, {sorted(labels['x86'])})",
+           {"memcpy", "strlen", "fmod", "fmodf", "__chkstk", "_fltused", "_DllMainCRTStartup",
+            "__GSHandlerCheck", "__security_check_cookie"} <= labels["x64"]
+           and {"memcpy", "fmod", "_chkstk", "_alldiv", "_DllMainCRTStartup", "__security_check_cookie"}
+           <= labels["x86"])
+    expect("a label under one width's cfg is that width's alone",
+           "fmodf" not in labels["x86"] and "__chkstk" not in labels["x86"] and "_alldiv" not in labels["x64"]
+           and "__GSHandlerCheck" not in labels["x86"])
+    unrefused = sorted((labels["x64"] | labels["x86"]) - RUNTIME_SYMBOLS)
+    expect(f"every name the runtime defines is one the DLL may not export ({unrefused})", not unrefused)
+    expect("a label is read at the top of the file only, under the cfg right above it, and a macro's own "
+           "global_asm names none",
+           runtime_labels('#[cfg(target_arch = "x86")]\njump_label!("a", x);\n/// b\njump_label!("b", y);\n'
+                          '#[cfg(target_arch = "x86_64")]\n/// c\nglobal_asm!(\n    ".text",\n'
+                          '    concat!(".globl ", symbol!("c")),\n);\nmacro_rules! m {\n    () => {\n'
+                          '        global_asm!(\n            concat!(".globl ", symbol!("m")),\n        );\n'
+                          '    };\n}\nglobal_asm!(\n    concat!(".globl ", fastcall_symbol!("d", "4")),\n);\n')
+           == {"x64": frozenset({"b", "c", "d"}), "x86": frozenset({"a", "b", "d"})})
+    member = "sce_forge_runtime-1.sce_forge_runtime.a-cgu.4.rcgu.o"
+    listing = "\n".join([
+        f"lib.a[{member}]: fmod U         ",
+        f"lib.a[{member}]: fmodf U         ",
+        f"lib.a[{member}]: _ZN4expr5arith17h0E T 0 40",
+        f"lib.a[{member}]: memcpy U         ",
+        "lib.a[wz_runtime_posix-2.wz_runtime_posix.b-cgu.0.rcgu.o]: socket U         ",
+        "lib.a[wz_runtime_posix-2.wz_runtime_posix.b-cgu.0.rcgu.o]: _ZN4expr5arith17h0E U         ",
+        "lib.a[wz_runtime_posix-2.wz_runtime_posix.b-cgu.0.rcgu.o]: helper U         ",
+        "lib.a[wz_codecs-3.wz_codecs.c-cgu.0.rcgu.o]: helper t 0 4",
+        "lib.a[compiler_builtins-9.compiler_builtins.d-cgu.1.rcgu.o]: fmod W 0 20",
+        "lib.a[compiler_builtins-9.compiler_builtins.d-cgu.1.rcgu.o]: sqrt U         ",
+    ])
+    needs = archive_needs(listing)
+    expect(f"an object's undefined name is asked of something else unless another object defines it; a "
+           f"local definition defines nothing for another object, and the toolchain's builtins neither "
+           f"define nor ask ({needs})",
+           needs == {"fmod": member, "fmodf": member, "memcpy": member,
+                     "socket": "wz_runtime_posix-2.wz_runtime_posix.b-cgu.0.rcgu.o",
+                     "helper": "wz_runtime_posix-2.wz_runtime_posix.b-cgu.0.rcgu.o"})
+    try:
+        archive_needs("lib.a[compiler_builtins-9.compiler_builtins.d-cgu.1.rcgu.o]: fmod W 0 20\n")
+        expect("a listing of the toolchain's builtins alone is refused", False)
+    except Refusal:
+        pass
+    math = frozenset({"fmod", "fmodf", "sin", "sqrt"})
+    expect("a library whose math calls the runtime defines for both widths is no finding, an f32 remainder "
+           "being fmod on x86", runtime_findings(needs, math, labels) == [])
+    no_remainder = {arch: names - {"fmod", "fmodf"} for arch, names in labels.items()}
+    missing = runtime_findings(needs, math, no_remainder)
+    expect(f"a runtime with no remainder fails a library that calls one, for each width by the name its "
+           f"compiler calls, naming the object ({missing})",
+           len(missing) == 4 and all(f.startswith(f"{member} calls fmod,") for f in missing[:2])
+           and " x64 DLL asks of the C runtime as fmod " in missing[0]
+           and " x86 DLL asks of the C runtime as fmod " in missing[1]
+           and missing[2].startswith(f"{member} calls fmodf, which the x64 DLL asks of the C runtime as fmodf ")
+           and missing[3].startswith(f"{member} calls fmodf, which the x86 DLL asks of the C runtime as fmod "))
+    no_fmodf = {"x64": labels["x64"] - {"fmodf"}, "x86": labels["x86"]}
+    expect("an x64 runtime with no fmodf fails a library that calls it, on x64 alone",
+           [f.split(", which the ")[1].split(" DLL")[0] for f in runtime_findings(needs, math, no_fmodf)]
+           == ["x64"])
+    expect("a call of a math function no width's runtime defines is a finding for each width",
+           len(runtime_findings({"sin": member}, math, labels)) == 2)
+    expect("a name the math library does not define is not the runtime's to define",
+           runtime_findings({"socket": member, "memcpy": member}, math, no_remainder) == [])
+    if sys.platform.startswith("linux"):
+        host_math = math_library_names()
+        expect("the host's math library is read by its unversioned names, the remainders among them and no "
+               "memory function", {"fmod", "fmodf", "sin"} <= host_math and "memcpy" not in host_math)
     try:
         pe_offset(pe_directories(clean)[0], 0x9000)
         expect("an address in no section is refused", False)
@@ -5678,13 +6172,23 @@ def main(argv: list[str]) -> int:
             options, licensing = licensing_selection(options)
             if argv[3] == "--preset" and naming != Naming():
                 raise Refusal("a preset's package is wz's own library, which takes no other name")
-            arches, forms = build_selection(options, tuple(FORMS) if argv[3] == "--profile" else RELEASE_FORMS)
+            arches, forms = build_selection(options, RELEASE_FORMS if argv[3] == "--preset" else tuple(FORMS))
             out = pathlib.Path(argv[2]).resolve()
             out.mkdir(parents=True, exist_ok=True)
             for arch in arches:
                 for form in forms:
                     build(out, argv[3], argv[4], arch, form, added, naming, licensing=licensing)
             return 0
+        if len(argv) >= 3 and argv[1] == "--type-check":
+            names: list[str] = []
+            for word in argv[2:]:
+                if word.startswith("--"):
+                    break
+                names.append(word)
+            if not names:
+                raise Refusal("--type-check names at least one registered profile")
+            arches, forms = build_selection(argv[2 + len(names):])
+            return type_check(names, arches, forms)
         if len(argv) >= 2 and argv[1] == "--measure":
             for arch in measure_selection(argv[2:]):
                 measure(arch)
@@ -5719,6 +6223,18 @@ def main(argv: list[str]) -> int:
             if argv[4] not in SANITIZERS:
                 raise Refusal(f"no sanitizer {argv[4]!r}: MSVC's compiler has {', '.join(SANITIZERS)}")
             return test(pathlib.Path(argv[2]), argv[4])
+        if len(argv) == 3 and argv[1] == "--runtime-needs":
+            archive = pathlib.Path(argv[2])
+            needs = archive_needs(tool_output(["nm", "-A", "-P", "-g", str(archive)]))
+            math = math_library_names()
+            findings = runtime_findings(needs, math,
+                                        runtime_labels(MSVC_RUNTIME_LABELS.read_text(encoding="utf-8")))
+            for finding in findings:
+                print(f"  pico-package runtime: {finding}", file=sys.stderr)
+            called = sorted(set(needs) & math)
+            print(f"  pico-package runtime: {archive.name}: its objects call "
+                  f"{', '.join(called) or 'no function'} of the C math library: {'FAIL' if findings else 'OK'}")
+            return 1 if findings else 0
         if len(argv) == 4 and argv[1] == "--release":
             directory = pathlib.Path(argv[2])
             findings, sums = release_findings(directory, git("rev-parse", "HEAD"), argv[3],

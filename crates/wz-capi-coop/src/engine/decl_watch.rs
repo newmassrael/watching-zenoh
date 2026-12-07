@@ -10,15 +10,10 @@
 //! ([`DeclWatches::hear_link`]); a group's dispatch names no link, and its events are held for no
 //! one, as the port says.
 //!
-//! Where the links are read by a task or a listener, an event is held in the session's round of
-//! deliveries as a record of its own, with a call of each watch it reaches. The key of a
-//! declaration lies where the round reads it, in the block of the session's key arena the
-//! declaration's row keeps, of which the record holds a count. The round hands the event to the
-//! watch's sink with every other record, in order, outside the lock (decision D8). Where the read
-//! steps its one link itself and hands each record out as it is read, the event is copied, its key
-//! with it, into a room of the watches' own, and the delivery that follows the record hands it to
-//! each watch it reaches a row at a time: the row is pinned under the lock and its sink called
-//! after it (`DeclWatches::next_call`).
+//! The event is copied, its key with it, into a room of the watches' own, and the delivery that
+//! follows the record hands it to each watch it reaches a row at a time, in order: the row is
+//! pinned under the lock and its sink called after it, outside the lock (decision D8;
+//! `DeclWatches::next_call`).
 //!
 //! A watch's row lies in a table fixed when the session opens, a row for each watch its
 //! `MAX_DECL_WATCHES` admits, its sink in a cell each call owed it holds a count of, so the row is
@@ -29,12 +24,9 @@
 //! counted for each watch it would reach and told as the loss of that many ahead of the watch's
 //! next event ([`DeclWatchEvent::Lost`]). A watch is told what the peers hold when it is declared,
 //! and no live event until then, which its catch-up, read off the peers' tables as they stand then,
-//! holds. A round of threads takes the catch-up whole once it has the room
-//! ([`DeclWatches::owes`]), so a watch declared from inside a callback, while the round is handed
-//! out, is told it by the next round; a round of one thread holds the records of one message, so
-//! it is told its catch-up a declaration a round, the links read no further until it is whole. A
-//! read that steps its one link itself walks the catch-up a declaration at a time once the room is
-//! handed out, before the link is read again.
+//! holds. The read walks the catch-up a declaration at a time once the room is handed out, before
+//! the link is read again ([`DeclWatches::owes`]), so a watch declared from inside a callback is
+//! told it by a later hand-out.
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -224,7 +216,7 @@ fn leave<W>(cell: &Cell<W>, joins: bool) -> Gone<W> {
     }
 }
 
-/// Where a watch's sink lies for the calls the round owes it, and how many holds of it are out
+/// Where a watch's sink lies for the calls owed it, and how many holds of it are out
 /// ([`CellHold`]): each call owed and each undeclarer that waits for one holds it, so the row
 /// takes no other watch until they let go. One cell for each row, made where it stays when the
 /// session opens, so a call allocates nothing.
@@ -296,9 +288,9 @@ unsafe impl<W: Send> Send for CellHold<W> {}
 // SAFETY: as `Send`.
 unsafe impl<W: Send> Sync for CellHold<W> {}
 
-/// A call of a watch's sink, which a record of the round owes where the links are read by a task
-/// or a listener: a count of the cell of the watch's row, which keeps the row from another watch
-/// until the call ends. Begun under the session's lock as an event reaches the watch, made with no
+/// A call of a watch's sink, which the delivery after a record owes (`DeclWatches::next_call`): a
+/// count of the cell of the watch's row, which keeps the row from another watch until the call
+/// ends. Begun under the session's lock as an event reaches the watch, made with no
 /// lock held.
 #[must_use = "a call is ended, or its row is never let go of"]
 pub(crate) struct WatchCall<W> {
@@ -395,7 +387,7 @@ struct Watch {
     plane: DeclPlane,
     /// The key a declaration must intersect to be told, `None` for every key.
     key: Option<RowKey>,
-    /// The events the round had no room for since the watch was last told, told ahead of its next.
+    /// The events the room had no place for since the watch was last told, told ahead of its next.
     lost: u64,
     /// Owed what the peers hold, told before any live event, which it is not told meanwhile.
     catching_up: bool,
@@ -911,9 +903,9 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
         Ok(id)
     }
 
-    /// Whether a watch is owed what the round had no room for when it came: its catch-up, or the
-    /// events it lost; and, where the read hands each record out as it is read, what the dispatch
-    /// of the last record held. What a delivery asks once it has emptied the round.
+    /// Whether a watch is owed anything: what the dispatch of the last record held, its catch-up,
+    /// or the events the room had no place for. What a delivery asks once it has handed its record
+    /// out.
     pub(super) fn owes(&self) -> bool {
         let table = lock(&self.table);
         if table.room.len != 0 {
@@ -1037,10 +1029,10 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
         Some(gone)
     }
 
-    /// The session is closed: every watch goes, and a call of one the round still owes is handed
-    /// nothing. What the caller lets go of with no lock held ([`Gone`]), each as an undeclare's
-    /// that `joins` or not. The observers stay in the closed session's application layer, which
-    /// dispatches nothing more.
+    /// The session is closed: every watch goes, and a call of one still owed is handed nothing.
+    /// What the caller lets go of with no lock held ([`Gone`]), each as an undeclare's that `joins`
+    /// or not. The observers stay in the closed session's application layer, which dispatches
+    /// nothing more.
     pub(super) fn close(&self, joins: bool) -> impl Iterator<Item = Gone<W>> {
         let mut table = lock(&self.table);
         table.hearing = None;
@@ -1692,7 +1684,7 @@ mod tests {
 
     /// The watches keep no key's bytes of their own: a row is its sink's cell, a few words and the
     /// count of the block its key lies in, which the session's store of keys holds, and the key of
-    /// an event lies in the round. Turned red by a row that copies a key into itself.
+    /// an event lies in the watches' room. Turned red by a row that copies a key into itself.
     #[test]
     fn a_watch_row_holds_no_key() {
         assert!(

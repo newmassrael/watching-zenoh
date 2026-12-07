@@ -10453,7 +10453,7 @@ mod tests {
     /// finds ready is told to them as any wait's is; with nothing to look at it makes no wait.
     /// CONTROL: a bound above nothing waits on the same link for that long. Turned red by a wait
     /// bounded at nothing that is none (the last arm of `idle_wait`'s match on its waits answering
-    /// `None`): a link the round passed over is then read again only once the links move.
+    /// `None`): a link a read passed over is then read again only once the links move.
     #[test]
     fn a_read_bounded_at_nothing_looks_at_its_links_for_no_time() {
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
