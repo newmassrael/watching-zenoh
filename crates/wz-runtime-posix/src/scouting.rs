@@ -182,8 +182,7 @@ impl<S: MulticastSocket + ReadableAmong> ScoutMembers<S> {
         while at < self.members.len() {
             let refused = self
                 .members
-                .iter()
-                .nth(at)
+                .get(at)
                 .is_some_and(|member| member.asks() && !keep(&member.socket));
             if refused {
                 self.members.remove(at);
