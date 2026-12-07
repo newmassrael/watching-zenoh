@@ -301,6 +301,7 @@
 "wz-capi-c:serial:84f5d49a config-verdict" = ""
 "wz-capi-c:serial:84f5d49a os-host" = ""
 "wz-capi-c:serial:84f5d49a transport_serial" = ""
+
 # The zenoh-c ABI on the cooperative engine built without `transport_compression`: a peer told to
 # join a group whose batches are compressed is refused by the key before it joins.
 "wz-capi-c:session::coop_engine::tests::a_build_without_compression_refuses_a_compressing_group_by_its_key:105a79fa" = "wz-capi-c|hook|session::coop_engine::tests::a_build_without_compression_refuses_a_compressing_group_by_its_key|"
