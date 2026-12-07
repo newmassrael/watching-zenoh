@@ -1669,6 +1669,108 @@ mod tests {
         assert_eq!(table.in_use(), 0);
     }
 
+    /// Zeroed memory for a test's lent table, aligned as an arena aligns one and long enough for
+    /// the record and the cells of every table these tests lay in it.
+    #[repr(C, align(16))]
+    struct Memory([u32; 32]);
+
+    impl Memory {
+        const fn zeroed() -> Self {
+            Self([0; 32])
+        }
+
+        /// The table of `count` cells of `size` bytes laid over this memory.
+        fn table<F: CellFlag>(&mut self, size: usize, count: usize) -> LentByteCells<F> {
+            // SAFETY: zeroed and aligned, in the test's frame, which outlives the table and every
+            // claim of it; its 128 bytes hold each table the tests lay.
+            unsafe { LentByteCells::over(NonNull::from(&mut self.0).cast::<u8>(), size, count) }
+        }
+    }
+
+    /// A claim kept past its life is taken back only by the table that lent it and only where a
+    /// lent cell starts: an address before the cells, a cell of another table, the end of the
+    /// last cell and a cell not lent are each refused and change nothing. Turned red by a release
+    /// that takes back an address it merely bounds, or a cell it never lent.
+    #[test]
+    fn a_release_by_address_refuses_every_place_but_a_lent_cell_of_its_own() {
+        let (mut mine, mut theirs) = (Memory::zeroed(), Memory::zeroed());
+        let table = mine.table::<Cell<bool>>(8, 2);
+        let other = theirs.table::<Cell<bool>>(8, 2);
+        let kept = table.claim().expect("a cell");
+        let (base, len) = kept.raw();
+        core::mem::forget(kept);
+        let base = NonNull::new(base).expect("a cell's address");
+        let foreign = other.claim().expect("a cell of the other table");
+        let elsewhere = NonNull::new(foreign.raw().0).expect("an address");
+        // SAFETY: every address below lies in the two tables' memory; none but the kept claim's
+        // is taken back, and its bytes are given up at its release.
+        unsafe {
+            let before = NonNull::new(base.as_ptr().sub(1)).expect("an address");
+            let free_cell = NonNull::new(base.as_ptr().add(len)).expect("an address");
+            let past = NonNull::new(base.as_ptr().add(2 * len)).expect("an address");
+            assert!(!table.release_at(before), "before the cells");
+            assert!(!table.release_at(elsewhere), "a cell of another table");
+            assert!(!table.release_at(past), "the end of the last cell");
+            assert!(!table.release_at(free_cell), "a cell not lent");
+            assert_eq!((table.in_use(), other.in_use()), (1, 1));
+            assert!(table.release_at(base));
+        }
+        assert_eq!(table.in_use(), 0);
+        drop(foreign);
+        assert_eq!(other.in_use(), 0);
+    }
+
+    /// A claim made while every cell after the one taken first is lent goes round to the free cell
+    /// before them, and a table refuses only when every cell is lent. Turned red by a claim that
+    /// looks for a free cell only past the last one it took.
+    #[test]
+    fn a_claim_goes_round_to_a_free_cell_before_the_last_one_taken() {
+        let mut memory = Memory::zeroed();
+        let table = memory.table::<Cell<bool>>(4, 3);
+        let mut claims: std::vec::Vec<ByteBuf> = core::iter::from_fn(|| table.claim()).collect();
+        assert_eq!(claims.len(), 3);
+        let first = claims[0].raw().0;
+        drop(claims.remove(0));
+        let again = table.claim().expect("the first cell, free again");
+        assert_eq!(again.raw().0, first);
+        assert!(table.claim().is_none(), "three cells, all lent");
+        drop(claims);
+        drop(again);
+        assert_eq!(table.in_use(), 0);
+    }
+
+    /// Threads that claim, write, read back and drop at once never hold one cell together: each
+    /// fills its claim with its own byte and finds only that byte in it before it lets go, and
+    /// every cell is free when they are done. Turned red by a claim that takes a cell another
+    /// holds, or a drop that frees a cell before its holder's writes are done.
+    #[cfg(target_has_atomic = "8")]
+    #[test]
+    fn threads_that_claim_and_drop_at_once_never_share_a_cell() {
+        let mut memory = Memory::zeroed();
+        let table = memory.table::<AtomicBool>(8, 2);
+        std::thread::scope(|scope| {
+            for id in 1..=4u8 {
+                scope.spawn(move || {
+                    let mut taken = 0;
+                    while taken < 500 {
+                        let Some(mut claim) = table.claim() else {
+                            std::thread::yield_now();
+                            continue;
+                        };
+                        claim.as_mut_slice().fill(id);
+                        std::thread::yield_now();
+                        assert!(
+                            claim.as_slice().iter().all(|byte| *byte == id),
+                            "a cell held by two claims"
+                        );
+                        taken += 1;
+                    }
+                });
+            }
+        });
+        assert_eq!(table.in_use(), 0);
+    }
+
     /// A table of an atomic hold lends each cell to one claim, and a claim dropped on another
     /// thread gives its cell back to the table's next claim. Turned red by a claim that does not
     /// take the cell off the free list (a second claim of the same cell) or a drop that does not
