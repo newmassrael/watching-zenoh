@@ -417,9 +417,10 @@ use wz_session_core::session_init_params::OutboundKeyGate;
 
 #[cfg(feature = "listen")]
 mod faces_added;
-// A peer's gossip: the session's core under its lock, and what its answers are carried out by.
+// A peer's gossip: the session's core under its lock, and what its answers are carried out by;
+// its rows are laid out by the session's plan (`crate::arena`).
 #[cfg(feature = "gossip")]
-mod gossip;
+pub(crate) mod gossip;
 // The router role: the router core's router over the session's faces, owned by the engine.
 #[cfg(feature = "router")]
 mod router_role;
@@ -1128,6 +1129,16 @@ pub enum LivelinessToSelf {}
 /// What [`CoopConfig::gossip`] holds: the policy the session gossips under (`gossip`).
 #[cfg(feature = "gossip")]
 pub type GossipAsk = wz_router_core::gossip::GossipPolicy;
+
+#[cfg(wz_gossip_rows)]
+impl<E> CoopConfig<E> {
+    /// Whether a session opened with this config gossips: one whose role is not a client's, a leaf
+    /// no node is introduced to, and whose config states a policy, as the session's gossip reads
+    /// them (`gossip::SessionGossip::of`).
+    pub(crate) fn gossips(&self) -> bool {
+        self.whatami != WhatAmI::Client && self.gossip.is_some()
+    }
+}
 
 /// What [`CoopConfig::gossip`] holds in a build without `gossip`: the session gossips with
 /// nobody, so the type has no value and the field is `None`, as [`NodeClockAsk`] is without
@@ -1848,6 +1859,10 @@ struct LentBeside {
     link_rows: usize,
     /// The places of the faces' rooms, a row for each set of face tables (`LinkRooms::init_at`).
     room_places: RoomPlaces,
+    /// The rows of the session's gossip, taken by the open as it makes the gossip; none for a
+    /// session that does not gossip.
+    #[cfg(wz_gossip_rows)]
+    gossip: Option<gossip::held::GossipRows>,
     /// The span the session's runtime is placed in, and the count of the arena it is kept by,
     /// where the arena holds it: a session whose tables take their memory on use makes its runtime
     /// of the allocator.
@@ -2032,6 +2047,9 @@ const _: () = assert!(!core::mem::needs_drop::<RuntimePlace>());
 struct StateTables {
     #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
     cache: Option<LentByteCells>,
+    /// The rows of the session's gossip, none for a session that does not gossip.
+    #[cfg(wz_gossip_rows)]
+    gossip: Option<gossip::held::GossipRows>,
 }
 
 #[cfg(not(wz_on_use))]
@@ -2039,13 +2057,19 @@ impl SessionRows {
     /// The session's plain tables, lent by `lend` in the order the plan laid them out, each key
     /// at most `longest` bytes. A count past the address space is a table the lender refuses.
     fn lent_from(&self, lend: &mut TableLender<'_>) -> StateTables {
-        // A build that asks and answers no query from the arena and caches no sample lends the
-        // state no plain table: its lender is asked nothing.
-        #[cfg(not(all(feature = "advanced-cache", not(wz_on_use))))]
+        // A build that asks and answers no query from the arena, caches no sample and holds no
+        // gossip in rows lends the state no plain table: its lender is asked nothing.
+        #[cfg(not(any(all(feature = "advanced-cache", not(wz_on_use)), wz_gossip_rows)))]
         let _ = lend;
         StateTables {
             #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
             cache: (self.cache_bytes() != 0).then(|| lend.byte_cells(self.cache_bytes(), 1)),
+            // After the ring, as the plan lays them out.
+            #[cfg(wz_gossip_rows)]
+            gossip: self
+                .gossip()
+                .gossips()
+                .then(|| gossip::held::GossipRows::lent(lend, self.gossip())),
         }
     }
 }
@@ -2157,7 +2181,17 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     let StateTables {
         #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
         cache,
+        #[cfg(wz_gossip_rows)]
+        gossip,
     } = plan.session().lent_from(&mut lend);
+    // Where the tables take their memory on use, the gossip's rows are counted here and take their
+    // memory as the open fills them.
+    #[cfg(all(wz_gossip_rows, wz_on_use))]
+    let gossip = {
+        let rows = plan.session().gossip();
+        rows.gossips()
+            .then(|| gossip::held::GossipRows::counted(rows))
+    };
     #[cfg(not(wz_on_use))]
     let PlaceTables {
         handle,
@@ -2476,6 +2510,8 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
             #[cfg(feature = "link-admission")]
             link_rows: plan.links(),
             room_places,
+            #[cfg(wz_gossip_rows)]
+            gossip,
             #[cfg(not(wz_on_use))]
             runtime,
         }),
@@ -12477,7 +12513,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })?;
         #[cfg(feature = "node-clock")]
         let node_clock = node_clock_of(&config, &wire, &policy)?;
-        #[cfg(feature = "gossip")]
+        // The gossip over the rows the plan lent it, each row filled before the table is made over
+        // it: where the rows are taken on use, a fill the allocator refuses is memory the open
+        // could not be given.
+        #[cfg(wz_gossip_rows)]
+        let session_gossip = match held.beside().gossip.take() {
+            Some(rows) => {
+                gossip::SessionGossip::of(&wire, config.whatami, config.gossip, rows.filled()?)
+            }
+            None => None,
+        };
+        #[cfg(all(feature = "gossip", not(wz_gossip_rows)))]
         let session_gossip = gossip::SessionGossip::of(&wire, config.whatami, config.gossip);
         // The read slots and send places of the faces, the dial role's first, each with a Router
         // of its own over the session's chain buffers, lent to its pump in a cell of its own.
@@ -12661,6 +12707,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // Read out above, before the runtime was made; it has nothing to drop.
             #[cfg(not(wz_on_use))]
                 runtime: _,
+            // Taken above into the session's gossip.
+            #[cfg(wz_gossip_rows)]
+                gossip: _,
         } = beside;
         #[cfg(not(wz_on_use))]
         let rx_shares = {
@@ -22337,6 +22386,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .scout_answer
             .as_ref()
             .map(crate::scout_answer::ScoutAnswer::counts)
+    }
+
+    /// What the bounds of the session's gossip refused so far, each a count of its own
+    /// (`wz_gossip_rows`): `None` for a session that does not gossip, or one that is closed.
+    #[cfg(wz_gossip_rows)]
+    pub fn gossip_counts(&self) -> Option<wz_router_core::gossip::rows::GossipCounts> {
+        let core = self.live()?;
+        core.0
+            .engine
+            .gossip
+            .as_ref()
+            .map(gossip::SessionGossip::counts)
     }
 
     /// Hold `catalogue` as the session's closed key set: once its open has opened its links, a

@@ -78,6 +78,12 @@
 //! (`links = "wz_router_core"`), for the same reason: another crate in the graph can turn on the
 //! core's feature an item is under while this crate's `router` asks for none of them.
 //!
+//! And of whether a peer's gossip (`gossip`) is held in rows the open reserves, as the cfg
+//! `wz_gossip_rows` reads it: where what the peers add is held to the build's rows (not
+//! `grow-with-peers`, `crate::PeerGrowth`), the session's gossip is `wz-router-core`'s table of
+//! rows, lent by the session's plan (`src/engine/gossip/held.rs`); elsewhere its core over the
+//! graph of the heap.
+//!
 //! And of whether the session's state owns a plane its engine reaches by a handle that counts
 //! nothing, as the cfg `wz_state_planes`: the queryables' (`queryable`), the watchers of its faces
 //! (`connectivity`) and the declaration watches (`remote-declaration-watch`,
@@ -150,6 +156,12 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_face_spans)");
     println!("cargo:rustc-check-cfg=cfg(wz_owed_let_go)");
     println!("cargo:rustc-check-cfg=cfg(wz_own_snapshot)");
+    println!("cargo:rustc-check-cfg=cfg(wz_gossip_rows)");
+    // A peer's gossip holds its nodes in the rows the open reserved, where what the peers add is
+    // held to the build's rows; a build that grows with its peers keeps the graph of the heap.
+    if set("CARGO_FEATURE_GOSSIP") && !set("CARGO_FEATURE_GROW_WITH_PEERS") {
+        println!("cargo:rustc-cfg=wz_gossip_rows");
+    }
     // A snapshot of a session whose own tokens answer it holds a leg on the session itself, and
     // its place past the faces' in a get's column: where the build tells the session its own
     // tokens (`liveliness-to-self`) and asks snapshots (`liveliness-get`).

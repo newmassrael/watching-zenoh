@@ -623,6 +623,15 @@ pub const MAX_GROUP_MEMBERS: usize = generated::MAX_GROUP_MEMBERS;
 /// room is, and a key the member names by it is dropped, as one naming an undeclared id is.
 pub const MAX_MEMBER_KEYEXPRS: usize = generated::MAX_MEMBER_KEYEXPRS;
 
+/// The nodes a session's gossip holds beside its own: the rows of the nodes a face reached or a
+/// list told of. A node told of when every row is held is not kept, not dialled and counted, and
+/// is told of again by the next list that names it.
+pub const MAX_GOSSIP_NODES: usize = generated::MAX_GOSSIP_NODES;
+
+/// The locators a session's gossip keeps of one node, in the order the node advertised them. A
+/// locator past them, or longer than a locator's row, is skipped whole and counted.
+pub const MAX_GOSSIP_LOCATORS: usize = generated::MAX_GOSSIP_LOCATORS;
+
 /// The interfaces a scouting window asks on: the rows its ask sockets are held in, beside the
 /// group's socket. An interface past them is left out and counted, as zenoh-pico's scout leaves
 /// out one past `Z_MAX_NUM_SCOUT_INTERFACES`.
