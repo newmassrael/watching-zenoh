@@ -380,11 +380,10 @@ impl ArenaPart {
 /// The texts of the endpoints the session dials and listens on: one row of both tables, none where
 /// the tables take their memory on use, whose texts take their own rows as they are written.
 const ENDPOINT_ROWS: usize = !cfg!(wz_on_use) as usize;
-/// The links' receive flags, buffers and the heads that count each buffer's holders, their
-/// transmit flags and slots, and with `listen` the flags of their places and the reserved slots
-/// the places are: none where the tables take their memory on use, whose links take their own as
-/// they open.
-const LINK_ROWS: usize = (5 + 2 * cfg!(feature = "listen") as usize) * !cfg!(wz_on_use) as usize;
+/// The links' receive flags, buffers and the heads that count each buffer's holders, and the
+/// flags of their transmit rings and the rings: none where the tables take their memory on use,
+/// whose links take their own as they open.
+const LINK_ROWS: usize = 5 * !cfg!(wz_on_use) as usize;
 /// The reassembly buffers' flags and the buffers: none where the tables take their memory on use
 /// or chains grow (`grow-with-peers`), whose chains each take a buffer of their own at their first
 /// fragment.
