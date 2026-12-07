@@ -203,7 +203,7 @@ mod app {
             Box::new(Holding(Arc::clone(&held))),
         ));
         let links = app_links(SessionTransport::new(transport, &config.limits));
-        let engine = CoopEngine::open_with_key_ids(
+        let engine = CoopEngine::<_, _>::open_with_key_ids(
             links,
             sim.clock(),
             sim.entropy(),
