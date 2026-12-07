@@ -493,6 +493,20 @@ form does not take yet `ZEXT_ERR_UNSUPPORTED`, each with its member's path logge
 is left as it was; a put past the message's frame bound answers `Z_EINVAL`.
 '''
 
+[[revision]]
+revision = 34
+major = 1
+records = ["logname-1207"]
+summary = '''
+The module a log record names (`zext_log_record_t.module`, capability `log-sink`) is one of a
+closed set of words: "session" for the library's own work, "link" for a link's end and an endpoint
+that came to no link (was "wz::link"), "log" for the record of how many records a full ring
+dropped (was "wz::log"), and "sce" for the statecharts' runtime. A record the library writes with
+no target of its own names "session" where it named the path of the module that wrote it. No
+symbol, layout or value of the header changes.
+A change of meaning, approved by owner 2026-12-07: a record names the part of the library a program can filter by, from a set the header states, and never an internal module path or the name of the library's core
+'''
+
 [[capability]]
 id = 1
 name = "link-udp"
