@@ -478,7 +478,7 @@
     {"abi": "c", "case": "key-wire-form literal", "digest": "sha256:f27ede4ab13d9874b1df6413461720332e8c10ccd3473eaf023c501e104da7ba", "env": {"WZ_POLICY_KEY_WIRE_FORM": "literal"}, "features": []},
     {"abi": "core", "case": "held-publish-drop every-face", "digest": "sha256:d55c9c0479a0fea2b0d4a1e945bfb28f8d0867d1ac4c2fcfefd3a112532bd894", "env": {"WZ_POLICY_HELD_PUBLISH_DROP": "every-face"}, "features": []},
     {"abi": "pico", "case": "write-filter-scope link", "digest": "sha256:e4edcd6193ce970e874ed96d8d178906a689b4281b7cde89447dacdb74e98d07", "env": {"WZ_POLICY_WRITE_FILTER_SCOPE": "link"}, "features": []},
-    {"abi": "c", "case": "write-filter-scope off", "digest": "sha256:5d20415b3651b1c73295072976e555f10fca1dbab3cfc16b4159c6f53ec7777a", "env": {"WZ_POLICY_WRITE_FILTER_SCOPE": "off"}, "features": []},
+    {"abi": "c", "case": "write-filter-scope off", "digest": "sha256:f325b5a020a0e1c3384a325ed9e18d3a17550969be0cb978f4e9c1ab9674df94", "env": {"WZ_POLICY_WRITE_FILTER_SCOPE": "off"}, "features": []},
     {"abi": "pico", "case": "querier-matching-includes on", "digest": "sha256:cc413beb2b3d7721b04cd27bd31eed7ac5a1d6e311f4fbb6fb1d05e20c391e62", "env": {"WZ_POLICY_QUERIER_MATCHING_INCLUDES": "on"}, "features": []},
     {"abi": "core", "case": "multicast-declarations on with multicast-declarations", "digest": "sha256:f30834012f78d673a39ccd7184bea7093203e91773ffa8ea4d19c4a327f5d35b", "env": {"WZ_POLICY_MULTICAST_DECLARATIONS": "on"}, "features": ["multicast-declarations"]},
     {"abi": "core", "case": "multicast-declarations on without multicast-declarations", "env": {"WZ_POLICY_MULTICAST_DECLARATIONS": "on"}, "features": [], "refused": true},
