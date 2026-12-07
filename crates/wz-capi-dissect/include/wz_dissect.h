@@ -8201,7 +8201,10 @@ uint64_t wz_dissect_live_lost(const wz_dissect_live *h);
  * instant of the packet that carried the first byte of the earliest message
  * still being assembled -- a message split across packets, a segment held
  * ahead of a hole, a record or a WebSocket message still arriving -- or, when
- * no message is in progress, the latest instant you pushed.
+ * no message is in progress, the latest instant you pushed. Where the framing
+ * unit a message travels in began in an earlier packet than the message (its
+ * length prefix arrived before it), it is that earlier packet's instant: the
+ * bound is never late, and early by at most the packets between the two.
  * WZ_DISSECT_NO_TIMESTAMP until a packet carried an instant.
  *
  * Read it after a drain that returned fewer records than its buffer holds:

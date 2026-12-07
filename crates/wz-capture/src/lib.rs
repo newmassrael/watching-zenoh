@@ -7958,8 +7958,9 @@ impl Dissection {
     }
 
     /// The instant, in nanoseconds, before which this dissection will decode
-    /// no further message: the earliest instant a message it has not read yet
-    /// can still be stamped with ([`wz_session_core::passive::PassiveFrame::observed_at_ns`]),
+    /// no further message: the earliest instant among the bytes it holds and
+    /// has not read into a message yet, which no message decoded from them can
+    /// be stamped before ([`wz_session_core::passive::PassiveFrame::observed_at_ns`]),
     /// or the latest instant it was shown when nothing is left to read. `None`
     /// until a packet carried an instant.
     ///

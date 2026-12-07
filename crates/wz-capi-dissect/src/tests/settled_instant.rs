@@ -25,42 +25,48 @@ fn keepalive_batch(n: usize) -> Vec<u8> {
     out
 }
 
-/// A message split across three packets holds the settled instant at the
-/// packet of its first byte for as long as it is incomplete, however many
-/// packets arrive after it; once it completes, nothing is in progress and the
-/// instant is the latest packet's. The record handed out then carries the
-/// instant that was read while it was assembled.
+/// A batch whose first message has arrived and whose second has not holds the
+/// settled instant at the packet of the first message's first byte, whatever
+/// arrives on the other half meanwhile; once the batch completes, nothing is in
+/// progress and the instant is the latest packet's. The first message of the
+/// batch is handed out with exactly the instant that was read while it waited.
 #[test]
 fn the_settled_instant_is_the_first_packet_of_a_message_still_being_assembled() {
     let at = |packet: u64| 1_700_000_000_123_456_789u64 + packet * 1_000_003;
     let whole = keepalive_batch(1);
-    let split = keepalive_batch(1);
+    let split = keepalive_batch(2);
     let handle = open_live(WZ_DISSECT_LIMITS_NONE).expect("NONE is a preset");
-    let mut seq = 1000u32;
     let mut first = whole.clone();
-    first.push(split[0]);
-    push_live(handle, at(0), &tcp_packet(seq, &first));
-    seq += first.len() as u32;
-    push_live(handle, at(1), &tcp_packet(seq, &split[1..2]));
-    seq += 1;
+    first.extend_from_slice(&split[..3]);
+    push_live(handle, at(0), &tcp_packet(1000, &first));
+    push_live(handle, at(1), &tcp_packet_reverse(5000, &whole));
 
     let records = drain_live(handle, 16);
-    assert_eq!(records.len(), 1, "the whole message, and not the split one");
-    assert_eq!(records[0].ts_ns, at(0));
+    let stamps: Vec<u64> = records.iter().map(|r| r.ts_ns).collect();
+    assert_eq!(
+        stamps,
+        [at(0), at(1)],
+        "the whole batch of each half, and not the split one"
+    );
     assert_eq!(
         settled(handle),
         at(0),
-        "the split message began in packet 0 and is still being assembled, so \
-         the later packet does not settle anything"
+        "the split batch's first message began in packet 0 and is still being \
+         assembled, so the later packet does not settle anything"
     );
 
-    push_live(handle, at(2), &tcp_packet(seq, &split[2..]));
+    push_live(
+        handle,
+        at(2),
+        &tcp_packet(1000 + first.len() as u32, &split[3..]),
+    );
     let records = drain_live(handle, 16);
-    assert_eq!(records.len(), 1, "the split message completed");
+    let stamps: Vec<u64> = records.iter().map(|r| r.ts_ns).collect();
     assert_eq!(
-        records[0].ts_ns,
-        at(0),
-        "and carries the instant read while it was in progress"
+        stamps,
+        [at(0), at(2)],
+        "each message of the split batch carries its own first byte's packet, \
+         the first the very instant that was settled while it waited"
     );
     assert_eq!(
         settled(handle),

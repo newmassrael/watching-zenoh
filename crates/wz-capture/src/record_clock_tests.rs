@@ -1346,6 +1346,7 @@ fn a_segment_held_ahead_of_a_hole_holds_the_settled_instant_at_its_own_packet() 
     let unit_two = wire.d.flows()[0]
         .frames()
         .iter()
+        .filter(|f| f.direction == Direction::A)
         .find(|f| sn_of(f) == 2)
         .expect("unit 2 was read when the hole filled")
         .observed_at_ns;

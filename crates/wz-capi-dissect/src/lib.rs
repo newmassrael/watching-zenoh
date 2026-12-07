@@ -4636,7 +4636,10 @@ pub unsafe extern "C" fn wz_dissect_live_lost(handle: *const live::LiveDissectio
 /// It is the instant of the packet that carried the first byte of the earliest
 /// message still being assembled (a message split across packets, a segment
 /// held ahead of a hole, a record still arriving), or the latest instant pushed
-/// when no message is in progress. [`WZ_DISSECT_NO_TIMESTAMP`] until a packet
+/// when no message is in progress. Where the framing unit a message travels in
+/// began in an earlier packet than the message (its length prefix arrived
+/// first), it is that earlier packet's instant: never late, and early by at
+/// most the packets between the two. [`WZ_DISSECT_NO_TIMESTAMP`] until a packet
 /// carried an instant.
 ///
 /// Read it after a drain that returned fewer records than its buffer holds:
