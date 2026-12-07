@@ -171,8 +171,20 @@ pub fn build_request_query_with_meta(
     key: WireKey<'_>,
     meta: &crate::metadata::QueryMetadata,
 ) -> Result<RequestOwned, CodecError> {
+    build_request_query_written_in(rid, key, meta, crate::wire_dialect::WireDialect::Zenoh)
+}
+
+/// [`build_request_query_with_meta`], its consolidation written in `dialect`'s numbering
+/// ([`QueryBuilder::written_in`]).
+#[cfg(feature = "codec-request")]
+pub fn build_request_query_written_in(
+    rid: crate::wire_id::RequestId,
+    key: WireKey<'_>,
+    meta: &crate::metadata::QueryMetadata,
+    dialect: crate::wire_dialect::WireDialect,
+) -> Result<RequestOwned, CodecError> {
     let mut builder = RequestQueryBuilder::new(rid, key);
-    builder.query = QueryBuilder::from_meta(meta);
+    builder.query = QueryBuilder::from_meta(meta).written_in(dialect);
     if let Some(target) = meta.target {
         builder = builder.request_target(target);
     }
@@ -540,6 +552,8 @@ pub const BUDGET_BITS: u32 = Budget::BITS;
 #[derive(Default)]
 pub struct QueryBuilder {
     consolidation: Option<ConsolidationMode>,
+    /// The numbering the consolidation is written in.
+    dialect: crate::wire_dialect::WireDialect,
     parameters: Option<Vec<u8>>,
     #[cfg(feature = "query-source-info")]
     source_info: Option<crate::sample::SourceInfo>,
@@ -599,6 +613,13 @@ impl QueryBuilder {
     /// [`ConsolidationMode`] for the wire-byte contract.
     pub fn consolidation(mut self, mode: ConsolidationMode) -> Self {
         self.consolidation = Some(mode);
+        self
+    }
+
+    /// Write the consolidation in `dialect`'s numbering
+    /// ([`crate::wire_dialect::WireDialect::consolidation_byte`]); zenoh's until this is called.
+    pub fn written_in(mut self, dialect: crate::wire_dialect::WireDialect) -> Self {
+        self.dialect = dialect;
         self
     }
 
@@ -700,7 +721,7 @@ impl QueryBuilder {
         };
         if let Some(mode) = self.consolidation {
             query.header |= 0x20;
-            query.consolidation = Some(u64::from(mode.wire_byte())).into();
+            query.consolidation = Some(u64::from(self.dialect.consolidation_byte(mode))).into();
         }
         if let Some(params) = self.parameters {
             query.header |= 0x40;

@@ -497,6 +497,10 @@ struct Seen {
     /// The request id each query the session asked carried, in the order they arrived.
     #[cfg(feature = "query")]
     request_ids: Vec<wz_session_core::wire_id::RequestId>,
+    /// The consolidation byte each query the session asked carried, none where it left the field
+    /// out, in the order they arrived.
+    #[cfg(feature = "query")]
+    consolidations: Vec<Option<u64>>,
     /// The parameters of each query the held cache was asked, in the order they arrived.
     #[cfg(all(
         feature = "advanced",
@@ -1031,6 +1035,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     if let Some(request) = record.request() {
                         seen.queries += 1;
                         seen.request_ids.push(request.rid);
+                        if let wz_codecs::request::RequestViewVariant::CodecZenohQuery(query) =
+                            &request.body
+                        {
+                            seen.consolidations
+                                .push(query.consolidation.as_option().copied());
+                        }
                         #[cfg(feature = "routing-namespace")]
                         if let (0, Some(whole), _) =
                             wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(

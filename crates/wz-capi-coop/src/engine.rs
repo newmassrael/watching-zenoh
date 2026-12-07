@@ -2716,6 +2716,10 @@ pub struct CoopEngine<
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
     #[cfg(any(feature = "query", feature = "queryable"))]
     reply_keys: ReplyKeyDialect,
+    /// The numbering the session's gets write their consolidation in
+    /// ([`CoopConfig::wire_dialect`]).
+    #[cfg(feature = "query")]
+    wire_dialect: WireDialect,
     /// The mark of who holds the session ([`Holder::mark`]): the place of the face a publish
     /// holding it sends on now, or a holder that sends on no face ([`SendingOn`]): the face pico's profile drops a droppable publish on, as
     /// against the session's other faces, which it is still sent to, and a session held by a read
@@ -12593,6 +12597,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let reentrant_listeners = core.engine.policy.advanced_miss_self_retract();
         #[cfg(any(feature = "query", feature = "queryable"))]
         let reply_keys = core.engine.config.reply_keys;
+        #[cfg(feature = "query")]
+        let wire_dialect = core.engine.config.wire_dialect;
         let longest_key = resolve_limits(&core.engine.config).max_keyexpr_bytes();
         // The slots the session's value names, at most the room's, which holds the build's; a
         // value of no bound takes every slot the room holds (`PlanRoom::init_at`).
@@ -12700,6 +12706,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).ingress).write(ingress_rules);
             #[cfg(any(feature = "query", feature = "queryable"))]
             addr_of_mut!((*at).reply_keys).write(reply_keys);
+            #[cfg(feature = "query")]
+            addr_of_mut!((*at).wire_dialect).write(wire_dialect);
             addr_of_mut!((*at).sending_on).write(AtomicU64::new(Holder::Step.mark()));
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             addr_of_mut!((*at).owed).write(AtomicBool::new(false));
@@ -12813,6 +12821,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     ingress: _,
                 #[cfg(any(feature = "query", feature = "queryable"))]
                     reply_keys: _,
+                #[cfg(feature = "query")]
+                    wire_dialect: _,
                 sending_on: _,
                 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
                     handed: _,
@@ -17385,8 +17395,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // What every link is asked by a query, read from the options once: the sink of each leg
         // consolidates as the Request states. A snapshot states none: its tokens are handed as they
         // come, under the key gate of the session's dialect alone
-        // (`ReplyKeyDialect::snapshot_accepts`).
-        let request = asked_for.opts.map(|opts| opts.query_parts());
+        // (`ReplyKeyDialect::snapshot_accepts`). Its consolidation is written in the numbering of
+        // the session's dialect.
+        let request = asked_for
+            .opts
+            .map(|opts| wz_session_core::query_parts::QueryParts {
+                dialect: self.wire_dialect,
+                ..opts.query_parts()
+            });
         // What every leg of this get is held with, its one callback among it until its row holds
         // it; whether that callback shows a reply's timestamp is read under the first hold.
         let mut ask = LegAsk {

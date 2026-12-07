@@ -1160,6 +1160,7 @@ impl<'a> QueryOptionsOf<'a> {
             parameters: self.parameters.as_deref().unwrap_or(&[]),
             anyke: self.anyke,
             consolidation: self.wire_consolidation(),
+            dialect: crate::wire_dialect::WireDialect::Zenoh,
             target: self.effective_target(),
             timeout_ms: self.effective_timeout_ms(),
             qos: self.qos.unwrap_or(QosLevel::DEFAULT),

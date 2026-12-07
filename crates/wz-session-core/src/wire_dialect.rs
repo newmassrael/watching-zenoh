@@ -6,6 +6,22 @@
 //! no configuration moves, as it states [`crate::reply_acceptance::ReplyKeyDialect`]. Each
 //! difference is read from here, so a preset's wire is chosen in one place.
 
+use crate::query_mode::ConsolidationMode;
+
+/// Each consolidation mode a Query names, with the byte zenoh writes for it and the byte zenoh-pico
+/// writes for it: the one table of both numberings. zenoh numbers `Auto` 0 and the three modes 1
+/// to 3 (`commons/zenoh-codec/src/zenoh/query.rs` @ `ConsolidationMode::Latest => 3,`);
+/// zenoh-pico writes its API enum as it is (`vendor/zenoh-pico/src/protocol/codec/message.c` @
+/// `_Z_RETURN_IF_ERR(_z_uint8_encode(wbf, msg->_consolidation));`), `NONE` 0 to `LATEST` 2
+/// (`vendor/zenoh-pico/include/zenoh-pico/api/constants.h` @ `Z_CONSOLIDATION_MODE_LATEST = 2,`).
+/// Neither writes the field for a mode left to the default: zenoh's `Auto` and pico's `AUTO`,
+/// which pico's get resolves before it writes (`ConsolidationMode::resolve_auto_on`).
+const CONSOLIDATION_BYTES: [(ConsolidationMode, u8, u8); 3] = [
+    (ConsolidationMode::None, 1, 0),
+    (ConsolidationMode::Monotonic, 2, 1),
+    (ConsolidationMode::Latest, 3, 2),
+];
+
 /// The wire a session writes where the two originals write the same act apart.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 #[repr(u8)]
@@ -18,6 +34,48 @@ pub enum WireDialect {
 }
 
 impl WireDialect {
+    /// The byte a Query's consolidation field carries for `mode`, in this dialect's column of the
+    /// table of both numberings (`CONSOLIDATION_BYTES`).
+    pub const fn consolidation_byte(self, mode: ConsolidationMode) -> u8 {
+        let mut at = 0;
+        while at < CONSOLIDATION_BYTES.len() {
+            let (named, zenoh, pico) = CONSOLIDATION_BYTES[at];
+            if named as u8 == mode as u8 {
+                return match self {
+                    Self::Zenoh => zenoh,
+                    Self::Pico => pico,
+                };
+            }
+            at += 1;
+        }
+        // Every mode has its row: the table names each of them.
+        0
+    }
+
+    /// The mode a consolidation field of `byte` names in this dialect, read off the same table
+    /// as [`Self::consolidation_byte`]. `None` for a byte the dialect names no mode by: zenoh's
+    /// `Auto` (0) and every value past the table, which zenoh's decoder reads as `Auto`
+    /// (`commons/zenoh-codec/src/zenoh/query.rs` @ `_ => ConsolidationMode::Auto,`), and in
+    /// zenoh-pico's a value past `LATEST`, which its decoder keeps as a mode no consolidation
+    /// branch names (`vendor/zenoh-pico/src/session/query.c` @
+    /// `if ((pen_qry->_consolidation == Z_CONSOLIDATION_MODE_LATEST) ||`). The argument is the whole
+    /// z64 the field carries.
+    pub const fn consolidation_of(self, byte: u64) -> Option<ConsolidationMode> {
+        let mut at = 0;
+        while at < CONSOLIDATION_BYTES.len() {
+            let (named, zenoh, pico) = CONSOLIDATION_BYTES[at];
+            let written = match self {
+                Self::Zenoh => zenoh,
+                Self::Pico => pico,
+            };
+            if written as u64 == byte {
+                return Some(named);
+            }
+            at += 1;
+        }
+        None
+    }
+
     /// Whether the Final that ends a query's replies carries the query's QoS. zenoh's queryable
     /// writes the query's QoS into it (`zenoh/src/api/queryable.rs` @
     /// `ext_qos: self.qos.into(),`); zenoh-pico's writes its header and request id alone
@@ -57,14 +115,61 @@ impl WireDialect {
     }
 }
 
-#[cfg(all(test, feature = "storage-profile"))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "storage-profile")]
     use crate::sample::QosLevel;
+
+    /// Each dialect writes each mode in its own column and reads its own bytes back to the mode,
+    /// and names no mode by a byte its column does not hold. The CONTROL is zenoh's column, which
+    /// is the enum's own byte. Turned red by a column moved, a pico byte read in zenoh's
+    /// numbering, or a byte outside a column read as a mode.
+    #[test]
+    fn each_dialect_reads_back_the_consolidation_byte_it_writes() {
+        for (mode, zenoh, pico) in [
+            (ConsolidationMode::None, 1u8, 0u8),
+            (ConsolidationMode::Monotonic, 2, 1),
+            (ConsolidationMode::Latest, 3, 2),
+        ] {
+            assert_eq!(
+                mode.wire_byte(),
+                zenoh,
+                "CONTROL: the enum's byte is zenoh's"
+            );
+            assert_eq!(WireDialect::Zenoh.consolidation_byte(mode), zenoh);
+            assert_eq!(WireDialect::Pico.consolidation_byte(mode), pico);
+            assert_eq!(
+                WireDialect::Zenoh.consolidation_of(u64::from(zenoh)),
+                Some(mode)
+            );
+            assert_eq!(
+                WireDialect::Pico.consolidation_of(u64::from(pico)),
+                Some(mode)
+            );
+        }
+        assert_eq!(WireDialect::Zenoh.consolidation_of(0), None, "zenoh's Auto");
+        assert_eq!(
+            WireDialect::Zenoh.consolidation_of(4),
+            None,
+            "past zenoh's Latest"
+        );
+        assert_eq!(
+            WireDialect::Pico.consolidation_of(3),
+            None,
+            "past pico's LATEST"
+        );
+        assert_eq!(
+            WireDialect::Pico.consolidation_of(0x80),
+            None,
+            "a z64 of two bytes"
+        );
+    }
 
     /// zenoh's Final carries its query's QoS and zenoh-pico's the default, which the wire leaves
     /// out. The CONTROL is a query of a QoS that is not the default. Turned red by a pico Final
     /// that keeps its query's QoS, or a zenoh one that drops it.
+    #[cfg(feature = "storage-profile")]
     #[test]
     fn only_zenohs_final_carries_its_querys_qos() {
         let block = QosLevel::from_parts(

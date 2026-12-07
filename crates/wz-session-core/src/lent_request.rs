@@ -257,7 +257,7 @@ impl<'a> RequestWriter<'a> {
             header: QUERY_HEADER,
             consolidation: query
                 .consolidation
-                .map(|mode| u64::from(mode.wire_byte()))
+                .map(|mode| u64::from(query.dialect.consolidation_byte(mode)))
                 .into(),
             parameters: parameters.into(),
             extensions: extensions.into(),
@@ -408,6 +408,40 @@ mod tests {
         }
         // Every combination was compared; a loop that compared none would pass.
         assert_eq!(compared, 4 * 4 * 4 * 3 * 3 * 4 * 2);
+    }
+
+    /// Each preset numbers consolidation as its stock peer does: the zenoh numbering one higher
+    /// than the pico one, which has no AUTO on the wire. The query body is last, so its header
+    /// (consolidation alone) and the mode's byte end the message on both paths.
+    #[test]
+    fn a_gets_consolidation_is_written_in_its_dialects_numbering() {
+        use crate::wire_dialect::WireDialect;
+        let cases = [
+            (WireDialect::Zenoh, ConsolidationMode::None, 1u8),
+            (WireDialect::Zenoh, ConsolidationMode::Monotonic, 2),
+            (WireDialect::Zenoh, ConsolidationMode::Latest, 3),
+            (WireDialect::Pico, ConsolidationMode::None, 0),
+            (WireDialect::Pico, ConsolidationMode::Monotonic, 1),
+            (WireDialect::Pico, ConsolidationMode::Latest, 2),
+        ];
+        for (dialect, mode, byte) in cases {
+            let parts = GetParts {
+                rid: 7,
+                key: WireKey::literal("demo/**").expect("a literal"),
+                query: QueryParts {
+                    consolidation: Some(mode),
+                    dialect,
+                    ..QueryParts::PLAIN
+                },
+            };
+            let lent = lent_bytes(parts).expect("written");
+            assert_eq!(lent, owned_bytes(&parts).expect("built"), "{parts:?}");
+            assert_eq!(
+                lent.get(lent.len() - 2..),
+                Some(&[0x23, byte][..]),
+                "{parts:?}"
+            );
+        }
     }
 
     /// The body's extensions: each alone and together, a value with and without a payload and a
