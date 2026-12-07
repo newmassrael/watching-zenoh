@@ -417,8 +417,8 @@ The design:
 - **S5, the seat's turn of a face ends at its handshake.** A face that comes up in a turn of the seat
   is given to an owner before anything after the handshake is read, as upstream's handshake ends on
   the acceptor and the link's receive task starts on the receive runtime. Whether a first read
-  holds data past the handshake today is read in W11d's test first, not assumed here. Without
-  owners the turn goes on.
+  holds data past the handshake was measured before anything was built, and it held none (4.6.2).
+  Without owners the turn goes on.
 - **What it leaves to the seat.** The wait, the listeners, the handshakes, the faces no owner can
   hold (a link waiting for a receive buffer, one the router does not read now), the session's own
   bookkeeping and the router's tick: none of them makes a program call.
@@ -491,6 +491,14 @@ OpenAck and counts the calls the seat makes (W11a). If the count stays 0, S5 is 
 none and nothing is built; otherwise the face's pump stops at the handshake's end and the rest is
 read by the owner it is given to.
 
+Measured on Linux (`tests::listen_host::a_redial_whose_peer_puts_at_once_hands_out_nothing_on_the_seat`):
+a client of the owners form loses its link eight times and dials again in a turn of its seat, and
+each peer it reaches puts in a loop from the moment its face is up. The seat's thread made 0 calls
+over the eight redials, the client's face was given to an owner again each time, and the peer's
+puts were heard. S5 is closed as measured none; nothing is built. The test stays as the guard that
+turns red if a turn of the seat starts handing out what its handshake's read held. Windows has not
+been measured.
+
 ## 5. Steps
 
 Each step is one commit (W2, W4 and W5 may be two each), builds alone and keeps every test. "Ir"
@@ -518,7 +526,7 @@ move it by nothing. Entries are kernel entries a message from section 2.3, at th
 | **W11b** | the owners form's session entry (4.6 S2): the lost tokens, the gets that ended, the matching verdicts and the due jobs a pass of the seat leaves owed are handed out by an owner, in a turn of the session's entry in the pool; `session_turn` marks them owed and wakes an owner | `engine/direct.rs` (`session_turn`, `serve_stepped`), `engine/owners.rs` | none | none: a build without `wz_owners` keeps the calls where they are | this lane |
 | **W11c** | the leading form (4.6 S3): the read that led hands out what its pass left owed after it stood up and gave back its claims, the next read leading meanwhile | `engine/direct.rs` (`lead`, `step_lent`) | none | none | this lane |
 | **W11d** | a group's row (4.6 S4, 4.6.1): a joined group's row given to an owner as an up face is, its socket held in that owner's set, its entry written where its session is built, and given back to the seat at its session's end | `engine/direct.rs` (`lead`, `own_pass`, `keeps_owned`, `group_look`, `ownable`), `engine.rs` (the seat's wait), `engine/group.rs` | none | none | this lane; **told to the lane that reads `ownable` before it is written**; Windows asked of the pc3-win lane |
-| **W11e** | a face that comes up in the seat (4.6 S5, 4.6.2): the dialling side's first read measured first; built only where the seat's count is not 0 | `tests/listen_host.rs`; `engine/direct.rs` only if built | none | none | this lane |
+| **W11e** | a face that comes up in the seat (4.6 S5, 4.6.2): the dialling side's first read measured first; built only where the seat's count is not 0. Measured 0 over eight redials on Linux, so it is closed with the test alone | `tests/listen_host.rs` | none | none | this lane |
 
 ### 5.1 What U1 and U3 change, so nothing is written twice
 
