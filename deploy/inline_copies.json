@@ -164,7 +164,7 @@
         "copies": 121,
         "bytes": 1149
       },
-      "wz_capi_pico::os::no_std_host::dealloc": {
+      "wz_cdylib_runtime::dealloc": {
         "copies": 121,
         "bytes": 1149
       },
@@ -346,7 +346,7 @@
         "copies": 7,
         "bytes": 918
       },
-      "wz_capi_pico::os::no_std_host::dealloc": {
+      "wz_cdylib_runtime::dealloc": {
         "copies": 101,
         "bytes": 909
       },
@@ -504,7 +504,7 @@
         "copies": 4,
         "bytes": 3512
       },
-      "wz_capi_pico::os::no_std_host::dealloc": {
+      "wz_cdylib_runtime::dealloc": {
         "copies": 367,
         "bytes": 3359
       },
@@ -808,7 +808,7 @@
         "copies": 13,
         "bytes": 1380
       },
-      "wz_capi_pico::os::no_std_host::alloc": {
+      "wz_cdylib_runtime::alloc": {
         "copies": 101,
         "bytes": 1365
       },

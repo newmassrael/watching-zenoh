@@ -17,11 +17,13 @@
 //! whose tests have `std` and the lockset check. No feature can say it, since the target is what
 //! gives the locks; a leg of the non-default tests gate builds the crate's tests so. A build whose
 //! faces join a second link to their peer (`transport-multilink` with `listen`, the cfg
-//! `wz_face_joins`) takes the one-lock form on any target: the rows of a face's links share the
-//! face's kernel, which no row's own locks guard. A build with the router role (`router`) makes
-//! no such joins, as its router writes the legs of a face's records through the other faces' own
-//! send places with nothing of the session held, which the one-lock form has none of: its session
-//! refuses more than one link to a peer at its open (`OpenError::RouterMultiLink`).
+//! `wz_face_joins`) keeps the form its target gives: the rows of a face's links share the face's
+//! kernel, whose values a joined row's read reaches only as its handshake's, before the join, and a
+//! joined link goes under the send place of the face it joined, which the face's sends on it hold
+//! (the cfg `wz_joins_apart`, where those places are locks other threads wait on;
+//! `docs/design/coop-multilink-face-locks.md`). A build with the router role (`router`) makes no
+//! such joins: its session refuses more than one link to a peer at its open
+//! (`OpenError::RouterMultiLink`).
 //!
 //! And of how the direct form's sends hold the faces they send on, where the read takes faces
 //! past the dial role's (`listen`, `group`): each face's send place apart, taken before the
@@ -132,6 +134,7 @@ const INTEREST_FUTURE: &str = "DEP_WZ_SESSION_CORE_INTEREST_FUTURE";
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_one_lock)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_joins)");
+    println!("cargo:rustc-check-cfg=cfg(wz_joins_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_places)");
     println!("cargo:rustc-check-cfg=cfg(wz_atomic_tx)");
     println!("cargo:rustc-check-cfg=cfg(wz_one_send_place)");
@@ -142,6 +145,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(wz_dial_alone)");
     println!("cargo:rustc-check-cfg=cfg(wz_leaders)");
     println!("cargo:rustc-check-cfg=cfg(wz_owners)");
+    println!("cargo:rustc-check-cfg=cfg(wz_pushes_apart)");
     println!("cargo:rustc-check-cfg=cfg(wz_on_use)");
     println!("cargo:rustc-check-cfg=cfg(wz_face_spans)");
     println!("cargo:rustc-check-cfg=cfg(wz_owed_let_go)");
@@ -183,11 +187,15 @@ fn main() {
     if face_joins {
         println!("cargo:rustc-cfg=wz_face_joins");
     }
-    // The kernel the rows of a face's links share is under no row's own locks: its values are
-    // reached under the session's one lock, which every row's step and send takes.
-    let one_lock = threads && (!face_locks || face_joins);
+    let one_lock = threads && !face_locks;
     if one_lock {
         println!("cargo:rustc-cfg=wz_one_lock");
+    }
+    // A face's sends write on the links that joined it under the face's own place, which another
+    // thread's send holds as it waits for nothing of the joined row's: such a link goes under that
+    // place. In the one-lock form the session's lock holds both.
+    if face_joins && threads && !one_lock {
+        println!("cargo:rustc-cfg=wz_joins_apart");
     }
     // Each link's send place is a lock another thread waits on only where the read task reads
     // beside the program's calls under the face's locks.
@@ -252,6 +260,14 @@ fn main() {
         // has faces of its own to give them.
         if set("CARGO_FEATURE_READ_TEAM") && takes_faces && threads {
             println!("cargo:rustc-cfg=wz_owners");
+        }
+        // A read team's threads hand a link's Pushes with nothing of the session held, over the
+        // subscribers' rows the tables publish (`src/engine/published.rs`): the team steps faces
+        // side by side on every message, where a lock taken for each Push makes a convoy. A
+        // program's read beside one read task meets the session's lock seldom, and its build
+        // keeps the one hand of a Push under the lock and no second copy of the lend.
+        if set("CARGO_FEATURE_READ_TEAM") {
+            println!("cargo:rustc-cfg=wz_pushes_apart");
         }
     }
     println!(
