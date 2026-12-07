@@ -19,8 +19,9 @@
 //!    fails integrity as [`FAILED_SHORT`], with an empty payload.
 //! 2. **Integrity.** The CRC, then the rules of the profile's `judge` object:
 //!    the identifier field must equal the expected one in the bits it owns
-//!    ([`FAILED_IDENT`]) and, when the profile says so, the length field must
-//!    agree with the frame ([`FAILED_LENGTH`]). A frame that fails any of them
+//!    ([`FAILED_IDENT`]), each field or part `judge.expect` lists must equal
+//!    the expected one ([`FAILED_FIELD`]) and, when the profile says so, the
+//!    length field must agree with the frame ([`FAILED_LENGTH`]). A frame that fails any of them
 //!    is [`Status::Integrity`] and moves no state of the stream it is judged in.
 //! 3. **The stream.** Under [`Keying::Indexed`] it is the caller's index. Under
 //!    [`Keying::Senders`] it is the slot of the sender identity the frame's
@@ -53,9 +54,9 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use crate::e2e_frame::{logical_value, open_view, BuildError, OpenedView, Values};
+use crate::e2e_frame::{logical_value, open_view, part_value, BuildError, OpenedView, Values};
 use crate::e2e_judge::{CounterReason, CounterWidthError, Judge, JudgeConfig, Judgment};
-use crate::e2e_profile::{CounterErrors, Profile};
+use crate::e2e_profile::{CounterErrors, ExpectedField, Profile};
 
 /// The CRC did not match.
 pub const FAILED_CRC: u8 = 1;
@@ -65,6 +66,8 @@ pub const FAILED_IDENT: u8 = 2;
 pub const FAILED_LENGTH: u8 = 4;
 /// The frame is shorter than the header.
 pub const FAILED_SHORT: u8 = 8;
+/// A field or part the profile's `judge.expect` lists is not the expected one.
+pub const FAILED_FIELD: u8 = 16;
 
 /// What a frame was judged to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,7 +160,8 @@ pub enum Keying {
 /// Why a receiver was not made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NewError {
-    /// The expected values do not give the identifier field the profile judges.
+    /// The expected values do not give the identifier field the profile judges,
+    /// or a field or part its `judge.expect` lists.
     Expected(BuildError),
     /// A receiver of no stream or no slot.
     NoStreams,
@@ -254,6 +258,15 @@ struct Stream {
     baseline_crc: Option<u64>,
 }
 
+/// A field the profile's `judge.expect` lists, as the receiver judges it: the
+/// bits of its logical value judged and the value they must hold.
+#[derive(Debug, Clone, Copy)]
+struct ExpectedBits {
+    field: usize,
+    mask: u64,
+    value: u64,
+}
+
 /// The receiving judge of one message.
 #[derive(Debug, Clone)]
 pub struct Receiver {
@@ -261,6 +274,8 @@ pub struct Receiver {
     profile: Arc<Profile>,
     /// The logical value the identifier field must carry, when it is judged.
     expected_ident: Option<u64>,
+    /// The fields and parts `judge.expect` lists, in its order.
+    expected_fields: Vec<ExpectedBits>,
     /// Whether the slots are bound by a list (else taken in arrival order).
     bound: bool,
     by_sender: bool,
@@ -302,6 +317,12 @@ impl Receiver {
             }
             None => None,
         };
+        let expected_fields = profile
+            .expected_fields()
+            .iter()
+            .map(|judged| expected_bits(&profile, judged, expected))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(NewError::Expected)?;
         let limit = profile.max_gap_limit();
         let config = match max_gap {
             None => profile.judge_config(),
@@ -363,6 +384,7 @@ impl Receiver {
         Ok(Self {
             profile,
             expected_ident,
+            expected_fields,
             bound,
             by_sender,
             streams,
@@ -618,6 +640,13 @@ impl Receiver {
                 failed |= FAILED_IDENT;
             }
         }
+        if self
+            .expected_fields
+            .iter()
+            .any(|judged| opened.value(&self.profile, judged.field) & judged.mask != judged.value)
+        {
+            failed |= FAILED_FIELD;
+        }
         if rules.length && !opened.length_matches_frame {
             failed |= FAILED_LENGTH;
         }
@@ -683,4 +712,35 @@ impl Receiver {
             CounterReason::OutOfRange => Status::OutOfRange,
         }
     }
+}
+
+/// The bits of `judged`'s field a frame must carry under `expected`: the bits
+/// the field owns and its logical value, or the bits of the parts listed and
+/// their values.
+fn expected_bits(
+    profile: &Profile,
+    judged: &ExpectedField,
+    expected: &Values,
+) -> Result<ExpectedBits, BuildError> {
+    let field = &profile.fields()[judged.field];
+    if judged.parts.is_empty() {
+        let mask = field.owned_bits();
+        let value = logical_value(profile, judged.field, expected)? & mask;
+        return Ok(ExpectedBits {
+            field: judged.field,
+            mask,
+            value,
+        });
+    }
+    let mut bits = ExpectedBits {
+        field: judged.field,
+        mask: 0,
+        value: 0,
+    };
+    for &part in &judged.parts {
+        let spec = &field.parts[part];
+        bits.mask |= spec.max_value() << spec.lsb;
+        bits.value |= part_value(profile, judged.field, part, expected)? << spec.lsb;
+    }
+    Ok(bits)
 }

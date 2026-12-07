@@ -88,6 +88,9 @@ typedef uint8_t zext_e2e_failed_t;
 #define ZEXT_E2E_FAILED_LENGTH ((zext_e2e_failed_t)4)
 /* shorter than the header */
 #define ZEXT_E2E_FAILED_SHORT ((zext_e2e_failed_t)8)
+/* a field or part the profile's judge.expect lists is not the expected one.
+ * Since revision @abi-revision. */
+#define ZEXT_E2E_FAILED_FIELD ((zext_e2e_failed_t)16)
 
 /* The values of a verdict's unslotted. */
 typedef uint8_t zext_e2e_unslotted_t;
@@ -535,8 +538,9 @@ typedef struct zext_e2e_receiver_counts_t {
 
 /* A receiver of profile_json's frames, made as options says (NULL: the
  * defaults). expected_json gives the identifier the profile's judge.ident
- * names, in the shape of a sender's values text (other fields it states are
- * not read); it may be NULL when the profile judges no identifier. this_ holds
+ * names and the fields or parts its judge.expect lists, in the shape of a
+ * sender's values text (other fields it states are not read); it may be NULL
+ * when the profile judges none of them. this_ holds
  * the null state on every error; refusal may be NULL.
  *
  * Z_OK; ZEXT_ERR_NULL for a NULL this_ or profile_json; Z_EINVAL (-75) for text

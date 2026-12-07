@@ -550,6 +550,49 @@ fn a_cycle_with_no_frame_is_no_new_data_through_its_door() {
     }
 }
 
+/// A field part the profile lists to expect is judged against the expected values through the
+/// doors: a frame of another kind is an integrity failure with its own bit. Turned red by a
+/// listed part left unjudged, or by a mismatch reported under another bit.
+#[test]
+fn a_listed_part_of_another_value_fails_integrity_with_its_own_bit() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let stated = PROFILE.replacen(
+            r#""judge": {"ident": "ident", "length": true}"#,
+            r#""judge": {"ident": "ident", "length": true, "expect": [{"field": "cell", "parts": ["kind"]}]}"#,
+            1,
+        );
+        assert_ne!(stated, PROFILE);
+        let mut tx = sender(&stated, &values_text(ADDRESS_A), None).expect("made");
+        let mut rx =
+            receiver_of(&stated, Some(&values_text(ADDRESS_A)), &indexed(1)).expect("made");
+        let (_, five, _, _) = protect(&tx, 0, b"p", 64);
+        let (_, v) = judge(&rx, 0, &five, 0);
+        assert_eq!((v.status, v.failed), (ZEXT_E2E_FIRST, 0));
+        let nine = zext_e2e_cell_t {
+            kind: 9,
+            states_kind: true,
+            ..zext_e2e_cell_t::default()
+        };
+        let (rc, other, _, text) = protect_cell(&tx, 0, &nine, b"p", 64);
+        assert_eq!(rc, Z_OK, "{text}");
+        let (_, v) = judge(&rx, 0, &other, 1);
+        assert_eq!(
+            (v.status, v.failed, v.kind),
+            (ZEXT_E2E_INTEGRITY, ZEXT_E2E_FAILED_FIELD, 9)
+        );
+        // An expected text that does not state the listed part makes no receiver.
+        let silent = r#"{"ident": {"app": 801, "msg": 99}}"#;
+        let (rc, text) = receiver_of(&stated, Some(silent), &indexed(1))
+            .err()
+            .expect("refused");
+        assert_eq!(rc, Z_ERR_CONFIG_INVALID_VALUE);
+        assert!(text.contains("kind"), "{text}");
+        zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
+        zext_e2e_receiver_drop(zext_e2e_receiver_move(&mut rx));
+    }
+}
+
 #[test]
 fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
     let _program = crate::programs::admit();

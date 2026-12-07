@@ -115,6 +115,12 @@
 //!   expected one, and `length: true` makes the length field's agreement with
 //!   the frame part of integrity too: a frame that fails either is an
 //!   integrity error, as a CRC mismatch is, and moves no state.
+//!   `expect` (optional) lists more header fields a receiver judges against its
+//!   expected values, each `{"field": name}` for the whole field (the bits its
+//!   parts own, for a split one) or `{"field": name, "parts": [...]}` for some
+//!   parts of a split field: a frame whose value differs is an integrity error
+//!   too. The crc, length and counter fields and the `ident` field have rules of
+//!   their own and are refused, as is a field or a part listed twice.
 //!   `counter_errors` is `apart` (a repetition and a step out of range are
 //!   reported as themselves) or `joined` (both as one counter error).
 //!   `out_of_range` is `moves_baseline` (a step above the gap moves the
@@ -371,6 +377,17 @@ impl Default for JudgeRules {
     }
 }
 
+/// A header field a receiver judges against the value it expects of it, beside
+/// the identifier: the whole field, or some parts of a split one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpectedField {
+    /// Index of the field.
+    pub field: usize,
+    /// Indices, in the field's parts, of the parts judged; empty when the whole
+    /// field is, in the bits it owns ([`Field::owned_bits`]).
+    pub parts: Vec<usize>,
+}
+
 /// The message cell: a split header field whose parts carry the frame's kind,
 /// its result and the identity of its sender. A receiver reads the sender for
 /// demultiplexing and reports the other two.
@@ -421,6 +438,7 @@ pub struct Profile {
     counter: CounterSpec,
     slot: SlotSpec,
     rules: JudgeRules,
+    expect: Vec<ExpectedField>,
     cell: Option<CellSpec>,
 }
 
@@ -470,9 +488,9 @@ impl Profile {
         }
 
         let judged = [crc.field, length.field, counter.field];
-        let rules = match optional(entries, "judge") {
+        let (rules, expect) = match optional(entries, "judge") {
             Some(value) => read_rules(value, &fields, judged)?,
-            None => JudgeRules::default(),
+            None => (JudgeRules::default(), Vec::new()),
         };
         let cell = match optional(entries, "cell") {
             Some(value) => Some(read_cell(value, &fields)?),
@@ -488,6 +506,7 @@ impl Profile {
             counter,
             slot,
             rules,
+            expect,
             cell,
         })
     }
@@ -542,6 +561,13 @@ impl Profile {
     #[inline]
     pub fn rules(&self) -> &JudgeRules {
         &self.rules
+    }
+
+    /// The header fields a receiver judges against its expected values beside
+    /// the identifier (`judge.expect`), in the order the profile lists them.
+    #[inline]
+    pub fn expected_fields(&self) -> &[ExpectedField] {
+        &self.expect
     }
 
     /// The message cell, when the profile names one.
@@ -1151,12 +1177,18 @@ fn read_rules(
     value: &Json5Value,
     fields: &[Field],
     judged: [usize; 3],
-) -> Result<JudgeRules, DocError> {
+) -> Result<(JudgeRules, Vec<ExpectedField>), DocError> {
     let path = Pointer::text("/judge");
     let entries = path.object(value)?;
     path.check_keys(
         entries,
-        &["ident", "length", "counter_errors", "out_of_range"],
+        &[
+            "ident",
+            "length",
+            "counter_errors",
+            "out_of_range",
+            "expect",
+        ],
     )?;
     let mut rules = JudgeRules::default();
     if let Some(v) = optional(entries, "ident") {
@@ -1199,7 +1231,79 @@ fn read_rules(
             }
         };
     }
-    Ok(rules)
+    let expect = match optional(entries, "expect") {
+        Some(v) => read_expect(&path.key("expect"), v, fields, judged, rules.ident)?,
+        None => Vec::new(),
+    };
+    Ok((rules, expect))
+}
+
+/// The `judge.expect` list: the header fields, or parts of them, a receiver
+/// judges against its expected values beside the identifier.
+fn read_expect(
+    list_at: &Pointer<'_>,
+    value: &Json5Value,
+    fields: &[Field],
+    judged: [usize; 3],
+    ident: Option<usize>,
+) -> Result<Vec<ExpectedField>, DocError> {
+    let mut expect: Vec<ExpectedField> = Vec::new();
+    for (i, item) in list_at.array(value)?.iter().enumerate() {
+        let here = list_at.index(i);
+        let named = here.object(item)?;
+        here.check_keys(named, &["field", "parts"])?;
+        let field_at = here.key("field");
+        let name = field_at.read_string(here.required(named, "field")?)?;
+        let index = field_called(&fields, name, &field_at)?;
+        if judged.contains(&index) {
+            return Err(field_at.refuse(format!(
+                "`{name}` is the crc, length or counter field, each judged by a rule of \
+                 its own"
+            )));
+        }
+        if ident == Some(index) {
+            return Err(
+                field_at.refuse(format!("`{name}` is the identifier, which `ident` judges"))
+            );
+        }
+        if expect.iter().any(|earlier| earlier.field == index) {
+            return Err(field_at.refuse(format!("the field `{name}` is listed twice")));
+        }
+        let field = &fields[index];
+        let mut parts: Vec<usize> = Vec::new();
+        if let Some(v) = optional(named, "parts") {
+            let parts_at = here.key("parts");
+            if field.parts.is_empty() {
+                return Err(parts_at.refuse(format!(
+                    "the field `{name}` is not split: leave `parts` out to judge it whole"
+                )));
+            }
+            let list = parts_at.array(v)?;
+            if list.is_empty() {
+                return Err(parts_at.refuse(
+                    "name at least one part, or leave `parts` out to judge the whole field",
+                ));
+            }
+            for (j, item) in list.iter().enumerate() {
+                let part_at = parts_at.index(j);
+                let part_name = part_at.read_string(item)?;
+                let Some(position) = field.parts.iter().position(|p| p.name == part_name) else {
+                    return Err(part_at.refuse(format!(
+                        "the field `{name}` has no part called `{part_name}`"
+                    )));
+                };
+                if parts.contains(&position) {
+                    return Err(part_at.refuse(format!("the part `{part_name}` is listed twice")));
+                }
+                parts.push(position);
+            }
+        }
+        expect.push(ExpectedField {
+            field: index,
+            parts,
+        });
+    }
+    Ok(expect)
 }
 
 /// The `cell` object: a split field and which of its parts are the kind, the

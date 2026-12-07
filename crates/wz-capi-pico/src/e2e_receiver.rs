@@ -61,6 +61,7 @@ pub const ZEXT_E2E_FAILED_CRC: zext_e2e_failed_t = wz_app_frame::e2e_receiver::F
 pub const ZEXT_E2E_FAILED_IDENT: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_IDENT;
 pub const ZEXT_E2E_FAILED_LENGTH: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_LENGTH;
 pub const ZEXT_E2E_FAILED_SHORT: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_SHORT;
+pub const ZEXT_E2E_FAILED_FIELD: zext_e2e_failed_t = wz_app_frame::e2e_receiver::FAILED_FIELD;
 
 /// The values of `unslotted`.
 pub type zext_e2e_unslotted_t = u8;

@@ -3,7 +3,8 @@
 
 //! Model tests of the rules a profile or a caller turns on, each off by default: a message cell a
 //! frame states for itself on its stream's one counter, a counter baseline a stream starts from,
-//! and a cycle with no frame, on a synthetic profile.
+//! a cycle with no frame, and header fields judged against expected values, on a synthetic
+//! profile.
 //!
 //! The profile's widths, orders, masks and names are made up, deliberately unlike any deployed
 //! one; its CRC is the published CRC-16 with the CCITT polynomial and an all-ones start.
@@ -14,7 +15,7 @@ use alloc::vec::Vec;
 use crate::e2e_frame::{build, Values};
 use crate::e2e_judge::{CounterWidthError, Judge};
 use crate::e2e_profile::{DocError, Profile};
-use crate::e2e_receiver::{Keying, ReceiveError, Receiver, Status};
+use crate::e2e_receiver::{Keying, NewError, ReceiveError, Receiver, Status, FAILED_FIELD};
 use crate::e2e_stream_sender::{CellValues, SendError, SenderOptions, StreamSender};
 
 /// A split tag XORed with a constant, a 16-bit CRC second on the wire, a message cell whose three
@@ -438,4 +439,210 @@ fn a_cycle_with_no_frame_is_no_new_data_and_moves_nothing() {
             streams: 2
         })
     );
+}
+
+// ---------------------------------------------------------------- fields judged against expected values
+
+/// The profile with its `judge` object replaced by `judge`.
+fn judged_by(judge: &str) -> String {
+    swap(OPT, r#""judge": {"ident": "tag", "length": true}"#, judge)
+}
+
+/// The fields `judge.expect` lists must carry the receiver's expected values, part by part when
+/// it names parts, and a frame that does not is an integrity failure that moves nothing; the
+/// parts it does not name are not read. Turned red by an expected field left unjudged, a part
+/// judged that the list does not name, or a mismatch that moves the stream.
+#[test]
+fn listed_fields_must_carry_the_expected_values() {
+    let p = Profile::parse(&judged_by(
+        r#""judge": {"ident": "tag", "length": true, "expect": [{"field": "cell", "parts": ["what", "how"]}]}"#,
+    ))
+    .expect("valid");
+    let cell = p.field_index("cell").expect("a cell");
+    assert_eq!(p.expected_fields().len(), 1);
+    assert_eq!(p.expected_fields()[0].field, cell);
+    assert_eq!(p.expected_fields()[0].parts, alloc::vec![1, 2]);
+    let expected = Values::new()
+        .whole("tag", TAG)
+        .parts("cell", &[("what", 1), ("how", 0)]);
+    let mut rx = Receiver::new(
+        p.clone(),
+        &expected,
+        Keying::Indexed { streams: 1 },
+        None,
+        8,
+    )
+    .expect("made");
+    let at = |who, what, how, counter| reference(&p, &cell_values(who, what, how), counter, b"x");
+    let v = rx.receive(0, &at(5, 1, 0, 0), 0).expect("judged");
+    assert_eq!(
+        (v.status, v.failed),
+        (Status::First, 0),
+        "who is not judged"
+    );
+    let v = rx.receive(0, &at(5, 2, 0, 1), 1).expect("judged");
+    assert_eq!((v.status, v.failed), (Status::Integrity, FAILED_FIELD));
+    let v = rx.receive(0, &at(9, 1, 3, 1), 2).expect("judged");
+    assert_eq!((v.status, v.failed), (Status::Integrity, FAILED_FIELD));
+    let v = rx.receive(0, &at(9, 1, 0, 1), 3).expect("judged");
+    assert_eq!(
+        (v.status, v.step),
+        (Status::Ok, Some(1)),
+        "a mismatch moved nothing"
+    );
+
+    // Expected values that do not give a listed part make no receiver.
+    let short = Values::new()
+        .whole("tag", TAG)
+        .parts("cell", &[("what", 1)]);
+    match Receiver::new(p.clone(), &short, Keying::Indexed { streams: 1 }, None, 8) {
+        Err(NewError::Expected(e)) => {
+            let text = alloc::format!("{e}");
+            assert!(text.contains("no value for the part `how`"), "{text}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    let unknown = Values::new()
+        .whole("tag", TAG)
+        .parts("cell", &[("what", 1), ("how", 0), ("nope", 1)]);
+    assert!(matches!(
+        Receiver::new(p.clone(), &unknown, Keying::Indexed { streams: 1 }, None, 8),
+        Err(NewError::Expected(_))
+    ));
+
+    // A whole field, judged in every bit it owns, beside no identifier.
+    let whole = Profile::parse(&judged_by(
+        r#""judge": {"length": true, "expect": [{"field": "tag"}, {"field": "cell"}]}"#,
+    ))
+    .expect("valid");
+    let made = cell_values(5, 1, 0);
+    let mut rx = Receiver::new(
+        whole.clone(),
+        &made,
+        Keying::Indexed { streams: 1 },
+        None,
+        8,
+    )
+    .expect("made");
+    let ok = reference(&whole, &made, 0, b"x");
+    assert_eq!(rx.receive(0, &ok, 0).expect("judged").failed, 0);
+    let other_tag = reference(
+        &whole,
+        &Values::new()
+            .whole("tag", TAG ^ 1)
+            .parts("cell", &[("who", 5), ("what", 1), ("how", 0)]),
+        1,
+        b"x",
+    );
+    assert_eq!(
+        rx.receive(0, &other_tag, 1).expect("judged").failed,
+        FAILED_FIELD
+    );
+    let other_who = reference(&whole, &cell_values(6, 1, 0), 1, b"x");
+    assert_eq!(
+        rx.receive(0, &other_who, 1).expect("judged").failed,
+        FAILED_FIELD
+    );
+    // The whole cell needs every part it does not derive.
+    let partial = Values::new()
+        .whole("tag", TAG)
+        .parts("cell", &[("what", 1), ("how", 0)]);
+    assert!(matches!(
+        Receiver::new(whole, &partial, Keying::Indexed { streams: 1 }, None, 8),
+        Err(NewError::Expected(_))
+    ));
+
+    // A derived part is expected as the address gives it.
+    let derived = Profile::parse(&swap(
+        &judged_by(r#""judge": {"expect": [{"field": "cell", "parts": ["who"]}]}"#),
+        r#"{"name": "who", "lsb": 0, "width": 20}"#,
+        r#"{"name": "who", "lsb": 0, "width": 20, "derive": {"from": "address", "mask": "0xFFFFF"}}"#,
+    ))
+    .expect("valid");
+    let of = |address: u64| {
+        Values::new()
+            .whole("tag", TAG)
+            .parts("cell", &[("what", 1), ("how", 0)])
+            .address(address)
+    };
+    let mut rx = Receiver::new(
+        derived.clone(),
+        &of(0x1234),
+        Keying::Indexed { streams: 1 },
+        None,
+        8,
+    )
+    .expect("made");
+    let mine = reference(&derived, &of(0x1234), 0, b"x");
+    let theirs = reference(&derived, &of(0x1235), 1, b"x");
+    assert_eq!(rx.receive(0, &mine, 0).expect("judged").failed, 0);
+    assert_eq!(
+        rx.receive(0, &theirs, 1).expect("judged").failed,
+        FAILED_FIELD
+    );
+}
+
+/// A list that names what has a rule of its own, a field or a part twice, parts of a plain field
+/// or none at all, or a part the field lacks, is refused at its place. Turned red by a refusal
+/// dropped or reported at another place.
+#[test]
+fn an_expect_list_names_each_judgeable_field_or_part_once() {
+    let cases = [
+        (
+            r#"[{"field": "crc"}]"#,
+            "/judge/expect/0/field",
+            "crc, length or counter",
+        ),
+        (
+            r#"[{"field": "seq"}]"#,
+            "/judge/expect/0/field",
+            "crc, length or counter",
+        ),
+        (
+            r#"[{"field": "tag"}]"#,
+            "/judge/expect/0/field",
+            "identifier",
+        ),
+        (
+            r#"[{"field": "nope"}]"#,
+            "/judge/expect/0/field",
+            "no field is called",
+        ),
+        (
+            r#"[{"field": "cell"}, {"field": "cell", "parts": ["how"]}]"#,
+            "/judge/expect/1/field",
+            "listed twice",
+        ),
+        (
+            r#"[{"field": "cell", "parts": []}]"#,
+            "/judge/expect/0/parts",
+            "at least one part",
+        ),
+        (
+            r#"[{"field": "cell", "parts": ["how", "nope"]}]"#,
+            "/judge/expect/0/parts/1",
+            "no part called `nope`",
+        ),
+        (
+            r#"[{"field": "cell", "parts": ["how", "how"]}]"#,
+            "/judge/expect/0/parts/1",
+            "listed twice",
+        ),
+        (
+            r#"[{"field": "cell", "kind": 1}]"#,
+            "/judge/expect/0/kind",
+            "unknown key",
+        ),
+    ];
+    for (list, path, words) in cases {
+        let judge = alloc::format!(r#""judge": {{"ident": "tag", "expect": {list}}}"#);
+        assert_refused(&judged_by(&judge), path, words);
+    }
+    // A plain field has no parts to name.
+    assert_refused(
+        &judged_by(r#""judge": {"expect": [{"field": "tag", "parts": ["x"]}]}"#),
+        "/judge/expect/0/parts",
+        "not split",
+    );
+    assert!(opt().expected_fields().is_empty(), "none by default");
 }

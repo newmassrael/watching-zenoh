@@ -496,6 +496,82 @@ pub fn logical_value(profile: &Profile, index: usize, values: &Values) -> Result
     resolve(profile, index, values.get(&field.name), values.address).map(|(value, _)| value)
 }
 
+/// The value part `part` of the split field at `index` carries in a frame
+/// built from `values`: the value a receiver expects of it. Unlike
+/// [`logical_value`], the other parts of the field need not be stated. A
+/// derived part is computed from the address; a part the caller supplies is
+/// refused as [`build`] refuses it (missing, or not fitting), and so is a part
+/// the field does not have, one stated twice, and a value for a derived one.
+pub(crate) fn part_value(
+    profile: &Profile,
+    index: usize,
+    part: usize,
+    values: &Values,
+) -> Result<u64, BuildError> {
+    let field = &profile.fields()[index];
+    let wanted = &field.parts[part];
+    let path = || child("", &field.name);
+    let given: &[(String, u64)] = match values.get(&field.name) {
+        Some(Supplied::Parts(given)) => given,
+        Some(Supplied::Whole(_)) => {
+            return Err(invalid(
+                path(),
+                format!(
+                    "the field `{}` is split into parts: supply an object",
+                    field.name
+                ),
+            ))
+        }
+        None => &[],
+    };
+    for (i, (name, _)) in given.iter().enumerate() {
+        let Some(stated) = field.parts.iter().find(|p| &p.name == name) else {
+            return Err(invalid(
+                child(&path(), name),
+                format!("the field `{}` has no part called `{name}`", field.name),
+            ));
+        };
+        if given[..i].iter().any(|(earlier, _)| earlier == name) {
+            return Err(invalid(
+                child(&path(), name),
+                format!("the part `{name}` is supplied twice"),
+            ));
+        }
+        if stated.derive.is_some() {
+            return Err(invalid(
+                child(&path(), name),
+                format!(
+                    "the part `{name}` of `{}` is derived from `{ADDRESS}`: leave it out",
+                    field.name
+                ),
+            ));
+        }
+    }
+    if let Some(derive) = &wanted.derive {
+        let what = format!("the part `{}` of `{}`", wanted.name, field.name);
+        return Ok(derive.apply(address_for(values.address, &what)?));
+    }
+    let Some((_, value)) = given.iter().find(|(name, _)| name == &wanted.name) else {
+        return Err(invalid(
+            path(),
+            format!(
+                "no value for the part `{}` of `{}`",
+                wanted.name, field.name
+            ),
+        ));
+    };
+    if *value > wanted.max_value() {
+        return Err(invalid(
+            child(&path(), &wanted.name),
+            format!(
+                "{value} does not fit the {}-bit part `{}` of `{}`",
+                wanted.width, wanted.name, field.name
+            ),
+        ));
+    }
+    Ok(*value)
+}
+
 /// Build the frame for `values` and `payload` under `profile`.
 pub fn build(profile: &Profile, values: &Values, payload: &[u8]) -> Result<BuiltFrame, BuildError> {
     let fields = profile.fields();

@@ -274,7 +274,8 @@ fn hold_verdict(v: &zext_e2e_verdict_t, frame_len: usize, keying: u8) {
     let checks = ZEXT_E2E_FAILED_CRC
         | ZEXT_E2E_FAILED_IDENT
         | ZEXT_E2E_FAILED_LENGTH
-        | ZEXT_E2E_FAILED_SHORT;
+        | ZEXT_E2E_FAILED_SHORT
+        | ZEXT_E2E_FAILED_FIELD;
     assert_eq!(
         v.failed & !checks,
         0,
@@ -465,8 +466,8 @@ fn protect_and_judge(
         "e2e_receiver_judge: a frame the sender built on stream {stream} answered {rc}"
     );
     hold_verdict(&verdict, frame.len(), ZEXT_E2E_KEYING_INDEXED);
-    // The identifier is left out: it is judged against the expected values, which are the
-    // sender's own text only by this target's choice.
+    // The identifier and the fields the profile lists to expect are left out: they are judged
+    // against the expected values, which are the sender's own text only by this target's choice.
     let intact = ZEXT_E2E_FAILED_CRC | ZEXT_E2E_FAILED_LENGTH | ZEXT_E2E_FAILED_SHORT;
     assert_eq!(
         verdict.failed & intact,
