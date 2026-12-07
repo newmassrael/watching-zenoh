@@ -59,16 +59,20 @@ default = ["engine-tokio", "transport_tcp", "transport_udp"]
 engine-tokio = ["dep:wz-capi-core", "dep:wz-capi-port", "dep:wz-open-plan", "dep:wz-runtime-tokio", "dep:wz-session-core"]
 # The cooperative engine (`wz-capi-coop`) over the host's sockets and clock (`wz-runtime-posix`),
 # driven by a read task and a keep-alive thread of its own. It opens from the configuration through
-# the engine's factory of the open plan, as a peer that listens or a client or a peer that dials; what
-# it does not carry yet (the router role, the entities of later slices) is refused by
-# name when it is asked for. Its limits are zenoh's where the document states them
-# (`wz-session-core/limits-zenoh`), so the default document's batch opens.
+# the engine's factory of the open plan, as a router, a peer that listens or a client or a peer that
+# dials; what it does not carry yet is refused by name when it is asked for. Its limits are zenoh's
+# where the document states them (`wz-session-core/limits-zenoh`), so the default document's batch
+# opens.
 engine-coop = [
     "dep:wz-capi-coop",
     "wz-capi-coop/open-plan",
     "wz-capi-coop/runtime-plan",
     "wz-capi-coop/lease-beside-read",
     "wz-capi-coop/listen",
+    # `mode: "router"`, and a peer or a client that keeps its south apart: the session routes
+    # between its faces as a node (docs/design/t5-router-on-coop.md, R9). Upstream's crate opens
+    # a router whatever its features, so the engine's router is no door of its own here.
+    "wz-capi-coop/router",
     # zenoh's routing namespace: what the session sends goes out under it, what a node sends
     # outside it is dropped, and the program's keys stay bare, as upstream's face decorator does
     # (`zenoh/src/net/routing/namespace.rs`).

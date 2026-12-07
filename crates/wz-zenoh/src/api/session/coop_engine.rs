@@ -193,11 +193,7 @@ impl CoopSession {
     ) -> ZResult<(Self, ZenohId)> {
         let expanded = config.0.clone().expanded();
         let mode = expanded.mode();
-        // The router node is the tokio engine's alone: announcing the role over a session that
-        // does not forward between its faces would be the silent fallback this refuses.
-        if mode == WhatAmI::Router {
-            bail!("`mode` = \"router\": the cooperative engine does not run a router");
-        }
+        refuse_unrouted_router(mode, CoopBuild::CARRIES.router_node)?;
         let zid = expanded.id();
         let role = open_document::role_of(mode);
         let stated = StatedEndpoints {
@@ -221,6 +217,10 @@ impl CoopSession {
         let dialled =
             (!plan.connect.is_empty() && plan.listen.is_empty() && plan.groups.is_empty())
                 .then(|| open_document::peers_text(&expanded, mode));
+        // A router's open is held for `scouting/delay` in full, whatever it reached, as zenoh's
+        // `start_router` ends (`zenoh/src/net/runtime/orchestrator.rs` @
+        // `tokio::time::sleep(delay).await;`).
+        let router_hold = (mode == WhatAmI::Router).then_some(plan.dial.router_hold);
         let choices = CoopChoices {
             tx_queue: TxQueueConf::of_snapshot(&plan.session_policy, &plan.session_limits),
             idle_wait_ms: READ_WAIT_MS,
@@ -253,6 +253,9 @@ impl CoopSession {
             admin_space,
         } = PlannedOpen::of(plan, choices).map_err(|refused| match refused {
             PlanNotOpened::Refused(refusal) => open_document::refusal_error(refusal),
+            // A router, or a peer or a client that keeps its south apart, routes between its
+            // faces, and what its router does not carry is not left to the session beside it.
+            PlanNotOpened::NotOnNode(ask) => node_refusal(ask),
             other => zerror!("this configuration cannot be opened: {other:?}").into(),
         })?;
         // The space is the session's under the role its config opens it as.
@@ -307,6 +310,10 @@ impl CoopSession {
         let lease = drive
             .start_lease_task()
             .ok_or_else(|| zerror!("the session's keep-alive thread did not start"))?;
+        // Held once the node reads and keeps its links alive, so it routes while the open waits.
+        if let Some(hold) = router_hold {
+            std::thread::sleep(hold);
+        }
         let zid = ZenohId::try_from(drive.engine_ref().session_zid().as_slice())
             .map_err(|error| zerror!("the engine's zid is not one zenoh holds: {error}"))?;
         let admin_space = admin_space.map(|statement| {
@@ -1049,13 +1056,33 @@ impl Drop for ScoutThread {
     }
 }
 
+/// Refuse `mode: "router"` to an engine whose build carries no node (`carries_node`, the
+/// `router_node` of [`EngineBuild::CARRIES`]): its session would announce the role and forward
+/// nothing between its faces, the silent fallback the refusals of the open exist against.
+fn refuse_unrouted_router(mode: WhatAmI, carries_node: bool) -> ZResult<()> {
+    if mode == WhatAmI::Router && !carries_node {
+        bail!("`mode` = \"router\": this build of the cooperative engine carries no router");
+    }
+    Ok(())
+}
+
+/// The refusal of a configuration that opens a node (a router, or a peer or a client that keeps
+/// its south apart) and asks its router for `ask`, which the router does not carry: the session
+/// beside the router is not left to do it instead.
+fn node_refusal(ask: &str) -> zenoh_result::Error {
+    zerror!("this configuration opens a node, whose router does not carry {ask} yet").into()
+}
+
 /// An open that was carried out and failed: in upstream's words where the session was only to
-/// dial and reached none of its endpoints, and by the engine's refusal otherwise.
+/// dial and reached none of its endpoints, in the node's where its router refused what it was
+/// handed, and by the engine's refusal otherwise.
 fn open_error(error: OpenError, dialled: Option<String>) -> zenoh_result::Error {
     match (error, dialled) {
         (OpenError::Unreachable(_), Some(peers)) => {
             zerror!("Unable to connect to any of {}! ", peers).into()
         }
+        #[cfg(feature = "shared-key-ids")]
+        (OpenError::NodeKeyIds, _) => node_refusal("the key ids every node shares"),
         (error, _) => zerror!("the session could not be opened: {:?}", error).into(),
     }
 }
@@ -1177,21 +1204,203 @@ mod tests {
         assert!(dialler.is_closed() && listener.is_closed());
     }
 
-    /// What the engine does not run is refused by name and opens nothing: the router role.
+    /// A router that looks for nobody, listening on `listen`, whose open is held for `delay_ms`.
+    fn router(listen: &str, delay_ms: u32) -> Config {
+        Config::from_json5(&format!(
+            r#"{{ mode: "router",
+                  listen: {{ endpoints: [{listen}] }},
+                  scouting: {{ delay: {delay_ms}, multicast: {{ enabled: false }} }} }}"#
+        ))
+        .expect("a configuration zenoh reads")
+    }
+
+    /// A client of the node that listens on `connect`.
+    fn client(connect: &str) -> Config {
+        Config::from_json5(&format!(
+            r#"{{ mode: "client",
+                  connect: {{ endpoints: [{connect}] }},
+                  scouting: {{ multicast: {{ enabled: false }} }} }}"#
+        ))
+        .expect("a configuration zenoh reads")
+    }
+
+    /// What `told` hears of `put`, called again until something is heard or five seconds pass: a
+    /// node is told of a subscriber a little after it is declared, and a put before then is
+    /// routed to nobody.
+    fn heard_of(told: &std::sync::mpsc::Receiver<String>, put: &dyn Fn()) -> Option<String> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            put();
+            if let Ok(sample) = told.recv_timeout(Duration::from_millis(100)) {
+                return Some(sample);
+            }
+            if Instant::now() > deadline {
+                return None;
+            }
+        }
+    }
+
+    /// A router opens, each client of it sees it as a router, and a put and a get of one client
+    /// reach the subscriber and the queryable of the other through it. Turned red by an open that
+    /// refuses the role, or one that leaves the session's node unset (`CoopConfig::node`), which
+    /// forwards nothing between the two clients.
     #[test]
-    fn a_role_the_engine_does_not_carry_is_refused_by_name() {
-        let router = Config::from_json5(
-            r#"{ mode: "router", listen: { endpoints: ["tcp/127.0.0.1:0"] },
-                 scouting: { multicast: { enabled: false } } }"#,
-        )
-        .expect("a configuration zenoh reads");
-        let Err(refused) = crate::open(router).wait() else {
-            panic!("a router is refused");
-        };
+    fn a_router_routes_a_put_and_a_get_between_two_clients() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let router = crate::open(router(&endpoint, 0))
+            .wait()
+            .expect("the router opens");
+        let asker = crate::open(client(&endpoint))
+            .wait()
+            .expect("a client of the router opens");
+        let other = crate::open(client(&endpoint))
+            .wait()
+            .expect("another client of the router opens");
+        for session in [&asker, &other] {
+            let routers: Vec<String> = session
+                .info()
+                .routers_zid()
+                .wait()
+                .map(|zid| zid.to_string())
+                .collect();
+            assert_eq!(routers, [router.zid().to_string()]);
+        }
+        let (hears, told) = heard();
+        let _subscriber = other
+            .declare_subscriber("lab/routed/**")
+            .callback(hears)
+            .wait()
+            .expect("declares");
+        let put = || asker.put("lab/routed/a", "through").wait().expect("puts");
+        assert_eq!(
+            heard_of(&told, &put).as_deref(),
+            Some("lab/routed/a Put through")
+        );
+        let _queryable = answering(&other, "lab/routed/ask", "answer");
+        assert_eq!(answers_once(&asker, "lab/routed/ask", 1), ["answer"]);
+    }
+
+    /// The router's own subscriber hears a client's put, its own queryable answers a client's
+    /// get, and its own put reaches a client's subscriber. Turned red by a router whose session
+    /// is not its local face: the router then routes between the clients and the session's own
+    /// entities meet nobody.
+    #[test]
+    fn a_routers_own_entities_meet_its_clients() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let router = crate::open(router(&endpoint, 0))
+            .wait()
+            .expect("the router opens");
+        let (hears, told) = heard();
+        let _subscriber = router
+            .declare_subscriber("lab/hub/in/**")
+            .callback(hears)
+            .wait()
+            .expect("declares");
+        let _queryable = answering(&router, "lab/hub/ask", "hub");
+        let dialler = crate::open(client(&endpoint))
+            .wait()
+            .expect("a client of the router opens");
+        let put = || dialler.put("lab/hub/in/a", "up").wait().expect("puts");
+        assert_eq!(
+            heard_of(&told, &put).as_deref(),
+            Some("lab/hub/in/a Put up")
+        );
+        assert_eq!(answers_once(&dialler, "lab/hub/ask", 1), ["hub"]);
+
+        let (hears, told) = heard();
+        let _subscriber = dialler
+            .declare_subscriber("lab/hub/out/**")
+            .callback(hears)
+            .wait()
+            .expect("declares");
+        let put = || router.put("lab/hub/out/a", "down").wait().expect("puts");
+        assert_eq!(
+            heard_of(&told, &put).as_deref(),
+            Some("lab/hub/out/a Put down")
+        );
+    }
+
+    /// CONTROL: the refusal of the role stands where the engine's build carries no node, by its
+    /// name, and falls on no other role. Turned red by an open that takes `mode: "router"`
+    /// whatever the build carries.
+    #[test]
+    fn a_router_is_refused_by_name_where_the_build_carries_no_node() {
+        use super::{refuse_unrouted_router, WhatAmI};
+
+        let refused = refuse_unrouted_router(WhatAmI::Router, false)
+            .expect_err("a router on a build that carries no node");
         assert!(
             refused.to_string().contains("`mode` = \"router\""),
             "{refused}"
         );
+        assert!(refuse_unrouted_router(WhatAmI::Router, true).is_ok());
+        for mode in [WhatAmI::Peer, WhatAmI::Client] {
+            assert!(refuse_unrouted_router(mode, false).is_ok(), "{mode:?}");
+        }
+    }
+
+    /// A router told to join a multicast group is refused by what its router does not carry and
+    /// opens nothing. Turned red by a node opened with a group its router routes nothing into.
+    #[cfg(feature = "transport_udp")]
+    #[test]
+    fn a_router_that_joins_a_multicast_group_is_refused_by_name() {
+        let group = format!(r#""udp/224.0.0.225:{}""#, free_port());
+        let Err(refused) = crate::open(router(&group, 0)).wait() else {
+            panic!("a router that joins a group opened");
+        };
+        assert!(
+            refused.to_string().contains("a multicast group"),
+            "{refused}"
+        );
+    }
+
+    /// A router handed the member's key ids is refused by name: its router names every key as
+    /// its faces declared it and reads no dictionary. Turned red by a node that opens with key
+    /// ids its router never reads.
+    #[cfg(feature = "shared-key-ids")]
+    #[test]
+    fn a_router_handed_key_ids_is_refused_by_name() {
+        let endpoint = format!("tcp/127.0.0.1:{}", free_port());
+        let mut config = router(&format!(r#""{endpoint}""#), 0);
+        config
+            .insert_json5(
+                "zext/key-ids",
+                &format!(
+                    r#"{{ dictionary: [ {{ id: 40, key: "lab/rig" }} ],
+                          links: [ {{ locator: "{endpoint}", form: "shared" }} ] }}"#
+                ),
+            )
+            .expect("the member takes an object");
+        let Err(refused) = crate::open(config).wait() else {
+            panic!("a router opened with the member's key ids");
+        };
+        assert!(
+            refused
+                .to_string()
+                .contains("the key ids every node shares"),
+            "{refused}"
+        );
+    }
+
+    /// A router's open is held for its `scouting/delay` in full though it looks for nobody, and
+    /// one whose delay is zero is not. Turned red by a router's open that returns before its
+    /// delay; the second half is the control, an open that is slow for another reason.
+    #[test]
+    fn a_routers_open_is_held_for_its_scouting_delay() {
+        const DELAY: Duration = Duration::from_millis(1_000);
+        let opened_in = |delay_ms: u32| {
+            let began = Instant::now();
+            let session = crate::open(router(r#""tcp/127.0.0.1:0""#, delay_ms))
+                .wait()
+                .expect("the router opens");
+            let took = began.elapsed();
+            session.close().wait().expect("closes");
+            took
+        };
+        let held = opened_in(1_000);
+        assert!(held >= DELAY, "held {held:?}");
+        let unheld = opened_in(0);
+        assert!(unheld < DELAY, "an open with no delay took {unheld:?}");
     }
 
     /// A session with a namespace sends what it puts under it and hears what arrives under it with
