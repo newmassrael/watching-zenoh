@@ -2408,7 +2408,7 @@ config WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON
 
 config WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED
 	bool "tls-empty-roots-refused"
-	default n
+	default y
 	help
 	  Whether a dial refuses roots that hold no certificate: a root_ca_certificate
 	  file, or its base64 form, with no PEM certificate in it. Off, as zenoh, such a
