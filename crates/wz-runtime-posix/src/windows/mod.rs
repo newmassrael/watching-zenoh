@@ -731,13 +731,13 @@ impl WindowsWaits {
     /// The key the port answers `wait` by: a socket it holds, or the wake of the port whose wake
     /// is named `wake`; `None` for an entry the port cannot tell of.
     fn key_of(
+        port: &posted::Port,
         wake: usize,
-        held: &alloc::collections::BTreeSet<usize>,
         wait: &wz_runtime_coop::session_drive::LinkWait,
     ) -> Option<usize> {
         use wz_runtime_coop::session_drive::WaitOn;
         match wait.on {
-            WaitOn::Socket(socket) if held.contains(&socket) => Some(socket),
+            WaitOn::Socket(socket) if port.holds(socket) => Some(socket),
             WaitOn::Wake(id) if id == wake => Some(completion::WAKE_KEY),
             WaitOn::Socket(_) | WaitOn::Wake(_) | WaitOn::AppLink(_) | WaitOn::Event(_) => None,
         }
@@ -762,34 +762,30 @@ impl WindowsWaits {
         let mut fresh = [0usize; FRESH_SOCKETS];
         let mut fresh_count = 0usize;
         let mut look = false;
-        port.with_state(|state| {
-            for wait in on {
-                // Room is not a completion the port is told of.
-                look |= wait.room;
-                match wait.on {
-                    WaitOn::Socket(socket) if state.held.contains(&socket) => {}
-                    WaitOn::Socket(socket) => match fresh.get_mut(fresh_count) {
-                        Some(place) => {
-                            *place = socket;
-                            fresh_count += 1;
-                        }
-                        None => look = true,
-                    },
-                    WaitOn::Wake(id) if id == wake => {}
-                    WaitOn::Wake(_) | WaitOn::AppLink(_) | WaitOn::Event(_) => look = true,
-                }
+        for wait in on {
+            // Room is not a completion the port is told of.
+            look |= wait.room;
+            match wait.on {
+                WaitOn::Socket(socket) if port.holds(socket) => {}
+                WaitOn::Socket(socket) => match fresh.get_mut(fresh_count) {
+                    Some(place) => {
+                        *place = socket;
+                        fresh_count += 1;
+                    }
+                    None => look = true,
+                },
+                WaitOn::Wake(id) if id == wake => {}
+                WaitOn::Wake(_) | WaitOn::AppLink(_) | WaitOn::Event(_) => look = true,
             }
-        });
+        }
         for socket in fresh.iter().take(fresh_count) {
             look |= !port.hold(*socket);
         }
         let timeout_ms = if look { timeout_ms.min(1) } else { timeout_ms };
         port.wait_for(timeout_ms, |state| {
-            !state.ready.is_empty()
-                && on.iter().any(|wait| {
-                    Self::key_of(wake, &state.held, wait)
-                        .is_some_and(|key| state.ready.contains(&key))
-                })
+            on.iter().any(|wait| {
+                Self::key_of(port, wake, wait).is_some_and(|key| port.ready(state, key))
+            })
         });
         Some(port)
     }
@@ -808,7 +804,7 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
         // The wake is taken by the wait that names it, as the step after it reads what it woke for.
         let wake = port.wake_id();
         if on.iter().any(|wait| matches!(wait.on, WaitOn::Wake(id) if id == wake)) {
-            port.with_state(|state| state.ready.remove(&completion::WAKE_KEY));
+            port.with_state(posted::Ready::take_wake);
         }
     }
 
@@ -831,17 +827,17 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
         port.with_state(|state| {
             let mut took_wake = false;
             let found = crate::front_the_ready(on, |wait| {
-                let Some(key) = Self::key_of(wake, &state.held, wait) else {
+                let Some(key) = Self::key_of(port, wake, wait) else {
                     return true;
                 };
-                let ready = state.ready.contains(&key);
+                let ready = port.ready(state, key);
                 took_wake |= ready && key == completion::WAKE_KEY;
                 ready
                     || (wait.room
                         && matches!(wait.on, WaitOn::Socket(socket) if poll_writable(socket, 0)))
             });
             if took_wake {
-                state.ready.remove(&completion::WAKE_KEY);
+                state.take_wake();
             }
             found
         })
