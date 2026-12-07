@@ -1283,10 +1283,13 @@ config WZ_LIMIT_PICO_MULTICAST_BATCH_BYTES
 	range 1 65535
 	default 2048
 	help
-	  The batch size, in bytes, a session of the zenoh-pico interface advertises in
-	  the Join of a multicast group, as zenoh-pico's BATCH_MULTICAST_SIZE. zenoh-pico
-	  refuses a member whose Join states another size, so every member of a group
-	  states the same. At least 1 and at most 65535.
+	  The most batch size, in bytes, a session of the zenoh-pico interface may
+	  advertise in the Join of a multicast group, as zenoh-pico's
+	  BATCH_MULTICAST_SIZE, and the size of the buffers a group's datagrams are read
+	  into. A session advertises 2048, zenoh-pico's CMake default, or this value
+	  where it is less, unless its configuration states another up to this value.
+	  zenoh-pico refuses a member whose Join states another size, so every member of
+	  a group states the same. At least 1 and at most 65535.
 
 config WZ_LIMIT_PICO_LEASE_MS
 	int "PICO_LEASE_MS"

@@ -2414,6 +2414,16 @@
 "wz-capi-pico:files::coop_gossip_mesh:::941f65f7 config-document" = ""
 "wz-capi-pico:files::coop_gossip_mesh:::941f65f7 gossip" = ""
 "wz-capi-pico:files::coop_gossip_mesh:::941f65f7 object-pool" = ""
+
+# Sends of one session that overlap on its faces (`files::coop_sends_overlap::`, the `it`
+# target): threads that put, by key and through publishers, blocking and dropping, and get on a
+# listener and its diallers at once, on the build the host library is (the pools' door and the
+# shared key ids). A blocking put's chain that meets a full link waits for room between its
+# fragments, and every reply made reaches its get. Threads and the wall clock, so the lane's: 1
+# passed in 29 s, 114 s through bx with the build (2026-12-07).
+"wz-capi-pico:files::coop_sends_overlap:::77c630eb" = "wz-capi-pico|lane|files::coop_sends_overlap::|"
+"wz-capi-pico:files::coop_sends_overlap:::77c630eb object-pool" = ""
+"wz-capi-pico:files::coop_sends_overlap:::77c630eb shared-key-ids" = ""
 "wz-capi-pico:files::decl_watch_doors:::095ffda9" = "wz-capi-pico|lane|files::decl_watch_doors::|"
 "wz-capi-pico:files::decl_watch_doors:::095ffda9 -default" = ""
 "wz-capi-pico:files::decl_watch_doors:::095ffda9 advanced" = ""

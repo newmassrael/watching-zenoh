@@ -605,10 +605,6 @@ impl<T> RowCallback for Unkept<T> {
     fn retire(&self) -> bool {
         self.absurd()
     }
-
-    fn drained(&self) -> bool {
-        self.absurd()
-    }
 }
 
 mod sealed {
@@ -2013,11 +2009,6 @@ impl<Cb: RowCallback> RowCallback for MatchingRow<Cb> {
     }
 
     #[inline]
-    fn drained(&self) -> bool {
-        self.callback.drained()
-    }
-
-    #[inline]
     fn join(&self) -> Option<&CallLatch> {
         self.callback.join()
     }
@@ -3398,8 +3389,6 @@ trait Entity: KeyedRow {
     fn entity_id(&self) -> EntityId;
     /// Retire what the row calls ([`RowCallback::retire`]): `true` when no call of it runs.
     fn retire(&self) -> bool;
-    /// Whether the row, retired, has no call left running ([`RowCallback::drained`]).
-    fn drained(&self) -> bool;
 }
 
 /// A write filter's key is lent with the one declaration its row holds, the one it is named by.
@@ -3415,9 +3404,6 @@ impl<Key: KeyBacking, Cb: RowCallback> Entity for SubscriberRow<Key, Cb> {
     }
     fn retire(&self) -> bool {
         self.callback.retire()
-    }
-    fn drained(&self) -> bool {
-        self.callback.drained()
     }
 }
 
@@ -3710,33 +3696,6 @@ fn retraction_names<P: Storage>(
         }
     };
     (RetractionKey::declared(form.mapping, form.suffix), names)
-}
-
-/// Take out of `table` the next row at or after `cursor` that was removed while a call of it ran
-/// and whose last call has ended since: its row, for the caller to drop where no lock is held. The
-/// row's latch is the one mark that it waits ([`Entity::drained`]), so the rows that wait are
-/// found by this walk and no list of them is kept beside the table.
-fn release_drained<'a, K: 'a, R: Entity>(
-    table: SlotsMut<'a, K, R>,
-    cursor: &mut usize,
-) -> Option<R> {
-    release_drained_by(table, cursor, R::drained)
-}
-
-/// [`release_drained`] for a table whose rows are not declared entities (the pending gets),
-/// `drained` reading the row's latch.
-fn release_drained_by<'a, K: 'a, R>(
-    mut table: SlotsMut<'a, K, R>,
-    cursor: &mut usize,
-    drained: impl Fn(&R) -> bool,
-) -> Option<R> {
-    let handle = loop {
-        let (handle, row) = table.next_retired_from(cursor)?;
-        if drained(row) {
-            break handle;
-        }
-    };
-    table.release(handle)
 }
 
 /// What a declaration reads and moves besides its own table.
@@ -6158,15 +6117,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             .release_over(at.as_ptr().cast_const())
     }
 
-    /// [`Self::release_drained_row`] for the pending gets: a get retired while a call of
-    /// it ran, whose last call has ended since, where that call ended with no handle of the get
-    /// (a reply a round of deliveries held).
-    pub fn release_drained_get(&mut self, cursor: &mut usize) -> Option<PendingGet<F, P>> {
-        release_drained_by(self.kept_pending_gets_mut()?, cursor, |row| {
-            row.callback.drained()
-        })
-    }
-
     /// The next get at or after `cursor` still in the table, standing or ended, whose callback
     /// `picks` names: what a caller that ends every get of one asker (a cancellation) or of the
     /// session (its close) retires. A walk from cursor `0` to `None` finds each such get once,
@@ -6614,7 +6564,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// tables are let go: a row declared after this pin is not among them, and a row undeclared
     /// after it keeps its slot until its call here has ended. End each call with
     /// [`RowCallback::end`]; when it was the last call of a row undeclared meanwhile, let the row
-    /// go with [`Self::release_drained_row`].
+    /// go with [`Self::release_entity_over`].
     pub fn pin<C>(
         &mut self,
         mut reach: PinReach<'_, '_>,
@@ -6689,35 +6639,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             }
         }
         !fan.reaches_none
-    }
-
-    /// The next row of `table` at or after `cursor` that was undeclared while a call of it ran and
-    /// whose last call has ended since, taken out of its table: what the caller drops where no lock
-    /// is held, its kind the variant. One walk over a table named as data, so a caller that lets
-    /// go of every kind's rows writes one walk. A walk from cursor `0` to `None` finds every such
-    /// row, each once, so a caller whose calls end with no lock held keeps no list of the rows that
-    /// wait: the call that ended last leaves its mark in the row's latch alone
-    /// ([`RowCallback::drained`]). `None` for a table whose rows hold no callback (the key
-    /// expressions, the tokens, the write filters) and for one the tables do not keep.
-    pub fn release_drained_row(
-        &mut self,
-        table: DeclaredTable,
-        cursor: &mut usize,
-    ) -> Option<TakenRow<F>> {
-        // One table holds every kind of entity with a callback: its walk lets go of a row of any
-        // of them, whichever of their names the word gives.
-        let Some(
-            ListenerKind::Samples
-            | ListenerKind::Tokens
-            | ListenerKind::Queries
-            | ListenerKind::Matching,
-        ) = table.listener()
-        else {
-            return None;
-        };
-        Some(TakenRow::of_listener(
-            release_drained(self.subscribers_mut(), cursor)?.into_callback(),
-        ))
     }
 
     /// Begin a call of the entity `row` names, of whichever kind its table keeps, with the tables
@@ -7662,8 +7583,8 @@ pub struct PinnedFanOut<'k> {
 /// go of, so it takes no heap; its cost is stack: [`PINNED_ROWS`] calls and a length. A call is a
 /// row's address where the build keeps no liveliness subscriber (100 subscribers, 808 bytes on a
 /// 64-bit target), and that address and its kind where it keeps them. A callback that puts on its
-/// own session from inside the call holds a second one in a frame above the first, as a put holds
-/// the calls the round captured for it.
+/// own session from inside the call holds a second one in a frame above the first: the put's own
+/// pin of the subscribers it reaches.
 pub type PinnedSubscribers<F> =
     crate::bounded::PinnedCalls<<SubscriberCallback<F> as RowCallback>::Call, PINNED_ROWS>;
 

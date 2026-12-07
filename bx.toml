@@ -538,14 +538,14 @@ inputs = [
 ]
 outputs = ["out/**"]
 
-# THE PICO C ABI'S NUMBERS, filed on the candidate (docs/design/abi-revision-at-landing.md): the
-# pending records a commit carries are numbered as one revision with the register's next ids, the
-# register and the files generated from it are written, the token `@abi-revision` is replaced, the
-# baselines are written by the pinned compiler (`[tools.zig]`, with the arms resolved by
-# `[tools.kconfiglib]`) and the records deleted. A candidate with no record writes nothing and
+# THE C ABIS' NUMBERS, filed on the candidate (docs/design/abi-revision-at-landing.md): the
+# pending records a commit carries are numbered as one revision of each family they name (the pico
+# C ABI, wz-capi-c's), the registers and the files generated from them are written, the token
+# `@abi-revision` is replaced, the pico baselines are written by the pinned compiler (`[tools.zig]`,
+# with the arms resolved by `[tools.kconfiglib]`) and the records deleted. A candidate with no record writes nothing and
 # runs no tool; one with a record installs nothing and reaches no network. The inputs are what the
 # baseline gate reads to resolve the arms and read the headers; the outputs are the register, the
-# records and baselines under docs/abi, the generated files and the tokens.
+# records and baselines under docs/abi, the generated files and the tokens of each family.
 [actions.abi-file]
 run = "bash scripts/abi-file.sh"
 inputs = [
@@ -559,7 +559,8 @@ inputs = [
     "scripts/requirements-kconfig.txt",
     "scripts/lib/**",
 ]
-outputs = ["docs/abi/**", "crates/wz-capi-core/include/**", "crates/wz-capi-pico/src/**"]
+outputs = ["docs/abi/**", "crates/wz-capi-core/include/**", "crates/wz-capi-pico/src/**",
+           "crates/wz-capi-c/include/**", "crates/wz-capi-c/src/**"]
 # Run only when a candidate carries a pending record: with none the action files nothing, and it is
 # a recorded no-op decided before any placement (bx debt 197; 161 landings filed 0 records).
 when = ["docs/abi/pending/*.toml"]
@@ -641,7 +642,7 @@ local = "never"
 # the whole gate (`checks = "ci"`) waits on kept verdicts; docs/verdicts-in-the-fleet.md, stage 4,
 # says why.
 #
-# `derive = ["abi-file", "file-round"]`: the pico C ABI's pending records and the ledger round are
+# `derive = ["abi-file", "file-round"]`: the C ABIs' pending records and the ledger round are
 # filed on the candidate, with the numbers the register and the store give them there, and the
 # derived commit carries the fixed message below. The message states no number because the register
 # and the store are the places that know them; nothing here reads a number from a commit subject.

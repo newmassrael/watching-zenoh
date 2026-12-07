@@ -61,14 +61,14 @@
 //!   pool for the session of its `REASSEMBLY_CHAINS` (under the build's), whatever its faces:
 //!   chains are as many as the messages rejoined at once, which the face bound does not set. By
 //!   default one for each reliability a peer has a chain open in and one for the rejoined
-//!   message the round reads where its chain lay (`SESSION_CHAIN_BUFFERS` of
+//!   message the read hands out where its chain lay (`SESSION_CHAIN_BUFFERS` of
 //!   `wz_runtime_coop::reassembly_rx`). Each face's Router claims from the pool and holds at most
 //!   `face_chains` open at once, so one face never takes the whole of it. A reliable first
 //!   fragment that finds none free is left unread where its link keeps it until a buffer is
 //!   given back (`wz_session_core::drive`, `DatagramPath::FragmentHeld`); a best-effort one is
 //!   refused and counted (`LentStaging::refused` of `wz_session_core::chain_staging`) and its
 //!   message dropped, the link kept either way. Each buffer is claimed when a chain's first
-//!   fragment arrives and given back when the chain ends, times out or the round lets its message
+//!   fragment arrives and given back when the chain ends, times out or the read lets its message
 //!   go, and when its face's link is lost; each as long as the
 //!   largest message the session rejoins (`PICO_FRAG_MAX_BYTES`, under the build's, which a
 //!   chain past it is ended at, as pico ends one), with the flags that say which are lent
@@ -1704,9 +1704,9 @@ impl TransportRows {
     }
 }
 
-/// The rows of a session's state ([`ArenaPlan::session`]): its round of deliveries, the
-/// engine's record of its own declarations, the application's tables, its pending gets and what
-/// its faces' peers write and are owed, and the key arena every keyed row keeps its key in.
+/// The rows of a session's state ([`ArenaPlan::session`]): the engine's record of its own
+/// declarations, the application's tables, its pending gets and what its faces' peers write and
+/// are owed, and the key arena every keyed row keeps its key in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SessionRows {
     /// The rows of the engine's record of the session's declarations.
