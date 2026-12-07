@@ -54,6 +54,8 @@ enum State {
 struct Record {
     at: usize,
     room: usize,
+    /// What the writer marked the record with as it published it ([`TxRing::publish_marked`]).
+    mark: u8,
     state: State,
 }
 
@@ -61,6 +63,7 @@ impl Record {
     const NONE: Self = Self {
         at: 0,
         room: 0,
+        mark: 0,
         state: State::Gone,
     };
 }
@@ -116,12 +119,11 @@ impl Book {
     /// Whether `reservation` names a record the writer holds.
     fn holds(&self, reservation: &Reservation) -> bool {
         self.live(reservation.index)
-            && self.record(reservation.index)
-                == Some(Record {
-                    at: reservation.at,
-                    room: reservation.room,
-                    state: State::Reserved,
-                })
+            && self.record(reservation.index).is_some_and(|record| {
+                record.at == reservation.at
+                    && record.room == reservation.room
+                    && record.state == State::Reserved
+            })
     }
 
     /// Records whose bytes nothing reads any more give them back: from the oldest end, and from
@@ -359,6 +361,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
             *book.records.get_mut(index)? = Record {
                 at,
                 room: want,
+                mark: 0,
                 state: State::Reserved,
             };
             book.count = book.count.saturating_add(1);
@@ -425,6 +428,27 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
         }
     }
 
+    /// Whether `reservation` is the oldest record, which nothing reserved before it holds back: a
+    /// record published now leaves first.
+    pub fn leads(&self, reservation: &Reservation) -> bool {
+        reservation.ring == self.address()
+            && self.with_book(|book| {
+                book.settle();
+                book.count > 0 && book.first == reservation.index && book.holds(reservation)
+            })
+    }
+
+    /// The mark of the first record, where it is published: what its writer marked it with
+    /// ([`Self::publish_marked`]), read before it is taken.
+    pub fn first_mark(&self) -> Option<u8> {
+        self.with_book(|book| {
+            book.settle();
+            book.oldest()
+                .filter(|record| matches!(record.state, State::Published { .. }))
+                .map(|record| record.mark)
+        })
+    }
+
     /// Publish the first `len` bytes of `reservation`: [`Self::publish`] from its first byte.
     pub fn commit(&self, reservation: Reservation, len: usize) -> usize {
         self.publish(reservation, 0, len)
@@ -436,6 +460,19 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
     /// reservation go, as [`Self::abort`] does, and so does a reservation this ring does not hold.
     /// Never refused.
     pub fn publish(&self, reservation: Reservation, from: usize, end: usize) -> usize {
+        self.publish_marked(reservation, from, end, 0)
+    }
+
+    /// [`Self::publish`], the record marked with `mark` for its reader ([`Self::first_mark`]): a
+    /// link that writes each record to a wire of its own picking (a QUIC stream per priority)
+    /// marks which.
+    pub fn publish_marked(
+        &self,
+        reservation: Reservation,
+        from: usize,
+        end: usize,
+        mark: u8,
+    ) -> usize {
         let end = min(end, reservation.room);
         let from = min(from, end);
         if from == end {
@@ -453,6 +490,7 @@ impl<'a, F: CellFlag> TxRing<'a, F> {
             let newest = book.newest_index() == Some(index);
             if let Some(record) = book.records.get_mut(index) {
                 record.state = State::Published { from, end };
+                record.mark = mark;
                 if newest {
                     record.room = end;
                 }
@@ -726,6 +764,27 @@ mod tests {
         assert!(ring.reserve(16).is_some(), "every byte is back");
         let nothing = Ring::over(&mut [0u8; 4]).reserve(2).expect("room");
         assert_eq!(ring.take_now(nothing, 0, 2, |_| ()), None, "another ring's");
+    }
+
+    /// The oldest record leads, and a record reserved behind it does not until the records before
+    /// it are gone; the first record's mark is read as it was published. Turned red by a record
+    /// that leads with another before it, or a mark lost at the publish.
+    #[test]
+    fn the_oldest_record_leads_and_carries_its_mark() {
+        let mut bytes = [0u8; 16];
+        let ring = Ring::over(&mut bytes);
+        let open = ring.reserve(4).expect("room");
+        let mut next = ring.reserve(4).expect("room");
+        assert!(ring.leads(&open));
+        assert!(!ring.leads(&next), "behind the open record");
+        ring.bytes_mut(&mut next)[..1].copy_from_slice(b"n");
+        ring.abort(open);
+        assert!(ring.leads(&next));
+        assert_eq!(ring.first_mark(), None, "not published yet");
+        ring.publish_marked(next, 0, 1, 5);
+        assert_eq!(ring.first_mark(), Some(5));
+        assert_eq!(next_record(&ring).as_deref(), Some(&b"n"[..]));
+        assert_eq!(ring.first_mark(), None);
     }
 
     /// The reader takes the bytes published, from where the writer sealed the head of its frame to

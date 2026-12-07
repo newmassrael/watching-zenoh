@@ -1530,8 +1530,11 @@ pub trait BoxedLinkDriver {
     }
 
     /// Write `close`, a bare Close of this link, as the link's last write: behind every frame the
-    /// link holds and every batch a send place keeps for it ([`Self::tx_kept_none`]), and never
-    /// lost for want of room, as a link has one Close to write. Upstream's Close leaves behind
+    /// link holds and every batch a send place keeps for it ([`Self::tx_kept_none`]). A link
+    /// whose storage has no room for it once what it holds is written as far as its wire takes it
+    /// writes none: a wire that takes nothing is the unresponsive link upstream writes no Close on
+    /// (`io/zenoh-transport/src/unicast/universal/tx.rs` @
+    /// `// Do not enqueue a Close frame on an unresponsive pipeline:`). Upstream's Close leaves behind
     /// every batch staged before it, the more urgent conduits' too: its transmit pipeline pulls the
     /// most urgent conduit that holds a batch first, and the Close waits in the least urgent
     /// (`io/zenoh-transport/src/common/pipeline.rs` @ `while let Some(prio) = self.status.get_pending() {`).
