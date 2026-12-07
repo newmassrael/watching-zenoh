@@ -164,6 +164,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-c/src/session/coop_engine.rs` | S8 | |
 | `crates/wz-capi-c/src/session/coop_engine/session_admin.rs` | S8 | |
 | `crates/wz-capi-c/src/session/coop_engine/tests/blocked_callback.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-capi-c/src/session/coop_engine/tests/one_transport.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-capi-c/src/session/quiet_peer.rs` | excluded: test | The quiet session the doors' unit tests declare on, reached only by `#[cfg(all(test, feature = "peer"))] mod quiet_peer` (`session.rs:63`). |
 | `crates/wz-capi-c/src/session/tokio_engine.rs` | S8 | |
 | `crates/wz-capi-c/src/shm.rs` | S8 | |
@@ -1808,6 +1809,10 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/session/coop_engine.rs` | S6 | |
 | `crates/wz-zenoh/src/api/session/coop_engine/group.rs` | S6 | |
 | `crates/wz-zenoh/src/api/session/coop_engine/links.rs` | S6 | |
+| `crates/wz-zenoh/src/api/session/coop_engine/tests/auth.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-zenoh/src/api/session/coop_engine/tests/compression.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-zenoh/src/api/session/coop_engine/tests/gossip.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-zenoh/src/api/session/coop_engine/tests/links.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/port_glue.rs` | S6 | |
 | `crates/wz-zenoh/src/api/session/publication_stamps.rs` | excluded: test | The timestamp tests both engines' session tests share; reached only by `mod publication_stamps` under `all(test, wz_engine)` (`session.rs`). |
 | `crates/wz-zenoh/src/api/session/query_glue.rs` | S6 | |
