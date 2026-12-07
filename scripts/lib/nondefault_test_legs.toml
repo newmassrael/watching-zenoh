@@ -6238,6 +6238,17 @@
 "zenoh-config:*:3f76efba" = "zenoh-config|hook||"
 "zenoh-config:*:3f76efba unstable" = ""
 
+# ── zenoh-ext, the ecosystem crate of the family ──
+#
+# `unstable` is upstream's arm of everything the crate carries beside the serialization: the
+# advanced publisher and subscriber and what they are configured by, hosted on the session's
+# engine. Their unit tests and the integration targets over two loopback sessions are all behind
+# it, so no default-feature build runs one. Each target takes about a second, so the leg is
+# `hook`, and its filter is empty: a test added to the crate under the feature is covered
+# without touching this row.
+"zenoh-ext:*:3f76efba" = "zenoh-ext|hook||"
+"zenoh-ext:*:3f76efba unstable" = ""
+
 # ── R3506 — zenoh-keyexpr, the family crate that carries upstream's feature names ──
 #
 # `internal` gates the doc-hidden items zenoh's own crates use (`chunks`, `is_wild`) and
@@ -6352,6 +6363,13 @@
 "zenoh:api::scouting::tests:::393d45d5 transport_tcp" = ""
 "zenoh:api::scouting::tests:::393d45d5 transport_udp" = ""
 "zenoh:api::scouting::tests:::393d45d5 unstable" = ""
+
+# What a session lends `zenoh-ext` (`advanced-host`, wz's own addition, which `WZ_EXTENSION` in
+# `feature_public_surface_census.py` holds to this table): a closed session refused, a peer and
+# a node lending their engine, the clock stamping as the configuration says, and the readings of
+# the crate's QoS in the engine's. The filter is the module, so a test added there is run.
+"zenoh:api::session::advanced_host:::949961f5" = "zenoh|hook|api::session::advanced_host::|"
+"zenoh:api::session::advanced_host:::949961f5 advanced-host" = ""
 
 # The crate's sessions on the cooperative engine (`engine-coop`), which a build that also names
 # `engine-tokio` does not run, so the leg builds without the default features: the open, the

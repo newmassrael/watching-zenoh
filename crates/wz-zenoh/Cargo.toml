@@ -219,6 +219,22 @@ transport_quic = ["wz-capi-core?/transport_quic", "wz-capi-coop?/quic", "wz-open
 transport_unixsock-stream = ["wz-runtime-posix?/unixsock-stream"]
 transport_vsock = ["wz-runtime-posix?/vsock"]
 internal =["zenoh-config/internal", "zenoh-keyexpr/internal", "zenoh-protocol/internal"]
+# What the ecosystem crate `zenoh-ext` hosts its advanced entities through
+# (`internal::advanced_host`): the engine a session runs on, held as the hosts of `wz-ext-pubsub`
+# hold an engine, and the node clock its publications are stamped with. On the engine the build
+# takes it turns on what the zenoh-c ABI's `advanced` turns on for it: the engine's advanced plane,
+# its requesting end and, on the cooperative engine, its periodic jobs. A door of an engine, so a
+# build that has no engine refuses it (`build.rs`).
+advanced-host = [
+    "internal",
+    "unstable",
+    "dep:wz-node-time",
+    "wz-capi-core?/advanced",
+    "wz-capi-core?/query",
+    "wz-capi-coop?/advanced",
+    "wz-capi-coop?/query",
+    "wz-capi-coop?/ticker",
+]
 # Upstream's marker for the plugin interface, which upstream refuses without `unstable` and
 # `internal`: with it the configuration's notifier can be subscribed to (`Notifier::subscribe`),
 # and a plugin an application starts on the node checks each change of its configuration before
@@ -312,6 +328,8 @@ wz-session-core = { path = "../wz-session-core", optional = true, default-featur
 wz-capi-port = { path = "../wz-capi-port", optional = true, features = ["shared-sinks", "key-anchors", "owned-key-rests"] }
 # The cooperative engine and the host it runs over (`engine-coop`).
 wz-capi-coop = { path = "../wz-capi-coop", optional = true }
+# The node clock a hosted publisher stamps by, as `advanced-host` lends it.
+wz-node-time = { path = "../wz-node-time", optional = true, default-features = false }
 # The decoder of wz's storage intents and the storage manager's document each is written as
 # (`plugins`). Neither names a session, so neither closes a cycle back to this crate.
 wz-admin = { path = "../wz-admin", optional = true, default-features = false, features = ["adminspace-config-hotreload"] }
