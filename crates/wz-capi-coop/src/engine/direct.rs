@@ -10168,6 +10168,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             namespace: half.config.link_namespace(),
             #[cfg(feature = "interceptors")]
             traffic_policy: half.config.link_traffic_policy(),
+            program_sender: self.program_sender(),
         };
         let placed = half.transport.place_wire(
             &mut calls,
@@ -10941,12 +10942,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The leg's sends are named by its plan's slot and its ticket, which no other writer
             // holds while this one writes the plan, and which this writer comes back with once
             // it waited for room (`SessionLinkActions::set_chain_sender`). A writer that waits for
-            // no room (`Self::waits_for_no_room`) does not come back, and names none.
+            // no room (`Self::waits_for_no_room`) does not come back, and names none, but for the
+            // program of a session it drives, which comes back with what it was refused after a
+            // step (`Self::program_sender`).
             let reader = self.waits_for_no_room();
-            let sender = if reader {
-                0
-            } else {
-                ((slot.at() as u64).saturating_add(1) << 32) | u64::from(leg.ticket)
+            let sender = match self.program_sender() {
+                Some(program) => program,
+                None if reader => 0,
+                None => ((slot.at() as u64).saturating_add(1) << 32) | u64::from(leg.ticket),
             };
             let named = wire.actions.set_chain_sender(sender);
             let (refused, stopped) = if refused_by_test {

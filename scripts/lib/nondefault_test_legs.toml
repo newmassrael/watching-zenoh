@@ -2637,11 +2637,13 @@
 # Sessions the application drives in the simulated world (`drive_mode::world_tests::`) and the
 # world itself (`sim_world::`), both compiled with `app-transport`, `session-step`,
 # `config-drive` and `connectivity` on the cooperative engine: no row above names the two
-# drive features. One build for the two rows, the lane's: 3 and 1 passed in 20 s each through
-# bx on a 32-core host (2026-12-03).
+# drive features. `config-limits` for the world's sessions opened at bounds a test states, which
+# the default build no longer turns on. One build for the two rows, the lane's: 3 and 1 passed in
+# 20 s each through bx on a 32-core host (2026-12-03).
 "wz-capi-pico:drive_mode::world_tests:::e4da4c78" = "wz-capi-pico|lane|drive_mode::world_tests::|"
 "wz-capi-pico:drive_mode::world_tests:::e4da4c78 app-transport" = ""
 "wz-capi-pico:drive_mode::world_tests:::e4da4c78 config-drive" = ""
+"wz-capi-pico:drive_mode::world_tests:::e4da4c78 config-limits" = ""
 "wz-capi-pico:drive_mode::world_tests:::e4da4c78 connectivity" = ""
 "wz-capi-pico:drive_mode::world_tests:::e4da4c78 session-step" = ""
 "wz-capi-pico:e2e_sender:::9c88c362" = "wz-capi-pico|hook|e2e_sender::|"

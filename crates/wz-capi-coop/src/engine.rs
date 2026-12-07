@@ -9457,6 +9457,9 @@ struct LinkMaking<'a, Rec: 'static, Abi: EngineCallbacks> {
     /// made ([`CoopConfig::traffic_policy`]).
     #[cfg(feature = "interceptors")]
     traffic_policy: Option<&'a SessionTrafficPolicy>,
+    /// The name of every send of a session its program drives (`CoopEngine::program_sender`),
+    /// which each of its links makes its own sends under from its making; `None` in any other.
+    program_sender: Option<u64>,
 }
 
 impl<Rec: 'static, Abi: EngineCallbacks> LinkMaking<'_, Rec, Abi> {
@@ -9481,6 +9484,14 @@ impl<Rec: 'static, Abi: EngineCallbacks> LinkMaking<'_, Rec, Abi> {
         // face's own set is told of the link (the answer to a query its tables cannot resolve, the
         // shared key ids) its maker's caller tells it, in the face's record (`Core::link_tables`).
         actions.keep_no_keyexprs();
+        // A session its program drives is one sender, which drops nothing for room: the link's
+        // own sends (an answer its reads make) are made under the program's name, so a chain the
+        // program comes back for is let go of by them rather than holding them back, and a message
+        // that may be dropped is refused as one that may not be, as every put of it is.
+        if let Some(program) = self.program_sender {
+            actions.set_chain_sender(program);
+            actions.set_drops_for_room(false);
+        }
         // The namespace decorates the link's sends and filters its receive before the link
         // carries anything, as upstream installs it on the session's face at its open.
         #[cfg(feature = "routing-namespace")]
