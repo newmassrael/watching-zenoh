@@ -1246,7 +1246,7 @@ mod stalled_link {
         /// A retried publish on a link with room is taken on its first pass: it pauses for
         /// nothing, succeeds and reaches the peer once. Turned red by a pass counted as no room
         /// where the link took the frame (`LinkLeg::offer_to`), or a retry that pauses after a
-        /// face took it (`RetryPasses::after_pass`).
+        /// pass in which no face lacked room (`RetryPasses::after_pass`).
         #[test]
         fn a_retried_publish_with_room_is_taken_on_its_first_pass() {
             each_seed(|seed| {

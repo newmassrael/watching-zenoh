@@ -16440,13 +16440,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The faces' legs of a put that states the admission retry `retry` (`Self::put_on_faces`),
     /// passed as every engine passes them (`RetryPasses`): the first pass offers `leg` to each
     /// face the take numbered `take` found up, without waiting for room (`LinkLeg::offer_to`,
-    /// `Self::offer_face_legs`). A pass in which a face took it ends the put. One in which none
-    /// did and some had no room waits `delay_ms` with nothing of the session held, has every link
-    /// write what it owes under a take of the session, so a slot its stack has since taken the
-    /// bytes of is free again, and offers the leg to the faces that had no room and to no other,
-    /// up to the retry's further passes. A put that found no room on its last pass ends having
-    /// reached no face, `Ok(0)`, the session open. A face that failed ends the put with its
-    /// failure.
+    /// `Self::offer_face_legs`). A pass in which some face had no room waits `delay_ms` with
+    /// nothing of the session held, has every link write what it owes under a take of the
+    /// session, so a slot its stack has since taken the bytes of is free again, and offers the leg
+    /// to the faces that had no room and to no other, up to the retry's further passes: each face
+    /// apart, as upstream's router sends each face its own push, so a face that took the put is not
+    /// offered it again and does not end the retry of one that had no room. A face that found no
+    /// room on the last pass is not sent the put, `Ok`, the session open. A face that failed ends
+    /// the put with its failure.
     #[cfg(all(feature = "admission-retry", wz_face_places, feature = "listen"))]
     fn retry_on_faces(
         &self,
@@ -16699,14 +16700,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// under the session's lock (`Self::put_leg`), passed as every engine passes them
     /// (`RetryPasses`): each pass holds the session and offers the put's leg to each face it
     /// reaches without waiting for room (`LinkLeg::offer_to`), as [`Self::retry_on_faces`]
-    /// offers it. A pass in which a face took it ends the put. One in which none did and some had
-    /// no room lets go of the session, waits `delay_ms`, has every link write what it owes and
-    /// offers the leg, its key named afresh (`Self::leg_of`), to the faces that had no room and to
-    /// no other, up to the retry's further passes. The groups beside the links are sent the put
-    /// once, on the first pass, and a session whose transport is its group sends it there alone.
-    /// A put that found no room on its last pass ends having reached no face, `Ok(0)`, the session
-    /// open; a face that failed ends the put with its failure. `core` is the hold the put was
-    /// decided under.
+    /// offers it. A pass in which some face had no room lets go of the session, waits
+    /// `delay_ms`, has every link write what it owes and offers the leg, its key named afresh
+    /// (`Self::leg_of`), to the faces that had no room and to no other, up to the retry's further
+    /// passes, each face apart as [`Self::retry_on_faces`] passes them. The groups beside the
+    /// links are sent the put once, on the first pass, and a session whose transport is its group
+    /// sends it there alone. A face that found no room on the last pass is not sent the put, `Ok`,
+    /// the session open; a face that failed ends the put with its failure. `core` is the hold the
+    /// put was decided under.
     #[cfg(all(feature = "admission-retry", feature = "listen", not(wz_face_places)))]
     #[inline(never)]
     fn retry_on_links<'s>(
