@@ -357,7 +357,9 @@ tail. zenoh-pico owes nothing because it writes its one buffer whole under its t
 to that shape are the session's staging buffer as the only send buffer (a third send form beside the lend
 and the heap, over the 113 `transport-tx-lend` and 148 `tx-lend-only` sites of `wz-session-core`), or a
 session that keeps no batch open across calls while its stream owes; either is this step, and neither is a
-change of the links alone. Reducing the owed queue to one tail while the contract stands is unsound.
+change of the links alone. Reducing the owed queue to one tail while the contract stands is unsound. The
+structure taken for it is `link-tx-ring.md`: one transmit ring per transport, reserved before a message is
+accepted, so a commit cannot be refused.
 
 **LK3, the stream carriage's read (no step owns it).** The stream's read is one body of the carriage,
 called by the pump: one read into the face's receive buffer and the length-prefixed batches split there
