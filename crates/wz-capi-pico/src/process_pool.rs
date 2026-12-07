@@ -755,6 +755,17 @@ enum Origin {
 }
 
 impl Origin {
+    /// Whether the memory came zeroed, so the pools are laid over it without writing a slot.
+    fn zeroed(self) -> bool {
+        match self {
+            #[cfg(any(test, feature = "object-pool"))]
+            Origin::Heap(_) => false,
+            Origin::Memory(memory, _) => memory.reserves_zeroed(),
+            #[cfg(any(test, feature = "object-pool-region"))]
+            Origin::Program => false,
+        }
+    }
+
     /// Let go of the memory at `base` as its origin says.
     ///
     /// # Safety
@@ -799,7 +810,7 @@ pub(crate) struct ClassReport {
 /// Every pool, laid out over one memory as one table of chunks, a class for each pool: the kinds'
 /// first, then the pools of payload blocks, each pool's slots after the one before. The memory is
 /// the slots and nothing else ([`ChunkTable::span`]): a free slot links the next free one
-/// through its first bytes, and a slot never handed out is never written.
+/// through its first bytes, written when the pools are laid over memory not said zero.
 pub(crate) struct Pools {
     base: NonNull<u8>,
     origin: Origin,
@@ -827,24 +838,33 @@ impl Pools {
         }
     }
 
-    /// Lay `plan` out over the pools' memory, every slot free and none of them written: the
-    /// table of its classes ([`Plan::classes`]). A plan no table is laid by leaves the pools of no
-    /// slot; a checked plan ([`Plan::bytes`]) is always laid.
+    /// Lay `plan` out over the pools' memory as the table of its classes ([`Plan::classes`]),
+    /// every slot free: none of them written over memory its origin says is zero, one link in each
+    /// over any other. A plan no table is laid by leaves the pools of no slot; a checked plan
+    /// ([`Plan::bytes`]) is always laid.
     ///
     /// # Safety
     /// The pools are [`Self::unlaid`] and hold no object. Before a slot is taken their `base` is
     /// aligned to `SLOT_ALIGN`, the plan's bytes from it are writable and used by nothing else
     /// while the pools live, and their `origin` says where they came from.
     unsafe fn lay(&mut self, plan: &Plan) {
-        // SAFETY: the caller's: the plan's bytes from `base` are the pools' alone.
-        let laid = unsafe { self.table.lay(self.base, &plan.classes()) };
+        let classes = plan.classes();
+        // SAFETY: the caller's: the plan's bytes from `base` are the pools' alone, and zero where
+        // their origin says so.
+        let laid = unsafe {
+            if self.origin.zeroed() {
+                self.table.lay(self.base, &classes)
+            } else {
+                self.table.lay_dirty(self.base, &classes)
+            }
+        };
         debug_assert!(
             laid || plan.bytes().is_err(),
             "a checked plan is always laid"
         );
     }
 
-    /// Lay `plan` out over the memory at `base`, every slot free and none of them written.
+    /// Lay `plan` out over the memory at `base`, every slot free ([`Self::lay`]).
     ///
     /// # Safety
     /// As [`Self::lay`], for `base` and `origin`.
@@ -2187,10 +2207,11 @@ mod tests {
         assert_eq!(pools.report(count_of(48)).in_use, 1);
     }
 
-    /// Laying the pools writes nothing into their slots; a pool hands out its untouched slots lowest
-    /// first, a slot given back before any untouched one, and refuses, counted, once all are held.
+    /// Laying the pools over memory not said zero writes the link of each slot and nothing else; a
+    /// pool hands out its slots lowest first, a slot given back before any untouched one, and
+    /// refuses, counted, once all are held.
     #[test]
-    fn a_pool_hands_out_untouched_slots_in_order_and_lays_none() {
+    fn a_pool_hands_out_untouched_slots_in_order_and_lays_one_link_in_each() {
         let mut memory = Memory([0xA5; 512]);
         let plan = plan_of(&[(Kind::Config, 3, 16)]);
         let bytes = plan.bytes().expect("small");
@@ -2199,10 +2220,10 @@ mod tests {
         let mut pools = unsafe { Pools::over(base, &plan, Origin::Program) };
         // SAFETY: the pools' memory, read through the pointer they were laid over.
         let laid = unsafe { core::slice::from_raw_parts(base.as_ptr(), bytes) };
-        assert!(
-            laid.iter().all(|&byte| byte == 0xA5),
-            "laying the pools writes into no slot"
-        );
+        for (at, &byte) in laid.iter().enumerate() {
+            let link = at % 16 < wz_session_core::chunks::LINK_BYTES;
+            assert_eq!(byte == 0, link, "byte {at}: a slot's link and nothing else");
+        }
         let slot = |index: usize| {
             // SAFETY: the slots lie within the memory.
             NonNull::new(unsafe { base.as_ptr().add(index * 16) }).expect("in the array")
@@ -2338,9 +2359,12 @@ mod tests {
     #[test]
     fn the_region_is_laid_where_it_is_held_whole_and_once() {
         let plan = first_plan().expect("the test binary's counts make pools");
-        // Aligned to a slot and never read: laying a table writes nothing into its memory.
-        let mut aside = Pools::unlaid(NonNull::<u128>::dangling().cast(), Origin::Program);
-        // SAFETY: laid out for its table alone; nothing is taken from it.
+        // Memory of the program's, aligned to a slot: the pools lay a link in each of its slots.
+        let bytes = plan.bytes().expect("a checked plan");
+        let mut memory = alloc::vec![0u128; bytes.div_ceil(16)];
+        let at = NonNull::new(memory.as_mut_ptr()).expect("a vector").cast();
+        let mut aside = Pools::unlaid(at, Origin::Program);
+        // SAFETY: the memory holds the plan's bytes and is used by nothing else while it lives.
         unsafe { aside.lay(plan) };
         let mut reserved = Reserved::NONE;
         let pools = reserved.region().expect("the test's heap has the memory");
