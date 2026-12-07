@@ -7992,6 +7992,11 @@ layer_c1ae_cargo_test_compression() {
 #      and the wz-runtime-tokio multicast_glue lib e2e under transport-multicast,
 #      plus the ON-path and OFF-path (session-multicast WITHOUT routing-namespace)
 #      clippy gates proving the seam composes and the off path is dead-code clean.
+#   7. the cooperative engine (docs/design/tokio-engine-exit.md, A3 and T5): a session of
+#      `wz-capi-coop` under a namespace declares, puts, asks and answers under it and reads
+#      its keys bare (`tests::namespace`), and a router node's namespace is its own session's
+#      face alone, what it routes between two faces keeping the keys they named
+#      (`tests::router_role::routed_namespace`).
 layer_c1ax_cargo_test_routing_namespace() {
     # R2220 — 19 -> 22. The three are the per-message-type diff this atom's
     # residual asked for and never had: the sourced `UndeclareQueryable`'s
@@ -8110,6 +8115,10 @@ layer_c1ax_cargo_test_routing_namespace() {
     # 7 -> 8, step 3c's group queue snapshot test, printed on a build host.
     _runci_guarded_test "C1AX sessions_run group 8" 8 \
         cargo test -p wz-ap-demo --features transport-multicast --bin wz-ap-demo sessions_run --quiet || return 1
+    _runci_guarded_test "C1AX coop namespace 6" 6 \
+        cargo test -p wz-capi-coop --features routing-namespace,liveliness,query,queryable --lib tests::namespace:: --quiet || return 1
+    _runci_guarded_test "C1AX coop routed namespace 2" 2 \
+        cargo test -p wz-capi-coop --features router,routing-namespace,query,queryable --lib tests::router_role::routed_namespace:: --quiet || return 1
     (cd crates \
         && cargo clippy -p wz-session-core --features routing-namespace,session-unicast,codec-push,codec-request,codec-response,codec-response-final,codec-declare,reassembly --all-targets --quiet -- -D warnings \
         && cargo clippy -p wz-session-core --no-default-features --features routing-namespace,session-unicast,codec-push --quiet -- -D warnings \
@@ -11264,6 +11273,12 @@ layer_c1aw_cargo_test_ext_pubsub_group_membership() {
 # hazard, the exact reason that job exists), so both quic + datagram bind-pins and
 # C1w's mesh accept units are now continuously enforced, not decorative (the unixpipe
 # mesh unit lives in the still-local-only C1al, out of y409 scope).
+#
+# The cooperative router (docs/design/tokio-engine-exit.md, A3 and T5) carries the lane's
+# subject on its own engine: a router node of `wz-capi-coop` holds two clients as faces off one
+# listener and routes a put between them, over each link the host family carries
+# (`tests::router_links`). tcp and a unixsock path are the family's own; udp, streamed quic and
+# quic datagrams are named, each a feature off by default there.
 layer_c1w_cargo_test_routing_accept() {
     (cd crates && cargo test -p wz-runtime-tokio --features routing-accept --lib accept_loop --quiet) \
         || return 1
@@ -11279,6 +11294,10 @@ layer_c1w_cargo_test_routing_accept() {
         || return 1
     _runci_guarded_test C1w 1 cargo test -p wz-runtime-tokio --features routing-accept,transport-link-quic-datagram --lib boundlistener_quic_datagram_is_mesh_capable --quiet \
         || return 1
+    _runci_guarded_test "C1w coop router links 2" 2 \
+        cargo test -p wz-capi-coop --features router --lib tests::router_links:: --quiet || return 1
+    _runci_guarded_test "C1w coop router opt-in links 5" 5 \
+        cargo test -p wz-capi-coop --features router,udp-listen,quic-datagram --lib tests::router_links:: --quiet || return 1
     (cd crates \
         && cargo clippy -p wz-runtime-tokio --all-targets --features routing-accept --quiet -- -D warnings \
         && cargo clippy -p wz-runtime-tokio --all-targets --features routing-accept,transport-link-unixsock --quiet -- -D warnings \
