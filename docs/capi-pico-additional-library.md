@@ -125,3 +125,159 @@ state, allocator and runtime.
 - **A program sees one library.** The Windows package's test compiles every example and the check
   program against each form's package and runs them; the check program asks
   `zext_additional_interface` of the pair it links.
+
+## The additional library without `std` (design, 2026-12-07)
+
+The paragraph above that ends "no release carries it" is what is built today. This section is the
+form the second library moves to, decided 2026-12-07: `zext_pico` is built without `std`, as the
+core is, so the split form is held to the same no-heap contract (`docs/upstream-parity.md`, D12)
+and the same imports as the one library, and the reading is not narrowed to the core.
+
+### What was read
+
+The package's no-heap reading (`scripts/lib/pico_windows_package.py` `no_heap_reading`) holds every
+library of a package to imports its counter can stand in front of, and refuses the split form on
+both widths: `zext_pico.dll imports GetProcAddress of kernel32.dll`. The import table and the
+symbols of a stored split package (x64, release build, the package of 2026-12-02, where the library
+was still named `wz_capi_pico_ext.dll`) say where it comes from:
+
+- all ten calls of `GetProcAddress` and the one of `LoadLibraryA` lie in `std`'s backtrace
+  printer (`std::backtrace_rs::dbghelp::Dbghelp::ensure_open` and `::symbol`, reached from
+  `std::sys::backtrace`'s print), which the default panic hook links: it loads `dbghelp.dll` by
+  name and finds each of its functions at run time;
+- beside them the library imports Visual Studio's C runtime for `std`'s startup
+  (`VCRUNTIME140.dll`, `api-ms-win-crt-runtime-l1-1-0.dll`), which the core's check of its own
+  imports (`library_findings`) refuses in the core and has not been asked of this library.
+
+No door calls either. Both leave with `std`.
+
+### What `std` gives the doors: nothing they name
+
+The files the crate root compiles (the doors, `result.rs`, `ffi/boundary.rs`, `sized*.rs`,
+`option_defaults.rs`, `core_view.rs`) name no `std` path outside their tests and read no
+`feature = "std"`: the doors were written over `alloc`, `wz-host-sync` and the stateless
+libraries when the core lost its `std` form. The crates of the library's graph have no `std`
+feature on either (`cargo tree -p wz-capi-pico-ext` for the MSVC target: the only `std` is this
+crate's own). So the `std` feature of `wz-capi-pico-ext` is a word every door feature and
+`unstable-api` turn on and nothing reads. It is deleted, with its mention in each feature's list,
+and the crate root states what `wz-capi-pico-lib`'s does:
+
+```rust
+#![cfg_attr(panic = "abort", no_std)]
+#[cfg(panic = "abort")]
+wz_cdylib_runtime::c_library_runtime!();
+```
+
+Under a profile that unwinds (the workspace's own check, lint and test builds) the crate links
+`std`, whose allocator and panic handler stand in, for the reason the core's library does: a stable
+toolchain builds no unwinding artifact without it. Every build that ships or is measured does not
+unwind (`capi-nostd`; the debug build of a package is the dev profile with `panic = "abort"`).
+
+### The runtime a library without `std` defines: one crate, `wz-cdylib-runtime`
+
+What a Rust library without `std` must define in its last crate lives today inside the core's
+crate (`wz-capi-pico/src/os/no_std_host.rs`, named by its `c_library_runtime!`). The additional
+library cannot take it from there: it reaches the core through C only, and a dependency on the ABI
+crate would link a second core into it. So that file becomes a crate of its own, beside
+`wz-msvc-runtime`, which is already the same kind of floor:
+
+| Moves to `wz-cdylib-runtime` | Stays in `wz-capi-pico` |
+|---|---|
+| the global allocator's type over the host's heap (`CHeap` over `malloc` on a POSIX host, `ProcessHeap` over `HeapAlloc` on Windows) | the heap a program is handed (`z_malloc`, `z_realloc`, `z_free`: `os/unix.rs`, `os/windows.rs`) |
+| `abort` and the panic's report (`panicked`, `PanicReport`, the write to standard error and to a debugger) | every other part of the host layer (clocks, locks, tasks, sockets) |
+| the naming of the C library for a POSIX link (`#[link(name = "c")]`, `pthread`) | |
+| the loading of `wz-msvc-runtime` on an MSVC target in a build that does not unwind | |
+| `c_library_runtime!` (the allocator static, the panic handler, the personality routine and the local `_Unwind_Resume` of a POSIX host) | a macro of the same name that forwards to it, and is empty where it is empty today (no `os-host`, or `host-std`) |
+| the tests of the heap and of the report | |
+
+The crate depends on `core`, `libc` on a POSIX host, `windows-sys` on Windows and
+`wz-msvc-runtime` on an MSVC target, and on no crate of the stack. Its features are
+`panic-report-formatted` (the report with its message; the core's feature of that name turns it
+on) and `host-std` (a host build that links `std`: the C runtime is `std`'s, so
+`wz-msvc-runtime` is not loaded beside it; the core's `host-std` turns it on). `wz-capi-pico`
+depends on it under `os-host` and keeps the path its last crates already name:
+`abi::c_library_runtime!()` in `wz-capi-pico-lib` and in a pinning repository's own library crate
+compiles unchanged, and neither names the new crate. `wz-capi-pico-ext` depends on it directly.
+
+### The link of the additional library
+
+`wz-capi-pico-ext/build.rs` gains what the core's library has for an MSVC target linked by the
+toolchain's own linker (`wz_cdylib_build::emit_link_without_sdk`): the import libraries of the
+system libraries a crate of its graph names by `#[link]` (`getrandom` 0.2 is in this graph too,
+so the same two, `PICO_NAMED_SYSTEM_LIBRARIES`) and `/NODEFAULTLIB`. The DLL's entry, the memory
+functions, the stack probe and the frame handler are `wz-msvc-runtime`'s, linked into each DLL as
+labels neither exports. The library then builds where no Visual Studio is installed, as the core
+does, and `crates/.cargo/capi-nostd.toml` loses its sentence about a crate with `std`.
+
+On Linux `scripts/pico-additional-forms.sh` builds the doors' library with the profile and
+configuration it builds the core with (it builds it with the dev profile today).
+
+### Allocator and panic between the two libraries
+
+The hourglass is unchanged; what each side of it holds is now stated without `std`.
+
+- **Allocator.** Each library's last crate expands the macro, so each has its own
+  `#[global_allocator]` static, of one type, over the host's one heap (the process heap on
+  Windows, the C library's on a POSIX host). Rule 2 above stays the contract and is not relaxed
+  because the heap is shared: a block is released by the library that took it, with the layout it
+  was taken with, since a block past the heap's own alignment keeps the address the heap gave in
+  the word before it and only its taker knows the layout. On Windows the additional library
+  imports `GetProcessHeap`, `HeapAlloc`, `HeapReAlloc` and `HeapFree` and no other allocator,
+  each a slot the no-heap program counts.
+- **Panic.** Each library defines its own panic handler, as a Rust library without `std` must,
+  and exports none. No panic crosses the boundary in either direction: both libraries abort where
+  the panic is raised (`crate::ffi` is a plain call in both). A door's panic writes the report of
+  the additional library's handler (the place, to standard error and on Windows to a debugger) and
+  ends the process with the same fast-fail the core ends it with. The latch that keeps one report
+  whole is each library's own, so two libraries that panic at once may each write a line before the
+  first abort ends the process.
+- **POSIX names.** Each shared object defines `rust_eh_personality`, which a `cdylib` exports as
+  any `#[no_mangle]` item (`capability_cost_gate.py` allows it in the core), and a local
+  `_Unwind_Resume`. Whichever definition the loader binds, it aborts, and nothing unwinds to
+  reach it.
+- **MSVC names.** Each DLL carries its own copy of `wz-msvc-runtime`: its own entry, its own
+  security cookie. None is an export, so neither library sees the other's.
+
+Item 3 of "What crosses between the two" then reads: each library defines its own allocator and
+panic handler and links no `std` in the build that ships.
+
+### What the package and the gates hold after it
+
+- `pico_windows_package.py`: `library_findings` (system DLLs alone imported, no name of the C
+  runtime exported) is asked of every library of a package; the additional library may import the
+  package's core beside `SYSTEM_IMPORTS`. The no-heap reading already reads every library and is
+  not changed.
+- `pico-additional-forms.sh` and the wire comparison of the two forms are unchanged in what they
+  compare.
+- `layer_direction_gate.py`: the doors name no new crate; the runtime is named by the crate root
+  alone.
+
+### What the one library keeps, and what moves in it
+
+Its exports, its C ABI and its behaviour are unchanged: the same code is compiled from another
+crate. What does move is the Rust path of that code (`wz_capi_pico::os::no_std_host::...` becomes
+`wz_cdylib_runtime::...`), and the records that name that path or that file move with it in the
+same commit:
+
+- `crates/wz-capi-pico/link/run-text.ld`, three lines (the heap's `alloc`, `dealloc` and
+  `alloc_zeroed`);
+- `deploy/inline_copies.json`, the rows keyed `wz_capi_pico::os::no_std_host::alloc` and
+  `::dealloc`;
+- `deploy/size_ledger.json`: the new crate is the driver's, as `wz_capi_pico::os` is, and the
+  system job's pattern names it;
+- the Platform workflow's heap step (`cargo test -p wz-capi-pico --lib os::no_std_host::`), which
+  becomes the new crate's tests;
+- the leg of the non-default tests that runs the formatted report's tests
+  (`scripts/lib/nondefault_test_legs.toml`), which becomes the new crate's, the core's feature
+  being a forward to it (`nondefault_feature_legs_gate.py`);
+- the logic census (`docs/zenoh-logic-as-sce-kinds/`): the crate's row, the file's row and the
+  citation of S7's row of the host library without `std`;
+- the lock file of every workspace that locks `wz-capi-pico`.
+
+### Order
+
+1. `wz-cdylib-runtime`: the file moved, the core forwarding to it, the three records renamed. The
+   one library is the same build under another path.
+2. `wz-capi-pico-ext` without `std`: its features, crate root and build script.
+3. The package's check of every library's imports, the forms script, the configuration's comment,
+   and this document's statements of the second form.
