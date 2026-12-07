@@ -9582,7 +9582,7 @@ mod tests {
     fn a_dial_whose_roots_file_is_not_there_is_refused_alone() {
         use crate::abi::z_moved_session_t;
 
-        let (cert, key) = wz_runtime_tokio_test_support::localhost_cert_key_pem();
+        let (cert, key) = wz_host_test_support::localhost_cert_key_pem();
         let (cert, key) = (file_of(&cert), file_of(&key));
         let gone = tempfile::tempdir().expect("a temp dir");
         let no_roots = format!(
@@ -9592,7 +9592,7 @@ mod tests {
                 .to_str()
                 .expect("a UTF-8 path")
         );
-        let port = wz_runtime_tokio_test_support::free_port();
+        let port = wz_host_test_support::free_port();
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
             let (code, mut peer) = tls_listener(port, &cert, &key);
@@ -9635,9 +9635,9 @@ mod tests {
     fn a_tls_listener_whose_key_file_is_not_there_refuses_the_open_as_a_port() {
         use crate::abi::z_moved_session_t;
 
-        let (cert, key) = wz_runtime_tokio_test_support::localhost_cert_key_pem();
+        let (cert, key) = wz_host_test_support::localhost_cert_key_pem();
         let (cert, key) = (file_of(&cert), file_of(&key));
-        let port = wz_runtime_tokio_test_support::free_port();
+        let port = wz_host_test_support::free_port();
         // SAFETY: the handle is a local of the test's, dropped by move.
         unsafe {
             let (code, mut whole) = tls_listener(port, &cert, &key);
