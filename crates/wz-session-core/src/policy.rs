@@ -674,6 +674,12 @@ mod tests {
             build
                 .select_link_admission(own_or_build(original, LinkAdmission::STATED))
                 .expect("inside the domain");
+            build
+                .select_querier_matching_includes(own_or_build(
+                    original,
+                    QuerierMatchingIncludes::STATED,
+                ))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -696,6 +702,7 @@ mod tests {
                     "listen-in-background",
                     "accept-pending-close",
                     "link-admission",
+                    "querier-matching-includes",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",
