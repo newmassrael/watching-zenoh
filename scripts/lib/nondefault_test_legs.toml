@@ -1047,6 +1047,14 @@
 "wz-capi-coop:open_plan::tests::a_documents_timestamping_is_the_clock_ask:093e9153 open-plan" = ""
 "wz-capi-coop:open_plan::tests::a_documents_timestamping_is_the_clock_ask:093e9153 timestamping" = ""
 
+# A node that states the `govern-multicast` policy on beside a group is refused by the policy's
+# name, which only a build with the router, the reader and group governance reaches.
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:f6958987" = "wz-capi-coop|hook|open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them|"
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:f6958987 access-acl-multicast" = ""
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:f6958987 listen" = ""
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:f6958987 open-plan" = ""
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:f6958987 router" = ""
+
 # A node's plan that states a namespace (`routing-namespace`) or an aggregation of its
 # declarations opens a node that keeps it.
 "wz-capi-coop:open_plan::tests::a_nodes_plan_:f4865bfd" = "wz-capi-coop|hook|open_plan::tests::a_nodes_plan_|"
@@ -1502,6 +1510,23 @@
 "wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 query" = ""
 "wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 queryable" = ""
 "wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 transport-stats" = ""
+
+# A group governed by the session's traffic policy, in both directions, with the rate, overwrite
+# and query kinds the rules judge on it.
+"wz-capi-coop:tests::group_rules:::03196a4a" = "wz-capi-coop|hook|tests::group_rules::|"
+"wz-capi-coop:tests::group_rules:::03196a4a access-acl-multicast" = ""
+"wz-capi-coop:tests::group_rules:::03196a4a access-downsampling" = ""
+"wz-capi-coop:tests::group_rules:::03196a4a access-qos-overwrite" = ""
+"wz-capi-coop:tests::group_rules:::03196a4a app-transport" = ""
+"wz-capi-coop:tests::group_rules:::03196a4a query" = ""
+"wz-capi-coop:tests::group_rules:::03196a4a queryable" = ""
+
+# A group beside a traffic policy in a build that cannot govern it: the policy leaves it alone
+# and the open says so.
+"wz-capi-coop:tests::group_rules:::7c4a9734" = "wz-capi-coop|hook|tests::group_rules::|"
+"wz-capi-coop:tests::group_rules:::7c4a9734 app-transport" = ""
+"wz-capi-coop:tests::group_rules:::7c4a9734 group" = ""
+"wz-capi-coop:tests::group_rules:::7c4a9734 interceptors" = ""
 
 # Two sessions over the host's QUIC connections (`tests::host_quic`): over a link of datagrams
 # alone (`quic-datagram`, `rel=0`) puts cross both ways, one in fragments, and over the
