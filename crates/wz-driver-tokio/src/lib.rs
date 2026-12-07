@@ -8,8 +8,10 @@
 //! the session with no wait and names the handles its read would wait on next, waits until one of
 //! them is ready by the reactor's readiness ([`AsyncFd`]) or the turn's bound has passed, and turns
 //! again, until a turn says the run is over. [`lease_turns`] sends the keep-alives of a session that
-//! sends them beside its read, each turn at the time the last named. Neither holds a rule of the
-//! protocol nor wakes a future of the API's: the session core's wakers do.
+//! sends them beside its read, each turn at the time the last named. [`owner_turns`] turns an owner
+//! of faces of the engine's read team ([`DrivenOwner`]) the same way, waiting on its readiness set
+//! ([`DriveHandle::Set`]). None holds a rule of the protocol nor wakes a future of the API's: the
+//! session core's wakers do.
 //!
 //! The run is ended ([`DrivenSession::end`]) once, whether the read ran to its end or its future
 //! was dropped, polled or not, since a stop or a close of the session waits for that end.
@@ -30,7 +32,7 @@ use std::time::Duration;
 
 use tokio::io::unix::AsyncFd;
 use tokio::io::Interest;
-use wz_capi_port::{DriveHandle, DrivenRun, DrivenSession, DrivenTurn};
+use wz_capi_port::{DriveHandle, DrivenOwner, DrivenRun, DrivenSession, DrivenTurn};
 
 /// The milliseconds a wait beside a handle the reactor cannot wait on is bounded at, after which
 /// the driver turns and looks again: the engine's own bound of a wait beside one.
@@ -55,6 +57,23 @@ pub fn lease_turns<S: DrivenSession>(session: S) -> impl Future<Output = ()> + S
     async move {
         while let Some(next_ms) = session.lease_turn() {
             tokio::time::sleep(Duration::from_millis(next_ms.max(1))).await;
+        }
+    }
+}
+
+/// The turns of `owner`, an owner of faces of the engine's read team, until a turn says it
+/// ended: each turn, then a wait on what it named for at most its bound, as upstream's receive task
+/// of a link awaits its link on a worker of the receive runtime. The owner is dropped when the
+/// future completes or is dropped, which gives back whatever faces it still holds.
+pub fn owner_turns(mut owner: Box<dyn DrivenOwner>) -> impl Future<Output = ()> + Send + 'static {
+    async move {
+        let mut waits = Vec::new();
+        while let DrivenTurn::Wait { ms } = owner.turn(&mut waits) {
+            if ms == 0 {
+                tokio::task::yield_now().await;
+            } else {
+                wait_any(&waits, ms).await;
+            }
         }
     }
 }
@@ -108,7 +127,8 @@ fn asked_of(waits: &[DriveHandle], ms: u32) -> (Vec<(RawFd, Interest)>, u32) {
                 handle,
                 room: false,
             }
-            | DriveHandle::Wake { handle } => (handle, Interest::READABLE),
+            | DriveHandle::Wake { handle }
+            | DriveHandle::Set { handle } => (handle, Interest::READABLE),
             DriveHandle::Socket { handle, room: true } => {
                 (handle, Interest::READABLE.add(Interest::WRITABLE))
             }
@@ -419,5 +439,81 @@ mod tests {
                 .expect("STALL: the keep-alives' turns did not end");
         });
         assert_eq!(fake.0.lease_calls.load(Ordering::SeqCst), 4);
+    }
+
+    /// An owner that names its set until the test wrote to it, then says it ended; what it saw is
+    /// shared with the test, and its drop is counted.
+    struct Owner {
+        set: usize,
+        written: Arc<AtomicBool>,
+        turns: Arc<AtomicUsize>,
+        dropped: Arc<AtomicUsize>,
+    }
+
+    impl DrivenOwner for Owner {
+        fn turn(&mut self, waits: &mut Vec<DriveHandle>) -> DrivenTurn {
+            waits.clear();
+            self.turns.fetch_add(1, Ordering::SeqCst);
+            if self.written.load(Ordering::SeqCst) {
+                return DrivenTurn::Stopped;
+            }
+            waits.push(DriveHandle::Set { handle: self.set });
+            DrivenTurn::Wait { ms: LONG_MS }
+        }
+    }
+
+    impl Drop for Owner {
+        fn drop(&mut self) {
+            self.dropped.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// An owner's wait on its set ends once the set holds input, long before its bound, and its
+    /// turns end at the first that says it ended, the owner dropped once; one dropped before its
+    /// first poll is dropped once as well. CONTROL: one turn with nothing written. Turned red by a
+    /// set left out of what a wait registers (`asked_of`), or an owner kept past its end.
+    #[test]
+    fn an_owners_turns_wait_on_its_set_and_end_when_it_ends() {
+        let (mine, mut peer) = UnixStream::pair().expect("a pair");
+        let (written, turns, dropped) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let owner = Owner {
+            set: handle(&mine),
+            written: written.clone(),
+            turns: turns.clone(),
+            dropped: dropped.clone(),
+        };
+        on_tokio(async {
+            let turning = tokio::spawn(owner_turns(Box::new(owner)));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(
+                turns.load(Ordering::SeqCst),
+                1,
+                "CONTROL: a turn with nothing ready"
+            );
+            written.store(true, Ordering::SeqCst);
+            peer.write_all(b"x").expect("a write on the pair");
+            tokio::time::timeout(STALL, turning)
+                .await
+                .expect("STALL: the write did not end the owner's wait")
+                .expect("the owner's turns ran to their end");
+        });
+        assert_eq!(turns.load(Ordering::SeqCst), 2);
+        assert_eq!(dropped.load(Ordering::SeqCst), 1, "the owner dropped once");
+        let unpolled = Owner {
+            set: handle(&mine),
+            written: Arc::new(AtomicBool::new(false)),
+            turns: Arc::new(AtomicUsize::new(0)),
+            dropped: dropped.clone(),
+        };
+        drop(owner_turns(Box::new(unpolled)));
+        assert_eq!(
+            dropped.load(Ordering::SeqCst),
+            2,
+            "dropped before its first poll"
+        );
     }
 }

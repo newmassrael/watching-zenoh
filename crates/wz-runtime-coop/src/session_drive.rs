@@ -570,6 +570,16 @@ pub trait ReadySet: Send + Sync {
     /// found is taken and answers no key; a wait that failed answers none, and the owner's step
     /// reads each of its links as after a bound.
     fn wait(&self, keys: &mut [usize], timeout_ms: u32) -> usize;
+
+    /// The set itself as a handle the host's readiness waits on, by the stack's number for it
+    /// (an `epoll` or a `kqueue` descriptor): ready while a link it holds is ready or its wake
+    /// was made, so a driver of an executor waits on it in the owner's place and the owner's next
+    /// [`Self::wait`], bounded at nothing, takes what it found. `None` for a set no readiness of
+    /// the host names, whose owner is looked at again after a millisecond; the provided form has
+    /// none.
+    fn handle(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// The waits of a stack whose links name nothing to wait on: each of them waits in its own loop,

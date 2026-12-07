@@ -6401,9 +6401,16 @@ enum ReadTask {
     /// Made by a driver of the program's executor, turn by turn ([`CoopEngine::arm_driven_reader`]),
     /// in the run current when it was armed: a stop waits until the driver ends it. `on` is the
     /// thread a turn runs on while one runs, so a stop or a close from a callback of the turn is
-    /// told it was made from the read task, as one from the library's thread is.
+    /// told it was made from the read task, as one from the library's thread is. `pooled`: its
+    /// faces go to the process's owners as the library's read task's do
+    /// ([`CoopEngine::arm_driven_team`]); a driver of the program's reads them alone.
     #[cfg(feature = "driven-reader")]
-    Driven { run: usize, on: Option<ThreadId> },
+    Driven {
+        run: usize,
+        on: Option<ThreadId>,
+        #[cfg(wz_owners)]
+        pooled: bool,
+    },
 }
 
 #[cfg(feature = "threads")]
@@ -6427,6 +6434,19 @@ impl ReadTask {
             Self::Armed { .. } | Self::Running { .. } => false,
             #[cfg(feature = "driven-reader")]
             Self::Driven { .. } => false,
+        }
+    }
+
+    /// Whether the seat gives the faces it reads to the pool's owners in the run `now`: the
+    /// library's read task, and a driven read the library's driver makes in the run current; a read
+    /// on the program's thread, or one its own driver makes, reads its faces alone.
+    #[cfg(wz_owners)]
+    fn gives_faces(&self, now: usize) -> bool {
+        match self {
+            Self::Own { .. } => true,
+            Self::Armed { .. } | Self::Running { .. } => false,
+            #[cfg(feature = "driven-reader")]
+            Self::Driven { run, pooled, .. } => *pooled && *run == now,
         }
     }
 
@@ -6567,9 +6587,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 /// (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`). The owners are the
 /// process's, shared by every session (`owners`), so the count is the process's and not a
 /// session's; owners made already past a narrower count are given no face more.
-#[cfg(wz_owners)]
+/// A build whose read has no owners names nothing.
+#[cfg(feature = "read-team")]
 pub fn name_read_team(owners: Option<core::num::NonZeroUsize>) {
+    #[cfg(wz_owners)]
     owners::PROCESS.name(owners);
+    #[cfg(not(wz_owners))]
+    let _ = owners;
+}
+
+/// Have the process's owners of faces turned by a driver of the program's executor from here on
+/// (`owners`), each owner handed to `start` as it is made ([`wz_capi_port::DrivenOwner`]), and
+/// the pool as wide as `owners` names (`None`: the CPUs, as `name_read_team` leaves it): a
+/// program whose executor runs the receive work names its workers, as upstream's receive runtime
+/// runs every link's receive task on its workers (`commons/zenoh-runtime/src/lib.rs` @
+/// `#[param(worker_threads = 2)]`). The first driver is kept for the process; `false` where one
+/// was installed already, or where this build's read has no owners, which leaves `start` unused.
+#[cfg(feature = "driven-reader")]
+pub fn drive_read_team(
+    owners: Option<core::num::NonZeroUsize>,
+    start: impl Fn(alloc::boxed::Box<dyn wz_capi_port::DrivenOwner>) + Send + Sync + 'static,
+) -> bool {
+    #[cfg(wz_owners)]
+    {
+        owners::PROCESS.name(owners);
+        owners::PROCESS.drive_owners(alloc::boxed::Box::new(start))
+    }
+    #[cfg(not(wz_owners))]
+    {
+        let _ = (owners, start);
+        false
+    }
 }
 
 /// A callback's mark that it is about to wait for what another thread brings
@@ -19661,6 +19709,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             (Some(thread), stopped)
                         }
                         program => {
+                            // A driven read of the library's gives no face past its run.
+                            #[cfg(wz_owners)]
+                            self.owners.set_width(0);
                             *reader = program;
                             (None, stopped)
                         }

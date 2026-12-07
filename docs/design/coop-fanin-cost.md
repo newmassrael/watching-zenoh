@@ -233,12 +233,26 @@ min(faces, CPUs): on a host of 32 CPUs each session made 17, and the host's boun
 once (`NoThread`), which is how the listening tests' leg failed 29 of its tests on such a host.
 With the pool the threads are at most one a session plus the pool's width, whatever the sessions.
 
-- *Width.* min(the CPUs the process may run on, 16): `sched_getaffinity` on a Linux host, the
-  online CPUs on another Unix, the process's affinity mask on Windows; 2, upstream's receive
-  workers (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`), where the host
-  cannot tell. A count the program names replaces it for the process, from the next owner made on
-  (`name_read_team`, moved from the session to the pool, as `ZENOH_RUNTIME` names the
-  process's runtime and not a session's). An image of one thread has no pool.
+- *Width.* min(max(the CPUs the process may run on, 2), 16): `sched_getaffinity` on a Linux
+  host, the online CPUs on another Unix, the process's affinity mask on Windows; the floor of 2 is
+  upstream's receive workers (`commons/zenoh-runtime/src/lib.rs` @
+  `#[param(worker_threads = 2)]`), which upstream runs on a host of one CPU too, so the callbacks
+  of two faces run at once there as upstream's do, and the host's count where it cannot tell. A
+  count the program names replaces it for the process as it is, one among them, from the next
+  owner made on (`name_read_team`, moved from the session to the pool, as `ZENOH_RUNTIME` names
+  the process's runtime and not a session's); `wz-zenoh` names its receive runtime's workers.
+  The floor is the read team's (`read-team`) alone: an image of one thread, an MCU's and the
+  pico preset's among them, has no pool and makes no owner.
+- *Owners driven by an executor.* An owner is its turns and its wait on its set. By default each
+  owner is a thread of the pool's; a program whose executor runs the receive work installs a
+  driver once (`drive_read_team`, `driven-reader`), and each owner made from then on is handed to
+  it (`DrivenOwner`) and turned by its tasks, waiting on its set's descriptor
+  (`DriveHandle::Set`) by the executor's readiness, as upstream's receive tasks run on the workers
+  of its receive runtime. `wz-zenoh` on a POSIX host turns its owners on that runtime, so its
+  callbacks run on its workers. An owner its driver drops before it ended gives its faces back to
+  their seats. A session's read a driver of the library's makes (`arm_driven_team`) gives its
+  faces to the pool as the library's read task does; a read a program's own driver makes
+  (`arm_driven_reader`) reads its faces alone, its driver's contract.
 - *Made as needed.* No owner is made at a start. The seat gives an established face to the pool;
   the pool makes an owner where every owner made holds a face and the width allows one more, and
   gives the face to the owner holding fewest otherwise. An owner that has held no face for one

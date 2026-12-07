@@ -6503,7 +6503,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// holding the fewest faces (`owners`): that owner's set holds the link from here on, and the
     /// owner is woken to take the face. Made under the read task's lock, which a stop moves the run
     /// under, so a face is given in the run the stop takes back. `false` where the stack makes
-    /// no set, the task is not the library's, the session closed, or the pool has no owner for the face: it stays with the
+    /// no set, the read gives no face (`ReadTask::gives_faces`), the session closed, or the pool has no owner for the face: it stays with the
     /// seat.
     #[cfg(wz_owners)]
     fn give_owner(&self, at: usize, on: wz_runtime_coop::session_drive::WaitOn) -> bool {
@@ -6512,12 +6512,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             return false;
         }
         let reader = super::lock(&self.reader);
-        if !matches!(reader.as_ref(), Some(super::ReadTask::Own { .. }))
+        let run = self.reader_run.load(Ordering::Acquire);
+        if !reader.as_ref().is_some_and(|task| task.gives_faces(run))
             || self.closed.load(Ordering::Acquire)
         {
             return false;
         }
-        let run = self.reader_run.load(Ordering::Acquire);
         let given = self.pool().give(
             self.pooled_at(),
             run,
