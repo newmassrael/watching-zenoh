@@ -4036,10 +4036,12 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// same way the one up first is kept; without it each link that went the same way is a face of
     /// its own, as each link zenoh-pico's peer is dialled over is a peer of its own. The face
     /// whose link the rule refuses is held elsewhere as its handshake ends, and when the rule keeps
-    /// the new link the other one is ended, its peer told. A dial role's handshake that ended
-    /// without coming up at a node another face holds stands the face by, and a face that stands
-    /// by dials again once no other face holds the node. Only a table that takes faces besides the
-    /// dial role's has another face to hold a node.
+    /// the new link the other one is ended, its peer told. A handshake that ended without coming
+    /// up at a node another face holds is held elsewhere too, whichever face's it is, and the
+    /// face's life answers by its role: the dial role's stands by, and dials again once no other
+    /// face holds the node; one taken or added beside it goes with its link, so that a face added
+    /// to an endpoint of a node the session holds dials that node no further. Only a table that
+    /// takes faces besides the dial role's has another face to hold a node.
     #[cfg(feature = "listen")]
     #[allow(clippy::too_many_arguments)]
     fn read_node<P: FacePlaces<F, N>>(
@@ -4057,9 +4059,11 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
         }
         let own = faces.face(at).and_then(|face| face.link().wire());
         let node = own.as_ref().and_then(FaceSession::node);
-        if over && role == LinkRole::Dial {
+        if over {
             if let Some(node) = node.filter(|node| self.node_is_held(faces, node.as_slice(), id)) {
-                self.stood_by = Some(node);
+                if role == LinkRole::Dial {
+                    self.stood_by = Some(node);
+                }
                 return LinkInput::HeldElsewhere;
             }
         }
@@ -4186,7 +4190,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// owner that reads each face's link itself and tells its life what it read: `input`, read
     /// off the face at `at`, numbered `id`, in `phase`, `over` once its handshake is over. The
     /// dial role's face stands by for a node another face holds and dials again once none does; a
-    /// taken face's input is as it came.
+    /// face beside it whose handshake is over at such a node is held elsewhere as well, and goes.
     #[cfg(feature = "listen")]
     #[allow(clippy::too_many_arguments)]
     pub fn read_dial_node<P: FacePlaces<F, N>>(
@@ -9335,9 +9339,10 @@ mod tests {
     /// An owner that reads each face's link itself has the node of the dial role's face read as
     /// `read_face` reads it: a handshake over at a node another face holds is held elsewhere, the
     /// face that stands by is told the node is free once no face holds it, and a taken face's
-    /// input is as it came. CONTROL: with no other face the end is read as it came. Turned red by
-    /// a reading that takes the face at the first place for a taken one, or reads a taken face's
-    /// node as the dial role's.
+    /// handshake over at a held node is held elsewhere with no stand-by of the dial role's.
+    /// CONTROL: with no other face the end is read as it came. Turned red by a reading that takes
+    /// the face at the first place for a taken one, or reads a taken face's node as the dial
+    /// role's.
     #[cfg(feature = "listen")]
     #[test]
     fn an_owner_that_reads_its_links_itself_reads_the_dial_roles_node_as_read_face_does() {
@@ -9365,8 +9370,13 @@ mod tests {
         assert!(faces.place_face(1, other).is_ok());
         assert_eq!(
             faces.read_dial_node(&(), 1, 1, handshaking, LinkInput::Ended, true),
-            LinkInput::Ended,
-            "a taken face's input is as it came"
+            LinkInput::HeldElsewhere,
+            "a taken face's handshake over at a held node goes with it"
+        );
+        assert_eq!(
+            faces.read_dial_node(&(), 0, 100, LinkPhase::Held, LinkInput::Tick, false),
+            LinkInput::NodeFree,
+            "the dial role stands by for no node a taken face read"
         );
         assert_eq!(
             faces.read_dial_node(&(), 0, 100, handshaking, LinkInput::Ended, true),
