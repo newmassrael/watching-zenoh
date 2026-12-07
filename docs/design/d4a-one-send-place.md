@@ -228,6 +228,9 @@ Out of scope:
 
 ### 3b2, as agreed with the coordinator
 
+Superseded by LK2-U (`docs/design/link-tx-ring.md`): each link writes from a ring of its own, and
+the pool of spare slots, its limit `TX_POOL_SLOTS`, the places and the reserve slots are gone.
+
 - A listening session's outbound pool is a place for each link, its own slot, and spare slots
   the links borrow: `TX_POOL_SLOTS` of them and no more than the links. So the pool is
   links + min(`TX_POOL_SLOTS`, links). The place is claimed as the link opens (a session with no

@@ -50,6 +50,7 @@ use core::sync::atomic::Ordering;
 ))]
 use sce_forge_runtime::codec::CodecError;
 
+use crate::byte_cells::CellFlag;
 #[cfg(any(
     feature = "codec-push",
     feature = "codec-request",
@@ -437,19 +438,19 @@ impl<B: AsRef<[u8]> + AsMut<[u8]>, W: PlaceWire + ?Sized> BatchLend<W> for OwnBa
 /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
 /// `_Z_RETURN_IF_ERR(_z_link_send_wbuf(ztc->_link, &ztc->_wbuf, NULL));`).
 #[derive(Debug)]
-pub struct RingBatch<'r, 'a, C: WordCell> {
+pub struct RingBatch<'r, 'a, C: CellFlag> {
     ring: &'r TxRing<'a, C>,
     held: Option<Reservation>,
 }
 
-impl<'r, 'a, C: WordCell> RingBatch<'r, 'a, C> {
+impl<'r, 'a, C: CellFlag> RingBatch<'r, 'a, C> {
     /// The batches of a place written over `ring`.
     pub const fn over(ring: &'r TxRing<'a, C>) -> Self {
         Self { ring, held: None }
     }
 }
 
-impl<C: WordCell> BatchBytes for RingBatch<'_, '_, C> {
+impl<C: CellFlag> BatchBytes for RingBatch<'_, '_, C> {
     fn capacity(&self) -> usize {
         self.ring.max_record()
     }
@@ -468,7 +469,7 @@ impl<C: WordCell> BatchBytes for RingBatch<'_, '_, C> {
     }
 }
 
-impl<C: WordCell, W: PlaceWire + ?Sized> BatchLend<W> for RingBatch<'_, '_, C> {
+impl<C: CellFlag, W: PlaceWire + ?Sized> BatchLend<W> for RingBatch<'_, '_, C> {
     /// A reservation of `want` bytes, or none where the ring has no room for them now.
     fn claim(&mut self, _wire: &W, want: usize, _what: BatchFor) -> bool {
         if let Some(stale) = self.held.take() {
@@ -3789,7 +3790,7 @@ mod tests {
     }
 
     /// The records a ring's reader takes, each a batch, in the order they were committed.
-    fn drain(ring: &TxRing<'_, Cell<u64>>) -> Vec<Vec<u8>> {
+    fn drain(ring: &TxRing<'_, Cell<bool>>) -> Vec<Vec<u8>> {
         let mut records = Vec::new();
         while ring.take_record(|batch| {
             records.push(batch.to_vec());
@@ -3806,8 +3807,8 @@ mod tests {
     #[test]
     fn a_push_the_ring_has_no_room_for_is_answered_before_it_is_numbered() {
         let socket = Socket::with_room(8);
-        let mut bytes = [0u8; 24 + 2];
-        let ring = TxRing::<Cell<u64>>::over(&mut bytes);
+        let mut bytes = [0u8; 24];
+        let ring = TxRing::<Cell<bool>>::over(&mut bytes);
         let mut place = SendPlace::new(RingBatch::over(&ring), limits(24), false);
         assert_eq!(
             push(&mut place, &socket, message(true, false), b"a"),
@@ -3839,13 +3840,13 @@ mod tests {
 
     /// A batch a window holds open is the ring's reservation; a frame of another lane commits it
     /// before claiming its own, so the reader takes the batches in the order their frames opened.
-    /// Turned red by a claim of the second lane's batch while the first is held, which the ring
-    /// refuses, or by the first batch committed after the second.
+    /// Turned red by a claim of the second lane's batch while the first is held, which lets the
+    /// first go, or by the first batch committed after the second.
     #[test]
     fn a_frame_of_another_lane_commits_the_open_batch_first() {
         let socket = Socket::with_room(8);
         let mut bytes = [0u8; 128];
-        let ring = TxRing::<Cell<u64>>::over(&mut bytes);
+        let ring = TxRing::<Cell<bool>>::over(&mut bytes);
         let mut place = SendPlace::new(RingBatch::over(&ring), limits(24), false);
         let windowed = PlaceRide {
             in_window: true,

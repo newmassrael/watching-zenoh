@@ -210,21 +210,15 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
     for LinkBody<P, C, X>
 {
     // The copying send over the link's own type (`crate::link_storage::send_copied`), not the
-    // flow's: the slot entries are reached as this type's, and no table of a flow is built for the
-    // send; the answer is checked as the flow's own send would check it. A link the set adds sends
-    // as it sends itself.
+    // flow's: the ring's entries are reached as this type's, and no table of a flow is built for
+    // the send. A link the set adds sends as it sends itself.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
     #[inline(never)]
     fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
         if let LinkBody::Added(link) = self {
             return link.send_blocking(bytes, reliability);
         }
-        let sent = crate::link_storage::send_copied(self, bytes, reliability, Priority::DEFAULT);
-        match self {
-            LinkBody::Datagram(flow) => flow.check_copied(sent),
-            LinkBody::Stream(flow) => flow.copied(sent),
-            LinkBody::Added(_) => sent,
-        }
+        crate::link_storage::send_copied(self, bytes, reliability, Priority::DEFAULT)
     }
 
     #[cfg(not(all(feature = "alloc", not(feature = "session-slot"))))]
@@ -321,9 +315,9 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
         crate::link_storage::offer_copied(self, bytes, reliability, priority)
     }
 
-    // A stream keeps the Close apart to write it last, behind the rest of a frame it is writing;
-    // a datagram socket takes each datagram whole and at once, whatever its band, so its Close is
-    // sent as any datagram of the link is.
+    // A stream publishes the Close behind every frame lent before it; a datagram socket takes each
+    // datagram whole and at once, whatever its band, so its Close is sent as any datagram of the
+    // link is.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_last(&self, close: &[u8], reliability: Reliability, at_once: bool) -> LinkSendOutcome {
         match self {
@@ -333,20 +327,17 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
         }
     }
 
+    // A flow's ring never refuses a frame handed back, so no sender keeps one for it.
     fn tx_kept_none(&self) {
-        match self {
-            LinkBody::Stream(flow) => flow.tx_kept_none(),
-            LinkBody::Added(link) => link.tx_kept_none(),
-            LinkBody::Datagram(_) => {}
+        if let LinkBody::Added(link) = self {
+            link.tx_kept_none();
         }
     }
 
-    // A datagram socket takes each datagram at once, and never waits for its peer to read.
+    // A flow never waits for its peer to read: what its stream does not take waits in its ring.
     fn set_lease(&self, lease_ms: u64) {
-        match self {
-            LinkBody::Stream(flow) => flow.set_lease(lease_ms),
-            LinkBody::Added(link) => link.set_lease(lease_ms),
-            LinkBody::Datagram(_) => {}
+        if let LinkBody::Added(link) = self {
+            link.set_lease(lease_ms);
         }
     }
 
@@ -355,20 +346,29 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
         on_flow!(self, flow => flow.tx_slot_abort(slot))
     }
 
+    // A flow's ring is its own memory, which no other link takes and no frame of its own
+    // reserves: a frame lent may stay open, and the room of one is the ring's.
     #[cfg(feature = "session-unicast-accept")]
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_spare(&self) -> bool {
-        on_flow!(self, flow => flow.tx_slot_spare())
+        match self {
+            LinkBody::Added(link) => link.tx_slot_spare(),
+            LinkBody::Stream(_) | LinkBody::Datagram(_) => true,
+        }
     }
 
     #[cfg(feature = "session-unicast-accept")]
-    #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn tx_slot_claimable(&self) -> bool {
-        on_flow!(self, flow => flow.tx_slot_claimable())
+        match self {
+            LinkBody::Added(link) => link.tx_slot_claimable(),
+            LinkBody::Stream(_) | LinkBody::Datagram(_) => true,
+        }
     }
 
     fn tx_reserve(&self, on: bool) -> bool {
-        on_flow!(self, flow => flow.tx_reserve(on))
+        match self {
+            LinkBody::Added(link) => link.tx_reserve(on),
+            LinkBody::Stream(_) | LinkBody::Datagram(_) => false,
+        }
     }
 
     fn open_blocking(&self) {

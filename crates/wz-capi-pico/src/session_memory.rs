@@ -16,10 +16,9 @@
 //! - each link's transmit storage, each batch at most the batch the session advertises
 //!   (`PICO_UNICAST_BATCH_BYTES`), as no batch the two sides of a link agree on is larger: on the
 //!   tokio engine as many batches as the queue sizes the snapshot states, one size for each
-//!   priority (`PICO_TX_QUEUE_SIZE`); on the cooperative engine the slots its arena lends the
-//!   links, which a frame is encoded into and sent from with no queue behind: in a build that
-//!   listens a place for each link and spare slots the links share (`TX_POOL_SLOTS`), a slot each
-//!   (`LINK_TX_SLOTS`) otherwise;
+//!   priority (`PICO_TX_QUEUE_SIZE`); on the cooperative engine each link's transmit ring, which
+//!   its arena lends it and its frames are encoded into and written from with no queue behind, of
+//!   `LINK_TX_SLOTS` batches;
 //! - the links' receive buffers: on the tokio engine each link's read storage the open states
 //!   (upstream's default, one buffer of the widest batch, `RX_BUFFER_SIZE`); on the cooperative
 //!   engine buffers of the advertised batch, which no batch the two sides of a link agree on
@@ -225,11 +224,7 @@ pub(crate) fn links_of(
     .checked_add(usize::from(dials))
 }
 
-const LINK_TX_BASIS: &core::ffi::CStr = if wz_capi_coop::arena::LINKS_SHARE_POOLS {
-    c"TX_POOL_SLOTS"
-} else {
-    c"LINK_TX_SLOTS"
-};
+const LINK_TX_BASIS: &core::ffi::CStr = c"LINK_TX_SLOTS";
 
 const LINK_RX_BASIS: &core::ffi::CStr = if wz_capi_coop::arena::LINKS_SHARE_POOLS {
     c"RX_POOL_BUFFERS"
