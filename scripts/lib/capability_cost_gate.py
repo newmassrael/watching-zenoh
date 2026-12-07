@@ -1298,9 +1298,10 @@ CASES: tuple[Case, ...] = (
               "before the table of faces (+17,244, as pico-client-coop's). 938,109 on pc2 on "
               "2026-10-27, 2,109 over the old budget of 936,000; moved as pico-client-coop's, "
               "to the pc2 reading and 5,500"),
-    # The cooperative client that delivers a put to its own subscribers
-    # (`Z_FEATURE_LOCAL_SUBSCRIBER`), which the reference pico of the test lanes is not built with
-    # but a program that publishes and subscribes on one session needs.
+    # The cooperative client that delivers a put to its own subscribers, with the option fields
+    # that name each entity's locality (`Z_FEATURE_LOCAL_SUBSCRIBER`, `locality-options-sub`),
+    # which the reference pico of the test lanes is not built with but a program that publishes
+    # and subscribes on one session needs.
     # 2026-11-21 -- step 4b rounds 2 to 4, as pico-client's note of this day says: +15,508 on
     # one machine.
     Case("pico-client-coop-local", "wz-capi-pico", "libwz_capi_pico.so",
@@ -1309,7 +1310,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,524 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,054,174 hosted, +9,592 on one machine.
-         "os-host,link-udp,local-subscriber", 1_067_300,
+         "os-host,link-udp,locality-options-sub", 1_067_300,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),
@@ -1416,7 +1417,8 @@ CASES: tuple[Case, ...] = (
               "hosted CI on 2026-10-27 (head `e6d953fc2`), 8,240 over pc2's 1,213,236; the "
               "budget follows the hosted reading and 3,500"),
     # The same, with a get delivered to the session's own queryables
-    # (`Z_FEATURE_LOCAL_QUERYABLE`), which a program that asks its own queryable needs.
+    # (`Z_FEATURE_LOCAL_QUERYABLE`, `locality-options-query`), which a program that asks its own
+    # queryable needs.
     # 2026-11-19 -- step 3b, the targeted get of the previous case's note: +2,764 on pc2.
     # 2026-11-21 -- step 4b rounds 2 to 4, as pico-client's note of this day says: +16,284 on
     # one machine.
@@ -1426,7 +1428,7 @@ CASES: tuple[Case, ...] = (
          # 2026-11-21 -- the fifth PoC set, as pico-client-coop's note says: +8,304 on one host.
          # 2026-11-22 -- the step 4b carry and run 44895098050's reading:
          # 1,389,476 hosted, +10,324 on one machine.
-         "os-host,link-udp,query,queryable,local-queryable", 1_403_300,
+         "os-host,link-udp,query,queryable,locality-options-query", 1_403_300,
          forbid=(ACCEPT, RESPONDER, SCOUTING, GOSSIP, CLOCK, ADVANCED, THREADED, CONNECTIVITY,
                  MULTICAST, TOKIO_ENGINE, COOP_LISTEN,
                  *COOP_REMOVED),

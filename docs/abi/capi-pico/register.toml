@@ -443,6 +443,40 @@ layout changes.
 A change of break, approved by coordinator under owner delegation 2026-12-07 (owner rulings 2026-12-03, 2026-12-06): the release arms carry each behaviour capability, off until a session's policy turns it on, so their config.h states its ZEXT_FEATURE_ macro 1
 '''
 
+[[revision]]
+revision = 31
+major = 1
+records = ["zextlog-1207"]
+summary = '''
+The library's own log handed to the program (capability `log-sink`): `zext_log_set_callback` sets
+the sink a record goes to, `zext_log_set_level` the least serious level handed on, with the types
+`zext_log_level_t`, `zext_log_record_t` and `zext_log_sink_t`, the `ZEXT_LOG_LEVEL_*` values and
+the code `ZEXT_ERR_LOG_REENTERED`. A record is formatted where it is written into a ring of the
+process, with no heap, and handed on where no lock of the library is held; a link's end and an
+endpoint that came to no link are told with their cause.
+'''
+
+[[revision]]
+revision = 32
+major = 1
+records = ["local-delivery-policy"]
+summary = '''
+The option fields zenoh-pico's local delivery switches lay out took capabilities of their own,
+apart from the delivery they filter: `locality-options-sub` (`allowed_origin` of the subscriber
+options, `allowed_destination` of the publisher, put and delete options) and
+`locality-options-query` (`allowed_origin` of the queryable options, `allowed_destination` of
+the get and querier options), each numbered by a `ZEXT_CAP_*` constant and stated by
+`Z_FEATURE_LOCAL_SUBSCRIBER` and `Z_FEATURE_LOCAL_QUERYABLE`, which no longer state
+`local-subscriber` and `local-queryable`. Those two are the delivery alone, which the session's
+policy of the same name turns on: a build may carry it with upstream's default layout, an entity
+then taking every locality, and `config.h` states each by its `ZEXT_FEATURE_*` macro. So is
+`multicast-declarations`, a behaviour the session's policy turns on: `config.h` states
+`Z_FEATURE_MULTICAST_DECLARATIONS` 0, as a session that states nothing behaves, where a build
+that carried it stated 1. No option struct changes in any arm: a build that had the fields has
+the layout capabilities.
+A change of break, approved by coordinator under owner delegation 2026-12-07 (owner ruling 2026-12-03; the layout split approved 2026-12-07): config.h states Z_FEATURE_MULTICAST_DECLARATIONS 0 in a build that carries the capability, the session's policy turning it on, and states local-subscriber, local-queryable and multicast-declarations by ZEXT_FEATURE_* macros
+'''
+
 [[capability]]
 id = 1
 name = "link-udp"
@@ -906,3 +940,18 @@ since = 24
 id = 113
 name = "group-shared-port"
 since = 25
+
+[[capability]]
+id = 114
+name = "log-sink"
+since = 31
+
+[[capability]]
+id = 115
+name = "locality-options-sub"
+since = 32
+
+[[capability]]
+id = 116
+name = "locality-options-query"
+since = 32

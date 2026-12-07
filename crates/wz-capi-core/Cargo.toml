@@ -668,6 +668,10 @@ connectivity = ["unstable-api"]
 # wz's link events listener, whose events tell why a link left: ABI surface the pico crate exports
 # or not, over a model that keeps each link's cause either way.
 link-event-cause = ["connectivity"]
+# The library's own log handed to a sink the program sets: ABI surface the pico crate exports or
+# not. The tokio engine carries the name alone and hands no record to a program
+# (docs/design/tokio-engine-exit.md, 3.8).
+log-sink = ["unstable-api"]
 # wz's facts of each link beside its row (`zext_link_get_facts`, `zext_session_get_links`): the end that
 # opened it, whether both ends told each other their declarations, read off its session, and the
 # frames the link did not write, which its transmit half counts (`wz-session-core`'s
@@ -763,6 +767,11 @@ remote-declaration-watch = ["wz-runtime-tokio/remote-declaration-watch"]
 # carrier lets a stage after the build select.
 local-subscriber = ["wz-session-core/carries-local-subscriber"]
 local-queryable = ["wz-session-core/carries-local-queryable"]
+# The option fields pico's local delivery switches lay out (`wz-capi-pico/locality-options-sub`,
+# `locality-options-query`): ABI surface of the pico crate over the delivery above. Features here
+# because every capability is one of the core's.
+locality-options-sub = ["local-subscriber"]
+locality-options-query = ["local-queryable"]
 # The tracing span current where a session is opened rides onto every task and thread the drive
 # runs it on (the platform's `caller_span`, which the cooperative engine crosses with too), and
 # the runtime's own spawns carry it on from there, as upstream's `tracing-instrument` makes its
