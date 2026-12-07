@@ -1319,7 +1319,18 @@ impl PeerDeclarations for Peers<'_> {
         if let Some(routed) = self.routed {
             return routed.declares(plane, key);
         }
-        faces_declare(self.faces, plane, key)
+        faces_declare::<false>(self.faces, plane, key)
+    }
+
+    // The router answers by its own tables, which count a queryable as zenoh's router does.
+    fn declares_including(&self, plane: Plane, key: &str) -> bool {
+        #[cfg(test)]
+        self.looks.set(self.looks.get() + 1);
+        #[cfg(feature = "router")]
+        if let Some(routed) = self.routed {
+            return routed.declares(plane, key);
+        }
+        faces_declare::<true>(self.faces, plane, key)
     }
 
     fn declares_at(&self, plane: Plane, key: &str, node: &[u8]) -> bool {
@@ -1338,7 +1349,8 @@ impl PeerDeclarations for Peers<'_> {
         if let Some(nodes) = self.nodes {
             let mut declared = false;
             self.faces.each(&mut |id, face| {
-                declared = declared || (nodes.names(id, node) && face_declares(face, plane, key));
+                declared =
+                    declared || (nodes.names(id, node) && face_declares::<false>(face, plane, key));
             });
             return declared;
         }
@@ -1353,21 +1365,32 @@ impl PeerDeclarations for Peers<'_> {
 }
 
 /// Whether any face `faces` holds has a peer that declared what `plane` counts on `keyexpr`: a
-/// subscriber, or a queryable (a complete one where the plane requires it). Asked from the borrowed
-/// key: a poll builds no criterion.
-fn faces_declare(faces: &dyn FaceSets, plane: Plane, keyexpr: &str) -> bool {
+/// subscriber, or a queryable (a complete one where the plane requires it), one whose key includes
+/// `keyexpr` alone where `INCLUDING`. Asked from the borrowed key: a poll builds no criterion.
+// The rule is a constant and not an argument: a build that never asks by inclusion (no
+// `key-matching-listener`) holds the reach's read alone, with no test of inclusion compiled.
+fn faces_declare<const INCLUDING: bool>(faces: &dyn FaceSets, plane: Plane, keyexpr: &str) -> bool {
     let mut declared = false;
     faces.each(&mut |_, face| {
-        declared = declared || face_declares(face, plane, keyexpr);
+        declared = declared || face_declares::<INCLUDING>(face, plane, keyexpr);
     });
     declared
 }
 
 /// Whether the peer of the face whose row is `face` declared what `plane` counts on `keyexpr`,
 /// as [`faces_declare`] asks each face.
-fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str) -> bool {
+fn face_declares<const INCLUDING: bool>(face: &FaceRow, plane: Plane, keyexpr: &str) -> bool {
     match plane {
         Plane::Subscribers => face.peer.remote_subscribers().has_matching(keyexpr),
+        #[cfg(any(feature = "query", feature = "queryable"))]
+        Plane::Queryables { complete_required } if INCLUDING => {
+            face.peer.remote_queryables().has_matching_at(
+                keyexpr,
+                wz_session_core::locality::Locality::Remote,
+                complete_required,
+                true,
+            )
+        }
         #[cfg(any(feature = "query", feature = "queryable"))]
         Plane::Queryables { complete_required } => face
             .peer
@@ -2204,6 +2227,24 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
             face.at(),
             reply,
         )
+    }
+
+    /// The stack `reply` is admitted to its get with and handed on with: its own, completed by
+    /// what the get's options state completes it (`QueryOptions::with_reply_arrival`), here,
+    /// ahead of the consolidation that may hold the reply until the get ends, as upstream's node
+    /// records a reply's receive on its arrival. `None` for a reply its get completes nothing of,
+    /// one that carries no stack, and one that names no get.
+    #[cfg(all(feature = "query", feature = "pubsub-ts-stack"))]
+    pub(super) fn arrived_stack(
+        &self,
+        reply: &wz_session_core::reply_sink::ReplyRef<'_>,
+    ) -> Option<wz_session_core::ts_stack::TsStack> {
+        // A reply that carries no stack names no row to look at.
+        if reply.ts_stack.is_none() {
+            return None;
+        }
+        let (_, row) = self.state.app.tables.pending_get(reply.rid)?;
+        row.callback().shown.arrival()?.arrived(reply)
     }
 
     /// Admit `reply`, made by one of the session's own queryables, to the get its leg on the

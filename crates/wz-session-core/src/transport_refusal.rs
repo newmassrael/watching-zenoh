@@ -109,6 +109,12 @@ pub enum Refusal {
     /// longer than the row a member's link is reported in (`MAX_GROUP_ENDPOINT_LEN` bytes), is no
     /// multicast group, or states a key no group is joined with.
     GroupEndpoint(GroupLocatorError),
+    /// The group's cap on its members (`transport/multicast/max_sessions`) is more than its
+    /// member table's fixed rows hold, and the table does not grow: refused before the group is
+    /// joined.
+    // Named and not counted: the cap is the config's, which the refusal is read beside, and the
+    // rows the build's, so the refusal stays a value of a few bytes in every build that moves one.
+    GroupCapBeyondTable,
 }
 
 /// The refusal with its endpoint named by its row ([`EndpointAt`]); [`EndpointRefusal::reads_as`]
@@ -171,6 +177,12 @@ impl core::fmt::Display for Refusal {
             }
             Refusal::TextTooLong => f.write_str("the endpoint is longer than MAX_LOCATOR_LEN"),
             Refusal::GroupEndpoint(why) => write!(f, "{why}"),
+            Refusal::GroupCapBeyondTable => write!(
+                f,
+                "transport/multicast/max_sessions asks more members than a group table of \
+                 MAX_GROUP_MEMBERS = {} rows holds, which this build does not grow",
+                caps::MAX_GROUP_MEMBERS
+            ),
         }
     }
 }
@@ -343,6 +355,27 @@ mod tests {
         assert_eq!(
             EndpointRefusal::new(EndpointAt::Unnamed, Refusal::LinkLost).to_string(),
             "the link was lost"
+        );
+    }
+
+    /// A group refused for its cap names the key and the build's rows, and the refusal widens no
+    /// refusal: every build moves one as wide as the group endpoint's, whether it joins groups or
+    /// not. Turned red by a refusal that reads as another one, or one that carries its counts.
+    #[test]
+    fn a_group_refused_for_its_cap_names_the_key_and_widens_no_refusal() {
+        let refused = EndpointRefusal::new(EndpointAt::Group(0), Refusal::GroupCapBeyondTable);
+        assert_eq!(
+            refused.to_string(),
+            std::format!(
+                "group 0: transport/multicast/max_sessions asks more members than a group table \
+                 of MAX_GROUP_MEMBERS = {} rows holds, which this build does not grow",
+                caps::MAX_GROUP_MEMBERS
+            )
+        );
+        assert_eq!(
+            core::mem::size_of::<Refusal>(),
+            core::mem::size_of::<GroupLocatorError>(),
+            "no refusal is wider than the group endpoint's"
         );
     }
 }

@@ -76,6 +76,9 @@ engine-coop = [
     # `zenoh::scout` (`scout-survey`, which this implies), and a peer's answer to the Scouts of
     # its group, as upstream's node answers under `scouting/multicast/listen`.
     "wz-capi-coop/scout-answer",
+    # A peer's autoconnect to the nodes its scouting finds, and the window its open waits for
+    # them, as upstream's runtime starts its scouting beside the open.
+    "wz-capi-coop/scout-autoconnect",
     # A session's own publications reach its own subscribers, as upstream's do, and a peer answers
     # the subscriber Interest a client of it asks, as upstream's peer does.
     "wz-capi-coop/local-subscriber",
@@ -98,6 +101,20 @@ engine-coop = [
     # The node's clock the roles `timestamping/enabled` names stamp with, built by the open as
     # upstream's runtime builds its HLC and lent as the session's (`Session::hlc`).
     "wz-capi-coop/timestamping",
+    # A listen locator the open need not wait for tried once and listened on again behind the
+    # open, a peer that states nothing to open starting alone, and a connection that arrives past
+    # `accept_pending` handshakes closed at once, as upstream's runtime does: the session's
+    # `listen-in-background` and `accept-pending-close` policies, which the zenoh original turns
+    # on (`deploy/wz-config.toml`).
+    "wz-capi-coop/listen-in-background",
+    "wz-session-core/carries-listen-in-background",
+    "wz-capi-coop/accept-pending-close",
+    "wz-session-core/carries-accept-pending-close",
+    # What a remote peer adds grows on the allocator, as upstream's runtime holds it: a message
+    # rejoins up to `transport/link/rx/max_message_size` and a group admits members up to its
+    # `transport/multicast/max_sessions`, 1000 by default, where the fixed rows of the build would
+    # refuse that cap as the group is joined.
+    "wz-capi-coop/grow-with-peers",
     # The runtime admin space a document's `adminspace/enabled` turns on, as upstream's runtime
     # starts it whatever the features: the engine's own space answers it, under what the
     # configuration states at each query, and the session applies the writes under its `config`.
@@ -157,8 +174,16 @@ shared-key-ids = [
 # for a router, `tcp/[::]:0` for a peer), as it does upstream; the engine carries the link always.
 transport_tcp = ["zenoh-config/transport_tcp"]
 # `transport_udp` asks the engine for its udp link, which its own default features also carry: this
-# build cannot yet take the link away.
-transport_udp = ["wz-capi-core?/link-udp", "wz-capi-coop?/udp-listen"]
+# build cannot yet take the link away. A UDP multicast locator in `listen/endpoints` is joined as
+# one transport to every member of its group, as upstream's runtime joins one: the cooperative
+# engine over the host's sockets (`group-host`), its groups held beside its unicast links
+# (`multicast-beside-unicast`).
+transport_udp = [
+    "wz-capi-core?/link-udp",
+    "wz-capi-coop?/udp-listen",
+    "wz-capi-coop?/group-host",
+    "wz-capi-coop?/multicast-beside-unicast",
+]
 # The tls and quic links, which the engine carries when it is asked for them: `listen` and
 # `connect` endpoints of those protocols, and the certificates of `transport/link/tls` they take.
 # The cooperative engine's are the host's secure channel by rustls and its QUIC connections, both
@@ -194,6 +219,7 @@ unstable = [
     # The same records and a put's source info on the cooperative engine's session, which reads
     # them where the session core does.
     "wz-session-core?/pubsub-ts-stack",
+    "wz-capi-coop?/pubsub-ts-stack",
     "wz-session-core?/pubsub-source-info",
     # A watch of the session's faces (`transport_events_listener`, `link_events_listener`) on the
     # cooperative engine.

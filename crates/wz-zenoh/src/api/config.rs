@@ -1000,7 +1000,7 @@ mod tests {
     /// The member's `zext/limits`, read whole or inserted, resolves as the reader of a document
     /// resolves it for a creator that holds a session's limits, for each member of the corpus
     /// every door is held to: the limits it selects, or the refusals it meets, each named.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(wz_engine)]
     #[test]
     fn the_members_limits_resolve_as_the_corpus_states_for_a_session() {
         use wz_session_core::limit_corpus::{cases, Expected};
@@ -1089,7 +1089,7 @@ mod tests {
     /// The member's `version` and `transport` resolve as on every ABI: the version this build
     /// reads and the system's sockets open, and a transport of the program's, which this API is
     /// never handed, is refused by the resolution. Turned red by a resolution that drops either.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(wz_engine)]
     #[test]
     fn the_version_and_the_transport_resolve_as_on_every_abi() {
         let config =
@@ -1104,7 +1104,7 @@ mod tests {
     }
 
     /// The member's name is the one the reader every ABI shares reads.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(wz_engine)]
     #[test]
     fn the_member_name_is_the_shared_readers() {
         use wz_session_core::policy_document;
@@ -1137,7 +1137,7 @@ mod tests {
 
     /// The member resolves as the document's `zext` member does on every ABI, and a refused one
     /// names each refusal.
-    #[cfg(feature = "engine-tokio")]
+    #[cfg(wz_engine)]
     #[test]
     fn the_member_resolves_as_a_document_and_a_refused_one_names_each_refusal() {
         use wz_session_core::{json5::parse, policy::SessionPolicy, policy_document};

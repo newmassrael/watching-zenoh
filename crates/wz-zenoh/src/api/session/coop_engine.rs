@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
+use wz_capi_coop::scout::scouted::{Scouted, ScoutedPlan};
 use wz_capi_coop::{CoopDrive, CoopEngine, LeaseBesideRead, LeaseTask, OpenError, OpenKeyIds};
 #[cfg(any(feature = "internal", feature = "unstable"))]
 use wz_capi_coop::{EngineHandle, EngineHold};
@@ -57,6 +58,7 @@ use windows_host as host;
 #[cfg(not(windows))]
 mod posix_host {
     use wz_capi_coop::ComposedLinks;
+    use wz_session_core::policy::SessionPolicy;
 
     #[cfg(feature = "transport_udp")]
     type Made = wz_runtime_posix::links::PosixLinks;
@@ -67,21 +69,33 @@ mod posix_host {
     type Counted = wz_runtime_posix::links::PosixLinks<wz_capi_coop::LinkCount>;
     #[cfg(not(feature = "transport_udp"))]
     type Counted = wz_runtime_posix::links::PosixStreamLinks<wz_capi_coop::LinkCount>;
-    pub(super) type Links = <Counted as ComposedLinks>::Closed;
+    /// [`Counted`], joining the UDP multicast groups a session listens on where the build
+    /// carries `udp/` links, as upstream's runtime joins a multicast locator it listens on.
+    #[cfg(feature = "transport_udp")]
+    type Joined =
+        <Counted as ComposedLinks>::WithGroups<wz_capi_coop::host_group::HostGroups<Multicast>>;
+    #[cfg(not(feature = "transport_udp"))]
+    type Joined = Counted;
+    pub(super) type Links = <Joined as ComposedLinks>::Closed;
     pub(super) type Clock = wz_runtime_posix::PosixClock;
-    /// The host's datagram socket a scout asks and listens on.
+    /// The host's datagram socket a scout asks and listens on, and a group is joined on.
     pub(super) type Multicast = wz_runtime_posix::net::PosixUdpSocket;
 
-    /// Links bound on every IPv4 interface of the host; a dial to an IPv6 locator binds the
-    /// unspecified IPv6 address, so both families are reached.
-    pub(super) fn links() -> Links {
-        Made::new(
+    /// Links bound on every IPv4 interface of the host, joining the session's groups under
+    /// `policy` where the build carries them; a dial to an IPv6 locator binds the unspecified IPv6
+    /// address, so both families are reached.
+    pub(super) fn links(policy: &SessionPolicy) -> Links {
+        let counted = Made::new(
             core::net::Ipv4Addr::UNSPECIFIED,
             wz_runtime_posix::stream::PosixTcpDial,
         )
-        .counted_by::<wz_capi_coop::LinkCount>()
-        .closed()
-        .waited_by_owner()
+        .counted_by::<wz_capi_coop::LinkCount>();
+        #[cfg(feature = "transport_udp")]
+        let counted = counted
+            .with_groups(wz_capi_coop::host_group::HostGroups::<Multicast>::of_policy(policy));
+        #[cfg(not(feature = "transport_udp"))]
+        let _ = policy;
+        counted.closed().waited_by_owner()
     }
 
     pub(super) fn clock() -> Clock {
@@ -98,6 +112,7 @@ mod posix_host {
 #[cfg(windows)]
 mod windows_host {
     use wz_capi_coop::ComposedLinks;
+    use wz_session_core::policy::SessionPolicy;
 
     #[cfg(feature = "transport_udp")]
     type Made = wz_runtime_posix::windows::links::WindowsLinks;
@@ -107,20 +122,30 @@ mod windows_host {
     type Counted = wz_runtime_posix::windows::links::WindowsLinks<wz_capi_coop::LinkCount>;
     #[cfg(not(feature = "transport_udp"))]
     type Counted = wz_runtime_posix::windows::links::WindowsStreamLinks<wz_capi_coop::LinkCount>;
-    pub(super) type Links = <Counted as ComposedLinks>::Closed;
+    /// See the POSIX host's.
+    #[cfg(feature = "transport_udp")]
+    type Joined =
+        <Counted as ComposedLinks>::WithGroups<wz_capi_coop::host_group::HostGroups<Multicast>>;
+    #[cfg(not(feature = "transport_udp"))]
+    type Joined = Counted;
+    pub(super) type Links = <Joined as ComposedLinks>::Closed;
     pub(super) type Clock = wz_runtime_posix::windows::WindowsClock;
-    /// The host's datagram socket a scout asks and listens on.
+    /// The host's datagram socket a scout asks and listens on, and a group is joined on.
     pub(super) type Multicast = wz_runtime_posix::windows::net::WindowsUdpSocket;
 
     /// See the POSIX host's.
-    pub(super) fn links() -> Links {
-        Made::new(
+    pub(super) fn links(policy: &SessionPolicy) -> Links {
+        let counted = Made::new(
             core::net::Ipv4Addr::UNSPECIFIED,
             wz_runtime_posix::windows::stream::WindowsTcpDial,
         )
-        .counted_by::<wz_capi_coop::LinkCount>()
-        .closed()
-        .waited_by_owner()
+        .counted_by::<wz_capi_coop::LinkCount>();
+        #[cfg(feature = "transport_udp")]
+        let counted = counted
+            .with_groups(wz_capi_coop::host_group::HostGroups::<Multicast>::of_policy(policy));
+        #[cfg(not(feature = "transport_udp"))]
+        let _ = policy;
+        counted.closed().waited_by_owner()
     }
 
     pub(super) fn clock() -> Clock {
@@ -160,8 +185,11 @@ const SESSION_REACH: SessionReach = SessionReach {
 /// A session on the cooperative engine: the drive that closes it when it is dropped, and the
 /// thread that sends its keep-alives beside its read.
 pub(super) struct CoopSession {
-    /// Declared first, so it is dropped first: the keep-alives stop before the drive closes the
+    /// What the session finds over the host's sockets for its life: declared first, so its
+    /// thread, which holds the engine, ends before the keep-alives stop and the drive closes the
     /// session.
+    _scouted: Scouted,
+    /// Dropped before the drive: the keep-alives stop before the drive closes the session.
     lease: LeaseTask,
     drive: CoopDrive<links::Links, host::Clock>,
     /// The policies the session runs under, as its open resolved them and the engine holds them.
@@ -221,6 +249,10 @@ impl CoopSession {
         let dialled =
             (!plan.connect.is_empty() && plan.listen.is_empty() && plan.groups.is_empty())
                 .then(|| open_document::peers_text(&expanded, mode));
+        // What the session's scouting reads of the plan once the session is open: the nodes it
+        // autoconnects to and the window its open waits for them, as upstream's runtime starts
+        // its scouting beside the open.
+        let scouting = ScoutedPlan::of(&plan);
         let choices = CoopChoices {
             tx_queue: TxQueueConf::of_snapshot(&plan.session_policy, &plan.session_limits),
             idle_wait_ms: READ_WAIT_MS,
@@ -309,6 +341,13 @@ impl CoopSession {
         let lease = drive
             .start_lease_task()
             .ok_or_else(|| zerror!("the session's keep-alive thread did not start"))?;
+        let scouted = wz_capi_coop::scout::scouted::start::<host::Multicast, _, _, _, _>(
+            host::clock(),
+            scouting,
+            &policy,
+            drive.engine_hold(),
+        )
+        .map_err(|error| zerror!("the session's scouting did not start: {error}"))?;
         let zid = ZenohId::try_from(drive.engine_ref().session_zid().as_slice())
             .map_err(|error| zerror!("the engine's zid is not one zenoh holds: {error}"))?;
         let admin_space = admin_space.map(|statement| {
@@ -323,6 +362,7 @@ impl CoopSession {
         });
         Ok((
             Self {
+                _scouted: scouted,
                 lease,
                 drive,
                 policy,
@@ -445,6 +485,28 @@ impl CoopSession {
                 Err(zerror!("the engine refused a key expression declaration: {refused}").into())
             }
         }
+    }
+
+    /// The key expression declarations the session holds, `(id, key)` in declaration order.
+    #[cfg(test)]
+    pub(super) fn keyexpr_declarations(&self) -> Vec<(zenoh_protocol::core::ExprId, String)> {
+        self.drive.engine_ref().keyexpr_declarations()
+    }
+
+    /// Whether the engine holds the write filter `id`, through the port.
+    #[cfg(test)]
+    pub(super) fn write_filter_active(&self, id: Id) -> bool {
+        SessionApi::write_filter_active(self.drive.engine_ref(), id)
+    }
+
+    /// Ask `ask` of the engine through the port, with `callback` for its replies.
+    #[cfg(test)]
+    pub(super) fn port_get(
+        &self,
+        ask: wz_capi_port::GetAsk<'_, '_>,
+        callback: wz_capi_port::ReplyCallback,
+    ) -> Result<usize, wz_capi_port::Refusal> {
+        SessionApi::get(self.drive.engine_ref(), ask, None, callback)
     }
 
     /// Let go of `hold` by its row, which the engine counts a declaration's holders in.
@@ -1058,6 +1120,9 @@ fn open_error(error: OpenError, dialled: Option<String>) -> zenoh_result::Error 
         (OpenError::Unreachable(_), Some(peers)) => {
             zerror!("Unable to connect to any of {}! ", peers).into()
         }
+        // The clock's own reason names the variable and the value it was told, as the tokio
+        // engine's open says it.
+        (OpenError::ClockRefused(refused), _) => zerror!("{refused}").into(),
         (error, _) => zerror!("the session could not be opened: {:?}", error).into(),
     }
 }

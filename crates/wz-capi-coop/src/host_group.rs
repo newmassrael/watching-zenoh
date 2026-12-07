@@ -195,6 +195,21 @@ mod tests {
         ));
     }
 
+    /// A group on the loopback's all-hosts group on port 0, pinned to the loopback by its name, as
+    /// the session tests of the host name one, is joined, open, and given a port of its own.
+    /// Turned red by a joiner that refuses a group the host's sockets join.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_group_pinned_to_the_loopback_by_name_is_joined_and_open() {
+        let mut joined = groups()
+            .join(&read("udp/224.0.0.1:0#iface=lo"), GroupBuffer::Unsized)
+            .expect("the group is joined on the loopback");
+        assert!(joined.open(), "both halves of the group stand");
+        assert_ne!(joined.group().port(), 0, "the port the host gave");
+        joined.send_to_group(b"join");
+        assert!(joined.carrier_up(), "a send to the group fails nothing");
+    }
+
     /// The host's groups with the `reth/` groups of its raw packet sockets beside them, as an ABI
     /// whose build joins `reth/` groups composes the two.
     #[cfg(all(feature = "raweth", target_os = "linux"))]

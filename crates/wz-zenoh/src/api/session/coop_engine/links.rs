@@ -57,7 +57,7 @@ pub(super) type Links = Secured;
 /// certificate material. An inbound `tls/` handshake is given the time the plan gives an accepted
 /// link's (`transport/unicast/accept_timeout`), as the session's own handshake is.
 pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {
-    let links = host::links();
+    let links = host::links(&plan.session_policy);
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
     let material = material(plan)?;
     #[cfg(feature = "transport_tls")]
