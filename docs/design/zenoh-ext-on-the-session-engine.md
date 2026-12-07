@@ -112,8 +112,10 @@ and 13 of section 3.8 edit that file.
   `api-compat-rust`, and in a feature of its own that a build with `zenoh-engine-coop` takes
   (`zenoh-ext-advanced`); it is re-exported as `wz::zenoh_family::zenoh_ext`.
 - It is not put in Z8b's map of the family (`scripts/lib/z8_upstream_suite.py`), which goes on
-  building upstream's zenoh-ext against the family, nor in `scripts/lib/rust_api_surface.py`'s
-  `MEMBERS` until the items section 5 leaves out are carried.
+  building upstream's zenoh-ext against the family. It is a member of
+  `scripts/lib/rust_api_surface.py`'s `MEMBERS`, held to upstream's `default` and `unstable`
+  surfaces: no line upstream has not, and the lines of the items section 5 leaves out counted as
+  its ratchet.
 
 ## 5. The API, against upstream 1.10.2
 

@@ -204,6 +204,14 @@ MEMBERS: tuple[Member, ...] = (
     # `zenoh-runtime` has with its feature of the same name. `zenoh-sync` has no feature.
     Member("zenoh-task", "zenoh_task", "zenoh-task", DEFAULT_ARM, {"default": 0}),
     Member("zenoh-sync", "zenoh_sync", "zenoh-sync", DEFAULT_ARM, {"default": 0}),
+    # The ecosystem crate. `internal`, its third feature, re-exports `VarInt` for the language
+    # bindings (`zenoh-ext/src/lib.rs` @ `pub use crate::serialization::VarInt;`) and no crate of
+    # the family turns it on, so it is no arm, as `zenoh`'s own is none. What the `unstable` arm
+    # misses is the group and the entities upstream deprecates
+    # (docs/design/zenoh-ext-on-the-session-engine.md, section 5).
+    Member("zenoh-ext", "zenoh_ext", "zenoh-ext",
+           (("default", ""), ("unstable", "unstable")),
+           {"default": 0, "unstable": 0}, split_wz=True),
 )
 
 
