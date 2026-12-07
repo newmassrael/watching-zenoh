@@ -38,7 +38,8 @@ pub(crate) type Latch = wz_session_core::row_callback::CallLatch;
 #[cfg(not(feature = "threads"))]
 pub(crate) type Latch = wz_session_core::row_callback::LocalLatch;
 
-// The latch named above is the one the form names, so a row and the round agree on the form.
+// The latch named above is the one the form names, so a row and the session core's calls agree on
+// the form.
 const _: fn(Latch) -> <CoopForm as ThreadForm>::Latch = |latch| latch;
 
 /// The lock of a form: what keeps a value of the engine to one thread at a time, held through a
@@ -58,8 +59,8 @@ pub(crate) trait LockForm: ThreadForm {
     /// `place` is valid for writes of a [`Self::Lock`] and aligned for it, and what it held is
     /// overwritten without being dropped. The lock is not moved from `place` until it is dropped
     /// there (`drop_in_place`).
-    // Its callers are the faces of the read that steps each face itself (`engine::direct`, a
-    // build without the round) and the form's own tests; every other lock is made in two steps.
+    // Its callers are the faces of the read that steps each face itself (`engine::direct`) and
+    // the form's own tests; every other lock is made in two steps.
     #[inline]
     unsafe fn init_at<T>(
         place: NonNull<Self::Lock<T>>,
@@ -213,8 +214,8 @@ pub(crate) fn rank_tried(rank: HoldRank) -> RankHeld {
 /// A hold of a [`StateLock`] at its rank in the order a session's locks are taken in
 /// ([`HoldRank`]), marked on the thread from its take to its drop, so a wait made under it on a
 /// lock of an earlier rank fails a debug build at once.
-// Its callers are the faces of the read that steps each face itself (`engine::direct`, a build
-// without the round) and the form's own tests.
+// Its callers are the faces of the read that steps each face itself (`engine::direct`) and the
+// form's own tests.
 pub(crate) struct RankedGuard<'a, T: 'a> {
     guard: StateGuard<'a, T>,
     /// Dropped after the guard, once the lock is let go of.

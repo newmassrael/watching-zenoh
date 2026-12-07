@@ -749,7 +749,7 @@ mod tests {
         assert!(!callback.retire(), "the owed call runs until the span ends");
         drop(span);
         assert!(entries(&log).is_empty());
-        assert!(callback.drained(), "the span ended the call it owed");
+        assert!(!callback.running(), "the span ended the call it owed");
     }
 
     /// A dispatch that unwinds hands nothing over and ends the calls its span owed. Red on a span

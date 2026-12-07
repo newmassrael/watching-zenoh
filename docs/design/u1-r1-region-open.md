@@ -19,7 +19,7 @@ as file @ item. Parts 1 and 2 are coded once the integration shows K1b and K1c c
 | the peers' pools are lent from the arena at the open | `engine/registry.rs` @ `PeerPools::lent(arena, keys, rows.peers.pools)` in `init_at`; `wz-session-core/src/peer_tables.rs` @ `SHARES_ROWS` |
 | the read slots' rows are laid out in the arena whatever the policy, but only for a session that takes faces | `arena.rs` @ `const fn lay_direct_faces` (`cfg(all(not(wz_round), not(wz_on_use)))`, `TAKES_FACES`) |
 | a region's plan is laid out once for a shape; the ABI's region is a dial-only shape | `arena.rs` @ `pub struct ShapeRegion`, `const fn dial_only`, `const fn listening` |
-| the region and the arena are one reservation; a zeroed memory leaves unwritten pages unresident | `arena.rs` @ `fn reserve_after`, `fn reserves_zeroed`; `wz-capi-pico/src/os/pages.rs` @ `HostPages` |
+| the region and the arena are one reservation; a zeroed memory leaves unwritten pages unresident | `arena.rs` @ `fn reserve_after`, `fn reserves_zeroed`; `arena.rs` @ `struct HostPages` |
 | the code that assumes a region session has no face but its dial role's | 43 sites of `not(any(wz_lent, wz_on_use))` (engine.rs 15, registry.rs 10, arena.rs 8, replay.rs 6, lib.rs 2, tests 2); 250-odd `wz_lent` sites in `wz-capi-coop` |
 
 ## 2. The target

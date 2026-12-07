@@ -138,15 +138,6 @@ impl<T> ReaderSeat<T> {
         self.sitter.load(Ordering::Relaxed) == this_thread()
     }
 
-    /// Whether a reader sits in the seat now, read with no lock: a thread of the read team that
-    /// begins to watch a face reads it behind a fence (`watch::Watch::begin`), as a stand-up
-    /// clears it before its look at the watches (`watch::Watches::recall`), so a face is watched
-    /// only while another read waits on the rest.
-    #[cfg(wz_watches)]
-    pub(crate) fn occupied(&self) -> bool {
-        self.sitter.load(Ordering::Relaxed) != NOBODY
-    }
-
     /// The seat is taken by the calling thread, its mark set: its word noted.
     fn seat_taken(&self) {
         self.sitter.store(this_thread(), Ordering::Relaxed);
