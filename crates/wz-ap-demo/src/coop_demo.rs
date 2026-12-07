@@ -142,8 +142,8 @@ fn publisher_refused(publisher: &PublisherSpec) -> Vec<&'static str> {
     refused
 }
 
-/// The flags of `role` the run does not carry, in the order the run reads them: shared memory
-/// and the discovery of the tokio run.
+/// The flags of `role` the run does not carry, in the order the run reads them: the discovery of
+/// the tokio run.
 fn role_refused(role: &Role) -> Vec<&'static str> {
     let mut refused = Vec::new();
     let mut refuse = |asked: bool, flag: &'static str| {
@@ -151,23 +151,17 @@ fn role_refused(role: &Role) -> Vec<&'static str> {
             refused.push(flag);
         }
     };
-    match role {
-        Role::Acceptor { shm, .. } => {
-            refuse(*shm, "--shm");
-        }
-        Role::Initiator {
-            shm,
-            rescout,
-            south_partition,
-            ..
-        } => {
-            refuse(*shm, "--shm");
-            refuse(rescout.is_some(), "--scout with --reconnect");
-            refuse(
-                *south_partition != wz::runtime_tokio::region_partition::SouthPartition::Auto,
-                "--gateway-south",
-            );
-        }
+    if let Role::Initiator {
+        rescout,
+        south_partition,
+        ..
+    } = role
+    {
+        refuse(rescout.is_some(), "--scout with --reconnect");
+        refuse(
+            *south_partition != wz::runtime_tokio::region_partition::SouthPartition::Auto,
+            "--gateway-south",
+        );
     }
     refused
 }
@@ -544,14 +538,46 @@ pub(crate) fn json_list(texts: &[&str]) -> String {
     format!("[{}]", items.join(", "))
 }
 
+/// What a run's role asks of its session beside its endpoints: what a dialler asks of its
+/// transport, the certificate material named, and whether the session offers shared memory.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct RoleAsks<'a> {
+    dial: Option<DialTransport<'a>>,
+    material: LinkMaterial<'a>,
+    shared_memory: bool,
+}
+
+impl<'a> RoleAsks<'a> {
+    /// What `role` asks; refused where its certificate material is ([`LinkMaterial::of`]).
+    fn of(role: &'a Role) -> io::Result<Self> {
+        let (Role::Acceptor { shm, .. } | Role::Initiator { shm, .. }) = role;
+        Ok(RoleAsks {
+            dial: DialTransport::of(role),
+            material: LinkMaterial::of(role)?,
+            shared_memory: *shm,
+        })
+    }
+
+    /// The members of the configuration that state it. Shared memory is stated either way, for
+    /// a listener as for a dialler: upstream's default offers and answers it, where the tokio run
+    /// does so on `--shm` alone, and the flag is to mean one thing on both engines.
+    fn members(&self) -> Vec<(&'static str, String)> {
+        let mut members = self.dial.map(|dial| dial.members()).unwrap_or_default();
+        members.extend(self.material.members());
+        members.push((
+            "transport/shared_memory/enabled",
+            self.shared_memory.to_string(),
+        ));
+        members
+    }
+}
+
 /// The configuration a session of the run opens with: a peer that listens or a client that dials,
 /// named `zid`, scouting for nobody, with the lease and the batch size of `tuning` where they are
-/// not the build's, the timestamping the arguments stated, what a dialler asks of its transport
-/// and the certificate material named.
+/// not the build's, the timestamping the arguments stated and what its role asks (`asks`).
 fn config_of(
     endpoints: Endpoints<'_>,
-    dial: Option<DialTransport<'_>>,
-    material: LinkMaterial<'_>,
+    asks: RoleAsks<'_>,
     connect: ConnectPhase,
     zid: &[u8],
     tuning: &TransportTuning,
@@ -584,10 +610,7 @@ fn config_of(
     if let Some(on) = timestamping {
         members.push(("timestamping/enabled", on.to_string()));
     }
-    if let Some(dial) = dial {
-        members.extend(dial.members());
-    }
-    members.extend(material.members());
+    members.extend(asks.members());
     let mut config = Config::default();
     for (key, value) in members {
         config.insert_json5(key, &value).map_err(|e| {
@@ -674,8 +697,7 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
     };
     let config = config_of(
         endpoints,
-        DialTransport::of(&role),
-        LinkMaterial::of(&role)?,
+        RoleAsks::of(&role)?,
         connect,
         &zid,
         &tuning,
@@ -1663,8 +1685,7 @@ mod tests {
         let tuning = TransportTuning::default();
         let listen = config_of(
             Endpoints::Listen("tcp/127.0.0.1:7447"),
-            None,
-            LinkMaterial::default(),
+            RoleAsks::default(),
             ConnectPhase::default(),
             &zid,
             &tuning,
@@ -1692,8 +1713,7 @@ mod tests {
         let connect = ["10.0.0.1:7447".to_owned(), "tcp/10.0.0.2:7447".to_owned()];
         let dial = config_of(
             Endpoints::Connect(&connect),
-            None,
-            LinkMaterial::default(),
+            RoleAsks::default(),
             ConnectPhase::default(),
             &zid,
             &tuning,
@@ -1720,8 +1740,7 @@ mod tests {
         };
         let config = config_of(
             Endpoints::Listen("tcp/127.0.0.1:7447"),
-            None,
-            LinkMaterial::default(),
+            RoleAsks::default(),
             ConnectPhase::default(),
             &[0x0a],
             &tuning,
@@ -1762,8 +1781,7 @@ mod tests {
         let tuning = TransportTuning::default();
         let Err(refused) = config_of(
             Endpoints::Listen("tcp/127.0.0.1:7447"),
-            None,
-            LinkMaterial::default(),
+            RoleAsks::default(),
             ConnectPhase::default(),
             &[0u8; 17],
             &tuning,
@@ -1792,19 +1810,83 @@ mod tests {
         }
     }
 
-    /// A dialler's namespace, compression and transport modes are carried, not refused, and
-    /// what the run still does not carry beside them is. Turned red by a refusal of
-    /// `--namespace`, `--qos`, `--lowlatency` or `--compression` left in `role_refused`, or by
-    /// `--shm` dropped from it.
+    /// A dialler's namespace, compression and transport modes are carried, not refused. Turned
+    /// red by a refusal of `--namespace`, `--qos`, `--lowlatency` or `--compression` left in
+    /// `role_refused`.
     #[test]
     fn a_diallers_namespace_modes_and_compression_are_carried() {
         assert!(role_refused(&dialler(Some("ns"), true, false, true)).is_empty());
         assert!(role_refused(&dialler(None, false, true, false)).is_empty());
-        let mut with_shm = dialler(None, false, false, false);
-        if let Role::Initiator { shm, .. } = &mut with_shm {
+    }
+
+    /// A listener that answers what its dialler offers, `shm` its `--shm`.
+    fn listener_with(shm: bool) -> Role {
+        Role::Acceptor {
+            listen: "tcp/127.0.0.1:7447".to_owned(),
+            tls_cert: None,
+            tls_key: None,
+            quic_cert: None,
+            quic_key: None,
+            shm,
+        }
+    }
+
+    /// `--shm` is carried on either role, not refused, and states
+    /// `transport/shared_memory/enabled`; without it the key is stated off, as the tokio run
+    /// neither offers nor answers shared memory then, where upstream's default would. Turned red
+    /// by `--shm` left in `role_refused`, by the flag not read into `RoleAsks`, or by the key
+    /// left to upstream's default when the flag is not given.
+    #[test]
+    fn shared_memory_is_carried_on_either_role_and_stated_either_way() {
+        let mut dialling = dialler(None, false, false, false);
+        if let Role::Initiator { shm, .. } = &mut dialling {
             *shm = true;
         }
-        assert_eq!(role_refused(&with_shm), ["--shm"]);
+        let connect = ["tcp/127.0.0.1:7447".to_owned()];
+        for (role, endpoints) in [
+            (listener_with(true), Endpoints::Listen("tcp/127.0.0.1:7447")),
+            (dialling, Endpoints::Connect(&connect)),
+        ] {
+            assert!(role_refused(&role).is_empty());
+            let asks = RoleAsks::of(&role).expect("asks");
+            assert!(asks.shared_memory);
+            let config = config_of(
+                endpoints,
+                asks,
+                ConnectPhase::default(),
+                &[0x10],
+                &TransportTuning::default(),
+                None,
+            )
+            .expect("configures");
+            assert_eq!(read(&config, "transport/shared_memory/enabled"), "true");
+        }
+
+        for role in [listener_with(false), dialler(None, false, false, false)] {
+            let asks = RoleAsks::of(&role).expect("asks");
+            assert!(!asks.shared_memory);
+            let config = config_of(
+                Endpoints::Connect(&connect),
+                asks,
+                ConnectPhase::default(),
+                &[0x11],
+                &TransportTuning::default(),
+                None,
+            )
+            .expect("configures");
+            assert_eq!(read(&config, "transport/shared_memory/enabled"), "false");
+        }
+    }
+
+    /// A build with the demo's `session-extshm` carries the zenoh crate's shared memory, so the
+    /// cooperative run's `--shm` offers what it states. Turned red by the key that leaves out the
+    /// facade's `zenoh-shared-memory`.
+    #[test]
+    fn a_shared_memory_build_carries_the_zenoh_crates() {
+        let on = zenoh::FEATURES
+            .split_whitespace()
+            .any(|word| word == "zenoh/shared-memory");
+        assert_eq!(on, cfg!(feature = "session-extshm"), "{}", zenoh::FEATURES);
     }
 
     /// A dialler's configuration states its namespace, its compression and both transport modes,
@@ -1829,8 +1911,10 @@ mod tests {
         );
         let config = config_of(
             Endpoints::Connect(&connect),
-            dial,
-            LinkMaterial::default(),
+            RoleAsks {
+                dial,
+                ..RoleAsks::default()
+            },
             ConnectPhase::default(),
             &zid,
             &tuning,
@@ -1848,8 +1932,10 @@ mod tests {
         let qos = dialler(None, true, false, false);
         let config = config_of(
             Endpoints::Connect(&connect),
-            DialTransport::of(&qos),
-            LinkMaterial::default(),
+            RoleAsks {
+                dial: DialTransport::of(&qos),
+                ..RoleAsks::default()
+            },
             ConnectPhase::default(),
             &zid,
             &tuning,
@@ -1878,8 +1964,10 @@ mod tests {
         assert_eq!(DialTransport::of(&listener), None);
         let config = config_of(
             Endpoints::Listen("tcp/127.0.0.1:7447"),
-            DialTransport::of(&listener),
-            LinkMaterial::default(),
+            RoleAsks {
+                dial: DialTransport::of(&listener),
+                ..RoleAsks::default()
+            },
             ConnectPhase::default(),
             &zid,
             &tuning,
@@ -1905,8 +1993,10 @@ mod tests {
         let connect = ["tcp/127.0.0.1:7447".to_owned()];
         let Err(refused) = config_of(
             Endpoints::Connect(&connect),
-            DialTransport::of(&asked),
-            LinkMaterial::default(),
+            RoleAsks {
+                dial: DialTransport::of(&asked),
+                ..RoleAsks::default()
+            },
             ConnectPhase::default(),
             &[0x0c],
             &TransportTuning::default(),
@@ -2015,8 +2105,10 @@ mod tests {
         let connect = ["tls/127.0.0.1:7447".to_owned()];
         let config = config_of(
             Endpoints::Connect(&connect),
-            None,
-            material,
+            RoleAsks {
+                material,
+                ..RoleAsks::default()
+            },
             ConnectPhase::default(),
             &[0x0d],
             &TransportTuning::default(),
@@ -2086,8 +2178,7 @@ mod tests {
 
         let config = config_of(
             Endpoints::Listen("tcp/127.0.0.1:7447"),
-            None,
-            LinkMaterial::default(),
+            RoleAsks::default(),
             ConnectPhase::default(),
             &[0x0e],
             &tuning,
@@ -2165,8 +2256,7 @@ mod tests {
         let endpoints = ["tcp/127.0.0.1:7447".to_owned()];
         let config = config_of(
             Endpoints::Connect(&endpoints),
-            None,
-            LinkMaterial::default(),
+            RoleAsks::default(),
             connect,
             &[0x0f],
             &TransportTuning::default(),
@@ -2192,8 +2282,7 @@ mod tests {
 
         let unstated = config_of(
             Endpoints::Connect(&endpoints),
-            None,
-            LinkMaterial::default(),
+            RoleAsks::default(),
             ConnectPhase::default(),
             &[0x0f],
             &TransportTuning::default(),
@@ -2295,8 +2384,7 @@ mod tests {
         let listener = zenoh::open(
             config_of(
                 Endpoints::Listen("tcp/127.0.0.1:0"),
-                None,
-                LinkMaterial::default(),
+                RoleAsks::default(),
                 ConnectPhase::default(),
                 &[0x31],
                 &TransportTuning::default(),
@@ -2318,8 +2406,7 @@ mod tests {
         let dialler = zenoh::open(
             config_of(
                 Endpoints::Connect(&connect),
-                None,
-                LinkMaterial::default(),
+                RoleAsks::default(),
                 ConnectPhase::default(),
                 &[0x32],
                 &TransportTuning::default(),
