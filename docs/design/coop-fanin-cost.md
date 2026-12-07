@@ -240,7 +240,7 @@ With the pool the threads are at most one a session plus the pool's width, whate
   of two faces run at once there as upstream's do, and the host's count where it cannot tell. A
   count the program names replaces it for the process as it is, one among them, from the next
   owner made on (`name_read_team`, moved from the session to the pool, as `ZENOH_RUNTIME` names
-  the process's runtime and not a session's); `wz-zenoh` names its receive runtime's workers.
+  the process's runtime and not a session's).
   The floor is the read team's (`read-team`) alone: an image of one thread, an MCU's and the
   pico preset's among them, has no pool and makes no owner.
 - *Owners driven by an executor.* An owner is its turns and its wait on its set. By default each
@@ -248,8 +248,11 @@ With the pool the threads are at most one a session plus the pool's width, whate
   driver once (`drive_read_team`, `driven-reader`), and each owner made from then on is handed to
   it (`DrivenOwner`) and turned by its tasks, waiting on its set's descriptor
   (`DriveHandle::Set`) by the executor's readiness, as upstream's receive tasks run on the workers
-  of its receive runtime. `wz-zenoh` on a POSIX host turns its owners on that runtime, so its
-  callbacks run on its workers. An owner its driver drops before it ended gives its faces back to
+  of its receive runtime. Unnamed, a driven pool is as wide as its most (16): an owner is then a
+  task, the executor's workers bound how many turn at once, and each face is an owner of its own,
+  as each link's receive task is upstream, so no face waits on another face's callback.
+  `wz-zenoh` on a POSIX host turns its owners on that runtime, so its callbacks run on its two
+  workers, any two links' at once. An owner its driver drops before it ended gives its faces back to
   their seats. A session's read a driver of the library's makes (`arm_driven_team`) gives its
   faces to the pool as the library's read task does; a read a program's own driver makes
   (`arm_driven_reader`) reads its faces alone, its driver's contract.

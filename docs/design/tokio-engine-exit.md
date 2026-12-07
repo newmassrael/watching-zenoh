@@ -294,12 +294,12 @@ nothing. Windows keeps form B.
 
 The read team is driven too. `wz-zenoh` arms its read for the library's driver as a team
 (`arm_driven_team`): the faces the read establishes go to the process's owners as the read task's
-do, so the callbacks of two links run at once. The owners are as many as the receive runtime's
-workers (2 unless `ZENOH_RUNTIME` names them), whatever the host's CPUs. On a POSIX host each
-owner is a task of that runtime as well (`drive_read_team`, `owner_turns`), turned on its readiness
-set's descriptor, so the callbacks run on its workers as upstream's do; on Windows the owners are the
-pool's threads. A read armed for a program's own driver gives no face to the pool: the program's
-driver reads the whole session.
+do, so the callbacks of two links run at once. On a POSIX host each owner is a task of the receive
+runtime (`drive_read_team`, `owner_turns`), turned on its readiness set's descriptor, and each face
+an owner of its own, as each link's receive task is upstream: the callbacks run on the runtime's
+workers (2 unless `ZENOH_RUNTIME` names them, whatever the host's CPUs), any two links' at once.
+On Windows the owners are the pool's threads, max(CPUs, 2) of them. A read armed for a program's own
+driver gives no face to the pool: the program's driver reads the whole session.
 
 The door for a driver of the program's own (`program-driver`, a wz-only door of `wz-zenoh`, off by
 default; it names the cooperative engine, so it turns `engine-coop` on) hands the same run to the

@@ -197,25 +197,22 @@ impl Drop for LeaseTurns {
 #[cfg(not(unix))]
 type LeaseTurns = LeaseTask;
 
-/// Make the process's owners of faces (`read-team`) as many as the receive runtime's workers,
-/// once: upstream runs every link's receive task on that runtime, so as many callbacks run at once
-/// as it has workers, whatever the host's CPUs (`commons/zenoh-runtime/src/lib.rs` @
-/// `#[param(worker_threads = 2)]`, which `ZENOH_RUNTIME` names otherwise). On a POSIX host each
-/// owner is a task of that runtime as well, turned on its set's readiness
-/// (`wz_driver_tokio::owner_turns`), so a callback runs on one of its workers, as upstream's does;
-/// on Windows, where the reactor cannot wait on the stack's handles, the owners are the pool's
-/// threads.
+/// Turn the process's owners of faces (`read-team`) on the receive runtime, once, on a POSIX host:
+/// each owner a task of that runtime, turned on its set's readiness
+/// (`wz_driver_tokio::owner_turns`), and each face an owner of its own, as upstream runs the
+/// receive task of each link on that runtime (`io/zenoh-transport/src/unicast/universal/link.rs` @
+/// `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`). So as many callbacks run at once as the
+/// runtime has workers, whatever the host's CPUs (`commons/zenoh-runtime/src/lib.rs` @
+/// `#[param(worker_threads = 2)]`, which `ZENOH_RUNTIME` names otherwise), each on one of them,
+/// and any two links' callbacks may be the two. On Windows, where the reactor cannot wait on the
+/// stack's handles, the owners are the pool's threads, as many as its default width.
+#[cfg(unix)]
 fn team_on_the_receive_runtime() {
-    static NAMED: std::sync::Once = std::sync::Once::new();
-    NAMED.call_once(|| {
-        let workers =
-            core::num::NonZeroUsize::new(zenoh_runtime::ZRuntime::RX.metrics().num_workers());
-        #[cfg(unix)]
-        let _ = wz_capi_coop::drive_read_team(workers, |owner| {
+    static DRIVEN: std::sync::Once = std::sync::Once::new();
+    DRIVEN.call_once(|| {
+        let _ = wz_capi_coop::drive_read_team(|owner| {
             drop(zenoh_runtime::ZRuntime::RX.spawn(wz_driver_tokio::owner_turns(owner)));
         });
-        #[cfg(not(unix))]
-        wz_capi_coop::name_read_team(workers);
     });
 }
 
@@ -252,7 +249,6 @@ fn start_turns(drive: &CoopDrive<links::Links, host::Clock>) -> ZResult<LeaseTur
 /// thread beside it: Windows, where the reactor cannot wait on the stack's handles.
 #[cfg(not(unix))]
 fn start_turns(drive: &CoopDrive<links::Links, host::Clock>) -> ZResult<LeaseTurns> {
-    team_on_the_receive_runtime();
     // A session whose read task cannot start is one that could not be established; the drive
     // closes it as it drops.
     drive
@@ -1394,16 +1390,25 @@ mod tests {
     /// What a call made inside a callback answered, and how long it took.
     type Called = (Result<String, String>, Duration);
 
-    /// CONTROL of the tests of two callbacks at once: the receive runtime has upstream's two
-    /// workers whatever the host's CPUs, so the team the sessions' faces go to is two wide on a
-    /// host of one CPU too (`team_on_the_receive_runtime`). Turned red by a `ZENOH_RUNTIME` that
-    /// names the receive runtime otherwise, which these tests do not read.
-    fn receive_workers_are_upstreams() {
+    /// The process's receive runtime for one test of two callbacks at once, until the guard
+    /// drops. Its workers turn the faces of every session of the process, so a callback of another
+    /// such test that waits holds one of them, as on upstream's runtime of the same two workers:
+    /// these tests take the runtime in turn. CONTROL: the runtime has upstream's two workers
+    /// whatever the host's CPUs, so two callbacks run at once on a host of one CPU too, each face
+    /// an owner of its own on the runtime (`team_on_the_receive_runtime`). Turned red by a
+    /// `ZENOH_RUNTIME` that names the receive runtime otherwise, which these tests do not read.
+    fn the_receive_runtime_alone() -> std::sync::MutexGuard<'static, ()> {
+        static RUNTIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        // A test that failed holding it leaves nothing the next must not read.
+        let alone = RUNTIME
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         assert_eq!(
             zenoh_runtime::ZRuntime::RX.metrics().num_workers(),
             2,
             "CONTROL: the receive runtime's workers, upstream's default"
         );
+        alone
     }
 
     /// Run `act` inside the callbacks of two peers' puts that a listener reads at once, on the
@@ -1425,7 +1430,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{mpsc, Arc, Mutex};
 
-        receive_workers_are_upstreams();
+        let _alone = the_receive_runtime_alone();
         let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
         let listener = crate::open(peer(&endpoint, ""))
             .wait()
@@ -1638,7 +1643,7 @@ mod tests {
             }
         }
 
-        receive_workers_are_upstreams();
+        let _alone = the_receive_runtime_alone();
         let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
         let listener = crate::open(peer(&endpoint, ""))
             .wait()

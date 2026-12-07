@@ -6596,26 +6596,26 @@ pub fn name_read_team(owners: Option<core::num::NonZeroUsize>) {
     let _ = owners;
 }
 
-/// Have the process's owners of faces turned by a driver of the program's executor from here on
-/// (`owners`), each owner handed to `start` as it is made ([`wz_capi_port::DrivenOwner`]), and
-/// the pool as wide as `owners` names (`None`: the CPUs, as `name_read_team` leaves it): a
-/// program whose executor runs the receive work names its workers, as upstream's receive runtime
-/// runs every link's receive task on its workers (`commons/zenoh-runtime/src/lib.rs` @
-/// `#[param(worker_threads = 2)]`). The first driver is kept for the process; `false` where one
-/// was installed already, or where this build's read has no owners, which leaves `start` unused.
+/// Have the process's owners of faces turned by a driver of the program's executor from here on,
+/// each owner handed to `start` as it is made ([`wz_capi_port::DrivenOwner`]): a program whose
+/// executor runs the receive work, as upstream's receive runtime runs every link's receive task on
+/// its workers (`io/zenoh-transport/src/unicast/universal/link.rs` @
+/// `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`). Unless the program names a width
+/// (`name_read_team`), each face is then an owner of its own up to the pool's most, the
+/// executor's workers bounding how many turn at once. The first driver is kept for the process;
+/// `false` where one was installed already, or where this build's read has no owners, which leaves
+/// `start` unused.
 #[cfg(feature = "driven-reader")]
 pub fn drive_read_team(
-    owners: Option<core::num::NonZeroUsize>,
     start: impl Fn(alloc::boxed::Box<dyn wz_capi_port::DrivenOwner>) + Send + Sync + 'static,
 ) -> bool {
     #[cfg(wz_owners)]
     {
-        owners::PROCESS.name(owners);
         owners::PROCESS.drive_owners(alloc::boxed::Box::new(start))
     }
     #[cfg(not(wz_owners))]
     {
-        let _ = (owners, start);
+        let _ = start;
         false
     }
 }

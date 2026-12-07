@@ -593,9 +593,15 @@ impl OwnerPool {
     /// upstream's runtime takes the worker count its configuration names and otherwise its
     /// default, which a host of one CPU runs too (`commons/zenoh-runtime/src/lib.rs` @
     /// `#[param(worker_threads = 2)]`): the callbacks of two faces run at once there as
-    /// upstream's do; at most [`MOST_OWNERS`], at least one.
+    /// upstream's do; at most [`MOST_OWNERS`], at least one. Where a driver turns the owners
+    /// (`Self::drive_owners`) and nothing is named, the most: an owner is then a task of the
+    /// driver's executor, whose workers bound how many turn at once, so each face is an owner of
+    /// its own as long as there are places, as upstream's receive task of each link is a task of
+    /// its own, and no two faces wait on one owner's callback.
     pub(crate) fn width(&self) -> usize {
         let wide = match self.named.load(Ordering::Relaxed) {
+            #[cfg(feature = "driven-reader")]
+            0 if self.driver_start().is_some() => MOST_OWNERS,
             0 => os::cpus().map_or(super::READ_TEAM, |cpus| cpus.max(super::READ_TEAM)),
             named => named,
         };
@@ -2024,10 +2030,10 @@ mod tests {
 
     /// Where a driver turns the pool's owners, each owner made is handed to it and turns the faces
     /// it is given, as many as the width and no thread of the pool's; a stop takes the faces back
-    /// from the driven owners as from threads. A second driver is refused and the first kept.
-    /// CONTROL: no owner before a face. Turned red by an owner made as a thread where a driver is
-    /// installed, an owner made and never handed over, or a driven owner whose turns never step its
-    /// faces.
+    /// from the driven owners as from threads; unnamed, the pool is as wide as its most. A second
+    /// driver is refused and the first kept. CONTROL: no owner before a face. Turned red by an
+    /// owner made as a thread where a driver is installed, an owner made and never handed over, a
+    /// driven owner whose turns never step its faces, or a driven pool as narrow as the CPUs.
     #[cfg(feature = "driven-reader")]
     #[test]
     fn a_driven_pools_owners_are_its_drivers_and_turn_their_faces() {
@@ -2066,6 +2072,8 @@ mod tests {
         for fake in &fakes {
             assert_eq!(fake.owners.owner_of(0), None, "the stop took the face back");
         }
+        pool.name(None);
+        assert_eq!(pool.width(), MOST_OWNERS, "unnamed, an owner a face");
     }
 
     /// An owner its driver drops before it ended, as an executor that went drops its tasks, gives
