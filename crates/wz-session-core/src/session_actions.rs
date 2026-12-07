@@ -6803,7 +6803,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// room kept for it on the place and gone on with when it comes back, the chain waiting for
     /// room within the message's one deadline with nothing held
     /// (`crate::tx_deadline::PushDeadline::of_sender`). Its name tells it from every other sender
-    /// of the session while the chain is kept, and it comes back to the place before it ends
+    /// of the session while the chain is kept; the chain goes on only with the message it was cut
+    /// from, byte for byte, and one the sender comes back with otherwise has it cut and is sent as
+    /// a chain of its own. It comes back to the place before it ends
     /// (`RoomAsk::Spent`). The session's reader, which does not come back, names none. Named
     /// under the lock the way is named under ([`Self::set_room_ask`]).
     #[cfg(feature = "alloc")]
@@ -6813,8 +6815,23 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         before
     }
 
-    /// The sender named for the caller's own sends ([`Self::set_chain_sender`]).
-    #[cfg(feature = "alloc")]
+    /// The sender named for the caller's own sends ([`Self::set_chain_sender`]). Read only by
+    /// the network dispatch, so compiled where it is.
+    #[cfg(all(
+        feature = "alloc",
+        any(
+            feature = "codec-push",
+            feature = "codec-request",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            feature = "declare-keyexpr",
+            feature = "declare-subscriber",
+            feature = "declare-queryable",
+            feature = "declare-token",
+            feature = "declare-interest",
+            feature = "liveliness-token",
+        )
+    ))]
     fn chain_sender(&self) -> u64 {
         crate::runtime_cell::WordCell::load(&self.chain_sender, Ordering::Relaxed)
     }
@@ -11390,14 +11407,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         } else {
             PushDeadline::new(droppable, &self.params.tx_queue)
         };
+        // Named in one place for every way of asking: only a probe keeps a chain by the name and
+        // only a spent send cuts another's by it, and a send that waits goes on with its own.
         #[cfg(feature = "alloc")]
         let deadline = if probing {
-            PushDeadline::probe(droppable, &self.params.tx_queue).of_sender(self.chain_sender())
+            PushDeadline::probe(droppable, &self.params.tx_queue)
         } else if stage == DispatchStage::Spent {
-            PushDeadline::spent(droppable, &self.params.tx_queue).of_sender(self.chain_sender())
+            PushDeadline::spent(droppable, &self.params.tx_queue)
         } else {
             deadline
-        };
+        }
+        .of_sender(self.chain_sender());
         // Room is asked where a frame opens (`TxRoute::write`), and, with a heap and the
         // held-conduit wait (`tx-held-wait`), while a droppable message waits for its conduit's
         // lock (`TxRoute::push`).

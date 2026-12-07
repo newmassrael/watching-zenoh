@@ -470,8 +470,8 @@ the system layer's.
 - the wall clock: `Instant::now`, `SystemTime`, `thread::sleep`, `PosixClock`;
 - the host's sockets: `UdpSocket`, `TcpListener`, `TcpStream`, `PosixLinks`, `host_links(`,
   `PosixTcpDial`, and the host stand-in `Router::start`;
-- threads of its own: `thread::spawn`, `thread::Builder` (a thread the subject starts itself,
-  such as `start_read_task`, is the subject's and not the test's);
+- threads of its own: `thread::spawn`, `thread::Builder`, `thread::scope` (a thread the subject
+  starts itself, such as `start_read_task`, is the subject's and not the test's);
 - the host's randomness: `PosixEntropy`, `rand::`, `OsRng`, `getrandom`;
 - processes: `Command::new`.
 
@@ -497,7 +497,11 @@ at the lowest, a text read with no build:
   are derived, not listed: every crate with a tracked manifest below `crates/` that declares a
   `[package]`, and a file belongs to the deepest of them whose directory holds it. Each file is
   read with its comments and the bodies of its literals blanked
-  (`scripts/lib/rust_comments.py`).
+  (`scripts/lib/rust_comments.py`). In a crate of `INLINE_CRATES` (`wz-session-core`), each
+  outermost inline module of a product file that a `cfg` naming `test` compiles only into a
+  test build is a module too, named by the file's path and its inline modules
+  (`src/held_tick.rs::tests`); it reaches what its own text names, its file's product items
+  unread.
 - **Place**, derived: the target a module is compiled into and its path from that target's
   root. Each target (`src/lib.rs`, `src/main.rs`, `src/bin/*`, each `tests/*`, `benches/*` and
   `examples/*`, and every target path a manifest names) is walked from its root through the
@@ -539,7 +543,13 @@ at the lowest, a text read with no build:
   is unit-layer today; that rule is the review's: the gate cannot tell a new system-layer module
   from a unit module that went back to the host. The census rows of `wz-capi-pico` were reviewed
   the day they landed: 15 are `system` (a raw host stream, a child process, a tty pair, threads at
-  once or under load), the other 40 `pending`, each with what it reaches as its reason.
+  once or under load), the other 40 `pending`, each with what it reaches as its reason. On
+  2026-12-07 `thread::scope` joined the thread source and `wz-session-core` joined
+  `INLINE_CRATES`: nine file modules took a `system` row each, its reason read from the test,
+  six rows took `thread`, and each of the
+  twelve inline test modules of `wz-session-core` that reach a source took a `system` row
+  naming the cross-thread subject or the host clock it measures (184 such modules across every
+  crate, 172 outside it, wait for their crates to join).
 - **Census**: `--rows` prints to stdout, and writes nothing, a row for each module of the tree
   that reaches a source and has no row, in the table's form; the table is changed by a commit
   that adds what it printed.
@@ -562,13 +572,17 @@ at the lowest, a text read with no build:
   `#[path]` test file and a file an inline module declares; each is placed where the compiler
   puts it and reaches what it takes, the CONTROLs (an item that reaches nothing, a root that
   only declares) reach nothing, and the census gives the interoperation suites kind `system`,
-  another crate `pending`, and no row to a module with one or that reaches nothing.
+  another crate `pending`, and no row to a module with one or that reaches nothing. A product
+  file of an inline crate holds an inline test module, one behind `cfg(all(test, ..))` and a
+  visibility, one inside a plain module, and as CONTROLs a `cfg(not(test))` module, a plain one
+  and one in a comment: the three test modules alone are found, each reaches what it names and
+  no product item's needle, and the same file in another crate gives none.
 
 What the gate does not see, by its construction: a source reached through a macro, a re-export,
 an impl block in another file than its type, or a product item; a module an `include!` brings or
 a `path` a `cfg_attr` gives is not walked; an inline `#[cfg(test)] mod tests` inside a product
-file is outside the population (section 2); and a `cfg` is not read, so a source under a `cfg`
-no lane builds still counts.
+file of a crate outside `INLINE_CRATES` is outside the population (section 2); and a `cfg` is
+not read, so a source under a `cfg` no lane builds still counts.
 
 ## 6. Migration order
 

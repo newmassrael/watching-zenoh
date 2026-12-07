@@ -5428,7 +5428,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The handshake is read by a program's reads (`Self::open_read`), so a port the open bound
         // takes a connection meanwhile, as upstream zenoh's runtime accepts on its listeners while
         // its open dials. The open returns once the dial role's face came to what it waits for
-        // (`LinkTurn::opens`), or with why the session ended.
+        // (`Self::look`'s `opened`), or with why the session ended.
         #[cfg(not(wz_leaders))]
         let mut seat = seat;
         #[cfg(wz_leaders)]
@@ -8824,14 +8824,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(feature = "router")]
             up: core::cell::Cell::new(Self::link_up(core, face)),
         };
-        // Whether the dial role's life is past its open's first walk with no link, where the
-        // session goes on without it (`UnicastLink::open_settled`): what an open that listens
-        // returns at.
+        // Whether the dial role's life settled with no link of its own
+        // (`UnicastLink::open_settled`): past its open's first walk, where the session goes on
+        // without it, or standing by because another face holds its node, which a link the open's
+        // port took from that node makes so before the dial's handshake ends. What an open that
+        // listens returns at; a link up is returned at once it stands (`Self::carry_look`).
         #[cfg(feature = "listen")]
-        let rested = dials
+        let settled = dials
             && core.session.faces.get(face.at()).is_some_and(|place| {
                 let life = &place.row.life;
-                life.open_settled() && !matches!(life.phase(), LinkPhase::Up | LinkPhase::Held)
+                life.open_settled() && life.phase() != LinkPhase::Up
             });
         // A placing this look owed is made by the next, at once, after the life's own time the look
         // armed (`Self::owe_placing`).
@@ -8851,9 +8853,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "router")]
         self.hold_in_router(face, turn.up.get(), turn.brought_up);
         // What the open waits for (`Self::open_links`): the dial role's link standing past its
-        // replay's first turn, or, where the open listens, its life at rest with no link.
+        // replay's first turn, or, where the open listens, its life settled with no link.
         #[cfg(feature = "listen")]
-        let opened = stands || rested;
+        let opened = stands || settled;
         #[cfg(not(feature = "listen"))]
         let opened = stands;
         if dials && opened {
@@ -10569,7 +10571,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // holds while this one writes the plan, and which this writer comes back with once
             // it waited for room (`SessionLinkActions::set_chain_sender`). The reader, which
             // does not come back, names none.
-            let sender = if self.reads_here() {
+            let reader = self.reads_here();
+            let sender = if reader {
                 0
             } else {
                 ((slot.at() as u64).saturating_add(1) << 32) | u64::from(leg.ticket)
@@ -10587,7 +10590,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // reads of peers that may be waiting for this reader's own: what the link had no room
             // for is refused as a link refuses it, the face's replay telling its declarations
             // again, and no leg is left to wait for. The session is kept.
-            let for_room = if left != 0 && self.reads_here() {
+            let for_room = if left != 0 && reader {
                 let gave_up = if refused.is_none() {
                     refused_for_room(slot.plan(), leg.entries, left)
                 } else {
