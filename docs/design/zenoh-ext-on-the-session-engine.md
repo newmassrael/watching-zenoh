@@ -5,7 +5,7 @@ row of the cooperative sessions run's refusals (`docs/design/tokio-engine-exit.m
 "What the cooperative sessions run refuses"): wz ships a crate under upstream's name `zenoh-ext` that
 hosts `wz-ext-pubsub` over the zenoh crate (`wz-zenoh`), and the demo's `advanced_publish` and
 `advanced_subscribe` roles are written over it, so the row "the role is written over the port, its
-entity carried by the zenoh crate's cooperative arm" can go. It is row 22 of section 3.8 of that note.
+entity carried by the zenoh crate's cooperative arm" can go. It is row 23 of section 3.8 of that note.
 The steps are: (1) this note, (2) the publisher, (3) the subscriber, (4) the demo's two roles. Nothing
 here was built or run; every fact is read from the tree at the base, cited where it lies, and upstream
 is the pinned 1.10.2 checkout.
@@ -145,7 +145,7 @@ Not carried by this lane:
 
 | upstream item | where upstream has it | state |
 |---|---|---|
-| the group | `zenoh-ext/src/group.rs:174` | row 24 of section 3.8; 51 lines of upstream's `unstable` surface |
+| the group | `zenoh-ext/src/group.rs:174` | row 25 of section 3.8; 51 lines of upstream's `unstable` surface |
 | what upstream deprecates for the advanced entities: the publication cache, the querying and fetching subscribers, `SessionExt` | `zenoh-ext/src/publication_cache.rs:35`, `zenoh-ext/src/subscriber_ext.rs:52`, `zenoh-ext/src/session_ext.rs:44` | not carried: upstream points its users at the advanced entities; 62 lines of upstream's `unstable` surface |
 
 The two rows are the whole of the crate's ratchet in `scripts/lib/rust_api_surface.py` (113 lines of
