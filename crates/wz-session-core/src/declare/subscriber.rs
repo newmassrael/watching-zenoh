@@ -265,6 +265,19 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteSubscribers<P>> {
         table.has_matching(keys, publish_keyexpr)
     }
 
+    /// Whether a currently-declared peer subscriber's key is read as `rule` says against
+    /// `keyexpr`: [`KeyRule::Meets`] as [`Self::has_matching`] reads it, and
+    /// [`KeyRule::Equals`] on `keyexpr` itself, what opens a publisher's write filter that asked
+    /// for an aggregated answer, read as zenoh-pico reads one.
+    ///
+    /// [`KeyRule::Meets`]: crate::declare::remote::KeyRule::Meets
+    /// [`KeyRule::Equals`]: crate::declare::remote::KeyRule::Equals
+    #[cfg(feature = "storage-profile")]
+    pub fn has_by(self, keyexpr: &str, rule: crate::declare::remote::KeyRule) -> bool {
+        let (table, keys) = self.parts();
+        table.has_by(keys, keyexpr, rule)
+    }
+
     /// The criterion-aware consult: the REMOTE half of a publisher's matching verdict, gated by
     /// that publisher's own locality. [`Self::has_matching`] is the locality-blind membership
     /// question and stays exactly that for its other callers.
@@ -428,7 +441,26 @@ impl<P: Storage> RemoteSubscribers<P> {
             publish_keyexpr,
             crate::locality::Locality::Any,
             false,
+            crate::declare::remote::KeyRule::Meets,
+        )
+    }
+
+    /// Whether a currently-declared peer subscriber's key is read as `rule` says against
+    /// `keyexpr`.
+    #[cfg(feature = "storage-profile")]
+    pub(crate) fn has_by(
+        &self,
+        keys: &P::Keys,
+        keyexpr: &str,
+        rule: crate::declare::remote::KeyRule,
+    ) -> bool {
+        self.0.reaches(
+            keys,
+            KIND,
+            keyexpr,
+            crate::locality::Locality::Any,
             false,
+            rule,
         )
     }
 
@@ -443,7 +475,7 @@ impl<P: Storage> RemoteSubscribers<P> {
             &criterion.keyexpr,
             criterion.locality,
             false,
-            false,
+            crate::declare::remote::KeyRule::Meets,
         )
     }
 
@@ -456,7 +488,14 @@ impl<P: Storage> RemoteSubscribers<P> {
         keyexpr: &str,
         locality: crate::locality::Locality,
     ) -> bool {
-        self.0.reaches(keys, KIND, keyexpr, locality, false, false)
+        self.0.reaches(
+            keys,
+            KIND,
+            keyexpr,
+            locality,
+            false,
+            crate::declare::remote::KeyRule::Meets,
+        )
     }
 
     /// Drop everything the peer declared, in place; the refusal count is kept.
@@ -2215,6 +2254,45 @@ mod tests {
         reg.dispatch_declare(&body, &HashMap::new());
         assert!(reg.has_matching("home/temp"));
         assert!(!reg.has_matching("home/door"));
+    }
+
+    /// A subscriber on a wider key meets a publisher's key and lies on another: it is no
+    /// subscriber on the key itself (`has_by` under `KeyRule::Equals`), which one on the key
+    /// exactly is. The CONTROL is the intersection, which the wider key answers. Turned red by an
+    /// `Equals` arm of `reach_of` that reads the keys as `has_matching` does.
+    #[cfg(feature = "keyexpr-wildcard-double")]
+    #[test]
+    fn a_subscriber_on_a_wider_key_is_no_subscriber_on_the_key_itself() {
+        use crate::declare::remote::KeyRule;
+        let mut reg = RemoteSubscriberRegistry::new();
+        reg.dispatch_declare(
+            &DeclareOwnedVariant::CodecZenohDeclSubscriber(decl_subscriber(8, 0, Some("home/**"))),
+            &HashMap::new(),
+        );
+        assert!(
+            reg.has_matching("home/temp"),
+            "CONTROL: the wider key meets it"
+        );
+        assert!(
+            !reg.peer().has_by("home/temp", KeyRule::Equals),
+            "and lies on another"
+        );
+        assert!(
+            reg.peer().has_by("home/**", KeyRule::Equals),
+            "it lies on its own"
+        );
+        reg.dispatch_declare(
+            &DeclareOwnedVariant::CodecZenohDeclSubscriber(decl_subscriber(
+                9,
+                0,
+                Some("home/temp"),
+            )),
+            &HashMap::new(),
+        );
+        assert!(
+            reg.peer().has_by("home/temp", KeyRule::Equals),
+            "one on the key exactly"
+        );
     }
 
     #[cfg(feature = "keyexpr-wildcard-double")]

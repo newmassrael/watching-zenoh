@@ -9751,7 +9751,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cor
     /// so a filter addressed to one node reads that node's face alone (`Peers::declares_at`); in
     /// a build that sends no addressed write no face is any node's.
     fn peers(&self) -> Peers<'_> {
-        let peers = Peers::of(&self.session);
+        // A write filter that asked for an aggregated answer counts the peers' declarations as the
+        // session's policy says.
+        let peers =
+            Peers::of(&self.session).aggregating(self.engine.policy.aggregate_filter_match());
         // A matching status of a querier counts the peers' queryables as the session's policy
         // says, which a listener on a key and a status read by key ask (`Peers::including`).
         #[cfg(feature = "key-matching-listener")]
