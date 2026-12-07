@@ -20151,6 +20151,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
+    /// Whether a querier's matching status counts a peer's queryable only where its key includes
+    /// the querier's, as the session's `querier-matching-includes` says, and not wherever the two
+    /// keys meet, which is what a write filter's answer counts: so whether an ABI may read a
+    /// querier's status off the querier's own filter. A closed session answers no.
+    pub fn counts_querier_matches_by_inclusion(&self) -> bool {
+        self.live()
+            .is_some_and(|core| core.0.engine.policy.querier_matching_includes())
+    }
+
     /// The session's [`SessionApi::declare_filter_matching_listener`].
     #[inline(never)]
     pub fn declare_filter_matching_listener(
