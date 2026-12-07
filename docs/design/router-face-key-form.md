@@ -223,9 +223,11 @@ and a token end to end, with the same three under `declared` as the control. A b
 
 ## 10. Left open
 
-- Whether the cooperative engine installs a node face's `LinkKeys` before the router's `register`
-  runs for that face in every path that makes one (dial, accept, a scouted peer). The replay test
-  asserts it; a path that does not is a fix in the engine, not a second source in the router.
+- Settled: the cooperative engine makes every face's link in one place
+  (`TransportState::place_wire`), which installs the link's `LinkKeys` before the handshake, so
+  before the router's `register`: a face the node dialled from its config, one it took, and one
+  attached after its open (`CoopEngine::attach_face`, the path its scouting and its gossip dial a
+  found node on) each read a peer's ids (`tests::router_role::node_shared_key_ids::`).
 - A group (multicast) face under a form: T4's, with the group face itself.
 - The alias of a dictionary id the router could declare to a declared-form peer (upstream's
   `DeclareKeyExpr` per face) is not proposed: the router sends no `DeclareKeyExpr` today, and
