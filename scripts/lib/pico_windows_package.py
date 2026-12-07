@@ -13,6 +13,9 @@ width of Windows: x64 and x86.
     pico_windows_package.py --build OUT --profile-file PATH [the options of --profile ID]
     pico_windows_package.py --build OUT --preset ORIGINAL [--with FEATURE] [--arch x64|x86] [--form single]
     pico_windows_package.py --type-check ID [ID ...] [--arch x64|x86] [--form single|split]
+    pico_windows_package.py --type-check-release
+    pico_windows_package.py --dll-check-release
+    pico_windows_package.py --check
     pico_windows_package.py --measure [--arch x64|x86]
     pico_windows_package.py --size-plan ZIP PLAN
     pico_windows_package.py --size-judge ZIP READING-DIR
@@ -48,6 +51,27 @@ of the library's own crates an error (`type_check_commands`). A width is checked
 toolchain has its standard library (`rust-toolchain.toml` `targets`), so a Windows compile error
 of a package is found on a Linux host before a Windows runner builds it. One verdict line each;
 exit 1 when any failed.
+
+`--type-check-release` is `--type-check` of every profile a release ships (`RELEASE_PROFILES`)
+in the form a release ships, for x64 (`release_type_checks`): Layer C1pw runs it on a Linux host,
+so a Windows compile error of a release package is found on the change that makes it.
+
+`--dll-check-release` links, on a Linux host, the DLL of every profile a release ships for x64 in its
+debug and its release build, composed as `--build` composes the link (`dll_check_commands`), and
+holds the DLL and its import library to what `--build` refuses a package's for
+(`linked_findings`): an import of Visual Studio's C runtime, a mapped path of the build or an
+internal name, and a name of the core in its strings. The native libraries a Linux host cannot
+compile for Windows (`UNBUILT_LINKS`, Mbed TLS and its C side) are stood in for and their symbols
+left unresolved, so what is read is the DLL less their objects, which the Windows package job
+reads. Layer C1pd runs it. One verdict line each; exit 1 when any failed.
+
+`--check` stages the texts a package ships that are its source's and no build's (zenoh-pico's
+headers, wz's headers, the configuration documents, the usage notes, the examples and the written
+part of the release notes; `stage_source_texts`) as `--build` stages them, in the default names
+and a pinning repository's and for each threading arm, and holds them to what `--build` refuses a
+package for in them: a name of the core, a directory of the source tree, wz's header by a name the
+package does not ship it under (`source_text_findings`). It builds nothing and runs on any host,
+in Layer C0. One line a finding; exit 1 when any.
 
 `--build OUT --preset ORIGINAL` makes the same package of ORIGINAL's own default build in wz in the
 place of a profile's: its defconfig alone (`configs/<ORIGINAL>_defconfig`, resolved by the same
@@ -1456,6 +1480,15 @@ def thread_arm_findings(statement: object, header: str, exports: dict[str, list[
     return findings
 
 
+def package_own_words(libraries: tuple[str, ...], header: str, crate: str,
+                      licence: tuple[str, ...]) -> tuple[str, ...]:
+    """The words of a package that the core-name rule would read as the core's and are the
+    package's own: the names its maker gives it (its libraries, the package's name its first
+    library begins, its header and the crate that built it) and the words of the licence it ships.
+    An empty word is none."""
+    return tuple(word for word in (*libraries, package_stem(libraries[0]), header, crate, *licence) if word)
+
+
 def package_core_name_findings(directory: pathlib.Path, manifest: dict) -> list[str]:
     """The core's names in the package `directory` (`shipped_names.core_name_path_findings`): in its
     own name and in every file it ships, the file's path included, a library's exports, imports and
@@ -1476,9 +1509,8 @@ def package_core_name_findings(directory: pathlib.Path, manifest: dict) -> list[
         return [str(err)]
     stated = manifest.get("crate")
     crate = stated.get("name") if isinstance(stated, dict) else None
-    own = tuple(word for word in (*libraries, package_stem(libraries[0]), header,
-                                  crate if isinstance(crate, str) else "", *(licence[word] for word in words))
-                if word)
+    own = package_own_words(libraries, header, crate if isinstance(crate, str) else "",
+                            tuple(licence[word] for word in words))
     found = [f"the package's name: {shipped_names.CORE_NAME_KIND}: {name!r}"
              for name in shipped_names.core_names(directory.name, own)]
     return found + shipped_names.core_name_path_findings(directory, own, directory, licence["files"])
@@ -2766,13 +2798,99 @@ def shipped_text_findings(stage: pathlib.Path, rule: shipped_names.Rule, naming:
     shipped file is held to, and, read as text (`shipped_names.text_findings`), a directory of the
     source tree and wz's header by its default name when the package ships it under another. The
     core's names are read in every file of the finished package (`package_core_name_findings`)."""
-    absent = () if naming.ext_header == DEFAULT_EXT_HEADER else (DEFAULT_EXT_HEADER,)
+    absent = renamed_away(naming)
     out: list[str] = []
     for directory in SHIPPED_TEXT_DIRS:
         if (stage / directory).is_dir():
             out += shipped_names.path_findings(stage / directory, rule, stage)
             out += shipped_names.text_path_findings(stage / directory, stage, absent)
     return out
+
+
+def renamed_away(naming: Naming) -> tuple[str, ...]:
+    """The default names a package in `naming`'s names does not ship under, which its texts
+    therefore must not name: wz's header by its default name when the package gives it another."""
+    return () if naming.ext_header == DEFAULT_EXT_HEADER else (DEFAULT_EXT_HEADER,)
+
+
+def stage_source_texts(stage: pathlib.Path, naming: Naming, licensing: Licensing, multi: bool) -> None:
+    """The texts a package ships that are its source's and no build's, written under `stage` as
+    the package ships them, in `naming`'s names and with `licensing`'s licence tags: zenoh-pico's
+    headers, wz's own (`EXT_HEADER`, `SPI_HEADER`, the headers of `EXT_DIR`), the configuration
+    documents (`FIXED_FILES`), and the usage notes and the examples of the threading arm `multi`.
+    What a build adds (its `config.h`, the libraries, the notices, the facts of the release notes)
+    is `build`'s; `--check` stages these alone, with no build."""
+    stage_pico_headers(PICO_TREE, stage / "include")
+    copy_text_named(EXT_HEADER, stage / "include" / naming.ext_header, naming, licensing)
+    copy_text_named(SPI_HEADER, stage / "include" / SPI_HEADER.name, naming, licensing)
+    for src in sorted(EXT_DIR.glob("*.h")):
+        copy_text_named(src, stage / "include" / EXT_DIR.name / src.name, naming, licensing)
+    for rel, src in FIXED_FILES:
+        copy(src, stage / rel)
+    (stage / "README.md").write_text(
+        licensed_notes(named_text(arm_text(README.read_text(encoding="utf-8"), multi), naming), licensing),
+        encoding="utf-8", newline="\n")
+    for src in package_examples(multi):
+        copy_named(src, stage / "examples" / src.name, naming.ext_header, licensing)
+
+
+def release_notes_template(multi: bool, licensing: Licensing) -> str:
+    """The written part of the release notes of the threading arm `multi`, with `licensing`'s
+    licence tags, which `release_notes` follows with what the build is."""
+    return licensed_text(arm_text((PACKAGE_DOCS / "RELEASE-NOTES.md").read_text(encoding="utf-8"), multi),
+                         licensing)
+
+
+def source_text_findings(stage: pathlib.Path, naming: Naming, licensing: Licensing) -> list[str]:
+    """What the texts staged under `stage` in `naming`'s names, with `licensing`'s licence, hold
+    that `build` refuses a package for, read as `build` reads them: the core's names in every file
+    (`shipped_names.core_name_path_findings`), every name the package gives itself its own
+    (`package_own_words`, the additional library's among them, so the texts either form ships are
+    read alike), and, in the headers and the configuration documents, a directory of the source
+    tree and a default name the package does not ship under (`renamed_away`)."""
+    own = package_own_words((naming.library, naming.ext_library), naming.ext_header, naming.crate, licensing.own)
+    out = shipped_names.core_name_path_findings(stage, own, stage)
+    for directory in SHIPPED_TEXT_DIRS:
+        if (stage / directory).is_dir():
+            out += shipped_names.text_path_findings(stage / directory, stage, renamed_away(naming))
+    return out
+
+
+# The names and the licence `--check` stages a package's texts under: wz's own names, and a pinning
+# repository's (`examples/pinned-library`), whose package carries none of the names the default
+# ones are, so a text that names the core by its library or its crate is found; and a licence
+# that is no core's, as every package's is (`Licensing`).
+CHECK_NAMINGS = (("the default names", Naming()),
+                 ("a pinning repository's names", Naming(library="checked_pico", crate="checked-pico-lib",
+                                                         ext_header="checked_ext.h", ext_library="checked_more")))
+CHECK_LICENSING = Licensing((pathlib.Path("LICENSE"),), "Checked Library", "LicenseRef-Checked",
+                            "Copyright (c) the maker")
+
+
+def check() -> int:
+    """`--check`: the texts a package ships of its source (`stage_source_texts`) and the written
+    part of its release notes, staged as `build` stages them in each naming of `CHECK_NAMINGS`
+    and each threading arm, held to what `build` refuses a package for in them
+    (`source_text_findings`). No build and no Windows host: a text that would refuse every package
+    is found where the change that wrote it lands. One line a finding, with the stagings it is
+    found in; exit 1 when any."""
+    found: dict[str, list[str]] = {}
+    stagings = 0
+    for label, naming in CHECK_NAMINGS:
+        for multi in (True, False):
+            with tempfile.TemporaryDirectory() as tmp:
+                stage = pathlib.Path(tmp) / "package"
+                stage_source_texts(stage, naming, CHECK_LICENSING, multi)
+                (stage / "RELEASE-NOTES.md").write_text(release_notes_template(multi, CHECK_LICENSING),
+                                                        encoding="utf-8", newline="\n")
+                for finding in source_text_findings(stage, naming, CHECK_LICENSING):
+                    found.setdefault(finding, []).append(f"{label}, {THREAD_WORDS[multi]} arm")
+            stagings += 1
+    for finding, where in found.items():
+        print(f"  pico-package check: {finding} ({'; '.join(where)})", file=sys.stderr)
+    print(f"  pico-package check: the texts a package ships of its source, staged {stagings} ways: "
+          f"{'FAIL' if found else 'OK'}")
+    return 1 if found else 0
 
 
 def rust_notice(stage: pathlib.Path, release: str) -> dict:
@@ -3025,6 +3143,20 @@ def type_check_commands(features: list[str], env: dict[str, str], ext_declared: 
     return checks
 
 
+# The width `--type-check-release` checks the release profiles for: x64, the width the push run's
+# Windows package job builds. A file compiled for Windows alone, in one profile's feature set (a
+# Windows file of the single-threaded arm that reaches a module of the multi-threaded one), is
+# compiled by no check of a Linux host but this one, and by that job only after the change lands.
+RELEASE_CHECK_ARCHES = ("x64",)
+
+
+def release_type_checks() -> tuple[list[str], list[str], list[str]]:
+    """What `--type-check-release` checks, as `type_check` takes it: every profile a release
+    ships (`RELEASE_PROFILES`), for each width of `RELEASE_CHECK_ARCHES`, in each form a release
+    ships (`RELEASE_FORMS`)."""
+    return list(RELEASE_PROFILES), list(RELEASE_CHECK_ARCHES), list(RELEASE_FORMS)
+
+
 def type_check(profiles: list[str], arches: list[str], forms: list[str]) -> int:
     """`--type-check`: every check `type_check_commands` composes of each registered profile of
     `profiles` for each width of `arches` in each form of `forms`, on any host the target's
@@ -3056,6 +3188,96 @@ def type_check(profiles: list[str], arches: list[str], forms: list[str]) -> int:
                     code = subprocess.run(cmd, cwd=CRATES, env={**os.environ, **env}).returncode
                     failed += code != 0
                     say(f"pico-type-check: {name} {arch} {form}: {what}: {'OK' if code == 0 else 'FAIL'}")
+    return 1 if failed else 0
+
+
+# The directory under cargo's target directory the DLL checks link in, apart from the builds and the
+# type checks.
+DLL_CHECK_DIR = "pico-dll-check"
+# What a DLL check gives the linker beside the build's own arguments (`LINK_ARGS`): a native library
+# it does not build (`UNBUILT_LINKS`) leaves the symbols of its objects undefined, and the linker
+# writes the DLL with them unresolved. The check reads what the rest of the DLL carries; whether the
+# whole DLL links is the Windows package job's.
+DLL_CHECK_LINK_ARGS = ("-C", "link-arg=/FORCE:UNRESOLVED")
+
+
+def dll_check_commands(features: list[str], env: dict[str, str], target: str, target_root: pathlib.Path,
+                       ship_config: pathlib.Path) -> list[tuple[str, list[str], dict[str, str]]]:
+    """The links `--dll-check-release` runs of a profile's one library for `target`: each build of
+    `NOSTD_BUILDS`, composed as `build` composes that library's link
+    (`capi_library_build.cargo_command`: the profile, the configuration and the ship rule's
+    `ship_config`, the profile's feature list and its environment `env` with the debug
+    information of `DEBUG_INFO_ENV`, the debug build's own beside it, `LINK_ARGS`), in a target
+    directory of its own, with the native libraries of `UNBUILT_LINKS` stood in for
+    (`unbuilt_config`) and `DLL_CHECK_LINK_ARGS`. Each link is (which build, the command, its
+    environment over the caller's)."""
+    configs: list[pathlib.Path | str] = [capi_library_build.NOSTD_CONFIG, ship_config,
+                                         *(unbuilt_config(target, links) for _, links in UNBUILT_LINKS)]
+    out = []
+    for where, profile_args in NOSTD_BUILDS:
+        profile = profile_args[profile_args.index("--profile") + 1] if "--profile" in profile_args else None
+        build_env = {**env, **DEBUG_INFO_ENV, **(NOSTD_DEBUG_ENV if where == "debug" else {})}
+        out.append((where, capi_library_build.cargo_command(
+            CRATES / "Cargo.toml", LIB_CRATE, target, list(configs), library_args(features), profile=profile,
+            tool="rustc", target_dir=target_root / DLL_CHECK_DIR, message_format="json-render-diagnostics",
+            rustc_args=(*LINK_ARGS, *DLL_CHECK_LINK_ARGS)), build_env))
+    return out
+
+
+def linked_findings(linked: LinkedLibrary, rule: shipped_names.Rule, own: tuple[str, ...]) -> list[str]:
+    """What `build` refuses a package for in the DLL and the import library of the one library's link
+    `linked`: an import or an export that keeps the DLL from loading on a machine without Visual
+    Studio (`library_findings`), a mapped path of the build or an internal name (`rule`), and a
+    name of the core (`shipped_names.core_name_findings`), the package's own words `own` apart.
+    Each finding names its file by its file name."""
+    out = [f"{linked.dll.name}: {finding}" for finding in library_findings(linked.dll.read_bytes())]
+    for path in (linked.dll, linked.implib):
+        out += shipped_names.path_findings(path, rule, path.parent)
+        out += shipped_names.core_name_findings(path.read_bytes(), path.name, own)
+    return out
+
+
+def release_dll_checks() -> tuple[list[str], list[str]]:
+    """What `--dll-check-release` links, as `dll_check` takes it: every profile a release ships
+    (`RELEASE_PROFILES`), for each width of `RELEASE_CHECK_ARCHES`, in the one form a release
+    ships, whose library is the one library."""
+    return list(RELEASE_PROFILES), list(RELEASE_CHECK_ARCHES)
+
+
+def dll_check(profiles: list[str], arches: list[str]) -> int:
+    """`--dll-check-release`: each link `dll_check_commands` composes of each registered profile
+    of `profiles` for each width of `arches`, on any host the target's standard library is
+    installed on, the DLL and its import library held to `linked_findings` under the ship rule of
+    the library's graph (`ship_rule`) and the default names' own words, each link with its verdict
+    line; 1 when any failed. A link that fails is refused (exit 2). The profile is resolved as
+    `build` resolves it, and an environment that states a limit or a policy is refused as there."""
+    stated = stated_in_environment(dict(os.environ))
+    if stated:
+        raise Refusal(f"the environment states {', '.join(stated)}; the package's build is its profile's "
+                      "alone, so unset them")
+    decl = wz_config.load_decl()
+    table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
+    own = package_own_words((LIBRARY,), DEFAULT_EXT_HEADER, LIB_CRATE, ())
+    failed = 0
+    for arch in arches:
+        target = ARCHES[arch][0]
+        try:
+            lib_crate = capi_library_build.library_crate(CRATES / "Cargo.toml", LIB_CRATE, target, LIBRARY)
+        except capi_library_build.Refusal as err:
+            raise Refusal(str(err)) from err
+        target_root = pathlib.Path(lib_crate.metadata["target_directory"])
+        ship_config, ship_check = ship_rule(((LIB_CRATE, lib_crate.metadata),), target,
+                                            target_root / DLL_CHECK_DIR, (LIBRARY,))
+        for name in profiles:
+            plan = resolve_build(decl, "--profile", name)
+            features = library_features(plan["features"], table)
+            for where, cmd, env in dll_check_commands(features, plan["env"], target, target_root, ship_config):
+                report = run(cmd, CRATES, {**os.environ, **env})
+                found = linked_findings(reported_link(report, LIBRARY, f"{where} build"), ship_check, own)
+                for finding in found:
+                    print(f"  pico-dll-check: {finding}", file=sys.stderr)
+                failed += bool(found)
+                say(f"pico-dll-check: {name} {arch} {where}: {'FAIL' if found else 'OK'}")
     return 1 if failed else 0
 
 
@@ -3146,16 +3368,10 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
         tuple((crate_name, crate_metadata) for crate_name, crate_metadata, _ in built), target,
         pathlib.Path(metadata["target_directory"]) / NOSTD_DIR, libraries)
 
-    # The headers are the same text for either width (a width is the compiler's, and the config.h
-    # of the build's switches, rendered above for the width's platform, is written below).
-    stage_pico_headers(PICO_TREE, stage / "include")
+    # The texts of the source are the same for either width (a width is the compiler's, and the
+    # config.h of the build's switches, rendered above for the width's platform, is written below).
+    stage_source_texts(stage, naming, licensing, multi)
     (stage / "include" / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8", newline="\n")
-    copy_text_named(EXT_HEADER, stage / "include" / naming.ext_header, naming, licensing)
-    copy_text_named(SPI_HEADER, stage / "include" / SPI_HEADER.name, naming, licensing)
-    for src in sorted(EXT_DIR.glob("*.h")):
-        copy_text_named(src, stage / "include" / EXT_DIR.name / src.name, naming, licensing)
-    for rel, src in FIXED_FILES:
-        copy(src, stage / rel)
     for src in licensing.files:
         copy(src, stage / src.name)
     found = shipped_text_findings(stage, ship_check, naming)
@@ -3266,11 +3482,6 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
                                   ext_dir / "named-link" / where))
         packaged(linked, naming.ext_library, where)
 
-    (stage / "README.md").write_text(
-        licensed_notes(named_text(arm_text(README.read_text(encoding="utf-8"), multi), naming), licensing),
-        encoding="utf-8", newline="\n")
-    for src in package_examples(multi):
-        copy_named(src, stage / "examples" / src.name, naming.ext_header, licensing)
     (stage / STATEMENT).write_text(render_json(plan["statement"]), encoding="utf-8", newline="\n")
 
     # A path package is named by its path in the tree it is part of: this checkout, or the pinning
@@ -3299,9 +3510,7 @@ def build(out: pathlib.Path, option: str, name: str, arch: str, form: str,
              "rustc": rust["release"], "target": target, "profile": plan["profile"], "preset": plan["preset"],
              "features": features,
              "statement": plan["statement"], "form": form, "libraries": libraries, "abi_major": abi}
-    template = licensed_text(arm_text((PACKAGE_DOCS / "RELEASE-NOTES.md").read_text(encoding="utf-8"), multi),
-                             licensing)
-    (stage / "RELEASE-NOTES.md").write_text(release_notes(template, facts), encoding="utf-8", newline="\n")
+    (stage / "RELEASE-NOTES.md").write_text(release_notes(release_notes_template(multi, licensing), facts), encoding="utf-8", newline="\n")
 
     manifest = {
         "format": FORMAT,
@@ -4615,6 +4824,50 @@ def selftest() -> int:
         (default / "include" / "zext.h").write_text("/* zext.h, the library wz_capi_pico */\n", encoding="utf-8")
         expect("a package of the default names ships wz's header and library by those names",
                shipped_text_findings(default, shipped_names.Rule(own=(LIBRARY,)), Naming()) == [])
+
+    # The texts of a package's source, held without a build (`--check`): a header whose comments
+    # give a log module in the core's name and an example's configuration whose comment names the
+    # core each refuse the package `--build` makes, in either naming.
+    node_red = (' * The module of a record: "wz::link" for a link\'s end and an endpoint that\n'
+                ' * came to no link, "wz::log" for the dropped\n')
+    example_red = "// zenoh-c program; the zext member is wz's: the profile and the policies.\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        for index, (label, naming) in enumerate(CHECK_NAMINGS):
+            stage = pathlib.Path(tmp) / f"naming-{index}"
+            (stage / "include" / "zext").mkdir(parents=True)
+            (stage / "examples").mkdir()
+            # The package's own words, in every text: its library, its header, its licence.
+            (stage / "include" / naming.ext_header).write_text(
+                f"/* SPDX-License-Identifier: {CHECK_LICENSING.spdx_id} */\n"
+                f"/* {naming.ext_header}, the library {naming.library}.dll and {naming.ext_library}.dll, "
+                f"built by {naming.crate}; {CHECK_LICENSING.notice_name} */\n", encoding="utf-8")
+            node = stage / "include" / "zext" / "node.h"
+            example = stage / "examples" / "config_file.json5"
+            node.write_text(' * The module of a record: "link" for a link\'s end\n', encoding="utf-8")
+            example.write_text("// zenoh-c program; the zext member is the library's.\n", encoding="utf-8")
+            expect(f"texts in {label} that name the package by its own words alone hold nothing "
+                   f"({source_text_findings(stage, naming, CHECK_LICENSING)})",
+                   source_text_findings(stage, naming, CHECK_LICENSING) == [])
+            node.write_text(node_red, encoding="utf-8")
+            example.write_text(example_red, encoding="utf-8")
+            found = [finding.split(": ")[:2] for finding in source_text_findings(stage, naming, CHECK_LICENSING)]
+            expect(f"a log module and an example's comment in the core's name are findings in {label} ({found})",
+                   sorted(found) == [["examples/config_file.json5", shipped_names.CORE_NAME_KIND]]
+                   + [["include/zext/node.h", shipped_names.CORE_NAME_KIND]] * 2)
+        renamed_stage = pathlib.Path(tmp) / "naming-1"
+        (renamed_stage / "include" / "zext" / "node.h").write_text(
+            "/* Part of zext.h; wz_capi_pico.dll */\n", encoding="utf-8")
+        (renamed_stage / "examples" / "config_file.json5").write_text("{}\n", encoding="utf-8")
+        found = [finding.split(": ")[:2]
+                 for finding in source_text_findings(renamed_stage, CHECK_NAMINGS[1][1], CHECK_LICENSING)]
+        expect(f"wz's header and library by their default names are findings in a package of other names ({found})",
+               sorted(found) == sorted([["include/zext/node.h", shipped_names.ABSENT_KIND],
+                                        ["include/zext/node.h", shipped_names.CORE_NAME_KIND]]))
+    expect("--check stages the texts in the default names and a pinning repository's, under no licence of the core's",
+           [naming for _, naming in CHECK_NAMINGS][0] == Naming()
+           and all(naming.library != LIBRARY and naming.crate != LIB_CRATE and naming.ext_header != DEFAULT_EXT_HEADER
+                   and naming.ext_library != EXT_LIBRARY for _, naming in CHECK_NAMINGS[1:])
+           and not shipped_names.core_names(" ".join(CHECK_LICENSING.own)))
     rest, given = licensing_selection(["--arch", "x64", "--license-file", "/p/LICENSE", "--notice-name", "Pinned Pico",
                                        "--spdx-id", "LicenseRef-pinned OR MIT", "--license-file", "/p/NOTICE.txt",
                                        "--copyright", "Copyright (c) 2026 a maker"])
@@ -4876,6 +5129,25 @@ def selftest() -> int:
     ext_cmd = next(cmd for what, cmd, _ in split if what == f"{EXT_CRATE} release")
     expect("the additional library is checked with the list's features it declares alone",
            ext_cmd[ext_cmd.index("--features") + 1] == "door" and "--no-default-features" in ext_cmd)
+    # The release checks (`--type-check-release`, Layer C1pw). Red if a release profile, the release
+    # form or the x64 width leaves them.
+    expect("the release checks are every release profile, for x64, in the form a release ships",
+           release_type_checks() == (list(RELEASE_PROFILES), ["x64"], list(RELEASE_FORMS))
+           and ARCHES["x64"][0] == "x86_64-pc-windows-msvc")
+    if wz_config.kconfiglib_module() is not None:
+        # The single-threaded release profile's check compiles the Windows files of the library
+        # without the modules of the multi-threaded arm, so a Windows file's `use` of one of them is
+        # an error of that check, as of that package's build, and of no host's. Red if the release
+        # checks lose that arm, or compile either arm for another target.
+        release_decl = wz_config.load_decl()
+        release_table = wz_config.manifest_features(wz_config.MANIFESTS["pico"])
+        arms: dict[bool, bool] = {}
+        for name in RELEASE_PROFILES:
+            features = library_features(resolve_build(release_decl, "--profile", name)["features"], release_table)
+            commands = type_check_commands(features, {}, set(), ARCHES["x64"][0], "single", root)
+            arms[THREAD_SWITCH in features] = bool(commands) and all(ARCHES["x64"][0] in cmd for _, cmd, _ in commands)
+        expect(f"the release checks compile both threading arms for x64 Windows ({arms})",
+               arms == {True: True, False: True})
     bare = type_check_commands(["os-host"], {}, {"door"}, "x86_64-pc-windows-msvc", "split", root)
     expect("an additional library that declares none of the list's features is checked with none",
            "--features" not in next(cmd for what, cmd, _ in bare if what == f"{EXT_CRATE} release"))
@@ -5152,6 +5424,48 @@ def selftest() -> int:
            pe_imports(clean) == system and pe_exports(clean) == ["z_open", "z_close"])
     expect("a DLL that imports the system's DLLs alone, of any case, and exports the C ABI is no finding",
            library_findings(clean) == [])
+    # The DLL check (`--dll-check-release`, Layer C1pd): the DLL a Linux host links, held to what a
+    # package's DLL is refused for. A log module in the core's name among its strings, as a change of
+    # the tree once compiled into the library, is a finding; the library's own names are not.
+    with tempfile.TemporaryDirectory() as tmp:
+        linked = LinkedLibrary(pathlib.Path(tmp) / f"{LIBRARY}.dll", pathlib.Path(tmp) / f"{LIBRARY}.dll.lib",
+                               pathlib.Path(tmp) / f"{LIBRARY}.pdb")
+        own_words = package_own_words((LIBRARY,), DEFAULT_EXT_HEADER, LIB_CRATE, ())
+        linked.implib.write_bytes(b"!<arch>\n" + f"{LIBRARY}.dll\0z_open\0__IMPORT_DESCRIPTOR_{LIBRARY}\0".encode())
+        linked.dll.write_bytes(pe_with_tables(system, ["z_open"]) + f"\0{LIBRARY}.pdb\0link\0log\0".encode())
+        expect(f"a DLL and an import library that carry the library's own names alone hold nothing "
+               f"({linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)), own_words)})",
+               linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)), own_words) == [])
+        linked.dll.write_bytes(pe_with_tables(system, ["z_open"]) + b"\0wz::link\0wz::log\0")
+        found = [finding.split(": ")[:2] for finding in linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)),
+                                                                        own_words)]
+        expect(f"a log module in the core's name among a DLL's strings is a finding of the DLL ({found})",
+               found == [[linked.dll.name, shipped_names.CORE_NAME_KIND]] * 2)
+        linked.dll.write_bytes(pe_with_tables(system + ["VCRUNTIME140.dll"], ["z_open"]))
+        expect("a DLL the Linux host links that imports Visual Studio's C runtime is a finding",
+               len(linked_findings(linked, shipped_names.Rule(own=(LIBRARY,)), own_words)) == 1)
+    ship = pathlib.Path("/t/ship.toml")
+    links = dll_check_commands(["os-host", "door"], {"WZ_LIMIT_X": "3"}, "x86_64-pc-windows-msvc",
+                               pathlib.Path("/t"), ship)
+    expect("the DLL check links the one library once for each build",
+           [where for where, _, _ in links] == [where for where, _ in NOSTD_BUILDS])
+    linked_cmd = {where: (cmd, env) for where, cmd, env in links}
+    expect("the DLL check's release link is the package's, the ship rule's configuration and the stand-ins "
+           "among its configuration, and the unresolved symbols of what it stands in for allowed",
+           linked_cmd["release"][0] == capi_library_build.cargo_command(
+               CRATES / "Cargo.toml", LIB_CRATE, "x86_64-pc-windows-msvc",
+               [capi_library_build.NOSTD_CONFIG, ship,
+                *(unbuilt_config("x86_64-pc-windows-msvc", stood_in) for _, stood_in in UNBUILT_LINKS)],
+               library_args(["os-host", "door"]), profile=NOSTD_PROFILE, tool="rustc",
+               target_dir=pathlib.Path("/t") / DLL_CHECK_DIR, message_format="json-render-diagnostics",
+               rustc_args=(*LINK_ARGS, *DLL_CHECK_LINK_ARGS)))
+    expect("the DLL check's links carry the profile's environment and the package's debug information, the "
+           "debug build's own beside it",
+           linked_cmd["release"][1] == {"WZ_LIMIT_X": "3", **DEBUG_INFO_ENV}
+           and linked_cmd["debug"][1] == {"WZ_LIMIT_X": "3", **DEBUG_INFO_ENV, **NOSTD_DEBUG_ENV}
+           and "--profile" not in linked_cmd["debug"][0])
+    expect("the DLL check links every release profile for x64",
+           release_dll_checks() == (list(RELEASE_PROFILES), ["x64"]) and RELEASE_FORMS == ("single",))
     expect("an x86 image (PE32) is read as an x64 one is",
            library_findings(pe_with_tables(system, ["z_open"], pe32=True)) == []
            and pe_imports(pe_with_tables(["bcrypt.dll"], [], pe32=True)) == ["bcrypt.dll"])
@@ -6445,6 +6759,12 @@ def main(argv: list[str]) -> int:
         if len(argv) >= 3 and argv[1] == "--type-check":
             names, arches, forms = type_check_selection(argv[2:])
             return type_check(names, arches, forms)
+        if len(argv) == 2 and argv[1] == "--type-check-release":
+            return type_check(*release_type_checks())
+        if len(argv) == 2 and argv[1] == "--dll-check-release":
+            return dll_check(*release_dll_checks())
+        if len(argv) == 2 and argv[1] == "--check":
+            return check()
         if len(argv) >= 2 and argv[1] == "--measure":
             for arch in measure_selection(argv[2:]):
                 measure(arch)

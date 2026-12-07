@@ -3180,7 +3180,6 @@ pub enum DeclaredKind {
     Token,
 }
 
-/// The arm an egress gate reads a declaration of `kind`, or its retraction, as.
 #[cfg(all(
     wz_egress_gate,
     any(
@@ -3189,14 +3188,18 @@ pub enum DeclaredKind {
         feature = "declare-token"
     )
 ))]
-fn declared_arm(kind: DeclaredKind) -> crate::judged::DeclareArm {
-    match kind {
-        #[cfg(feature = "declare-subscriber")]
-        DeclaredKind::Subscriber => crate::judged::DeclareArm::Subscriber,
-        #[cfg(feature = "declare-queryable")]
-        DeclaredKind::Queryable => crate::judged::DeclareArm::Queryable,
-        #[cfg(feature = "declare-token")]
-        DeclaredKind::Token => crate::judged::DeclareArm::Token,
+impl DeclaredKind {
+    /// The arm an egress gate reads a declaration of this kind, or its retraction, as: a link's
+    /// and a governed group's alike.
+    pub fn judged_arm(self) -> crate::judged::DeclareArm {
+        match self {
+            #[cfg(feature = "declare-subscriber")]
+            Self::Subscriber => crate::judged::DeclareArm::Subscriber,
+            #[cfg(feature = "declare-queryable")]
+            Self::Queryable => crate::judged::DeclareArm::Queryable,
+            #[cfg(feature = "declare-token")]
+            Self::Token => crate::judged::DeclareArm::Token,
+        }
     }
 }
 
@@ -14941,7 +14944,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         if let (true, Some((mapping_id, suffix))) = (self.judges_egress(), names) {
             let facts = crate::judged::JudgedFacts::of_sent(
                 crate::judged::JudgedKind::Declare {
-                    arm: declared_arm(kind),
+                    arm: kind.judged_arm(),
                     undeclare: true,
                 },
                 sent_key(mapping_id, Some(suffix).filter(|rest| !rest.is_empty())),
@@ -17466,7 +17469,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         }
         let facts = crate::judged::JudgedFacts::of_sent(
             crate::judged::JudgedKind::Declare {
-                arm: declared_arm(kind),
+                arm: kind.judged_arm(),
                 undeclare: false,
             },
             Some(crate::judged::JudgedKey::Wire {

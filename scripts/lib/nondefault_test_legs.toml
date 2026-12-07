@@ -1047,6 +1047,14 @@
 "wz-capi-coop:open_plan::tests::a_documents_timestamping_is_the_clock_ask:093e9153 open-plan" = ""
 "wz-capi-coop:open_plan::tests::a_documents_timestamping_is_the_clock_ask:093e9153 timestamping" = ""
 
+# A node that states the `govern-multicast` policy on beside a group is refused by the policy's
+# name, which only a build with the router, the reader and group governance reaches.
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:564f7729" = "wz-capi-coop|hook|open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them|"
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:564f7729 access-acl-multicast" = ""
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:564f7729 listen" = ""
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:564f7729 open-plan" = ""
+"wz-capi-coop:open_plan::tests::a_node_that_governs_its_groups_is_refused_until_its_router_holds_them:564f7729 router" = ""
+
 # A node's plan that states a namespace (`routing-namespace`) or an aggregation of its
 # declarations opens a node that keeps it.
 "wz-capi-coop:open_plan::tests::a_nodes_plan_:f4865bfd" = "wz-capi-coop|hook|open_plan::tests::a_nodes_plan_|"
@@ -1502,6 +1510,23 @@
 "wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 query" = ""
 "wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 queryable" = ""
 "wz-capi-coop:tests::group_congested::replies_the_full_socket_has_no_room_for_are_the_transports_drops:a2b75760 transport-stats" = ""
+
+# A group beside a traffic policy in a build that cannot govern it: the policy leaves it alone
+# and the open says so.
+"wz-capi-coop:tests::group_rules:::8eb0dba0" = "wz-capi-coop|hook|tests::group_rules::|"
+"wz-capi-coop:tests::group_rules:::8eb0dba0 app-transport" = ""
+"wz-capi-coop:tests::group_rules:::8eb0dba0 group" = ""
+"wz-capi-coop:tests::group_rules:::8eb0dba0 interceptors" = ""
+
+# A group governed by the session's traffic policy, in both directions, with the rate, overwrite
+# and query kinds the rules judge on it.
+"wz-capi-coop:tests::group_rules:::9822528a" = "wz-capi-coop|hook|tests::group_rules::|"
+"wz-capi-coop:tests::group_rules:::9822528a access-acl-multicast" = ""
+"wz-capi-coop:tests::group_rules:::9822528a access-downsampling" = ""
+"wz-capi-coop:tests::group_rules:::9822528a access-qos-overwrite" = ""
+"wz-capi-coop:tests::group_rules:::9822528a app-transport" = ""
+"wz-capi-coop:tests::group_rules:::9822528a query" = ""
+"wz-capi-coop:tests::group_rules:::9822528a queryable" = ""
 
 # Two sessions over the host's QUIC connections (`tests::host_quic`): over a link of datagrams
 # alone (`quic-datagram`, `rel=0`) puts cross both ways, one in fragments, and over the
@@ -2458,9 +2483,16 @@
 "wz-capi-pico:--test=no_heap_after_open:50997a15" = "wz-capi-pico|lane|--test=no_heap_after_open|"
 "wz-capi-pico:--test=no_heap_after_open:50997a15 app-transport" = ""
 "wz-capi-pico:--test=object_pool_doors:a031b592" = "wz-capi-pico|hook|--test=object_pool_doors|"
+"wz-capi-pico:--test=object_pool_doors:a031b592 config-limits" = ""
 "wz-capi-pico:--test=object_pool_doors:a031b592 object-pool" = ""
 "wz-capi-pico:--test=object_pool_doors:d3759313" = "wz-capi-pico|hook|--test=object_pool_doors|"
+"wz-capi-pico:--test=object_pool_doors:d3759313 config-limits" = ""
 "wz-capi-pico:--test=object_pool_doors:d3759313 object-pool-region" = ""
+
+# The pools of a build that does not read the limits key: an open asks the build's held values
+# and is refused by pools reserved below them (`object_pool_unread_limits`).
+"wz-capi-pico:--test=object_pool_unread_limits:a031b592" = "wz-capi-pico|hook|--test=object_pool_unread_limits|"
+"wz-capi-pico:--test=object_pool_unread_limits:a031b592 object-pool" = ""
 
 # The four instruments of the observation plane together, and the links between them: the
 # clock's time on an event, a supervision expiry written as an event, the ring's loss count in
@@ -2626,6 +2658,12 @@
 "wz-capi-pico:config_limits::tests::a_build_without_the_expiry_run_refuses_its_count:2863c48e os-host" = ""
 "wz-capi-pico:config_limits::tests::a_build_without_the_expiry_run_refuses_its_count:2863c48e peer" = ""
 
+# The document's keys in the build with groups, where the listen list keeps one locator for the
+# key and hands each other group on as a row (`config_members::tests::`).
+"wz-capi-pico:config_members::tests:::8437c704" = "wz-capi-pico|hook|config_members::tests::|"
+"wz-capi-pico:config_members::tests:::8437c704 config-document" = ""
+"wz-capi-pico:config_members::tests:::8437c704 session-groups" = ""
+
 # The table of a document's members a pico config's keys take (`config_members`).
 "wz-capi-pico:config_members::tests:::f5c1be69" = "wz-capi-pico|hook|config_members::tests::|"
 "wz-capi-pico:config_members::tests:::f5c1be69 config-document" = ""
@@ -2657,6 +2695,12 @@
 # build without the capability refuses the member.
 "wz-capi-pico:config_policy::tests::the_document_door_reads_e2e:5bd91ea8" = "wz-capi-pico|hook|config_policy::tests::the_document_door_reads_e2e|"
 "wz-capi-pico:config_policy::tests::the_document_door_reads_e2e:5bd91ea8 config-e2e" = ""
+
+# The document door's group rows and the groups of the listen list beside the key's, read in
+# the build that has them; the same door without them is the `config-document` leg's.
+"wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows:8437c704" = "wz-capi-pico|hook|config_policy::tests::the_document_door_reads_group_rows|"
+"wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows:8437c704 config-document" = ""
+"wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows:8437c704 session-groups" = ""
 "wz-capi-pico:config_policy::tests::the_document_door_refuses_e2e_without_the_capability:f5c1be69" = "wz-capi-pico|hook|config_policy::tests::the_document_door_refuses_e2e_without_the_capability|"
 "wz-capi-pico:config_policy::tests::the_document_door_refuses_e2e_without_the_capability:f5c1be69 config-document" = ""
 "wz-capi-pico:config_policy::tests::the_document_door_refuses_key_ids_without_the_capability:f5c1be69" = "wz-capi-pico|hook|config_policy::tests::the_document_door_refuses_key_ids_without_the_capability|"
@@ -3201,6 +3245,12 @@
 # (`session::static_dispatch_tests::`, its transport test behind `app-transport`).
 "wz-capi-pico:session::static_dispatch_tests:::50997a15" = "wz-capi-pico|hook|session::static_dispatch_tests::|"
 "wz-capi-pico:session::static_dispatch_tests:::50997a15 app-transport" = ""
+
+# The rows of a session in several groups and their join at the open (`session_groups::`,
+# the document's rows behind `config-document` too), in the build that has them.
+"wz-capi-pico:session_groups:::8437c704" = "wz-capi-pico|hook|session_groups::|"
+"wz-capi-pico:session_groups:::8437c704 config-document" = ""
+"wz-capi-pico:session_groups:::8437c704 session-groups" = ""
 "wz-capi-pico:session_memory:6df02b3a" = "wz-capi-pico|hook|session_memory|"
 "wz-capi-pico:session_memory:6df02b3a -default" = ""
 "wz-capi-pico:session_memory:6df02b3a link-udp" = ""
@@ -5194,6 +5244,7 @@
 # that carries them all, beside the default build, whose capability policies admit `off` alone.
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3" = "wz-session-core|hook|policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it|"
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-accept-pending-close" = ""
+"wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-access-acl-multicast" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-advanced-miss-self-retract" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-advanced-node-clock" = ""
 "wz-session-core:policy::tests::a_capabilitys_policy_admits_on_only_where_the_build_carries_it:2ca00fa3 carries-advanced-source-retention" = ""
@@ -5887,6 +5938,15 @@
 # carries none (`sink::tests::`).
 "wz-session-core:sink::tests:::22f5aa7d" = "wz-session-core|hook|sink::tests::|"
 "wz-session-core:sink::tests:::22f5aa7d sample-verdict" = ""
+
+# A build that refuses the growable policy's tables (`heap-tables-refused`, which the C library on
+# the cooperative engine names): where a column's rows lie is one place, with no chunk flag, and
+# the constant a crate of that policy's tables refuses the selector by reads it. With the default
+# `alloc`, so the policy exists and its chunked column is what the selector takes out; on the
+# fixed backing (`bounded-heapless`), so no table of the build's own policy is of the refused one.
+"wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2" = "wz-session-core|hook|slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns|"
+"wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2 bounded-heapless" = ""
+"wz-session-core:slot_map::tests::rows_lie_at_one_place_unless_the_build_keeps_chunked_columns:fb0f64a2 heap-tables-refused" = ""
 
 # The one record view of the receive: the record fan that hands a lent record to the planes its
 # kind names (`slot_observer::tests::the_record_fan_*`), and a Declare read as its view, its two

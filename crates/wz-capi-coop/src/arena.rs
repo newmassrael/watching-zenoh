@@ -1475,6 +1475,10 @@ pub struct TransportRows {
     /// The rows of the peers the session's udp ports take, one for each link it may hold.
     #[cfg(feature = "udp-listen")]
     port_peers: usize,
+    /// The `udp/` ports the session listens on, each of which takes a cell of the links' table
+    /// as a link does (`Self::cell_count`).
+    #[cfg(feature = "udp-listen")]
+    udp_ports: usize,
 }
 
 /// The flag of a cell of the links' tables: the session's lock kind's
@@ -1546,6 +1550,8 @@ impl TransportRows {
         port_rx: (0, 0),
         #[cfg(feature = "udp-listen")]
         port_peers: 0,
+        #[cfg(feature = "udp-listen")]
+        udp_ports: 0,
     };
 
     /// The transport's tables, lent by `lend` in the order the plan laid them out: each made in
@@ -1658,7 +1664,21 @@ impl TransportRows {
     #[cfg(not(wz_on_use))]
     fn cells_from(&self, lend: &mut TableLender<'_>) -> Option<LentByteCells<LinkCellFlag>> {
         (self.cell_bytes != 0)
-            .then(|| lend.byte_cells_of::<LinkCellFlag>(self.cell_bytes, self.links))
+            .then(|| lend.byte_cells_of::<LinkCellFlag>(self.cell_bytes, self.cell_count()))
+    }
+
+    /// The cells of the links' table: one for each link the session may hold, and one for each
+    /// `udp/` port it listens on, whose port is placed in a cell of the table as a link is, so a
+    /// port listened on again after the open takes nothing of the heap.
+    const fn cell_count(&self) -> usize {
+        #[cfg(feature = "udp-listen")]
+        {
+            self.links.saturating_add(self.udp_ports)
+        }
+        #[cfg(not(feature = "udp-listen"))]
+        {
+            self.links
+        }
     }
 
     /// The tables of the links' buffers, lent by `lend`: the pool of receive buffers the links
@@ -2168,6 +2188,8 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             port_rx: (0, 0),
             #[cfg(feature = "udp-listen")]
             port_peers: 0,
+            #[cfg(feature = "udp-listen")]
+            udp_ports: 0,
         };
         // The largest message a link rejoins is decided before the lane that hands it on, so a
         // value over the build's is refused under its own name.
@@ -2316,6 +2338,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
             if shape.udp_listens > 0 {
                 self.transport.port_rx = (slots, link_bytes);
                 self.transport.port_peers = links;
+                self.transport.udp_ports = shape.udp_listens;
                 // Where the tables take their memory on use none of them is laid out: the ports
                 // take their rows and buffers of the heap, counted to these, as they use them
                 // (`TransportRows::ports_sized`).
@@ -2863,7 +2886,7 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         }
         self.put_table(
             [ArenaPart::LinkCellFlags, ArenaPart::LinkCells],
-            self.transport.links,
+            self.transport.cell_count(),
             bytes,
         );
         self.transport.cell_bytes = bytes;
@@ -4903,6 +4926,36 @@ mod tests {
         assert_eq!(parts, ["link cell flags", "link cells"]);
         assert_eq!(plan.rows().nth(1).map(|row| row.entry_bytes), Some(40));
         assert_eq!(plan.rows().nth(1).map(|row| row.count), Some(3));
+    }
+
+    /// A plan whose session listens on `udp/` ports lays a cell out for each port beside one for
+    /// each link, laid and lent alike, so a port listened on again after the open takes its cell
+    /// of the table. CONTROL: a plan with no port lays one for each link alone. Turned red by a
+    /// table that counts the links alone (`TransportRows::cell_count`).
+    #[cfg(all(feature = "udp-listen", not(wz_on_use)))]
+    #[test]
+    fn a_plan_lays_out_a_cell_for_each_udp_port_beside_the_links() {
+        let mut alone = empty_plan();
+        alone.transport.links = 3;
+        alone.holding_cells(48).expect("the cells fit");
+        assert_eq!(
+            alone.rows().nth(1).map(|row| row.count),
+            Some(3),
+            "CONTROL: a cell for each link"
+        );
+
+        let mut plan = empty_plan();
+        plan.transport.links = 3;
+        plan.transport.udp_ports = 2;
+        plan.holding_cells(48).expect("the cells fit");
+        assert_eq!(plan.rows().nth(1).map(|row| row.count), Some(5));
+        let mut arena = SessionArena::reserve(&plan, &AllocatorMemory).expect("an arena");
+        let mut lend = arena.lender();
+        let lent = plan.transport().cells_from(&mut lend);
+        assert_eq!(
+            lent.as_ref().map(|cells| (cells.size(), cells.capacity())),
+            Some((48, 5))
+        );
     }
 
     /// The table of the links' drivers' cells is lent where the plan holds it, a cell of its size

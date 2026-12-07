@@ -117,8 +117,8 @@ impl PolicyStatement {
     /// The interceptors this statement asks for, each rule as the statement holds it and the
     /// access-control configuration compiled into its policy. A statement that asks for nothing
     /// becomes an inert config. The statement is the policy of the node's unicast sessions, so the
-    /// config governs no multicast group: a host that wants its groups held to it says so with
-    /// `with_govern_multicast`.
+    /// config governs no multicast group: a host that wants its groups held to it states the
+    /// `govern-multicast` policy on.
     #[cfg(feature = "interceptors")]
     pub fn interceptor_config(&self) -> InterceptorConfig {
         #[cfg_attr(
