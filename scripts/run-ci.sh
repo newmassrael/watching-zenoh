@@ -11694,8 +11694,8 @@ layer_c1x_cargo_test_routing_routes() {
 #      accept-and-hold units + the 2 new peer_loop dial+accept units);
 #   1b. R311qv/qw: runs the linkstate-peer routing tests — the topology-graph
 #      kernel crate `wz-routing-graph` (lifted out in R311qw) AND the
-#      `linkstate_*` module units in this crate (the `--lib linkstate`
-#      filter), which the `accept_loop` filter had silently excluded;
+#      `linkstate_*` units, which are the router core's (`wz-router-core`,
+#      the tables the cooperative router routes through);
 #   2. clippy-gates `wz-routing-graph` + the `routing-peer` cfg (`--all-targets`);
 #   3. clippy-gates the LIB under `--no-default-features --features routing-peer`
 #      to prove `peer_loop` composes standalone (routing-peer pulls only
@@ -11705,7 +11705,7 @@ layer_c1x_cargo_test_routing_routes() {
 #      chain ELIDES to nothing (access control disabled) — the seam compiles and
 #      the access tests vanish. The combo run then enables all three
 #      (access-acl / access-downsampling / access-quota) so the enforcers + their
-#      unit tests (interceptor::*) and the linkstate access tests actually
+#      unit tests (the router core's interceptor::*) and the linkstate access tests actually
 #      compile, lint, and RUN; and each knob is clippy-gated standalone
 #      (--no-default-features --features access-X, each implies routing-peer) to
 #      prove independent composition.
@@ -11797,216 +11797,28 @@ layer_c1y_cargo_test_routing_peer() {
     _runci_guarded_test "C1y link admission mutual dial" 1 \
         cargo test -p wz-runtime-tokio --features routing-accept,routing-peer \
         "${WZ_TEST_ARGS[@]}" --quiet || return 1
-    # R311y509 — 200 -> 202: the peer's two liveliness-TOKEN tier tests. They land
-    # in BOTH linkstate pins because the plane is ungated, so it compiles under bare
-    # `routing-peer` as well as the access set below. Two pins for one plane is not
-    # redundancy: this one proves the tests are not silently access-feature-gated.
-    # R311y767 (carry N71) — 202 -> 203 / 200 -> 201 / 213 -> 214, one test in each
-    # arm: the_peer_forwarder_emits_no_alias_of_its_own, which is ungated and so
-    # lands in the bare arm too (measured, not assumed: the bare run reports 201).
-    # R2595 — 203 -> 204 / 201 -> 202, one test in each arm:
-    # the_fan_carries_its_querys_qos_out_to_both_exits, which pins that the
-    # pending fan carries its query's QoS out through the timeout sweep and the
-    # face-down drain. Ungated like its siblings, so it lands in the bare arm
-    # too — and both numbers are what the two runs PRINTED, not a diff count.
-    # R2614 204 -> 205: a_peer_answers_an_unrestricted_liveliness_token_interest_
-    # with_every_token, which pins that an interest carrying NO keyexpr is
-    # answered with the whole token table rather than with silence.
-    # R2648 — 205 -> 206: the Del witness
-    # `peer_local_subscriber_sees_a_del_under_the_del_kind`. This arm keeps
-    # default features, so `pubsub-delete` is on and the test compiles IN; the
-    # bare arm below stays 203 for exactly the opposite reason, which is the
-    # pair that made the gate correct about both.
-    # R2655 — 206 -> 207. `publish_delete_sends_a_self_originated_del_to_an_
-    # interested_tree_child` joins the module: the forwarder could forward a Del
-    # and not ORIGINATE one, and the new test is the Del twin of
-    # `publish_sends_self_originated_data_to_an_interested_tree_child` beside it.
-    # It carries the same `pubsub-delete` gate as the receive-side test named
-    # above, so it counts in on this default-features arm and stays out of the
-    # bare one below -- the pair this note already describes, one test wider.
-    # R2904 209 -> 215, and on the two siblings below: R2901's three gateway
-    # data-route tests and R2902's three gateway query-route tests are ungated
-    # under routing-peer, so all three arms take all six. R2903's and R2904's
-    # broker tests need `routing-interest-pending-gc`, which none of the three
-    # arms carries. Pushed unpinned in R2901-R2902 (hosted C1y red on
-    # 36287043784 / 36287710413); read off `guarded_count_gate.py --range`.
-    # R2906 — all three arms +1 for one ungated witness
-    # (`a_relayed_reply_and_final_carry_the_querys_qos_not_the_answerers`);
-    # the renamed pending-table test moves no count. Read off
-    # `guarded_count_gate.py --range origin/main..872994be`.
-    # R2912 — all three arms +7, the ungated peer witnesses R2908-R2912 added
-    # (three data-route cache cases, the client leg, the query route, the
-    # client query leg, the timeout Err's responder). R2908-R2911 pushed them
-    # while count guards were deferred to hosted, so those runs read C1y red
-    # here. Each arm read off its own command with `-- --list`: 223 219 234.
-    # Item 751 step 7c -- 223 -> 26, and the filter is `linkstate_`: the 197 tests of the
-    # single-net peer forwarder left with it, and what remains under the name is the shared
-    # link-state tables (`linkstate_interest`, `linkstate_pending`) the router hats are built on.
-    # The three arms stay, for the reason they were three (default, bare, access subset): a
-    # table compiled under a feature set no lane builds is not known to compile. They count the
-    # same 26 now. Read off each command's own output.
-    # 26 -> 31 here and in the bare arm below: `linkstate_` selects five more tests since the
-    # forwarders were reworked (hosted C1y printed `31 passed`); re-derived on the build host.
-    # 31 -> 32 here, in the bare arm and in the access arm: ed4f1a5b59's mesh relay test
-    # (`a_put_relayed_within_the_mesh_reaches_every_child_as_one_literal_message`). The build
-    # host listed 32 under each arm at e0e77e56f8.
-    _runci_guarded_test "C1y linkstate" 32 \
-        cargo test -p wz-runtime-tokio --features routing-router-hat --lib linkstate_ --quiet || return 1
-    # R311y513 — the BARE routing peer, and the pin that would have caught the
-    # defect this round fixed. Every arm above passes `--features routing-peer`
-    # WITHOUT `--no-default-features`, so what they actually measure is
-    # "default + routing-peer" — and the default set carries the declare-*
-    # origination features. A deploy that builds a routing-only node does NOT,
-    # and on that build the send seam routed every Declare a linkstate forwarder
-    # originated to its no-emit catch arm: 50 of the tests below failed, for
-    # months, in a configuration no lane ran. A lane named for a feature must
-    # compile that feature ALONE at least once, or it is measuring the default
-    # set and reporting the feature's name. 200 not 202: two access-tier tests
-    # need the access set, which bare routing-peer does not pull.
-    # R2614 202 -> 203: the unrestricted-interest witness is ungated, so it lands
-    # here exactly as the sibling comment above predicts.
-    # R2904 205 -> 211, the six above. 31 -> 32, the mesh relay test of "C1y linkstate" above.
-    _runci_guarded_test "C1y linkstate bare" 32 \
-        cargo test -p wz-runtime-tokio --no-default-features --features routing-router-hat \
-        --lib linkstate_ --quiet || return 1
-    # R311y451 — 10 -> 16: the six low-pass fidelity tests (attachment in the
-    # budget, checked-add overflow, minimum-across-overlapping-rules, the
-    # `messages` selector, the `flows` selector + no-interceptor-on-an-ungoverned-
-    # flow, and the per-kind classification bound to real built messages).
-    # R311y452 — 16 -> 21: the five DOWNSAMPLING fidelity tests (its own `messages`
-    # selector, its own `flows` selector + the no-interceptor-on-an-ungoverned-flow
-    # twin, the Hz->interval mapping, the `freq == 0.0` drop-all that drops even the
-    # FIRST message, and the body-level kind classification bound to real built
-    # messages).
-    # R311y453 — 21 -> 23: the two SUBJECT-axis tests (a rule narrowed by
-    # link_protocols governs only a face speaking one of them, including the
-    # fail-closed arm for a face whose protocol is indeterminate; and a rule
-    # narrowed by interfaces, which separates RESOLVED-to-a-different-NIC and
-    # RESOLVED-to-no-NIC — both definite non-matches — from COULD-NOT-DETERMINE,
-    # which is fail-closed and governed). Like C1ah's `node_clock::` pin this is a
-    # COUNT, not a SET: it catches a test that stops being selected, not a test
-    # renamed into still-23.
-    # R311y457 — 23 -> 28: the five fail-OPEN-close tests. Two are the
-    # discriminators (an undeclared expr-id is denied; the empty-wireexpr timeout
-    # Err is denied) — they are the only two that red when `intercept`'s
-    # unresolvable-keyexpr branch is put back to `return true`. The other three
-    # bound what the deny means: the SAME alias admits once declared, a declared
-    # alias resolving into `admin/**` is denied by the RULE (so resolution really
-    # feeds the policy), and a `ResponseFinal` admits at the ACTION arm rather
-    # than the keyexpr one (which is what makes folding it into the governed
-    # `Response` arm red here first).
-    # R311y458 — 28 -> 34: the six tests for the governed kinds this round added.
-    # Four are the discriminators, each falsified by its own damage: removing the
-    # undeclare / token arms reds four of them; dropping the INGRESS-only
-    # condition on the undeclare admit reds only the egress one; swapping the two
-    # Interest mode arms, or ignoring the body's TOKENS bit, reds only the mode
-    # one. The undeclare pair also proves the enforcer reads the OPTIONAL
-    # ext_wire_expr, which is the only place an undeclare's keyexpr lives.
-    # R311y508 — 34 -> 36: the interceptor CACHE contract's two tests. One walks
-    # six message shapes asserting the cached verdict EQUALS the direct one,
-    # including the branches that do not factor through (face, keyexpr) -- an
-    # ungoverned kind and an undeclared alias -- which is where a cache is easy to
-    # get wrong; the other pins that a subject-less face caches nothing. Neither
-    # needs the hotreload feature: they exercise the trait pair directly, so this
-    # lane's feature set is unchanged.
-    # R2347 (open-debt 655) — 36 -> 37:
-    # `an_unattributable_face_is_still_narrowed_by_the_link_axis`. Item 655's
-    # fifth clause named `link_protocols` / `interfaces` as COLLATERAL of the
-    # early exit this round removed -- they are read inside
-    # `AclPolicy::decision`, so an enforcer returning before the call skipped
-    # them for every unattributable face too. Unlike the round's other new test
-    # this one is NOT in `router_forward`, so it moves this guard and not C1AY's.
-    # R2394 — 37 -> 40, and the first of the three is a RED this round inherited
-    # rather than added. `a_real_del_attachment_ext_is_measured_at_the_del_id_
-    # not_the_put_one` landed in `low_pass.rs` with the Del-attachment ext-id
-    # fix and did not move this guard, so the lane had been failing at 38-vs-37
-    # on hosted CI ever since; the round that added the test is the one this
-    # comment attributes it to, not this one. The other two are R2394's own, and
-    # both exist because re-measuring `DownsamplingMessage` against the PIN
-    # refuted the doc comment that justified its shape: upstream's downsampling
-    # filter destructures the push body and reads Put and Del through separate
-    # selector bits, so the three-variant mirror could not express "throttle the
-    # deletes, leave the puts alone".
-    #
-    # Three damages were run, and each reds exactly ONE test — measured, not
-    # asserted, and the first draft of this comment claimed a pairing the probes
-    # then refuted:
-    #   * collapsing the classifier's two push arms into one kind reds only
-    #     `message_kind_classifies_the_bodies_zenoh_throttles`;
-    #   * making Put and Delete interchangeable inside `admit_at`'s selector
-    #     filter reds only `a_rule_on_puts_leaves_deletes_alone_on_the_same_
-    #     keyexpr`, the split's discriminator;
-    #   * making an unnameable push body resolve to NO kind reds only
-    #     `an_indeterminate_push_body_is_governed_by_either_data_kind`.
-    # The third test earned its shape the hard way: written against `admit_at`
-    # with a two-kind slice it went GREEN under its own damage, because nothing
-    # bound the classifier arm that produces that slice. It drives a real
-    # unknown-tag push now.
-    # R2631 — 40 -> 41: `a_username_scoped_deny_reaches_the_direct_and_the_cached_verdict`,
-    # the enforcer's witness that the username axis reaches both verdict paths.
-    # READ off this command with `$access` expanded, which printed 41.
-    # ⚠ The pre-push count-guard gate could not have caught this: `$access` is
-    # assembled by the shell, so the gate reports the guard unrunnable and skips
-    # it. The move was found by running the command by hand after checking which
-    # skipped guards this push's tests could fall under.
-    # R2701 — 41 -> 43: the two witnesses of the `Send + Sync` bound the
-    # interceptor seam gained. `a_configured_chain_gives_its_verdicts_from_another_thread`
-    # takes a configured chain's verdicts off the building thread, and
-    # `one_rule_timer_is_shared_across_threads` shows one downsampling rule's
-    # timer governing both. Each is red on its own cause: removing the trait
-    # bound reds only the first (E0277 at the spawn), and reverting the timer to
-    # a `Cell` reds the whole impl. READ off this command's own printout, which
-    # said 43 — the gate CAN run this guard now and named the number itself.
-    # R2794 (open-debt item 814) — 43 -> 44:
-    # `a_deny_narrowed_to_quic_denies_the_datagram_face_as_it_denies_the_stream_one`,
-    # the ACL bypass asserted at the enforcer rather than at `matches_protocols`.
-    # READ off this command with `$access` expanded, which printed 44.
-    # Item 751 step 7c-2 -- 44 -> 43, READ off this command, which printed 43, every one of them
-    # in `interceptor::`, and 43 again with `routing-router-hat` added, so the difference is not
-    # behind that feature. What changed between the two numbers is the deletion of the single-net
-    # forwarder, whose tests carried names with `interceptor` in them (the cache-invalidation
-    # pair among them); the router's pair of the same property is in `router_forward.rs`, which
-    # this lane does not build.
-    _runci_guarded_test "C1y interceptor" 43 \
-        cargo test -p wz-runtime-tokio --features "$access" --lib interceptor --quiet || return 1
-    # R311y509 — 211 -> 213: the peer's CURRENT liveliness-TOKEN dump, in its two
-    # tiers. Each test is bound by a damage that reds it ALONE: disabling the client
-    # ingest or the dump arm reds the client-leaf test, and disabling the mesh
-    # ingest reds only the mesh-sourced one. So the pair cannot rot as a unit, and
-    # a count that moves names which tier moved.
-    # R2601 — 214 -> 215. `29dd7923` added `the_fan_carries_its_querys_qos_out_to_both_exits`
-    # to `linkstate_pending.rs` and moved no pin, so hosted C1y redded on run
-    # 34749154824 and every push after it. MEASURED, not inferred: this
-    # combination reports 215, while `routing-peer` (204) and the bare build
-    # (202) are UNCHANGED — the new test carries no `cfg`, yet the two narrower
-    # feature sets do not surface it, so only this one guard moves. The first
-    # reading of this red assumed all three had shifted; counting them is what
-    # showed otherwise, and hosted's fail-fast would have hidden the other two
-    # either way.
-    # R2614 215 -> 216, and all THREE linkstate arms moved this time (204 -> 205,
-    # 202 -> 203, 215 -> 216) where R2567's did not. Each was READ off the run
-    # that printed it rather than derived from the first: the comment above is
-    # the standing reason not to infer the other two from one.
-    # R2650 — 216 -> 217: R2648's Del witness. It is gated on `pubsub-delete`, and
-    # this leg keeps DEFAULT features, which carry that one, so the test compiles in
-    # here exactly as it does in the bare-`routing-peer` leg's sibling. READ off this
-    # command with `$access` expanded, which printed 217.
-    # ⚠ Found on HOSTED, not by the pre-push gate — for the reason the `C1y
-    # interceptor` note above already records, which is now the second time this
-    # blind spot has cost a red. The gate can resolve this one from now on; see
-    # `guarded_count_gate.py`'s literal-assignment pass.
-    # R2655 — 217 -> 218, the same one test as the `C1y linkstate` arm above and
-    # for the same reason. Both arms carry default features, so both compile
-    # `pubsub-delete`; they move together and a round that moved only one would
-    # be reporting that the access subset changes what a Del origination test
-    # sees, which it does not.
-    # R2904 220 -> 226, the same six.
-    # Item 751 step 7c -- 234 -> 26 (see "C1y linkstate" above); the access subset names the
-    # router hat in place of the retired peer forwarder's `routing-peer`.
-    # 26 -> 31, the five of "C1y linkstate" above; re-derived on the build host. 31 -> 32, its
-    # mesh relay test.
-    _runci_guarded_test "C1y linkstate+access" 32 \
-        cargo test -p wz-runtime-tokio --features routing-router-hat,access-acl,access-downsampling,access-quota --lib linkstate_ --quiet || return 1
+    # The link-state tables the router hats are built on (`linkstate_interest`, `linkstate_pending`,
+    # `linkstate_routes`) and the router's link-state cases are the router core's
+    # (`wz-router-core`), the tables the cooperative router routes through
+    # (docs/design/tokio-engine-exit.md, A3 and T5). Three forms, each a set some build compiles
+    # them in: the router as C1ay runs it, the routing peer alone (no `std`: a
+    # table compiled under a set no lane builds is not known to compile), and the router with
+    # the access subset. Each count is what its command printed.
+    _runci_guarded_test "C1y linkstate" 36 \
+        cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive --lib linkstate_ --quiet || return 1
+    _runci_guarded_test "C1y linkstate bare" 36 \
+        cargo test -p wz-router-core --features routing-peer --lib linkstate_ --quiet || return 1
+    # The chain and its enforcers are the router core's (`interceptor::`, `interceptor_rules::`),
+    # under the routing peer with the access subset: 44, what the command printed. The tokio engine
+    # keeps the compile of a node's document into them (`interceptor::document`, with
+    # `zenoh-config`) until it leaves (T9): 4, what that command printed.
+    _runci_guarded_test "C1y interceptor" 44 \
+        cargo test -p wz-router-core --features "$access" --lib interceptor --quiet || return 1
+    _runci_guarded_test "C1y interceptor document" 4 \
+        cargo test -p wz-runtime-tokio --features routing-peer,access-acl,access-downsampling,access-quota,zenoh-config --lib interceptor::document --quiet || return 1
+    # The router with the access subset, the third form of "C1y linkstate" above.
+    _runci_guarded_test "C1y linkstate+access" 36 \
+        cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive,access-acl,access-downsampling,access-quota --lib linkstate_ --quiet || return 1
     # R2567 — the three usrpwd counts move together because ONE structure landed
     # under them: the shared credential store that closed `access-extauth-usrpwd`.
     # 10 -> 17 is the `CredentialSource` seam and the dictionary parser (the pure
@@ -12093,6 +11905,8 @@ layer_c1y_cargo_test_routing_peer() {
     (cd crates \
         && cargo test -p wz-routing-graph --quiet \
         && cargo clippy -p wz-routing-graph --all-targets --quiet -- -D warnings \
+        && cargo clippy -p wz-router-core --all-targets --features routing-peer --quiet -- -D warnings \
+        && cargo clippy -p wz-router-core --all-targets --features "$access" --quiet -- -D warnings \
         && cargo clippy -p wz-runtime-tokio --all-targets --features routing-router-hat --quiet -- -D warnings \
         && cargo clippy -p wz-runtime-tokio --no-default-features --features routing-router-hat --quiet -- -D warnings \
         && cargo clippy -p wz-ap-demo --all-targets --features routing-peer --quiet -- -D warnings \
