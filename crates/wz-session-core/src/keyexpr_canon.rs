@@ -1115,15 +1115,23 @@ pub struct KeyexprRefusal {
     pub fault: KeyexprFault,
 }
 
+impl crate::text_out::Pieces for KeyexprRefusal {
+    fn put_to(&self, out: &mut dyn crate::text_out::PieceOut) {
+        crate::put_pieces!(
+            out,
+            "chunk ",
+            self.chunk,
+            ", byte ",
+            self.offset,
+            ": ",
+            self.fault.sentence()
+        );
+    }
+}
+
 impl fmt::Display for KeyexprRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "chunk {}, byte {}: {}",
-            self.chunk,
-            self.offset,
-            self.fault.sentence()
-        )
+        crate::text_out::show(self, f)
     }
 }
 

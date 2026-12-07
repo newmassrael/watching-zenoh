@@ -771,6 +771,27 @@ config WZ_LIMIT_MAX_MEMBER_KEYEXPRS
 	  its MAX_GROUP_MEMBERS members when the session opens. The default is
 	  MAX_PEER_KEYEXPR_ALIASES, one peer's.
 
+config WZ_LIMIT_MAX_GOSSIP_NODES
+	int "MAX_GOSSIP_NODES"
+	default 16
+	help
+	  The nodes a session's gossip holds beside its own, each the row of a node a
+	  face reached or a list told of: its zid, role, sequence number, locators and
+	  links. A node told of when every row is held is not kept, not dialled and
+	  counted, and is told of again by the next list that names it. A face whose
+	  far end finds no row is held and told nothing. Read only by a build with
+	  gossip, and reserved only by a session that gossips.
+
+config WZ_LIMIT_MAX_GOSSIP_LOCATORS
+	int "MAX_GOSSIP_LOCATORS"
+	default 4
+	help
+	  The locators a session's gossip keeps of one node, each a row of
+	  MAX_LOCATOR_LEN bytes, in the order the node advertised them. A locator past
+	  them, or longer than a row, is skipped whole and counted, never cut short;
+	  the node is dialled at the first of the kept locators a dial begins to. Read
+	  only by a build with gossip, and reserved only by a session that gossips.
+
 config WZ_LIMIT_MAX_SCOUT_INTERFACES
 	int "MAX_SCOUT_INTERFACES"
 	default 10
@@ -1360,5 +1381,51 @@ config WZ_LIMIT_PICO_KEEPALIVES_PER_LEASE
 	  as zenoh-pico's Z_TRANSPORT_LEASE_EXPIRE_FACTOR: whenever the line has been
 	  idle for the adopted lease divided by this, the session sends one. At least 1.
 	  The lease is the smaller of the two the peers advertised.
+
+config WZ_LIMIT_QUIC_SENT_ROWS
+	int "QUIC_SENT_ROWS"
+	range 1 65535
+	default 16
+	help
+	  How many packets a QUIC connection of a fixed-memory build has in flight at
+	  once that its peer must acknowledge: the rows of its table of what it sent,
+	  20 bytes each. With packets of 1,200 bytes it bounds the congestion window to
+	  this many packets. When every row is held the connection sends nothing more a
+	  peer must acknowledge until one is acknowledged or declared lost. At least 1.
+
+config WZ_LIMIT_QUIC_RANGE_ROWS
+	int "QUIC_RANGE_ROWS"
+	range 1 255
+	default 4
+	help
+	  How many gaps a QUIC connection of a fixed-memory build keeps in what it has
+	  received, for each of the packet numbers, its stream and a CRYPTO stream: the
+	  rows of each table of received ranges, 8 bytes each. A packet whose bytes would
+	  need one more row is dropped whole and not acknowledged, which a receiver may
+	  always do; the peer sends it again. At least 1.
+
+config WZ_LIMIT_QUIC_SEND_RING_BYTES
+	int "QUIC_SEND_RING_BYTES"
+	range 1200 4294967295
+	default 2920
+	help
+	  The bytes of its stream a QUIC connection of a fixed-memory build holds once
+	  written and not yet acknowledged: its send buffer, as a TCP connection's is. A
+	  write takes what the ring and the window have room for and leaves the rest
+	  owed. The default is the send buffer of the slot profile's tcp/ link over lwIP
+	  (TCP_SND_BUF, two segments of 1,460 bytes), which holds one batch of 1,472 bytes
+	  and a packet. At least one packet of 1,200 bytes.
+
+config WZ_LIMIT_QUIC_RECEIVE_RING_BYTES
+	int "QUIC_RECEIVE_RING_BYTES"
+	range 1200 4294967295
+	default 3072
+	help
+	  The bytes of its stream a QUIC connection of a fixed-memory build holds once
+	  received and not yet read by its link, which is the window it states to its
+	  peer: no peer may send past it. The default is the receive ring of the slot
+	  profile's tcp/ link over lwIP (3,072 bytes, at least lwIP's window of two
+	  segments of 1,460 bytes). At least one packet of 1,200 bytes, so a packet is
+	  never dropped for want of room the window allowed.
 
 endmenu

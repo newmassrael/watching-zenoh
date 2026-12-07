@@ -140,7 +140,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("group-shared-port", &["core", "pico"]),
     ("session-groups", &["core", "pico"]),
     ("udp-listen", &["core", "pico"]),
-    ("link-admission", &["core", "pico"]),
+    ("link-admission", &["core", "pico", "c"]),
     ("accept-cookie", &["core", "pico"]),
     ("face-send-places", &["core", "pico"]),
     ("concurrent-reads", &["core", "pico"]),
@@ -348,6 +348,8 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     ("MAX_GROUP_MEMBERS", "WZ_LIMIT_MAX_GROUP_MEMBERS", 32),
     ("MAX_SESSION_GROUPS", "WZ_LIMIT_MAX_SESSION_GROUPS", 4),
     ("MAX_MEMBER_KEYEXPRS", "WZ_LIMIT_MAX_MEMBER_KEYEXPRS", 16),
+    ("MAX_GOSSIP_NODES", "WZ_LIMIT_MAX_GOSSIP_NODES", 16),
+    ("MAX_GOSSIP_LOCATORS", "WZ_LIMIT_MAX_GOSSIP_LOCATORS", 4),
     ("MAX_SCOUT_INTERFACES", "WZ_LIMIT_MAX_SCOUT_INTERFACES", 10),
     ("MAX_STATIC_CONNECT", "WZ_LIMIT_MAX_STATIC_CONNECT", 8),
     ("MAX_PEER_NODES", "WZ_LIMIT_MAX_PEER_NODES", 0),
@@ -513,6 +515,18 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "PICO_KEEPALIVES_PER_LEASE",
         "WZ_LIMIT_PICO_KEEPALIVES_PER_LEASE",
         3,
+    ),
+    ("QUIC_SENT_ROWS", "WZ_LIMIT_QUIC_SENT_ROWS", 16),
+    ("QUIC_RANGE_ROWS", "WZ_LIMIT_QUIC_RANGE_ROWS", 4),
+    (
+        "QUIC_SEND_RING_BYTES",
+        "WZ_LIMIT_QUIC_SEND_RING_BYTES",
+        2920,
+    ),
+    (
+        "QUIC_RECEIVE_RING_BYTES",
+        "WZ_LIMIT_QUIC_RECEIVE_RING_BYTES",
+        3072,
     ),
 ];
 
@@ -968,6 +982,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_LISTEN_IN_BACKGROUND", "zenoh", "on"),
     ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh-c", "on"),
     ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh", "on"),
+    ("WZ_POLICY_LINK_ADMISSION", "zenoh-c", "on"),
+    ("WZ_POLICY_LINK_ADMISSION", "zenoh", "on"),
     ("WZ_POLICY_DECLARE_QOS_EXT", "zenoh-pico", "implied"),
 ];
 

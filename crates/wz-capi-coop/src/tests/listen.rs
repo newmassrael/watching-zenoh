@@ -1204,7 +1204,7 @@ fn a_plan_that_finds_a_faces_place_held_keeps_nothing_and_the_next_put_plans() {
                 "demo/plan/x",
                 &wire,
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("a session with ids left declares")

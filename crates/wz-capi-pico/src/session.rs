@@ -3313,11 +3313,24 @@ const fn dial_role_shape(
     limits: &SessionLimits,
     policy: &SessionPolicy,
 ) -> Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused> {
-    Ok(wz_capi_coop::arena::PlanShape::dial_only(
+    Ok(may_gossip(wz_capi_coop::arena::PlanShape::dial_only(
         REGION_DIALS,
         pico_unicast_batch(limits),
         policy,
-    ))
+    )))
+}
+
+/// `shape`, one that may gossip where the build gossips (`gossip`): a peer's config states the
+/// policy its gossip runs under, whose rows a region of the shape then holds
+/// (`PlanShape::gossiping`), and a session that does not gossip, a client's among them, opens in
+/// it too.
+#[cfg(any(wz_preset_regions, test))]
+const fn may_gossip(shape: wz_capi_coop::arena::PlanShape) -> wz_capi_coop::arena::PlanShape {
+    if cfg!(feature = "gossip") {
+        shape.gossiping()
+    } else {
+        shape
+    }
 }
 
 /// How many shapes the build holds for a peer that listens on nothing and dials several endpoints,
@@ -3343,12 +3356,12 @@ const fn dialled_peer_shape(
         Ok(faces) => faces,
         Err(refused) => return Some(Err(refused)),
     };
-    Some(Ok(wz_capi_coop::arena::PlanShape::dialling(
+    Some(Ok(may_gossip(wz_capi_coop::arena::PlanShape::dialling(
         REGION_DIALS,
         faces,
         pico_unicast_batch(limits),
         policy,
-    )))
+    ))))
 }
 
 /// The shapes of a build that holds more than one, in order: `first`, then each of `listed` the
@@ -3452,13 +3465,13 @@ const fn listener_shape(
         Ok(handshakes) => handshakes,
         Err(refused) => return Err(refused),
     };
-    Ok(wz_capi_coop::arena::PlanShape::listening(
+    Ok(may_gossip(wz_capi_coop::arena::PlanShape::listening(
         if dials { REGION_DIALS } else { 0 },
         faces_besides_dial(Some(faces), dials),
         handshakes,
         pico_unicast_batch(limits),
         policy,
-    ))
+    )))
 }
 
 /// [`listener_shape`] on a `udp/` endpoint (`udp-listen`).
@@ -3482,11 +3495,11 @@ const fn group_shape(
     limits: &SessionLimits,
     policy: &SessionPolicy,
 ) -> Result<wz_capi_coop::arena::PlanShape, wz_capi_coop::arena::ArenaRefused> {
-    Ok(wz_capi_coop::arena::PlanShape::joining(
+    Ok(may_gossip(wz_capi_coop::arena::PlanShape::joining(
         pico_unicast_batch(limits),
         pico_multicast_batch(limits) as usize,
         policy,
-    ))
+    )))
 }
 
 /// The shapes of every session this build opens on the cooperative engine under `limits` and

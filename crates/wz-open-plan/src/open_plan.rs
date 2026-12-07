@@ -69,9 +69,9 @@ use crate::session_defaults::{
 use crate::startup_phase::{DialPhase, ListenPhase, PhasePolicy};
 use crate::zenoh_config::{
     admit_connect_list, config_key_in_build, default_listen_endpoint, honours_config_key,
-    ConfigIngestError, ShmInitMode, ZenohConfigIngest, ZenohNodeConfig, HONOURED_CONFIG_KEYS,
-    UNHONOURED_READER_GAP, UNHONOURED_UPSTREAM_CONFIG_KEYS, UPSTREAM_INERT_CONFIG_KEYS,
-    WZ_EXTENSION_CONFIG_KEYS,
+    ConfigIngestError, LinkSocketBuffers, ShmInitMode, ZenohConfigIngest, ZenohNodeConfig,
+    HONOURED_CONFIG_KEYS, UNHONOURED_READER_GAP, UNHONOURED_UPSTREAM_CONFIG_KEYS,
+    UPSTREAM_INERT_CONFIG_KEYS, WZ_EXTENSION_CONFIG_KEYS,
 };
 
 /// What the engine that opens a plan carries of the capabilities a document can ask for. A
@@ -120,6 +120,12 @@ pub struct EngineCarries {
     /// The shared-memory transport, whose subsystem the engine's open makes when a session asks
     /// for it (`transport/shared_memory/mode`, [`session_key_state`]).
     pub shared_memory: bool,
+    /// The socket buffers the document states for every `tcp/` and `tls/` link
+    /// (`transport/link/tcp/so_rcvbuf` and its three siblings), which the engine's open lays under
+    /// each endpoint's own on every socket of the kind it dials or binds
+    /// ([`OpenPlan::link_socket_buffers`]). Without them the keys are [`KeyState::Unmapped`]
+    /// ([`engine_acts_on`]) and the plan holds no layer.
+    pub link_socket_buffers: bool,
 }
 
 impl EngineCarries {
@@ -138,6 +144,7 @@ impl EngineCarries {
         auth_pubkey: false,
         interceptors: false,
         shared_memory: false,
+        link_socket_buffers: false,
     };
 
     /// An engine that carries every one of them.
@@ -154,6 +161,7 @@ impl EngineCarries {
         auth_pubkey: true,
         interceptors: true,
         shared_memory: true,
+        link_socket_buffers: true,
     };
 }
 
@@ -241,6 +249,21 @@ pub struct SessionReach {
     pub promotion: PromotedMessages,
 }
 
+/// Whether the engine `E` acts on a key the reader honours: the one place a key the reader reads
+/// for every link of a kind is tied to the capability of the engine that applies it
+/// ([`EngineCarries`]). Every other key is the reader's alone to answer for. A key the engine does
+/// not act on is [`KeyState::Unmapped`] and listed among [`OpenPlan::ignored`], so it is never
+/// read and then left undone.
+pub fn engine_acts_on<E: EngineBuild>(path: &str) -> bool {
+    match path {
+        "transport/link/tcp/so_rcvbuf"
+        | "transport/link/tcp/so_sndbuf"
+        | "transport/link/tls/so_rcvbuf"
+        | "transport/link/tls/so_sndbuf" => E::CARRIES.link_socket_buffers,
+        _ => true,
+    }
+}
+
 /// The state of the key `path` (`transport/link/tx/threads`) for a session of the engine `E` that
 /// reaches `reach`,
 /// or `None` for a key no list of the runtime's reader knows: one a bump of the pinned upstream
@@ -255,7 +278,7 @@ pub fn key_state<E: EngineBuild>(path: &str, reach: SessionReach) -> Option<KeyS
     } else if honours_config_key(path) {
         // A key whose reader is a capability this build was made without is acted on by a build
         // with it, and not by this one.
-        Some(if config_key_in_build(path) {
+        Some(if config_key_in_build(path) && engine_acts_on::<E>(path) {
             KeyState::Mapped
         } else {
             KeyState::Unmapped
@@ -1159,6 +1182,14 @@ pub struct OpenPlan {
     /// upstream's default. What hosts it is the engine's to decide: one that hosts none refuses a
     /// plan that carries one.
     pub admin_space: Option<AdminSpaceStatement>,
+    /// The kernel buffers of every `tcp/` and every `tls/` link's socket:
+    /// `transport/link/{tcp,tls}/{so_rcvbuf,so_sndbuf}`, which upstream renders into the
+    /// configuration of every endpoint of the kind (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @
+    /// `ps.push((TCP_SO_RCV_BUF, &rx_buffer_size));`), and an endpoint's own keys lie over. A size
+    /// the document does not state is `None`, the kernel's own. None for an engine that does not
+    /// give them ([`EngineCarries::link_socket_buffers`]), whose plan reports the stated keys among
+    /// [`Self::ignored`] instead.
+    pub link_socket_buffers: LinkSocketBuffers,
 }
 
 /// What an admin space is opened under, read off the document that enables it: what upstream's
@@ -1401,7 +1432,10 @@ impl OpenPlan {
                 ingest
                     .named
                     .iter()
-                    .filter(|key| NODE_KEYS_THE_ENGINE_DOES_NOT_ACT_ON.contains(key))
+                    .filter(|key| {
+                        NODE_KEYS_THE_ENGINE_DOES_NOT_ACT_ON.contains(key)
+                            || !engine_acts_on::<E>(key)
+                    })
                     .map(|key| String::from(*key)),
             );
             ignored.sort_unstable();
@@ -1688,6 +1722,10 @@ impl OpenPlan {
             .map(session_defaults_of)
             .transpose()?
             .unwrap_or_default();
+        let link_socket_buffers = match &node {
+            Some(node) if E::CARRIES.link_socket_buffers => node.link_socket_buffers,
+            _ => LinkSocketBuffers::default(),
+        };
 
         Ok(Self {
             role,
@@ -1724,6 +1762,7 @@ impl OpenPlan {
             runtime_limits: snapshot.limits.runtime,
             process_limits,
             admin_space,
+            link_socket_buffers,
         })
     }
 
@@ -1946,6 +1985,114 @@ mod tests {
     /// The offer for a config document, read by the one reader an open uses.
     fn offer_for(document: &str) -> Result<SessionOffer, OpenRefusal> {
         session_offer(&node_of(document))
+    }
+
+    /// A key of a link kind's socket buffers is acted on by an engine that gives the buffers and
+    /// by no other: it is `Mapped` for the engine that does (the CONTROL), and for one that does
+    /// not it is `Unmapped` and among the plan's ignored keys, so an open that refuses what it
+    /// does not act on refuses it. Turned red by `engine_acts_on` answering for a key whatever the
+    /// engine, or by `resolve` leaving such a key out of `ignored`.
+    #[test]
+    fn a_link_kinds_key_is_acted_on_only_by_an_engine_that_carries_it() {
+        const BUFFER: &str = "transport/link/tcp/so_rcvbuf";
+        let reach = SessionReach::default();
+        assert!(engine_acts_on::<Everything>(BUFFER), "CONTROL");
+        assert_eq!(
+            key_state::<Everything>(BUFFER, reach),
+            Some(KeyState::Mapped)
+        );
+        for key in [
+            BUFFER,
+            "transport/link/tcp/so_sndbuf",
+            "transport/link/tls/so_rcvbuf",
+            "transport/link/tls/so_sndbuf",
+        ] {
+            assert!(engine_acts_on::<Everything>(key), "{key}");
+            assert!(!engine_acts_on::<Nothing>(key), "{key}");
+            assert_eq!(
+                key_state::<Nothing>(key, reach),
+                Some(KeyState::Unmapped),
+                "{key}"
+            );
+        }
+        assert!(engine_acts_on::<Nothing>("connect/timeout_ms"));
+        let ignored = |document: &str| {
+            plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], document)
+                .expect("a plan")
+                .ignored
+        };
+        let stated = format!(
+            "{{ {OFF}, transport: {{ link: {{ tcp: {{ so_rcvbuf: 4096, so_sndbuf: 8192 }} }} }} }}"
+        );
+        assert!(ignored(&format!("{{ {OFF} }}")).is_empty(), "CONTROL");
+        assert_eq!(ignored(&stated), [BUFFER, "transport/link/tcp/so_sndbuf"]);
+        let everything =
+            plan_of::<Everything>(WhatAmI::Client, &[DIAL], &[], &stated).expect("a plan");
+        assert!(everything.ignored.is_empty(), "{:?}", everything.ignored);
+    }
+
+    /// The plan carries the socket buffers a document states for its `tcp/` and `tls/` links,
+    /// each kind its own, as the layer of its kind (`LinkSocketBuffers::tcp`, `tls`), and none
+    /// when the document states none (the CONTROL) or the engine gives none. Turned red by
+    /// `resolve` leaving them out, crossing the two kinds or holding them for an engine that
+    /// reports them ignored, or by a kind's layer that reads a send buffer as a receive one.
+    #[test]
+    fn the_plan_carries_the_documents_link_socket_buffers() {
+        use wz_session_core::locator_grammar::StreamBuffers;
+
+        let plan = |document: &str| {
+            plan_of::<Everything>(WhatAmI::Client, &[DIAL], &[], document).expect("a plan")
+        };
+        let unstated = plan(&format!("{{ {OFF} }}"));
+        assert_eq!(
+            unstated.link_socket_buffers,
+            LinkSocketBuffers::default(),
+            "CONTROL"
+        );
+        let stated = format!(
+            "{{ {OFF}, transport: {{ link: {{ tcp: {{ so_rcvbuf: 4096, so_sndbuf: 8192 }} }} }} }}"
+        );
+        let tcp = plan(&stated);
+        assert_eq!(
+            tcp.link_socket_buffers,
+            LinkSocketBuffers {
+                tcp_so_rcvbuf: Some(4096),
+                tcp_so_sndbuf: Some(8192),
+                ..LinkSocketBuffers::default()
+            }
+        );
+        assert_eq!(
+            tcp.link_socket_buffers.tcp(),
+            StreamBuffers {
+                send: Some(8192),
+                receive: Some(4096),
+            }
+        );
+        assert_eq!(tcp.link_socket_buffers.tls(), StreamBuffers::NONE);
+        let unsized_ = plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], &stated)
+            .expect("a key an engine does not act on is reported, not refused, by the plan");
+        assert_eq!(unsized_.link_socket_buffers, LinkSocketBuffers::default());
+        // A build without the `tls/` link refuses its keys, so only a build with it plans them.
+        #[cfg(feature = "transport-link-tls")]
+        {
+            let tls = plan(&format!(
+                "{{ {OFF}, transport: {{ link: {{ tls: {{ so_rcvbuf: 16384 }} }} }} }}"
+            ));
+            assert_eq!(
+                tls.link_socket_buffers,
+                LinkSocketBuffers {
+                    tls_so_rcvbuf: Some(16384),
+                    ..LinkSocketBuffers::default()
+                }
+            );
+            assert_eq!(
+                tls.link_socket_buffers.tls(),
+                StreamBuffers {
+                    send: None,
+                    receive: Some(16384),
+                }
+            );
+        }
     }
 
     /// The plan holds what the engine it was read for carries, and answers for it.

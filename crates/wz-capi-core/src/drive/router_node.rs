@@ -627,6 +627,7 @@ pub(crate) fn open_router_blocking(
         session_limits,
         runtime_limits,
         key_gate,
+        link_defaults,
         ..
     } = stance;
     // The prefix as the forwarder takes it. The plan validated the text, so one that does not
@@ -809,7 +810,10 @@ pub(crate) fn open_router_blocking(
                 dial,
                 listen,
                 listen_phase,
-                SessionTls::from(tls),
+                SessionLinks {
+                    tls: SessionTls::from(tls),
+                    layer: link_defaults,
+                },
                 link_conf,
                 offer,
                 node_forwarder,
@@ -915,7 +919,7 @@ async fn run_router(
     dial: DialPhase,
     listen: Vec<String>,
     listen_phase: ListenPhase,
-    tls: SessionTls,
+    links: SessionLinks,
     link_conf: LinkConf,
     offer: SessionOffer,
     forwarder: RouterForwarder,
@@ -933,7 +937,7 @@ async fn run_router(
     let BoundListeners { legs, late } = match bind_listeners(
         &listen,
         listen_phase,
-        &tls,
+        &links,
         // `refused_ask` has refused a node asked to bind over the program's transport.
         &NO_APP,
         zid,
@@ -1042,10 +1046,7 @@ async fn run_router(
             }
         }
     }
-    let dial_config = match connect
-        .first()
-        .map(|endpoint| dial_config(tls.for_link(TlsRole::Dial, endpoint), endpoint))
-    {
+    let dial_config = match connect.first().map(|endpoint| links.dial_config(endpoint)) {
         None => DialConfig::default(),
         Some(Ok(config)) => config,
         Some(Err(error)) => {

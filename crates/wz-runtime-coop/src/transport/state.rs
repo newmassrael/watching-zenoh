@@ -994,10 +994,10 @@ impl<T: TransportFaces> TransportState<T> {
         #[cfg(feature = "link-settings")]
         let listened = {
             let carrier = self.carrier_of(endpoint);
-            self.links.listen_on(at, row, named, carrier)
+            self.links.listen_on(at, endpoint, row, named, carrier)
         };
         #[cfg(not(feature = "link-settings"))]
-        let listened = self.links.listen(at, row, named);
+        let listened = self.links.listen(at, endpoint, row, named);
         listened.map_err(|why| refused(Refusal::Link(why)))
     }
 

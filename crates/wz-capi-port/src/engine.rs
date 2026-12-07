@@ -334,8 +334,16 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
     fn undeclare_matching_listener(&self, id: MatchId);
 
     /// Declare a write filter on `keyexpr` (named on the wire as `wire`) that counts the
-    /// declarations `plane` names, asking the peers as `ask` says or not at all; with
-    /// `count_local`, the session's own entities count too.
+    /// declarations `plane` names, asking the peers as `ask` says or not at all. `destination`
+    /// is where the filter's entity sends, and says whose declarations count: the peers'
+    /// (`Remote`), the session's own (`SessionLocal`), or both (`Any`), as zenoh-pico's filter
+    /// takes its entity's locality
+    /// (`vendor/zenoh-pico/src/net/filtering.c` @
+    /// `ctx->allow_remote = _z_locality_allows_remote(locality);`) and zenoh's matching status its
+    /// entity's destination (`zenoh/src/api/session.rs` @
+    /// `Locality::SessionLocal => Ok(self.matching_status_local(key_expr, matching_type)),`). The
+    /// session's own count only where the session delivers to them. A filter that counts no peer
+    /// still asks them as `ask` says, as zenoh-pico's does whatever its locality.
     ///
     /// The filter's Interest takes the session's next entity id whether it is sent or not, as
     /// zenoh-pico's does (`vendor/zenoh-pico/src/net/primitives.c` @
@@ -363,7 +371,7 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
         keyexpr: &str,
         wire: &WireKey,
         ask: Option<InterestAsk<'_>>,
-        count_local: bool,
+        destination: Locality,
         schema: Option<&[u8]>,
     ) -> Result<Declared<FilterId>, Refusal>;
 
@@ -462,10 +470,10 @@ pub trait SessionApi: KeyHolds + Tickers + crate::EngineDeliveries + Send + Sync
             keyexpr,
             wire,
             ask,
-            count_local,
+            destination,
             schema,
         } = filter;
-        self.declare_write_filter(plane, keyexpr, wire, ask, count_local, schema)
+        self.declare_write_filter(plane, keyexpr, wire, ask, destination, schema)
     }
 
     /// Whether this engine asks the Interest of a write filter whose entity is limited to a set of

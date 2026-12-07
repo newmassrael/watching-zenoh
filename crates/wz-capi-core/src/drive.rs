@@ -40,6 +40,7 @@ use wz_runtime_tokio::accept_loop::{
     DialIntentSender, FaceExecutor, SpawnedDrive,
 };
 use wz_runtime_tokio::limits::SessionLimits;
+use wz_runtime_tokio::link_socket::LinkDefaults;
 use wz_runtime_tokio::node_clock::{NodeHlc, TimestampingEnabled};
 use wz_runtime_tokio::policy::{SessionPolicy, SnResolution};
 use wz_runtime_tokio::retry_period::RetryPolicy;
@@ -96,6 +97,9 @@ struct Dialer {
     /// FINDS (one no `dial_cfgs` entry was built for) is dialled the way a configured one is.
     #[cfg(feature = "scout")]
     tls: CapiTlsConfig,
+    /// The layer of each link kind, under a found locator's own keys as under a configured one's.
+    #[cfg(feature = "scout")]
+    layer: LinkDefaults,
     /// What the node presents to a peer it dials (`transport/auth/usrpwd/{user,password}`),
     /// installed on every session this dialer opens before its first wire byte.
     auth: Option<crate::node_auth::NodeAuth>,
@@ -167,7 +171,9 @@ impl Dialer {
         let expected = wz_session_core::credential_identity::zid_from_wire(expected)
             .ok_or(OpenError::LinkFailed)?;
         let dial_cfg = dial_over(
-            dial_config(&self.tls, locator).map_err(|_| OpenError::LinkFailed)?,
+            dial_config(&self.tls, locator)
+                .map_err(|_| OpenError::LinkFailed)?
+                .with_link_defaults(self.layer.clone()),
             &self.app,
         );
         self.open_with(locator, &dial_cfg, Some(expected))
@@ -1555,13 +1561,13 @@ struct DialSetup {
 fn prepare_dial(
     ctx: &DriveContext,
     endpoints: &[String],
-    tls: &SessionTls,
+    links: &SessionLinks,
     phase: &DialPhase,
     whatami: WhatAmI,
 ) -> Option<DialSetup> {
     let mut dial_cfgs: Vec<(String, DialConfig)> = Vec::with_capacity(endpoints.len());
     for endpoint in endpoints {
-        match dial_config(tls.for_link(TlsRole::Dial, endpoint), endpoint) {
+        match links.dial_config(endpoint) {
             Ok(config) => dial_cfgs.push((endpoint.clone(), dial_over(config, &ctx.app))),
             Err(error) => {
                 log_open_failure("dial configuration of a connect endpoint", &error);
@@ -1590,7 +1596,9 @@ fn prepare_dial(
         offer: ctx.offer,
         clock: ctx.clock,
         #[cfg(feature = "scout")]
-        tls: tls.session.clone(),
+        tls: links.tls.session.clone(),
+        #[cfg(feature = "scout")]
+        layer: links.layer.clone(),
         auth: ctx.shared.node_auth().cloned(),
         #[cfg(feature = "routing-namespace")]
         namespace: ctx.shared.node_namespace().cloned(),
@@ -1629,12 +1637,12 @@ fn client_scouting(
 async fn drive_dial(
     endpoints: Vec<String>,
     whatami: WhatAmI,
-    tls: SessionTls,
+    links: SessionLinks,
     phase: DialPhase,
     ctx: DriveContext,
 ) {
     let Some(DialSetup { scheduled, dialer }) =
-        prepare_dial(&ctx, &endpoints, &tls, &phase, whatami)
+        prepare_dial(&ctx, &endpoints, &links, &phase, whatami)
     else {
         let _ = ctx.tx.send(Err(OpenError::DriveFailed));
         return;
@@ -1679,12 +1687,12 @@ async fn drive_dial(
     endpoints: Vec<String>,
     listen: Vec<String>,
     whatami: WhatAmI,
-    tls: SessionTls,
+    links: SessionLinks,
     phase: DialPhase,
     ctx: DriveContext,
 ) {
     let Some(DialSetup { scheduled, dialer }) =
-        prepare_dial(&ctx, &endpoints, &tls, &phase, whatami)
+        prepare_dial(&ctx, &endpoints, &links, &phase, whatami)
     else {
         let _ = ctx.tx.send(Err(OpenError::DriveFailed));
         return;
@@ -1722,7 +1730,7 @@ async fn drive_dial(
     let BoundListeners { legs: listen, late } = match bind_listeners(
         &listen,
         listen_phase,
-        &tls,
+        &links,
         &app,
         zid,
         link_conf,
@@ -3335,6 +3343,33 @@ fn dial_config(tls: &CapiTlsConfig, endpoint: &str) -> std::io::Result<DialConfi
     Ok(cfg)
 }
 
+/// What every link the session dials or binds is made of beside its endpoint: the certificate
+/// material of its `tls/` and `quic/` links, and the layer of each link kind its endpoint's own
+/// socket keys are laid over ([`OpenStance::link_defaults`]). One value, so no dial or bind can
+/// be built from the one and not the other.
+#[derive(Debug, Clone, Default)]
+struct SessionLinks {
+    tls: SessionTls,
+    layer: LinkDefaults,
+}
+
+impl SessionLinks {
+    /// What a dial of `endpoint` is made with: the material of its link ([`dial_config`]) over
+    /// the layer of its kind.
+    fn dial_config(&self, endpoint: &str) -> std::io::Result<DialConfig> {
+        dial_config(self.tls.for_link(TlsRole::Dial, endpoint), endpoint)
+            .map(|cfg| cfg.with_link_defaults(self.layer.clone()))
+    }
+
+    /// What a listener on `endpoint` is bound with: the material of its link
+    /// ([`listen_accept_config`]) over the layer of its kind.
+    #[cfg(feature = "peer")]
+    fn accept_config(&self, endpoint: &str) -> std::io::Result<AcceptConfig> {
+        listen_accept_config(self.tls.for_link(TlsRole::Listen, endpoint))
+            .map(|cfg| cfg.with_link_defaults(self.layer.clone()))
+    }
+}
+
 /// A bound `listen` endpoint, and the parameters its accept loop mints the
 /// sessions it accepts from: everything the `listen` role has decided before
 /// it announces anything to the caller.
@@ -3412,7 +3447,7 @@ struct BoundListeners {
 #[cfg(feature = "peer")]
 struct LateBinds {
     pending: Vec<PendingBind>,
-    tls: SessionTls,
+    links: SessionLinks,
     app: AppSlot,
     zid: SessionZid,
     link_conf: LinkConf,
@@ -3479,7 +3514,7 @@ impl LateBinds {
     ) -> Vec<tokio::task::JoinHandle<()>> {
         let LateBinds {
             pending,
-            tls,
+            links,
             app,
             zid,
             link_conf,
@@ -3493,14 +3528,14 @@ impl LateBinds {
         pending
             .into_iter()
             .map(|pending| {
-                let tls = tls.clone();
+                let links = links.clone();
                 let app = app.clone();
                 let (shared, gate) = (shared.clone(), gate.clone());
                 let (locators, bound_before) = (locators.clone(), bound_before.clone());
                 let mut closing = closing.clone();
                 tokio::task::spawn_local(CallerSpan::current().carry(async move {
                     let bound = retry_until_bound_on(&clock, pending.schedule, |_| {
-                        bind_one(&pending.endpoint, &tls, &app, zid, link_conf, whatami)
+                        bind_one(&pending.endpoint, &links, &app, zid, link_conf, whatami)
                     });
                     let listening = tokio::select! {
                         listening = bound => listening,
@@ -3536,7 +3571,7 @@ impl LateBinds {
     async fn hold(self, shared: Arc<SharedSession>) {
         let LateBinds {
             pending,
-            tls,
+            links,
             app,
             zid,
             link_conf,
@@ -3553,13 +3588,13 @@ impl LateBinds {
                 let held: Vec<_> = pending
                     .into_iter()
                     .map(|pending| {
-                        let tls = tls.clone();
+                        let links = links.clone();
                         let app = app.clone();
                         let locators = locators.clone();
                         let (shared, bound_before) = (shared.clone(), bound_before.clone());
                         tokio::task::spawn_local(CallerSpan::current().carry(async move {
                             let listening = retry_until_bound_on(&clock, pending.schedule, |_| {
-                                bind_one(&pending.endpoint, &tls, &app, zid, link_conf, whatami)
+                                bind_one(&pending.endpoint, &links, &app, zid, link_conf, whatami)
                             })
                             .await;
                             // A client that answers a Scout names its listener as it binds, and
@@ -3623,13 +3658,13 @@ fn refuse_a_refused_clock(node_hlc: &NodeHlc) -> Result<(), OpenError> {
 #[cfg(feature = "peer")]
 async fn bind_one(
     endpoint: &str,
-    tls: &SessionTls,
+    links: &SessionLinks,
     app: &AppSlot,
     zid: SessionZid,
     link_conf: LinkConf,
     whatami: WhatAmI,
 ) -> Result<Listening, OpenError> {
-    bind_listener(endpoint, tls, app, zid, link_conf, whatami).await
+    bind_listener(endpoint, links, app, zid, link_conf, whatami).await
 }
 
 /// Bind the endpoints a session's `listen` states, in the order the config states them, under the
@@ -3659,7 +3694,7 @@ async fn bind_one(
 async fn bind_listeners(
     endpoints: &[String],
     phase: ListenPhase,
-    tls: &SessionTls,
+    links: &SessionLinks,
     app: &AppSlot,
     zid: SessionZid,
     link_conf: LinkConf,
@@ -3674,7 +3709,7 @@ async fn bind_listeners(
         phase.policy,
         phase.schedule,
         endpoints,
-        |position, _| bind_one(&endpoints[position], tls, app, zid, link_conf, whatami),
+        |position, _| bind_one(&endpoints[position], links, app, zid, link_conf, whatami),
     )
     .await
     .map_err(|e| {
@@ -3704,7 +3739,7 @@ async fn bind_listeners(
         legs,
         late: LateBinds {
             pending,
-            tls: tls.clone(),
+            links: links.clone(),
             app: app.clone(),
             zid,
             link_conf,
@@ -3728,7 +3763,7 @@ async fn bind_listeners(
 #[cfg(feature = "peer")]
 async fn bind_listener(
     endpoint: &str,
-    tls: &SessionTls,
+    links: &SessionLinks,
     app: &AppSlot,
     zid: SessionZid,
     link_conf: LinkConf,
@@ -3744,11 +3779,10 @@ async fn bind_listener(
     // cert-absence reject). Each backend's slot is filled only when its feature
     // is compiled in; without it that scheme surfaces `Unsupported` at bind
     // regardless -- see `listen_accept_config`.
-    let accept_cfg =
-        listen_accept_config(tls.for_link(TlsRole::Listen, endpoint)).map_err(|e| {
-            log_open_failure("listen configuration", &e);
-            OpenError::DriveFailed
-        })?;
+    let accept_cfg = links.accept_config(endpoint).map_err(|e| {
+        log_open_failure("listen configuration", &e);
+        OpenError::DriveFailed
+    })?;
     let accept_cfg = accept_over(accept_cfg, app);
     let listener = bind_endpoint_with_config(endpoint, &accept_cfg)
         .await
@@ -3912,7 +3946,7 @@ async fn accept_faces(
 #[cfg(feature = "peer")]
 async fn drive_listen(
     endpoints: Vec<String>,
-    tls: SessionTls,
+    links: SessionLinks,
     whatami: WhatAmI,
     ctx: DriveContext,
 ) {
@@ -3939,7 +3973,7 @@ async fn drive_listen(
     let BoundListeners { legs, late } = match bind_listeners(
         &endpoints,
         listen_phase,
-        &tls,
+        &links,
         &app,
         zid,
         link_conf,
@@ -4704,6 +4738,11 @@ pub struct OpenStance {
     /// locator the transport does not carry fails the open as a scheme this build does not know.
     #[cfg(feature = "app-transport")]
     pub app_transport: Option<Arc<wz_runtime_tokio::app_link::AppTransport>>,
+    /// The layer of each link kind the session dials and binds (`transport/link/tcp`,
+    /// `transport/link/tls`), under every endpoint's own keys of its kind, as upstream's manager
+    /// lays an endpoint's parameters over its kind's. Empty for a session whose endpoints alone
+    /// decide.
+    pub link_defaults: LinkDefaults,
 }
 
 /// The transport the program supplies, as the dial and listen roles carry it: the stance's
@@ -4926,8 +4965,13 @@ pub fn open_blocking(
         pending_gets,
         #[cfg(feature = "app-transport")]
         app_transport,
+        link_defaults,
         ..
     } = stance;
+    let links = SessionLinks {
+        tls,
+        layer: link_defaults,
+    };
     #[cfg(feature = "app-transport")]
     let app: AppSlot = app_transport.map(|transport| {
         wz_runtime_tokio::app_link::SessionTransport::new(transport, &session_limits)
@@ -5214,9 +5258,9 @@ pub fn open_blocking(
                 rt.block_on(Pausable::new(drive_gate, async move {
                     let role = async move {
                         if !connect.is_empty() || scouts || gossips_with_a_listener {
-                            drive_dial(connect, listen, dial_whatami, tls, dial_phase, ctx).await;
+                            drive_dial(connect, listen, dial_whatami, links, dial_phase, ctx).await;
                         } else if !listen.is_empty() {
-                            drive_listen(listen, tls, dial_whatami, ctx).await;
+                            drive_listen(listen, links, dial_whatami, ctx).await;
                         } else {
                             // R3067 -- no endpoint: a session alone, as zenoh starts one.
                             // Whether a config MAY open without one is the calling ABI's
@@ -5237,7 +5281,7 @@ pub fn open_blocking(
             opener.in_scope(|| {
                 rt.block_on(Pausable::new(
                     drive_gate,
-                    drive_dial(connect, dial_whatami, tls, dial_phase, ctx),
+                    drive_dial(connect, dial_whatami, links, dial_phase, ctx),
                 ))
             });
             // `rt` is dropped here, after the drive loop has returned.
@@ -5783,6 +5827,7 @@ mod tests {
                 offer: SessionOffer::universal(),
                 clock: TokioTime::new(),
                 tls: CapiTlsConfig::default(),
+                layer: LinkDefaults::default(),
                 app: NO_APP,
                 auth: None,
                 #[cfg(feature = "routing-namespace")]
@@ -5935,6 +5980,8 @@ mod tests {
                 clock: TokioTime::new(),
                 #[cfg(feature = "scout")]
                 tls: CapiTlsConfig::default(),
+                #[cfg(feature = "scout")]
+                layer: LinkDefaults::default(),
                 #[cfg(feature = "scout")]
                 app: NO_APP,
                 auth: None,
@@ -6121,6 +6168,8 @@ mod tests {
                 #[cfg(feature = "scout")]
                 tls: CapiTlsConfig::default(),
                 #[cfg(feature = "scout")]
+                layer: LinkDefaults::default(),
+                #[cfg(feature = "scout")]
                 app: NO_APP,
                 auth: None,
                 #[cfg(feature = "routing-namespace")]
@@ -6224,6 +6273,8 @@ mod tests {
                 #[cfg(feature = "scout")]
                 tls: CapiTlsConfig::default(),
                 #[cfg(feature = "scout")]
+                layer: LinkDefaults::default(),
+                #[cfg(feature = "scout")]
                 app: NO_APP,
                 auth: None,
                 #[cfg(feature = "routing-namespace")]
@@ -6286,6 +6337,48 @@ mod tests {
         for endpoint in ["quic/127.0.0.1:7447", "quic-datagram/127.0.0.1:7447"] {
             assert!(dial_config(&tls, endpoint).unwrap().quic.is_some());
         }
+    }
+
+    /// Every dial and every listener the session makes is built over the layer of each link kind
+    /// its stance states, beside the certificate material of its link, and a session that states
+    /// none builds them over an empty one (the CONTROL). Turned red by a dial or a bind config
+    /// built from the material alone, which would leave a document's buffers read and unset.
+    #[test]
+    fn a_sessions_dials_and_listeners_carry_the_layer_of_each_link_kind() {
+        use wz_session_core::locator_grammar::StreamBuffers;
+
+        const TCP: &str = "tcp/127.0.0.1:7447";
+        let layer = LinkDefaults::of_stream_buffers(
+            StreamBuffers {
+                send: Some(8192),
+                receive: Some(4096),
+            },
+            StreamBuffers::NONE,
+        );
+        let links = SessionLinks {
+            tls: SessionTls::default(),
+            layer: layer.clone(),
+        };
+        assert_eq!(
+            links.dial_config(TCP).expect("a dial config").link_defaults,
+            layer
+        );
+        #[cfg(feature = "peer")]
+        assert_eq!(
+            links
+                .accept_config(TCP)
+                .expect("a listen config")
+                .link_defaults,
+            layer
+        );
+        assert_eq!(
+            SessionLinks::default()
+                .dial_config(TCP)
+                .expect("a dial config")
+                .link_defaults,
+            LinkDefaults::default(),
+            "CONTROL"
+        );
     }
 
     fn runtime() -> tokio::runtime::Runtime {
@@ -6824,6 +6917,7 @@ mod tests {
             pending_gets: crate::pending_gets::PendingGetBounds::UNBOUNDED,
             #[cfg(feature = "app-transport")]
             app_transport: None,
+            link_defaults: LinkDefaults::default(),
         }
     }
 

@@ -500,6 +500,10 @@ struct FilterEntry {
     /// `_z_write_filter_ctx_add_local_match`). They are read fresh from the
     /// declarations every time ([`Inner::local_entity_matches`]), never cached.
     count_local: bool,
+    /// Whether the peers' declarations count: not for an entity that sends to its own session
+    /// alone (`ctx->allow_remote`, `vendor/zenoh-pico/src/net/filtering.c` @
+    /// `ctx->allow_remote = _z_locality_allows_remote(locality);`).
+    count_peers: bool,
     /// The last answer worked out for this filter and what it was worked out from: the
     /// set of faces and the declarations the faces' peers had made. While neither has
     /// moved the answer is the same, which is what lets a put skip the work of asking.
@@ -854,14 +858,15 @@ impl Leg {
 /// face without waiting and says how it ended; `wait(ms)` waits between passes. The total of
 /// the deliveries `offer` reported is the answer.
 ///
-/// The first pass offers the frame to every face. A pass in which some face took it ends the
-/// publish there: the faces that had no room are skipped, exactly as a congestion drop skips
-/// them, because offering the frame again would send it twice to the face that took it. When no
-/// face took it and some had no room, `wait` is asked for the delay and the next pass offers the
-/// frame to the faces that had no room and to no other: a face that was skipped is not asked
-/// again, and none of the faces asked took the frame, so none gets it twice. After the last pass
-/// the publish ends having delivered to no face, which is `Ok(0)`; `wait` has then been asked
-/// for the delay exactly as many times as passes followed the first.
+/// The first pass offers the frame to every face. When some face had no room, `wait` is asked
+/// for the delay and the next pass offers the frame to the faces that had no room and to no
+/// other: each face apart, as upstream's router sends each face its own push and judges a face's
+/// congestion on its own queue (`zenoh/src/net/routing/dispatcher/pubsub.rs` @
+/// `if dst_face.primitives.send_push(msg, reliability) {`), so a face that took the frame or was
+/// skipped is not asked again, none gets it twice, and a face that took it does not end the
+/// retry of one that had no room. A face that still had no room on the last pass is not
+/// delivered to; `wait` has then been asked for the delay exactly as many times as passes
+/// followed the first.
 ///
 /// A face that refuses for a reason every face would meet ends the publish at once, as it does
 /// without a retry.
@@ -1386,6 +1391,17 @@ pub(crate) fn counts_own(policy: &SessionPolicy, plane: FilterPlane) -> bool {
     match plane {
         FilterPlane::Subscribers => policy.local_subscriber(),
         FilterPlane::Queryables { .. } => policy.local_queryable(),
+    }
+}
+
+/// Whose declarations a write filter counts, as a matching listener on it is declared: the
+/// session's `own` and the `peers`'. One that counts no peer is read as one of the session's own
+/// alone, whether or not the session delivers to them.
+pub(crate) fn filter_counts(own: bool, peers: bool) -> Locality {
+    match (own, peers) {
+        (true, true) => Locality::Any,
+        (false, true) => Locality::Remote,
+        (_, false) => Locality::SessionLocal,
     }
 }
 
@@ -7743,18 +7759,14 @@ impl SharedSession {
         filter: FilterId,
         sink: MatchingSink,
     ) -> Result<MatchId, wz_capi_port::Refusal> {
-        let (plane, keyexpr, count_local) = self
+        let (plane, keyexpr, counted) = self
             .write_filter_facts(filter)
             .ok_or(wz_capi_port::Refusal::Closed)?;
         Ok(self.declare_matching_listener_counting(
             plane,
             keyexpr,
             sink,
-            if count_local {
-                Locality::Any
-            } else {
-                Locality::Remote
-            },
+            counted,
             false,
             Some(filter),
         ))
@@ -7975,10 +7987,12 @@ impl SharedSession {
     /// why it cannot drift from what the peers said.
     ///
     /// The local plane is not asked. The session's own entities count when
-    /// `count_local` says so, which is zenoh-pico's local subscriber or queryable switch
-    /// with an entity whose locality admits session-local traffic; its default build
-    /// counts none (`Z_FEATURE_LOCAL_SUBSCRIBER` is 0). They are read off the
-    /// declarations when the filter is asked, never cached.
+    /// `destination`, where the filter's entity sends, admits them, which is zenoh-pico's local
+    /// subscriber or queryable switch with an entity whose locality admits session-local
+    /// traffic; its default build counts none (`Z_FEATURE_LOCAL_SUBSCRIBER` is 0). They are
+    /// read off the declarations when the filter is asked, never cached. The peers' count unless
+    /// the entity sends to its own session alone
+    /// ([`wz_capi_port::SessionApi::declare_write_filter`]).
     ///
     /// Open-debt item 913 — the filter's Interest takes the session's next entity id, asked
     /// or not, as zenoh-pico's `_z_add_interest` takes it before it decides whether to send
@@ -8000,7 +8014,7 @@ impl SharedSession {
         keyexpr: String,
         wire: &WireKey,
         ask: Option<InterestAsk<'_>>,
-        count_local: bool,
+        destination: Locality,
     ) -> Result<wz_capi_port::Declared<FilterId>, wz_capi_port::Refusal> {
         let mut guard = self.lock();
         // The Interest's id is taken first, so a filter refused for want of an id leaves no filter
@@ -8056,7 +8070,8 @@ impl SharedSession {
             keyexpr,
             mapping_id: wire.mapping_id,
             ask,
-            count_local: count_local && self.counts_own(plane),
+            count_local: destination.allows_local() && self.counts_own(plane),
+            count_peers: destination.allows_remote(),
             #[cfg(target_has_atomic = "64")]
             cache: None,
             plain: None,
@@ -8132,12 +8147,13 @@ impl SharedSession {
         entry.schema.as_deref().map(wz_capi_port::BytesView::of)
     }
 
-    /// What write filter `id` counts, the literal it is matched on and whether the session's own
-    /// entities count, as it was declared; `None` when no filter is `id`.
-    pub fn write_filter_facts(&self, id: FilterId) -> Option<(FilterPlane, String, bool)> {
+    /// What write filter `id` counts, the literal it is matched on and whose declarations count
+    /// ([`filter_counts`]), as it was declared; `None` when no filter is `id`.
+    pub fn write_filter_facts(&self, id: FilterId) -> Option<(FilterPlane, String, Locality)> {
         let guard = self.lock();
         let entry = guard.filters.iter().find(|e| e.id == id)?;
-        Some((entry.plane, entry.keyexpr.to_string(), entry.count_local))
+        let counted = filter_counts(entry.count_local, entry.count_peers);
+        Some((entry.plane, entry.keyexpr.to_string(), counted))
     }
 
     /// Retract a write filter: drop the SSOT entry so no future face asks, and
@@ -8277,6 +8293,10 @@ impl SharedSession {
             // read here rather than kept: no peer's counter moves when it comes or goes.
             if entry.count_local && guard.local_entity_matches(entry.plane, &entry.keyexpr, false) {
                 return false;
+            }
+            // An entity that sends to its own session alone has a target in no peer.
+            if !entry.count_peers {
+                return true;
             }
             #[cfg(target_has_atomic = "64")]
             if let Some(token) = guard.filter_token(entry.plane) {
@@ -9443,7 +9463,7 @@ mod matching_aggregate_tests {
                 "wz/wf/pub".to_owned(),
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
             )
             .expect("a session with ids left declares")
             .id;
@@ -9455,7 +9475,7 @@ mod matching_aggregate_tests {
                 "wz/wf/qry".to_owned(),
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
             )
             .expect("a session with ids left declares")
             .id;
@@ -9494,7 +9514,7 @@ mod matching_aggregate_tests {
                     key.to_owned(),
                     &WireKey::literal(),
                     None,
-                    false,
+                    Locality::Remote,
                 )
                 .expect("a session with ids left declares")
                 .id
@@ -9565,7 +9585,7 @@ mod matching_aggregate_tests {
                 key,
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 schema,
             )
             .expect("an open session with ids left declares")
@@ -9635,7 +9655,7 @@ mod matching_aggregate_tests {
                 "wz/wf/port",
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
         };
@@ -9732,7 +9752,7 @@ mod matching_aggregate_tests {
                 key.to_owned(),
                 &WireKey::aliased_tail(hold.mapping_id(), 0).at_row(Some(row)),
                 None,
-                false,
+                Locality::Remote,
             )
             .expect("a session with ids left declares");
         assert_eq!(holds(&shared), Some(2), "the program's and the entry's");
@@ -10001,7 +10021,7 @@ mod matching_aggregate_tests {
                 "wz/ids/past".to_owned(),
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
             ),
             Err(wz_capi_port::Refusal::NoEntityId)
         );
@@ -10037,7 +10057,7 @@ mod matching_aggregate_tests {
                 "wz/local/**".to_owned(),
                 &WireKey::literal(),
                 None,
-                true,
+                Locality::Any,
             )
             .expect("a session with ids left declares")
             .id;
@@ -10047,7 +10067,7 @@ mod matching_aggregate_tests {
                 "wz/local/**".to_owned(),
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
             )
             .expect("a session with ids left declares")
             .id;
@@ -10107,7 +10127,7 @@ mod matching_aggregate_tests {
                 "wz/local/**".to_owned(),
                 &WireKey::literal(),
                 None,
-                true,
+                Locality::Any,
             )
             .expect("a session with ids left declares")
             .id;
@@ -10554,7 +10574,7 @@ mod matching_aggregate_tests {
                 "wz/plain/kept".to_owned(),
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
             )
             .expect("a session with ids left declares")
             .id;
@@ -10588,7 +10608,7 @@ mod matching_aggregate_tests {
                 key,
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
                 None,
             )
             .expect("an open session with ids left declares")
@@ -10662,7 +10682,7 @@ mod matching_aggregate_tests {
                 "wz/plain/filtered".to_owned(),
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
             )
             .expect("a session with ids left declares")
             .id;
@@ -10699,7 +10719,7 @@ mod matching_aggregate_tests {
                 "wz/plain/filtered".to_owned(),
                 &WireKey::aliased_tail(mapping, 0),
                 None,
-                true,
+                Locality::Any,
             )
             .expect("a session with ids left declares")
             .id;
@@ -12240,8 +12260,12 @@ mod face_up_order_tests {
         }
     }
 
+    /// A face that took the frame on the first pass is not offered it again, and the faces that
+    /// had no room are each offered it on every further pass. Turned red by a face that took the
+    /// frame ending the retry of the others (`RetryPasses::after_pass`), or by a further pass
+    /// that offers the frame to that face again.
     #[test]
-    fn a_face_that_took_the_frame_in_the_first_pass_ends_the_publish_without_a_retry() {
+    fn a_face_that_took_the_frame_is_not_offered_it_again_while_the_others_are_retried() {
         let retry = AdmissionRetry::new(3, 40).expect("both set");
         let run = run_passes(retry, 3, |face, _| match face {
             1 => Leg::Delivered(2),
@@ -12250,17 +12274,22 @@ mod face_up_order_tests {
         assert_eq!(run.answer, Ok(2));
         assert_eq!(
             run.offers,
-            vec![0, 1, 2],
-            "every face is offered the frame once, and the ones with no room are not asked again"
+            vec![0, 1, 2, 0, 2, 0, 2, 0, 2],
+            "the face that took the frame is offered it once, the others on every pass"
         );
-        assert!(
-            run.waits.is_empty(),
-            "no pass follows, so nothing is waited"
+        assert_eq!(
+            run.waits,
+            vec![40, 40, 40],
+            "a delay before each further pass"
         );
     }
 
+    /// Each face that had no room is offered the frame again until it takes it, and no other is:
+    /// a face that took it on a later pass leaves the passes, and a face that never has room is
+    /// offered it on each. Turned red by a face that took the frame ending the retry of another
+    /// (`RetryPasses::after_pass`), or by a skipped face asked again.
     #[test]
-    fn only_the_faces_with_no_room_are_offered_the_frame_again_and_a_taker_ends_it() {
+    fn each_face_with_no_room_is_offered_the_frame_again_until_it_takes_it() {
         let retry = AdmissionRetry::new(3, 40).expect("both set");
         // Face 0 is down, face 1 has room from its second offer, face 2 never has.
         let run = run_passes(retry, 3, |face, nth| match (face, nth) {
@@ -12272,13 +12301,13 @@ mod face_up_order_tests {
         assert_eq!(run.answer, Ok(1));
         assert_eq!(
             run.offers,
-            vec![0, 1, 2, 1, 2],
-            "the second pass asks the two that had no room, and the skipped face is not asked"
+            vec![0, 1, 2, 1, 2, 2, 2],
+            "the second pass asks the two that had no room, the later ones the one still without"
         );
         assert_eq!(
             run.waits,
-            vec![40],
-            "one delay, before the one further pass"
+            vec![40, 40, 40],
+            "a delay before each further pass"
         );
     }
 
@@ -16045,7 +16074,7 @@ mod write_filter_scope_tests {
                 KEY.to_owned(),
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
             )
             .expect("a session with ids left declares")
             .id;
@@ -16054,6 +16083,41 @@ mod write_filter_scope_tests {
             "{scope:?}: the far peer's subscriber opens the filter"
         );
         (shared, near, far, filter)
+    }
+
+    /// A write filter of an entity that sends to its own session alone is opened by no peer's
+    /// subscriber, and a matching listener on it is one of the session's own alone
+    /// ([`filter_counts`], whatever the session delivers to them). The CONTROL is the filter for
+    /// the peers on the same key, which the far peer's subscriber opened. Turned red by an answer
+    /// that reads the faces whatever the filter counts (`write_filter_active`).
+    #[tokio::test]
+    async fn a_filter_for_the_sessions_own_alone_is_opened_by_no_peers_subscriber() {
+        let (shared, _near, _far, for_peers) = far_peer_subscribes(WriteFilterScope::Session).await;
+        let own = shared
+            .declare_write_filter(
+                FilterPlane::Subscribers,
+                KEY.to_owned(),
+                &WireKey::literal(),
+                None,
+                Locality::SessionLocal,
+            )
+            .expect("a session with ids left declares")
+            .id;
+        assert!(
+            !shared.write_filter_active(for_peers),
+            "CONTROL: the far peer's subscriber stands"
+        );
+        assert!(
+            shared.write_filter_active(own),
+            "no peer's subscriber opens it"
+        );
+        let counted = |id| shared.write_filter_facts(id).map(|(_, _, counted)| counted);
+        assert_eq!(counted(own), Some(Locality::SessionLocal));
+        assert_eq!(counted(for_peers), Some(Locality::Remote));
+        assert_eq!(filter_counts(true, true), Locality::Any);
+        assert_eq!(filter_counts(false, true), Locality::Remote);
+        assert_eq!(filter_counts(true, false), Locality::SessionLocal);
+        assert_eq!(filter_counts(false, false), Locality::SessionLocal);
     }
 
     /// Under `link` a put is written to the one of two faces whose peer subscribed to its key and
@@ -16177,7 +16241,7 @@ mod write_filter_scope_tests {
                         suffix: Some(KEY),
                         aggregate: false,
                     }),
-                    false,
+                    Locality::Remote,
                 )
                 .expect("a session with ids left declares")
                 .id;
@@ -16230,7 +16294,7 @@ mod write_filter_scope_tests {
                     KEY.to_owned(),
                     &WireKey::literal(),
                     None,
-                    false,
+                    Locality::Remote,
                 )
                 .expect("a session with ids left declares")
                 .id;
@@ -17262,7 +17326,7 @@ mod link_set_read_tests {
                 "wz/read/pub".to_owned(),
                 &WireKey::literal(),
                 None,
-                false,
+                Locality::Remote,
             )
             .expect("a session with ids left declares")
             .id;

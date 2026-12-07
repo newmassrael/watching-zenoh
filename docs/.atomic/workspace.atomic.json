@@ -14147,6 +14147,41 @@
         "Three static-gate reds of main remain and are repaid in the next round: python_selftest_layer (five scripts reach a source their row does not declare), prose_dep_graph (a dependency claim in a runtime comment, a design document and the headers of the generated pools) and family_notice (six files of wz-zenoh's session read as derived from upstream).",
         "The feature public-surface census does not follow a public item inside a private module a cfg gates, so a feature that gates public methods there is counted as gating none; widening the scan is its own round."
       ]
+    },
+    "Round 4976": {
+      "decision_summary": "- The design notes' and the logic census's row tables take a name for a new row, not the next number, and a merge keeps the rows both sides added. Numbered ids already written stay and are closed per file in scripts/lib/doc_rows.py CLOSED, since the frozen ledger cites them by number; numbering at landing was rejected because the queue would have to rewrite citations in other files.\n- A merge driver (merge=wz-doc-rows, 15 paths) merges a conflict whose three sides are table rows by the first cell as key; prose, a key both sides add or change differently, a change against a removal and a rule line stay git conflicts. It writes only inside conflict regions, so merge_keeps_parents_gate judges its result as it judges the other drivers. A union merge was rejected: it keeps two lines of one id and splits a row both sides changed into two.",
+      "changes_bullets": [
+        "scripts/lib/doc_rows.py, scripts/lib/doc_rows_replay.json: the row driver, its check and selftest, and 75 conflicts of 56 merges since 12-03 replayed.",
+        ".gitattributes: merge=wz-doc-rows on 15 paths; bx.toml [land.merge.doc-rows] for the queue integrator; scripts/run-ci.sh two legs.",
+        "scripts/lib/logic_census_coverage_gate.py: reads named row ids through doc_rows.ROW_ID_LINE.",
+        "docs/zenoh-logic-as-sce-kinds.md, docs/design/tokio-engine-exit.md section 3.8: the naming rule; S7 232 and S6 116 closed in CLOSED."
+      ],
+      "verification_bullets": [
+        "On the lane merged onto main: the static gates, doc_rows --check, merge_keeps_parents pass; doc_rows --selftest 34 cases with the replay 75 of 75 equal to its recorded verdicts; three mutations each turn the selftest red.",
+        "logic_census_coverage_gate --selftest and --check pass."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The driver path git calls (--merge) was run only inside the selftest's scratch repository; its first real use is the next conflicting landing."
+      ]
+    },
+    "Round 4977": {
+      "decision_summary": "A publish that states an admission retry is retried on each face apart. A face that took the frame is not offered it again and no longer ends the retry of a face that had no room, as upstream's router sends each face its own push and judges congestion on that face's queue alone (`zenoh/src/net/routing/dispatcher/pubsub.rs` @ `if dst_face.primitives.send_push(msg, reliability) {`). Round 4423 ended the publish once any face took the frame, to avoid a second send to it; every engine already offers a later pass only to the faces that had no room, so that rule bought nothing and made one face's congestion decide another's. An all-or-none publish keeps retrying every face together: an aborted pass sends nothing, so nothing can arrive twice. Decided by the coordinator under owner delegation 2026-12-05.",
+      "changes_bullets": [
+        "RetryPasses::after_pass asks only whether some link had no room. The cooperative engine's retry_on_faces and retry_on_links docs, the C registry's admission_passes doc and its two pass tests, design note publish-retry-and-group-gap section 3 and the zext retry docs follow. A new cooperative-engine test of two faces, one full."
+      ],
+      "verification_bullets": [
+        "The two-face test was red before the rule changed (no pause on either lock form) and green after; the retried module 7/7 on both lock forms, admission_retry 10/10, the registry's pass tests 4/4."
+      ],
+      "impact_refs": [
+        "feature-inventory--composable-framework-atomic--preset-catalog/8-sce-feature-gate-mechanism",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-8-pubsub"
+      ],
+      "carry_forward_bullets": [
+        "None."
+      ]
     }
   },
   "inventory_entries": {

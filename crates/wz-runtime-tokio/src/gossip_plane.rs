@@ -1,31 +1,41 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The gossip plane of a peer on the tokio engine: `wz-router-core`'s sans-I/O [`GossipCore`]
-//! behind a lock, posting the nodes it names to the accept loop's dials.
+//! The gossip plane of a peer on the tokio engine: `wz-router-core`'s gossip table over the store
+//! that grows with the peers (`GrowingGossipStore`) behind a lock, posting the nodes it names to the
+//! accept loop's dials.
 //!
 //! The rules (what a new link is told, what a received list changes and passes on, which nodes
-//! are worth dialling, and the policy `scouting/gossip` resolves to) are the core's, so the
+//! are worth dialling, and the policy `scouting/gossip` resolves to) are the table's, so the
 //! cooperative engine runs the same ones. This module is what is the tokio engine's: the lock, the
-//! dial channel and the identity a session's handshake gives a face. The keys zenoh's document
-//! states are read into the core's policy by the configuration's reader
-//! (`wz_open_plan::gossip_policy`).
+//! dial channel, the messages the lists the table owes go out in, and the identity a session's
+//! handshake gives a face. The keys zenoh's document states are read into the table's policy by
+//! the configuration's reader (`wz_open_plan::gossip_policy`).
 //!
-//! The peer node's `RouterForwarder` runs the same graph in its north region with the whole
+//! The peer node's `RouterForwarder` runs the same exchange in its north region with the whole
 //! routing mesh around it. This is the part of that which a session that routes nothing needs, so a
 //! session that only wants to be introduced does not carry the mesh.
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use sce_forge_runtime::codec::SceCursor;
+use wz_codecs::linkstate_list::LinkstateListView;
+use wz_router_core::gossip::rows::{
+    GossipTable, GrowingGossipStore, Owed, OwedRecord, OwedRecords,
+};
 use wz_routing_graph::WhatAmI;
 use wz_runtime_core::TimeSource;
 use wz_session_core::link::SessionRuntime;
+use wz_session_core::linkstate_oam::{
+    linkstate_oam_owned_of, try_parse_linkstate_oam, LinkstateOam,
+};
 use wz_session_core::network_message::NetworkMessage;
 use wz_session_core::session_actions::SessionLinkActions;
+use wz_session_core::transport_profile::owned::OamOwned;
 
 pub use wz_router_core::gossip::{
-    default_autoconnect, default_target, Effects, FaceIdentity, GossipCore, GossipDial, GossipKeys,
-    GossipPolicy, GossipTargetNamesClient, Outbound, StatedGossipKeys,
+    default_autoconnect, default_target, FaceIdentity, GossipDial, GossipKeys, GossipPolicy,
+    GossipTargetNamesClient, StatedGossipKeys,
 };
 
 use crate::accept_loop::{DialIntent, DialIntentOrigin, DialIntentSender};
@@ -41,18 +51,34 @@ pub fn face_identity<R: SessionRuntime, T: TimeSource>(
     }
 }
 
-/// A [`GossipCore`] behind a lock, posting the nodes it learns to dial.
+/// One message for a face to send: a list the table owes, in the OAM that carries it.
+#[derive(Debug)]
+pub struct Outbound {
+    /// The face, by the id the host brought it up under.
+    pub face: u64,
+    /// The topology message, ready to go out as a network message.
+    pub oam: OamOwned,
+}
+
+impl Outbound {
+    /// The message in the form a session sends.
+    pub fn into_message(self) -> NetworkMessage {
+        NetworkMessage::Oam(self.oam)
+    }
+}
+
+/// The gossip table of a node behind a lock, posting the nodes it names to dial.
 ///
 /// The lock is held for the decision and released before anything is sent or posted, so a host
 /// that sends under a lock of its own never holds this one across it.
 pub struct GossipPlane {
-    core: Mutex<GossipCore>,
+    table: Mutex<GossipTable<GrowingGossipStore>>,
     dials: DialIntentSender,
 }
 
 impl GossipPlane {
     /// A plane for a node with `self_zid` and role `whatami`, posting its dials to `dials`.
-    /// `None` when `self_zid` is not one the graph can hold.
+    /// `None` when `self_zid` is not one a node holds.
     pub fn new(self_zid: &[u8], whatami: WhatAmI, dials: DialIntentSender) -> Option<Self> {
         Self::with_policy(self_zid, whatami, GossipPolicy::shipped(whatami), dials)
     }
@@ -64,63 +90,95 @@ impl GossipPlane {
         policy: GossipPolicy,
         dials: DialIntentSender,
     ) -> Option<Self> {
+        let table = GossipTable::with_policy(GrowingGossipStore::new(), self_zid, whatami, policy)?;
         Some(Self {
-            core: Mutex::new(GossipCore::with_policy(self_zid, whatami, policy)?),
+            table: Mutex::new(table),
             dials,
         })
     }
 
-    fn core(&self) -> MutexGuard<'_, GossipCore> {
-        // A panic under this lock leaves the graph as the panic found it, which is still a
-        // graph; refusing every later face would turn one bad list into a session that never
+    fn table(&self) -> MutexGuard<'_, GossipTable<GrowingGossipStore>> {
+        // A panic under this lock leaves the table as the panic found it, which is still a
+        // table; refusing every later face would turn one bad list into a session that never
         // meets anyone.
-        self.core.lock().unwrap_or_else(PoisonError::into_inner)
+        self.table.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// See [`GossipCore::set_self_locators`].
+    /// Where this node can be reached: the locators that ride every entry it sends about itself.
     pub fn set_self_locators(&self, locators: Vec<String>) {
-        self.core().set_self_locators(locators);
+        self.table()
+            .set_self_locators(locators.iter().map(String::as_str));
     }
 
-    /// See [`GossipCore::graph_text`].
+    /// The graph this node holds, as the text its admin space answers a `linkstate` query with.
     pub fn graph_text(&self) -> String {
-        self.core().graph_text()
+        let mut text = String::new();
+        self.table().write_graph(&mut text);
+        text
     }
 
     /// A face came up. The messages to send are returned; the dials are posted.
     pub fn face_up(&self, face: u64, who: &FaceIdentity) -> Vec<Outbound> {
-        let effects = self.core().face_up(face, who);
-        self.post(effects)
+        let mut owed = Vec::new();
+        self.table()
+            .face_up(face, who.seen(), &mut Owed::growing(&mut owed));
+        self.post(&owed)
     }
 
     /// A face went down.
     pub fn face_down(&self, face: u64) {
-        self.core().face_down(face);
+        self.table().face_down(face);
     }
 
     /// The network messages that arrived on `face`: every topology list among them is taken in.
     /// The messages to send are returned; the dials are posted.
     pub fn inbound(&self, face: u64, messages: &[NetworkMessage]) -> Vec<Outbound> {
-        let mut sends = Vec::new();
+        let mut owed = Vec::new();
         for message in messages {
-            let effects = self.core().inbound(face, message);
-            sends.extend(self.post(effects));
+            let NetworkMessage::Oam(oam) = message else {
+                continue;
+            };
+            let LinkstateOam::Decoded(list) = try_parse_linkstate_oam(oam) else {
+                continue;
+            };
+            // The table walks a list where its bytes lie; an owned message holds it decoded.
+            let bytes = list.encode_to_vec();
+            let Ok(view) = LinkstateListView::decode(&mut SceCursor::new(&bytes)) else {
+                continue;
+            };
+            self.table()
+                .received(face, &view, &mut Owed::growing(&mut owed));
         }
-        sends
+        self.post(&owed)
     }
 
-    /// Post the dials of `effects` and hand back its messages.
-    fn post(&self, effects: Effects) -> Vec<Outbound> {
-        for GossipDial { zid, locators } in effects.dials {
-            // An unbounded send that fails means the session is closing and nothing drains the
-            // dials any more; there is nothing to do with the node then.
-            let _ = self.dials.send(DialIntent {
-                zid,
-                locators,
-                origin: DialIntentOrigin::Gossip,
-            });
+    /// Post the dials `owed` names and hand back its lists as the messages that carry them. A
+    /// list the codec cannot carry is not sent: a node that cannot be told rather than one that is
+    /// lied to.
+    fn post(&self, owed: &[u8]) -> Vec<Outbound> {
+        let mut sends = Vec::new();
+        for record in OwedRecords::of(owed) {
+            match record {
+                OwedRecord::List { face, list } => match linkstate_oam_owned_of(list) {
+                    Ok(oam) => sends.push(Outbound { face, oam }),
+                    Err(err) => {
+                        wz_session_core::diag_debug!(
+                            "gossip: a topology list did not encode: {err:?}"
+                        );
+                    }
+                },
+                OwedRecord::Dial(dial) => {
+                    // An unbounded send that fails means the session is closing and nothing drains
+                    // the dials any more; there is nothing to do with the node then.
+                    let _ = self.dials.send(DialIntent {
+                        zid: dial.zid().to_vec(),
+                        locators: dial.locators().map(String::from).collect(),
+                        origin: DialIntentOrigin::Gossip,
+                    });
+                }
+            }
         }
-        effects.sends
+        sends
     }
 }
 
@@ -177,25 +235,42 @@ mod tests {
         assert!(hub.inbound(10, &[]).is_empty());
     }
 
-    /// A node the core names is posted to the accept loop as gossip's dial, with the zid and
-    /// the locators the core named.
+    /// A hub that holds a face to B tells C of B when C comes up, and C's plane posts B to the
+    /// accept loop as gossip's dial, with the zid and the locators B stated. Turned red by a plane
+    /// that drops a dial the table owes, or posts it under another origin.
     #[test]
     fn a_named_node_is_posted_as_gossips_dial() {
+        let quiet = || tokio::sync::mpsc::unbounded_channel().0;
+        let hub = GossipPlane::new(&zid(1), WhatAmI::Peer, quiet()).expect("a zid");
+        hub.set_self_locators(vec!["tcp/10.0.0.1:7447".to_owned()]);
+        let b = GossipPlane::new(&zid(2), WhatAmI::Peer, quiet()).expect("a zid");
+        b.set_self_locators(vec!["tcp/10.0.0.2:7447".to_owned()]);
         let (dials, mut posted) = tokio::sync::mpsc::unbounded_channel();
-        let plane = GossipPlane::new(&zid(1), WhatAmI::Peer, dials).expect("a zid");
-        let named = GossipDial {
-            zid: zid(3),
-            locators: vec!["tcp/10.0.0.3:7447".to_owned()],
-        };
-        let sends = plane.post(Effects {
-            sends: Vec::new(),
-            dials: vec![named.clone()],
-        });
-        assert!(sends.is_empty());
-        let dial = posted.try_recv().expect("the node is posted");
+        let c = GossipPlane::new(&zid(3), WhatAmI::Peer, dials).expect("a zid");
+
+        let _ = hub.face_up(10, &identity(&zid(2), WIRE_PEER));
+        let to_hub: Vec<NetworkMessage> = b
+            .face_up(20, &identity(&zid(1), WIRE_PEER))
+            .into_iter()
+            .map(Outbound::into_message)
+            .collect();
+        let _ = hub.inbound(10, &to_hub);
+        let to_c: Vec<NetworkMessage> = hub
+            .face_up(11, &identity(&zid(3), WIRE_PEER))
+            .into_iter()
+            .filter(|out| out.face == 11)
+            .map(Outbound::into_message)
+            .collect();
+        let _ = c.face_up(30, &identity(&zid(1), WIRE_PEER));
+        let _ = c.inbound(30, &to_c);
+        let dial = posted.try_recv().expect("B is posted");
         assert_eq!(
             (dial.zid, dial.locators, dial.origin),
-            (named.zid, named.locators, DialIntentOrigin::Gossip)
+            (
+                zid(2),
+                vec!["tcp/10.0.0.2:7447".to_owned()],
+                DialIntentOrigin::Gossip
+            )
         );
     }
 }

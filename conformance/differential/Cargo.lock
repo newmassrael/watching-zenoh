@@ -3624,6 +3624,7 @@ dependencies = [
  "portable-atomic",
  "sce-forge-runtime",
  "wz-admin",
+ "wz-auth",
  "wz-capi-port",
  "wz-host-net",
  "wz-host-sync",
@@ -3873,6 +3874,7 @@ dependencies = [
  "portable-atomic",
  "portable-atomic-util",
  "sce-portable-bytes",
+ "wz-auth",
  "wz-heap",
  "wz-host-sync",
  "wz-runtime-core",
@@ -4280,6 +4282,8 @@ dependencies = [
 name = "zenoh-ext"
 version = "1.10.2"
 dependencies = [
+ "futures",
+ "tokio",
  "tracing",
  "wz-ext-pubsub",
  "wz-session-core",
