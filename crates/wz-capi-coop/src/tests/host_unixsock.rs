@@ -40,7 +40,7 @@ const STALL: Duration = Duration::from_secs(20);
 /// `config`.
 fn open_on(config: CoopConfig) -> EngineHold<Engine> {
     let policy = crate::engine::resolve_policy(&config);
-    let links = host_links(LOOPBACK, PosixTcpDial)
+    let links = host_links(LOOPBACK, PosixTcpDial::DEFAULT)
         .waited_by_owner()
         .placed_in::<Place>();
     let links = PosixUnixsockLinks::<()>::new((), PosixUnixsockOpen)

@@ -874,8 +874,20 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "concurrent-reads",
+        "WZ_POLICY_CONCURRENT_READS",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "query-replies-with-final",
         "WZ_POLICY_QUERY_REPLIES_WITH_FINAL",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "reassembly-router",
+        "WZ_POLICY_REASSEMBLY_ROUTER",
         &["off", "on"],
         "off",
     ),
@@ -945,10 +957,12 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_INTEREST_ANSWER", "interest-answer"),
     ("WZ_POLICY_LISTEN_IN_BACKGROUND", "listen-in-background"),
     ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "accept-pending-close"),
+    ("WZ_POLICY_CONCURRENT_READS", "concurrent-reads"),
     (
         "WZ_POLICY_QUERY_REPLIES_WITH_FINAL",
         "query-replies-with-final",
     ),
+    ("WZ_POLICY_REASSEMBLY_ROUTER", "reassembly-router"),
     ("WZ_POLICY_MULTICAST_SEND_HOLD", "multicast-send-hold"),
     ("WZ_POLICY_LINK_ADMISSION", "link-admission"),
     ("WZ_POLICY_HANDSHAKE_REGIONS", "handshake-regions"),

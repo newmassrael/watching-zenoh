@@ -68,7 +68,7 @@ fn open_answering(
     };
     let policy = crate::engine::resolve_policy(&config);
     Engine::open_with_policy(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         config,
@@ -186,7 +186,7 @@ fn open_dialling(endpoint: &str) -> EngineHold<Engine> {
     };
     let policy = crate::engine::resolve_policy(&config);
     Engine::open_with_policy(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         config,
@@ -282,7 +282,7 @@ fn a_session_not_asked_to_answer_holds_no_answering() {
     };
     let policy = crate::engine::resolve_policy(&config);
     let engine = Engine::open_with_policy(
-        host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
         PosixClock,
         PosixEntropy,
         config,

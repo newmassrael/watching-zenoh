@@ -162,6 +162,11 @@ engine-coop = [
     # states another, as upstream's multicast transport holds its peers in a map. The fixed rows
     # of the zenoh-pico preset (`PICO_FRAG_MAX_BYTES` among them) would refuse that default.
     "wz-capi-coop/grow-with-peers",
+    # A `tcp/` and a `tls/` link's socket buffers, from the endpoint's `#config` laid over the
+    # document's `transport/link/{tcp,tls}/so_{sndbuf,rcvbuf}`, as upstream sizes the socket of
+    # each link at its making (`io/zenoh-link-commons/src/tcp.rs` @ `socket.set_send_buffer_size(size)?;`).
+    "wz-capi-coop/stream-socket-buffers",
+    "wz-runtime-posix/stream-socket-buffers",
     "dep:wz-capi-port",
     "dep:wz-open-plan",
     "dep:wz-runtime-posix",

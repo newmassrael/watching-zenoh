@@ -116,7 +116,7 @@ fn open_member_with(
         ..client_config()
     };
     tune(&mut config);
-    let links = host_links([0, 0, 0, 0], PosixTcpDial)
+    let links = host_links([0, 0, 0, 0], PosixTcpDial::DEFAULT)
         .waited_by_owner()
         .with_groups(HostGroups::<PosixUdpSocket>::of_policy(&policy))
         .closed();
@@ -151,7 +151,7 @@ fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
             ..client_config()
         };
         let policy = SessionPolicy::defaults();
-        let links = host_links([0, 0, 0, 0], PosixTcpDial)
+        let links = host_links([0, 0, 0, 0], PosixTcpDial::DEFAULT)
             .waited_by_owner()
             .with_groups(HostGroups::<PosixUdpSocket>::of_policy(&policy))
             .closed();
@@ -244,7 +244,7 @@ fn a_peer_lists_the_group_it_joined_by_the_port_its_socket_was_given() {
             ..client_config()
         };
         tune(&mut config);
-        let links = host_links([0, 0, 0, 0], PosixTcpDial)
+        let links = host_links([0, 0, 0, 0], PosixTcpDial::DEFAULT)
             .waited_by_owner()
             .with_groups(HostGroups::<PosixUdpSocket>::of_policy(&policy))
             .closed();
@@ -678,7 +678,7 @@ fn a_quiet_read_reads_a_face_and_a_group_in_one_run() {
         SessionDrive::start_read_task(&**engine).expect("the read task starts");
     }
     let client = Engine::open_with_policy(
-        host_links([0, 0, 0, 0], PosixTcpDial)
+        host_links([0, 0, 0, 0], PosixTcpDial::DEFAULT)
             .waited_by_owner()
             .with_groups(HostGroups::<PosixUdpSocket>::of_policy(&policy))
             .closed(),
