@@ -722,8 +722,8 @@ def selftest() -> int:
                widths)
         v = judge(root, beside, still)
         expect("CONTROL: a change of a clean row beside that region is still refused",
-               [(f.path, f.added) for f in v.findings] == [("t.toml", ['"h" = "a fix"'])],
-               refusal_lines(v))
+               [(f.path, f.dropped) for f in v.findings] == [("t.toml", ['"h" = "0"'])]
+               and '"h" = "a fix"' in v.findings[0].added, refusal_lines(v))
 
     # Red when a region is bounded by a marker of another length. The first text is what a
     # re-merge writes where a side is itself a recursive merge: the diff3 base is a virtual one
