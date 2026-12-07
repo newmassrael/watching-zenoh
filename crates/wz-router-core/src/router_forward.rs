@@ -2323,6 +2323,10 @@ fn classify_inbound<F: FaceIo, L: RouterEngine>(
 /// the face's alias table holds it under.
 type AliasOf<'a, F, L> = (&'a AliasRoutes<F, L>, u64);
 
+/// A Put's key as the face it came from resolves it: the text, and the alias the Put named when it
+/// named one of the face's with no suffix ([`RoutedKey`]).
+type InboundKey<'k, F, L> = (Cow<'k, str>, Option<AliasOf<'k, F, L>>);
+
 /// The key a Put is routed by: its text, and, for a Put that named one of the aliases of the face
 /// it came from with no suffix, the legs that face keeps for the alias, by which the client legs of
 /// the Put's route are found without its text being looked up ([`AliasRoutes`]).
@@ -4417,7 +4421,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// `snapshot` value "alone" is among the writers only: the readers route by the version
     /// published before, and the write is published when the result is dropped.
     #[cfg_attr(debug_assertions, track_caller)]
-    fn on_tables_mut(&self) -> OnTables<'_, WrittenTables<'_, F, L, C>, F, L, C> {
+    fn on_tables_mut(&self) -> OnWrittenTables<'_, F, L, C> {
         let began = (self.clock)();
         let guard = self.tables.write();
         let waited = between(began, (self.clock)());
@@ -4642,6 +4646,9 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> Drop for FaceTelli
         }
     }
 }
+
+/// The forwarder with its tables held for writing ([`FaceRouter::on_tables_mut`]).
+type OnWrittenTables<'a, F, L, C> = OnTables<'a, WrittenTables<'a, F, L, C>, F, L, C>;
 
 /// The tables held for writing. When they are let go the node's own face is told that they may
 /// have changed, if it watches anything and has not been told since it last looked: the
@@ -7724,24 +7731,18 @@ impl<
         // A put of the node's own session that would wait for room does not wait here, with the
         // tables held: it is owed to the publisher, who sends it once they are released
         // ([`local_publish`]). Anything else is sent as it always was.
-        let msg = match local_publish::send_or_owe(
-            &face.runtime.actions,
-            msg,
-            reliable,
-            express,
-            priority,
-            &*self.clock,
-        ) {
-            Ok(sent) => {
-                if sent {
-                    self.note_sent(was_push);
-                }
-                return sent;
-            }
-            Err(msg) => msg,
+        let sent = if local_publish::defers(&msg) {
+            local_publish::send_or_owe(
+                &face.runtime.actions,
+                msg,
+                reliable,
+                express,
+                priority,
+                &*self.clock,
+            )
+        } else {
+            self.send_to_face_actions(&face.runtime.actions, msg, reliable, express, priority)
         };
-        let sent =
-            self.send_to_face_actions(&face.runtime.actions, msg, reliable, express, priority);
         if sent {
             self.note_sent(was_push);
         }
@@ -10178,7 +10179,7 @@ impl<
         inbound: FaceId,
         push: RoutedPush<'k, '_>,
         composed: &'k mut KeyexprBuf,
-    ) -> Option<(Cow<'k, str>, Option<AliasOf<'k, F, L>>)> {
+    ) -> Option<InboundKey<'k, F, L>> {
         let faces = &self.tables.faces;
         let key = push.key();
         // R2734 — this is the ONE site that recognised the sentinel before the
@@ -16276,7 +16277,7 @@ struct FrameRun<'a, F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> {
     reliable: bool,
     sn: u64,
     priority: Priority,
-    writing: Option<OnTables<'a, WrittenTables<'a, F, L, C>, F, L, C>>,
+    writing: Option<OnWrittenTables<'a, F, L, C>>,
     writes_held: usize,
     reading: Option<ReadRun<'a, F, L, C>>,
     _routing: egress::Routing,

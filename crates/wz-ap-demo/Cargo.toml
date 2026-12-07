@@ -223,6 +223,10 @@ preset-ap-client = ["wz/preset-ap-client", "switchboard", "query-consolidation"]
 # closure of this manifest must cover every non-preset feature it declares. A new
 # demo key whose atom the preset carries can no longer sit here unreached, and a
 # key added ahead of its atom fails on the wz side of the same gate.
+#
+# A key the preset's binary could not reach from argv with it compiled in is held
+# back, and the gate's `DEMO_HELD_BACK` table is where it says so, by a category the
+# gate reads back from the manifests on every run. `engine-coop` is the one such key.
 preset-ap-full = [
     "wz/preset-ap-full",
     "switchboard",
@@ -388,6 +392,11 @@ switchboard = ["dep:wz-ap-demo-app", "wz/switchboard"]
 # when the lanes judge this one the same (docs/design/tokio-engine-exit.md, T9). A listening session
 # prints the locators its ports got (`info().locators()`, upstream's `unstable`), so a port the
 # document leaves to the host is named on its READY line.
+#
+# Held back from `preset-ap-full`: that preset's `wz/api-compat-rust` asks the zenoh crate for its
+# default engine, the tokio one, a build with both runs the tokio engine, and the run refuses the
+# flag there (`coop_demo::tokio_engine_refusal`), so the key would compile the cooperative engine
+# into the AP-full binary and leave it unreachable from argv.
 engine-coop = ["wz/zenoh-engine-coop", "wz/zenoh-unstable", "wz-ap-demo-app?/session"]
 # R311pk/R311pp — opt-in WebSocket transport. Forwards the wz facade's
 # `locator-ws` scheme, which ALREADY pulls the `transport-link-ws`
