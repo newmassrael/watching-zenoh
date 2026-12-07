@@ -57,9 +57,9 @@ pub const ZEXT_LOG_LEVEL_TRACE: zext_log_level_t = 5;
 const LEVEL_AT_START: zext_log_level_t = ZEXT_LOG_LEVEL_WARN;
 
 /// The module of the record a delivery hands on first when the ring dropped records.
-const DROPS_MODULE: &[u8] = b"wz::log\0";
+const DROPS_MODULE: &[u8] = b"log\0";
 
-/// The most bytes of a record's module kept, before its NUL: a module is a short path.
+/// The most bytes of a record's module kept, before its NUL: a module is a short word.
 const MODULE_BYTES: usize = 63;
 
 /// The bytes of a place's module and of its message, each with its NUL.
@@ -713,12 +713,7 @@ mod tests {
         }
         let seen = Seen::default();
         ring.hand_on(held(&seen));
-        let mut want = vec![copied(
-            ZEXT_LOG_LEVEL_WARN,
-            "wz::log",
-            "2 record(s) dropped",
-            2,
-        )];
+        let mut want = vec![copied(ZEXT_LOG_LEVEL_WARN, "log", "2 record(s) dropped", 2)];
         want.extend(
             (0..LOG_RECORDS_HELD)
                 .map(|at| copied(ZEXT_LOG_LEVEL_WARN, "wz::test", &format!("record {at}"), 0)),
