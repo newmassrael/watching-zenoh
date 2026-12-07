@@ -879,8 +879,8 @@ fn a_queryable_past_its_table_is_refused_and_sends_nothing() {
 /// which keeps none unless the image states some, so a build that keeps none checks that a cache
 /// takes the common row as before. Turned red by the arena lending no kept row
 /// (`entity_rows` leaving `history_queryables` out of `ArenaPlan::tables`), by the engine
-/// declaring a cache's queryable as an application's (`RowOrder::Queryable` dropping
-/// `history`), or by a share taken past the kept rows.
+/// declaring a cache's queryable as an application's (`Core::declare_row` dropping the
+/// order's `history`), or by a share taken past the kept rows.
 #[cfg(feature = "queryable")]
 #[test]
 fn a_history_cache_takes_a_kept_row_and_then_the_common_one() {

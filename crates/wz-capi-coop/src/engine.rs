@@ -6096,31 +6096,11 @@ fn retraction_of<K: KeyBacking>(
 /// names that declaration in (`Core::name_key`). An entity's row keeps what its key keeps alive;
 /// a write filter's key stays the program's where the program lent it.
 enum RowOrder<'w, Abi: EngineCallbacks> {
-    /// A subscriber taking what `origin` admits.
-    Subscriber {
+    /// An entity of the kind the port's `order` states, as the door handed it, so what the order
+    /// holds is let go of by the port's one drop of it, and `wire`, its key as the wire names it.
+    Entity {
         wire: WireKey,
-        origin: Locality,
-        sink: Abi::Sample,
-    },
-    /// A queryable answering what `origin` admits, `complete` or not, a history cache's with
-    /// `history`.
-    #[cfg(feature = "queryable")]
-    Queryable {
-        wire: WireKey,
-        origin: Locality,
-        complete: bool,
-        history: bool,
-        sink: Abi::Queryable,
-    },
-    /// A liveliness token.
-    #[cfg(feature = "liveliness")]
-    Token { wire: WireKey },
-    /// A liveliness subscriber, handed the tokens alive now with `history`.
-    #[cfg(feature = "liveliness")]
-    LivelinessSubscriber {
-        wire: WireKey,
-        history: bool,
-        sink: Abi::Liveliness,
+        order: wz_capi_port::EntityOrder<Abi>,
     },
     /// The write filter of a publisher or a querier on `plane`, asking the Interest `ask` names,
     /// counting whose declarations its entity's `destination` says: the session's own where it
@@ -6137,28 +6117,29 @@ enum RowOrder<'w, Abi: EngineCallbacks> {
 }
 
 impl<Abi: EngineCallbacks> RowOrder<'_, Abi> {
-    /// The table the row of the entity is kept in.
-    fn table(&self) -> DeclaredTable {
-        match self {
-            Self::Subscriber { .. } => DeclaredTable::Subscribers,
-            #[cfg(feature = "queryable")]
-            Self::Queryable { .. } => DeclaredTable::Queryables,
-            #[cfg(feature = "liveliness")]
-            Self::Token { .. } => DeclaredTable::Tokens,
-            #[cfg(feature = "liveliness")]
-            Self::LivelinessSubscriber { .. } => DeclaredTable::LivelinessSubscribers,
+    /// The table the row of the entity is kept in: `None` for a kind this build keeps no row of,
+    /// which another crate of the build turned on in the port.
+    fn table(&self) -> Option<DeclaredTable> {
+        use wz_capi_port::EntityOrder as Order;
+        Some(match self {
+            Self::Entity { order, .. } => match order {
+                Order::Subscriber { .. } => DeclaredTable::Subscribers,
+                #[cfg(feature = "queryable")]
+                Order::Queryable { .. } => DeclaredTable::Queryables,
+                #[cfg(feature = "liveliness")]
+                Order::Token => DeclaredTable::Tokens,
+                #[cfg(feature = "liveliness")]
+                Order::LivelinessSubscriber { .. } => DeclaredTable::LivelinessSubscribers,
+                _ => return None,
+            },
             Self::WriteFilter { .. } => DeclaredTable::Interests,
-        }
+        })
     }
 
     /// The key as the wire names it.
     fn wire(&self) -> &WireKey {
         match self {
-            Self::Subscriber { wire, .. } => wire,
-            #[cfg(feature = "queryable")]
-            Self::Queryable { wire, .. } => wire,
-            #[cfg(feature = "liveliness")]
-            Self::Token { wire } | Self::LivelinessSubscriber { wire, .. } => wire,
+            Self::Entity { wire, .. } => wire,
             Self::WriteFilter { wire, .. } => wire,
         }
     }
@@ -6167,11 +6148,7 @@ impl<Abi: EngineCallbacks> RowOrder<'_, Abi> {
     /// filter's key the program lent, which names itself.
     fn made_wire(&mut self) -> Option<&mut WireKey> {
         match self {
-            Self::Subscriber { wire, .. } => Some(wire),
-            #[cfg(feature = "queryable")]
-            Self::Queryable { wire, .. } => Some(wire),
-            #[cfg(feature = "liveliness")]
-            Self::Token { wire } | Self::LivelinessSubscriber { wire, .. } => Some(wire),
+            Self::Entity { wire, .. } => Some(wire),
             Self::WriteFilter {
                 wire: LinkKey::Made(wire),
                 ..
@@ -18045,6 +18022,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // keep.
         mut unmade: Option<RowOrder<'_, Abi>>,
     ) -> Result<RowMade<'k>, DeclareRefusal> {
+        use wz_capi_port::EntityOrder as Order;
         // A close that has begun takes no new row, though the session is not marked closed until
         // the read task has stopped: the order goes back with the refusal, before anything of the
         // session is taken.
@@ -18055,7 +18033,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // Read before the order is taken: a declaration a listener counts delivers after the lock.
         let counted = unmade
             .as_ref()
-            .is_some_and(|order| self.counted_locally(order.table()));
+            .and_then(RowOrder::table)
+            .is_some_and(|table| self.counted_locally(table));
         // What a refused declaration hands back, the program's callback among it, and the row of
         // one that failed whole once made: let go of after the lock.
         let mut refused = None;
@@ -18078,29 +18057,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A subscriber's origin, which the router hosts it by once it stands (`Self::host_in_router`).
         #[cfg(feature = "router")]
         let hosted = match unmade.as_ref() {
-            Some(RowOrder::Subscriber { origin, .. }) => {
-                Some((*origin, router_role::HostAs::Subscriber))
-            }
-            #[cfg(feature = "queryable")]
-            Some(RowOrder::Queryable {
-                origin, complete, ..
-            }) => Some((
-                *origin,
-                router_role::HostAs::Queryable {
-                    complete: *complete,
-                },
-            )),
-            // A token and a liveliness subscriber take no origin: the router holds each.
-            #[cfg(feature = "liveliness")]
-            Some(RowOrder::Token { .. }) => Some((Locality::Any, router_role::HostAs::Token)),
-            #[cfg(feature = "liveliness")]
-            Some(RowOrder::LivelinessSubscriber { history, .. }) => Some((
-                Locality::Any,
-                router_role::HostAs::Liveliness {
-                    history: *history,
-                    heard: Default::default(),
-                },
-            )),
+            Some(RowOrder::Entity { order, .. }) => match order {
+                Order::Subscriber { allowed_origin, .. } => {
+                    Some((*allowed_origin, router_role::HostAs::Subscriber))
+                }
+                #[cfg(feature = "queryable")]
+                Order::Queryable {
+                    allowed_origin,
+                    complete,
+                    ..
+                } => Some((
+                    *allowed_origin,
+                    router_role::HostAs::Queryable {
+                        complete: *complete,
+                    },
+                )),
+                // A token and a liveliness subscriber take no origin: the router holds each.
+                #[cfg(feature = "liveliness")]
+                Order::Token => Some((Locality::Any, router_role::HostAs::Token)),
+                #[cfg(feature = "liveliness")]
+                Order::LivelinessSubscriber { history, .. } => Some((
+                    Locality::Any,
+                    router_role::HostAs::Liveliness {
+                        history: *history,
+                        heard: Default::default(),
+                    },
+                )),
+                _ => None,
+            },
             _ => None,
         };
         // Whether the entity is a subscriber standing on an aggregate, which the router does not
@@ -18151,15 +18135,27 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // asks name the key as it does.
                 let mut filter_wire: Option<LinkKey<'_>> = None;
                 #[cfg(feature = "liveliness")]
-                let asks_now =
-                    matches!(order, RowOrder::LivelinessSubscriber { history: false, .. });
+                let asks_now = matches!(
+                    order,
+                    RowOrder::Entity {
+                        order: Order::LivelinessSubscriber { history: false, .. },
+                        ..
+                    }
+                );
                 // Every kind is one ask of the tables' one declaration: the row's callback is made of
                 // what the program handed and handed back with a refusal, let go of after the lock.
                 let ask = match order {
                     // The declaration states no choice about the timestamp, so a subscriber takes the
                     // session's `entity-timestamp-opt-in`, as the policy the session was opened under
                     // resolves it.
-                    RowOrder::Subscriber { wire, origin, sink } => {
+                    RowOrder::Entity {
+                        wire,
+                        order:
+                            Order::Subscriber {
+                                allowed_origin: origin,
+                                sink,
+                            },
+                    } => {
                         let ask = EntityAsk::subscriber(
                             origin,
                             SubscriberRow::<Abi>::new(
@@ -18185,12 +18181,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         ask
                     }
                     #[cfg(feature = "queryable")]
-                    RowOrder::Queryable {
+                    RowOrder::Entity {
                         wire,
-                        origin,
-                        complete,
-                        history,
-                        sink,
+                        order:
+                            Order::Queryable {
+                                allowed_origin: origin,
+                                complete,
+                                history,
+                                sink,
+                            },
                     } => EntityAsk::queryable(
                         origin,
                         complete,
@@ -18200,15 +18199,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     // The token's row holds the declaration its key is named by, so the key the ABI
                     // named it by is not kept.
                     #[cfg(feature = "liveliness")]
-                    RowOrder::Token { wire } => {
+                    RowOrder::Entity {
+                        wire,
+                        order: Order::Token,
+                    } => {
                         unkept = Some(wire);
                         EntityAsk::Token
                     }
                     #[cfg(feature = "liveliness")]
-                    RowOrder::LivelinessSubscriber {
+                    RowOrder::Entity {
                         wire,
-                        history,
-                        sink,
+                        order: Order::LivelinessSubscriber { history, sink },
                     } => EntityAsk::liveliness_subscriber(
                         history,
                         LivelinessRow::<Abi>::new(wire.into_anchor(), sink),
@@ -18269,6 +18270,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             }),
                             schema,
                         }
+                    }
+                    // A kind this build keeps no row of, which another crate of the build turned on
+                    // in the port: refused by name, the hold the key step took given back and what
+                    // the order handed let go of after the lock. Without that crate the kind is no
+                    // variant of the order, and this arm is compiled to nothing.
+                    other @ RowOrder::Entity { .. } => {
+                        if let Some(own) = &stepped.own {
+                            core.give_back_own(own, legs);
+                        }
+                        unmade = Some(other);
+                        return Err(DeclareRefusal::Entity(Declined::NotBuilt));
                     }
                 };
                 let links = link_sets::of_set(links);
@@ -20807,9 +20819,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// Declare the entity `order` names on `keyexpr`, limited to the links of `links`, its key named
     /// as `naming` says: the port's declaration of every kind, of a request's entity on its own
     /// key ([`SessionApi::declare_entity`]) and on a key the caller declared
-    /// ([`SessionApi::declare_entity_on_wire`] and its twin on a set), each kind's arm handing the
-    /// one out-of-line declaration its order. The caller has admitted a set on a key it declared
-    /// (`Self::refuses_links`).
+    /// ([`SessionApi::declare_entity_on_wire`] and its twin on a set), the order handed whole to
+    /// the one out-of-line declaration with what its kind's retraction names. The caller has
+    /// admitted a set on a key it declared (`Self::refuses_links`).
     #[inline]
     fn declare_on<'k>(
         &self,
@@ -20820,75 +20832,48 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         order: wz_capi_port::EntityOrder<Abi>,
     ) -> Result<Declared<EntityRow>, DeclareRefusal> {
         use wz_capi_port::EntityOrder as Order;
-        match order {
-            Order::Subscriber {
-                allowed_origin,
-                sink,
-            } => self
-                .declare_row(
-                    keyexpr,
-                    naming,
-                    RetractAs::Named,
-                    links,
-                    Some(RowOrder::Subscriber {
-                        wire,
-                        origin: allowed_origin,
-                        sink,
-                    }),
-                )
-                .map(|made| made.declared),
+        let retract = match order {
+            Order::Subscriber { .. } => RetractAs::Named,
             #[cfg(feature = "queryable")]
-            Order::Queryable {
-                complete,
-                history,
-                allowed_origin,
-                sink,
-            } => self
-                .declare_row(
-                    keyexpr,
-                    naming,
-                    RetractAs::Named,
-                    links,
-                    Some(RowOrder::Queryable {
-                        wire,
-                        origin: allowed_origin,
-                        complete,
-                        history,
-                        sink,
-                    }),
-                )
-                .map(|made| made.declared),
+            Order::Queryable { .. } => RetractAs::Named,
             // zenoh-pico's token takes the session's next entity id
             // (`vendor/zenoh-pico/src/net/liveliness.c` @ `uint32_t id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).
             // A token's retraction names its key as its announcement does, and no door lends its
             // key.
             #[cfg(feature = "liveliness")]
-            Order::Token => self
-                .declare_row(
-                    keyexpr,
-                    naming,
-                    RetractAs::AsAnnounced,
-                    links,
-                    Some(RowOrder::Token { wire }),
-                )
-                .map(|made| Declared {
-                    id: made.declared.id,
-                    key: KeyView::ABSENT,
-                }),
+            Order::Token => RetractAs::AsAnnounced,
             #[cfg(feature = "liveliness")]
-            Order::LivelinessSubscriber { history, sink } => {
-                self.declare_liveliness_subscriber(keyexpr, wire, naming, history, links, sink)
+            Order::LivelinessSubscriber { history, .. } => {
+                return self
+                    .declare_liveliness_subscriber(keyexpr, wire, naming, history, links, order);
             }
             // A kind this build keeps no row of, which another crate of the build turned on in the
             // port: what the order handed goes with the refusal, nothing declared. Without that
             // crate the kind is no variant of the order, and this arm is compiled to nothing.
-            _ => Err(DeclareRefusal::Entity(Declined::NotBuilt)),
+            _ => return Err(DeclareRefusal::Entity(Declined::NotBuilt)),
+        };
+        let declared = self
+            .declare_row(
+                keyexpr,
+                naming,
+                retract,
+                links,
+                Some(RowOrder::Entity { wire, order }),
+            )?
+            .declared;
+        #[cfg(feature = "liveliness")]
+        if matches!(retract, RetractAs::AsAnnounced) {
+            return Ok(Declared {
+                id: declared.id,
+                key: KeyView::ABSENT,
+            });
         }
+        Ok(declared)
     }
 
     /// Declare a liveliness subscriber on `keyexpr`, named as `naming` says, asking for the tokens
     /// on the links of `links`: the port's declaration of the kind ([`Self::declare_on`]), which
-    /// hands it the tokens the session knows first with `history`.
+    /// hands it the tokens the session knows first with `history`, as `order` states.
     #[cfg(feature = "liveliness")]
     fn declare_liveliness_subscriber<'k>(
         &self,
@@ -20897,7 +20882,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         naming: Naming<'k>,
         history: bool,
         links: LinkRestriction,
-        sink: Abi::Liveliness,
+        order: wz_capi_port::EntityOrder<Abi>,
     ) -> Result<Declared<EntityRow>, DeclareRefusal> {
         // Its Interest names no key when it ends: its id alone does.
         let declared = self
@@ -20906,11 +20891,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 naming,
                 RetractAs::ById,
                 links,
-                Some(RowOrder::LivelinessSubscriber {
-                    wire,
-                    history,
-                    sink,
-                }),
+                Some(RowOrder::Entity { wire, order }),
             )?
             .declared;
         let gone = DeclareRefusal::Entity(Declined::Closed);
