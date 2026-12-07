@@ -31,6 +31,8 @@ capic-scout 55
 capic-peer 33
 capic-router-node 107
 capic-default 161
+# The control of the extensions the default carried: the default's seconds while it had them.
+capic-default-ext 161
 capic-default-lean 93
 # The cooperative twins: their partners' seconds until a shard's lines are read.
 capic-client-coop 54

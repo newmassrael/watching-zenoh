@@ -1843,6 +1843,23 @@ CASES: tuple[Case, ...] = (
          require=(COOP_ENGINE, COOP_ROUTER),
          note="router-node on the cooperative engine: the C ABI that opens a router as a session "
               "of the engine its program steps, its budget capic-router-node's until read"),
+    # The crate's default: zenoh-c's own default build and nothing beyond it (owner, 2026-12-07;
+    # `wz_config.default_build_findings` holds the manifest to it), on the tokio engine.
+    Case("capic-default", "wz-capi-c", "libwz_capi_c.so", None, None,
+         # No extension of wz's is on: no door that judges a configuration (`config-verdict`), and
+         # no advanced plane, which zenoh-c's own default build leaves off, so neither side's arms
+         # of its rules nor the subscriber's job from its declaration is linked.
+         forbid=(PICO_ADV_ARMS, ADVANCED, ZENOH_ADV_ARMS, PERIODIC_AT_DECLARE, CONFIG_VERDICT),
+         require=(ROUTER_NODE, ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, MULTICAST,
+                  ACCEPT_HANDSHAKE, COOKIE_MAC),
+         note="zenoh-c's default build: its links and authentications, the router node, gossip, "
+              "the multicast transport and timestamps, with none of wz's extensions. No budget or "
+              "export count until the first run: --measure prints them"),
+    # The control of the extensions the crate's default carried until it became zenoh-c's own: the
+    # advanced plane with the subscriber's one job from its declaration, the group, the end-to-end
+    # sender and the doors that judge a configuration, over the default. Without it each `forbid`
+    # of those planes would be held to no symbol that exists. The dated notes below call the case
+    # `capic-default`, its id while the default was this build.
     # 2026-11-03, the SCE pins -- 9,456,022 on hosted run 41589047498 and 9,458,478 on hkl001 at
     # the head (the larger), the growth pico-client-coop's note of this day attributes; that and
     # 3,500.
@@ -1975,9 +1992,11 @@ CASES: tuple[Case, ...] = (
     # dispatch and the reply stage moved out of the observer, the group send stage), and the
     # proto schema's move from wz-app-frame to wz-app-schema -57,219 net. Chosen growth; the
     # budget is that reading and 3,500, to the hundred.
-    Case("capic-default", "wz-capi-c", "libwz_capi_c.so", None, 11_336_200,
+    Case("capic-default-ext", "wz-capi-c", "libwz_capi_c.so",
+         "default,advanced,advanced-periodic-at-declare,group,e2e-sender,config-verdict",
+         11_336_200,
          # zenoh's arms of the advanced rules and none of zenoh-pico's: the door hands zenoh's.
-         # The subscriber's one job from its declaration, which the default build hands.
+         # The subscriber's one job from its declaration, which this build hands.
          forbid=(PICO_ADV_ARMS,),
          require=(ROUTER_NODE, ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, ADVANCED,
                   MULTICAST, ACCEPT_HANDSHAKE, COOKIE_MAC, CONFIG_VERDICT, ZENOH_ADV_ARMS,
@@ -2022,13 +2041,12 @@ CASES: tuple[Case, ...] = (
               "to it. The growth that remains over the earlier budget is not attributed to "
               "one commit: the budget moves to the hosted reading of `d46109c70a` and 3,500, "
               "rounded up to the hundred"),
-    # The default build of the C ABI with `router-node` left out: what a build that says so
-    # (a client, a small peer, `CONFIG_WZ_CAP_ROUTER_NODE=n`) pays, kept graded so that the node
-    # being on in the default does not make the build without it free to grow. The features are
-    # the default list of `crates/wz-capi-c/Cargo.toml` less `router-node`; `wz_config` holds the
-    # manifest to the declaration, and this case to the manifest (the case's features are read as
-    # cargo resolves them, so a feature added to the default and not here shows as a difference in
-    # `require`). Its first reading is the budget `capic-default` had at 6dc6c68d9c.
+    # `capic-default-ext`'s build with `router-node` and the subscriber's job from its declaration
+    # left out: what a build that says so (a client, a small peer, `CONFIG_WZ_CAP_ROUTER_NODE=n`)
+    # pays, kept graded so that the node being on in the default does not make the build without
+    # it free to grow. Its features are written out and read as cargo resolves them. Its first
+    # reading is the budget `capic-default` had at 6dc6c68d9c, while that id named the build with
+    # these extensions.
     # 2026-11-07 -- 9,557,932 on pc3 at `e18b0b27e2`, 9,632 over the budget and 14,156 over the
     # reading `capic-default`'s note of this day gives (9,543,776). SPLIT by reading on pc3 at the
     # commits between: `b65c1bbdf`, `0f68d04ea7` and `9655f33d54` each 9,543,776, +0; the bound
