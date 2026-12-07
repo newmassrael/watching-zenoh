@@ -15321,13 +15321,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(mut core) = self.unreleased() else {
                 break;
             };
+            let at_deadline = core.0.engine.policy.held_replies_at_deadline();
             let tables = tables_mut(&mut core.0.session.app);
             let found = current.or_else(|| tables.next_ended_get(&mut cursor));
             let Some((handle, end)) = found else {
                 break;
             };
             current = found;
-            if tables.take_held_into(handle, &mut room) {
+            // What a get held goes with its retirement unread when the session's policy says so.
+            if end.hands_held(at_deadline) && tables.take_held_into(handle, &mut room) {
                 // Owed from its begin to its end: a canceller that finds the get retired after
                 // waits for the call (`Self::join_owed`).
                 let call = tables
@@ -19832,17 +19834,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(feature = "query")]
         {
             let now_ms = now_us / 1000;
-            let at_deadline = self.engine.policy.held_replies_at_deadline();
             let tables = tables_mut(&mut self.session.app);
             // The tables keep a due time at or before the earliest deadline of a standing get, read
             // with no walk, so a step no get is due at walks none; a get due ends in place, timed
-            // out, and the delivery after the hold hands out what the session's policy keeps of
-            // what it held, and its timeout. The walk runs to its end, where the tables settle the
-            // due time on the gets still standing.
+            // out, and the delivery after the hold hands out what it held and its timeout. The walk
+            // runs to its end, where the tables settle the due time on the gets still standing.
             if tables.next_get_deadline().is_some_and(|due| due <= now_ms) {
                 let mut cursor = 0;
                 while let Some(get) = tables.next_expired_get(now_ms, &mut cursor) {
-                    tables.time_out_get(get, at_deadline);
+                    tables.time_out_get(get);
                 }
             }
         }

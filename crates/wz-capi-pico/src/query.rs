@@ -4661,7 +4661,7 @@ mod kept_query_tests {
     /// pico library opens at. The CONTROL is a get of the same kind ended by its Final, which hands
     /// its reply under either value, and the reply of the timed-out get sent while it stood.
     /// Turned red by an engine that hands what a get held at its deadline whatever the policy
-    /// says (`time_out_get`), or by one that keeps no reply of a get its Final ends.
+    /// says (`GetEnd::hands_held`), or by one that keeps no reply of a get its Final ends.
     #[test]
     fn a_latest_get_its_deadline_ends_hands_what_it_held_as_the_policy_says() {
         use wz_session_core::policy::HeldRepliesAtDeadline;

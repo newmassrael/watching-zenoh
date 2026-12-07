@@ -2055,9 +2055,9 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
         Some(second.handle)
     );
     assert_eq!(tables.next_expired_get(60, &mut cursor), None);
-    assert!(tables.time_out_get(second.handle, crate::policy::HeldRepliesAtDeadline::Deliver));
+    assert!(tables.time_out_get(second.handle));
     assert!(
-        !tables.time_out_get(second.handle, crate::policy::HeldRepliesAtDeadline::Deliver),
+        !tables.time_out_get(second.handle),
         "an ended get times out once"
     );
     assert_eq!(
@@ -2137,11 +2137,8 @@ fn a_get_its_deadline_ended_is_handed_a_timeout_reply_only_when_told_by_reply() 
         "CONTROL: a get that stands is handed no timeout"
     );
     assert_eq!(tables.end_leg(answered.handle), Some(LegEnded::Over));
-    assert!(tables.time_out_get(
-        replied.handle,
-        crate::policy::HeldRepliesAtDeadline::Deliver
-    ));
-    assert!(tables.time_out_get(silent.handle, crate::policy::HeldRepliesAtDeadline::Deliver));
+    assert!(tables.time_out_get(replied.handle));
+    assert!(tables.time_out_get(silent.handle));
     let told = tables
         .timeout_reply_of(replied.handle)
         .expect("a get told by reply is handed the timeout");
@@ -2289,7 +2286,7 @@ fn a_get_stands_until_it_ends_or_is_retired() {
         !tables.add_legs(answered.handle, 0),
         "an answered get stands no more"
     );
-    assert!(tables.time_out_get(timed.handle, crate::policy::HeldRepliesAtDeadline::Deliver));
+    assert!(tables.time_out_get(timed.handle));
     assert!(!tables.add_legs(timed.handle, 0), "nor one that timed out");
     assert!(tables.cancel_get(answered.handle, |_| {}).is_some());
     assert!(!tables.add_legs(answered.handle, 0), "nor a retired one");
@@ -2799,21 +2796,32 @@ fn a_retired_get_hands_back_every_row_it_held() {
     assert_eq!(taken, keys.len());
 }
 
-/// What a `Latest` get held when its deadline ends it is `held-replies-at-deadline`'s: kept for
-/// its end under `deliver`, zenoh's value, and let go of at once, its rows free, under `discard`,
-/// zenoh-pico's; either way the get is owed its timeout. Turned red by a `time_out_get` that reads
-/// no policy, or one that frees the rows of a get timed out under `deliver`.
+/// What a get ended hands of what it held is `held-replies-at-deadline`'s for a get its deadline
+/// ended alone: under `deliver`, zenoh's value, it hands its reply before its timeout, and under
+/// `discard`, zenoh-pico's, none, its rows going back with its retirement; a get its Finals ended
+/// hands what it held under either value. Turned red by a `GetEnd::hands_held` that reads no
+/// policy, or one that holds back what an answered get held.
 #[cfg(feature = "storage-profile")]
 #[test]
-fn a_timed_out_gets_held_replies_are_kept_or_let_go_by_the_policy() {
+fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
     use crate::policy::HeldRepliesAtDeadline;
     use crate::reply_sink::{ReplyKind, ReplyRef};
+    for at_deadline in [
+        HeldRepliesAtDeadline::Deliver,
+        HeldRepliesAtDeadline::Discard,
+    ] {
+        assert!(GetEnd::Answered.hands_held(at_deadline), "{at_deadline:?}");
+        assert!(GetEnd::Standing.hands_held(at_deadline), "{at_deadline:?}");
+    }
+    assert!(GetEnd::TimedOut.hands_held(HeldRepliesAtDeadline::Deliver));
+    assert!(!GetEnd::TimedOut.hands_held(HeldRepliesAtDeadline::Discard));
+
     let mut tables = Tables::new();
     let held = |tables: &mut Tables| {
         let lend = tables.held_lend();
         tables.held.lend(lend).len()
     };
-    for (at_deadline, kept) in [
+    for (at_deadline, handed) in [
         (HeldRepliesAtDeadline::Deliver, 1),
         (HeldRepliesAtDeadline::Discard, 0),
     ] {
@@ -2838,16 +2846,18 @@ fn a_timed_out_gets_held_replies_are_kept_or_let_go_by_the_policy() {
             ReplyAdmitted::Held
         ));
         assert_eq!(held(&mut tables), 1, "CONTROL: the get holds its reply");
-        assert!(tables.time_out_get(get, at_deadline));
-        assert_eq!(
-            held(&mut tables),
-            kept,
-            "{at_deadline:?}: what the get held at its deadline"
-        );
+        assert!(tables.time_out_get(get));
+        let mut cursor = 0;
+        let (ended, end) = tables.next_ended_get(&mut cursor).expect("the get ended");
+        assert_eq!((ended, end), (get, GetEnd::TimedOut));
         let mut room = crate::reply_hold::HeldReply::room();
+        let mut taken = 0;
+        while end.hands_held(at_deadline) && tables.take_held_into(get, &mut room) {
+            assert_eq!(room.record().payload, b"1");
+            taken += 1;
+        }
         assert_eq!(
-            tables.take_held_into(get, &mut room),
-            kept == 1,
+            taken, handed,
             "{at_deadline:?}: what is handed before the timeout"
         );
         assert!(
@@ -2855,7 +2865,11 @@ fn a_timed_out_gets_held_replies_are_kept_or_let_go_by_the_policy() {
             "{at_deadline:?}: the timeout is owed under either value"
         );
         assert!(tables.cancel_get(get, |_| {}).is_some());
-        assert_eq!(held(&mut tables), 0, "the retired get's rows are free");
+        assert_eq!(
+            held(&mut tables),
+            0,
+            "{at_deadline:?}: the retired get's rows are free, read or not"
+        );
     }
 }
 
@@ -2952,7 +2966,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
         ),
         ReplyAdmitted::Held
     ));
-    assert!(tables.time_out_get(latest.handle, crate::policy::HeldRepliesAtDeadline::Deliver));
+    assert!(tables.time_out_get(latest.handle));
     assert!(
         matches!(
             tables.admit_reply(
@@ -9569,7 +9583,7 @@ fn the_tables_count_the_ended_gets_until_each_is_retired() {
         "a get retired standing is no end owed"
     );
     assert_eq!(tables.end_leg(answered.handle), Some(LegEnded::Over));
-    assert!(tables.time_out_get(timed.handle, crate::policy::HeldRepliesAtDeadline::Deliver));
+    assert!(tables.time_out_get(timed.handle));
     assert!(tables.owes_ended_get());
     assert!(tables.cancel_get(answered.handle, |_| {}).is_some());
     assert!(tables.owes_ended_get(), "one end is still owed");
