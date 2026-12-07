@@ -802,7 +802,7 @@ config WZ_CAP_CONFIG_DOCUMENT
 	default n
 	select WZ_CAP_CONFIG_POLICY
 	help
-	  zext_config_apply_document and, on a host, zext_config_from_file: a pico config is handed the zenoh JSON5 document the zenoh-c ABI reads, as text or as a file; its mode, endpoints, scouting and timestamping go to pico's config keys and its zext member states the session's profile and policies (wz-own).
+	  zext_config_apply_document and, on a host, zext_config_apply_file: a pico config is handed the zenoh JSON5 document the zenoh-c ABI reads, as text or as a file; its mode, endpoints, scouting and timestamping go to pico's config keys and its zext member states the session's profile and policies (wz-own).
 	  Exported by: pico.
 
 config WZ_CAP_DEVICE_REQUIRES

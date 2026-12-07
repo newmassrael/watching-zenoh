@@ -55,6 +55,10 @@ extern "C" {
  * refused with ZEXT_ERR_SYSTEM_OUT_OF_MEMORY. */
 #define ZEXT_CONFIG_LIMITS_KEY ((uint8_t)0xC0)
 
+/* The most bytes a file zext_config_apply_file reads holds, 1 MiB; zenoh's own
+ * reference document is about 51 KB. Since revision @abi-revision. */
+#define ZEXT_CONFIG_FILE_MOST_BYTES 1048576
+
 /* ================================================ doors */
 
 /* What an open of this config would ask of the operating system, as ONE
@@ -101,10 +105,22 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * declaration's ids); a second statement of the policy replaces the first.
  * zext_config_set_profile names the profile the session starts from, in
  * place of the one the document names. zext_config_apply_document hands the
- * config a
- * zenoh JSON5 document of which only the zext member is read, so the document
- * a zenoh-c program opens with configures these policies alike; a second
- * call replaces the first. In a build with the shared-key-ids capability the
+ * config a zenoh JSON5 document, so the document a zenoh-c program opens with
+ * configures these sessions alike; a second call replaces what the first's
+ * zext member stated. Since revision @abi-revision its other members are read
+ * too, where before every one was stepped over: its mode, the endpoints and
+ * timeouts of connect and listen, its scouting and its timestamping are
+ * written to the zenoh-pico keys that spell them, as zp_config_insert writes
+ * them, so a key holds the last value either door wrote to it. Each locator
+ * of connect/endpoints is a value of Z_CONFIG_CONNECT_KEY in place of those
+ * the key held, dialled in the order the list names them; listen/endpoints
+ * names one. A member zenoh has and a zenoh-pico session has no counterpart
+ * of is stepped over. A name zenoh's config does not have, a member stated
+ * twice, mode "router", more than one locator of listen/endpoints, an id or a
+ * namespace other than null and a scouting interface other than "auto"
+ * answer ZEXT_ERR_CONFIG_INVALID_VALUE, values the config's keys have no room
+ * for ZEXT_ERR_CONFIG_FAILED_INSERT, and the config is left as it was. In a
+ * build with the shared-key-ids capability the
  * member's zext/key-ids states the key ids every node shares (dictionary, a
  * list of { id, key }, and links, a list of { locator, form }), under what
  * zext_config_set_key_ids and zext_config_set_key_wire_form state; a build
@@ -142,6 +158,31 @@ zext_config_set_profile(z_loaned_config_t *config, const char *profile);
 #if defined(ZEXT_FEATURE_CONFIG_DOCUMENT) && ZEXT_FEATURE_CONFIG_DOCUMENT == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_apply_document(z_loaned_config_t *config, const char *json5);
+#endif
+
+/* Hands the config the zenoh JSON5 document in the file at `path`, as
+ * zext_config_apply_document hands it a text: the same reader, the same
+ * members and the same refusals, the config left as it was on each. The path
+ * is UTF-8, resolved against the process's current directory (on Windows
+ * opened through the wide API, so a name outside ASCII opens the file it
+ * names), and names a file whose name ends in .json5 or .json, the names
+ * zenoh reads as JSON5 (a YAML file zenoh reads is refused); the file may
+ * start with one UTF-8 byte order mark and holds at most
+ * ZEXT_CONFIG_FILE_MOST_BYTES. It is read whole into memory the call frees
+ * before it returns, so a program that applies it before z_open takes no
+ * memory after the open. Requires: the config-document capability, in a
+ * library built for a host (Windows, Linux, macOS); an image without a file
+ * system hands its document as text. Since revision @abi-revision.
+ *
+ * A NULL argument answers ZEXT_ERR_NULL; a path that is not UTF-8 or names no
+ * .json5 or .json file Z_EINVAL; a file that cannot be opened or read to its
+ * end ZEXT_ERR_SYSTEM_GENERIC; a file past the bound, text that is not UTF-8
+ * and every document zext_config_apply_document refuses
+ * ZEXT_ERR_CONFIG_INVALID_VALUE; values the config's keys have no room for
+ * ZEXT_ERR_CONFIG_FAILED_INSERT. */
+#if defined(ZEXT_FEATURE_CONFIG_DOCUMENT) && ZEXT_FEATURE_CONFIG_DOCUMENT == 1
+ZEXT_API z_result_t ZEXT_CALL
+zext_config_apply_file(z_loaned_config_t *config, const char *path);
 #endif
 
 /* The limits of the process's runtime, from a zenoh JSON5 document of which
@@ -186,6 +227,9 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_profile_t)(
     z_loaned_config_t *config, const char *profile);
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_apply_document_t)(
     z_loaned_config_t *config, const char *json5);
+/* Since revision @abi-revision. */
+typedef z_result_t (ZEXT_CALL *zext_pfn_config_apply_file_t)(
+    z_loaned_config_t *config, const char *path);
 typedef z_result_t (ZEXT_CALL *zext_pfn_runtime_limits_apply_document_t)(
     const char *json5);
 

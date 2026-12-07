@@ -483,7 +483,7 @@
 "off_axis wz-capi-pico clock-source" = ""
 
 # `config-document` gates the doors `zext_config_apply_document` and, on a host,
-# `zext_config_from_file` with its bound `CONFIG_FILE_MOST_BYTES`, of `pub mod config_policy`
+# `zext_config_apply_file` with its bound `ZEXT_CONFIG_FILE_MOST_BYTES`, of `pub mod config_policy`
 # (its two siblings are in every build), declared in `zext.h`; off by default, as
 # zenoh-pico reads no document and the doors link a JSON5 reader.
 "off_axis wz-capi-pico config-document" = ""

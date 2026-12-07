@@ -3,8 +3,8 @@
 
 //! The members of a zenoh document a pico config takes, beside its `zext` member: each to the
 //! numbered key of zenoh-pico's config that spells the same setting (`config.h.in`), read by the
-//! walker of `zext_config_document` and `zext_config_from_file` (`crate::config_policy`) with no
-//! tree kept (`docs/design/pico-config-file.md`).
+//! walker of `zext_config_apply_document` and `zext_config_apply_file` (`crate::config_policy`)
+//! with no tree kept (`docs/design/pico-config-file.md`).
 //!
 //! One table, [`TOP`] and the objects below it, holds every name the reader walks: a member mapped
 //! to a key, with the form of its value; a member zenoh has and a pico session has no counterpart
@@ -16,6 +16,11 @@
 //! zenoh's mode-dependent form, an object of `router`, `peer` and `client`, is read where zenoh
 //! takes it: the value of the session's mode is written, the document's `mode`, else the mode the
 //! config holds, else `client`, pico's default.
+//!
+//! A list of locators is kept where it starts in the document and read again where its values
+//! are written, one value a locator, so nothing of it is copied and its length is the config's to
+//! bound: `connect/endpoints` writes each to the key zenoh-pico's insert pushes, which the open
+//! dials every one of, and `listen/endpoints` one, the one the config holds.
 
 use wz_session_core::json5::number_as_u64;
 use wz_session_core::json5_lex::{Json5Keyword, Json5Str, Lexer};
@@ -71,7 +76,7 @@ enum Node {
 enum Form {
     /// `client` or `peer`; pico has no router role.
     Mode,
-    /// An array of locators, of which the config holds one.
+    /// An array of locators.
     Endpoints,
     /// A whole number an `int32_t` holds, as pico reads the timeouts, written in decimal.
     Int32,
@@ -175,6 +180,33 @@ const TIMESTAMPING: &[Member] = &[
 /// The keys the table writes, each once: the rows a document's keys are kept in.
 const KEYS: usize = keys_below(TOP);
 
+/// The lists of locators a document may state: one a member of that form, three where zenoh's
+/// mode-dependent form states one for each mode.
+const LISTS: usize = lists_below(TOP);
+
+/// The lists of locators stated below `members`.
+const fn lists_below(members: &[Member]) -> usize {
+    let Some((first, rest)) = members.split_first() else {
+        return 0;
+    };
+    let here = match first.node {
+        Node::Object(inner) => lists_below(inner),
+        Node::Key {
+            form: Form::Endpoints,
+            per_mode,
+            ..
+        } => {
+            if per_mode {
+                MODES.len()
+            } else {
+                1
+            }
+        }
+        Node::Key { .. } | Node::Unset(_) | Node::Over => 0,
+    };
+    here.saturating_add(lists_below(rest))
+}
+
 /// The keys written below `members`.
 const fn keys_below(members: &[Member]) -> usize {
     let Some((first, rest)) = members.split_first() else {
@@ -190,18 +222,20 @@ const fn keys_below(members: &[Member]) -> usize {
 
 /// A value read for a key, kept as the document's text so nothing is copied before it is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Value<'t> {
+pub(crate) enum Value<'t> {
     /// `null`, an empty list, or a mode-dependent object without the session's mode.
     Nothing,
     Literal(&'static str),
     Number(i64),
     /// The address of a scouting group, written behind `udp/`.
     Group(Json5Str<'t>),
-    /// The first locator of a list, and whether the list holds more.
+    /// A list of locators, by its place among the document's lists, and how many it names.
     Endpoints {
-        first: Json5Str<'t>,
-        more: bool,
+        list: usize,
+        count: usize,
     },
+    /// One locator of a list, as written.
+    Locator(Json5Str<'t>),
 }
 
 impl ValueText for Value<'_> {
@@ -214,7 +248,9 @@ impl ValueText for Value<'_> {
                 out.write_str("udp/")?;
                 address.decode_into(out).map_err(|_| core::fmt::Error)
             }
-            Value::Endpoints { first, .. } => first.decode_into(out).map_err(|_| core::fmt::Error),
+            Value::Locator(locator) => locator.decode_into(out).map_err(|_| core::fmt::Error),
+            // A list is written as its locators ([`Written::values`]), never whole.
+            Value::Endpoints { .. } => Err(core::fmt::Error),
         }
     }
 }
@@ -233,35 +269,80 @@ pub(crate) struct DocumentKeys<'t> {
     len: usize,
     /// The names of the document's object read so far, by their place in [`TOP`].
     top_seen: u64,
+    lists: Lists<'t>,
 }
 
-/// The values a document writes to a config's keys, resolved for the session's mode.
-pub(crate) struct Written<'t> {
-    rows: [(u8, Value<'t>); KEYS],
+/// The lists of locators a document states, each kept as a lexer past its `[`, so a list is read
+/// again where it is written and nothing of it is copied.
+struct Lists<'t> {
+    at: [Option<Lexer<'t>>; LISTS],
     len: usize,
 }
 
-impl Written<'_> {
-    /// The rows, as the config's write of several keys takes them.
-    pub(crate) fn each(&self) -> [(u8, &dyn ValueText); KEYS] {
-        self.rows
-            .each_ref()
-            .map(|(key, value)| (*key, value as &dyn ValueText))
+impl<'t> Lists<'t> {
+    /// Keeps `list`, and its place among the lists.
+    fn keep(&mut self, list: Lexer<'t>) -> Result<usize, Refused> {
+        let at = self.len;
+        *self.at.get_mut(at).ok_or(Refused)? = Some(list);
+        self.len = at.saturating_add(1);
+        Ok(at)
     }
+}
 
-    /// How many of [`Self::each`] are written.
-    pub(crate) fn count(&self) -> usize {
-        self.len
+/// The locators of a list the reader read already, read again from its first.
+#[derive(Clone)]
+struct Locators<'t>(Option<Lexer<'t>>);
+
+impl<'t> Iterator for Locators<'t> {
+    type Item = Value<'t>;
+
+    fn next(&mut self) -> Option<Value<'t>> {
+        let lex = self.0.as_mut()?;
+        let locator = next_locator(lex).ok().flatten();
+        if locator.is_none() {
+            self.0 = None;
+        }
+        locator.map(Value::Locator)
+    }
+}
+
+/// The values a document writes to a config's keys, resolved for the session's mode.
+pub(crate) struct Written<'k, 't> {
+    rows: [(u8, Value<'t>); KEYS],
+    len: usize,
+    lists: &'k Lists<'t>,
+}
+
+impl<'t> Written<'_, 't> {
+    /// The values to write, key by key, as the config's write of several keys takes them: a list
+    /// of locators as one value a locator, in the order the list names them.
+    pub(crate) fn values(&self) -> impl Iterator<Item = (u8, Value<'t>)> + Clone + '_ {
+        let rows = self.rows.get(..self.len).unwrap_or_default();
+        let lists: &Lists<'t> = self.lists;
+        rows.iter().flat_map(move |&(key, value)| {
+            let list = match value {
+                Value::Endpoints { list, .. } => lists.at.get(list).cloned().flatten(),
+                _ => None,
+            };
+            let one = list.is_none().then_some(value);
+            one.into_iter()
+                .chain(Locators(list))
+                .map(move |value| (key, value))
+        })
     }
 }
 
 impl<'t> DocumentKeys<'t> {
     /// Rows that state nothing.
-    pub(crate) const fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             rows: [(0, Stated::One(Value::Nothing)); KEYS],
             len: 0,
             top_seen: 0,
+            lists: Lists {
+                at: core::array::from_fn(|_| None),
+                len: 0,
+            },
         }
     }
 
@@ -311,7 +392,7 @@ impl<'t> DocumentKeys<'t> {
                 form,
                 per_mode,
             } => {
-                let stated = read_stated(form, per_mode, lex, depth)?;
+                let stated = read_stated(form, per_mode, lex, depth, &mut self.lists)?;
                 let row = self.rows.get_mut(self.len).ok_or(Refused)?;
                 *row = (key, stated);
                 self.len = self.len.saturating_add(1);
@@ -327,8 +408,9 @@ impl<'t> DocumentKeys<'t> {
 
     /// The values the rows write, each for the session's mode: the document's `mode`, else
     /// `held_mode`, the mode the config holds, else `client`. A list of more than one locator for
-    /// that mode is refused with `Z_ERR_CONFIG_INVALID_VALUE`: the config holds one a key.
-    pub(crate) fn written(&self, held_mode: Option<&str>) -> Result<Written<'t>, ZResult> {
+    /// that mode is refused with `Z_ERR_CONFIG_INVALID_VALUE` but under [`Z_CONFIG_CONNECT_KEY`],
+    /// the one key zenoh-pico's insert pushes: the config holds one value of every other key.
+    pub(crate) fn written(&self, held_mode: Option<&str>) -> Result<Written<'_, 't>, ZResult> {
         let stated_mode = self.read().iter().find_map(|(key, stated)| match stated {
             Stated::One(Value::Literal(mode)) if *key == Z_CONFIG_MODE_KEY => Some(*mode),
             _ => None,
@@ -338,6 +420,7 @@ impl<'t> DocumentKeys<'t> {
         let mut written = Written {
             rows: [(0, Value::Nothing); KEYS],
             len: 0,
+            lists: &self.lists,
         };
         for &(key, stated) in self.read() {
             let value = match stated {
@@ -349,7 +432,9 @@ impl<'t> DocumentKeys<'t> {
             };
             match value {
                 Value::Nothing => continue,
-                Value::Endpoints { more: true, .. } => return Err(Z_ERR_CONFIG_INVALID_VALUE),
+                Value::Endpoints { count, .. } if count > 1 && key != Z_CONFIG_CONNECT_KEY => {
+                    return Err(Z_ERR_CONFIG_INVALID_VALUE)
+                }
                 value => {
                     let row = written
                         .rows
@@ -402,9 +487,10 @@ fn read_stated<'t>(
     per_mode: bool,
     lex: &mut Lexer<'t>,
     depth: usize,
+    lists: &mut Lists<'t>,
 ) -> Result<Stated<'t>, Refused> {
     if !per_mode || lex.peek() != Some(b'{') {
-        return Ok(Stated::One(read_value(form, lex, depth)?));
+        return Ok(Stated::One(read_value(form, lex, depth, lists)?));
     }
     let inner = depth.checked_sub(1).ok_or(Refused)?;
     open_object(lex)?;
@@ -417,14 +503,19 @@ fn read_stated<'t>(
             .ok_or(Refused)?;
         mark(&mut seen, at)?;
         let slot = values.get_mut(at).ok_or(Refused)?;
-        *slot = read_value(form, lex, inner)?;
+        *slot = read_value(form, lex, inner, lists)?;
         after_member(lex)?;
     }
     Ok(Stated::PerMode(values))
 }
 
 /// One value of `form`; `null` states nothing.
-fn read_value<'t>(form: Form, lex: &mut Lexer<'t>, depth: usize) -> Result<Value<'t>, Refused> {
+fn read_value<'t>(
+    form: Form,
+    lex: &mut Lexer<'t>,
+    depth: usize,
+    lists: &mut Lists<'t>,
+) -> Result<Value<'t>, Refused> {
     if at_keyword(lex) {
         return match (lex.keyword()?, form) {
             (Json5Keyword::Null, _) => Ok(Value::Nothing),
@@ -442,7 +533,7 @@ fn read_value<'t>(form: Form, lex: &mut Lexer<'t>, depth: usize) -> Result<Value
                 .map(Value::Literal)
                 .ok_or(Refused)
         }
-        Form::Endpoints if depth > 0 && lex.peek() == Some(b'[') => read_endpoints(lex),
+        Form::Endpoints if depth > 0 && lex.peek() == Some(b'[') => read_endpoints(lex, lists),
         Form::Int32 if lex.at_number() => {
             let number = signed_of(lex.number()?).ok_or(Refused)?;
             i32::try_from(number).map_err(|_| Refused)?;
@@ -457,34 +548,40 @@ fn read_value<'t>(form: Form, lex: &mut Lexer<'t>, depth: usize) -> Result<Value
     }
 }
 
-/// An array of locators, each a string: the first, and whether there are more.
-fn read_endpoints<'t>(lex: &mut Lexer<'t>) -> Result<Value<'t>, Refused> {
+/// An array of locators, each a string: kept among `lists` where it starts, and how many it
+/// names. A list of none states nothing.
+fn read_endpoints<'t>(lex: &mut Lexer<'t>, lists: &mut Lists<'t>) -> Result<Value<'t>, Refused> {
     lex.consume(b'[', "[ opening a list of locators")?;
-    let mut first = None;
-    let mut more = false;
-    loop {
-        lex.skip_trivia()?;
-        if lex.peek() == Some(b']') {
-            lex.bump();
-            break;
-        }
-        if !lex.at_string() {
-            return Err(Refused);
-        }
-        let locator = lex.string()?;
-        if first.is_some() {
-            more = true;
-        } else {
-            first = Some(locator);
-        }
-        lex.skip_trivia()?;
-        match lex.peek() {
-            Some(b',') => lex.bump(),
-            Some(b']') => {}
-            _ => return Err(Refused),
-        }
+    let from = lex.clone();
+    let mut count = 0usize;
+    while next_locator(lex)?.is_some() {
+        count = count.saturating_add(1);
     }
-    Ok(first.map_or(Value::Nothing, |first| Value::Endpoints { first, more }))
+    if count == 0 {
+        return Ok(Value::Nothing);
+    }
+    let list = lists.keep(from)?;
+    Ok(Value::Endpoints { list, count })
+}
+
+/// The next locator of a list whose `[` is read, past the `,` after it, or `None` past its `]`.
+fn next_locator<'t>(lex: &mut Lexer<'t>) -> Result<Option<Json5Str<'t>>, Refused> {
+    lex.skip_trivia()?;
+    if lex.peek() == Some(b']') {
+        lex.bump();
+        return Ok(None);
+    }
+    if !lex.at_string() {
+        return Err(Refused);
+    }
+    let locator = lex.string()?;
+    lex.skip_trivia()?;
+    match lex.peek() {
+        Some(b',') => lex.bump(),
+        Some(b']') => {}
+        _ => return Err(Refused),
+    }
+    Ok(Some(locator))
 }
 
 /// A whole number's text as an `i64`, its sign read before the digits `number_as_u64` reads.

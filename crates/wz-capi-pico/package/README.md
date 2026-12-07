@@ -188,7 +188,7 @@ this build are listed in `RELEASE-NOTES.md` and `build-statement.json`. Its exte
 | Capability | Doors | What they do |
 |---|---|---|
 | app-transport | `zext_transport_*`, `zext_config_set_transport` | a network stack the program supplies, in place of the system's sockets |
-| config-document | `zext_config_apply_document`, `zext_config_from_file` | a configuration document handed to a config as text or as a file: the mode, endpoints and scouting, and the profile, policies and limits a session opens under, chosen at run time |
+| config-document | `zext_config_apply_document`, `zext_config_apply_file` | a configuration document handed to a config as text or as a file: the mode, endpoints and scouting, and the profile, policies and limits a session opens under, chosen at run time |
 | e2e-sender | `zext_e2e_sender_*` | end-to-end protection of a message: a frame built under a profile, a counter per stream |
 | e2e-receiver | `zext_e2e_receiver_*` | the receiving judge of protected frames: a verdict per frame, the payload always handed on |
 | e2e-sender-demux | options of `zext_e2e_receiver_new` | the judge kept one per sender, keyed by the frame's sender identity |
@@ -275,17 +275,18 @@ z_open(&session, z_config_move(&config), NULL);
 
 The document is the zenoh JSON5 document a zenoh-c program opens with, so one file configures
 both. A program hands its text to `zext_config_apply_document`, or the file itself to
-`zext_config_from_file`:
+`zext_config_apply_file`:
 
 ```c
 z_config_default(&config);
-z_result_t rc = zext_config_from_file(z_config_loan_mut(&config), "C:\\deploy\\node.json5");
+z_result_t rc = zext_config_apply_file(z_config_loan_mut(&config), "C:\\deploy\\node.json5");
 ```
 
 The path is UTF-8 (opened through Windows' wide API, so a name outside ASCII opens the file it
 names) and a relative one is resolved against the process's current directory, which a program
 started by another tool may not share with the file: pass an absolute path. The file's name ends
-in `.json5` or `.json`, as zenoh requires, it may start with one byte order mark, and it holds at
+in `.json5` or `.json`, the names zenoh reads as JSON5 (a YAML file zenoh would read is refused
+here), it may start with one byte order mark, and it holds at
 most `ZEXT_CONFIG_FILE_MOST_BYTES` (1 MiB). A path that is not UTF-8 or names no such file answers
 `Z_EINVAL`, a file that cannot be read `ZEXT_ERR_SYSTEM_GENERIC`, a larger one
 `ZEXT_ERR_CONFIG_INVALID_VALUE`; otherwise the file door answers what the text door answers for its
@@ -298,7 +299,8 @@ document what the program overrides.
 | Document member | Key |
 |---|---|
 | `mode` (`client` or `peer`) | `Z_CONFIG_MODE_KEY` |
-| `connect/endpoints`, `listen/endpoints` (at most one each) | `Z_CONFIG_CONNECT_KEY`, `Z_CONFIG_LISTEN_KEY` |
+| `connect/endpoints`, each locator in place of those the key held, dialled in the order named | `Z_CONFIG_CONNECT_KEY` |
+| `listen/endpoints` (at most one) | `Z_CONFIG_LISTEN_KEY` |
 | `connect/timeout_ms`, `connect/exit_on_failure` | `Z_CONFIG_CONNECT_TIMEOUT_KEY`, `Z_CONFIG_CONNECT_EXIT_ON_FAILURE_KEY` |
 | `listen/timeout_ms`, `listen/exit_on_failure` | `Z_CONFIG_LISTEN_TIMEOUT_KEY`, `Z_CONFIG_LISTEN_EXIT_ON_FAILURE_KEY` |
 | `scouting/timeout` | `Z_CONFIG_SCOUTING_TIMEOUT_KEY` |
@@ -393,7 +395,7 @@ a line of its output, and the package's test holds its run to them. Every exampl
 
 | File | What it shows |
 |---|---|
-| `config_file.c` | a session configured from one file (`zext_config_from_file`), whose path is its first argument (`examples\config_file.json5`), a port the program inserts after it, two files refused, and a sample to that session |
+| `config_file.c` | a session configured from one file (`zext_config_apply_file`), whose path is its first argument (`examples\config_file.json5`), a port the program inserts after it, two files refused, and a sample to that session |
 | `profiles.c` | publication, subscription and a query under the build's defaults, then under two profiles chosen when the sessions open (`zext_config_apply_document`), and the documents the library refuses |
 | `transports.c` | tcp, udp and a multicast group over the system's sockets; the group is joined only when `ZEXT_EXAMPLE_GROUP_IFACE` names an interface in `#iface=` form (on Windows, an adapter's interface GUID) |
 | `own_transport.c` | the same three over a network stack of the program's own, registered with `zext_transport_*`: the guide to plugging in a TCP/IP stack that is not the system's, with partial sends, would-blocks, an asynchronous connect and a refused one |

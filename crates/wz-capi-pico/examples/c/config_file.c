@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
  * SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
  *
- * A session configured from one file: zext_config_from_file reads the zenoh document whose path
+ * A session configured from one file: zext_config_apply_file reads the zenoh document whose path
  * is the first argument (config_file.json5 beside this source, which the runs of the examples
  * hand it as an absolute path), whose mode, listen endpoint and scouting go to the config's
  * numbered keys and whose zext member names the profile the session opens under.
@@ -54,7 +54,7 @@ int main(int argc, char **argv) {
 
     z_owned_config_t config;
     z_config_default(&config);
-    z_result_t rc = zext_config_from_file(z_config_loan_mut(&config), path);
+    z_result_t rc = zext_config_apply_file(z_config_loan_mut(&config), path);
     CHECK(rc == Z_OK, "the file %s was not taken (rc %d)", path, (int)rc);
     const z_loaned_config_t *loaned = z_config_loan(&config);
     int stated = strcmp(held(loaned, Z_CONFIG_MODE_KEY), "peer") == 0 &&
@@ -69,9 +69,9 @@ int main(int argc, char **argv) {
     CHECK(strcmp(held(z_config_loan(&config), Z_CONFIG_LISTEN_KEY), locator) == 0,
           "the insert after the file did not replace the listen endpoint");
 
-    rc = zext_config_from_file(z_config_loan_mut(&config), "no-such-directory/config.json5");
-    CHECK(rc == _Z_ERR_SYSTEM_GENERIC, "a missing file answered %d", (int)rc);
-    rc = zext_config_from_file(z_config_loan_mut(&config), "config_file.c");
+    rc = zext_config_apply_file(z_config_loan_mut(&config), "no-such-directory/config.json5");
+    CHECK(rc == ZEXT_ERR_SYSTEM_GENERIC, "a missing file answered %d", (int)rc);
+    rc = zext_config_apply_file(z_config_loan_mut(&config), "config_file.c");
     CHECK(rc == Z_EINVAL, "a file that is no document answered %d", (int)rc);
     CHECK(strcmp(held(z_config_loan(&config), Z_CONFIG_LISTEN_KEY), locator) == 0 &&
               strcmp(held(z_config_loan(&config), Z_CONFIG_MODE_KEY), "peer") == 0,

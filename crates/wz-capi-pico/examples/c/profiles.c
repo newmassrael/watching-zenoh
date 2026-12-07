@@ -44,7 +44,7 @@
 #define ASK_KEY "example/profiles/ask"
 
 /* The documents state the zext member alone: a document's mode and endpoints would be written to the
- * config's keys (zext_config_document), and the mode and locators of this exchange are the ones
+ * config's keys (zext_config_apply_document), and the mode and locators of this exchange are the ones
  * each config is given by zp_config_insert. */
 #define DOC_STANDARD "{ zext: { profile: \"standard\" } }"
 #define DOC_OPT_IN "{ zext: { profile: \"standard\", policies: { \"entity-timestamp-opt-in\": \"on\" } } }"
