@@ -951,6 +951,7 @@
 # inside a `pub mod` or an `impl`, the shape `udp-listen`'s have.
 "off_axis wz-runtime-coop growing-chains" = ""
 "off_axis wz-runtime-coop held-sessions" = ""
+"off_axis wz-runtime-coop link-interfaces" = ""
 "off_axis wz-runtime-coop link-loss-count" = ""
 "off_axis wz-runtime-coop link-settings" = ""
 "off_axis wz-runtime-coop listen" = ""

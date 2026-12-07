@@ -49,6 +49,7 @@
       ],
       "forward": [
         "accept-pending-close",
+        "access-acl-multicast",
         "advanced",
         "advanced-periodic-at-declare",
         "auth_pubkey",
