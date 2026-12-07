@@ -259,10 +259,22 @@ the job bodies' own size, to be cut per cluster against section 1's sub-ceilings
 | D1 | U5-4: the group's open an arm of the open from a plan | `open_group`, `fill_unspecified` (its share), the group's own interface walk | -3,000 to -5,500 (`u456` 4) | U3 TL3, group-face G5 | U5 |
 | D2 | U5-6: the group's step the walk every face row is stepped by | `GroupStep`, `GroupPlace::step`, `MulticastDispatcher::session_duties` | -5,500 to -8,500 (`u456` 4) | U1 S1 (closed), G6 | U5 |
 | D3 | U5-7: the group's machines on the table engine | the table-engine instances | -200 to -400 | SCE ADR 0168 stage 1, TR6 | U5 |
-| D4 | the transport common: one value of sequence numbers, lease, buffers and batching for a link and for a group, a closed tag over it; the group's transmit (`group_send`, `multicast_tx`) the link's transmit with the group's addressing | the group's own transmit and lease, `engine::group`'s placement (`Core::join_group`) | -12,000 to -18,000 | D1, D2, TR6 | **unowned** (TR6 ruled; no step list) |
+| D4 | the transport common: one value of sequence numbers, lease, buffers and batching for a link and for a group, a closed tag over it; the group's transmit (`group_send`, `multicast_tx`) the link's transmit with the group's addressing | the group's own transmit and lease, `engine::group`'s placement (`Core::join_group`) | -12,000 to -18,000 | D1, D2 (D4 does not wait on TR6, `d4a-one-send-place.md` 1) | the D4 lane: D4a to D4d in `d4a-one-send-place.md` 1 |
 | D5 | the group's members the transport's peers (zenoh-pico `transport.h:243`), their reassembly the peer's | `multicast_dispatch`'s member table, `multicast_member_scope`, `multicast_peer_lost` | -4,000 to -6,000 | D4 | **unowned** |
 
 Sum: -24,700 to -38,400 on 47,562, which brings the job to 9,200 to 22,900 against 10,601.
+
+The job read 40,122 B at `8e0b3c7fac` (2026-12-07, the main session's explain). Its largest bodies by
+the job's lines: `TransportState::open_group` 5,128 (7,422 whole, 4,087 of it the POSIX link's lay),
+`GroupStep::read_one`'s walk 4,134 (7,490 whole), `Core::join_group` 2,281, `step_group` 2,076,
+`settle` 1,575, `build_answered_join` 1,478, `group_look` 1,412.
+
+MP11 (`multicast-parity.md`), D5's part that drops a member's held ids and the departed rows, is held
+(2026-12-07). It moves a departed member's retraction into each observer of the group's records (the
+cooperative engine's registry and the tokio engine's glue): each walks its subscriber, queryable,
+token and keyexpr rows by the member's sender tag, kind by kind in id order, and keeps the member's
+bound by a count per kind checked against those rows. That walk, estimated at 600 to 1,000 B in the
+session job, leaves the step's net short of its -1,100 to -1,500 B. It is taken with D5, after D4.
 
 ### 3.5 S-E: the tasks job (T5)
 
@@ -392,7 +404,8 @@ The ranges are this note's and the cited notes' estimates; none is a reading.
 | A1, A2, A3 | L3P E1/E2, D1 to D3b, P2; U1 S1 and S2 are their prerequisites, closed | the ceilings 9,483 / 10,129 / 758 as each step's acceptance |
 | A4 | U6-1 to U6-3b, U6-2b; U2 G1's session half | none |
 | A5, A7 | U1 R1, S3, P2 (= U4-12) | S3 judged by bytes, not by types: `CoopEngine`'s bodies gone, not its name |
-| A6, C1, C2, D4, D5, E1, E2, G1 | none | new steps; each needs a lane |
+| A6, C1, C2, D5, E1, E2, G1 | none | new steps; each needs a lane |
+| D4 | `d4a-one-send-place.md` D4a to D4d | its step list and owner |
 | B3 | `u3-closed-link-set.md` TL1 | a structure step with about 0 B; it is not a reason to take a lane for size |
 | B1 | `u1-table-core.md` T1 to T4 | none |
 | D1, D2, D3 | U5-4, U5-6, U5-7 | none |
