@@ -327,21 +327,6 @@ pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {
         .waited_by_owner();
     #[cfg(feature = "transport_serial")]
     let links: Tty = wz_capi_coop::host_serial::with_serial(links).waited_by_owner();
-    // A Unix-domain stream listener holds its path by a lock file, as zenoh's holds it.
-    #[cfg(all(feature = "transport_unixsock-stream", not(windows)))]
-    let links: Unixsock = wz_runtime_posix::unixsock::PosixUnixsockLinks::<()>::new(
-        (),
-        wz_runtime_posix::unixsock::PosixUnixsockOpen,
-    )
-    .counted_by::<wz_capi_coop::LinkCount, Tty>(links)
-    .waited_by_owner();
-    #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
-    let links: Families = wz_runtime_posix::vsock::PosixVsockLinks::<()>::new(
-        (),
-        wz_runtime_posix::vsock::PosixVsockOpen,
-    )
-    .counted_by::<wz_capi_coop::LinkCount, Unixsock>(links)
-    .waited_by_owner();
     #[cfg(all(
         feature = "transport_unixpipe",
         any(target_os = "linux", target_os = "android", target_os = "macos")
