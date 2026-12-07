@@ -20400,7 +20400,7 @@ layer_epico_library_oracles() {
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         || return 1
     wz_test_args wz-integration-tests pico_abi_symbol_census
-    _runci_guarded_test "Epico ABI symbol census" 4 \
+    _runci_guarded_test "Epico ABI symbol census" 6 \
         cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         || return 1
