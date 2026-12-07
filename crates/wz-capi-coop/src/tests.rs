@@ -307,6 +307,10 @@ enum Command {
         &'static str,
         wz_session_core::sample::QosLevel,
     ),
+    /// Ask `.1` queries on the key in one batch window, so that one frame carries them all; their
+    /// request ids count up from `.0`.
+    #[cfg(feature = "queryable")]
+    QueryBatch(wz_session_core::wire_id::RequestId, u8, &'static str),
     /// In one batch window, so that one frame carries all three: push on the key `.0`, ask a
     /// query of request id `.1` on the key `.2`, and push on `.0` again.
     #[cfg(feature = "queryable")]
@@ -425,12 +429,12 @@ struct Seen {
     /// (the direct read's tests read it).
     undeclared_subscribers: Vec<u64>,
     /// The id of each key expression the router was declared, in the order the declarations
-    /// arrived (the link sets' tests read it).
-    #[cfg(feature = "link-sets")]
+    /// arrived (the link sets' and the shared key ids' tests read it).
+    #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
     keyexprs: Vec<u64>,
     /// The id of each key expression the router was told went, in the order the retractions
     /// arrived.
-    #[cfg(feature = "link-sets")]
+    #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
     undeclared_keyexprs: Vec<u64>,
     interests: usize,
     /// The Interest each subscriber declaration that answers one names, in the order they arrived.
@@ -915,9 +919,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             }
                             wz_codecs::declare::DeclareViewVariant::CodecZenohDeclKexpr(key) => {
                                 seen.declared_kinds.push("keyexpr");
-                                #[cfg(feature = "link-sets")]
+                                #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
                                 seen.keyexprs.push(key.id);
-                                #[cfg(not(feature = "link-sets"))]
+                                #[cfg(not(any(
+                                    feature = "link-sets",
+                                    feature = "shared-key-ids"
+                                )))]
                                 let _ = key;
                             }
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclSubscriber(
@@ -925,7 +932,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             ) => {
                                 seen.undeclared_subscribers.push(gone.id);
                             }
-                            #[cfg(feature = "link-sets")]
+                            #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclKexpr(gone) => {
                                 seen.undeclared_keyexprs.push(gone.id);
                             }
@@ -1352,6 +1359,15 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             },
                         });
                 }
+            }
+            #[cfg(feature = "queryable")]
+            Command::QueryBatch(first, count, key) => {
+                let _ = self.actions.batch_start();
+                for index in 0..count {
+                    let rid = first + wz_session_core::wire_id::RequestId::from(index);
+                    let _ = self.actions.send_request_query(rid, 0, Some(key));
+                }
+                let _ = self.actions.batch_stop();
             }
             #[cfg(feature = "queryable")]
             Command::QueryBetweenPushes(pushed, rid, asked) => {
@@ -2455,10 +2471,11 @@ fn a_received_push_is_handed_to_the_subscribers_alone_under_one_lookup() {
         SAMPLES,
         "each Push to the subscribers' plane alone"
     );
-    assert_eq!(
-        lookups_after - lookups,
-        SAMPLES,
-        "one lookup of the face a Push, its drains included"
+    // A read that hands a link's Push with nothing of the session held looks the face up for
+    // none of them but the first, which keeps what the others are read by.
+    assert!(
+        lookups_after - lookups <= SAMPLES,
+        "more than one lookup of the face a Push, its drains included"
     );
     assert_eq!(
         fanned_after, fanned,
@@ -5675,6 +5692,9 @@ mod get;
 // A peer's gossip: two peers that each dial a third come to hold a face to each other.
 #[cfg(feature = "gossip")]
 mod gossip;
+// The router role over each link of the host a node listens on, each session stepped by its task.
+#[cfg(feature = "router")]
+mod router_links;
 // The router role: the engine's router over two faces routes a put one reads to the other.
 #[cfg(feature = "router")]
 mod router_role;
@@ -5787,6 +5807,9 @@ mod listen_locators;
     feature = "threads"
 ))]
 mod listen_host;
+// A listening session read by a driver of the program's executor, turn by turn, on the wall clock.
+#[cfg(all(feature = "driven-reader", feature = "listen"))]
+mod driven_host;
 #[cfg(feature = "liveliness")]
 mod liveliness;
 #[cfg(feature = "local-subscriber")]
@@ -5894,11 +5917,13 @@ mod link_policies;
 /// read task runs beside the program's calls with no face's locks to hold its values under: a
 /// `threads` build of a target with no host's lock or without 8- and 64-bit atomics, or one whose
 /// environment withholds the face's locks (`WZ_COOP_VALUE_LOCKS=off`, read here as the compiler
-/// was handed it), or whose faces join a second link to their peer (`transport-multilink` with
-/// `listen`), whose rows share a kernel no face's lock guards. Such a build plans no send apart from the session's lock (`wz_plans`) and
-/// gives no face a send place of its own (`wz_face_places`). Turned red by a script that gives
-/// the locks the environment withholds, keeps the one lock beside the face's locks, or gives the
-/// one-lock form plans or face places.
+/// was handed it). Such a build plans no send apart from the session's lock (`wz_plans`) and
+/// gives no face a send place of its own (`wz_face_places`). A build whose faces join a second
+/// link to their peer (`transport-multilink` with `listen`) keeps the face's locks where its
+/// target gives them, its joined links let go of under their face's place (`wz_joins_apart`).
+/// Turned red by a script that gives the locks the environment withholds, keeps the one lock
+/// beside the face's locks, gives the one-lock form plans or face places, or has joins choose
+/// the one-lock form again.
 #[test]
 fn the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_locks() {
     let withheld = option_env!("WZ_COOP_VALUE_LOCKS") == Some("off");
@@ -5914,8 +5939,12 @@ fn the_one_lock_form_is_kept_by_exactly_the_threads_builds_without_the_face_lock
         not(feature = "router")
     ));
     assert_eq!(cfg!(wz_face_joins), face_joins);
-    let one_lock = cfg!(feature = "threads") && (!face_locks || face_joins);
+    let one_lock = cfg!(feature = "threads") && !face_locks;
     assert_eq!(cfg!(wz_one_lock), one_lock);
+    assert_eq!(
+        cfg!(wz_joins_apart),
+        face_joins && cfg!(feature = "threads") && !one_lock
+    );
     assert_eq!(cfg!(wz_plans), cfg!(feature = "threads") && !one_lock);
     assert!(!(one_lock && cfg!(wz_face_places)));
     assert_eq!(

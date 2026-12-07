@@ -90,10 +90,12 @@ committed rows.
         over X to the rows of the table outside the repository
         (--external-table, by default WZ_PERF_EXTERNAL_TABLE) when the run measured arm X. Exit 0 every
         row held, 1 a row failed, 2 an input refused, 3 nothing failed but a row or arm X was not
-        measured (--without-external: a run without arm X is not that)
+        measured (--without-external: a run without arm X is not that). A run on Windows that carries the
+        package before (arm B, `windows-plan` with BASE) has every row of W over B printed after the pairs,
+        read by the same rule (`base_report`); it is a report, held to no table and moving no exit status
     perf_matrix.py --check-table TABLE
         the committed table's shape, and that its rows are the population of the default matrix
-    perf_matrix.py windows-plan PACKAGE UDP_PACKAGE OUT
+    perf_matrix.py windows-plan PACKAGE UDP_PACKAGE OUT [BASE BASE_UDP]
         the plan of a run on Windows (scripts/host-bench/windows/perf_matrix.ps1), written to OUT: arm W is
         the library of the Windows package PACKAGE (the zip pico_windows_package.py builds, without `std`
         as a release ships it unless built otherwise; its manifest's `stdlib` is recorded as the Linux
@@ -107,7 +109,11 @@ committed rows.
         tree's is refused. UDP_PACKAGE is arm W's udp build (`windows_udp_plan`): PACKAGE's build with the udp/
         listener and nothing else (`pico_windows_package.py --build OUT --preset zenoh-pico --with udp-listen`),
         from the same commit, which arm W's udp cells run on, as Wudp runs them on Linux; PACKAGE itself when
-        its build has the listener
+        its build has the listener. BASE and BASE_UDP, given together, are the package before and its udp build
+        (`windows_base_plan`): PACKAGE's build of another commit and nothing else (the same target, standard
+        library, preset or profile, features, engine and digest), which the run measures as arm B in the same
+        repetitions, so a step is read against the package it follows on one host in one run; PACKAGE and
+        UDP_PACKAGE given again as the two are the control, which reads the host's own spread
     perf_matrix.py windows-counts COUNTS
         the kernel entries a message of each process of a counted run on Windows (COUNTS, the counts.jsonl
         `perf_matrix.ps1 -Mode count` writes: one cell an arm traced with the kernel's system-call events and
@@ -248,6 +254,11 @@ TRANSPORTS = ("tcp", "udp", "multicast", "program")
 WORKLOADS = ("rtt", "thr")
 #: P zenoh-pico as the same build, W wz, X an external library of the pico API (when the environment names one).
 ARMS = ("P", "W", "X")
+#: The package before the one measured, which a step's run on Windows carries beside arm W (`windows-plan` with
+#: BASE and BASE_UDP, the runner's -BasePackage): arm W's build of the commit before, read against arm W as a
+#: report (`base_report`). No table holds its rows and the gate's outcome is not moved by them.
+BASE_ARM = "B"
+BASE_PAIR = "W/B"
 DEFAULT_SIZES = (8, 64, 1024)
 #: The seconds the Windows runner (windows/perf_matrix.ps1, the plan's settle_s) gives a server side before the
 #: client side starts. A run here starts the client side once the kernel lists the server side's socket
@@ -1732,8 +1743,8 @@ def numbers(figures: dict) -> dict[str, float]:
 
 def summarize(cells: list[dict]) -> list[dict]:
     """Per transport, batching, workload and size: for each arm the number of measured repetitions, the
-    lost ones, and the median of each figure; and W over P of each figure both arms have, and W over X
-    when the run has arm X."""
+    lost ones, and the median of each figure; and W over P of each figure both arms have, W over X when the
+    run has arm X, and W over B when it has the package before (BASE_ARM)."""
     groups: dict[tuple, dict[str, dict]] = {}
     for cell in cells:
         key = (cell["transport"], cell["batching"], cell["workload"], cell["size"])
@@ -1764,6 +1775,8 @@ def summarize(cells: list[dict]) -> list[dict]:
                "w_over_p": median_ratios(arms, "P")}
         if "X" in arms:
             row["w_over_x"] = median_ratios(arms, "X")
+        if BASE_ARM in arms:
+            row["w_over_b"] = median_ratios(arms, BASE_ARM)
         rows.append(row)
     return rows
 
@@ -1780,14 +1793,14 @@ def median_ratios(arms: dict, ref: str) -> dict[str, float]:
 
 
 def report_lines(rows: list[dict]) -> list[str]:
-    """The summary as text: one block per row, one line per figure, P and W medians and W over P, and X's
-    median and W over X when the run has arm X."""
+    """The summary as text: one block per row, one line per figure, P and W medians and W over P, X's median
+    and W over X when the run has arm X, and B's and W over B when it has the package before (BASE_ARM)."""
     out = []
     for row in rows:
         out.append(f"{row['transport']} batching={'on' if row['batching'] else 'off'} {row['workload']} "
                    f"{row['size']} B")
         arms = row["arms"]
-        for arm in ARMS:
+        for arm in (*ARMS, BASE_ARM):
             if arm in arms:
                 a = arms[arm]
                 state = "not applicable" if a["not_applicable"] else f"{a['measured']} measured, {a['lost']} lost"
@@ -1805,6 +1818,9 @@ def report_lines(rows: list[dict]) -> list[str]:
             if "w_over_x" in row:
                 x = shown(arms.get("X", {}).get("median", {}).get(n), ".4g")
                 line += f"  X {x:>12}  W/X {shown(row['w_over_x'].get(n), '.3f'):>7}"
+            if "w_over_b" in row:
+                b = shown(arms.get(BASE_ARM, {}).get("median", {}).get(n), ".4g")
+                line += f"  B {b:>12}  W/B {shown(row['w_over_b'].get(n), '.3f'):>7}"
             out.append(f"{line}  ({METRICS.get(n, '?')} is better)")
     return out
 
@@ -2576,10 +2592,11 @@ def verdict_of(lo: float, hi: float) -> str:
     return "WIN" if hi < 1.0 else "LOSS" if lo > 1.0 else "TIE"
 
 
-def readings(cells: list[dict], ref: str) -> dict[str, Reading]:
+def readings(cells: list[dict], ref: str, named: str = "the reference") -> dict[str, Reading]:
     """Every row of the pair of W and `ref` that a run's cells have, read. A repetition the host disturbed
     is no repetition; any other lost repetition of wz fails its rows, since what wz could not do once is a
-    defect, not noise. A reference that lost every repetition leaves its rows without a ratio."""
+    defect, not noise. A reference that lost every repetition leaves its rows without a ratio. `named` is what
+    a row without a ratio calls arm `ref`."""
     groups: dict[tuple, dict[str, dict]] = {}
     for cell in cells:
         key = (cell["transport"], cell["batching"], cell["workload"], cell["size"])
@@ -2601,12 +2618,12 @@ def readings(cells: list[dict], ref: str) -> dict[str, Reading]:
                 out[key] = Reading("wz-lost", f"wz lost {len(wz['lost'])} repetition(s) ({wz['lost'][0]})")
                 continue
             if not other["figures"] and other["lost"]:
-                out[key] = Reading("reference-lost", f"the reference lost every repetition ({other['lost'][0]})")
+                out[key] = Reading("reference-lost", f"{named} lost every repetition ({other['lost'][0]})")
                 continue
             ws = [f[metric] for f in wz["figures"] if f.get(metric, 0) > 0]
             rs = [f[metric] for f in other["figures"] if f.get(metric, 0) > 0]
             if len(ws) < MIN_REPS or len(rs) < MIN_REPS:
-                out[key] = Reading("too-few", f"{len(ws)} repetition(s) of wz and {len(rs)} of the reference gave "
+                out[key] = Reading("too-few", f"{len(ws)} repetition(s) of wz and {len(rs)} of {named} gave "
                                               f"{metric}, and an interval needs {MIN_REPS} of each")
                 continue
             point, lo, hi = cost_ratio(metric, ws, rs)
@@ -2990,6 +3007,29 @@ def gate_pair(ref: str, cells: list[dict], table: pathlib.Path | None, roots: li
     return print_pair(pair, str(table), tolerance, judge(found, rows, tolerance))
 
 
+def base_report(cells: list[dict], record: object) -> list[str]:
+    """What a run that carries the package before (BASE_ARM) says of the step from it to arm W: every row the two
+    have, read by the rule a judged pair is read by (`readings`: W's cost over B's, its bootstrap interval, and
+    WIN, TIE or LOSS), a line a row under a line that counts them. It is a report: no table holds a row of it and
+    the gate's outcome is the judged pairs' alone, since what a step may cost is the step's to say
+    (docs/win-budget/win-io-structure.md section 6.3). A run without arm B says nothing."""
+    if not any(cell.get("arm") == BASE_ARM for cell in cells):
+        return []
+    found = readings(cells, BASE_ARM, "the package before")
+    before = record.get("base_package") if isinstance(record, dict) else None
+    commit = str(before.get("commit") or "") if isinstance(before, dict) else ""
+    counts = {verdict: sum(r.state == "ratio" and r.verdict == verdict for r in found.values())
+              for verdict in ("WIN", "TIE", "LOSS")}
+    bare = sum(r.state != "ratio" for r in found.values())
+    out = [f"perf-gate {BASE_PAIR}: {len(found)} row(s) of arm W over the package before "
+           f"({commit[:12] or 'the record names no commit of it'}): {counts['WIN']} win, {counts['TIE']} tie, "
+           f"{counts['LOSS']} loss, {bare} without a ratio; a report, which no table judges"]
+    for key in sorted(found, key=key_order):
+        reading = found[key]
+        out.append(f"  {BASE_PAIR} {key}: {reading.shown() if reading.state == 'ratio' else reading.why}")
+    return out
+
+
 def cmd_gate(args: argparse.Namespace) -> int:
     try:
         doc = json.loads(pathlib.Path(args.result).read_text(encoding="utf-8"))
@@ -3025,6 +3065,8 @@ def cmd_gate(args: argparse.Namespace) -> int:
         else:
             print(f"perf-gate W/X: NOT-MEASURED, {external.get('why')}", flush=True)
             outcomes.append("NOT-MEASURED")
+        for line in base_report(cells, doc.get("record")):
+            print(line, flush=True)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, Refused) as why:
         print(f"perf-gate: refused: {why}", file=sys.stderr, flush=True)
         return 2
@@ -3076,7 +3118,7 @@ def check_table(path: pathlib.Path) -> int:
 # -- a run on Windows ----------------------------------------------------------------------------------------
 
 #: What `windows-plan` writes and scripts/host-bench/windows/perf_matrix.ps1 reads.
-WINDOWS_PLAN_SCHEMA = "wz-pico-perf-windows-plan/7"
+WINDOWS_PLAN_SCHEMA = "wz-pico-perf-windows-plan/8"
 #: The platform of a run on Windows, by the width of the package it measures (pico_windows_package.ARCHES, the
 #: width the manifest's `target` names). A 32-bit program runs under the 64-bit system's 32-bit layer, which every
 #: kernel entry crosses as well, so each width's rows are filled and judged by its own runs.
@@ -3167,7 +3209,8 @@ def windows_plan(manifest: dict, statement: dict, table: dict, decl: dict,
             "reference_switches": wz_config.pico_reference(decl, enabled, pwp.ARCHES[arch][0])}
 
 
-def windows_udp_plan(manifest: dict, statement: dict, udp_manifest: dict, udp_statement: dict, table: dict) -> dict:
+def windows_udp_plan(manifest: dict, statement: dict, udp_manifest: dict, udp_statement: dict, table: dict,
+                     whose: str = "arm W") -> dict:
     """What arm W's udp cells run on Windows: the package of `udp_manifest` and `udp_statement`, which is arm W's
     build (`manifest`, `statement`) with the udp/ listener (UDP_LISTENER_FEATURE) and nothing else, as `wz-arm
     --arm Wudp --features udp-listen` builds it on Linux: the same target, standard library and build (the preset
@@ -3175,17 +3218,18 @@ def windows_udp_plan(manifest: dict, statement: dict, udp_manifest: dict, udp_st
     digest), and as cargo resolves them the features of arm W's build and the listener. Arm W's own package is
     its udp build when its build has the listener. Returns the udp build's features (`wz_udp_features`) and the
     cells the runner records as not applicable (`not_applicable`, by `arm/transport`); any other package is
-    refused (Refused)."""
+    refused (Refused). The package before is held to its own udp build by the same rule, `whose` naming it in
+    a refusal."""
     import wz_config
 
     for key in ("target", "stdlib", "preset", "profile"):
         if udp_manifest.get(key) != manifest.get(key):
-            raise Refused(f"the udp package's {key} is {udp_manifest.get(key)!r} and arm W's {manifest.get(key)!r}: "
-                          f"arm W's udp cells run on arm W's build with the udp/ listener")
+            raise Refused(f"the udp package's {key} is {udp_manifest.get(key)!r} and {whose}'s "
+                          f"{manifest.get(key)!r}: {whose}'s udp cells run on {whose}'s build with the udp/ listener")
     for key in ("engine", "digest"):
         if udp_statement.get(key) != statement.get(key):
-            raise Refused(f"the udp package's build statement states {key} {udp_statement.get(key)!r} and arm W's "
-                          f"{statement.get(key)!r}: arm W's udp build has arm W's engine, limits and policies")
+            raise Refused(f"the udp package's build statement states {key} {udp_statement.get(key)!r} and {whose}'s "
+                          f"{statement.get(key)!r}: {whose}'s udp build has {whose}'s engine, limits and policies")
     named = manifest.get("features") or []
     udp_named = udp_manifest.get("features")
     if not isinstance(udp_named, list) or not all(isinstance(f, str) for f in udp_named):
@@ -3196,13 +3240,53 @@ def windows_udp_plan(manifest: dict, statement: dict, udp_manifest: dict, udp_st
     except KeyError as error:
         raise Refused(f"the udp package names a feature this tree's wz-capi-pico does not have: {error}") from None
     if udp_enabled != wanted:
-        raise Refused(f"the udp package is not arm W's build with the udp/ listener alone (beyond it: "
+        raise Refused(f"the udp package is not {whose}'s build with the udp/ listener alone (beyond it: "
                       f"{', '.join(sorted(udp_enabled - wanted)) or 'none'}; short of it: "
                       f"{', '.join(sorted(wanted - udp_enabled)) or 'none'})")
     return {"wz_udp_features": sorted(udp_named),
             # The runner reads which cells to record as not applicable from here (Get-NotApplicable).
             "not_applicable": {f"{arm}/{transport}": why
                                for (arm, transport), why in not_applicable(udp_enabled).items()}}
+
+
+def windows_base_plan(manifest: dict, statement: dict, base_manifest: dict, base_statement: dict,
+                      table: dict) -> dict:
+    """What arm B is on Windows (BASE_ARM): the package of `base_manifest` and `base_statement`, the one before
+    the package measured (`manifest`, `statement`), which a step's run reads arm W against. It is arm W's build
+    of another commit and nothing else: the same target, standard library and build (the preset or the profile
+    its manifest states), the same engine, limits and policies (its statement's engine and digest) and, as cargo
+    resolves them, the same features, so the commit's code alone moves between the two arms and arm P, built from
+    arm W's features, is the reference of both. Its commit is another by design, so the tree's derivation inputs
+    (PLAN_INPUTS) are not held to it; the package measured itself, given as the one before, is the control, whose
+    rows read the host's own spread. Returns the features its manifest lists (`wz_base_features`); any other
+    package, and one that names no commit, is refused (Refused)."""
+    import wz_config
+
+    if not (base_manifest.get("built_from") or {}).get("commit"):
+        raise Refused("the package before names no commit it was built from")
+    for key in ("target", "stdlib", "preset", "profile"):
+        if base_manifest.get(key) != manifest.get(key):
+            raise Refused(f"the package before states {key} {base_manifest.get(key)!r} and arm W's "
+                          f"{manifest.get(key)!r}: arm B is arm W's build of another commit")
+    for key in ("engine", "digest"):
+        if base_statement.get(key) != statement.get(key):
+            raise Refused(f"the build statement of the package before states {key} {base_statement.get(key)!r} and "
+                          f"arm W's {statement.get(key)!r}: a limit or a policy moved with the commit, so the two "
+                          f"arms are not one build")
+    named = manifest.get("features") or []
+    base_named = base_manifest.get("features")
+    if not isinstance(base_named, list) or not base_named or not all(isinstance(f, str) for f in base_named):
+        raise Refused("the manifest of the package before lists no features of the build")
+    try:
+        wanted = wz_config.enabled_features(table, named)
+        base_enabled = wz_config.enabled_features(table, base_named)
+    except KeyError as error:
+        raise Refused(f"the package before names a feature this tree's wz-capi-pico does not have: {error}") from None
+    if base_enabled != wanted:
+        raise Refused(f"the package before is not arm W's build (beyond it: "
+                      f"{', '.join(sorted(base_enabled - wanted)) or 'none'}; short of it: "
+                      f"{', '.join(sorted(wanted - base_enabled)) or 'none'})")
+    return {"wz_base_features": sorted(base_named)}
 
 
 def plan_input_drift(commit: str) -> list[str]:
@@ -3221,9 +3305,11 @@ def plan_input_drift(commit: str) -> list[str]:
     return drift
 
 
-def cmd_windows_plan(package: pathlib.Path, udp_package: pathlib.Path, out: pathlib.Path) -> int:
+def cmd_windows_plan(package: pathlib.Path, udp_package: pathlib.Path, out: pathlib.Path,
+                     base: pathlib.Path | None = None, base_udp: pathlib.Path | None = None) -> int:
     """The plan of a run on Windows, from the package zip `package` and arm W's udp build `udp_package`
-    (`windows_udp_plan`), written to `out`."""
+    (`windows_udp_plan`), written to `out`; with `base` and `base_udp`, the package before and its udp build,
+    the plan carries arm B beside the two (`windows_base_plan`)."""
     import pico_windows_package as pwp
     import wz_config
 
@@ -3260,6 +3346,26 @@ def cmd_windows_plan(package: pathlib.Path, udp_package: pathlib.Path, out: path
         preset_digest = wz_config.resolved_statement(decl, "pico", kconf, {"kind": "presets", "inputs": []})["digest"]
         plan = windows_plan(manifest, statement, table, decl, preset_of, preset_digest)
         udp_plan = windows_udp_plan(manifest, statement, udp_manifest, udp_statement, table)
+        base_plan: dict = {"wz_base_features": None, "base_package": None, "base_udp_package": None}
+        if base is not None and base_udp is not None:
+            base_manifest, base_statement, base_name = opened(base)
+            base_udp_manifest, base_udp_statement, base_udp_name = opened(base_udp)
+            base_commit = (base_manifest.get("built_from") or {}).get("commit", "")
+            base_udp_commit = (base_udp_manifest.get("built_from") or {}).get("commit", "")
+            if base_udp_commit != base_commit:
+                raise Refused(f"the udp package before was built from {base_udp_commit[:12]} and the package before "
+                              f"from {base_commit[:12]}: arm B's two builds are of one commit")
+            base_plan = windows_base_plan(manifest, statement, base_manifest, base_statement, table)
+            windows_udp_plan(base_manifest, base_statement, base_udp_manifest, base_udp_statement, table, "arm B")
+            base_plan["base_package"] = {
+                "name": base_name, "zip": base.name, "sha256": sha256_of(base), "commit": base_commit,
+                "libraries": base_manifest.get("libraries"),
+                "statement_digest": base_manifest.get("statement_digest")}
+            base_plan["base_udp_package"] = {
+                "name": base_udp_name, "zip": base_udp.name, "sha256": sha256_of(base_udp),
+                "commit": base_udp_commit, "with": base_udp_manifest.get("with", []),
+                "libraries": base_udp_manifest.get("libraries"),
+                "statement_digest": base_udp_manifest.get("statement_digest")}
     except (OSError, ValueError, KeyError, zipfile.BadZipFile, pwp.Refusal, Refused, wz_config.PresetError) as why:
         print(f"perf-matrix: windows-plan refused: {why}", file=sys.stderr, flush=True)
         return 2
@@ -3281,9 +3387,11 @@ def cmd_windows_plan(package: pathlib.Path, udp_package: pathlib.Path, out: path
         "reference_pin": first_line(["git", "-C", str(ROOT / "vendor" / "zenoh-pico"), "rev-parse", "HEAD"]),
         **plan,
         **udp_plan,
+        **base_plan,
         # What the runner applies and records, stated once here so the two runners cannot drift apart.
         "metrics": METRICS,
-        "transports": list(TRANSPORTS), "workloads": list(WORKLOADS), "arms": ["P", "W"],
+        "transports": list(TRANSPORTS), "workloads": list(WORKLOADS),
+        "arms": plan_arms(base_plan["base_package"] is not None),
         "not_run": WINDOWS_NOT_RUN,
         "line_keys": {"ping": list(PING_KEYS), "pong": list(PONG_KEYS), "pub": list(PUB_KEYS),
                       "sub": list(SUB_KEYS), "sub_end": list(SUB_END_KEYS), "sub_mark": list(SUB_MARK_KEYS)},
@@ -3293,11 +3401,21 @@ def cmd_windows_plan(package: pathlib.Path, udp_package: pathlib.Path, out: path
         "no_drop": no_drop_rules(), "counts_schema": WINDOWS_COUNTS_SCHEMA,
     }
     out.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    before = (f", arm B {base_plan['base_package']['name']} ({base_plan['base_package']['commit'][:12]})"
+              if base_plan["base_package"] is not None else "")
     print(f"perf-matrix: the plan of a run on {plan['platform']}: arm W {name} on the {plan['wz_engine']} engine, "
           f"{plan['wz_stdlib']}, its udp cells on {udp_name}, arm P "
-          f"zenoh-pico {doc['reference_pin'][:12]} with {len(plan['reference_switches'])} switches set; {out}",
-          flush=True)
+          f"zenoh-pico {doc['reference_pin'][:12]} with {len(plan['reference_switches'])} switches set{before}; "
+          f"{out}", flush=True)
     return 0
+
+
+def plan_arms(with_base: bool) -> list[str]:
+    """The arms a run on Windows measures, in the order of its first repetition: the reference, arm W, and the
+    package before when the plan carries one (BASE_ARM). Each repetition starts one arm later than the one
+    before, so over as many repetitions as arms each runs in each place once; with two arms that is the
+    alternation of a run here (`cmd_run`)."""
+    return ["P", "W", *([BASE_ARM] if with_base else [])]
 
 
 # -- counting a run on Windows ---------------------------------------------------------------------------------
@@ -3949,6 +4067,15 @@ def cmd_selftest() -> int:
            and all(f"/D{WZ_PROBE_SWITCH}" in windows_arms[arm][0] for arm in ("W", "Wudp"))
            and f"/D{WZ_PROBE_SWITCH}" not in windows_arms["P"][0]
            and any("$cl + $arm.Defines" in line for line in windows))
+    windows_base = {arm: [line for line in windows if f"@{{ Arm = '{arm}';" in line] for arm in ("B", "Budp")}
+    expect("the Windows matrix builds the probes of the package before with the switch, each in a directory of "
+           "its own, holds what it built to the plan's digest and runs the arms the plan names",
+           all(len(found) == 1 and f"/D{WZ_PROBE_SWITCH}" in found[0] for found in windows_base.values())
+           and "$script:BaseBinDir" in windows_base["B"][0] and "$script:BaseUdpBinDir" in windows_base["Budp"][0]
+           and any("$arms = @($script:PlanDoc.arms)" in line for line in windows)
+           and any("$built -ne $script:PlanDoc.base_package.sha256" in line for line in windows)
+           and any("$script:PlanDoc.base_package 'the package before'" in line for line in windows)
+           and any("$script:PlanDoc.base_udp_package 'the udp package before'" in line for line in windows))
 
     expect("the Windows runner reads the plan this module writes and every rule of its search",
            any(f"'{WINDOWS_PLAN_SCHEMA}'" in line for line in windows)
@@ -4334,6 +4461,36 @@ def cmd_selftest() -> int:
     expect("a run whose probes ran under the tracer is refused, one that says it did not is judged",
            gate(run_cells, dict(no_x, text_trace=True), locked, without=True) == 2
            and gate(run_cells, dict(no_x, text_trace=False), locked, without=True) == 0)
+    # The package before: arm B's rows are read as a judged pair's are and reported, and move no outcome.
+    behind = [dict(c, arm=BASE_ARM, figures=dict(c["figures"], msgs_per_s=c["figures"]["msgs_per_s"] * 4))
+              for c in run_cells if c["arm"] == "W"]
+    ahead = [dict(c, arm=BASE_ARM, figures=dict(c["figures"], msgs_per_s=c["figures"]["msgs_per_s"] / 4))
+             for c in run_cells if c["arm"] == "W"]
+    rate_row = row_key("tcp", False, "thr", 8, "msgs_per_s")
+    step_back = base_report(run_cells + behind, {"base_package": {"commit": "c" * 40}})
+    step_on = base_report(run_cells + ahead, {})
+    expect("a run that carries the package before reports every row of W over B with its verdict",
+           len(step_back) == 1 + len(GATED["thr"]) and step_back[0].startswith(f"perf-gate {BASE_PAIR}: ")
+           and "c" * 12 in step_back[0] and "c" * 13 not in step_back[0]
+           and any(line.startswith(f"  {BASE_PAIR} {rate_row}: LOSS, cost ratio ") for line in step_back)
+           and any(line.startswith(f"  {BASE_PAIR} {rate_row}: WIN, cost ratio ") for line in step_on)
+           and "names no commit" in step_on[0])
+    expect("a run without the package before reports nothing of it", base_report(run_cells, {}) == [])
+    expect("a base that lost every repetition is said in the report's own words, and two of three repetitions "
+           "give no interval",
+           any("the package before lost every repetition (r1: gone)" in line for line in base_report(
+               run_cells + [dict(c, status="lost", why="gone", figures={}) for c in behind], {}))
+           and any("of the package before gave" in line for line in base_report(run_cells + behind[:2], {})))
+    expect("W over B moves no outcome: a step back passes a gate whose W/P rows hold, and a step on does not "
+           "pass one whose rows do not",
+           gate(run_cells + behind, no_x, locked, without=True) == 0
+           and gate(run_cells + ahead, no_x, {k: v for k, v in locked.items() if k != keys[0]}, without=True) == 1)
+    summed = summarize(run_cells + behind)
+    expect("a summary carries W over B beside W over P when the run has arm B, and not otherwise",
+           len(summed) == 1 and abs(summed[0]["w_over_b"]["msgs_per_s"] - 0.25) < 1e-9
+           and "w_over_b" not in summarize(run_cells)[0]
+           and any(" B " in line and " W/B " in line for line in report_lines(summed))
+           and not any(" W/B " in line for line in report_lines(summarize(run_cells))))
     # The engine: a run states the one arm W was built on and a table the one its rows were filled from, and
     # a run is judged only against rows of its own engine.
     expect("a run of the engine its table was filled from is judged",
@@ -4520,6 +4677,51 @@ def cmd_selftest() -> int:
            and udp_refused(udp_manifest, dict(package_statement, digest="sha256:" + "2" * 64))
            and udp_refused(udp_manifest, {"engine": "tokio", "digest": digest})
            and udp_refused(dict(udp_manifest, features=["os-host", "app-transport", "gone"])))
+
+    # The package before: arm W's build of another commit, and nothing else.
+    measured = dict(package_manifest, built_from={"commit": "a" * 40})
+    before = dict(package_manifest, built_from={"commit": "b" * 40})
+    expect("the package before is planned as arm B when it is arm W's build of another commit, or of its own "
+           "(the control)",
+           windows_base_plan(measured, package_statement, before, package_statement, feature_table)
+           == {"wz_base_features": ["app-transport", "os-host"]}
+           and windows_base_plan(measured, package_statement, measured, package_statement, feature_table)
+           == {"wz_base_features": ["app-transport", "os-host"]}
+           and plan_arms(True) == ["P", "W", BASE_ARM] and plan_arms(False) == ["P", "W"])
+
+    def base_refused(base, base_statement=package_statement):
+        try:
+            windows_base_plan(measured, package_statement, base, base_statement, feature_table)
+        except Refused:
+            return True
+        return False
+
+    expect("a package before that is another build than arm W's, or names no commit, is refused",
+           base_refused(package_manifest)
+           and base_refused(dict(before, built_from={}))
+           and base_refused(dict(before, target="i686-pc-windows-msvc"))
+           and base_refused(dict(before, stdlib="std"))
+           and base_refused(dict(before, preset=None, profile="p"))
+           and base_refused(dict(before, features=["os-host", "app-transport", "peer-ext"]))
+           and base_refused(dict(before, features=["os-host"]))
+           and base_refused(dict(before, features=[]))
+           and base_refused(dict(before, features=["os-host", "app-transport", "gone"]))
+           and base_refused(before, dict(package_statement, digest="sha256:" + "2" * 64))
+           and base_refused(before, {"engine": "tokio", "digest": digest}))
+
+    def base_udp_refusal(udp):
+        try:
+            windows_udp_plan(before, package_statement, udp, package_statement, feature_table, "arm B")
+        except Refused as why:
+            return str(why)
+        return ""
+
+    expect("the package before is held to its own udp build as arm W is, and a refusal names arm B",
+           base_udp_refusal(dict(udp_manifest, built_from={"commit": "b" * 40})) == ""
+           and "arm B's build with the udp/ listener alone" in base_udp_refusal(before)
+           and "arm B's udp cells run on arm B's build" in base_udp_refusal(
+               dict(udp_manifest, target="i686-pc-windows-msvc")))
+
     def plan_refused(manifest, statement, preset_of=package_preset):
         try:
             windows_plan(manifest, statement, feature_table, switch_rows, preset_of, digest)
@@ -4642,8 +4844,8 @@ def main(argv: list[str]) -> int:
         return cmd_gate(gate.parse_args(argv[2:]))
     if len(argv) in (3, 4) and argv[1] == "external-record":
         return cmd_external_record(pathlib.Path(argv[2]), argv[3] if len(argv) == 4 else "")
-    if len(argv) == 5 and argv[1] == "windows-plan":
-        return cmd_windows_plan(pathlib.Path(argv[2]), pathlib.Path(argv[3]), pathlib.Path(argv[4]))
+    if len(argv) in (5, 7) and argv[1] == "windows-plan":
+        return cmd_windows_plan(*(pathlib.Path(word) for word in argv[2:]))
     if len(argv) == 3 and argv[1] == "windows-counts":
         return cmd_windows_counts(pathlib.Path(argv[2]))
     if len(argv) == 3 and argv[1] == "pico-sys-include":

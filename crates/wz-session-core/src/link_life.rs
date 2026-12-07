@@ -1564,6 +1564,7 @@ mod state_look_tests {
         type FilterPresence = Absent;
         type GetPresence = Absent;
         type GetLegs = crate::get_legs::OwedLegs<0, 0>;
+        type Published<Row> = crate::session_tables::Unpublished;
     }
 
     type Tables = SessionTables<NoCallbacks, Profile>;

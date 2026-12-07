@@ -550,7 +550,7 @@ warm-up, window, round trips and timeout, the validity rule and its second pass,
 (`wz-pico-perf/1`) and the gate's rule. The plan carries the figures, the reasons a cell is not applicable and
 the rules of a cell from `perf_matrix.py` itself, so the runner states none of its own, the search of a
 reference that loses on a stream among them (`no_drop`: the arms, the offered and overrun shares, the
-resolution, the floor and the most runs). The plan is of schema `wz-pico-perf-windows-plan/7` and the runner
+resolution, the floor and the most runs). The plan is of schema `wz-pico-perf-windows-plan/8` and the runner
 reads no other, so a plan and the runner it is handed are of one tree. A paced publisher sleeps on a
 high-resolution waitable timer; a host without one refuses `-r`.
 
@@ -641,6 +641,35 @@ logs and `reference.json` are in `C:\wzperf\work`. Fetch the run and judge it:
 ```sh
 ssh pc3-win "dir /b C:\wzperf\work\runs"
 scp -r pc3-win:C:/wzperf/work/runs/<run> pc3-win:C:/wzperf/run.log "$out/"
+python3 scripts/host-bench/perf_matrix.py --gate "$out/<run>/perf.json" --without-external
+```
+
+**The package before (arm B).** A change is read against the package it follows, not against the table: the
+table's rows are W over P, and two runs of two packages on two days differ by the host as much as by the change.
+So `windows-plan` takes two more packages, the one before the package measured and its udp build, and the run
+measures it as a third arm, B, in the same repetitions. `windows-plan` holds it to arm W's build
+(`windows_base_plan`): the same target, standard library, preset or profile and features, and the same engine and
+digest in its build statement, so the commit's code alone moves between the two arms and arm P, built from arm W's
+features, is the reference of both; a package that differs in any of them is refused, and so is a udp package before
+that is not the package before with the listener alone. Its commit is another by design, so the tree's derivation
+inputs are held to arm W's package only: the plan is made in a checkout of arm W's commit. The runner takes the
+two zips as `-BasePackage` and `-BaseUdpPackage`, each held to the plan's digest, compiles the same
+`perf_probe.c` against the headers of each (`perf_probe_B`, `perf_probe_Budp`) and keeps each beside its own DLL
+(`bin\base`, `bin\base\udp`), since the DLLs have arm W's names. Each repetition starts one arm later than the
+one before (P W B, W B P, B P W), so over three repetitions each arm runs in each place once; with two arms that
+is the alternation of section 4.
+
+The reading carries arm B's cells, `record.base_package` (the zip's name, digest and commit) and, in its summary
+and `report.txt`, B's medians and W over B beside W over P. `--gate` judges W over P as it does any run, and
+then prints every row of W over B, udp's among them, read by the same rule (the cost ratio, its interval, WIN, TIE
+or LOSS) under a line that counts them (`base_report`). That is a report: no table holds a row of W over B, and
+the gate's exit status is the judged pairs' alone. The package measured given again as the package before is the
+control: its rows read the host's own spread, and a step's rows are read beside it.
+
+```sh
+python3 scripts/host-bench/perf_matrix.py windows-plan "$zip" "$udp_zip" "$out/plan.json" "$base_zip" "$base_udp_zip"
+scp "$out/plan.json" "$base_zip" "$base_udp_zip" pc3-win:C:/wzperf/
+ssh pc3-win "powershell -NoProfile -ExecutionPolicy Bypass -File C:\wzperf\perf_matrix.ps1 -Mode all -Plan C:\wzperf\plan.json -PicoSource C:\wzperf\zenoh-pico.zip -Package C:\wzperf\<the zip's name> -UdpPackage C:\wzperf\<the udp zip's name> -BasePackage C:\wzperf\<the zip before's name> -BaseUdpPackage C:\wzperf\<the udp zip before's name> -Probe C:\wzperf\perf_probe.c -Work C:\wzperf\work -ClientCpus <...> -ServerCpus <...> -Reps 6 -Transports tcp -Batching off -Workloads rtt -Sizes 8 > C:\wzperf\run.log 2>&1"
 python3 scripts/host-bench/perf_matrix.py --gate "$out/<run>/perf.json" --without-external
 ```
 
