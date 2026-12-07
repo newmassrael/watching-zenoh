@@ -395,7 +395,7 @@ impl<'a, P: Storage> OwnSpace<'a, P> {
         match self.0 {
             OwnSpaceRepr::Handle(_) => None,
             OwnSpaceRepr::Table(table) => {
-                crate::session_tables::keyexpr_row_by_id::<P>(table, id).map(|(_, row)| row.key())
+                crate::session_tables::keyexpr_row_by_id(table, id).map(|(_, row)| row.key())
             }
         }
     }
