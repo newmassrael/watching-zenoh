@@ -12,6 +12,10 @@
 
 use std::sync::Mutex;
 
+// The kernel buffers of this process's own sockets, found by their port.
+#[cfg(target_os = "linux")]
+pub mod socket_buffers;
+
 /// Ports this process has already handed out. See [`free_port`].
 static HANDED_OUT_PORTS: Mutex<Vec<u16>> = Mutex::new(Vec::new());
 

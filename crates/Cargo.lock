@@ -5032,7 +5032,6 @@ dependencies = [
  "flume",
  "futures",
  "json5",
- "libc",
  "phf",
  "rcgen",
  "serde",

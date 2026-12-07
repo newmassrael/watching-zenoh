@@ -1769,84 +1769,6 @@ mod tests {
         assert!(refused.to_string().contains(NOT_ACTED_ON), "{refused}");
     }
 
-    /// What the kernel reports of a fresh socket's `option` (`SO_SNDBUF`, `SO_RCVBUF`) once it
-    /// is set to `bytes`: the size a socket asked for `bytes` holds on this host.
-    #[cfg(target_os = "linux")]
-    fn kernels_buffer(option: libc::c_int, bytes: libc::c_int) -> libc::c_int {
-        use std::os::fd::AsRawFd;
-
-        let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a probe socket");
-        let fd = probe.as_raw_fd();
-        // SAFETY: `bytes` is a live `c_int` and the length passed is its size.
-        let rc = unsafe {
-            libc::setsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                option,
-                (&bytes as *const libc::c_int).cast(),
-                core::mem::size_of::<libc::c_int>() as libc::socklen_t,
-            )
-        };
-        assert_eq!(rc, 0, "the probe's buffer is set");
-        socket_option(fd, option).expect("the probe's buffer is read")
-    }
-
-    /// The kernel's `option` of `fd`, or `None` where `fd` is no socket.
-    #[cfg(target_os = "linux")]
-    fn socket_option(fd: libc::c_int, option: libc::c_int) -> Option<libc::c_int> {
-        let mut value: libc::c_int = 0;
-        let mut len = core::mem::size_of::<libc::c_int>() as libc::socklen_t;
-        // SAFETY: `value` and `len` are live and writable, and `len` is `value`'s size.
-        let rc = unsafe {
-            libc::getsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                option,
-                (&mut value as *mut libc::c_int).cast(),
-                &mut len,
-            )
-        };
-        (rc == 0).then_some(value)
-    }
-
-    /// The descriptor of this process's socket that listens on `port` of the loopback, found among
-    /// those `/proc/self/fd` lists within five seconds, as a listener is bound behind the open.
-    #[cfg(target_os = "linux")]
-    fn listening_on(port: u16) -> libc::c_int {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            let found = std::fs::read_dir("/proc/self/fd")
-                .expect("the process's descriptors")
-                .filter_map(|entry| {
-                    entry
-                        .ok()?
-                        .file_name()
-                        .to_str()?
-                        .parse::<libc::c_int>()
-                        .ok()
-                })
-                .find(|&fd| {
-                    // SAFETY: an all-zero `sockaddr_in` is a valid value of the plain C struct.
-                    let mut at: libc::sockaddr_in = unsafe { core::mem::zeroed() };
-                    let mut len = core::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
-                    // SAFETY: `at` and `len` are live and writable, and `len` is `at`'s size; a
-                    // descriptor that is no IPv4 socket answers an error or another family.
-                    let named = unsafe {
-                        libc::getsockname(fd, (&mut at as *mut libc::sockaddr_in).cast(), &mut len)
-                    } == 0;
-                    named
-                        && libc::c_int::from(at.sin_family) == libc::AF_INET
-                        && u16::from_be(at.sin_port) == port
-                        && socket_option(fd, libc::SO_ACCEPTCONN) == Some(1)
-                });
-            if let Some(fd) = found {
-                return fd;
-            }
-            assert!(Instant::now() < deadline, "nothing listens on port {port}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
     /// A listener's socket is given the buffers the document states for `tcp/` links, and an
     /// endpoint's own `#config` is laid over them key by key, each read back from the kernel
     /// against a socket set to the same size directly; a peer that states none keeps the kernel's
@@ -1855,6 +1777,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_listeners_socket_takes_the_documents_buffers_under_its_endpoints() {
+        use wz_runtime_tokio_test_support::socket_buffers::{asked, of_listener};
+
         let listened = |endpoint: &str, document: &[(&str, &str)]| {
             let port = free_port();
             let mut config = peer(&format!(r#""tcp/127.0.0.1:{port}{endpoint}""#), "");
@@ -1862,29 +1786,24 @@ mod tests {
                 config.insert_json5(key, value).expect("a key zenoh reads");
             }
             let session = crate::open(config).wait().expect("the peer opens");
-            let fd = listening_on(port);
-            let sizes = (
-                socket_option(fd, libc::SO_SNDBUF).expect("a send buffer"),
-                socket_option(fd, libc::SO_RCVBUF).expect("a receive buffer"),
-            );
+            let buffers = of_listener(port);
             drop(session);
-            sizes
+            buffers
         };
-        let (send, receive) = (
-            kernels_buffer(libc::SO_SNDBUF, 8192),
-            kernels_buffer(libc::SO_RCVBUF, 16384),
+        let stated = asked(8192, 16384);
+        assert_ne!(
+            listened("", &[]).receive,
+            stated.receive,
+            "CONTROL: the kernel's own buffer differs"
         );
-        let own = listened("", &[]);
-        assert_ne!(own.1, receive, "CONTROL: the kernel's own buffer differs");
         const DOCUMENT: &[(&str, &str)] = &[
             ("transport/link/tcp/so_sndbuf", "8192"),
             ("transport/link/tcp/so_rcvbuf", "16384"),
         ];
-        assert_eq!(listened("", DOCUMENT), (send, receive));
-        let endpoints = kernels_buffer(libc::SO_RCVBUF, 32768);
+        assert_eq!(listened("", DOCUMENT), stated);
         assert_eq!(
             listened("#so_rcvbuf=32768", DOCUMENT),
-            (send, endpoints),
+            asked(8192, 32768),
             "the endpoint's own over the document's"
         );
     }

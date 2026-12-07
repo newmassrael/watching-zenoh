@@ -3588,6 +3588,55 @@ mod tests {
         }
     }
 
+    /// A peer's listener socket is given the buffers the config states for `tcp/` links, and an
+    /// endpoint's own `#config` is laid over them key by key, each read back from the kernel
+    /// against a socket asked for the same sizes; a peer that states none keeps the kernel's own
+    /// (the CONTROL). Turned red by the host's dial made without the plan's layer (`tcp_dial`
+    /// handed `StreamBuffers::NONE` in `open_planned`).
+    #[cfg(all(feature = "peer", target_os = "linux"))]
+    #[test]
+    fn a_peers_listener_takes_the_configs_buffers_under_its_endpoints() {
+        use wz_host_test_support::socket_buffers::{asked, of_listener};
+
+        let listened = |endpoint: &str, stated: &[(&str, String)]| {
+            let port = wz_host_test_support::free_port();
+            let mut entries = vec![
+                ("mode", "\"peer\"".to_owned()),
+                (
+                    "listen/endpoints",
+                    format!("[\"tcp/127.0.0.1:{port}{endpoint}\"]"),
+                ),
+            ];
+            entries.extend(stated.iter().cloned());
+            // SAFETY: the session is a local of the test's, dropped by move.
+            unsafe {
+                let (code, mut peer) = open_stating(&entries);
+                assert_eq!(code, Z_OK, "the peer listens");
+                let buffers = of_listener(port);
+                z_session_drop(
+                    (&mut peer as *mut z_owned_session_t).cast::<crate::abi::z_moved_session_t>(),
+                );
+                buffers
+            }
+        };
+        let stated = asked(8192, 16384);
+        assert_ne!(
+            listened("", &[]).receive,
+            stated.receive,
+            "CONTROL: the kernel's own buffer differs"
+        );
+        let config = [
+            ("transport/link/tcp/so_sndbuf", "8192".to_owned()),
+            ("transport/link/tcp/so_rcvbuf", "16384".to_owned()),
+        ];
+        assert_eq!(listened("", &config), stated);
+        assert_eq!(
+            listened("#so_rcvbuf=32768", &config),
+            asked(8192, 32768),
+            "the endpoint's own over the config's"
+        );
+    }
+
     /// A socket path of this test process alone, short enough for every row's locator.
     #[cfg(unix)]
     fn unix_socket_path(tag: &str) -> String {

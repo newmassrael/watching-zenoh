@@ -400,8 +400,6 @@ wz-driver-tokio = { path = "../wz-driver-tokio", optional = true }
 
 # The tests of the cancellation token run on a runtime of several threads.
 [dev-dependencies]
-# The kernel's sizes of a session's own sockets, which the cooperative engine's tests read back.
-libc = "0.2"
 # The certificates the cooperative engine's `tls/` and `quic/` tests issue for the loopback.
 rcgen = "0.13"
 tokio ={ version = "1.47.1", default-features = false, features = ["macros", "rt-multi-thread", "sync", "time"] }
