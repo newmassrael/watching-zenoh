@@ -73,6 +73,14 @@ engine-coop = [
     "wz-capi-coop/driven-reader",
     "dep:wz-driver-tokio",
     "wz-capi-coop/listen",
+    # A listen locator the open does not require is listened on again behind the open, and a peer
+    # left with nothing to open starts alone, as zenoh's open does, under the session's policy of
+    # the same name, which zenoh's preset turns on.
+    "wz-capi-coop/listen-in-background",
+    # What a remote peer adds grows on the allocator, as upstream's does: a message rejoins up to
+    # the session's `transport/link/rx/max_message_size` (upstream's 1 GiB by default), where the
+    # zenoh-pico preset's bound of the build (`PICO_FRAG_MAX_BYTES`) is not this preset's.
+    "wz-capi-coop/grow-with-peers",
     # The read task as a team whose threads past the first own the faces, so the callbacks of two
     # faces run at once, as upstream runs each link's receive task on the workers of its receive
     # runtime (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`).
