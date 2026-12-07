@@ -871,9 +871,10 @@ fn stating_dialler(sim: &Sim, listener: &HandedSession, endpoint: &str) -> Hande
 /// publish under it (`CoopEngine::atomic_on_faces`, `CoopEngine::retry_on_faces`: the publish
 /// tries the face's place), and only a build the locks are withheld from
 /// (`WZ_COOP_VALUE_LOCKS=off`) sends it under the session's one lock
-/// (`CoopEngine::atomic_on_links`, `CoopEngine::retry_on_links`). Turned red by joins that
-/// choose the one-lock form again, by a stated publish sent past the face's place, or by one a
-/// face of two links drops or sends twice.
+/// (`CoopEngine::atomic_on_links`, `CoopEngine::retry_on_links`). The CONTROL is a plain
+/// publish on the same face, heard once. Turned red by joins that choose the one-lock form again,
+/// by a stated publish sent past the face's place, or by one a face of two links drops or sends
+/// twice.
 #[cfg(all(wz_atomic_tx, feature = "admission-retry"))]
 #[test]
 fn a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks() {
@@ -922,6 +923,15 @@ fn a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks() {
         sim.turns_to_rest();
         hold(&listener, &client, (1, 1));
         put_until_heard(&sim, &client, "lab/rig", &heard, b"declared");
+        let plain = client.publish_on_wire_all("lab/rig", &WireKey::literal(), b"plain", &remote());
+        assert!(plain.is_ok(), "CONTROL: a plain publish: {plain:?}");
+        sim.turns_until("the plain publish to be heard", || {
+            heard
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, got)| got.as_slice() == b"plain")
+        });
         for (options, payload) in &stated {
             #[cfg(wz_face_places)]
             let tried = client.takes.place_tries.load(Ordering::Relaxed);
@@ -945,14 +955,23 @@ fn a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks() {
         }
         sim.turns_to_rest();
         hold(&listener, &client, (1, 1));
-        for (_, payload) in &stated {
-            let times = heard
+        let times = |payload: &[u8]| {
+            heard
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|(_, got)| got.as_slice() == *payload)
-                .count();
-            assert_eq!(times, 1, "the peer heard each stated publish once");
-        }
+                .filter(|(_, got)| got.as_slice() == payload)
+                .count()
+        };
+        assert_eq!(
+            [
+                b"plain".as_slice(),
+                b"all-or-none".as_slice(),
+                b"retried".as_slice(),
+            ]
+            .map(times),
+            [1, 1, 1],
+            "the peer heard each publish once, the plain one (the CONTROL) and each stated one"
+        );
     });
 }
