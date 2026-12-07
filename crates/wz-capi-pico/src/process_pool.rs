@@ -837,8 +837,11 @@ impl Pools {
     /// while the pools live, and their `origin` says where they came from.
     unsafe fn lay(&mut self, plan: &Plan) {
         // SAFETY: the caller's: the plan's bytes from `base` are the pools' alone.
-        self.table =
-            unsafe { ChunkTable::over(self.base, &plan.classes()) }.unwrap_or(ChunkTable::none());
+        let laid = unsafe { self.table.lay(self.base, &plan.classes()) };
+        debug_assert!(
+            laid || plan.bytes().is_err(),
+            "a checked plan is always laid"
+        );
     }
 
     /// Lay `plan` out over the memory at `base`, every slot free and none of them written.
@@ -864,10 +867,7 @@ impl Pools {
             "an object is taken from the pool of its own kind, whose slots hold it"
         );
         let size = self.table.size(pool);
-        let slot = self
-            .table
-            .take_in(pool)
-            .and_then(|slot| self.table.place(slot));
+        let slot = self.table.take_place(pool);
         self.counted(Some(pool), size, slot)
     }
 
@@ -886,7 +886,7 @@ impl Pools {
                 continue;
             }
             home = home.or(Some((at, size)));
-            if let Some(block) = self.table.take_in(at).and_then(|id| self.table.place(id)) {
+            if let Some(block) = self.table.take_place(at) {
                 taken = Some((at, block, size));
                 break;
             }
@@ -968,16 +968,13 @@ impl Pools {
             return false;
         }
         // A place in the pools is a slot's start, handed out: the table takes nothing else back.
-        let given = self
-            .table
-            .id_of(place)
-            .and_then(|slot| Some((self.table.class_of(slot)?, self.table.give(slot))));
+        let given = self.table.give_place(place);
         debug_assert!(
-            given.is_some_and(|(_, given)| given),
+            given.is_some(),
             "a place given back is the start of a slot handed out"
         );
         #[cfg(any(test, feature = "object-pool"))]
-        if let Some((kind, true)) = given {
+        if let Some(kind) = given {
             let size = self.table.size(kind);
             let by_pool = self.by_pool.get_mut(kind);
             let by_class = self.counts.get_mut(count_of(size));
