@@ -285,10 +285,19 @@ impl MatchSubject<'_> {
     /// that sends to its own session too is matched by that session's entities whatever their
     /// origin (same file, `fn matching_status_local(`), which a filter, counting what a write
     /// delivers, leaves out where it hears the peers alone: the engine is asked by key and
-    /// locality instead.
+    /// locality instead. So is a querier's where the session counts a peer's queryable only when
+    /// it includes the querier's key (`querier-matching-includes`), since a filter counts every
+    /// queryable whose key meets it.
     #[cfg(feature = "os-host")]
     fn answering_filter(&self) -> Option<wz_capi_port::FilterId> {
-        self.filter.filter(|_| !self.locality.allows_local())
+        let counts_as_filter = match self.plane {
+            wz_capi_port::FilterPlane::Subscribers => true,
+            wz_capi_port::FilterPlane::Queryables { .. } => {
+                !self.engine.counts_querier_matches_by_inclusion()
+            }
+        };
+        self.filter
+            .filter(|_| counts_as_filter && !self.locality.allows_local())
     }
 
     /// Whether anything the subject counts matches now, read fresh.
