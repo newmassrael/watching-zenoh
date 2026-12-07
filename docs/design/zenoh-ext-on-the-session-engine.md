@@ -145,8 +145,12 @@ Not carried by this lane:
 
 | upstream item | where upstream has it | state |
 |---|---|---|
-| the group | `zenoh-ext/src/group.rs:174` | row 22 of section 3.8 |
-| what upstream deprecates for the advanced entities: the publication cache, the querying and fetching subscribers, `SessionExt` | `zenoh-ext/src/publication_cache.rs:35`, `zenoh-ext/src/subscriber_ext.rs:52`, `zenoh-ext/src/session_ext.rs:44` | not carried: upstream points its users at the advanced entities |
+| the group | `zenoh-ext/src/group.rs:174` | row 22 of section 3.8; 51 lines of upstream's `unstable` surface |
+| what upstream deprecates for the advanced entities: the publication cache, the querying and fetching subscribers, `SessionExt` | `zenoh-ext/src/publication_cache.rs:35`, `zenoh-ext/src/subscriber_ext.rs:52`, `zenoh-ext/src/session_ext.rs:44` | not carried: upstream points its users at the advanced entities; 62 lines of upstream's `unstable` surface |
+
+The two rows are the whole of the crate's ratchet in `scripts/lib/rust_api_surface.py` (113 lines of
+the `unstable` arm, none of the `default` one): every other line of upstream's surface is the
+crate's, and the crate has no line upstream has not.
 
 ### 5.1 The publisher
 
