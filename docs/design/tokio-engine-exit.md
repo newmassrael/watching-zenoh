@@ -430,7 +430,7 @@ What the cooperative run refuses by its flag, each a debt of T9 until the run ca
 |---|---|
 | `--declare-id`, `--batch` | the id of a declaration and a batch of puts, doors of the tokio session that the zenoh API has no counterpart of |
 | `--link-config`, `--stats-filters`, and wz's policies and runtime limits (a `zext` member) | tuning the configuration the run writes has no key for yet |
-| `--scout` with `--reconnect`, `--scout-listen`, `--gateway-south` | discovery and region options of the tokio run |
+| `--scout` with `--reconnect`, `--gateway-south` | discovery and region options of the tokio run |
 | `--group-join`, `--aggregation-subscribers`/`--aggregation-publishers` | the group and the aggregation of the tokio session |
 | `--on-remote-subscriber-log`, `--on-remote-queryable-log`, `--on-remote-liveliness-log` | observers of a remote declaration, which the run does not install yet |
 
@@ -1138,6 +1138,7 @@ which another lane takes in parallel (`scripts/lib/doc_rows.py`).
 | 24 | the `ws`, `serial` and `unixpipe` links | the host links carry `tcp` and, with `transport_udp`, `udp` (`api::session::coop_engine`, `mod host`) | af70 | the seam row 2 opens for TLS and QUIC |
 | 25 | a multicast group session, and zenoh-ext's group | refused at the open | a6f3 | |
 | log-sink | the library's own log handed to a sink the program sets (`zext_log_set_callback`, `zext_log_set_level`) | not carried: the capability's ABIs are the core's and the pico ABI's (`deploy/wz-config.toml`), `wz-capi-core` carries its name alone, and `wz-capi-c` has no feature of it | a99e | not carried, by the coordinator's decision of 2026-12-07: the release DLL runs on the cooperative engine alone and the tokio engine is leaving; `the_tokio_engine_build_advertises_no_log_sink` (`crates/wz-capi-c/src/abi.rs`) |
+| client-lookup | a client that states no endpoint and scouts opens to the first node that answers, as upstream's `connect_first` does (`zenoh/src/net/runtime/orchestrator.rs` @ `if self.connect(&hello.zid, &hello.locators).await {`); a wz key, off by default, has the client look again once it loses that node, where upstream's does not | the session opens and dials nothing (`wz_capi_coop::scout::scouted` starts no scouting for a client); `wz-capi-c` holds a lookup of its own (`session/coop_engine.rs`, `mod lookup`) | ae8b | |
 
 A callback that waits inside the cooperative arm is not a row of this table: it is section 1.3,
 row 3 (the per-face drive, carried by the bounded callback pool of section 6, decision 4), one
@@ -1430,7 +1431,8 @@ uses. Every other row starts now.
 | demo-run-entities | `--declare-token`, `--liveliness-subscribe`, `--liveliness-get`, `--query-attachment`, `--matching-log`, `--matching-poll`, `--querier-matching-log` declared on the zenoh API; `--declare-id` and `--batch`, which name tokio session doors the API has no counterpart of, stay refused with that reason | done: the token, the liveliness subscribers and get, the matching of the publisher and the queriers and the query's attachment declared on the zenoh API; `--declare-id` and `--batch` stay refused | no |
 | demo-run-admin | `--config-queryable` as the document's `adminspace` | done: `--config-queryable` enables `adminspace` under the permits `--no-admin-read` and `--config-write-permit` state, `--metadata` as `metadata` (`admin_members`); on the cooperative engine the listening run hosts it too, so neither `main` nor the `--config` expansion withholds it there (`single_session_admin_refusal`) | no |
 | demo-run-observers | `--on-remote-subscriber-log`, `--on-remote-queryable-log`, `--on-remote-liveliness-log` over the API's matching and liveliness entities | a design of what upstream's API offers for each | no |
-| demo-run-discovery | `--scout` with `--reconnect`, `--scout-listen` (`scouting/multicast`); `--gateway-south` | 3.8 row 7; the region partition has no cooperative design yet | no |
+| demo-run-discovery | `--scout`, alone and with `--reconnect`, stated as the configuration's `scouting/multicast` and `scouting/timeout`, in place of the tokio scouting that finds its locator today (`resolve_scouted_locator`); `--scout-listen` (`scouting/multicast/listen`) | 3.8 row client-lookup; `--scout-listen` landed: a client states the socket it answers on (`scouting_members`) | no |
+| demo-run-gateway-south | `--gateway-south` on the cooperative run | the region partition has no cooperative design yet | no |
 | demo-run-group | `--group-join`, `--aggregation-subscribers`/`--aggregation-publishers`, and the sessions mode's `group_member`, `group_view`, group transport and `access` | 3.8 row 25, the multicast group lane's | no |
 | demo-sessions-schemes | the sessions mode reads the schemes the zenoh crate's links carry (`tls`, `quic`, `unixsock-stream`, `vsock` beside `tcp` and `udp`) off `zenoh::FEATURES` (`sessions.rs`, `coop_schemes`) | done: `coop_schemes` reads every link the zenoh crate carries off `zenoh::FEATURES`, `tls`, `quic`, `ws`, `serial`, `unixpipe`, `unixsock-stream` and `vsock` beside `tcp` and `udp`, and the demo's link keys turn them on | no |
 | demo-legs-coop | the demo's E-layer legs of the single-session run and of `--sessions` in a `--coop-engine` form, the condition that deletes each tokio run | the rows above that a leg's flags need | no |

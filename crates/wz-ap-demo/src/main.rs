@@ -2973,7 +2973,7 @@ fn demo_main() -> ExitCode {
                     retry: connect_retry,
                     timeout: connect_timeout,
                 },
-                scout_listen: scout_listen_requested,
+                scout_listen: scout_listen_requested.then(|| scout_socket.clone()),
                 admin: admin_host,
             })
             .await;

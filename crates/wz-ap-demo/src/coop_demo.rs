@@ -30,7 +30,7 @@ use crate::args::AdvancedPublishSpec;
 use crate::args::{
     DeclareEmitSpec, LivelinessGetSpec, NodeTimestamping, PublisherSpec, PushOperation,
     QueryEmitSpec, QueryRoleSpec, QueryableReply, QueryableSpec, RemoteLogSpec, ReplyConsumerSpec,
-    Role, SessionAdminSpec, TransportTuning,
+    Role, ScoutSocketArgs, SessionAdminSpec, TransportTuning,
 };
 
 /// The Puts or Deletes a one-shot publisher sends, as the tokio run's burst does.
@@ -83,7 +83,9 @@ pub(crate) struct CoopRun {
     pub(crate) tuning: TransportTuning,
     pub(crate) timestamping: NodeTimestamping,
     pub(crate) connect: ConnectPhase,
-    pub(crate) scout_listen: bool,
+    /// The socket a client that answers Scouts (`--scout-listen`) answers on; `None` for one
+    /// that answers none.
+    pub(crate) scout_listen: Option<ScoutSocketArgs>,
     pub(crate) admin: Option<SessionAdminSpec>,
 }
 
@@ -123,7 +125,6 @@ impl CoopRun {
             !tuning_is_carried(&self.tuning),
             "--link-config, --stats-filters, and wz's policies and runtime limits",
         );
-        refuse(self.scout_listen, "--scout-listen");
         refused
     }
 }
@@ -538,22 +539,26 @@ pub(crate) fn json_list(texts: &[&str]) -> String {
 }
 
 /// What a run's role asks of its session beside its endpoints: what a dialler asks of its
-/// transport, the certificate material named, and whether the session offers shared memory.
+/// transport, the certificate material named, whether the session offers shared memory, and the
+/// socket it answers Scouts on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct RoleAsks<'a> {
     dial: Option<DialTransport<'a>>,
     material: LinkMaterial<'a>,
     shared_memory: bool,
+    answers: Option<&'a ScoutSocketArgs>,
 }
 
 impl<'a> RoleAsks<'a> {
-    /// What `role` asks; refused where its certificate material is ([`LinkMaterial::of`]).
-    fn of(role: &'a Role) -> io::Result<Self> {
+    /// What `role` asks, answering Scouts on `answers`; refused where its certificate material
+    /// is ([`LinkMaterial::of`]).
+    fn of(role: &'a Role, answers: Option<&'a ScoutSocketArgs>) -> io::Result<Self> {
         let (Role::Acceptor { shm, .. } | Role::Initiator { shm, .. }) = role;
         Ok(RoleAsks {
             dial: DialTransport::of(role),
             material: LinkMaterial::of(role)?,
             shared_memory: *shm,
+            answers,
         })
     }
 
@@ -567,8 +572,37 @@ impl<'a> RoleAsks<'a> {
             "transport/shared_memory/enabled",
             self.shared_memory.to_string(),
         ));
+        members.extend(scouting_members(self.answers));
         members
     }
+}
+
+/// The scouting a session of the run states. It looks for nobody, being told where to dial or
+/// listen, and answers no Scout but where `answers` names the socket it answers on: a client's
+/// `--scout-listen`, which upstream's client answers on as its `start_client` binds its group
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `if listen || peers.is_empty() {`), on the group,
+/// the interface and the hop limit the flags name and upstream's defaults where they name none.
+fn scouting_members(answers: Option<&ScoutSocketArgs>) -> Vec<(&'static str, String)> {
+    let Some(socket) = answers else {
+        return vec![("scouting/multicast/enabled", "false".to_owned())];
+    };
+    let mut members = vec![
+        ("scouting/multicast/enabled", "true".to_owned()),
+        ("scouting/multicast/listen", "true".to_owned()),
+    ];
+    if let Some(address) = socket.address {
+        members.push((
+            "scouting/multicast/address",
+            json_text(&address.to_string()),
+        ));
+    }
+    if let Some(interface) = &socket.interface {
+        members.push(("scouting/multicast/interface", json_text(interface)));
+    }
+    if let Some(ttl) = socket.ttl {
+        members.push(("scouting/multicast/ttl", ttl.to_string()));
+    }
+    members
 }
 
 /// The members of the configuration that state the admin space `admin` hosts: enabled, under the
@@ -590,7 +624,7 @@ fn admin_members(admin: Option<&SessionAdminSpec>) -> Vec<(&'static str, String)
 }
 
 /// The configuration a session of the run opens with: a peer that listens or a client that dials,
-/// named `zid`, scouting for nobody, with the lease and the batch size of `tuning` where they are
+/// named `zid`, with the lease and the batch size of `tuning` where they are
 /// not the build's, the timestamping the arguments stated, what its role asks (`asks`) and the
 /// admin space it hosts.
 fn config_of(
@@ -623,7 +657,6 @@ fn config_of(
             members.push(("listen/endpoints", json_list(&[])));
         }
     }
-    members.push(("scouting/multicast/enabled", "false".to_owned()));
     members.extend(tuning_members(tuning));
     members.extend(connect.members());
     if let Some(on) = timestamping {
@@ -708,6 +741,7 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
         timestamping,
         connect,
         admin,
+        scout_listen,
         ..
     } = run;
     let (endpoints, reconnect) = match &role {
@@ -718,7 +752,7 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
     };
     let config = config_of(
         endpoints,
-        RoleAsks::of(&role)?,
+        RoleAsks::of(&role, scout_listen.as_ref())?,
         admin.as_ref(),
         connect,
         &zid,
@@ -1874,7 +1908,7 @@ mod tests {
             (dialling, Endpoints::Connect(&connect)),
         ] {
             assert!(role_refused(&role).is_empty());
-            let asks = RoleAsks::of(&role).expect("asks");
+            let asks = RoleAsks::of(&role, None).expect("asks");
             assert!(asks.shared_memory);
             let config = config_of(
                 endpoints,
@@ -1890,7 +1924,7 @@ mod tests {
         }
 
         for role in [listener_with(false), dialler(None, false, false, false)] {
-            let asks = RoleAsks::of(&role).expect("asks");
+            let asks = RoleAsks::of(&role, None).expect("asks");
             assert!(!asks.shared_memory);
             let config = config_of(
                 Endpoints::Connect(&connect),
@@ -1947,6 +1981,57 @@ mod tests {
         ] {
             assert_eq!(read(&unhosted, key), read(&default, key), "{key}");
         }
+    }
+
+    /// A client that answers Scouts states multicast scouting on and answered, on the group, the
+    /// interface and the hop limit its flags name, and none of them where it names none; a run
+    /// that answers none states scouting off. Turned red by `--scout-listen` refused again, by
+    /// the answering socket not read into `RoleAsks`, or by a flag written under another key.
+    #[test]
+    fn a_client_that_answers_scouts_states_the_socket_it_answers_on() {
+        let role = dialler(None, false, false, false);
+        let zid = [0x01, 0x02, 0x03, 0x04];
+        let tuning = TransportTuning::default();
+        let configured = |answers: Option<&ScoutSocketArgs>| {
+            config_of(
+                Endpoints::Connect(&["tcp/127.0.0.1:7447".to_owned()]),
+                RoleAsks::of(&role, answers).expect("asks"),
+                None,
+                ConnectPhase::default(),
+                &zid,
+                &tuning,
+                None,
+            )
+            .expect("configures")
+        };
+        let named = ScoutSocketArgs {
+            address: Some("239.255.0.7:7999".parse().expect("an address")),
+            interface: Some("lo".to_owned()),
+            ttl: Some(3),
+        };
+        let config = configured(Some(&named));
+        assert_eq!(read(&config, "scouting/multicast/enabled"), "true");
+        assert_eq!(read(&config, "scouting/multicast/listen"), "true");
+        assert_eq!(
+            read(&config, "scouting/multicast/address"),
+            r#""239.255.0.7:7999""#
+        );
+        assert_eq!(read(&config, "scouting/multicast/interface"), r#""lo""#);
+        assert_eq!(read(&config, "scouting/multicast/ttl"), "3");
+
+        let unnamed = configured(Some(&ScoutSocketArgs::default()));
+        assert_eq!(read(&unnamed, "scouting/multicast/enabled"), "true");
+        let default = Config::default();
+        for key in [
+            "scouting/multicast/address",
+            "scouting/multicast/interface",
+            "scouting/multicast/ttl",
+        ] {
+            assert_eq!(read(&unnamed, key), read(&default, key), "{key}");
+        }
+
+        let silent = configured(None);
+        assert_eq!(read(&silent, "scouting/multicast/enabled"), "false");
     }
 
     /// A build with the demo's `session-extshm` carries the zenoh crate's shared memory, so the
