@@ -1235,12 +1235,6 @@ impl FragmentPlan {
         self.len = len;
     }
 
-    /// Whether the message the plan cuts is `len` bytes long, as a fragment's write answers it:
-    /// what tells a message written again into a plan made before apart from another one.
-    pub fn measured_as(&self, len: usize) -> bool {
-        self.len == len
-    }
-
     /// Whether the plan waits for [`Self::measure`]: one measured by its first fragment
     /// ([`Self::measured_by_first`]) that has not been told the message's length, so the write
     /// of its next span is the one that measures it.
@@ -1264,6 +1258,15 @@ impl FragmentPlan {
     /// `FragmentChain::next_sn`).
     pub fn next_sn(&self) -> crate::sn::Sn {
         self.sn
+    }
+
+    /// Go back to `span`, a span this plan yielded, so that it is the next one yielded again:
+    /// what a chain kept where that fragment found no room goes on from, the plan's walk being
+    /// the chain's whole state.
+    pub fn back_to(&mut self, span: &FragmentSpan) {
+        self.off = span.start;
+        self.sn = span.sn;
+        self.done = false;
     }
 
     /// The next fragment, or `None` once the last has been yielded.
@@ -2569,6 +2572,27 @@ mod fragment_tests {
     use crate::qos::Priority;
     use alloc::vec::Vec;
     use wz_codecs::wire_const;
+
+    /// A plan sent back to each span it yielded yields that span again and then the rest of the
+    /// chain, span for span the walk it was taken from, the last span among them. Turned red by a
+    /// rewind that keeps the walk's offset or number, or one that leaves a plan that yielded its
+    /// last span done.
+    #[test]
+    fn a_plan_sent_back_to_a_span_walks_on_from_it() {
+        use super::FragmentPlan;
+
+        let mask = crate::sn::mask_from_res(0x02);
+        let mut whole = FragmentPlan::new(100, 40, 9, mask, None);
+        let spans: Vec<FragmentSpan> = core::iter::from_fn(|| whole.next_span()).collect();
+        assert!(spans.len() > 2, "a chain of three or more");
+        for at in 0..spans.len() {
+            let mut plan = FragmentPlan::new(100, 40, 9, mask, None);
+            let walked: Vec<FragmentSpan> = (0..=at).filter_map(|_| plan.next_span()).collect();
+            plan.back_to(&walked[at]);
+            let again: Vec<FragmentSpan> = core::iter::from_fn(|| plan.next_span()).collect();
+            assert_eq!(again, spans[at..], "the walk on from span {at}");
+        }
+    }
 
     /// The stop fragment's writer writes the bytes the fragment writer writes for the stop span,
     /// on both channels, with and without `ext_qos`, at numbers that take one VLE byte and more.
