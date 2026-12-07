@@ -1,0 +1,15 @@
+summary = '''
+`zext_config_apply_document` reads the members of the document other than `zext`: `mode`, the
+endpoints and timeouts of `connect` and `listen`, `scouting` and `timestamping` are written to
+the zenoh-pico keys that spell them when the door is called, each locator of `connect/endpoints` a
+value of `Z_CONFIG_CONNECT_KEY` in place of those it held, dialled in the order the list names
+them. A member zenoh has and a pico session has no counterpart of is stepped over. A name zenoh's
+config does not have, a value of a form it does not take (`null` for an object such as `connect` or
+`scouting` among them, which a build with `gossip` took before as stating nothing), a member stated
+twice, `mode` `router`, more than one locator of `listen/endpoints`, an `id` or a `namespace` other
+than `null` and a scouting interface other than `auto` answer `ZEXT_ERR_CONFIG_INVALID_VALUE`, values the keys have no room for
+`ZEXT_ERR_CONFIG_FAILED_INSERT`, and the config is left as it was.
+'''
+change = "meaning"
+reason = "Until now the door read the zext member alone and stepped over every other member without a word, so a program whose document states its mode, endpoints or scouting opened a session on values the document did not state; that program's document is now applied, or refused where it names a member zenoh's config does not have. zenoh reads the same document so: its Config is #[serde(deny_unknown_fields)] (zenoh-config 1.10.2 commons/zenoh-config/src/lib.rs:496, the Config of validated_struct::validator! at lib.rs:491-498), refusing a name it does not know and applying the rest; its json5 deserializer hands null to a struct's visitor as a unit (json5 0.4.1 src/de.rs:53, structs forwarded at :245-248), which a struct refuses, so scouting: null is refused there too."
+approved_by = "coordinator under owner delegation 2026-12-05 (config document applies every zenoh member, as upstream)"

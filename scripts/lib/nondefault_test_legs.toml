@@ -2557,6 +2557,12 @@
 "wz-capi-pico:cause_tests:::cebf30f0 app-transport" = ""
 "wz-capi-pico:cause_tests:::cebf30f0 link-event-cause" = ""
 
+# The config's write of several keys at once (`ConfigEntries::insert_each`), which a document
+# makes, and its refusal of the limits key, a test of `config-limits` too.
+"wz-capi-pico:config::tests:::40fdf50b" = "wz-capi-pico|hook|config::tests::|"
+"wz-capi-pico:config::tests:::40fdf50b config-document" = ""
+"wz-capi-pico:config::tests:::40fdf50b config-limits" = ""
+
 # The same build is a library without the send's behaviours zenoh-pico's transport does not
 # have, as the zenoh-pico preset builds it: a count of `TX_EXPIRY_CLOSE_AFTER` its key states is
 # refused, the run of expiries being one of them (`config_limits::`). The key itself is a
@@ -2568,6 +2574,10 @@
 "wz-capi-pico:config_limits::tests::a_build_without_the_expiry_run_refuses_its_count:2863c48e multi-thread" = ""
 "wz-capi-pico:config_limits::tests::a_build_without_the_expiry_run_refuses_its_count:2863c48e os-host" = ""
 "wz-capi-pico:config_limits::tests::a_build_without_the_expiry_run_refuses_its_count:2863c48e peer" = ""
+
+# The table of a document's members a pico config's keys take (`config_members`).
+"wz-capi-pico:config_members::tests:::f5c1be69" = "wz-capi-pico|hook|config_members::tests::|"
+"wz-capi-pico:config_members::tests:::f5c1be69 config-document" = ""
 
 # The same module in a build with the key ids a config states (`shared-key-ids`): the door's
 # reading of `zext/key-ids` against the tree reader, and the arms that capability turns on in the
