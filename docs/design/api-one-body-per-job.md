@@ -248,8 +248,8 @@ the job bodies' own size, to be cut per cluster against section 1's sub-ceilings
 
 | step | change | deletes | est. B | waits on | lane |
 |---|---|---|---:|---|---|
-| C1 | `wz_host_sync`'s lock and unlock one out-of-line body each; a door and a job take the session's lock once, at entry | 284 + 271 + 271 copies of lock, unlock and the guard's drop, 16,821 B with `with` and `with_called` (reading A) | 0 to -2,700 (section 3.7: the takes are calls already; -8,000 to -12,000 was reading A's) | none; read Ir on the perf matrix first (`base-driver.md` 2 keeps 2,586 B of in-line lock at the doors for Ir) | **unowned** (system job) |
-| C2 | `runtime_cell` (3,680 B in sessions, reading O) one word form per build, not a cell per concurrency inlined at each read | its copies | -1,500 to -2,500 | C1 | **unowned** |
+| C1 | `wz_host_sync`'s lock and unlock one out-of-line body each; a door and a job take the session's lock once, at entry | 284 + 271 + 271 copies of lock, unlock and the guard's drop, 16,821 B with `with` and `with_called` (reading A) | 0 to -2,700 (section 3.7: the takes are calls already; -8,000 to -12,000 was reading A's) | none; read Ir on the perf matrix first (`base-driver.md` 2 keeps 2,586 B of in-line lock at the doors for Ir) | O1 (`o1-one-owner.md`, the owner's ruling of 2026-12-07: one owner, not the lock once) |
+| C2 | `runtime_cell` (3,680 B in sessions, reading O) one word form per build, not a cell per concurrency inlined at each read | its copies | -1,500 to -2,500 | C1 | O1 (`o1-one-owner.md` O4) |
 | C3 | the counting rule: zenoh-pico's lock is `pthread_mutex_lock` in the C library, outside the image, as its allocator was before `size-boundary-and-job-ratchets.md` 2 | none | 0 B; moves 2,000 to 4,000 B of the system job's ceiling if the owner counts it as he counted the allocator | owner | owner's ruling |
 
 ### 3.4 S-D: the group a face kind over one transport common (T3; the multicast job)
@@ -270,6 +270,8 @@ Sum: -24,700 to -38,400 on 47,562, which brings the job to 9,200 to 22,900 again
 |---|---|---|---:|---|---|
 | E1 | the supervisor's link, dial and backoff a column of the face row; `LinkSupervisor` gone | `wz_runtime_coop::faces` 12,734 (reading O) less the column's reads | 0 to -6,000 (section 3.7: `faces.rs` owns 7,773 B by line; R2) | A5, S-D D4 | **unowned** (U1 S1g left the supervisor its link and dial, `u1-one-session-core.md:1120-1127`) |
 | E2 | one executor loop: the read, the lease and the reopen as tasks of one spin | `driver_loop`'s and `session_drive`'s own loops, `transport::state`'s turn | -3,000 to -5,000 | E1 | **unowned** |
+
+Read 2026-12-07 at `8e0b3c7fac`, body by body (`drive`, `transport::state`, `driver_loop`, `session_drive`, `faces`): no two bodies of the tasks job do one job. `TransportState::open_group`'s 1,392 B are `state.rs` lines inlined into the group's open, a multicast job's work the line rule files under tasks.
 
 ### 3.6 S-F, S-G and the edge jobs
 
