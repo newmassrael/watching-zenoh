@@ -1780,13 +1780,15 @@ mod stalled_link {
         });
     }
 
-    /// A declaration the session writes by a plan, made on another thread while a blocking publish
-    /// waits for room on the same face, stands back as one with no room (its leg steps aside and
-    /// passes the face's turn on) and does not take the waiting publish's room: once the publish
+    /// A declaration made on another thread while a blocking publish waits for room on the same
+    /// face stands back as one with no room (a plan's leg steps aside and passes the face's turn
+    /// on; in the one-lock form the operation stands in the face's line before it takes the
+    /// session's lock) and does not take the waiting publish's room: once the publish
     /// is written and the link has room again the declaration is written within its own wait, the
     /// peer hears the publish, and the line is empty after them. CONTROL: the waiting publish is
-    /// heard with no declaration beside it. Turned red by a plan's leg that writes over a waiting
-    /// send (the publish unheard), or a plan and a put that wait on each other (the declaration
+    /// heard with no declaration beside it. Turned red by a plan's leg, or an operation of the
+    /// one-lock form (`CoopEngine::behind_waiting_sends`), that writes over a waiting send (the
+    /// publish unheard), or a declaration and a put that wait on each other (the declaration
     /// never returns).
     #[test]
     fn a_plan_and_a_blocking_publish_on_one_face_both_end() {
