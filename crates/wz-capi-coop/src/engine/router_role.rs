@@ -41,6 +41,7 @@ use wz_router_core::host_router::{HostDial, HostDialQueue};
 use wz_router_core::host_router::{HostRouter, HostSide, HostWake};
 use wz_router_core::router_forward::FaceRouter;
 use wz_router_core::router_inbound::RouterInbound;
+use wz_router_core::tick::RouterClock;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 use wz_session_core::encoded_push::SplicedPush;
 use wz_session_core::extbound::Bound;
@@ -126,14 +127,10 @@ impl wz_session_core::extshm::ShmResolver for NoSharedMemory {
     }
 }
 
-/// The router's clock over the session's `clock`: the instant it is read, as far past the instant the
-/// router was made as the session's clock moved on since.
-fn router_clock<C: ClockSource + Clone>(
-    clock: C,
-) -> Box<dyn Fn() -> std::time::Instant + Send + Sync> {
-    let made = std::time::Instant::now();
-    let made_us = clock.now_us();
-    Box::new(move || made + Duration::from_micros(clock.now_us().saturating_sub(made_us)))
+/// The router's clock: the session's `clock` itself, so that the router's deadlines, the ages of
+/// what it holds and its interceptors' rates run on the clock a program may move.
+fn router_clock<C: ClockSource + Clone>(clock: C) -> RouterClock {
+    Arc::new(move || clock.now_us())
 }
 
 /// The router of a session over `L`, its faces handles on the session's rows.
@@ -1066,7 +1063,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // clock, which a program may move, and not the wall's.
             let router = match self.live() {
                 Some(held) => Self::router_of(&held.0.engine, zid),
-                None => CoopRouter::new(zid),
+                // A session closed before its router is made is never stepped again: its
+                // router's clock stands.
+                None => CoopRouter::with_clock(zid, Arc::new(|| 0u64)),
             };
             #[cfg(not(feature = "gossip"))]
             let role = RouterRole::new(router, self.reader_wake.clone());

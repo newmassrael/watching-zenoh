@@ -296,11 +296,16 @@ impl<F: FaceIo, L: RouterEngine> AliasRoutes<F, L> {
 /// key of the message read off the message itself, which a held route only sends as a literal.
 pub(super) struct HeldFaceContext<'a, F: FaceIo, L: RouterEngine> {
     face: SendFace<'a, F, L>,
+    /// The router's clock, read only when an interceptor times the message.
+    clock: &'a (dyn Fn() -> u64 + Send + Sync),
 }
 
 impl<'a, F: FaceIo, L: RouterEngine> HeldFaceContext<'a, F, L> {
-    pub(super) fn new(face: SendFace<'a, F, L>) -> Self {
-        Self { face }
+    pub(super) fn new(
+        face: SendFace<'a, F, L>,
+        clock: &'a (dyn Fn() -> u64 + Send + Sync),
+    ) -> Self {
+        Self { face, clock }
     }
 }
 
@@ -330,7 +335,7 @@ impl<F: FaceIo, L: RouterEngine> InterceptorContext for HeldFaceContext<'_, F, L
     }
 
     fn now(&self) -> core::time::Duration {
-        L::now()
+        super::interceptor_now(self.clock)
     }
 }
 
@@ -367,10 +372,13 @@ mod tests {
         let (actions, _sink) = super::super::test_session::recording_actions();
         let runtime = FaceRuntime::<_, TestLocks>::new(TestFace::new(actions));
         let peer = Zid::from_slice(&[7, 7, 7, 7]);
-        let context = HeldFaceContext::new(SendFace {
-            runtime: &runtime,
-            peer_zid: Some(peer),
-        });
+        let context = HeldFaceContext::new(
+            SendFace {
+                runtime: &runtime,
+                peer_zid: Some(peer),
+            },
+            &|| 0u64,
+        );
         let message = |push: PushOwned| NetworkMessage::Push(Box::new(push));
         let literal = message(build_push_literal("demo/a", b"x").expect("build literal push"));
         let aliased = message(build_push_aliased(5, None, b"x").expect("build aliased push"));
