@@ -2480,9 +2480,16 @@
 "wz-capi-pico:--test=no_heap_after_open:50997a15" = "wz-capi-pico|lane|--test=no_heap_after_open|"
 "wz-capi-pico:--test=no_heap_after_open:50997a15 app-transport" = ""
 "wz-capi-pico:--test=object_pool_doors:a031b592" = "wz-capi-pico|hook|--test=object_pool_doors|"
+"wz-capi-pico:--test=object_pool_doors:a031b592 config-limits" = ""
 "wz-capi-pico:--test=object_pool_doors:a031b592 object-pool" = ""
 "wz-capi-pico:--test=object_pool_doors:d3759313" = "wz-capi-pico|hook|--test=object_pool_doors|"
+"wz-capi-pico:--test=object_pool_doors:d3759313 config-limits" = ""
 "wz-capi-pico:--test=object_pool_doors:d3759313 object-pool-region" = ""
+
+# The pools of a build that does not read the limits key: an open asks the build's held values
+# and is refused by pools reserved below them (`object_pool_unread_limits`).
+"wz-capi-pico:--test=object_pool_unread_limits:a031b592" = "wz-capi-pico|hook|--test=object_pool_unread_limits|"
+"wz-capi-pico:--test=object_pool_unread_limits:a031b592 object-pool" = ""
 
 # The four instruments of the observation plane together, and the links between them: the
 # clock's time on an event, a supervision expiry written as an event, the ring's loss count in
