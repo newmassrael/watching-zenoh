@@ -197,7 +197,9 @@ config WZ_POLICY_MULTICAST_LINK_REQUIRES_IFACE
 	  exists, and so is a link whose iface key this build cannot honour, so a node
 	  never joins a group or sends to it on an interface nobody named. The refusal
 	  is an invalid-input error from the link's open. Scouting is not a link and is
-	  not refused. Only the tokio engine reads this policy.
+	  not refused. The tokio engine reads this policy, and so does the cooperative
+	  engine for a group it joins on the host's sockets; a group an image joins on its
+	  own stack does not read it.
 	  Upstream: Opens a multicast link whose locator names no interface on the first
 	  interface that can carry multicast, or on the kernel's choice when the host
 	  has none, so the link may sit on an interface nobody chose.
