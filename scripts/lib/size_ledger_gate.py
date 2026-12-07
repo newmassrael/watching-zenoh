@@ -3745,8 +3745,6 @@ def places_in_findings(where: str, side: str, n: int, row: dict, cases: set[str]
         return ([f"{where}: {side} row {n} states places_in and no name: a row of an owner alone "
                  f"places every byte of it"] if "places_in" in row else [])
     held = row.get("places_in")
-    if held is None:
-        return []
     if (not isinstance(held, list) or not held
             or not all(isinstance(case, str) and case in cases for case in held)
             or len(set(held)) != len(held)):
@@ -8009,9 +8007,12 @@ def cmd_selftest() -> int:
                    {"job": "doors", "family": "ghost", "owner": "x"}), "no declared family")
                and jobs_refused(lambda t: t["jobs"]["pico"].append({"job": "doors", "owner": "("}),
                                 "no regular expression"))
-        expect("a row narrowed by name whose places_in names a case the ledger has not, or one "
-               "twice, and an owner's row that names cases, are refused",
+        expect("a row narrowed by name that names no cases it places bytes in, or names a case "
+               "the ledger has not, or one twice, and an owner's row that names cases, are "
+               "refused",
                jobs_refused(lambda t: t["jobs"]["wz"].insert(
+                   0, {"job": "doors", "owner": "x", "name": "y"}), "is narrowed by name")
+               and jobs_refused(lambda t: t["jobs"]["wz"].insert(
                    0, {"job": "doors", "owner": "x", "name": "y", "places_in": ["ghost"]}),
                    "is narrowed by name")
                and jobs_refused(lambda t: t["jobs"]["wz"].insert(
