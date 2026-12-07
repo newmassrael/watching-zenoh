@@ -6635,7 +6635,14 @@ pub struct BlockedOwner {
 
 impl BlockedOwner {
     /// Whether the mark holds an owner blocked.
-    #[cfg(all(test, wz_owners))]
+    // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
+    #[cfg(all(
+        test,
+        wz_owners,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable"
+    ))]
     pub(crate) fn holds(&self) -> bool {
         self._held.is_some()
     }
@@ -21167,7 +21174,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How many threads the session's read task holds of its own: its first and the rest of its
     /// team; none where no task of the library's runs.
-    #[cfg(all(test, wz_owners))]
+    // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
+    #[cfg(all(
+        test,
+        wz_owners,
+        feature = "listen",
+        feature = "query",
+        feature = "queryable"
+    ))]
     pub(crate) fn read_task_threads(&self) -> usize {
         match lock(&self.reader).as_ref() {
             Some(ReadTask::Own { team, .. }) => 1 + team.iter().flatten().count(),

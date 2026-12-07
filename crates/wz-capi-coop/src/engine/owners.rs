@@ -612,7 +612,8 @@ impl OwnerPool {
     }
 
     /// How many owners hold a face of `session`.
-    #[cfg(test)]
+    // Read by the listening host's tests alone (`tests::listen_host`), built where they are.
+    #[cfg(all(test, feature = "listen", feature = "query", feature = "queryable"))]
     pub(crate) fn holding(&'static self, session: usize) -> usize {
         let state = self.state.get().lock();
         (0..MOST_OWNERS)
