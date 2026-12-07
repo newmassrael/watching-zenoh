@@ -473,7 +473,18 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-tls-empty-roots-refused",
             "carries-concurrent-reads",
             "carries-reassembly-router",
+            "carries-access-acl-multicast",
         )
+    } | {
+        # The build's original (`original-zenoh-pico`, `original-zenoh-c`, `original-zenoh`): read
+        # only as `cfg!(feature = ..)`, by `policy::Original`'s selection and the generated
+        # domains' `of_original` values, so the build's defaults follow the upstream it presets.
+        f: (
+            "no `#[cfg]` in this package attaches this feature to a publicly visible item; it "
+            "appears only as `cfg!(feature = ..)` where the policies read the build's original, "
+            "which the census re-derives every run"
+        )
+        for f in ("original-zenoh-pico", "original-zenoh-c", "original-zenoh")
     },
     "wz-runtime-tokio": {
         f: (
