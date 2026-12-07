@@ -270,20 +270,20 @@ fn a_namespace_on_a_session_that_joins_a_group_is_refused() {
         namespace,
         ..super::client_config()
     };
-    assert_eq!(
-        super::open_with_result(joining(Some(
-            OwnedNonWildKeyExpr::new("myns").expect("a namespace")
-        ))),
-        Some(OpenError::GroupNamespace)
-    );
-    #[cfg(not(feature = "group"))]
-    assert!(
-        matches!(
-            super::open_with_result(joining(None)),
-            Some(OpenError::Group(_))
-        ),
-        "CONTROL: with no namespace the group alone is refused"
-    );
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        assert_eq!(
+            sim.refusal_of(joining(Some(
+                OwnedNonWildKeyExpr::new("myns").expect("a namespace")
+            ))),
+            Some(OpenError::GroupNamespace)
+        );
+        #[cfg(not(feature = "group"))]
+        assert!(
+            matches!(sim.refusal_of(joining(None)), Some(OpenError::Group(_))),
+            "CONTROL: with no namespace the group alone is refused"
+        );
+    });
 }
 
 /// A session under a namespace that is handed key ids every node shares is refused before
@@ -296,55 +296,55 @@ fn a_namespace_on_a_session_that_joins_a_group_is_refused() {
 #[cfg(feature = "shared-key-ids")]
 #[test]
 fn a_namespace_on_a_session_handed_shared_key_ids_is_refused() {
+    use super::sim::SESSION_HOST;
     use crate::{OpenError, OpenKeyIds};
-    use wz_runtime_posix::stream::PosixTcpDial;
-    use wz_runtime_posix::{PosixClock, PosixEntropy};
     use wz_session_core::policy::{KeyWireForm, SessionPolicy};
     use wz_session_core::shared_key_ids::KeyIds;
 
-    let open = |namespace: Option<OwnedNonWildKeyExpr>, form: KeyWireForm, ids: bool| {
-        let mut policy = SessionPolicy::defaults();
-        policy
-            .select_key_wire_form(form)
-            .expect("a host build allows every value of the key-wire form");
-        let key_ids = if ids {
-            OpenKeyIds::shared(Arc::new(
-                KeyIds::new([(40, "lab/rig")]).expect("a valid dictionary"),
-            ))
-        } else {
-            OpenKeyIds::none()
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let open = |namespace: Option<OwnedNonWildKeyExpr>, form: KeyWireForm, ids: bool| {
+            let mut policy = SessionPolicy::defaults();
+            policy
+                .select_key_wire_form(form)
+                .expect("a host build allows every value of the key-wire form");
+            let key_ids = if ids {
+                OpenKeyIds::shared(Arc::new(
+                    KeyIds::new([(40, "lab/rig")]).expect("a valid dictionary"),
+                ))
+            } else {
+                OpenKeyIds::none()
+            };
+            sim.open_ip_keyed(
+                SESSION_HOST,
+                CoopConfig {
+                    listen: vec![format!("tcp/{SESSION_HOST}:0")],
+                    namespace,
+                    ..super::client_config()
+                },
+                policy,
+                key_ids,
+            )
+            .err()
         };
-        super::Engine::open_with_key_ids(
-            super::host_links(super::LOOPBACK, PosixTcpDial).waited_by_owner(),
-            PosixClock,
-            PosixEntropy,
-            CoopConfig {
-                listen: vec!["tcp/127.0.0.1:0".to_owned()],
-                namespace,
-                ..super::client_config()
-            },
-            policy,
-            key_ids,
-        )
-        .err()
-    };
-    let myns = || Some(OwnedNonWildKeyExpr::new("myns").expect("a namespace"));
-    let neither = open(None, KeyWireForm::Declared, false);
-    for form in [KeyWireForm::Declared, KeyWireForm::Shared] {
+        let myns = || Some(OwnedNonWildKeyExpr::new("myns").expect("a namespace"));
+        let neither = open(None, KeyWireForm::Declared, false);
+        for form in [KeyWireForm::Declared, KeyWireForm::Shared] {
+            assert_eq!(
+                open(myns(), form, true),
+                Some(OpenError::NamespaceKeyIds),
+                "{form:?}"
+            );
+            assert_eq!(
+                open(None, form, true),
+                neither,
+                "CONTROL: {form:?}, the dictionary alone"
+            );
+        }
         assert_eq!(
-            open(myns(), form, true),
-            Some(OpenError::NamespaceKeyIds),
-            "{form:?}"
-        );
-        assert_eq!(
-            open(None, form, true),
+            open(myns(), KeyWireForm::Declared, false),
             neither,
-            "CONTROL: {form:?}, the dictionary alone"
+            "CONTROL: the namespace alone"
         );
-    }
-    assert_eq!(
-        open(myns(), KeyWireForm::Declared, false),
-        neither,
-        "CONTROL: the namespace alone"
-    );
+    });
 }

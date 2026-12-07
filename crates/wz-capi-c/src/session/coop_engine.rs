@@ -33,6 +33,13 @@ use crate::abi::{z_moved_config_t, z_owned_session_t, Handle};
 use crate::config::ConfigState;
 use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_OK};
 
+// The host this build runs on: one name for the two hosts' modules, which the lint of module
+// names holds apart even where their `cfg`s are disjoint.
+#[cfg(not(windows))]
+use posix_host as host;
+#[cfg(windows)]
+use windows_host as host;
+
 /// What the host gives the engine: its sockets as the session's links, the clock that times them
 /// and the random source a zid is minted from. `tcp/` links, `udp/` ones to dial where the build
 /// dials them (`link-udp`), `tls/` and `ws/` ones over the same streams where the build has them,
@@ -41,7 +48,7 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_OK};
 /// and on Linux `vsock/` ones (`transport_vsock`): the doors that would carry another link are the
 /// tokio engine's until they move onto the port.
 #[cfg(not(windows))]
-mod host {
+mod posix_host {
     /// The host's sockets as the engine makes its links of them: without its datagram links in a
     /// build that dials no `udp/`, which refuses such an endpoint by its scheme.
     #[cfg(feature = "link-udp")]
@@ -177,9 +184,10 @@ mod host {
     }
 }
 
-/// [`host`] on Windows: Winsock's sockets, the performance counter and the system's generator.
+/// The host's half on Windows, as `posix_host` is on a POSIX host: Winsock's sockets, the
+/// performance counter and the system's generator.
 #[cfg(windows)]
-mod host {
+mod windows_host {
     /// See the POSIX host's.
     #[cfg(feature = "link-udp")]
     type Made = wz_runtime_posix::windows::links::WindowsLinks;

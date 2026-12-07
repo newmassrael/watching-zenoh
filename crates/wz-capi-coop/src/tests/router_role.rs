@@ -675,30 +675,24 @@ fn a_face_with_no_room_holds_back_no_leg_to_another_face() {
 #[cfg(feature = "transport-multilink")]
 #[test]
 fn a_router_build_refuses_more_than_one_link_to_a_peer() {
-    use wz_runtime_posix::stream::PosixTcpDial;
-    use wz_runtime_posix::{PosixClock, PosixEntropy};
-
-    let open = |max_links| {
-        super::Engine::open(
-            super::host_links(super::LOOPBACK, PosixTcpDial).waited_by_owner(),
-            PosixClock,
-            PosixEntropy,
-            CoopConfig {
-                listen: vec!["tcp/127.0.0.1:0".to_owned()],
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let open = |max_links| {
+            sim.refusal_of(CoopConfig {
+                listen: vec![format!("tcp/{}:0", super::sim::SESSION_HOST)],
                 max_links,
                 ..client_config()
-            },
-        )
-        .err()
-    };
-    assert_eq!(open(None), None, "CONTROL: one link to a peer opens");
-    assert_eq!(
-        open(Some(
-            crate::SessionMaxLinks::new(2).expect("more than one link")
-        )),
-        Some(crate::OpenError::RouterMultiLink),
-        "more than one link to a peer is refused"
-    );
+            })
+        };
+        assert_eq!(open(None), None, "CONTROL: one link to a peer opens");
+        assert_eq!(
+            open(Some(
+                crate::SessionMaxLinks::new(2).expect("more than one link")
+            )),
+            Some(crate::OpenError::RouterMultiLink),
+            "more than one link to a peer is refused"
+        );
+    });
 }
 
 /// A reading of what the router's faces counted holds nothing of the router's tables while it waits
