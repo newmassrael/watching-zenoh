@@ -1833,7 +1833,7 @@ mod tests {
     /// endpoint's own `#config` is laid over them key by key, each read back from the kernel
     /// against a socket set to the same size directly; a peer that states none keeps the kernel's
     /// own (the CONTROL). Turned red by the host's dial made without the plan's layer
-    /// (`PosixTcpDial::DEFAULT` in `posix_host::links`), or by the layer laid over the endpoint.
+    /// (`TcpDial::DEFAULT` in `host::links`), or by the layer laid over the endpoint.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_listeners_socket_takes_the_documents_buffers_under_its_endpoints() {

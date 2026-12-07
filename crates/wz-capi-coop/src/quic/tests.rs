@@ -245,15 +245,12 @@ fn a_pem_that_makes_nothing_is_refused_by_which_pem_and_why() {
 #[test]
 fn material_read_at_the_link_drops_a_dial_it_cannot_make_and_keeps_the_listener() {
     use crate::tls::HostTls;
-    use wz_runtime_posix::stream::PosixTcpDial;
-    use wz_runtime_posix::PosixClock;
-
     let at_link = |config: &CapiTlsConfig, dials: bool| {
-        HostTls::<PosixTcpDial, PosixClock, RustlsTls>::from_config_at_link(
-            PosixTcpDial,
+        HostTls::<host::TcpDial, host::Clock, RustlsTls>::from_config_at_link(
+            host::TcpDial::DEFAULT,
             config,
             1_000,
-            &PosixClock,
+            &host::Clock,
             dials,
         )
     };
