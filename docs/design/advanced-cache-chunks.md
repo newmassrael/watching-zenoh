@@ -110,8 +110,10 @@ atomics: the session's table is reached only under the session's cache lock, as 
 
 **The cache's class.** There is no setting of the cache's own. The session's plan derives the
 class where it lays the table, in one place (the arena's plan):
-- size = a sample's fixed header at its longest, plus one, rounded up to eight: 104 bytes, or 112
-  where a sample may be a buffer of shared memory;
+- size = a sample's fixed header at its longest (80 bytes, the table's link included), plus 16
+  bytes of its stream, rounded up to eight: 96 bytes, or 104 where a sample may be a buffer of
+  shared memory. A sample of the reference payload (15 bytes) lies in one chunk; a chunk of the
+  header and one byte would chain every sample past eight bytes into two;
 - count = `ADVANCED_CACHE_BYTES / size`, plus one chunk per cache for its queue.
 
 Every consumer asks the table for the class (`class_for(header + 1)`), so the lent table and the
@@ -139,9 +141,9 @@ header, error code or layout changes.
 - No new setting: the cache's class is derived by the session's plan (section 3).
 - `ADVANCED_CACHE_BYTES` keeps its name and meaning, the bytes a session reserves for its
   caches at its open. Its reason's arithmetic is restated in chunks. Ten samples of the
-  reference (a 15-byte payload, no key stored) take one chunk each: 1,040 bytes and a queue
-  chunk, under today's 1,712. Whether the default moves is read from that arithmetic in the same
-  step.
+  reference (a 15-byte payload, no key stored) take one chunk each: with the queue's chunk, 11
+  chunks of 96 bytes and the table's 64-byte head, 1,120 bytes. The default stays 1,712, which
+  holds the head and 17 chunks.
 - `zext_history_storage_size(samples, sample_bytes, out)` keeps its contract (the coordinator
   agreed): the bytes lent storage takes for `samples` samples of at most `sample_bytes` each.
   - The question is the program's, not the table's.

@@ -83,10 +83,17 @@ const _: () = assert!(core::mem::align_of::<wz_session_core::extshm::ShmSendHand
 /// smallest chunk a sample can lie in holds before its stream.
 pub(crate) const SAMPLE_HEAD_BYTES: usize = 80 + SHARED_BYTES;
 
-/// The bytes of each chunk of a cache's table: the least that holds a sample's header and a byte
-/// of its stream, on a header's alignment, so a short sample lies in one chunk and every longer
-/// one in a chain, wasting less than a chunk.
-pub(crate) const CHUNK_BYTES: usize = (SAMPLE_HEAD_BYTES + 1).next_multiple_of(ALIGN);
+/// The bytes of a sample's stream its first chunk holds past its header: a short sample, as the
+/// payloads zenoh-pico's tests cache are (at most 15 bytes,
+/// `vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `char buf[16];`), lies in one chunk,
+/// where a chunk of the header and one byte would chain every sample past eight bytes into two.
+const FIRST_STREAM_BYTES: usize = 16;
+
+/// The bytes of each chunk of a cache's table: a sample's header and [`FIRST_STREAM_BYTES`] of its
+/// stream, on a header's alignment, so a short sample lies in one chunk and every longer one in a
+/// chain, wasting less than a chunk.
+pub(crate) const CHUNK_BYTES: usize =
+    (SAMPLE_HEAD_BYTES + FIRST_STREAM_BYTES).next_multiple_of(ALIGN);
 
 /// What the first bytes of a span of cache memory hold: whether its table is laid, and the table,
 /// so the table stands with the memory and whoever holds the memory holds the table.

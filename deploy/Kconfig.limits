@@ -645,11 +645,13 @@ config WZ_LIMIT_ADVANCED_CACHE_BYTES
 	default 1712
 	help
 	  The bytes the caches of a session's advanced publishers keep their samples in
-	  together, reserved when the session opens: one ring of records, each a
-	  sample's header, key, encoding schema, payload and attachment, as long as they
-	  are. A cache keeps at most its own max_samples records; a new record that finds
-	  no room lets the oldest records go first. A put whose record is longer than the
-	  whole ring is refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY, nothing sent.
+	  together, reserved when the session opens: a table of fixed chunks, each cache
+	  a queue in a chunk of its own and each sample a chain of chunks holding its
+	  header, encoding schema, payload and attachment. A cache keeps at most its own
+	  max_samples samples; a sample that finds no chunks free lets that cache's own
+	  oldest samples go, never another cache's. A put its cache cannot hold even with
+	  all of its own let go is refused with _Z_ERR_SYSTEM_OUT_OF_MEMORY before it is
+	  sent, letting nothing go.
 
 config WZ_LIMIT_MAX_ADVANCED_PUBLISHERS
 	int "MAX_ADVANCED_PUBLISHERS"

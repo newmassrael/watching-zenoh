@@ -936,29 +936,32 @@ fn rows_answered(rows: &CacheRows, span: &mut Span, params: Option<&'static [u8]
     replies
 }
 
-/// A chunk holds a sample's header and a byte of its stream, so a sample of eight bytes lies in
-/// one and every longer one in a chain; a span holds its head, a chunk for the cache's queue and
-/// each sample's chain. Turned red by a chunk of another size, a sample counted without its
-/// header, or a span sized without its queue's chunk.
+/// A chunk holds a sample's header and sixteen bytes of its stream, so a sample of sixteen bytes
+/// (zenoh-pico's tests cache fifteen) lies in one and every longer one in a chain; a span holds
+/// its head, a chunk for the cache's queue and each sample's chain. Turned red by a chunk of
+/// another size, a sample counted without its header, or a span sized without its queue's chunk.
 #[test]
 fn a_span_holds_a_queue_and_a_chain_of_chunks_for_each_sample() {
     use wz_session_core::chunks::LINK_BYTES;
-    assert_eq!(chunks::CHUNK_BYTES, chunks::SAMPLE_HEAD_BYTES + 8);
+    assert_eq!(chunks::CHUNK_BYTES, chunks::SAMPLE_HEAD_BYTES + 16);
     #[cfg(not(feature = "transport-shm"))]
-    assert_eq!(chunks::CHUNK_BYTES, 88);
+    assert_eq!(chunks::CHUNK_BYTES, 96);
+    // What the reason of `ADVANCED_CACHE_BYTES` (deploy/wz-config.toml) counts a span's head as.
+    #[cfg(all(not(feature = "transport-shm"), target_pointer_width = "64"))]
+    assert_eq!(chunks::span_bytes(0), Some(64));
     let stream = chunks::CHUNK_BYTES - LINK_BYTES;
     assert_eq!(chunks::chunks_of_sample(0), Some(1));
     assert_eq!(
-        chunks::chunks_of_sample(8),
+        chunks::chunks_of_sample(16),
         Some(1),
-        "a header and eight bytes"
+        "a header and sixteen bytes"
     );
-    assert_eq!(chunks::chunks_of_sample(9), Some(2));
-    assert_eq!(chunks::chunks_of_sample(8 + stream), Some(2));
-    assert_eq!(chunks::chunks_of_sample(9 + stream), Some(3));
-    assert_eq!(lent_span_bytes(3, 8), chunks::span_bytes(4));
+    assert_eq!(chunks::chunks_of_sample(17), Some(2));
+    assert_eq!(chunks::chunks_of_sample(16 + stream), Some(2));
+    assert_eq!(chunks::chunks_of_sample(17 + stream), Some(3));
+    assert_eq!(lent_span_bytes(3, 16), chunks::span_bytes(4));
     assert_eq!(
-        lent_span_bytes(0, 9),
+        lent_span_bytes(0, 17),
         chunks::span_bytes(3),
         "one sample at least"
     );
