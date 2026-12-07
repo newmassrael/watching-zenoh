@@ -5632,8 +5632,9 @@ mod face_order;
 // role's, and a link's fragments rejoin in it.
 #[cfg(all(feature = "listen", feature = "reassembly-router"))]
 mod face_routers;
-// Each link's fragments rejoined in buffers of its own, where no Router rejoins them.
-#[cfg(all(feature = "listen", not(feature = "reassembly-router")))]
+// Each link's fragments rejoined in buffers of its own, where no Router rejoins them: a build
+// without the Router, and a session whose reassembly-router policy is off in a build with it.
+#[cfg(feature = "listen")]
 mod face_rejoin;
 #[cfg(all(
     feature = "listen",
