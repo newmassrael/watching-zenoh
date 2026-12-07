@@ -94,7 +94,7 @@ typedef uint8_t zext_event_kind_t;
 
 /* How serious a record of the library's log is (zext_log_record_t's level),
  * and the least serious one zext_log_set_level hands on. Since revision
- * @abi-revision. */
+ * 31. */
 typedef uint8_t zext_log_level_t;
 #define ZEXT_LOG_LEVEL_OFF ((zext_log_level_t)0) /* no record */
 #define ZEXT_LOG_LEVEL_ERROR ((zext_log_level_t)1)
@@ -164,7 +164,7 @@ typedef struct zext_event_t {
  * on a 64-bit target, 20 on a 32-bit one. struct_size is the bytes the
  * library filled: a later revision appends members at the end, so a sink
  * reads a member only when it ends at or under struct_size. Since revision
- * @abi-revision. */
+ * 31. */
 typedef struct zext_log_record_t {
   size_t struct_size;     /* the bytes the library filled */
   zext_log_level_t level; /* ZEXT_LOG_LEVEL_ERROR to _TRACE */
@@ -185,7 +185,7 @@ typedef struct zext_log_record_t {
 /* The program's sink (zext_log_set_callback). write is required; drop may be
  * NULL. struct_size is sizeof(zext_log_sink_t) as the program's header
  * declares it (THE SIZE OF A TABLE, at zext_transport_new). A vtable: its
- * context comes first, as the receiver. Since revision @abi-revision. */
+ * context comes first, as the receiver. Since revision 31. */
 typedef struct zext_log_sink_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   void *context;
@@ -357,14 +357,14 @@ ZEXT_API uint32_t ZEXT_CALL zext_event_get_dropped(void);
  * ZEXT_ERR_UNSUPPORTED for a struct_size past this library's table whose bytes
  * past it are not all zero, or when another logger of the process took the
  * library's log first; ZEXT_ERR_LOG_REENTERED from inside the sink's write or
- * drop. Nothing changed on an error. Since revision @abi-revision. */
+ * drop. Nothing changed on an error. Since revision 31. */
 ZEXT_API z_result_t ZEXT_CALL
 zext_log_set_callback(const zext_log_sink_t *sink);
 
 /* Hand on records at level and more serious ones; ZEXT_LOG_LEVEL_OFF hands
  * on none. Z_OK; Z_EINVAL for a level past ZEXT_LOG_LEVEL_TRACE;
  * ZEXT_ERR_LOG_REENTERED from inside the sink's write or drop. Nothing changed
- * on an error. Since revision @abi-revision. */
+ * on an error. Since revision 31. */
 ZEXT_API z_result_t ZEXT_CALL zext_log_set_level(zext_log_level_t level);
 #endif /* ZEXT_FEATURE_LOG_SINK */
 
