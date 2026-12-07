@@ -1,5 +1,23 @@
-// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+//
+// Copyright (c) 2023 ZettaScale Technology
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Apache License, Version 2.0
+// which is available at https://www.apache.org/licenses/LICENSE-2.0.
+//
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// Contributors:
+//   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
+//
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+// Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh 1.10.2, file
+// src/api/session.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). This is a partial
+// derivative and a modified one: none of that file's text is here. Upstream's `zenoh-ext` reaches a
+// session's clock through that file (`Session::hlc`) and its runtime through the crate's
+// `internal`; this crate's `zenoh-ext` reaches the clock and the engine the session runs on through
+// what is here.
 
 //! What `zenoh-ext` hosts its advanced entities through (`zenoh::internal::advanced_host`): the
 //! engine a session runs on, held as the hosts of `wz-ext-pubsub` hold an engine, its node clock,
