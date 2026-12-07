@@ -1536,6 +1536,12 @@ pub(super) type DirectPlaced<L, C, Abi> = PlacedLink<DirectFace<L, C, Abi>>;
 /// The place of the one link's send part.
 type DirectSite<L, C, Abi> = FaceSite<DirectLock, DirectParts<L, C, Abi>>;
 
+/// A hold of a face's send place ([`DirectSite`]), its send part reached through it. Named where a
+/// hold is kept past the call that took it: a hold the program keeps, the dial role's alone, and a
+/// group's row's.
+#[cfg(any(wz_transmit_hold, feature = "group", not(feature = "listen")))]
+type DirectSend<'a, L, C, Abi> = SiteSend<'a, DirectLock, DirectParts<L, C, Abi>>;
+
 /// What a hold of faces' send places reaches through [`FaceTx`] where each face keeps its own
 /// place: a publish's leg that holds one face's place alone, the take that decides a publish or an
 /// operation's plan, which holds none, or, on one thread, an operation that tries each face's
@@ -1587,7 +1593,7 @@ pub(super) struct TransmitKept<
     /// The word of the thread that keeps the hold (`os::current_word`), `0` while none is kept.
     by: core::sync::atomic::AtomicUsize,
     /// The hold, reached only by the thread whose word `by` holds.
-    send: core::cell::UnsafeCell<Option<SiteSend<'static, DirectLock, DirectParts<L, C, Abi>>>>,
+    send: core::cell::UnsafeCell<Option<DirectSend<'static, L, C, Abi>>>,
 }
 
 // SAFETY: `send` is written and emptied only by the thread whose word `by` holds, from its take
@@ -1634,14 +1640,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>
             Lend::Empty => return Lend::Empty,
             Lend::Held => return Lend::Held,
         };
-        let at: *const SiteSend<'_, DirectLock, DirectParts<L, C, Abi>> = &*send;
+        let at: *const DirectSend<'_, L, C, Abi> = &*send;
         // SAFETY: read once out of a value that is not dropped. The hold borrows `site`, which lies
         // where it is for as long as the face does, and the face's field order drops this before
         // `site`: the lifetime it is kept under is not relied on past that.
-        let send = unsafe {
-            at.cast::<SiteSend<'static, DirectLock, DirectParts<L, C, Abi>>>()
-                .read()
-        };
+        let send = unsafe { at.cast::<DirectSend<'static, L, C, Abi>>().read() };
         // SAFETY: this thread holds the place, so no hold is kept here by another, and none by this
         // thread either: its hold of every face is taken once (`CoopEngine::keep_transmit`).
         unsafe { *self.send.get() = Some(send) };
@@ -2860,8 +2863,13 @@ pub(super) struct ClaimRoom<L, C, Abi> {
     rows: usize,
     /// The places' layout, which their allocation is given back with.
     layout: core::alloc::Layout,
-    _claims: PhantomData<fn() -> (L, C, Abi)>,
+    _claims: PhantomData<ClaimsOf<L, C, Abi>>,
 }
+
+/// The engine's types a claim room's places are laid out for, named as a function's answer: the
+/// room holds claims of them (`Claim`) and owns none of them.
+#[cfg(wz_leaders)]
+type ClaimsOf<L, C, Abi> = fn() -> (L, C, Abi);
 
 // SAFETY: a place is reached only by the thread that holds the read slot of its face, through the
 // claim that holds it (`Claims`), and is empty while no read holds a claim; the room itself is an
@@ -3360,7 +3368,7 @@ impl<'a, C: ClockSource + 'static, D: ?Sized + DynSink> FaceTx<'a, C, D> {
 #[cfg(not(any(feature = "listen", feature = "group")))]
 struct DialHeld<'a, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
     core: ManuallyDrop<LiveCore<'a, L, C, Abi>>,
-    send: ManuallyDrop<Option<SiteSend<'a, DirectLock, DirectParts<L, C, Abi>>>>,
+    send: ManuallyDrop<Option<DirectSend<'a, L, C, Abi>>>,
     /// The wire `send` reaches, found once as the place was held: it lies in the face's place,
     /// not in the hold, so it stays where it is while the hold is moved and kept.
     wire: Option<NonNull<WireOf<C, L>>>,
@@ -3429,7 +3437,7 @@ pub(super) struct GroupRowHold<
     C: ClockSource + 'static,
     Abi: EngineCallbacks,
 > {
-    send: SiteSend<'a, DirectLock, DirectParts<L, C, Abi>>,
+    send: DirectSend<'a, L, C, Abi>,
 }
 
 #[cfg(feature = "group")]

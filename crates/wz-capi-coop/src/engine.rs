@@ -6269,6 +6269,13 @@ impl Naming<'_> {
     }
 }
 
+/// How a declaration's key is named ([`Naming`]) and what its kind's retraction names beside its
+/// id ([`RetractAs`]): the two its key step reads the entity's retraction from (`Core::name_key`).
+struct KeyNaming<'k> {
+    naming: Naming<'k>,
+    retract: RetractAs,
+}
+
 /// What a kind's retraction names beside its id, when its declaration states a key for it.
 #[derive(Clone, Copy)]
 enum RetractAs {
@@ -10987,13 +10994,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn name_key<'k>(
         &mut self,
         keyexpr: &'k str,
-        naming: Naming<'k>,
-        retract: RetractAs,
+        named: KeyNaming<'k>,
         links: LinkRestriction,
         order: &mut RowOrder<'_, Abi>,
         stepped: &mut Stepped<'k>,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> Result<Retraction, DeclareRefusal> {
+        let KeyNaming { naming, retract } = named;
         let (step, announced, retracts, gate) = match naming {
             Naming::Given { retraction } => return Ok(retract.of(retraction)),
             Naming::Own {
@@ -12113,7 +12120,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.engine.rooms.forget_all();
         #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
         let gone = 1..self.session.faces.places();
-        self.session.departed.faces_ended::<Abi>(
+        self.session.departed.faces_ended(
             #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
             tables_mut(&mut self.session.app),
             #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
@@ -18201,8 +18208,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 // back after the lock.
                 let retraction = match core.name_key(
                     keyexpr,
-                    naming,
-                    retract,
+                    KeyNaming { naming, retract },
                     links,
                     &mut order,
                     &mut stepped,

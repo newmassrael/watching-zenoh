@@ -1657,7 +1657,9 @@ impl Departed {
     /// Every face but the dial role's went with its record, its tables with it: nothing they owed is
     /// owed any more, and no get's column keeps the places `gone` names; the dial role's and the
     /// session's own stay.
-    pub(super) fn faces_ended<Abi: EngineCallbacks>(
+    pub(super) fn faces_ended<
+        #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))] Abi: EngineCallbacks,
+    >(
         &mut self,
         #[cfg(all(feature = "query", any(feature = "listen", feature = "group")))]
         tables: &mut super::CoopTables<Abi>,
