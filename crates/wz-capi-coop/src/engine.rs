@@ -6528,6 +6528,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
             #[cfg(not(wz_leaders))]
             let read = self.engine.read_on_task(&mut seat);
+            // The pass is over and the task holds nothing of the session: what the library's log
+            // kept meanwhile is handed on here, on the task's thread.
+            wz_session_core::diag::flush();
             if read.is_err() {
                 break;
             }
@@ -9795,28 +9798,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !face_ended(stands, established) {
             return;
         }
-        if let Some(facts) = self
+        let Some(place) = self
             .engine
             .transport
             .links
-            .face_mut(&mut self.session.faces, at)
-            .and_then(|face| face.up.facts.as_mut())
-        {
-            facts.ended = true;
-            // The face's departure tells why: what the session was told its link ended for.
-            #[cfg(feature = "connectivity")]
-            if let Some(row) = facts.row.as_mut() {
-                row.cause = cause;
-                #[cfg(feature = "transport-closed-whole")]
-                {
-                    row.closed_whole = closed_whole;
-                }
+            .place_mut(&mut self.session.faces, at)
+        else {
+            return;
+        };
+        let Some(facts) = place.face.up.facts.as_mut() else {
+            return;
+        };
+        facts.ended = true;
+        // The face's departure tells why: what the session was told its link ended for.
+        #[cfg(feature = "connectivity")]
+        if let Some(row) = facts.row.as_mut() {
+            row.cause = cause;
+            #[cfg(feature = "transport-closed-whole")]
+            {
+                row.closed_whole = closed_whole;
             }
-            #[cfg(not(feature = "connectivity"))]
-            let _ = cause;
-            #[cfg(not(feature = "transport-closed-whole"))]
-            let _ = closed_whole;
         }
+        #[cfg(not(feature = "transport-closed-whole"))]
+        let _ = closed_whole;
+        // The library's log tells each end of a link with its cause, the link named by its peer's
+        // locator where the build keeps the link's row; the record is kept, not handed on, here
+        // under the session's lock.
+        #[cfg(feature = "connectivity")]
+        match facts.row.as_ref() {
+            Some(row) => wz_session_core::diag_warn!(
+                target: wz_session_core::diag::LINK_TARGET,
+                "link to {} ended: {cause}",
+                row.dst_locator(&place.up.names)
+            ),
+            None => {
+                wz_session_core::diag_warn!(target: wz_session_core::diag::LINK_TARGET, "a link ended: {cause}")
+            }
+        }
+        #[cfg(not(feature = "connectivity"))]
+        wz_session_core::diag_warn!(target: wz_session_core::diag::LINK_TARGET, "a link ended: {cause}");
     }
 
     /// Tell the peer of every face whose link is up everything the session holds again, as a link

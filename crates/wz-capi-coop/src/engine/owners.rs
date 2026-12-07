@@ -795,6 +795,9 @@ impl OwnerPool {
                 if let Some(turns) = self.turns.get(me) {
                     turns.fetch_add(1, Ordering::Release);
                 }
+                // The owner's turns are over and it holds nothing of a session: what the library's
+                // log kept meanwhile is handed on here, on the owner's thread.
+                wz_session_core::diag::flush();
                 for entry in entries.iter_mut().filter(|entry| entry.over) {
                     self.leave(me, entry, |_| true);
                 }
