@@ -232,7 +232,8 @@ impl GroupRows {
         &self.rows
     }
 
-    /// Whether no row is held.
+    /// Whether no row is held: what the document door asks of the rows a document states.
+    #[cfg(any(test, feature = "config-document"))]
     pub(crate) fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
