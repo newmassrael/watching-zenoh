@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# zenoh-pico's own programs run on a Windows package of the pico C ABI library
+# (scripts/lib/pico_upstream_programs.py --package): the router built at its pin, the package's zip
+# without `std` of the width found in the directory the caller names, every program compiled with
+# MSVC against it and run, one verdict line per scenario in the step summary. The Platform
+# workflow's `pico-upstream-windows` and `pico-upstream-windows-single-thread` jobs run it every
+# night on the packages their `package-windows*` jobs uploaded, with zenoh-pico itself as the
+# control; ci.yml's `release-dll-windows` runs it on every push on the package it has just built,
+# without the control (that job says why). The caller checks the repository out with its
+# submodules first (a local action is read from the checkout). Composite steps take no
+# `timeout-minutes` and a soft site is declared on a workflow's step (deploy/soft_jobs.json), so
+# the caller's step carries both.
+name: zenoh-pico's programs on a Windows package
+description: Build the pinned router and run zenoh-pico's own programs on a Windows package of the pico C ABI library
+inputs:
+  arch:
+    description: The width of the package (`x64` or `x86`), as its zip's name states it
+    required: true
+  package:
+    description: The directory holding exactly one zip without `std` of that width
+    required: true
+  control:
+    description: "`true` runs each scenario first with zenoh-pico in the library's place; `false` runs the library alone (`--no-control`)"
+    required: false
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - name: Install Rust toolchain (pinned by rust-toolchain.toml)
+      shell: bash
+      run: bash scripts/lib/rust-toolchain-pinned.sh
+
+    - name: Set up Python (the runner and the configuration reader are python)
+      uses: actions/setup-python@v5
+      with:
+        python-version-file: .github/python-version
+
+    # The router's version is read from the script that owns it and its channel from the
+    # release record (scripts/lib/upstream_releases.json), as the interop job reads them.
+    - name: Read the router's pin (version from the builder script, channel from the release record)
+      shell: bash
+      run: |
+        version="$(grep -m1 '^ZENOHD_VERSION=' scripts/build-zenohd.sh | sed 's/.*:-\([0-9][0-9.]*\)}.*/\1/')"
+        [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "::error::scripts/build-zenohd.sh declares no ZENOHD_VERSION default (read: ${version})"; exit 1; }
+        # Asked for this version, the record also refuses a builder script and a record that
+        # name different releases. Windows' python ends its line with CR, which is dropped.
+        channel="$(python scripts/lib/upstream_release_distance.py --toolchain "eclipse-zenoh/zenoh@${version}" | tr -d '\r')" \
+          || { echo "::error::the release record does not answer for zenoh ${version} (scripts/lib/upstream_releases.json)"; exit 1; }
+        [ -n "$channel" ] || { echo "::error::the release record holds no channel for zenoh ${version}"; exit 1; }
+        echo "ZENOHD_VERSION=${version}" >> "$GITHUB_ENV"
+        echo "ZENOHD_CHANNEL=${channel}" >> "$GITHUB_ENV"
+        echo "router pin: zenohd ${version} on channel ${channel}"
+
+    - name: Install the router's Rust toolchain
+      shell: bash
+      run: rustup toolchain install "$ZENOHD_CHANNEL" --profile minimal
+
+    - name: zenoh-pico's own programs on the package
+      shell: bash
+      env:
+        WZ_PACKAGE_ARCH: ${{ inputs.arch }}
+        WZ_PACKAGE_DIR: ${{ inputs.package }}
+        WZ_PROGRAMS_CONTROL: ${{ inputs.control }}
+      run: |
+        temp="$(cygpath -u "$RUNNER_TEMP")"
+        verdict() {
+          echo "pico-upstream on Windows $WZ_PACKAGE_ARCH: $1"
+          echo "pico-upstream on Windows $WZ_PACKAGE_ARCH: $1" >> "$GITHUB_STEP_SUMMARY"
+        }
+        case "$WZ_PROGRAMS_CONTROL" in
+          true) control=() ;;
+          false) control=(--no-control) ;;
+          *)
+            echo "zenoh-pico's programs on a Windows package: \`control\` is true or false, not '$WZ_PROGRAMS_CONTROL'" >&2
+            exit 1
+            ;;
+        esac
+        if ! cargo "+$ZENOHD_CHANNEL" install zenohd --version "$ZENOHD_VERSION" --locked --root "$temp/zenohd"; then
+          verdict "zenohd $ZENOHD_VERSION did not build: NOT-MEASURED"
+          exit 1
+        fi
+        set -- "$(cygpath -u "$WZ_PACKAGE_DIR")"/*-windows-"$WZ_PACKAGE_ARCH"-nostd-*.zip
+        if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+          verdict "$WZ_PACKAGE_DIR holds no single nostd package of this width: NOT-MEASURED"
+          exit 1
+        fi
+        python scripts/lib/pico_upstream_programs.py --package "$(cygpath -w "$1")" \
+          --zenohd "$(cygpath -w "$temp/zenohd/bin/zenohd.exe")" "${control[@]}"

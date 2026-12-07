@@ -198,20 +198,17 @@ mod watched {
         }
     }
 
-    /// A catch-up longer than a round of one thread holds is told whole, in the order the peer's
-    /// table hands it, with nothing lost, and a sample its link brought before the watch came is
-    /// handed after it: the link is read no further while the catch-up is owed. A round of threads
-    /// takes it at once. Turned red by a catch-up a round too small for it tells as a loss, or one a
-    /// sample overtakes.
+    /// A catch-up of several declarations is told whole, in the order the peer's table hands it,
+    /// with nothing lost, and a sample its link brought before the watch came is handed after it:
+    /// the read walks the catch-up a declaration at a time and reads the link no further while it
+    /// is owed. Turned red by a catch-up told in part or as a loss, or one a sample overtakes.
     #[test]
-    fn a_catch_up_longer_than_a_round_is_told_whole_and_in_order_before_what_follows() {
+    fn a_catch_up_is_told_whole_and_in_order_before_what_follows() {
         use wz_capi_port::{SubscriberSink, WireKey};
         use wz_session_core::locality::Locality;
-        use wz_session_core::round::ONE_THREAD_RECORDS;
         use wz_session_core::sink::SampleRef;
 
         const KEYS: [&str; 4] = ["demo/w/a", "demo/w/b", "demo/w/c", "demo/w/d"];
-        const _: () = assert!(KEYS.len() > ONE_THREAD_RECORDS);
         let router = Router::start(CatchAll::None);
         let engine = open(&router);
         let order: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -656,11 +653,11 @@ mod watched {
         }
     }
 
-    /// A watch declared from inside another watch's call, while the round is handed out, is
-    /// declared, not refused, and told what the peer held by the next round.
+    /// A watch declared from inside another watch's call, while the watches' calls are handed out,
+    /// is declared, not refused, and told what the peer held by a later hand-out.
     #[cfg(any(feature = "query", feature = "queryable"))]
     #[test]
-    fn a_watch_declared_inside_a_call_is_told_what_the_peer_held_by_the_next_round() {
+    fn a_watch_declared_inside_a_call_is_told_what_the_peer_held_by_a_later_hand_out() {
         use crate::EngineHold;
 
         let router = Router::start(CatchAll::None);
@@ -717,7 +714,7 @@ mod watched {
     }
 
     /// What a peer declares is told in the order it arrived among the session's other deliveries:
-    /// a declaration ahead of the sample the peer sent after it, as records of one round.
+    /// a declaration ahead of the sample the peer sent after it, each handed as it is read.
     #[test]
     fn a_declaration_is_told_ahead_of_the_sample_sent_after_it() {
         use wz_capi_port::{SubscriberSink, WireKey};

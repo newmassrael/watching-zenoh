@@ -250,6 +250,19 @@
       "declared": "2026-12-03",
       "expires": "2027-03-02",
       "note": "added on 2026-12-03 with no main run read yet"
+    },
+    {
+      "workflow": ".github/workflows/ci.yml",
+      "job": "release-dll-windows",
+      "step": "zenoh-pico's programs on the release DLL x64, without the control (observed)",
+      "kind": "continue-on-error",
+      "why_soft": "the same programs and scenarios as the Platform workflow's pico-upstream-windows step, on the x64 release package each push builds, without zenoh-pico as the control (the night runs the control); 35 of 69 scenarios passed on the last green night (46359901659), so the step reads the library's count on every push and gates nothing yet; the package's build and regression test before it are the job's gate",
+      "gate_when": "the Platform step it shares its action with becomes a gate (every verdict line of both widths PASS on two consecutive main runs); then this step drops continue-on-error with it",
+      "promote_after_green": 2,
+      "allowed_consecutive_red": 2,
+      "declared": "2026-12-07",
+      "expires": "2027-03-06",
+      "note": "added on 2026-12-07 with no run of it read yet"
     }
   ]
 }

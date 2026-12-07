@@ -252,27 +252,35 @@ the night takes is the second, hosted judgement on main.
 | `validate-codegen` | push | the store's integrity and the gates that read it (A to A5, C0i, U, C0b to C0g): a red there is a broken SSOT under every later landing |
 | `gate-provenance` | push | the static gates of Layer C0, this one with them |
 | `feature-gates-peel-2` | push | clippy `-D warnings` over the workspace (C2), with C4, C4b, C1i, C1bo, C1cj |
-| `capability-cost` (2 shards) | push | the sizes of the C ABI builds (C1cs); nothing else on main measures them |
-| `nightly-verdict` | push | prints the nights' reds on the push run; it waits for `capability-cost`, so it takes a freed runner, not a seventh |
+| `release-dll-windows` | push | the x64 release DLL package built and given its regression test on Windows, and zenoh-pico's programs on it, observed, without the control (owner, 2026-12-07: the release DLL is kept ready ahead of its size and speed); the night's package rows had stood red a week |
+| `nightly-verdict` | push | prints the nights' reds on the push run |
 | `evict-superseded` | push | waits for every saver, so it never holds a runner beside them |
 | `capture-shard` | nightly | C1cap; the other crates' tests run in C1 (`ci`) |
 | `codegen-verify` | nightly | B, B2, Bc; the generated code is built and tested with the workspace (C1) and linted (C2) |
 | `session-planes`, `session-observer` | nightly | each session feature plane (C1c to C1h, C1sb, C1g); the session crates at their defaults run in C1 and C2 |
 | `defaults-off` | nightly | C1cf; the builds at the defaults run in C1 and C2 |
-| `pico-client-only`, `pico-i686` | nightly | C1co, S, C1nh, C1p32; the pico C ABI's sizes stay on the push (C1cs) |
+| `pico-client-only`, `pico-i686` | nightly | C1co, S, C1nh, C1p32; the pico release DLL builds on the push (`release-dll-windows`) |
 | `fuzz-regress` | nightly | Fz, the replay of the seeds and reproducers; `fuzz.yml` fuzzes once a day as well |
-| `footprint` (4 shards) | nightly | F, the codec footprint; the C ABI sizes stay on the push (C1cs) |
+| `footprint` (4 shards) | nightly | F, the codec footprint |
+| `capability-cost` (2 shards) | nightly | C1cs, the sizes of the C ABI builds; it gave its runners to the release DLL, which the owner puts ahead of size, so a size red is learned the next night |
 | `interop`, `cross-mcu`, `zephyr-mcu`, `zephyr-admin` | nightly | the cross-implementation proofs, the MCU builds and QEMU, the Zephyr images: a push builds for the host only |
 | `feature-gates`, `feature-gates-peel`, `routing-adminspace`, `adminspace-lanes`, `transport-modes`, `isolated-crates`, `tokio-matrices` | nightly | each feature set, transport mode and isolated crate; the defaults run in C1 and C2 |
 | `allfeat-clippy` (6 shards) | nightly | C1bf, clippy at each crate's largest sets; clippy at the defaults stays on the push (C2) |
 | `analyzer-crates`, `analyzer-docs` | nightly | C1bt, C1bw, C1bx, C1by, C1bz |
-| `capi-c-arms` | nightly | C1cc, C1ce, C1st, C1sp, P, the ABI arms and the second oracle; the sizes stay on the push (C1cs) |
+| `capi-c-arms` | nightly | C1cc, C1ce, C1st, C1sp, P, the ABI arms and the second oracle |
 | `e2e-demo`, `e2e-demo-pico`, `e2e-router-scale` | nightly | the demo-spawning e2e lanes; `release.yml` runs E on a tag push too |
 | `portability` | nightly | the macOS and Windows build; `platform.yml` judges those hosts once a night as well |
 
 The Platform workflow (`platform.yml`: Windows, macOS and the Linux rows beside them, 23 jobs)
 runs once a night too, at 02:43 UTC, and on a manual dispatch; a push no longer starts it. The
 same `nightly-verdict` job prints its reds on the next push run, under the lane name Platform.
+One Windows question stays on the push: whether the x64 release DLL builds and passes its
+regression test, `ci.yml`'s `release-dll-windows`, by the same actions as the night's
+`package-windows` and `pico-upstream-windows` (`.github/actions/pico-windows-package`,
+`.github/actions/pico-upstream-programs`). It took `capability-cost`'s runners the day the
+push was held to six, after the night's package rows had stood red for a week with nothing on
+a push asking. Each workflow's concurrency group is one per event, so a push, the night and a
+manual dispatch never replace each other's waiting run.
 
 | lane | what a push still judges of it | moved |
 |---|---|---|

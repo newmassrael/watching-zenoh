@@ -19,6 +19,7 @@ width of Windows: x64 and x86.
     pico_windows_package.py --verify DIR|ZIP
     pico_windows_package.py --test ZIP [--sanitizer address]
     pico_windows_package.py --release DIR TAG
+    pico_windows_package.py --runtime-needs ARCHIVE
     pico_windows_package.py --selftest
 
 `--build` makes, on a Windows host with the MSVC toolchain, a package of the pico C library
@@ -212,6 +213,17 @@ on a finding.
   machine has only with Visual Studio's redistributable), and a name of the C runtime it exports
   (`RUNTIME_SYMBOLS`), refuse the package. The headers' build and `--test` still compile C with
   MSVC's `cl`; the split form's additional library links `std` and the C runtime with it.
+* What the compiler's own code asks of the C runtime is that runtime's (`wz-msvc-runtime`), so a
+  call of a function it has no label of fails the DLL's link, and only on a Windows host.
+  `--runtime-needs ARCHIVE` asks it on Linux of the static library of the same library's debug
+  build, which holds every object of that build: each function of the C math library its objects
+  call (`archive_needs`, `math_library_names`; the compiler calls `fmod` for a float's `%`) must
+  have a label in `MSVC_RUNTIME_LABELS` for each width, by the name that width's compiler calls
+  (`runtime_findings`), or it fails, naming the object. A Linux link resolves such a call from
+  `libm` without a word, and its `--gc-sections` drops a reference whose code no export reaches,
+  so neither the Linux library nor its symbol table shows it; the Windows debug link refuses every
+  name its loaded objects leave unresolved, kept or not. Layer C1st runs it on the debug build it
+  makes as the Windows package makes its own.
 * The DLL is linked with `/Brepro` (no clock reading in the image) and `/PDBALTPATH:%_PDB%` (the
   symbols are named by file name, not by the build machine's path), and every crate of it is
   compiled with the ship rule of `build_normalization.py`: each source file of the library's graph
@@ -244,7 +256,7 @@ on a finding.
 * The zip is deterministic for one staged tree: entries in path order, every timestamp the
   commit's (`SOURCE_DATE_EPOCH` when set), one file mode, no directory entries.
 
-Exit 0 on success, 1 on a failed verify or test, 2 on a refusal.
+Exit 0 on success, 1 on a failed verify, test or runtime check, 2 on a refusal.
 """
 
 from __future__ import annotations
@@ -549,6 +561,16 @@ RUNTIME_SYMBOLS = frozenset({
     "__security_cookie", "__security_check_cookie", "__GSHandlerCheck", "__report_rangecheckfailure",
     "_alldiv", "_aulldiv", "_allrem", "_aullrem", "_allmul",
 })
+# The source of the C runtime the DLL links in Visual Studio's place (`wz-msvc-runtime`), each of its
+# names an assembly label there, which `--runtime-needs` reads the names it defines from.
+MSVC_RUNTIME_LABELS = ROOT / "crates/wz-msvc-runtime/src/symbols.rs"
+# The name x86's compiler calls in place of the one an object of another target names: an `f32`
+# remainder is the `f64` one, as that target's C runtime has no `fmodf` (an x86 link of the DLL
+# asks for `_fmod` alone where the x64 link of the same code asks for `fmod` and `fmodf`).
+X86_WIDENED = {"fmodf": "fmod"}
+# The members of a static library that hold the toolchain's builtins: on Linux they define the math
+# functions (weakly), on the MSVC targets they do not, so no definition of theirs is one the DLL has.
+BUILTINS_MEMBER = "compiler_builtins-"
 PROFILE_ID_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 # The originals a package is made as the own default build in wz of (`--preset`): those built
 # through the pico ABI.
@@ -1936,6 +1958,118 @@ def library_findings(image: bytes) -> list[str]:
     findings += [f"exports {name}, a name of the C runtime, which a program linking the library would "
                  f"take in place of its own" for name in pe_exports(image)
                  if name.lstrip("@").split("@")[0] in RUNTIME_SYMBOLS]
+    return findings
+
+
+def runtime_labels(source: str) -> dict[str, frozenset[str]]:
+    """The C names the MSVC runtime's labels (`source`, `MSVC_RUNTIME_LABELS`) define, for each width
+    (`ARCHES`): each `jump_label!` and each `.globl` of a `global_asm!` at the top of the file, under
+    the width a `#[cfg(target_arch = ...)]` right above it names, under both when none does. A
+    label's x86 decoration (the leading underscore, a `stdcall` or `fastcall` suffix) is that
+    target's spelling of the same C name, which the macros add; a `global_asm!` inside a macro's body
+    names no label of its own."""
+    widths = {"x86_64": ("x64",), "x86": ("x86",)}
+    labels: dict[str, set[str]] = {arch: set() for arch in ARCHES}
+    pending: tuple[str, ...] | None = None
+    block: tuple[str, ...] | None = None
+    for line in source.splitlines():
+        if block is not None:
+            if line.startswith(");"):
+                block = None
+                continue
+            globl = re.search(r'"\.globl ",\s*(?:fastcall_)?symbol!\("(\w+)"', line)
+            if globl:
+                for arch in block:
+                    labels[arch].add(globl.group(1))
+            continue
+        cfg = re.fullmatch(r'#\[cfg\(target_arch = "(x86_64|x86)"\)\]', line.rstrip())
+        if cfg:
+            pending = widths[cfg.group(1)]
+            continue
+        if not line.strip() or line.lstrip().startswith("//"):
+            continue
+        under = pending or tuple(ARCHES)
+        pending = None
+        jump = re.match(r'jump_label!\("(\w+)"', line)
+        if jump:
+            for arch in under:
+                labels[arch].add(jump.group(1))
+        elif line.startswith("global_asm!("):
+            block = under
+    return {arch: frozenset(names) for arch, names in labels.items()}
+
+
+def archive_needs(listing: str) -> dict[str, str]:
+    """What the objects of a static library ask of something else, from `nm -A -P -g`'s `listing`
+    of it: each name a member leaves undefined (`U`) that no member defines, with the first member
+    that names it. Every object is read, none dropped: a debug link of the DLL loads an object for
+    any one function of it, and the linker refuses every name the objects it loaded leave unresolved,
+    whether or not the code that names it is kept. The toolchain's builtins (`BUILTINS_MEMBER`) are
+    left out on both sides, since they are the target's own. A listing that names no other member is
+    refused: it is no listing of the library's objects."""
+    undefined: dict[str, str] = {}
+    defined: set[str] = set()
+    own = 0
+    for line in listing.splitlines():
+        row = re.match(r"^.*\[([^\[\]]+)\]: (\S+) (\S)(?: |$)", line)
+        if not row or row.group(1).startswith(BUILTINS_MEMBER):
+            continue
+        own += 1
+        member, name, kind = row.groups()
+        if kind == "U":
+            undefined.setdefault(name, member)
+        elif kind.isupper() or kind == "i":
+            defined.add(name)
+    if not own:
+        raise Refusal("the listing names no symbol of an object of the library's own")
+    return {name: member for name, member in undefined.items() if name not in defined}
+
+
+def tool_output(cmd: list[str]) -> str:
+    """What `cmd` writes, read as UTF-8; a command that fails is refused with what it said."""
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
+                              errors="replace")
+    except OSError as err:
+        raise Refusal(f"`{cmd[0]}` could not be run: {err}") from err
+    if proc.returncode != 0:
+        said = proc.stderr.strip().splitlines()
+        raise Refusal(f"`{' '.join(cmd[:2])}` failed with exit status {proc.returncode}"
+                      + (f": {said[0]}" if said else ""))
+    return proc.stdout
+
+
+def math_library_names() -> frozenset[str]:
+    """The names the host's C math library (`libm.so.6`, where the C compiler finds it) defines,
+    without their versions: what a Linux link resolves an object's call of a math function to
+    without a word, and a link of the DLL without the C runtime finds nowhere but in the runtime it
+    links. A library this cannot find or read, or one with no `fmod`, is refused."""
+    path = pathlib.Path(tool_output(["cc", "-print-file-name=libm.so.6"]).strip())
+    if not path.is_absolute() or not path.is_file():
+        raise Refusal(f"the C compiler finds no libm.so.6 ({path}), whose functions are the math library's")
+    names = frozenset(line.split()[0].split("@")[0]
+                      for line in tool_output(["nm", "-D", "--defined-only", "-P", str(path)]).splitlines()
+                      if line.strip())
+    if "fmod" not in names:
+        raise Refusal(f"{path} defines no fmod: it is no C math library this check can read")
+    return names
+
+
+def runtime_findings(needs: dict[str, str], math: frozenset[str],
+                     labels: dict[str, frozenset[str]]) -> list[str]:
+    """What keeps the DLL of a library whose objects ask `needs` (`archive_needs`) from linking
+    without the C runtime: a function of the math library (`math`) they call that the MSVC runtime
+    defines no label of (`labels`, `runtime_labels`) for a width, by the name that width's compiler
+    calls it by (`X86_WIDENED`), one finding a width."""
+    source = MSVC_RUNTIME_LABELS.relative_to(ROOT).as_posix()
+    findings = []
+    for name in sorted(set(needs) & math):
+        for arch in ARCHES:
+            asked = X86_WIDENED.get(name, name) if arch == "x86" else name
+            if asked not in labels[arch]:
+                findings.append(f"{needs[name]} calls {name}, which the {arch} DLL asks of the C runtime as "
+                                f"{asked} and {source} defines no label of: its link without the C runtime "
+                                f"leaves {asked} unresolved")
     return findings
 
 
@@ -4683,6 +4817,78 @@ def selftest() -> int:
     exported = library_findings(pe_with_tables(system, ["z_open", "memcpy", "_DllMainCRTStartup", "__chkstk"]))
     expect("an export of a name of the C runtime is a finding, each one",
            len(exported) == 3 and all(f.startswith("exports ") for f in exported))
+
+    # The C runtime the DLL links in Visual Studio's place, read from its source: the names of each
+    # width, every one of which the export check refuses, and the math functions the library's
+    # objects call held to them.
+    labels = runtime_labels(MSVC_RUNTIME_LABELS.read_text(encoding="utf-8"))
+    expect(f"the runtime's labels are read for each width ({sorted(labels['x64'])}, {sorted(labels['x86'])})",
+           {"memcpy", "strlen", "fmod", "fmodf", "__chkstk", "_fltused", "_DllMainCRTStartup",
+            "__GSHandlerCheck", "__security_check_cookie"} <= labels["x64"]
+           and {"memcpy", "fmod", "_chkstk", "_alldiv", "_DllMainCRTStartup", "__security_check_cookie"}
+           <= labels["x86"])
+    expect("a label under one width's cfg is that width's alone",
+           "fmodf" not in labels["x86"] and "__chkstk" not in labels["x86"] and "_alldiv" not in labels["x64"]
+           and "__GSHandlerCheck" not in labels["x86"])
+    unrefused = sorted((labels["x64"] | labels["x86"]) - RUNTIME_SYMBOLS)
+    expect(f"every name the runtime defines is one the DLL may not export ({unrefused})", not unrefused)
+    expect("a label is read at the top of the file only, under the cfg right above it, and a macro's own "
+           "global_asm names none",
+           runtime_labels('#[cfg(target_arch = "x86")]\njump_label!("a", x);\n/// b\njump_label!("b", y);\n'
+                          '#[cfg(target_arch = "x86_64")]\n/// c\nglobal_asm!(\n    ".text",\n'
+                          '    concat!(".globl ", symbol!("c")),\n);\nmacro_rules! m {\n    () => {\n'
+                          '        global_asm!(\n            concat!(".globl ", symbol!("m")),\n        );\n'
+                          '    };\n}\nglobal_asm!(\n    concat!(".globl ", fastcall_symbol!("d", "4")),\n);\n')
+           == {"x64": frozenset({"b", "c", "d"}), "x86": frozenset({"a", "b", "d"})})
+    member = "sce_forge_runtime-1.sce_forge_runtime.a-cgu.4.rcgu.o"
+    listing = "\n".join([
+        f"lib.a[{member}]: fmod U         ",
+        f"lib.a[{member}]: fmodf U         ",
+        f"lib.a[{member}]: _ZN4expr5arith17h0E T 0 40",
+        f"lib.a[{member}]: memcpy U         ",
+        "lib.a[wz_runtime_posix-2.wz_runtime_posix.b-cgu.0.rcgu.o]: socket U         ",
+        "lib.a[wz_runtime_posix-2.wz_runtime_posix.b-cgu.0.rcgu.o]: _ZN4expr5arith17h0E U         ",
+        "lib.a[wz_runtime_posix-2.wz_runtime_posix.b-cgu.0.rcgu.o]: helper U         ",
+        "lib.a[wz_codecs-3.wz_codecs.c-cgu.0.rcgu.o]: helper t 0 4",
+        "lib.a[compiler_builtins-9.compiler_builtins.d-cgu.1.rcgu.o]: fmod W 0 20",
+        "lib.a[compiler_builtins-9.compiler_builtins.d-cgu.1.rcgu.o]: sqrt U         ",
+    ])
+    needs = archive_needs(listing)
+    expect(f"an object's undefined name is asked of something else unless another object defines it; a "
+           f"local definition defines nothing for another object, and the toolchain's builtins neither "
+           f"define nor ask ({needs})",
+           needs == {"fmod": member, "fmodf": member, "memcpy": member,
+                     "socket": "wz_runtime_posix-2.wz_runtime_posix.b-cgu.0.rcgu.o",
+                     "helper": "wz_runtime_posix-2.wz_runtime_posix.b-cgu.0.rcgu.o"})
+    try:
+        archive_needs("lib.a[compiler_builtins-9.compiler_builtins.d-cgu.1.rcgu.o]: fmod W 0 20\n")
+        expect("a listing of the toolchain's builtins alone is refused", False)
+    except Refusal:
+        pass
+    math = frozenset({"fmod", "fmodf", "sin", "sqrt"})
+    expect("a library whose math calls the runtime defines for both widths is no finding, an f32 remainder "
+           "being fmod on x86", runtime_findings(needs, math, labels) == [])
+    no_remainder = {arch: names - {"fmod", "fmodf"} for arch, names in labels.items()}
+    missing = runtime_findings(needs, math, no_remainder)
+    expect(f"a runtime with no remainder fails a library that calls one, for each width by the name its "
+           f"compiler calls, naming the object ({missing})",
+           len(missing) == 4 and all(f.startswith(f"{member} calls fmod,") for f in missing[:2])
+           and " x64 DLL asks of the C runtime as fmod " in missing[0]
+           and " x86 DLL asks of the C runtime as fmod " in missing[1]
+           and missing[2].startswith(f"{member} calls fmodf, which the x64 DLL asks of the C runtime as fmodf ")
+           and missing[3].startswith(f"{member} calls fmodf, which the x86 DLL asks of the C runtime as fmod "))
+    no_fmodf = {"x64": labels["x64"] - {"fmodf"}, "x86": labels["x86"]}
+    expect("an x64 runtime with no fmodf fails a library that calls it, on x64 alone",
+           [f.split(", which the ")[1].split(" DLL")[0] for f in runtime_findings(needs, math, no_fmodf)]
+           == ["x64"])
+    expect("a call of a math function no width's runtime defines is a finding for each width",
+           len(runtime_findings({"sin": member}, math, labels)) == 2)
+    expect("a name the math library does not define is not the runtime's to define",
+           runtime_findings({"socket": member, "memcpy": member}, math, no_remainder) == [])
+    if sys.platform.startswith("linux"):
+        host_math = math_library_names()
+        expect("the host's math library is read by its unversioned names, the remainders among them and no "
+               "memory function", {"fmod", "fmodf", "sin"} <= host_math and "memcpy" not in host_math)
     try:
         pe_offset(pe_directories(clean)[0], 0x9000)
         expect("an address in no section is refused", False)
@@ -5846,6 +6052,18 @@ def main(argv: list[str]) -> int:
             if argv[4] not in SANITIZERS:
                 raise Refusal(f"no sanitizer {argv[4]!r}: MSVC's compiler has {', '.join(SANITIZERS)}")
             return test(pathlib.Path(argv[2]), argv[4])
+        if len(argv) == 3 and argv[1] == "--runtime-needs":
+            archive = pathlib.Path(argv[2])
+            needs = archive_needs(tool_output(["nm", "-A", "-P", "-g", str(archive)]))
+            math = math_library_names()
+            findings = runtime_findings(needs, math,
+                                        runtime_labels(MSVC_RUNTIME_LABELS.read_text(encoding="utf-8")))
+            for finding in findings:
+                print(f"  pico-package runtime: {finding}", file=sys.stderr)
+            called = sorted(set(needs) & math)
+            print(f"  pico-package runtime: {archive.name}: its objects call "
+                  f"{', '.join(called) or 'no function'} of the C math library: {'FAIL' if findings else 'OK'}")
+            return 1 if findings else 0
         if len(argv) == 4 and argv[1] == "--release":
             directory = pathlib.Path(argv[2])
             findings, sums = release_findings(directory, git("rev-parse", "HEAD"), argv[3],
