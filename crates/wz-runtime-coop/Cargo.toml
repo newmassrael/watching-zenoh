@@ -307,6 +307,13 @@ secure-stream = []
 # memory (`session-slot`) carries no part of it.
 link-expiry = ["session-unicast", "secure-stream"]
 
+# The two buffers of a stream socket (`so_sndbuf`, `so_rcvbuf`) a `tcp/` or `tls/` endpoint's
+# `#config` states, as upstream's tcp and tls links read them: the reader takes the part where it
+# names those keys alone, and a dial or a listener that sizes no socket refuses an endpoint that
+# states one (`stream_link::refuse_stated_buffers`), so no stack opens a link and leaves a key
+# unapplied. Without it the reader refuses the part as every `#config` of an IP endpoint.
+stream-socket-buffers = ["session-unicast"]
+
 # QUIC links (`quic/` locators): the locator of one, read at the socket address a TCP link is
 # reached at with the `multistream` and `mixed_rel` keys the session core reads, and written under
 # its own scheme. The connection is a host's (std): a QUIC stack over this engine's sockets is the

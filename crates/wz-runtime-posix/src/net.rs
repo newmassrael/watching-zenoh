@@ -97,6 +97,9 @@ pub enum PosixNetError {
     PeerName(c_int),
     /// A stream's `sendmsg` failed with this `errno`.
     Write(c_int),
+    /// `setsockopt(SO_SNDBUF)` or `setsockopt(SO_RCVBUF)` of a buffer an endpoint states failed
+    /// with this `errno`.
+    Buffer(c_int),
 }
 
 impl PosixNetError {
@@ -120,7 +123,8 @@ impl PosixNetError {
             | Self::NoDelay(errno)
             | Self::Buffer(errno)
             | Self::PeerName(errno)
-            | Self::Write(errno) => Some(errno),
+            | Self::Write(errno)
+            | Self::Buffer(errno) => Some(errno),
             Self::InterfaceFamily | Self::NoPortChosen => None,
         }
     }
