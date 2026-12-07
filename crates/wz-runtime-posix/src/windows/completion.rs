@@ -2,9 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The I/O completion port a session's read task waits on (docs/win-budget/win-io-structure.md
-//! section 4.1): made once a read task, each socket the task reads associated with it under the key
-//! of the row that reads the socket, a wake posted to it as a packet no row's key names, and one
-//! dequeue taking every completion that is ready.
+//! section 4.1): made once a session, each socket the task reads associated with it under the
+//! socket's own handle, which is what a wait names the socket by, a wake posted to it as a packet no
+//! socket's key names, and one dequeue taking every completion that is ready.
 //!
 //! A receive posted on an associated socket that completes in the call that posts it queues a packet
 //! all the same, unless the socket is set to skip it (`FILE_SKIP_COMPLETION_PORT_ON_SUCCESS`); then
@@ -26,8 +26,7 @@ use windows_sys::Win32::System::IO::{
     OVERLAPPED_ENTRY,
 };
 
-/// The key of a wake's packet. A row's key is its place in the session's table, which is far below
-/// it on either width.
+/// The key of a wake's packet: `INVALID_SOCKET`'s value, which no socket's handle is.
 pub const WAKE_KEY: usize = usize::MAX;
 
 /// The modes an associated socket is given where its providers allow: a completion in place
@@ -100,8 +99,14 @@ impl CompletionPort {
     /// Post a wake: the next dequeue, or the one waiting now, ends with a packet of [`WAKE_KEY`]
     /// that names no receive. `false` when the system refuses the packet.
     pub fn wake(&self) -> bool {
+        self.post(WAKE_KEY)
+    }
+
+    /// Post a packet of `key` that names no receive: the next dequeue, or the one waiting now,
+    /// takes it as a completion of that key. `false` when the system refuses the packet.
+    pub fn post(&self, key: usize) -> bool {
         // SAFETY: a packet with no `OVERLAPPED`, posted to a live port.
-        unsafe { PostQueuedCompletionStatus(self.port, 0, WAKE_KEY, core::ptr::null()) != 0 }
+        unsafe { PostQueuedCompletionStatus(self.port, 0, key, core::ptr::null()) != 0 }
     }
 
     /// Take every completion and wake that is ready, up to the length of `into`, in one call,
@@ -145,7 +150,7 @@ impl Drop for CompletionPort {
 
 /// The dequeues [`CompletionPort::dequeue`] made on this thread, which the tests count.
 #[cfg(test)]
-fn dequeues() -> usize {
+pub(crate) fn dequeues() -> usize {
     DEQUEUES.with(core::cell::Cell::get)
 }
 

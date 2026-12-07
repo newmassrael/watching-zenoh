@@ -11,11 +11,10 @@
 //! Winsock has no `MSG_DONTWAIT`, so a read of a socket that blocks, which must not wait, asks
 //! `WSAPoll` first and reads only what it reports; a socket made non-blocking (the sockets of a
 //! group are) is read at once, `WSAEWOULDBLOCK` being nothing queued, as the stream seam reads.
-//! The bounded read of the drive loop is the same poll with the wait the link armed, but on a
-//! socket whose receive was made to wait (a group's joined socket, read by a reader of its own),
-//! where it is the one `recvfrom`, bounded by `SO_RCVTIMEO`, as zenoh-pico reads its group socket
-//! (`vendor/zenoh-pico/src/link/transport/udp/udp_multicast_windows.c` @
-//! `SOL_SOCKET, SO_RCVTIMEO, (char *)&tv, sizeof(tv)`).
+//! The bounded read of the drive loop is the same poll with the wait the link armed. On the heap
+//! profile a socket a session's waits hold keeps one overlapped receive standing on the session's
+//! completion port instead ([`DatagramSocket::COMPLETES_INTO_BUFFER`]): into the buffer its link
+//! owns, or of no bytes behind a read in the call.
 //!
 //! Two answers of Winsock differ from a POSIX stack's and are made the same here: a datagram longer
 //! than the buffer is the buffer's length and not an error, and the report of an unreachable port a
@@ -46,14 +45,10 @@ pub struct WindowsUdpSocket {
     local: SocketAddr,
     wait_ms: AtomicI32,
     /// Whether every call of the socket returns at once (`make_nonblocking`): set before the
-    /// socket is handed to another thread, and cleared only by the one reader of a socket whose
-    /// receive was made to wait, when its first receive that waits turns it back to blocking.
+    /// socket is handed to another thread.
     nonblocking: AtomicBool,
-    /// Whether a receive that waits is the one `recvfrom`, bounded by `SO_RCVTIMEO`
-    /// (`make_receive_wait`), rather than a poll and the read of what it reported.
-    receive_waits: AtomicBool,
-    /// The event a wait names the socket by, associated once a wait names it.
-    event: super::SocketEvent,
+    /// The receive the socket keeps standing while a session's waits hold it.
+    posted: super::Standing,
     /// The `WSARecvMsg` of the socket's provider as a word, once the destination of each
     /// datagram was asked for (`receive_destination`); 0 before, when a receive tells none.
     #[cfg(feature = "group-destinations")]
@@ -106,8 +101,7 @@ impl WindowsUdpSocket {
             local: at,
             wait_ms: AtomicI32::new(SERVICE_WAIT_MS),
             nonblocking: AtomicBool::new(false),
-            receive_waits: AtomicBool::new(false),
-            event: super::SocketEvent::new(),
+            posted: super::Standing::datagram(socket),
             #[cfg(feature = "group-destinations")]
             recv_msg: core::sync::atomic::AtomicUsize::new(0),
         };
@@ -238,43 +232,6 @@ impl WindowsUdpSocket {
         Ok(())
     }
 
-    /// Make a receive that waits ([`DatagramSocket::recv_waiting`]) the one `recvfrom`, bounded by
-    /// the socket's receive timeout (`SO_RCVTIMEO`, armed here at the wait the socket holds):
-    /// `true` when the system took the option, `false` with the receive left to wait in a poll.
-    /// A socket made non-blocking is turned back to blocking by its first receive that waits and
-    /// not here: Winsock has no flag that keeps one read from waiting, so a socket reads at once in
-    /// one call or waits in one call, and one whose reader waits on it beside other links, in
-    /// `WSAPoll`, never waits in its receive and keeps the read of a non-blocking socket.
-    #[cfg(feature = "host-multicast")]
-    pub(crate) fn make_receive_wait(&self) -> bool {
-        if self
-            .arm_receive_timeout(self.wait_ms.load(Ordering::Relaxed))
-            .is_err()
-        {
-            return false;
-        }
-        self.receive_waits.store(true, Ordering::Relaxed);
-        true
-    }
-
-    /// Name this socket to a wait over several links again after its receive waited in its
-    /// `recvfrom`, which ended the event's association to block (`Self::waits_in_receive`): the
-    /// event a wait named it by is associated anew, which makes the socket non-blocking again and,
-    /// where a datagram is queued, sets the event at once, so a wait over the event made after it
-    /// is woken by the input. Unassociated, the event is set by nothing, or stays set by what came
-    /// before the association ended, and such a wait would sleep to its bound or never sleep. A
-    /// socket no wait named has no event to put back, and the next receive that waits ends the
-    /// association again.
-    #[cfg(feature = "host-multicast")]
-    pub(crate) fn rest_input_wait(&self) {
-        if self.nonblocking.load(Ordering::Relaxed) {
-            return;
-        }
-        if self.event.select_again(self.socket, ws::FD_READ) {
-            self.nonblocking.store(true, Ordering::Relaxed);
-        }
-    }
-
     /// Whether this host's other members of a group observe what this socket sends:
     /// `IP_MULTICAST_LOOP` or `IPV6_MULTICAST_LOOP`, each a `DWORD` on Windows.
     #[cfg(feature = "host-multicast")]
@@ -356,36 +313,6 @@ impl WindowsUdpSocket {
         }
     }
 
-    /// Bound a receive of this socket that blocks by `ms` milliseconds (`SO_RCVTIMEO`, a `DWORD`
-    /// on Windows, never 0, which would be no bound): the code when the system refuses.
-    fn arm_receive_timeout(&self, ms: c_int) -> Result<(), i32> {
-        set_option(
-            self.socket,
-            ws::SOL_SOCKET,
-            ws::SO_RCVTIMEO,
-            &ms.unsigned_abs().max(1),
-        )
-    }
-
-    /// Whether a receive of this socket waits in its `recvfrom`: one whose receive was made to
-    /// wait, turned back to blocking here when it was made non-blocking, its event's association
-    /// ended first, as a socket under one cannot block. A socket the system refuses to turn waits
-    /// in a poll from then on.
-    fn waits_in_receive(&self) -> bool {
-        if !self.receive_waits.load(Ordering::Relaxed) {
-            return false;
-        }
-        if !self.nonblocking.load(Ordering::Relaxed) {
-            return true;
-        }
-        if !self.event.let_go(self.socket) || super::set_nonblocking(self.socket, false).is_err() {
-            self.receive_waits.store(false, Ordering::Relaxed);
-            return false;
-        }
-        self.nonblocking.store(false, Ordering::Relaxed);
-        true
-    }
-
     /// One `recvfrom` into `buf`, made once the socket has reported input or on a socket that
     /// does not block: the length and source, `Ok(None)` when the read answered "nothing yet",
     /// any other failure as an error. A datagram longer than `buf` is the buffer's length, as a
@@ -393,7 +320,6 @@ impl WindowsUdpSocket {
     /// and says `WSAEMSGSIZE`. A datagram whose source is named in a family other than the two is
     /// an error: there is no end to judge it by.
     fn receive(&self, buf: &mut [u8]) -> Result<Option<Received>, WindowsNetError> {
-        self.event.before_read(self.socket);
         let mut src = RawAddr::empty();
         let room = i32::try_from(buf.len()).unwrap_or(i32::MAX);
         // SAFETY: `buf` and `src` are live and writable for the lengths given.
@@ -409,7 +335,7 @@ impl WindowsUdpSocket {
         };
         let got = if got == ws::SOCKET_ERROR {
             match last_error() {
-                ws::WSAEWOULDBLOCK | ws::WSAEINTR | ws::WSAETIMEDOUT => return Ok(None),
+                ws::WSAEWOULDBLOCK | ws::WSAEINTR => return Ok(None),
                 ws::WSAEMSGSIZE => room,
                 other => return Err(WindowsNetError::Recv(other)),
             }
@@ -443,15 +369,27 @@ impl WindowsUdpSocket {
         buf: &mut [u8],
         wait: bool,
     ) -> Result<Option<Arrival>, WindowsNetError> {
-        let ready = if wait {
-            self.waits_in_receive()
-                || poll_readable(self.socket, self.wait_ms.load(Ordering::Relaxed))
-        } else {
-            self.nonblocking.load(Ordering::Relaxed) || poll_readable(self.socket, 0)
-        };
-        if !ready {
-            return Ok(None);
+        if wait {
+            if !poll_readable(self.socket, self.wait_ms.load(Ordering::Relaxed)) {
+                return Ok(None);
+            }
+            return self.receive_to_now(buf, true);
         }
+        self.posted.read_in_call(|| {
+            if !self.nonblocking.load(Ordering::Relaxed) && !poll_readable(self.socket, 0) {
+                return Ok(None);
+            }
+            self.receive_to_now(buf, false)
+        })
+    }
+
+    /// One read of a datagram with what Winsock's control messages say of where it was sent,
+    /// made once the socket has reported input or on a socket that does not block.
+    fn receive_to_now(
+        &self,
+        buf: &mut [u8],
+        wait: bool,
+    ) -> Result<Option<Arrival>, WindowsNetError> {
         // SAFETY: the word is 0 or the one `receive_destination` stored from a receiver.
         let receiver =
             unsafe { wz_dgram_dest::Receiver::from_word(self.recv_msg.load(Ordering::Acquire)) };
@@ -460,7 +398,6 @@ impl WindowsUdpSocket {
                 .receive(buf)?
                 .map(|(len, from)| Arrival::untold(len, from)));
         };
-        self.event.before_read();
         receiver
             .recv(self.socket, buf, wait)
             .map_err(WindowsNetError::Recv)
@@ -513,6 +450,10 @@ impl DatagramSocket for WindowsUdpSocket {
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
+        // A receive standing into the link's buffer would take the datagram the poll waits for.
+        if self.posted.settle_read() {
+            return;
+        }
         poll_readable(self.socket, timeout_ms);
     }
 
@@ -524,39 +465,60 @@ impl DatagramSocket for WindowsUdpSocket {
     const CAN_SET_RECEIVE_TIMEOUT: bool = true;
 
     /// A wait of no length is refused, where a POSIX socket would read it as "for ever": the link
-    /// then waits the tick, which is what it asked for at most. On a socket whose receive waits in
-    /// its `recvfrom` the option that bounds that receive is armed too.
+    /// then waits the tick, which is what it asked for at most.
     fn set_receive_timeout(&self, ms: c_int) -> bool {
         if ms <= 0 {
-            return false;
-        }
-        if self.receive_waits.load(Ordering::Relaxed) && self.arm_receive_timeout(ms).is_err() {
             return false;
         }
         self.wait_ms.store(ms, Ordering::Relaxed);
         true
     }
 
-    // The one `recvfrom` on a socket whose receive waits, a timeout being `WSAETIMEDOUT`, which
-    // `receive` reads as nothing; a poll of the armed wait first on any other.
+    // A poll of the armed wait, and the read of what it reported. A datagram a receive standing
+    // into the link's buffer completed with is that buffer's, which the link's next receive takes.
     fn recv_waiting(&self, buf: &mut [u8]) -> Result<Option<Received>, WindowsNetError> {
-        if !self.waits_in_receive()
-            && !poll_readable(self.socket, self.wait_ms.load(Ordering::Relaxed))
+        if self.posted.settle_read()
+            || !poll_readable(self.socket, self.wait_ms.load(Ordering::Relaxed))
         {
             return Ok(None);
         }
-        self.receive(buf)
+        self.posted.read_in_call(|| self.receive(buf))
     }
 
     // A socket that does not block is read at once and answers `WSAEWOULDBLOCK` when nothing is
-    // queued: one call for each datagram, where a poll before the read made two. One that blocks,
-    // which a receive that waits may have turned it back to, is asked first, so the read does not
-    // wait.
+    // queued: one call for each datagram, where a poll before the read made two. One that blocks
+    // is asked first, so the read does not wait.
     fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, WindowsNetError> {
-        if !self.nonblocking.load(Ordering::Relaxed) && !poll_readable(self.socket, 0) {
-            return Ok(None);
-        }
-        self.receive(buf)
+        self.posted.read_in_call(|| {
+            if !self.nonblocking.load(Ordering::Relaxed) && !poll_readable(self.socket, 0) {
+                return Ok(None);
+            }
+            self.receive(buf)
+        })
+    }
+
+    const COMPLETES_INTO_BUFFER: bool = super::Standing::POSTS;
+
+    // A datagram longer than `buf` is the buffer's length, as `receive` reads one.
+    unsafe fn recv_posted(&self, buf: &mut [u8]) -> Result<Option<Received>, WindowsNetError> {
+        // SAFETY: the caller keeps the trait's contract for `buf`, which is what the receive
+        // posted into it needs.
+        let got = match unsafe { self.posted.read(buf) } {
+            None => return self.try_recv(buf),
+            Some(Ok(None)) => return Ok(None),
+            Some(Ok(Some(got))) => got,
+            Some(Err(ws::WSAEMSGSIZE)) => buf.len(),
+            Some(Err(code)) => return Err(WindowsNetError::Recv(code)),
+        };
+        let from = self
+            .posted
+            .source()
+            .ok_or(WindowsNetError::Recv(ws::WSAEAFNOSUPPORT))?;
+        Ok(Some((got, from)))
+    }
+
+    fn posted_read(&self) -> wz_runtime_coop::session_drive::PostedRead {
+        self.posted.standing()
     }
 
     fn lost_datagram(error: &WindowsNetError) -> Option<DatagramLoss> {
@@ -577,16 +539,10 @@ impl DatagramSocket for WindowsUdpSocket {
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = super::WindowsWaits;
 
-        // The socket's event: its association makes the socket non-blocking, which its reads
-        // then rely on.
+        // The socket itself, whose receive completes on the session's port.
         fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
-            let on = self.event.wait_on(self.socket, ws::FD_READ);
-            if matches!(on, wz_runtime_coop::session_drive::WaitOn::Event(_)) {
-                self.nonblocking.store(true, Ordering::Relaxed);
-            }
-            Some(on)
+            Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))
         }
-
     }
 }
 
@@ -602,6 +558,7 @@ wz_runtime_coop::with_heap_link_seams! {
 
 impl Drop for WindowsUdpSocket {
     fn drop(&mut self) {
+        self.posted.end();
         close(self.socket);
     }
 }
@@ -776,124 +733,12 @@ mod tests {
         );
     }
 
-    /// A socket whose receive was made to wait reads in its `recvfrom`, with no poll before it: a
-    /// quiet socket waits the armed time out there, and a datagram that comes after is taken by
-    /// the one call. CONTROL: before any receive waited, the socket is still non-blocking and a
-    /// read that must not wait polls nothing. Turned red by a `recv_waiting` that polls a socket
-    /// whose receive waits, by one that reads it while it still returns at once (the time not
-    /// waited out), or by a `set_receive_timeout` that leaves the option unarmed.
+    /// A receive that waits waits in a poll: the receive timeout is the poll's alone, the option is
+    /// left unarmed, and a non-blocking socket stays so. Turned red by a `set_receive_timeout` that
+    /// arms `SO_RCVTIMEO`, or a `recv_waiting` that waits in its `recvfrom` (no poll is made).
     #[cfg(feature = "host-multicast")]
     #[test]
-    fn a_receive_made_to_wait_is_one_recvfrom_bounded_by_its_timeout() {
-        use std::time::{Duration, Instant};
-
-        let (a, b) = pair();
-        b.make_nonblocking().expect("non-blocking");
-        assert!(
-            b.make_receive_wait(),
-            "the system takes the receive timeout"
-        );
-        let mut buf = [0u8; 16];
-        let polls = super::super::readable_polls();
-        assert_eq!(b.try_recv(&mut buf), Ok(None), "CONTROL: nothing queued");
-        assert_eq!(
-            super::super::readable_polls(),
-            polls,
-            "CONTROL: still read at once, with no poll"
-        );
-
-        assert!(b.set_receive_timeout(300));
-        assert_eq!(
-            option(&b, ws::SOL_SOCKET, ws::SO_RCVTIMEO),
-            300,
-            "the receive is bounded by the option"
-        );
-        let started = Instant::now();
-        assert_eq!(b.recv_waiting(&mut buf), Ok(None), "nothing was sent");
-        let waited = started.elapsed();
-        assert!(
-            waited >= Duration::from_millis(150),
-            "the time was waited out in the receive, took {waited:?}"
-        );
-        assert!(
-            waited < Duration::from_secs(3),
-            "and bounded by it, took {waited:?}"
-        );
-        assert_eq!(
-            super::super::readable_polls(),
-            polls,
-            "the wait polled nothing"
-        );
-
-        a.send_to(b.local(), b"now").expect("a send");
-        assert!(b.set_receive_timeout(2_000));
-        let (len, src) = b
-            .recv_waiting(&mut buf)
-            .expect("a receive that timed out leaves the socket readable")
-            .expect("the datagram");
-        assert_eq!(&buf[..len], b"now");
-        assert_eq!(
-            src,
-            a.local(),
-            "the source is the sender's address and port"
-        );
-        assert_eq!(
-            super::super::readable_polls(),
-            polls,
-            "taken by the one recvfrom"
-        );
-    }
-
-    /// Once a receive that waits turned the socket back to blocking, a read that must not wait asks
-    /// it first and does not wait: nothing queued is answered at once, and a queued datagram is
-    /// taken. Turned red by a `try_recv` that reads such a socket with no poll first (it would wait
-    /// the armed receive timeout out), or by a turn to blocking that leaves the socket marked
-    /// non-blocking.
-    #[cfg(feature = "host-multicast")]
-    #[test]
-    fn a_read_that_must_not_wait_asks_a_socket_turned_blocking_first() {
-        use std::time::{Duration, Instant};
-
-        let (a, b) = pair();
-        b.make_nonblocking().expect("non-blocking");
-        assert!(b.make_receive_wait());
-        assert!(b.set_receive_timeout(20));
-        let mut buf = [0u8; 16];
-        assert_eq!(
-            b.recv_waiting(&mut buf),
-            Ok(None),
-            "the receive that turns the socket to blocking"
-        );
-        assert!(b.set_receive_timeout(3_000));
-        let polls = super::super::readable_polls();
-        let started = Instant::now();
-        assert_eq!(b.try_recv(&mut buf), Ok(None), "nothing queued");
-        assert!(
-            started.elapsed() < Duration::from_millis(1_000),
-            "and no wait, took {:?}",
-            started.elapsed()
-        );
-        assert_eq!(
-            super::super::readable_polls(),
-            polls + 1,
-            "the read asked the socket first"
-        );
-        a.send_to(b.local(), b"now").expect("a send");
-        b.wait_readable(500);
-        let (len, ..) = b
-            .try_recv(&mut buf)
-            .expect("no error")
-            .expect("the queued datagram");
-        assert_eq!(&buf[..len], b"now");
-    }
-
-    /// A socket whose receive was not made to wait keeps its wait in a poll: the receive timeout is
-    /// the poll's alone, the option is left unarmed, and a non-blocking socket stays so. Turned red
-    /// by a `set_receive_timeout` or a `recv_waiting` that takes every socket for one whose
-    /// receive waits.
-    #[cfg(feature = "host-multicast")]
-    #[test]
-    fn a_receive_not_made_to_wait_waits_in_a_poll() {
+    fn a_receive_that_waits_waits_in_a_poll() {
         let (_a, b) = pair();
         b.make_nonblocking().expect("non-blocking");
         assert!(b.set_receive_timeout(30));
@@ -1091,269 +936,112 @@ mod tests {
     }
 
     wz_runtime_coop::with_heap_link_seams! {
-        /// The stack's waits name each socket to the system, the set's last one too: a datagram
-        /// queued there ends the wait at once. A wait over more sockets than the set holds, or one
-        /// that names a handle of another stack's, is the bounded look. CONTROL: a wait over quiet
-        /// sockets that fill the set sleeps its time. Turned red by a set that keeps only the first
-        /// socket, or one that waits on part of a larger set for the whole time.
-        #[test]
-        fn the_stacks_waits_name_each_socket_and_look_at_what_they_cannot() {
-            use std::time::{Duration, Instant};
-            use std::vec::Vec;
-            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
+        use std::time::{Duration, Instant};
+        use std::vec::Vec;
+        use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, PostedRead, WaitOn};
 
-            let waits = super::super::WindowsWaits;
-            let (quiet, sender) = pair();
-            let ready = WindowsUdpSocket::bind(LOOPBACK).expect("a socket");
-            let on = |socket: &WindowsUdpSocket| {
-                LinkWait::input(socket.input_wait().expect("a socket names its event"))
-            };
-            let mut set: Vec<LinkWait> = (0..crate::WAIT_SET_SOCKETS).map(|_| on(&quiet)).collect();
-
-            let started = Instant::now();
-            waits.wait(&set, 100);
-            assert!(
-                started.elapsed() >= Duration::from_millis(80),
-                "CONTROL: quiet sockets that fill the set sleep the wait's time"
-            );
-
-            let started = Instant::now();
-            waits.wait(&[on(&quiet), LinkWait::input(WaitOn::AppLink(7))], 5_000);
-            assert!(
-                started.elapsed() < Duration::from_millis(1_000),
-                "a handle of another stack's is the bounded look, took {:?}",
-                started.elapsed()
-            );
-
-            set.push(on(&quiet));
-            let started = Instant::now();
-            waits.wait(&set, 5_000);
-            assert!(
-                started.elapsed() < Duration::from_millis(1_000),
-                "a wait past the set is the bounded look, took {:?}",
-                started.elapsed()
-            );
-
-            set.pop();
-            set.pop();
-            set.push(on(&ready));
-            sender.send_to(ready.local(), b"wake").expect("a send");
-            let started = Instant::now();
-            waits.wait(&set, 5_000);
-            assert!(
-                started.elapsed() < Duration::from_millis(2_500),
-                "the datagram on the set's last socket ended the wait, took {:?}",
-                started.elapsed()
-            );
-        }
-
-        /// A socket whose receive waited in its `recvfrom` is out of the wait over its event, and
-        /// naming its input again puts it back: a datagram queued after the receive sets the event
-        /// once the socket is named again, and a read that must not wait takes it with no poll, the
-        /// socket returning at once again. CONTROL: before it is named again, a wait over the
-        /// event does not find the datagram. Turned red by a naming that leaves the association
-        /// ended (`WindowsUdpSocket::rest_input_wait`, `SocketEvent::select_again`), or one that
-        /// leaves the socket marked blocking.
-        #[cfg(feature = "host-multicast")]
-        #[test]
-        fn a_socket_whose_receive_waited_is_named_to_its_wait_again() {
-            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits};
-
-            let waits = super::super::WindowsWaits;
-            let (a, b) = pair();
-            b.make_nonblocking().expect("non-blocking");
-            let on = LinkWait::input(b.input_wait().expect("a socket names its event"));
-            assert!(b.make_receive_wait());
-            assert!(b.set_receive_timeout(20));
+        /// `socket`'s entry, held by `waits`, read once in the call so a receive of no bytes
+        /// stands for it: quiet until a datagram comes.
+        fn quiet_entry(waits: &super::super::WindowsWaits, socket: &WindowsUdpSocket) -> LinkWait {
+            let on = LinkWait::input(socket.input_wait().expect("a socket names itself"));
+            waits.attach(on.on);
             let mut buf = [0u8; 16];
-            assert_eq!(b.recv_waiting(&mut buf), Ok(None), "nothing was sent");
-
-            a.send_to(b.local(), b"late").expect("a send");
-            assert_eq!(
-                waits.wait_ready(&mut [on], 200),
-                0,
-                "CONTROL: out of the wait, the datagram sets no event"
-            );
-            b.rest_input_wait();
-            assert_eq!(
-                waits.wait_ready(&mut [on], 5_000),
-                1,
-                "named again, the queued datagram sets the event"
-            );
-            let polls = super::super::readable_polls();
-            let (len, _) = b
-                .try_recv(&mut buf)
-                .expect("no error")
-                .expect("the queued datagram");
-            assert_eq!(&buf[..len], b"late");
-            assert_eq!(
-                super::super::readable_polls(),
-                polls,
-                "read at once again, with no poll"
-            );
+            assert_eq!(socket.try_recv(&mut buf), Ok(None), "CONTROL: nothing was sent");
+            on
         }
 
-        /// A wait that tells what it found ready moves the socket with a datagram and the handle it
-        /// cannot name to the front, and answers two: the quiet sockets stay behind. A set of quiet
-        /// sockets alone answers none. Turned red by a wait that answers every entry, which would
-        /// ask a quiet port for a connection after every wait.
+        /// A wait over a hundred quiet sockets and one a datagram came to answers that one alone,
+        /// at its front, within a dequeue. CONTROL: the set alone is quiet for its time. Turned red
+        /// by a wait over a set bounded at 64 sockets, which looks at the rest and answers all.
         #[test]
-        fn the_stacks_wait_moves_what_it_found_ready_to_the_front() {
-            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, WaitOn};
-
-            let waits = super::super::WindowsWaits;
-            let (quiet, sender) = pair();
-            let ready = WindowsUdpSocket::bind(LOOPBACK).expect("a socket");
-            let on = |socket: &WindowsUdpSocket| {
-                LinkWait::input(socket.input_wait().expect("a socket names its event"))
-            };
-            let mut set = [on(&quiet), on(&quiet)];
-            assert_eq!(
-                waits.wait_ready(&mut set, 10),
-                0,
-                "CONTROL: quiet sockets alone are none ready"
-            );
-
-            let elsewhere = LinkWait::input(WaitOn::AppLink(7));
-            sender.send_to(ready.local(), b"wake").expect("a send");
-            // The datagram has arrived once a wait on its socket alone ends; nothing reads it.
-            waits.wait(&[on(&ready)], 5_000);
-            let mut set = [on(&quiet), on(&ready), on(&quiet), elsewhere];
-            let found = waits.wait_ready(&mut set, 5_000);
-            assert_eq!(found, 2, "the socket with a datagram and the handle it cannot name");
-            assert_eq!(set.get(..found), Some(&[on(&ready), elsewhere][..]));
-        }
-
-        /// A session's wake ends a wait over the sockets beside it once its waker is woken from
-        /// another thread, and the wait that found it resets it: the next wait sleeps its time.
-        /// CONTROL: before the waker is woken the wait sleeps too. Turned red by a wake never named
-        /// to the wait, or one left set after the wait that found it.
-        #[cfg(feature = "alloc")]
-        #[test]
-        fn a_sessions_wake_ends_the_wait_beside_it_and_is_quiet_after() {
-            use std::time::{Duration, Instant};
-            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionWake};
-
-            let waits = super::super::WindowsWaits;
-            let (quiet, _sender) = pair();
-            let wake = waits.wake().expect("the system makes a wake");
-            let set = [
-                LinkWait::input(quiet.input_wait().expect("a socket names its event")),
-                LinkWait::input(wake.on()),
-            ];
-            let started = Instant::now();
-            waits.wait(&set, 50);
-            assert!(
-                started.elapsed() >= Duration::from_millis(40),
-                "CONTROL: nothing woke it"
-            );
-            // SAFETY: the thread that takes the waker is joined before the wake is dropped.
-            let waker = unsafe { wake.waker() };
-            let waking = std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(100));
-                waker.wake();
-            });
-            let started = Instant::now();
-            waits.wait(&set, 10_000);
-            let waited = started.elapsed();
-            waking.join().expect("the waking thread");
-            assert!(
-                waited < Duration::from_secs(5),
-                "the wake ended the wait: {waited:?}"
-            );
-            let started = Instant::now();
-            waits.wait(&set, 50);
-            assert!(
-                started.elapsed() >= Duration::from_millis(40),
-                "the wait that found the wake reset it"
-            );
-        }
-
-        /// Whether the event `on` names is set within `ms` milliseconds, asked of the system alone:
-        /// nothing resets it, so it is as it was for the wait a test makes after.
-        #[cfg(feature = "alloc")]
-        fn set_within(on: wz_runtime_coop::session_drive::WaitOn, ms: u32) -> bool {
-            use wz_runtime_coop::session_drive::WaitOn;
-            let (WaitOn::Wake(handle) | WaitOn::Event(handle)) = on else {
-                return false;
-            };
-            let handles = [handle as windows_sys::Win32::Foundation::HANDLE];
-            // SAFETY: one live event for the call; the timeout bounds the wait.
-            let got = unsafe { ws::WSAWaitForMultipleEvents(1, handles.as_ptr(), 0, ms, 0) };
-            got == ws::WSA_WAIT_EVENT_0.unsigned_abs()
-        }
-
-        /// A wake set while no wait looks keeps its word until a wait finds it: that wait ends at
-        /// once and answers the wake alone, even beside a set full of links, since wakes are named
-        /// first. CONTROL: the wake stays set while no wait looks. Turned red by a wake named after
-        /// the links, which a full set leaves out, or one a wait that did not find it reset.
-        #[cfg(feature = "alloc")]
-        #[test]
-        fn a_wake_set_before_a_wait_keeps_its_word_until_one_finds_it() {
-            use std::time::{Duration, Instant};
-            use std::vec::Vec;
-            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionWake};
-
-            let waits = super::super::WindowsWaits;
-            let (quiet, _sender) = pair();
-            let wake = waits.wake().expect("the system makes a wake");
-            let mut set: Vec<LinkWait> = (0..crate::WAIT_SET_SOCKETS)
-                .map(|_| LinkWait::input(quiet.input_wait().expect("a socket names its event")))
+        fn a_wait_over_a_hundred_sockets_answers_the_one_a_datagram_came_to() {
+            let waits = super::super::WindowsWaits::default();
+            let sender = WindowsUdpSocket::bind(LOOPBACK).expect("a sender");
+            let sockets: Vec<WindowsUdpSocket> = (0..101)
+                .map(|_| WindowsUdpSocket::bind(LOOPBACK).expect("a socket"))
                 .collect();
-            set.push(LinkWait::input(wake.on()));
-            wake.wake();
-            assert!(set_within(wake.on(), 0), "CONTROL: the wake is set");
-            assert!(set_within(wake.on(), 0), "CONTROL: and stays set while no wait looks");
+            let mut set: Vec<LinkWait> = sockets.iter().map(|s| quiet_entry(&waits, s)).collect();
             let started = Instant::now();
-            let found = waits.wait_ready(&mut set, 5_000);
-            assert!(
-                started.elapsed() < Duration::from_millis(1_000),
-                "the wake ended the wait at once, took {:?}",
-                started.elapsed()
-            );
-            assert_eq!(found, 1, "the wake alone was found");
-            assert_eq!(set.first(), Some(&LinkWait::input(wake.on())));
-            assert!(!set_within(wake.on(), 0), "the wait that found the wake reset it");
+            assert_eq!(waits.wait_ready(&mut set, 50), 0, "CONTROL: quiet");
+            assert!(started.elapsed() >= Duration::from_millis(40));
+            let last = sockets.last().expect("a socket");
+            let last_on = LinkWait::input(last.input_wait().expect("a socket names itself"));
+            sender.send_to(last.local(), b"wake").expect("a send");
+            let started = Instant::now();
+            assert_eq!(waits.wait_ready(&mut set, 5_000), 1);
+            assert!(started.elapsed() < Duration::from_secs(2));
+            assert_eq!(set.first(), Some(&last_on));
         }
 
-        /// A wait resets the wake it found set and no socket's event beside it, past an entry before
-        /// the wake that it cannot name: a socket with a datagram keeps its event set for its link.
-        /// Turned red by a wait that resets every event it was given, or a socket's event read as
-        /// a wake.
-        #[cfg(feature = "alloc")]
+        /// A read in the call leaves a receive of no bytes standing that peeks: the wait after it
+        /// is quiet until a datagram comes, and a second datagram queued behind the one read keeps
+        /// the socket ready. Turned red by a receive of no bytes that takes the datagram it
+        /// completes for (the read after it finds nothing), or a read that arms nothing.
         #[test]
-        fn a_wait_reads_the_ready_wake_and_no_socket_beside_it() {
-            use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionWake, WaitOn};
+        fn a_read_in_the_call_leaves_a_receive_standing_that_peeks() {
+            let waits = super::super::WindowsWaits::default();
+            let (a, b) = pair();
+            let on = quiet_entry(&waits, &b);
+            assert_eq!(waits.wait_ready(&mut [on], 50), 0, "CONTROL: quiet");
+            a.send_to(b.local(), b"one").expect("a send");
+            a.send_to(b.local(), b"two").expect("a send");
+            assert_eq!(waits.wait_ready(&mut [on], 5_000), 1);
+            let mut buf = [0u8; 16];
+            let (len, src) = b.try_recv(&mut buf).expect("no error").expect("the first");
+            assert_eq!((&buf[..len], src), (&b"one"[..], a.local()));
+            assert_eq!(waits.wait_ready(&mut [on], 1_000), 1, "the second keeps it ready");
+            let (len, _) = b.try_recv(&mut buf).expect("no error").expect("the second");
+            assert_eq!(&buf[..len], b"two");
+            assert_eq!(waits.wait_ready(&mut [on], 50), 0, "nothing is left");
+        }
 
-            let waits = super::super::WindowsWaits;
-            let (_quiet, sender) = pair();
-            let ready = WindowsUdpSocket::bind(LOOPBACK).expect("a socket");
-            let on = |socket: &WindowsUdpSocket| {
-                LinkWait::input(socket.input_wait().expect("a socket names its event"))
-            };
-            let wake = waits.wake().expect("the system makes a wake");
-            sender.send_to(ready.local(), b"data").expect("a send");
-            // The datagram has arrived once a wait on its socket alone ends; nothing reads it.
-            waits.wait(&[on(&ready)], 5_000);
-            assert_eq!(
-                waits.wait_ready(&mut [on(&ready)], 0),
-                1,
-                "CONTROL: the datagram waits on its socket"
-            );
-            wake.wake();
-            assert!(set_within(wake.on(), 5_000), "CONTROL: the wake is set");
+        /// A receive posted into the link's buffer stands until a datagram comes, ends the wait
+        /// when it does, and hands it over in that buffer with its source; a datagram longer than
+        /// the buffer is the buffer's length, as a read in the call takes it. CONTROL: the receive
+        /// posts and finds nothing. Turned red by a socket that reads in the call where a session
+        /// holds it, or a long datagram read as a failed receive.
+        #[test]
+        fn a_posted_receive_completes_into_the_links_buffer_with_its_source() {
+            assert!(WindowsUdpSocket::COMPLETES_INTO_BUFFER);
+            let waits = super::super::WindowsWaits::default();
+            let (a, b) = pair();
+            let on = LinkWait::input(b.input_wait().expect("a socket names itself"));
+            waits.attach(on.on);
+            let mut buf = [0u8; 64];
+            // SAFETY: the same buffer is handed again, untouched, and outlives the socket's read.
+            assert_eq!(unsafe { b.recv_posted(&mut buf) }, Ok(None), "CONTROL");
+            assert_eq!(b.posted_read(), PostedRead::Pending);
+            a.send_to(b.local(), b"posted").expect("a send");
+            assert_eq!(waits.wait_ready(&mut [on], 5_000), 1);
+            assert_eq!(b.posted_read(), PostedRead::Done);
+            // SAFETY: as above.
+            assert_eq!(unsafe { b.recv_posted(&mut buf) }, Ok(Some((6, a.local()))));
+            assert_eq!(buf.get(..6), Some(&b"posted"[..]));
+            let mut small = [0u8; 4];
+            // SAFETY: as above, for the second buffer.
+            assert_eq!(unsafe { b.recv_posted(&mut small) }, Ok(None));
+            a.send_to(b.local(), b"0123456789").expect("a send");
+            assert_eq!(waits.wait_ready(&mut [on], 5_000), 1);
+            // SAFETY: as above.
+            assert_eq!(unsafe { b.recv_posted(&mut small) }, Ok(Some((4, a.local()))));
+            assert_eq!(&small, b"0123");
+            drop(b);
+        }
+
+        /// A handle of another stack's beside a held socket is the bounded look: the wait ends
+        /// within it and answers that handle alone. Turned red by a wait that sleeps its whole
+        /// bound past an entry the port cannot tell of, or one that answers the quiet socket too.
+        #[test]
+        fn a_handle_of_another_stack_is_the_bounded_look_and_answered_alone() {
+            let waits = super::super::WindowsWaits::default();
+            let (_a, b) = pair();
+            let on = quiet_entry(&waits, &b);
             let elsewhere = LinkWait::input(WaitOn::AppLink(7));
-            waits.wait(&[elsewhere, on(&ready), LinkWait::input(wake.on())], 5_000);
-            assert_eq!(
-                waits.wait_ready(&mut [on(&ready)], 0),
-                1,
-                "the socket keeps its datagram and its event"
-            );
-            assert_eq!(
-                waits.wait_ready(&mut [LinkWait::input(wake.on())], 0),
-                0,
-                "the wake the wait found set was reset"
-            );
+            let mut set = [on, elsewhere];
+            let started = Instant::now();
+            assert_eq!(waits.wait_ready(&mut set, 5_000), 1);
+            assert!(started.elapsed() < Duration::from_secs(1));
+            assert_eq!(set.first(), Some(&elsewhere));
         }
     }
 }

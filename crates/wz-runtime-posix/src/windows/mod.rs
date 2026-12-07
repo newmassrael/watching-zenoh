@@ -20,19 +20,19 @@
 //!    (`slot::WindowsStack`), whose links take their buffers from the program's tables; and
 //!    [`group`](mod@group), a multicast group's two sockets as the group transport the shared
 //!    group drive loop runs on.
-//! 5. [`completion`] -- the I/O completion port a read task is to wait on, a socket associated with
-//!    it skipping the packet of a completion in place where its providers allow, a wake posted to it
-//!    and a dequeue of every completion ready in one call; no read waits on it yet.
+//! 5. [`completion`] -- the I/O completion port a session's links are waited on by, a socket
+//!    associated with it skipping the packet of a completion in place where its providers allow, a
+//!    wake posted to it and a dequeue of every completion ready in one call; `posted`, on the heap
+//!    profile, the overlapped operation each socket keeps standing on it and the wait over it.
 //!
 //! A socket is made non-inheritable (a child the program starts holds none of them, as a
 //! close-on-exec descriptor is not held by a program the process executes). A read never blocks,
 //! a wait is bounded, and a write blocks until the stack has taken every byte, as the POSIX
-//! sockets of this crate do; the owner of a session's links waits on the event objects their
-//! sockets set (`SocketEvent`, one `WSAWaitForMultipleEvents` in `WindowsWaits`), and a thread's
-//! own wait on one socket polls it (`WSAPoll`). A group's joined socket whose receive
-//! was made to wait waits in that receive instead, bounded by its receive timeout ([`net`]), and a
-//! read of it that must not wait still does not. Winsock is started on the first
-//! socket the process asks for and stays started for the life of the process.
+//! sockets of this crate do. On the heap profile the owner of a session's links waits on the
+//! completion port of its session (one dequeue in `WindowsWaits`, whatever the count of sockets),
+//! each socket keeping one overlapped receive standing into the buffer its link owns, and a
+//! thread's own wait on one socket polls it (`WSAPoll`). Winsock is started on the first socket
+//! the process asks for and stays started for the life of the process.
 //!
 //! What the POSIX half has and this one does not: the console and panic glue of a `#![no_std]`
 //! `#![no_main]` program, the control line, the file reads, and the interface lookup a group
@@ -43,7 +43,7 @@
 
 use core::mem::size_of;
 use core::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
-use core::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::Networking::WinSock as winsock;
 use wz_runtime_coop::ClockSource;
@@ -56,11 +56,20 @@ wz_runtime_coop::with_heap_link_seams! {
 }
 pub mod completion;
 pub mod group;
-// The readiness set a thread of a session's read team waits on the links it owns by
-// (`LinkWaits::ready_set`).
 pub mod net;
-#[cfg(feature = "alloc")]
-mod ready;
+wz_runtime_coop::with_heap_link_seams! {
+    // The overlapped operations a socket keeps standing on its session's port, and the wait over
+    // it.
+    #[cfg(feature = "alloc")]
+    mod posted;
+    /// What a socket keeps for its session's waits.
+    #[cfg(feature = "alloc")]
+    pub(crate) type Standing = posted::Posted;
+}
+wz_runtime_coop::without_heap_link_seams! {
+    /// What a socket keeps for its session's waits.
+    pub(crate) type Standing = Unheld;
+}
 // The host's COM ports as the lines of the cooperative engine's serial links.
 #[cfg(feature = "serial")]
 pub mod serial;
@@ -590,328 +599,215 @@ fn answered_address(answer: &winsock::ADDRINFOA, port: u16) -> Option<SocketAddr
     Some(at)
 }
 
-/// The event object a socket's readiness sets once a wait names the socket (`WSAEventSelect`),
-/// made and associated by that first naming and closed with the socket's value. Readiness stays
-/// level, as a poll's is: Winsock records a network event once, and again only after its
-/// re-enabling call (`recv`, `recvfrom`, `accept`, a send that found no room), which records it
-/// again at once while the condition holds. So a read clears the event right before its call
-/// ([`Self::before_read`]), and the event is set from then on exactly while input may be queued.
-/// The end of a stream (`FD_CLOSE`) has no re-enabling call and is recorded once, often beside
-/// bytes still queued: the clear reads it off the socket's record and keeps it (`ended`),
-/// and the event stays set from then on, as a poll answers readable at an end until the socket
-/// closes. A socket no wait names (the slot profile's) is never associated, and its reads clear
-/// nothing.
-pub(crate) struct SocketEvent {
-    /// The event, 0 until the first naming makes it.
-    event: AtomicIsize,
-    /// Whether the event is associated with the socket now.
-    selected: AtomicBool,
-    /// Whether a clear found the end of the stream recorded, which Winsock records only once.
-    ended: AtomicBool,
+wz_runtime_coop::without_heap_link_seams! {
+/// What a socket of this module keeps for a session's waits in a build without the heap profile's
+/// waits (the slot profile's): nothing, and every read is made in the call. The heap profile's form
+/// is `posted::Posted`, the overlapped operation the socket keeps standing.
+pub(crate) struct Unheld;
+
+impl Unheld {
+    /// Whether a socket's reads complete into the buffer they are given: none is posted here.
+    pub(crate) const POSTS: bool = false;
+
+    /// A connected stream's.
+    pub(crate) fn stream(_socket: winsock::SOCKET) -> Self {
+        Self
+    }
+
+    /// A datagram socket's.
+    pub(crate) fn datagram(_socket: winsock::SOCKET) -> Self {
+        Self
+    }
+
+    /// A listener's.
+    pub(crate) fn listener(_socket: winsock::SOCKET, _at: SocketAddr) -> Self {
+        Self
+    }
+
+    /// No receive is posted: the caller reads in the call.
+    ///
+    /// # Safety
+    ///
+    /// None here; the heap profile's form keeps `StreamSocket::read_posted`'s contract.
+    pub(crate) unsafe fn read(&self, _buf: &mut [u8]) -> Option<Result<Option<usize>, i32>> {
+        None
+    }
+
+    /// No receive completed here.
+    pub(crate) fn source(&self) -> Option<SocketAddr> {
+        None
+    }
+
+    /// No receive stands.
+    pub(crate) fn standing(&self) -> wz_runtime_coop::session_drive::PostedRead {
+        wz_runtime_coop::session_drive::PostedRead::None
+    }
+
+    /// No receive stands to end before a poll.
+    pub(crate) fn settle_read(&self) -> bool {
+        false
+    }
+
+    /// The read in the call, and nothing armed.
+    pub(crate) fn read_in_call<T, E>(
+        &self,
+        mut read: impl FnMut() -> Result<Option<T>, E>,
+    ) -> Result<Option<T>, E> {
+        read()
+    }
+
+    /// No `AcceptEx` stands: the caller accepts in the call.
+    pub(crate) fn accept(&self) -> Option<Result<Option<winsock::SOCKET>, i32>> {
+        None
+    }
+
+    /// Nothing stands to end.
+    pub(crate) fn end(&self) {}
 }
-
-impl SocketEvent {
-    /// No event yet.
-    pub(crate) const fn new() -> Self {
-        Self {
-            event: AtomicIsize::new(0),
-            selected: AtomicBool::new(false),
-            ended: AtomicBool::new(false),
-        }
-    }
-
-    /// Clear the event before a read of `socket`, where a wait named the socket, keeping it set
-    /// once the end of the stream was recorded. The record is read and cleared with the event in
-    /// one call (`WSAEnumNetworkEvents`): a reset of the event alone would lose an end recorded
-    /// before it, which is never recorded again.
-    #[inline]
-    pub(crate) fn before_read(&self, socket: winsock::SOCKET) {
-        if !self.selected.load(Ordering::Acquire) || self.ended.load(Ordering::SeqCst) {
-            return;
-        }
-        let event = self.event.load(Ordering::Relaxed);
-        let mut recorded = winsock::WSANETWORKEVENTS::default();
-        // SAFETY: a socket the caller holds open, this value's event (made before `selected` was
-        // set and closed only by its drop), and a record live and writable for the call.
-        if unsafe { winsock::WSAEnumNetworkEvents(socket, event, &mut recorded) } != 0 {
-            // Nothing was cleared: the wait stays as it was, and the read that follows answers.
-            return;
-        }
-        if recorded.lNetworkEvents as u32 & winsock::FD_CLOSE != 0 {
-            self.ended.store(true, Ordering::SeqCst);
-        }
-        // Read after the clear, so a clear on another thread that found the end first and set the
-        // event before this one cleared it still leaves it set.
-        if self.ended.load(Ordering::SeqCst) {
-            // SAFETY: as above.
-            unsafe { winsock::WSASetEvent(event) };
-        }
-    }
-
-    /// End `socket`'s association, so it may be made blocking again: whether none is held now.
-    /// The socket's next naming to a wait associates it again.
-    pub(crate) fn let_go(&self, socket: winsock::SOCKET) -> bool {
-        if !self.selected.load(Ordering::Acquire) {
-            return true;
-        }
-        // SAFETY: value arguments on a socket the caller holds open; no event and no mask end the
-        // association.
-        if unsafe { winsock::WSAEventSelect(socket, 0, 0) } != 0 {
-            return false;
-        }
-        self.selected.store(false, Ordering::Release);
-        true
-    }
-
-    /// Associate `socket` with its event for `mask` again, where a wait named the socket before
-    /// and [`Self::let_go`] ended the association: whether it is associated now. A socket no wait
-    /// named has no event, and none is made here.
-    #[cfg(feature = "host-multicast")]
-    pub(crate) fn select_again(&self, socket: winsock::SOCKET, mask: u32) -> bool {
-        let event = self.event.load(Ordering::Acquire);
-        if event == 0 {
-            return false;
-        }
-        if self.selected.load(Ordering::Acquire) {
-            return true;
-        }
-        // SAFETY: value arguments on a socket the caller holds open and this value's event, made
-        // by the naming that came before and closed only by this value's drop.
-        if unsafe { winsock::WSAEventSelect(socket, event, mask as i32) } != 0 {
-            return false;
-        }
-        self.selected.store(true, Ordering::Release);
-        true
-    }
-}
-
-impl Drop for SocketEvent {
-    fn drop(&mut self) {
-        let event = *self.event.get_mut();
-        if event != 0 {
-            // SAFETY: the event is this value's own and nothing waits on it once its socket's
-            // value goes.
-            unsafe { winsock::WSACloseEvent(event) };
-        }
-    }
 }
 
 wz_runtime_coop::with_heap_link_seams! {
-impl SocketEvent {
-    /// What a wait names `socket` by: its event, associated for the network events `mask`
-    /// names (made and associated here the first time), or the socket itself when the system
-    /// refuses either, which a wait of this platform's looks at within a millisecond.
-    pub(crate) fn wait_on(
-        &self,
-        socket: winsock::SOCKET,
-        mask: u32,
-    ) -> wz_runtime_coop::session_drive::WaitOn {
-        use wz_runtime_coop::session_drive::WaitOn;
-        match self.selected(socket, mask) {
-            Some(event) => WaitOn::Event(event as usize),
-            None => WaitOn::Socket(socket),
-        }
-    }
-
-    /// The event, associated with `socket` for `mask`; `None` when the system made none or
-    /// refused the association. Two threads that name the socket at once keep one event, and
-    /// associate it twice with the same mask, which is the same association.
-    fn selected(&self, socket: winsock::SOCKET, mask: u32) -> Option<winsock::WSAEVENT> {
-        let mut event = self.event.load(Ordering::Acquire);
-        if event == 0 {
-            // SAFETY: no argument; a manual-reset event, not set.
-            let made = unsafe { winsock::WSACreateEvent() };
-            if made == winsock::WSA_INVALID_EVENT {
-                return None;
-            }
-            event = match self
-                .event
-                .compare_exchange(0, made, Ordering::AcqRel, Ordering::Acquire)
-            {
-                Ok(_) => made,
-                Err(kept) => {
-                    // SAFETY: the event was made above and named nowhere else.
-                    unsafe { winsock::WSACloseEvent(made) };
-                    kept
-                }
-            };
-        }
-        if !self.selected.load(Ordering::Acquire) {
-            // SAFETY: value arguments on a socket the caller holds open and this value's event.
-            if unsafe { winsock::WSAEventSelect(socket, event, mask as i32) } != 0 {
-                return None;
-            }
-            self.selected.store(true, Ordering::Release);
-        }
-        Some(event)
-    }
-}
-
+#[cfg(feature = "alloc")]
 /// The waits of this platform's sockets ([`LinkWaits`](wz_runtime_coop::session_drive::LinkWaits)):
-/// one `WSAWaitForMultipleEvents` over the event objects the links name (`WaitOn::Event`,
-/// [`SocketEvent`]) and the session's wake, an event of its own, made by a thread other than the
-/// links' own with nothing of a session held. No socket is polled: a socket's readiness is its
-/// event's. An event is named by its handle and nothing holds it open, a hint as every answer is,
-/// and the step that follows looks again under the session's lock.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct WindowsWaits;
-
-// A wait set is waited on whole by one call, which takes at most this many events.
-const _: () = assert!(crate::WAIT_SET_SOCKETS <= winsock::WSA_MAXIMUM_WAIT_EVENTS as usize);
-
-/// Where the events of a wait past its wakes start, moved on by every wait: the system answers the
-/// first set event of the array, so a link that is ready at every wait keeps no other behind it
-/// for longer than a turn of the links.
-static NEXT_FIRST: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-
-/// The events of one wait, on the waiting thread's stack, none written before the wait names it:
-/// writing the set whole would write every entry of it on every wait.
-type Handles = [core::mem::MaybeUninit<windows_sys::Win32::Foundation::HANDLE>; crate::WAIT_SET_SOCKETS];
-
-/// A set of events none of which is written yet.
-const NO_HANDLES: Handles = [core::mem::MaybeUninit::uninit(); crate::WAIT_SET_SOCKETS];
-
-/// The first `count` events of `handles`.
-///
-/// # Safety
-/// The first `count` entries of `handles` are written, and `count` is at most its length.
-unsafe fn written(handles: &Handles, count: usize) -> &[windows_sys::Win32::Foundation::HANDLE] {
-    // SAFETY: the caller's contract; `MaybeUninit<T>` is laid out as `T`.
-    unsafe { core::slice::from_raw_parts(handles.as_ptr().cast(), count) }
+/// the I/O completion port of one session ([`completion`]), made when the session's links are
+/// asked for their waits, and one dequeue of it whatever the count of sockets. Each socket a wait
+/// names is associated with the port once, under its own handle (as the session places its link,
+/// `LinkWaits::attach`, or at the first wait that names it), and keeps one overlapped operation
+/// standing for it: a receive into the buffer its link owns, a listener's `AcceptEx`, or a receive
+/// of no bytes for a reader that reads in the call. A completion's key stays ready until the
+/// socket's next read finds its operation standing again, as a poll's readiness is level. The
+/// session's wake is a packet posted to the port, one while one is queued. A second thread's wait on
+/// the same port (a send that waits for a face's input with nothing held) is answered from what the
+/// dequeuing thread took, never by taking it from that thread. What the port cannot tell (room on a
+/// link that owes its stack the rest of a frame, a link of the program's, a socket the system
+/// refused to associate) bounds the wait at a look of a millisecond. A socket belongs to one port,
+/// so a thread of a session's read team waits on its links with the session's reader: the stack
+/// makes no readiness set of its own (`LinkWaits::ready_set` answers none). A clone is the same
+/// port.
+#[derive(Clone)]
+pub struct WindowsWaits {
+    /// The session's port; `None` where the system made none, every wait then a look.
+    port: Option<alloc::sync::Arc<posted::Port>>,
 }
 
-/// The events one wait named to the system, distinct, its wakes first, and the one it found set.
-struct Waited<'s> {
-    named: &'s [windows_sys::Win32::Foundation::HANDLE],
-    found: Option<usize>,
-}
+#[cfg(not(feature = "alloc"))]
+compile_error!(
+    "wz-runtime-posix: the Windows heap profile's waits hold a completion port the session's \
+     wakers share, which needs this crate's `alloc`"
+);
 
-impl Waited<'_> {
-    /// Whether the wait named `handle` to the system.
-    fn named(&self, handle: usize) -> bool {
-        self.named.iter().any(|at| *at as usize == handle)
+#[cfg(feature = "alloc")]
+impl Default for WindowsWaits {
+    fn default() -> Self {
+        Self {
+            port: posted::Port::made(),
+        }
     }
 }
 
-/// One `WSAWaitForMultipleEvents` over what `on` names, for at most `timeout_ms`, the events
-/// written in `handles`: the events it named and the one it found set; `None` when the wait
-/// failed. Wakes are named first, so a wake that is set ends the wait as soon as it is set, and the
-/// wait that finds it resets it; an entry it cannot name (a link of the program's, a socket whose
-/// event the system refused, one past the set) bounds the wait at a look of a millisecond. An event
-/// named twice is named once, as the system takes each handle once.
-fn wait_on_events<'s>(
-    on: &[wz_runtime_coop::session_drive::LinkWait],
-    timeout_ms: u32,
-    handles: &'s mut Handles,
-) -> Option<Waited<'s>> {
-    use wz_runtime_coop::session_drive::WaitOn;
-    let mut count = 0usize;
-    let mut look = false;
-    let mut entries = 0usize;
-    let mut wakes = 0usize;
-    for wakes_pass in [true, false] {
-        for wait in on {
-            let (handle, wake) = match wait.on {
-                WaitOn::Wake(handle) => (handle, true),
-                WaitOn::Event(handle) => (handle, false),
-                WaitOn::Socket(_) | WaitOn::AppLink(_) => {
-                    look |= !wakes_pass;
-                    continue;
+#[cfg(feature = "alloc")]
+impl core::fmt::Debug for WindowsWaits {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("WindowsWaits")
+            .field("port", &self.port.is_some())
+            .finish()
+    }
+}
+
+/// How many sockets a wait associates with its port that the port did not hold before it: those
+/// past them are looked at by that wait and associated by the waits after it.
+#[cfg(feature = "alloc")]
+const FRESH_SOCKETS: usize = 8;
+
+#[cfg(feature = "alloc")]
+impl WindowsWaits {
+    /// The key the port answers `wait` by: a socket it holds, or the wake of the port whose wake
+    /// is named `wake`; `None` for an entry the port cannot tell of.
+    fn key_of(
+        wake: usize,
+        held: &alloc::collections::BTreeSet<usize>,
+        wait: &wz_runtime_coop::session_drive::LinkWait,
+    ) -> Option<usize> {
+        use wz_runtime_coop::session_drive::WaitOn;
+        match wait.on {
+            WaitOn::Socket(socket) if held.contains(&socket) => Some(socket),
+            WaitOn::Wake(id) if id == wake => Some(completion::WAKE_KEY),
+            WaitOn::Socket(_) | WaitOn::Wake(_) | WaitOn::AppLink(_) | WaitOn::Event(_) => None,
+        }
+    }
+
+    /// Wait on `on` for at most `timeout_ms`: the port, once the wait ended. The sockets of `on`
+    /// the port does not hold yet are associated first, each marked ready by its association so its
+    /// first read since is made at once; an entry the port cannot tell of bounds the wait at a look.
+    /// `None` where the system made no port, after a look.
+    fn waited(
+        &self,
+        on: &[wz_runtime_coop::session_drive::LinkWait],
+        timeout_ms: u32,
+    ) -> Option<&alloc::sync::Arc<posted::Port>> {
+        use wz_runtime_coop::session_drive::WaitOn;
+        let Some(port) = self.port.as_ref() else {
+            // SAFETY: a plain system call with a value argument.
+            unsafe { windows_sys::Win32::System::Threading::Sleep(timeout_ms.min(1)) };
+            return None;
+        };
+        let wake = port.wake_id();
+        let mut fresh = [0usize; FRESH_SOCKETS];
+        let mut fresh_count = 0usize;
+        let mut look = false;
+        port.with_state(|state| {
+            for wait in on {
+                // Room is not a completion the port is told of.
+                look |= wait.room;
+                match wait.on {
+                    WaitOn::Socket(socket) if state.held.contains(&socket) => {}
+                    WaitOn::Socket(socket) => match fresh.get_mut(fresh_count) {
+                        Some(place) => {
+                            *place = socket;
+                            fresh_count += 1;
+                        }
+                        None => look = true,
+                    },
+                    WaitOn::Wake(id) if id == wake => {}
+                    WaitOn::Wake(_) | WaitOn::AppLink(_) | WaitOn::Event(_) => look = true,
                 }
-            };
-            if wake != wakes_pass {
-                continue;
             }
-            entries += 1;
-            if entries > crate::WAIT_SET_SOCKETS {
-                look = true;
-                continue;
-            }
-            // SAFETY: the first `count` entries were written by this loop, below the length.
-            if unsafe { written(handles, count) }
-                .iter()
-                .any(|at| *at as usize == handle)
-            {
-                continue;
-            }
-            if let Some(place) = handles.get_mut(count) {
-                place.write(handle as windows_sys::Win32::Foundation::HANDLE);
-                count += 1;
-            }
+        });
+        for socket in fresh.iter().take(fresh_count) {
+            look |= !port.hold(*socket);
         }
-        if wakes_pass {
-            wakes = count;
-        }
+        let timeout_ms = if look { timeout_ms.min(1) } else { timeout_ms };
+        port.wait_for(timeout_ms, |state| {
+            !state.ready.is_empty()
+                && on.iter().any(|wait| {
+                    Self::key_of(wake, &state.held, wait)
+                        .is_some_and(|key| state.ready.contains(&key))
+                })
+        });
+        Some(port)
     }
-    let timeout_ms = if look {
-        timeout_ms.min(1)
-    } else {
-        // Below the system's "for ever".
-        timeout_ms.min(i32::MAX.unsigned_abs())
-    };
-    // SAFETY: the loop above wrote the first `count` entries, at most the set's length.
-    let named: &'s mut [windows_sys::Win32::Foundation::HANDLE] =
-        unsafe { core::slice::from_raw_parts_mut(handles.as_mut_ptr().cast(), count) };
-    if named.is_empty() {
-        // SAFETY: a plain system call with a value argument.
-        unsafe { windows_sys::Win32::System::Threading::Sleep(timeout_ms) };
-        return Some(Waited { named, found: None });
-    }
-    if let Some(links) = named.get_mut(wakes..).filter(|links| links.len() > 1) {
-        links.rotate_left(
-            NEXT_FIRST.fetch_add(1, core::sync::atomic::Ordering::Relaxed) % links.len(),
-        );
-    }
-    #[cfg(test)]
-    WAITED_EVENTS.with(|counted| counted.set(named.len()));
-    // SAFETY: the handles are events the entries name, live for the call (each is held by the
-    // link or the session that named it), distinct, at most the system's limit; the timeout
-    // bounds the wait, and the wait is not alertable.
-    let got = unsafe {
-        winsock::WSAWaitForMultipleEvents(named.len() as u32, named.as_ptr(), 0, timeout_ms, 0)
-    };
-    if got == winsock::WSA_WAIT_FAILED {
-        return None;
-    }
-    let at = got.wrapping_sub(winsock::WSA_WAIT_EVENT_0.unsigned_abs()) as usize;
-    // A timeout's answer lies past the events named.
-    let found = named.get(at).map(|&found| {
-        if at < wakes {
-            // SAFETY: a wake's event, live while its session names it.
-            unsafe { winsock::WSAResetEvent(found as winsock::WSAEVENT) };
-        }
-        found as usize
-    });
-    Some(Waited {
-        named: &*named,
-        found,
-    })
 }
 
-/// The count of events the last wait of this thread named to the system, which the tests of a
-/// wait read.
-#[cfg(test)]
-pub(crate) fn waited_events() -> usize {
-    WAITED_EVENTS.with(core::cell::Cell::get)
-}
-
-#[cfg(test)]
-std::thread_local! {
-    static WAITED_EVENTS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
-}
-
+#[cfg(feature = "alloc")]
 impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
     fn wait(&self, on: &[wz_runtime_coop::session_drive::LinkWait], timeout_ms: u32) {
+        use wz_runtime_coop::session_drive::WaitOn;
         if on.is_empty() {
             return;
         }
-        let mut handles = NO_HANDLES;
-        let _ = wait_on_events(on, timeout_ms, &mut handles);
+        let Some(port) = self.waited(on, timeout_ms) else {
+            return;
+        };
+        // The wake is taken by the wait that names it, as the step after it reads what it woke for.
+        let wake = port.wake_id();
+        if on.iter().any(|wait| matches!(wait.on, WaitOn::Wake(id) if id == wake)) {
+            port.with_state(|state| state.ready.remove(&completion::WAKE_KEY));
+        }
     }
 
-    /// The entry whose event the wait found set, every entry it could not name, whose wait was
-    /// the bounded look, and none else: an entry set beside the one found stays set and ends the
-    /// next wait at once. A wait that failed tells nothing, so every entry is answered.
+    /// The entries whose key the port found ready, an entry that asks for room as well and has it,
+    /// and every entry the port cannot tell of, whose wait was the bounded look; none else. A
+    /// socket's key stays ready for the wait after, until its read finds its operation standing.
     fn wait_ready(
         &self,
         on: &mut [wz_runtime_coop::session_drive::LinkWait],
@@ -921,16 +817,34 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
         if on.is_empty() {
             return 0;
         }
-        let mut handles = NO_HANDLES;
-        let Some(waited) = wait_on_events(on, timeout_ms, &mut handles) else {
+        let Some(port) = self.waited(on, timeout_ms) else {
             return on.len();
         };
-        crate::front_the_ready(on, |wait| match wait.on {
-            WaitOn::Event(handle) | WaitOn::Wake(handle) => {
-                waited.found == Some(handle) || !waited.named(handle)
+        let wake = port.wake_id();
+        port.with_state(|state| {
+            let mut took_wake = false;
+            let found = crate::front_the_ready(on, |wait| {
+                let Some(key) = Self::key_of(wake, &state.held, wait) else {
+                    return true;
+                };
+                let ready = state.ready.contains(&key);
+                took_wake |= ready && key == completion::WAKE_KEY;
+                ready
+                    || (wait.room
+                        && matches!(wait.on, WaitOn::Socket(socket) if poll_writable(socket, 0)))
+            });
+            if took_wake {
+                state.ready.remove(&completion::WAKE_KEY);
             }
-            WaitOn::Socket(_) | WaitOn::AppLink(_) => true,
+            found
         })
+    }
+
+    fn attach(&self, on: wz_runtime_coop::session_drive::WaitOn) {
+        use wz_runtime_coop::session_drive::WaitOn;
+        if let (Some(port), WaitOn::Socket(socket)) = (&self.port, on) {
+            port.hold(socket);
+        }
     }
 
     fn wait_room(&self, on: wz_runtime_coop::session_drive::WaitOn, timeout_us: u64) -> bool {
@@ -946,92 +860,16 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
         }
     }
 
-    // A manual-reset event a waker sets: a wait names it beside the links' events. Made once for
-    // a session, and closed when the session lets go of it, after every holder of its waker.
-    type Wake = EventWake;
+    // A packet posted to the session's port, whose waker holds the port: a clone of it may outlive
+    // the session's waits.
+    type Wake = wz_runtime_coop::session_drive::StackWake;
 
-    fn wake(&self) -> Option<EventWake> {
-        EventWake::made()
-    }
-
-    // The links' events, held once for as long as their owner keeps them (`ready`).
-    #[cfg(feature = "alloc")]
-    fn ready_set(
-        &self,
-    ) -> Option<alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>> {
-        ready::EventSet::made().map(|set| {
-            alloc::boxed::Box::new(set)
-                as alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>
+    fn wake(&self) -> Option<wz_runtime_coop::session_drive::StackWake> {
+        let port = self.port.as_ref()?;
+        Some(wz_runtime_coop::session_drive::StackWake {
+            on: wz_runtime_coop::session_drive::WaitOn::Wake(port.wake_id()),
+            waker: core::task::Waker::from(alloc::sync::Arc::clone(port)),
         })
-    }
-}
-
-/// A session's wake: an event of its own, set by a waker from any thread and reset by the wait
-/// that finds it set. It owns the event and closes it when dropped; its waker is the event's handle
-/// and counts nothing ([`EVENT_WAKER`]), so it takes no memory.
-pub struct EventWake(winsock::WSAEVENT);
-
-impl EventWake {
-    /// A wake not set; `None` when the system made no event.
-    fn made() -> Option<Self> {
-        startup().ok()?;
-        // SAFETY: no argument; a manual-reset event, not set.
-        let event = unsafe { winsock::WSACreateEvent() };
-        if event == winsock::WSA_INVALID_EVENT {
-            return None;
-        }
-        Some(Self(event))
-    }
-}
-
-/// Set the wake whose event is `event`.
-fn set_wake(event: winsock::WSAEVENT) {
-    // SAFETY: a wake's event, which its owner closes only after every waker of it is let go of
-    // (`SessionWake::waker`).
-    unsafe { winsock::WSASetEvent(event) };
-}
-
-/// The waker of an [`EventWake`]: its word is the event's handle, carried as the address of no
-/// allocation. A clone copies the word and a drop does nothing, so there is no count to keep.
-static EVENT_WAKER: core::task::RawWakerVTable = core::task::RawWakerVTable::new(
-    event_waker_clone,
-    event_waker_wake,
-    event_waker_wake,
-    event_waker_drop,
-);
-
-unsafe fn event_waker_clone(data: *const ()) -> core::task::RawWaker {
-    core::task::RawWaker::new(data, &EVENT_WAKER)
-}
-
-unsafe fn event_waker_wake(data: *const ()) {
-    set_wake(data as usize as winsock::WSAEVENT);
-}
-
-unsafe fn event_waker_drop(_data: *const ()) {}
-
-impl wz_runtime_coop::session_drive::SessionWake for EventWake {
-    fn on(&self) -> wz_runtime_coop::session_drive::WaitOn {
-        wz_runtime_coop::session_drive::WaitOn::Wake(self.0 as usize)
-    }
-
-    fn wake(&self) {
-        set_wake(self.0);
-    }
-
-    unsafe fn waker(&self) -> core::task::Waker {
-        let word = core::ptr::null::<()>().wrapping_byte_add(self.0 as usize);
-        // SAFETY: the vtable's functions take the word as the event's handle and touch no memory
-        // through it; the caller lets go of every clone before this wake closes the event.
-        unsafe { core::task::Waker::from_raw(core::task::RawWaker::new(word, &EVENT_WAKER)) }
-    }
-}
-
-impl Drop for EventWake {
-    fn drop(&mut self) {
-        // SAFETY: the event is this wake's own, closed once, after the session that named it to
-        // its waits let go of every waker of it.
-        unsafe { winsock::WSACloseEvent(self.0) };
     }
 }
 }
@@ -1131,23 +969,29 @@ mod tests {
     wz_runtime_coop::with_heap_link_seams! {
         use std::io::Write as _;
         use std::time::{Duration, Instant};
-        use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, SessionWake};
+        use wz_runtime_coop::session_drive::{LinkWait, LinkWaits, PostedRead, SessionWake, WaitOn};
         use wz_runtime_coop::stream_link::{StreamListen, StreamSocket};
 
-        /// A port on the loopback the system picked, named to a wait before any connection comes,
-        /// and its port number.
-        fn named_port() -> (stream::WindowsTcpListener, u16, LinkWait) {
+        /// A port on the loopback the system picked, its port number and its entry, held by
+        /// `waits` and with an `AcceptEx` standing: the wait on it is quiet until a connection
+        /// comes.
+        fn held_port(waits: &WindowsWaits) -> (stream::WindowsTcpListener, u16, LinkWait) {
             let listener =
                 stream::WindowsTcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
                     .expect("a listener");
             let port = listener.local().port();
-            let on = LinkWait::input(listener.input_wait().expect("a port names its event"));
+            let on = LinkWait::input(listener.input_wait().expect("a port names its socket"));
+            waits.attach(on.on);
+            assert!(
+                listener.accept().expect("a sound listener").is_none(),
+                "CONTROL: no connection came"
+            );
             (listener, port, on)
         }
 
         /// The connection `listener` has waiting, asked until it comes.
         fn taken(listener: &stream::WindowsTcpListener) -> stream::WindowsTcpSocket {
-            for _ in 0..200 {
+            for _ in 0..400 {
                 if let Some(face) = listener.accept().expect("a sound listener") {
                     return face;
                 }
@@ -1156,54 +1000,56 @@ mod tests {
             panic!("no connection came");
         }
 
-        /// A face taken off a named port, named to a wait and read once, so the room its event
-        /// records at its first naming is spent: the wait on it is quiet until something comes.
+        /// A face taken off `listener`, held by `waits` and read once in the call, so a receive of
+        /// no bytes stands for it: the wait on it is quiet until something comes.
         fn quiet_face(
+            waits: &WindowsWaits,
             listener: &stream::WindowsTcpListener,
             port: u16,
         ) -> (stream::WindowsTcpSocket, std::net::TcpStream, LinkWait) {
             let far = std::net::TcpStream::connect(("127.0.0.1", port)).expect("a connection");
             let face = taken(listener);
-            let on = LinkWait::input(face.input_wait().expect("a stream names its event"));
+            let on = LinkWait::input(face.input_wait().expect("a stream names its socket"));
+            waits.attach(on.on);
             let mut buf = [0u8; 16];
             assert_eq!(face.try_read(&mut buf), Ok(None), "CONTROL: nothing was sent");
             (face, far, on)
         }
 
-        /// A wait over a face, its port and the session's wake names three event objects to the
-        /// system and no socket, and sleeps its time while none is set. Turned red by a wait that
-        /// polls the sockets (`WaitOn::Socket` from `input_wait`) or a wake that is a socket.
-        #[cfg(feature = "alloc")]
+        /// A wait over a face, its port and the session's wake names two sockets and the port's
+        /// wake, and sleeps its time in one dequeue while nothing completes. Turned red by a wait
+        /// that names an event object (`WaitOn::Event`), or one that wakes to look before its time
+        /// (a dequeue bounded below the wait's).
         #[test]
-        fn a_wait_over_a_face_its_port_and_the_wake_names_three_events() {
-            use wz_runtime_coop::session_drive::WaitOn;
-            let waits = WindowsWaits;
-            let (listener, port, port_on) = named_port();
-            let (_face, _far, face_on) = quiet_face(&listener, port);
-            let wake = waits.wake().expect("the system makes a wake");
+        fn a_quiet_wait_over_a_face_its_port_and_the_wake_is_one_dequeue() {
+            let waits = WindowsWaits::default();
+            let (listener, port, port_on) = held_port(&waits);
+            let (_face, _far, face_on) = quiet_face(&waits, &listener, port);
+            let wake = waits.wake().expect("the system makes a port");
             let mut set = [face_on, port_on, LinkWait::input(wake.on())];
             assert!(set
                 .iter()
-                .all(|wait| matches!(wait.on, WaitOn::Event(_) | WaitOn::Wake(_))));
+                .all(|wait| matches!(wait.on, WaitOn::Socket(_) | WaitOn::Wake(_))));
+            let before = completion::dequeues();
             let started = Instant::now();
-            assert_eq!(waits.wait_ready(&mut set, 50), 0, "nothing is set");
+            assert_eq!(waits.wait_ready(&mut set, 50), 0, "nothing completed");
             assert!(
                 started.elapsed() >= Duration::from_millis(40),
                 "the wait slept its time"
             );
-            assert_eq!(waited_events(), 3, "one event for each entry");
+            assert_eq!(completion::dequeues() - before, 1, "in one dequeue");
         }
 
-        /// A wake from another thread ends a wait over a quiet face and its port at once, and is
-        /// the one entry answered. CONTROL: the wait has slept 100 ms before the wake. Turned red
-        /// by a wake the wait does not name, which leaves it to its 10 s bound.
-        #[cfg(feature = "alloc")]
+        /// A wake from another thread ends a wait over a quiet face and its port at once, is the
+        /// one entry answered, and is taken by that wait. CONTROL: the wait has slept 100 ms before
+        /// the wake. Turned red by a wake that posts no packet to the port (the wait runs to its
+        /// 10 s bound), or one the wait leaves ready (the wait after it answers at once).
         #[test]
-        fn a_wake_from_another_thread_ends_the_wait_at_once() {
-            let waits = WindowsWaits;
-            let (listener, port, port_on) = named_port();
-            let (_face, _far, face_on) = quiet_face(&listener, port);
-            let wake = waits.wake().expect("the system makes a wake");
+        fn a_wake_from_another_thread_ends_the_wait_at_once_and_is_taken() {
+            let waits = WindowsWaits::default();
+            let (listener, port, port_on) = held_port(&waits);
+            let (_face, _far, face_on) = quiet_face(&waits, &listener, port);
+            let wake = waits.wake().expect("the system makes a port");
             let wake_on = LinkWait::input(wake.on());
             let mut set = [face_on, port_on, wake_on];
             // SAFETY: the thread that takes the waker is joined before the wake is dropped.
@@ -1220,16 +1066,18 @@ mod tests {
             assert!(waited < Duration::from_secs(2), "the wake ended it: {waited:?}");
             assert_eq!(found, 1);
             assert_eq!(set.first(), Some(&wake_on));
+            assert_eq!(waits.wait_ready(&mut set, 50), 0, "the wake was taken");
         }
 
-        /// A connection ends a wait on its port at once and is taken by the accept that follows,
-        /// which leaves the port quiet. CONTROL: the wait has slept 100 ms before it came. Turned
-        /// red by a port whose event is not set by a connection (an association without
-        /// `FD_ACCEPT`), or an accept that leaves it set.
+        /// A connection ends a wait on its port at once through the `AcceptEx` standing, is taken
+        /// by the accept that follows, and leaves the port quiet with the next one standing.
+        /// CONTROL: the wait has slept 100 ms before it came. Turned red by a listener that keeps
+        /// no `AcceptEx` standing (the wait runs to its bound), or an accept that leaves the
+        /// connection's socket without the listener's context (its peer is not read).
         #[test]
         fn a_connection_ends_the_wait_on_its_port_at_once_and_is_taken() {
-            let waits = WindowsWaits;
-            let (listener, port, port_on) = named_port();
+            let waits = WindowsWaits::default();
+            let (listener, port, port_on) = held_port(&waits);
             let dialing = std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(100));
                 std::net::TcpStream::connect(("127.0.0.1", port)).expect("a connection")
@@ -1237,26 +1085,31 @@ mod tests {
             let started = Instant::now();
             let found = waits.wait_ready(&mut [port_on], 10_000);
             let waited = started.elapsed();
-            let _far = dialing.join().expect("the dialing thread");
+            let far = dialing.join().expect("the dialing thread");
             assert!(waited >= Duration::from_millis(80), "CONTROL: {waited:?}");
             assert!(waited < Duration::from_secs(2), "the connection ended it: {waited:?}");
             assert_eq!(found, 1);
-            assert!(
-                listener.accept().expect("a sound listener").is_some(),
-                "the connection is taken at once"
+            let face = listener
+                .accept()
+                .expect("a sound listener")
+                .expect("the connection is taken at once");
+            assert_eq!(
+                face.ends().ip().expect("a stream over IP").1,
+                far.local_addr().expect("the dialer's end"),
+                "the taken socket knows its peer"
             );
             assert_eq!(waits.wait_ready(&mut [port_on], 50), 0, "the port is quiet again");
         }
 
-        /// Bytes left after a read that took part of them keep the face ready, and a read that
-        /// takes the last of them leaves it quiet: readiness is level, as a poll's was. Turned red
-        /// by a read that does not reset the event first (quiet never comes back), or one that
-        /// resets it after its `recv` (the bytes left are not seen).
+        /// Bytes left after a read in the call that took part of them keep the face ready, and a
+        /// read that takes the last of them leaves it quiet: readiness is level, as a poll's was.
+        /// Turned red by a read that arms no receive after it (quiet never ends), or one that does
+        /// not mark the face when its receive completes in the call (the bytes left are not told).
         #[test]
         fn bytes_left_after_a_partial_read_keep_the_face_ready() {
-            let waits = WindowsWaits;
-            let (listener, port, _port_on) = named_port();
-            let (face, mut far, face_on) = quiet_face(&listener, port);
+            let waits = WindowsWaits::default();
+            let (listener, port, _port_on) = held_port(&waits);
+            let (face, mut far, face_on) = quiet_face(&waits, &listener, port);
             far.write_all(b"0123456789").expect("a write");
             assert_eq!(waits.wait_ready(&mut [face_on], 5_000), 1);
             let mut part = [0u8; 4];
@@ -1267,34 +1120,15 @@ mod tests {
             assert_eq!(waits.wait_ready(&mut [face_on], 50), 0, "nothing is left");
         }
 
-        /// The end of a stream that came behind its last bytes ends the wait after the read that
-        /// takes those bytes, and the next read says so. Turned red by an end the read's reset
-        /// takes away with the bytes' readiness, which would leave the end to the link's lease.
-        #[test]
-        fn the_end_of_a_stream_behind_its_bytes_ends_the_wait_after_them() {
-            let waits = WindowsWaits;
-            let (listener, port, _port_on) = named_port();
-            let (face, mut far, face_on) = quiet_face(&listener, port);
-            far.write_all(b"end").expect("a write");
-            drop(far);
-            assert_eq!(waits.wait_ready(&mut [face_on], 5_000), 1);
-            let mut buf = [0u8; 16];
-            assert_eq!(face.try_read(&mut buf), Ok(Some(3)));
-            let started = Instant::now();
-            assert_eq!(waits.wait_ready(&mut [face_on], 5_000), 1, "the end is told");
-            assert!(started.elapsed() < Duration::from_secs(2));
-            assert_eq!(face.try_read(&mut buf), Ok(Some(0)));
-        }
-
         /// An end that comes after the bytes were read ends a quiet wait, and stays told after the
         /// read that says so, as a poll answers readable at an end. CONTROL: the face is quiet
-        /// before the end. Turned red by a read's clear that takes the end away with the event
-        /// (the wait after the read of the end runs out).
+        /// before the end. Turned red by a read of the end that leaves no receive standing and
+        /// marks nothing (the wait after it runs out).
         #[test]
         fn an_end_after_the_bytes_were_read_is_told_and_stays_told() {
-            let waits = WindowsWaits;
-            let (listener, port, _port_on) = named_port();
-            let (face, mut far, face_on) = quiet_face(&listener, port);
+            let waits = WindowsWaits::default();
+            let (listener, port, _port_on) = held_port(&waits);
+            let (face, mut far, face_on) = quiet_face(&waits, &listener, port);
             far.write_all(b"bytes").expect("a write");
             assert_eq!(waits.wait_ready(&mut [face_on], 5_000), 1);
             let mut buf = [0u8; 16];
@@ -1309,6 +1143,108 @@ mod tests {
                 "the end stays told after its read"
             );
             assert_eq!(face.try_read(&mut buf), Ok(Some(0)));
+        }
+
+        /// A receive posted into the link's buffer stands until bytes come, ends the wait when
+        /// they do, and hands them over in that buffer. CONTROL: the read posts and finds nothing.
+        /// Turned red by a stream that reads in the call where a session holds it
+        /// (`COMPLETES_INTO_BUFFER` false, or a read that posts nothing), or a completion whose
+        /// key the wait does not answer.
+        #[test]
+        fn a_posted_read_completes_into_the_links_buffer_and_ends_the_wait() {
+            assert!(stream::WindowsTcpSocket::COMPLETES_INTO_BUFFER);
+            let waits = WindowsWaits::default();
+            let (listener, port, _port_on) = held_port(&waits);
+            let mut far = std::net::TcpStream::connect(("127.0.0.1", port)).expect("a connection");
+            let face = taken(&listener);
+            let face_on = LinkWait::input(face.input_wait().expect("a stream names its socket"));
+            waits.attach(face_on.on);
+            let mut buf = [0u8; 64];
+            // SAFETY: the same buffer is handed again, untouched, and outlives the face.
+            assert_eq!(unsafe { face.read_posted(&mut buf) }, Ok(None), "CONTROL");
+            assert_eq!(face.posted_read(), PostedRead::Pending);
+            far.write_all(b"posted").expect("a write");
+            assert_eq!(waits.wait_ready(&mut [face_on], 5_000), 1);
+            assert_eq!(face.posted_read(), PostedRead::Done);
+            // SAFETY: as above.
+            assert_eq!(unsafe { face.read_posted(&mut buf) }, Ok(Some(6)));
+            assert_eq!(buf.get(..6), Some(&b"posted"[..]));
+            drop(face);
+        }
+
+        /// A wait over more faces than one wait of event objects could name (64) is still one
+        /// dequeue, and answers the one face that has input among them. Turned red by a wait set
+        /// bounded at 64 sockets, past which the face is only looked at (the wait answers every
+        /// entry) or never named (the wait runs out).
+        #[test]
+        fn a_wait_over_more_than_sixty_four_faces_answers_the_one_with_input() {
+            let waits = WindowsWaits::default();
+            let (listener, port, port_on) = held_port(&waits);
+            let mut faces = std::vec::Vec::new();
+            let mut set = std::vec![port_on];
+            for _ in 0..80 {
+                let (face, far, on) = quiet_face(&waits, &listener, port);
+                faces.push((face, far));
+                set.push(on);
+            }
+            // Associations' marks of the waits above are taken by now; this one is quiet.
+            assert_eq!(waits.wait_ready(&mut set, 0), 0, "CONTROL: quiet");
+            let last = *set.last().expect("a face");
+            let (_, far) = faces.last_mut().expect("a face");
+            far.write_all(b"x").expect("a write");
+            let before = completion::dequeues();
+            let started = Instant::now();
+            assert_eq!(waits.wait_ready(&mut set, 5_000), 1);
+            assert!(started.elapsed() < Duration::from_secs(2));
+            assert!(completion::dequeues() - before <= 2, "not a look per face");
+            assert_eq!(set.first(), Some(&last));
+        }
+
+        /// A second thread's wait on the session's port is answered by what the dequeuing thread
+        /// took for it: each of two threads waiting on its own face ends when its face's input
+        /// comes. CONTROL: both waited 100 ms first. Turned red by a dequeue that keeps another
+        /// thread's completion to itself (that thread runs to its 10 s bound).
+        #[test]
+        fn a_second_threads_wait_is_answered_by_what_the_first_took() {
+            let waits = WindowsWaits::default();
+            let (listener, port, _port_on) = held_port(&waits);
+            let (_one, mut far_one, one_on) = quiet_face(&waits, &listener, port);
+            let (_two, mut far_two, two_on) = quiet_face(&waits, &listener, port);
+            let other = waits.clone();
+            let waiting = std::thread::spawn(move || {
+                let started = Instant::now();
+                let found = other.wait_ready(&mut [two_on], 10_000);
+                (found, started.elapsed())
+            });
+            let writing = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                far_two.write_all(b"2").expect("a write");
+                std::thread::sleep(Duration::from_millis(50));
+                far_one.write_all(b"1").expect("a write");
+                (far_one, far_two)
+            });
+            let started = Instant::now();
+            let found = waits.wait_ready(&mut [one_on], 10_000);
+            let waited = started.elapsed();
+            let (other_found, other_waited) = waiting.join().expect("the waiting thread");
+            let _fars = writing.join().expect("the writing thread");
+            assert!(waited >= Duration::from_millis(80), "CONTROL: {waited:?}");
+            assert!(other_waited >= Duration::from_millis(80), "CONTROL: {other_waited:?}");
+            assert!(waited < Duration::from_secs(2), "{waited:?}");
+            assert!(other_waited < Duration::from_secs(2), "{other_waited:?}");
+            assert_eq!((found, other_found), (1, 1));
+        }
+
+        /// A socket no session's waits can hold (none of this module's) is looked at: the wait ends
+        /// within the look and answers it, as the step after reads every link. Turned red by an
+        /// entry the port cannot tell of that leaves the wait to its whole bound.
+        #[test]
+        fn a_socket_the_port_cannot_hold_is_looked_at() {
+            let waits = WindowsWaits::default();
+            let mut set = [LinkWait::input(WaitOn::Socket(0x7fff_fff0))];
+            let started = Instant::now();
+            assert_eq!(waits.wait_ready(&mut set, 5_000), 1);
+            assert!(started.elapsed() < Duration::from_secs(1));
         }
     }
 

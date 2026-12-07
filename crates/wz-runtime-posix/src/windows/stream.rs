@@ -14,8 +14,10 @@
 //! Winsock has no per-call flag for; a writer that must have every byte taken waits for room in
 //! `WSAPoll` between writes ([`StreamSocket::write_all`]), as the POSIX half's does. A read is
 //! one `recv` that does not wait, the loop's wait being the poll of
-//! [`StreamSocket::wait_readable`], and the owner's a wait on the event object the socket sets
-//! (`super::SocketEvent`, `super::WindowsWaits`) before the step's read.
+//! [`StreamSocket::wait_readable`]. On the heap profile a stream a session's waits hold
+//! (`super::WindowsWaits`) keeps one overlapped receive standing on the session's completion
+//! port instead ([`StreamSocket::COMPLETES_INTO_BUFFER`]): into the buffer its link owns, or of
+//! no bytes behind a read in the call, and a listener keeps an `AcceptEx` standing there.
 //! `TCP_NODELAY` is set, as zenoh and
 //! zenoh-pico set it on every TCP link (`vendor/zenoh-pico/src/link/transport/tcp/tcp_windows.c` @
 //! `IPPROTO_TCP, TCP_NODELAY`).
@@ -39,14 +41,8 @@ pub struct WindowsTcpSocket {
     socket: ws::SOCKET,
     local: SocketAddr,
     peer: SocketAddr,
-    /// The event a wait names the socket by, associated once a wait names it.
-    event: super::SocketEvent,
-}
-
-wz_runtime_coop::with_heap_link_seams! {
-/// What a stream's event is set by: input, the end of the stream, and room after a write that found
-/// none (`WindowsTcpSocket::write`), which a link that owes the rest of a frame waits for.
-const STREAM_EVENTS: u32 = ws::FD_READ | ws::FD_WRITE | ws::FD_CLOSE;
+    /// The receive the stream keeps standing while a session's waits hold it.
+    posted: super::Standing,
 }
 
 /// A failed open of a stream socket as the stack's refusal of the link: a family the system has
@@ -71,7 +67,7 @@ impl WindowsTcpSocket {
             socket,
             local: to,
             peer: to,
-            event: super::SocketEvent::new(),
+            posted: super::Standing::stream(socket),
         };
         set_flag(socket, ws::IPPROTO_TCP, ws::TCP_NODELAY).map_err(WindowsNetError::NoDelay)?;
         let peer = RawAddr::of(to);
@@ -98,7 +94,7 @@ impl WindowsTcpSocket {
             socket,
             local: to,
             peer: to,
-            event: super::SocketEvent::new(),
+            posted: super::Standing::stream(socket),
         };
         set_flag(socket, ws::IPPROTO_TCP, ws::TCP_NODELAY).map_err(WindowsNetError::NoDelay)?;
         set_nonblocking(socket, true).map_err(WindowsNetError::NonBlocking)?;
@@ -206,8 +202,8 @@ impl StreamDial for WindowsTcpDial {
 pub struct WindowsTcpListener {
     socket: ws::SOCKET,
     local: SocketAddr,
-    /// The event a wait names the port by, associated once a wait names it.
-    event: super::SocketEvent,
+    /// The `AcceptEx` the port keeps standing while a session's waits hold it.
+    posted: super::Standing,
 }
 
 impl WindowsTcpListener {
@@ -223,7 +219,7 @@ impl WindowsTcpListener {
         let mut this = Self {
             socket,
             local: at,
-            event: super::SocketEvent::new(),
+            posted: super::Standing::listener(socket, at),
         };
         // The listener never waits: a pass of the node's loop asks, and nothing queued is an
         // answer.
@@ -251,73 +247,109 @@ impl StreamListen for WindowsTcpListener {
     }
 
     wz_runtime_coop::with_heap_link_seams! {
-        // The port's event, set while a connection is queued on it.
+        // The port's socket, whose `AcceptEx` completes on the session's port.
         fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
-            Some(self.event.wait_on(self.socket, ws::FD_ACCEPT))
+            Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))
         }
-
     }
 
     fn accept(&self) -> Result<Option<WindowsTcpSocket>, LinkOpenError> {
-        // `accept` records the port's event again while another connection is queued.
-        self.event.before_read(self.socket);
+        match self.posted.accept() {
+            Some(Ok(Some(socket))) => {
+                // `AcceptEx` leaves the socket without the listener's context, which the calls
+                // that read its names and shut it down need.
+                let listener = self.socket;
+                // SAFETY: the option's value is the listener's handle, of the length passed; both
+                // sockets are live.
+                let rc = unsafe {
+                    ws::setsockopt(
+                        socket,
+                        ws::SOL_SOCKET,
+                        ws::SO_UPDATE_ACCEPT_CONTEXT,
+                        (&listener as *const ws::SOCKET).cast(),
+                        core::mem::size_of::<ws::SOCKET>() as i32,
+                    )
+                };
+                if rc != 0 {
+                    close(socket);
+                    return Ok(None);
+                }
+                return Ok(self.taken(socket));
+            }
+            Some(Ok(None)) => return Ok(None),
+            Some(Err(code)) => return accept_refused(code),
+            None => {}
+        }
         // SAFETY: a null address and length ask for no peer name; the socket is this listener's
         // own.
         let socket =
             unsafe { ws::accept(self.socket, core::ptr::null_mut(), core::ptr::null_mut()) };
         if socket == ws::INVALID_SOCKET {
-            return match last_error() {
-                // Nothing waits, or the connection gave up or was lost on the way before it was
-                // taken, which leaves nothing to take either.
-                ws::WSAEWOULDBLOCK
-                | ws::WSAEINTR
-                | ws::WSAECONNRESET
-                | ws::WSAECONNABORTED
-                | ws::WSAENETDOWN
-                | ws::WSAENETRESET
-                | ws::WSAEHOSTDOWN
-                | ws::WSAEHOSTUNREACH
-                | ws::WSAENETUNREACH => Ok(None),
-                // No socket or buffer to give it: the connection stays queued and a later call
-                // tries again, as a full table is retried.
-                ws::WSAEMFILE | ws::WSAENOBUFS => Err(LinkOpenError::Exhausted),
-                // The listening socket itself is bad: no later call mends it.
-                _ => Err(LinkOpenError::Unsupported),
-            };
+            return accept_refused(last_error());
         }
+        Ok(self.taken(socket))
+    }
+}
+
+impl WindowsTcpListener {
+    /// The stream a connection taken on `socket` is, set up as a dialled one is; `None` where it
+    /// was reset before the set-up, which leaves nothing to take.
+    fn taken(&self, socket: ws::SOCKET) -> Option<WindowsTcpSocket> {
         // Owned from here, so an early return closes it.
-        // The accepted socket holds the port's association until its own naming replaces it,
-        // and the port's mask names nothing a connected socket records.
         let mut stream = WindowsTcpSocket {
             socket,
             local: self.local,
             peer: self.local,
-            event: super::SocketEvent::new(),
+            posted: super::Standing::stream(socket),
         };
         // A connection reset between the accept and these calls is one that gave up: nothing to
-        // take, and the close above is the answer its peer already has. An accepted socket
-        // inherits the listener's non-blocking mode on Windows, which is the mode a dialled one
-        // is given too: its reads do not wait, and a write is tried first.
+        // take, and the close is the answer its peer already has. A socket `accept` made inherits
+        // the listener's non-blocking mode on Windows and one `AcceptEx` was handed does not, so
+        // each is given the mode a dialled one is: its reads do not wait, and a write is tried
+        // first.
         if !keep_from_children(socket)
             || set_nonblocking(socket, true).is_err()
             || set_flag(socket, ws::IPPROTO_TCP, ws::TCP_NODELAY).is_err()
         {
-            return Ok(None);
+            return None;
         }
         let (Ok(local), Ok(peer)) = (
             name_of(socket, ws::getsockname),
             name_of(socket, ws::getpeername),
         ) else {
-            return Ok(None);
+            return None;
         };
         stream.local = local;
         stream.peer = peer;
-        Ok(Some(stream))
+        Some(stream)
+    }
+}
+
+/// An accept that failed with `code` as the listener's answer.
+fn accept_refused(code: i32) -> Result<Option<WindowsTcpSocket>, LinkOpenError> {
+    match code {
+        // Nothing waits, or the connection gave up or was lost on the way before it was taken,
+        // which leaves nothing to take either.
+        ws::WSAEWOULDBLOCK
+        | ws::WSAEINTR
+        | ws::WSAECONNRESET
+        | ws::WSAECONNABORTED
+        | ws::WSAENETDOWN
+        | ws::WSAENETRESET
+        | ws::WSAEHOSTDOWN
+        | ws::WSAEHOSTUNREACH
+        | ws::WSAENETUNREACH => Ok(None),
+        // No socket or buffer to give it: the connection stays queued and a later call tries
+        // again, as a full table is retried.
+        ws::WSAEMFILE | ws::WSAENOBUFS => Err(LinkOpenError::Exhausted),
+        // The listening socket itself is bad: no later call mends it.
+        _ => Err(LinkOpenError::Unsupported),
     }
 }
 
 impl Drop for WindowsTcpListener {
     fn drop(&mut self) {
+        self.posted.end();
         close(self.socket);
     }
 }
@@ -341,11 +373,10 @@ impl StreamSocket for WindowsTcpSocket {
 
     // `WSASend` on the non-blocking socket, which takes what Winsock has room for at that moment,
     // `WSAEWOULDBLOCK` being nothing taken: one call for a frame it takes whole. The rest of one
-    // taken in part is offered again until Winsock takes it or says it has no room, since only a
-    // send that found none records the room that comes after on the socket's event, which a link
-    // that owes the rest waits for. A write longer than a `u32` offers that much at a time, and
-    // what it took says so. A failure after a part was taken answers the part, and the next write
-    // meets it.
+    // taken in part is offered again until Winsock takes it or says it has no room, so a link
+    // that owes the rest waits for room only when the stack has none. A write longer than a `u32`
+    // offers that much at a time, and what it took says so. A failure after a part was taken
+    // answers the part, and the next write meets it.
     fn write(&self, bytes: &[u8]) -> Result<usize, WindowsNetError> {
         let mut taken = 0usize;
         while let Some(rest) = bytes.get(taken..).filter(|rest| !rest.is_empty()) {
@@ -406,6 +437,10 @@ impl StreamSocket for WindowsTcpSocket {
     }
 
     fn wait_readable(&self, timeout_ms: c_int) {
+        // A receive standing into the link's buffer would take the bytes the poll waits for.
+        if self.posted.settle_read() {
+            return;
+        }
         poll_readable(self.socket, timeout_ms);
     }
 
@@ -419,13 +454,52 @@ impl StreamSocket for WindowsTcpSocket {
         (room, super::WindowsClock.now_us().saturating_sub(started))
     }
 
+    // Read in the call; on a socket a session's waits hold, a receive of no bytes then stands, so
+    // the session's wait ends when more is queued.
+    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, WindowsNetError> {
+        self.posted.read_in_call(|| self.recv_now(buf))
+    }
+
+    const COMPLETES_INTO_BUFFER: bool = super::Standing::POSTS;
+
+    unsafe fn read_posted(&self, buf: &mut [u8]) -> Result<Option<usize>, WindowsNetError> {
+        // SAFETY: the caller keeps the trait's contract for `buf`, which is what the receive
+        // posted into it needs.
+        match unsafe { self.posted.read(buf) } {
+            Some(Ok(got)) => Ok(got),
+            Some(Err(code)) => Err(WindowsNetError::Recv(code)),
+            None => self.try_read(buf),
+        }
+    }
+
+    fn posted_read(&self) -> wz_runtime_coop::session_drive::PostedRead {
+        self.posted.standing()
+    }
+
+    fn shutdown(&self) {
+        // SAFETY: value arguments on this socket's own handle. A stream already shut is not an
+        // error worth reporting here: the link is ending either way.
+        unsafe { ws::shutdown(self.socket, ws::SD_BOTH) };
+    }
+
+    wz_runtime_coop::with_heap_link_seams! {
+        // The socket itself, whose receive completes on the session's port.
+        fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
+            Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))
+        }
+
+        // The socket itself: a wait for room asks the stack, as a send that waits does.
+        fn room_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
+            Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))
+        }
+    }
+}
+
+impl WindowsTcpSocket {
     // The socket does not block (it is made so at its connect and its accept), so the read is
     // asked at once and a stream with nothing queued answers `WSAEWOULDBLOCK`: one call, as the
     // POSIX half's `MSG_DONTWAIT` read is, where a poll first made a read of what is queued two.
-    fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, WindowsNetError> {
-        // `recv` records the event again while bytes are left after it; the end of the stream,
-        // recorded once, keeps it set (`SocketEvent`).
-        self.event.before_read(self.socket);
+    fn recv_now(&self, buf: &mut [u8]) -> Result<Option<usize>, WindowsNetError> {
         let room = i32::try_from(buf.len()).unwrap_or(i32::MAX);
         // SAFETY: `buf` is live and writable for the length passed; the socket does not block, so
         // the read does not wait.
@@ -438,28 +512,11 @@ impl StreamSocket for WindowsTcpSocket {
         }
         Ok(Some(got as usize))
     }
-
-    fn shutdown(&self) {
-        // SAFETY: value arguments on this socket's own handle. A stream already shut is not an
-        // error worth reporting here: the link is ending either way.
-        unsafe { ws::shutdown(self.socket, ws::SD_BOTH) };
-    }
-
-    wz_runtime_coop::with_heap_link_seams! {
-        fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
-            Some(self.event.wait_on(self.socket, STREAM_EVENTS))
-        }
-
-        // The socket itself: a wait for room asks the stack, as a send that waits does.
-        fn room_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
-            Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))
-        }
-
-    }
 }
 
 impl Drop for WindowsTcpSocket {
     fn drop(&mut self) {
+        self.posted.end();
         close(self.socket);
     }
 }
@@ -868,7 +925,7 @@ mod tests {
             use wz_runtime_coop::session_drive::LinkWaits;
             let (near, _far) = pair();
             let on = near.room_wait().expect("the stream's handle");
-            let waits = super::super::WindowsWaits;
+            let waits = super::super::WindowsWaits::default();
             assert!(waits.wait_room(on, 1_000), "an empty stream takes bytes");
             let chunk = [0x5au8; 1024];
             let mut written = 0usize;
