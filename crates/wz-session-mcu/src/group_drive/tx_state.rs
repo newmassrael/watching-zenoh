@@ -291,6 +291,13 @@ impl<R: SessionRuntime, D: PlaceWire> GroupTxCore<R, D> {
         &self.counts
     }
 
+    /// The group's parameters, the one value of them a holder that keeps the state in place keeps
+    /// for the join: the session it runs reads them here, as a link's session reads its own where
+    /// its transmit half lies.
+    pub fn params(&self) -> &MulticastParams {
+        &self.params
+    }
+
     /// The driver the state sends through.
     pub fn driver(&self) -> &D {
         &self.driver

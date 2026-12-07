@@ -347,6 +347,22 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
             )
         })
     }
+
+    /// Whether the session in the place of the group in row `row` reads its parameters where the
+    /// transmit state its join placed in the group's row holds them: `None` where the place holds
+    /// no session or the row no transmit state. Read as [`Self::group_session_at`] is.
+    #[cfg(all(test, feature = "std", feature = "app-transport", feature = "listen"))]
+    pub(crate) fn group_params_held_once(&self, row: usize) -> Option<bool> {
+        let held = self.core.lock();
+        let slot = held.0.engine.groups.slot(row)?;
+        // SAFETY: as `Self::group_session_at`.
+        let place = unsafe { slot.place().as_ref() };
+        let state = slot.row().core()?;
+        place
+            .run
+            .as_ref()
+            .map(|run| core::ptr::eq(&*run.params, state.params()))
+    }
 }
 
 /// The session's table of groups (`EngineHalf::groups`), the face table's subtype table: a row for
@@ -987,6 +1003,16 @@ impl<K: ?Sized + DynSink, C: ClockSource, G> GroupRow<K, C, G> {
         // reference made through the row is live across (`Self::place`).
         unsafe { &*self.cells.get() }
     }
+
+    /// The transmit state of the row's current join; `None` before the first join placed one.
+    #[cfg(all(test, feature = "std", feature = "app-transport", feature = "listen"))]
+    fn core(&self) -> Option<&GroupCore<K, C, G>> {
+        // SAFETY: the place holds a whole value while its flag says so, written only by a join's
+        // placing, which no reference made through the row is live across (`Self::place`).
+        self.joined
+            .get()
+            .then(|| unsafe { (*self.core.get()).assume_init_ref() })
+    }
 }
 
 // The transmit state goes first, as its driver sends on the transport, which goes before the cells,
@@ -1515,7 +1541,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
         // A read that hands each record out as it is read needs no room for it: no input gate.
         vacant.join(
             core::ptr::NonNull::from(slot.members()),
-            params,
+            tx.part(Stage::<L, C>::params),
             GroupSide::new(link, receive),
             shared,
             #[cfg(feature = "transport-stats")]
@@ -2773,12 +2799,12 @@ struct GroupPlace<T> {
     run: Option<GroupRun<T>>,
 }
 
-/// One session of a group, beside its dispatcher in the group's place: its parameters, its
-/// transport, the cells of its join as the session holds them (the JOIN its face asks, the meter it
+/// One session of a group, beside its dispatcher in the group's place: its parameters, read where
+/// the group's transmit state holds them in the group's row, its transport, the cells of its join as the session holds them (the JOIN its face asks, the meter it
 /// spaces what it receives on), the counters of the group's transmit state (`transport-stats`),
 /// and what the session core's one step body keeps between its steps.
 struct GroupRun<T> {
-    params: MulticastParams,
+    params: InRow<MulticastParams>,
     transport: T,
     shared: JoinShared,
     #[cfg(feature = "transport-stats")]
@@ -3020,13 +3046,13 @@ struct Vacant<'p, T>(&'p mut GroupPlace<T>);
 
 impl<T> Vacant<'_, T> {
     /// Write a join's session in the place: the member table `table` it is stepped over, the
-    /// parameters it runs with, its `transport`, the cells of the join it shares with the face, and
+    /// parameters it runs with where the group's transmit state holds them, its `transport`, the cells of the join it shares with the face, and
     /// the counters of the group's transmit state (`transport-stats`). It is opened where it lies
     /// once the stack said whether it joined (`GroupPlace::open`).
     fn join(
         self,
         table: core::ptr::NonNull<MemberPlace>,
-        params: MulticastParams,
+        params: InRow<MulticastParams>,
         transport: T,
         shared: JoinShared,
         #[cfg(feature = "transport-stats")] stats: InRow<wz_session_core::stats::TransportStats>,
@@ -5274,11 +5300,16 @@ mod place_tests {
         )))
     }
 
+    /// `params` where a group's transmit state would hold them, for as long as the test runs.
+    fn held_params(params: MulticastParams) -> InRow<MulticastParams> {
+        InRow::of(alloc::boxed::Box::leak(alloc::boxed::Box::new(params)))
+    }
+
     /// What a join writes of its session in the group's place (`Vacant::join`), and the word its
     /// open is lent for its due (`GroupPlace::open`).
     struct Seed<T> {
         transport: T,
-        params: MulticastParams,
+        params: InRow<MulticastParams>,
         shared: JoinShared,
         #[cfg(feature = "transport-stats")]
         stats: InRow<wz_session_core::stats::TransportStats>,
@@ -5316,7 +5347,7 @@ mod place_tests {
     fn seed(wire: &Rc<RefCell<Wire>>, shared: &JoinShared) -> Seed<Socket> {
         Seed {
             transport: Socket(Rc::clone(wire)),
-            params: params(),
+            params: held_params(params()),
             shared: *shared,
             #[cfg(feature = "transport-stats")]
             stats: idle_stats(),
@@ -5374,7 +5405,7 @@ mod place_tests {
         build(
             &mut member,
             Seed {
-                params: member_params,
+                params: held_params(member_params),
                 ..seed(&member_wire, &member_shared)
             },
         );
@@ -5989,14 +6020,22 @@ mod place_tests {
         let shared = join_cells();
         let mut place = GroupPlace::empty();
 
-        let mut first = seed(&wire, &shared);
-        first.params.link_rx.max_message_size = 100;
+        let mut bound = params();
+        bound.link_rx.max_message_size = 100;
+        let first = Seed {
+            params: held_params(bound),
+            ..seed(&wire, &shared)
+        };
         build(&mut place, first);
         assert!(shell.step(&mut place).is_none());
         assert_eq!(shell.router.borrow().max_message_bytes(), 100);
 
-        let mut second = seed(&wire, &shared);
-        second.params.link_rx.max_message_size = 200;
+        let mut bound = params();
+        bound.link_rx.max_message_size = 200;
+        let second = Seed {
+            params: held_params(bound),
+            ..seed(&wire, &shared)
+        };
         place.leave();
         build(&mut place, second);
         assert!(shell.step(&mut place).is_none());
