@@ -23,7 +23,45 @@ pub mod conformance;
 pub mod crypto;
 pub mod keys;
 pub mod protect;
+pub mod table;
 pub mod tls13;
 
 #[cfg(test)]
 mod tests;
+
+// The capacities the tables are counted by, generated from the one declaration
+// (`deploy/wz-config.toml`) an image's Kconfig states them in.
+#[path = "limits_generated.rs"]
+mod limits;
+
+/// A limit: `stated` is the text of the build's `WZ_LIMIT_<NAME>`, if it set one; the session
+/// core's own reading of the same text.
+const fn limit(stated: Option<&str>, default: usize) -> usize {
+    let Some(text) = stated else {
+        return default;
+    };
+    let digits = text.as_bytes();
+    assert!(!digits.is_empty(), "a WZ_LIMIT_* value is empty");
+    let mut value = 0usize;
+    let mut rest = digits;
+    while let [digit, tail @ ..] = rest {
+        assert!(
+            digit.is_ascii_digit(),
+            "a WZ_LIMIT_* value is not a decimal number"
+        );
+        let next = match value.checked_mul(10) {
+            Some(tens) => tens.checked_add(digit.saturating_sub(b'0') as usize),
+            None => None,
+        };
+        assert!(
+            next.is_some(),
+            "a WZ_LIMIT_* value is past the address space"
+        );
+        value = match next {
+            Some(next) => next,
+            None => 0,
+        };
+        rest = tail;
+    }
+    value
+}

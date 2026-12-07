@@ -938,3 +938,20 @@ pub const PICO_KEEPALIVES_PER_LEASE: usize = generated::PICO_KEEPALIVES_PER_LEAS
 /// accept (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `z_clock_advance_ms(&recv_deadline, Z_TRANSPORT_ACCEPT_TIMEOUT);`).
 pub const PICO_ACCEPT_TIMEOUT_MS: usize = generated::PICO_ACCEPT_TIMEOUT_MS;
+
+/// The packets a QUIC connection of a fixed-memory build has in flight that its peer must
+/// acknowledge: the rows of its table of what it sent (`wz-quic`'s `SENT_ROWS`, which reads this
+/// limit from the same declaration). The session core holds no such table.
+pub const QUIC_SENT_ROWS: usize = generated::QUIC_SENT_ROWS;
+
+/// The gaps a QUIC connection of a fixed-memory build keeps in what it received, for each of its
+/// packet numbers, its stream and a CRYPTO stream (`wz-quic`'s `RANGE_ROWS`).
+pub const QUIC_RANGE_ROWS: usize = generated::QUIC_RANGE_ROWS;
+
+/// The bytes of its stream a QUIC connection of a fixed-memory build holds written and not yet
+/// acknowledged (`wz-quic`'s `SEND_RING_BYTES`).
+pub const QUIC_SEND_RING_BYTES: usize = generated::QUIC_SEND_RING_BYTES;
+
+/// The bytes of its stream a QUIC connection of a fixed-memory build holds received and not yet
+/// read, the window it states to its peer (`wz-quic`'s `RECEIVE_RING_BYTES`).
+pub const QUIC_RECEIVE_RING_BYTES: usize = generated::QUIC_RECEIVE_RING_BYTES;

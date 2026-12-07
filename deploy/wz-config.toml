@@ -6593,6 +6593,116 @@ The lease is the smaller of the two the peers advertised.
 zenoh = "transport/link/tx/keep_alive"
 cite = ["`commons/zenoh-config/src/lib.rs` @ `/// Number of keep-alive messages in a link lease duration (default: 4)`", "`io/zenoh-transport/src/unicast/manager.rs` @ `self = self.keep_alive(*config.transport().link().tx().keep_alive());`"]
 
+# The capacities of a QUIC connection of fixed memory (`wz-quic`, docs/design/slot-quic.md,
+# section 4): each a constant of the image that sizes a table of every connection, read by that
+# crate alone, which only a build with a `quic` feature links. The heap profile's `quic/` link is
+# quinn's, whose tables grow on the heap, so none of them binds it.
+[[limit]]
+id = "QUIC_SENT_ROWS"
+kconfig = "WZ_LIMIT_QUIC_SENT_ROWS"
+kind = "parameter"
+range = [1, 65535]
+default = 16
+storage = "capacity"
+scope = "link"
+binding_heap = "none"
+binding_fixed = "build"
+# `wire` is timing: with every row held the connection sends nothing a peer must acknowledge until
+# a row is acknowledged or lost, so the same bytes leave later.
+wire = "timing"
+crate = "wz-quic"
+help = '''
+How many packets a QUIC connection of a fixed-memory build has in flight at
+once that its peer must acknowledge: the rows of its table of what it sent,
+20 bytes each. With packets of 1,200 bytes it bounds the congestion window to
+this many packets. When every row is held the connection sends nothing more a
+peer must acknowledge until one is acknowledged or declared lost. At least 1.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: zenoh's quic/ link is quinn's, which keeps what it sent in a map on the heap that grows with the congestion window."
+
+[[limit]]
+id = "QUIC_RANGE_ROWS"
+kconfig = "WZ_LIMIT_QUIC_RANGE_ROWS"
+kind = "parameter"
+range = [1, 255]
+default = 4
+storage = "capacity"
+scope = "link"
+binding_heap = "none"
+binding_fixed = "build"
+# `wire` is timing: a packet the rows cannot note is dropped unacknowledged and sent again by the
+# peer, so the same bytes arrive later.
+wire = "timing"
+crate = "wz-quic"
+help = '''
+How many gaps a QUIC connection of a fixed-memory build keeps in what it has
+received, for each of the packet numbers, its stream and a CRYPTO stream: the
+rows of each table of received ranges, 8 bytes each. A packet whose bytes would
+need one more row is dropped whole and not acknowledged, which a receiver may
+always do; the peer sends it again. At least 1.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: zenoh's quic/ link is quinn's, which keeps the ranges it received in sets on the heap."
+
+[[limit]]
+id = "QUIC_SEND_RING_BYTES"
+kconfig = "WZ_LIMIT_QUIC_SEND_RING_BYTES"
+kind = "parameter"
+range = [1200, 4294967295]
+default = 2920
+storage = "capacity"
+scope = "link"
+binding_heap = "none"
+binding_fixed = "build"
+# `wire` is timing: a write past the ring's room is owed, and leaves once the peer acknowledges
+# what is ahead of it.
+wire = "timing"
+crate = "wz-quic"
+help = '''
+The bytes of its stream a QUIC connection of a fixed-memory build holds once
+written and not yet acknowledged: its send buffer, as a TCP connection's is. A
+write takes what the ring and the window have room for and leaves the rest
+owed. The default is the send buffer of the slot profile's tcp/ link over lwIP
+(TCP_SND_BUF, two segments of 1,460 bytes), which holds one batch of 1,472 bytes
+and a packet. At least one packet of 1,200 bytes.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: zenoh's quic/ link is quinn's, whose send buffer is quinn's own send window, held on the heap."
+
+[[limit]]
+id = "QUIC_RECEIVE_RING_BYTES"
+kconfig = "WZ_LIMIT_QUIC_RECEIVE_RING_BYTES"
+kind = "parameter"
+range = [1200, 4294967295]
+default = 3072
+storage = "capacity"
+scope = "link"
+binding_heap = "none"
+binding_fixed = "build"
+# `wire` is visible: the connection states it to its peer as its stream's flow-control window, in
+# a transport parameter the peer reads without having agreed to it.
+wire = "visible"
+crate = "wz-quic"
+help = '''
+The bytes of its stream a QUIC connection of a fixed-memory build holds once
+received and not yet read by its link, which is the window it states to its
+peer: no peer may send past it. The default is the receive ring of the slot
+profile's tcp/ link over lwIP (3,072 bytes, at least lwIP's window of two
+segments of 1,460 bytes). At least one packet of 1,200 bytes, so a packet is
+never dropped for want of room the window allowed.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: zenoh's quic/ link is quinn's, whose stream window is quinn's own receive window, held on the heap."
+
 # A policy is behaviour upstream does not have; it is declared with what upstream does and
 # defaults to that, so a build that states nothing is the original's (a policy is never on in an
 # upstream defconfig). `kind` is `bool` (default `off`) or `choice` (`choices`, one of them the
