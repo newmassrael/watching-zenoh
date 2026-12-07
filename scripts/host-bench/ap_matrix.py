@@ -25,8 +25,8 @@ router document by scripts/host-bench/router_node.c, which holds that the librar
 written and that a client of its port finds the router it says it is. The programs around it are
 upstream's, as in the router pair. It measures the cells the router's swap in
 deploy/engine_swap_perf.json is read on (ENGINE_SWAP_CELLS) and no other, is judged by no table here,
-and writes DIR/engine_swap.json: each of those cells' figure on each engine, the median of its
-repetitions, which that table takes with the run's name.
+and writes DIR/engine_swap.json: those cells as that table holds them (each engine's median over the
+repetitions, their ratio and its bootstrap interval), which engine_swap_perf_gate.py --fill puts in it.
 
 The workloads upstream's examples do not drive (a thousand keys at mixed rates, a looping getter,
 liveliness token churn) are roles of one program of wz's own, conformance/host-bench/ap_load.rs, written
@@ -1062,22 +1062,41 @@ def engine_cells(cells: list[str]) -> list[str]:
     return cells
 
 
-def engine_swap_figures(records: list[dict], run_name: str) -> dict:
-    """Each cell of the router's swap a run measured: the median over its repetitions of its figure on
-    the tokio engine (arm U) and on the cooperative one (arm W), as ENGINE_SWAP_TABLE holds a cell, and
-    the run's name; a cell the run selected and did not measure on both engines is listed with why."""
-    out: dict = {"run": run_name, "cells": {}, "not_measured": {}}
+def engine_swap_figures(records: list[dict], run_name: str, table: dict) -> dict:
+    """The cells of the router's swap a run measured, in the shape `engine_swap_perf_gate.py --fill`
+    puts in ENGINE_SWAP_TABLE: each the table's cell (`table`, parsed) with the median of the run's
+    repetitions on the tokio engine (arm U) and on the cooperative one (arm W), the ratio of the
+    second to the first, its 95% bootstrap interval (`kit_compare.bootstrap_ratio`, as a parity
+    run's rows hold it), the repetitions of each, and the run's name. A cell the run read on either
+    engine fewer times than an interval is drawn from is listed with why instead."""
+    import engine_swap_perf_gate as esg
+    import kit_compare
+
+    swap = next(name for name, s in table["swaps"].items() if s["router"])
+    out: dict = {"run": run_name, "swaps": {swap: {}}, "not_measured": {}}
     for name, (cell, metric) in ENGINE_SWAP_CELLS.items():
         ran = [r for r in records if r["cell"] == cell]
         if not ran:
             continue
         by_arm = {arm: [r["figures"][metric] for r in ran if r["arm"] == arm and r["status"] == "measured"
                         and metric in r.get("figures", {})] for arm in ARMS}
-        missing = [ENGINE_OF_ARM[arm] for arm in ARMS if not by_arm[arm]]
-        if missing:
-            out["not_measured"][name] = f"no repetition of {cell} measured on {' or '.join(missing)}"
+        short = [ENGINE_OF_ARM[arm] for arm in ARMS if len(by_arm[arm]) < esg.MIN_BOOTS]
+        if short:
+            out["not_measured"][name] = (f"{cell} has fewer than {esg.MIN_BOOTS} measured repetitions "
+                                         f"on {' or '.join(short)}, the fewest an interval is drawn from")
             continue
-        out["cells"][name] = {"tokio": statistics.median(by_arm["U"]), "coop": statistics.median(by_arm["W"])}
+        tokio, coop = by_arm["U"], by_arm["W"]
+        ratio, low, high = kit_compare.bootstrap_ratio(coop, tokio)
+        row = dict(table["swaps"][swap]["cells"][name], tokio=statistics.median(tokio),
+                   coop=statistics.median(coop), ratio=round(ratio, esg.RATIO_PLACES),
+                   interval=[round(low, esg.RATIO_PLACES), round(high, esg.RATIO_PLACES)],
+                   boots={"tokio": len(tokio), "coop": len(coop)}, run=run_name)
+        try:
+            esg.measured_cell(f"swap {swap}, cell {name}", row)
+        except esg.Malformed as why:
+            out["not_measured"][name] = f"{cell} read figures the table cannot hold: {why}"
+            continue
+        out["swaps"][swap][name] = row
     return out
 
 
@@ -1942,21 +1961,33 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def engine_report(doc: dict, run: pathlib.Path, cells: list[str]) -> int:
-    """The engine form's end: its figures in run/engine_swap.json, the shape the router's swap of
-    ENGINE_SWAP_TABLE takes its cells in, and not a verdict on the matrix's table, whose arms are
-    zenohd and the wz router. 0 when every cell of the swap the run selected was measured on both
-    engines, 3 when one was not."""
-    figures = engine_swap_figures(doc.get("cells", []), run.name)
-    for name, (cell, _) in ENGINE_SWAP_CELLS.items():
-        if cell in cells and name not in figures["cells"] and name not in figures["not_measured"]:
-            figures["not_measured"][name] = f"{cell} was selected and has no record"
+    """The engine form's end: its cells in run/engine_swap.json, which `engine_swap_perf_gate.py
+    --fill` puts in ENGINE_SWAP_TABLE, and not a verdict on the matrix's table, whose arms are zenohd
+    and the wz router. Each cell is printed with what that gate reads it as. 0 when every cell of
+    the swap the run selected was measured on both engines, 3 when one was not."""
+    import engine_swap_perf_gate as esg
+
+    record = doc.get("record", {})
+    name = (f"{run.name} ({record.get('host', 'unknown host')}, tree {str(record.get('tree', ''))[:10]}, "
+            f"{record.get('reps', '?')} alternating repetitions of each engine)")
+    table = esg.parse_table(ENGINE_SWAP_TABLE.read_text(encoding="utf-8"))
+    figures = engine_swap_figures(doc.get("cells", []), name, table)
+    read = {cell for rows in figures["swaps"].values() for cell in rows}
+    for cell_name, (cell, _) in ENGINE_SWAP_CELLS.items():
+        if cell in cells and cell_name not in read and cell_name not in figures["not_measured"]:
+            figures["not_measured"][cell_name] = f"{cell} was selected and has no record"
     out = run / "engine_swap.json"
-    out.write_text(json.dumps(figures, indent=1, sort_keys=True) + "\n", encoding="utf-8")
-    for name, pair in sorted(figures["cells"].items()):
-        print(f"  ap-matrix engine swap {name}: tokio {pair['tokio']:g}, coop {pair['coop']:g}", flush=True)
-    for name, why in sorted(figures["not_measured"].items()):
-        print(f"  ap-matrix engine swap {name}: not measured, {why}", flush=True)
-    print(f"ap-matrix: the engine figures are {out}", flush=True)
+    out.write_text(json.dumps(figures, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    for rows in figures["swaps"].values():
+        for cell_name, row in sorted(rows.items()):
+            low, high = row["interval"]
+            said = "won" if esg.cell_state(row) == "won" else "not won"
+            print(f"  ap-matrix engine swap {cell_name}: tokio {row['tokio']:g}, coop {row['coop']:g}, "
+                  f"ratio {row['ratio']:g} [{low:g}, {high:g}], {said}", flush=True)
+    for cell_name, why in sorted(figures["not_measured"].items()):
+        print(f"  ap-matrix engine swap {cell_name}: not measured, {why}", flush=True)
+    print(f"ap-matrix: the engine cells are {out}; python3 scripts/lib/engine_swap_perf_gate.py --fill {out} "
+          "puts them in the table", flush=True)
     return 3 if figures["not_measured"] else 0
 
 
@@ -2378,25 +2409,60 @@ def cmd_selftest() -> int:
     def ran(cell: str, arm: str, figure: dict, status: str = "measured") -> dict:
         return {"cell": cell, "arm": arm, "rep": 0, "status": status, "figures": figure}
 
+    import engine_swap_perf_gate as esg
+    import kit_compare
+
+    table_text = ENGINE_SWAP_TABLE.read_text(encoding="utf-8")
+    table = esg.parse_table(table_text)
+
+    def spec_of(row: dict) -> dict:
+        return {k: v for k, v in row.items() if k not in esg.CELL_FIGURES}
+
     swept = engine_swap_figures(
         [ran("router/thr/r1/8", "U", {"msgs_per_s": v}) for v in (3.0, 1.0, 2.0)]
         + [ran("router/thr/r1/8", "W", {"msgs_per_s": v}) for v in (5.0, 4.0)]
-        + [ran("router/heap/r1/1024", "U", {"heap_peak_kib": 9.0}),
-           ran("router/heap/r1/1024", "W", {}, "lost")], "run-1")
-    expect("the engine figures are each cell's median per engine, a cell lost on one engine named with it",
-           swept["run"] == "run-1" and swept["cells"] == {"router-8B-throughput": {"tokio": 2.0, "coop": 4.5}}
-           and swept["not_measured"] == {"heap-peak": "no repetition of router/heap/r1/1024 measured on "
-                                                      "the cooperative engine"})
+        + [ran("router/heap/r1/1024", "U", {"heap_peak_kib": v}) for v in (9.0, 8.0)]
+        + [ran("router/heap/r1/1024", "W", {"heap_peak_kib": 7.0}),
+           ran("router/heap/r1/1024", "W", {}, "lost")], "run-1", table)
+    thr = swept["swaps"].get("router", {}).get("router-8B-throughput", {})
+    _, low, high = kit_compare.bootstrap_ratio([5.0, 4.0], [3.0, 1.0, 2.0])
+    expect("an engine cell is the table's with each engine's median, their ratio, its bootstrap "
+           "interval and the repetitions of each",
+           swept["run"] == "run-1" and list(swept["swaps"]) == ["router"]
+           and thr.get("tokio") == 2.0 and thr.get("coop") == 4.5 and thr.get("ratio") == 2.25
+           and thr.get("interval") == [round(low, 4), round(high, 4)]
+           and thr.get("boots") == {"tokio": 3, "coop": 2} and thr.get("run") == "run-1"
+           and spec_of(thr) == spec_of(table["swaps"]["router"]["cells"]["router-8B-throughput"]))
+    short = swept["not_measured"].get("heap-peak", "")
+    expect("a cell read on one engine fewer times than an interval needs is named with that engine",
+           set(swept["not_measured"]) == {"heap-peak"} and "the cooperative engine" in short
+           and "the tokio engine" not in short)
+    scaled_cells = engine_swap_figures([ran("router/scaling/r1/2", arm, {"msgs_per_s": v})
+                                        for arm, v in (("U", 4.0), ("U", 5.0), ("W", 2.0), ("W", 2.5))],
+                                       "run-2", table)
+    scaled = scaled_cells["swaps"]["router"].get("core-scaling-2-cores", {})
+    filled = esg.parse_table(esg.fill_table(table_text, scaled_cells))
+    expect("--fill takes the engine cells as they are written, a cell's loses mark kept, and the "
+           "gate reads the cell",
+           "loses" in scaled and scaled["loses"] == table["swaps"]["router"]["cells"]["core-scaling-2-cores"]["loses"]
+           and filled["swaps"]["router"]["cells"]["core-scaling-2-cores"] == scaled
+           and esg.cell_state(scaled) == "lost")
     with tempfile.TemporaryDirectory() as scratch:
-        reported = engine_report({"cells": [ran("router/thr/r1/8", "U", {"msgs_per_s": 1.0}),
-                                            ran("router/thr/r1/8", "W", {"msgs_per_s": 2.0})]},
+        run_name = pathlib.Path(scratch).name
+        reported = engine_report({"record": {"host": "h", "tree": "0123456789abcdef", "reps": 2},
+                                  "cells": [ran("router/thr/r1/8", arm, {"msgs_per_s": v})
+                                            for arm, v in (("U", 1.0), ("U", 1.0), ("W", 2.0), ("W", 2.0))]},
                                  pathlib.Path(scratch), ["router/thr/r1/8"])
         written = json.loads((pathlib.Path(scratch) / "engine_swap.json").read_text(encoding="utf-8"))
         unreported = engine_report({"cells": []}, pathlib.Path(scratch), ["router/scaling/r1/1"])
         left = json.loads((pathlib.Path(scratch) / "engine_swap.json").read_text(encoding="utf-8"))
-    expect("the engine form's end is 0 when each selected cell was measured and 3 when one has no record",
-           reported == 0 and written["cells"] == {"router-8B-throughput": {"tokio": 1.0, "coop": 2.0}}
-           and unreported == 3 and set(left["not_measured"]) == {"core-scaling-1-core"})
+    reported_cell = written["swaps"]["router"].get("router-8B-throughput", {})
+    expect("the engine form's end writes the cells --fill takes, 0 when each selected cell was measured "
+           "and 3 when one has no record",
+           reported == 0 and reported_cell.get("ratio") == 2.0 and reported_cell.get("interval") == [2.0, 2.0]
+           and reported_cell.get("run") == f"{run_name} (h, tree 0123456789, 2 alternating repetitions of each engine)"
+           and unreported == 3 and set(left["not_measured"]) == {"core-scaling-1-core"}
+           and left["swaps"] == {"router": {}})
     zid = "0123456789abcdef0123456789abcdef"
     expect("router_node's ready line gives the zid it serves as, and nothing before it is said",
            ready_zid(f"router_node: opening\nrouter_node: ready zid={zid}\n") == zid
