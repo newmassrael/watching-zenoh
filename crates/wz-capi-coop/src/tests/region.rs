@@ -203,8 +203,7 @@ fn a_state_refused_by_its_region_or_its_memory_reserves_nothing() {
 fn an_open_reserves_one_block_of_its_region_and_its_plan() {
     use super::{host_links, CatchAll, Engine, Router, LOOPBACK};
     use crate::arena::{HeldPlaces, OpenRegion, OpenStorage, PlanFrom};
-    use wz_runtime_posix::stream::PosixTcpDial;
-    use wz_runtime_posix::{PosixClock, PosixEntropy};
+    use wz_runtime_posix::host;
     use wz_session_core::bounded::ARENA_ALIGN;
 
     static BLOCK: Counted = Counted::new();
@@ -214,9 +213,9 @@ fn an_open_reserves_one_block_of_its_region_and_its_plan() {
             .expect("the engine's places lay out"),
     ));
     let engine = Engine::open_made_in(
-        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         || super::config(&router),
         wz_session_core::policy::SessionPolicy::defaults(),
         crate::OpenKeyIds::none(),

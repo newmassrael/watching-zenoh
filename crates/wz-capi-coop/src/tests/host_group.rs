@@ -24,9 +24,7 @@ use wz_capi_port::SessionDrive;
 use wz_capi_port::{FilterPlane, PeerLists, SubscriberSink, WireKey};
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::stream_link::NoDial;
-use wz_runtime_posix::net::PosixUdpSocket;
-use wz_runtime_posix::stream::PosixTcpDial;
-use wz_runtime_posix::{PosixClock, PosixEntropy};
+use wz_runtime_posix::host;
 use wz_session_core::locality::Locality;
 use wz_session_core::multicast_params::GroupJoinRule;
 use wz_session_core::policy::{MulticastLoopback, SessionPolicy};
@@ -44,12 +42,12 @@ use crate::{CoopConfig, CoopEngine};
 /// it opens over and held as its form holds them (`host_links` hands them so), and waited for by
 /// their owner.
 type Links =
-    IpLinks<PosixUdpSocket, PosixTcpDial, NoDial, HostGroups<PosixUdpSocket>, crate::LinkCount>;
+    IpLinks<host::UdpSocket, host::TcpDial, NoDial, HostGroups<host::UdpSocket>, crate::LinkCount>;
 
 /// [`Links`] as the engine reads them: one closed type, the group's driver its added kind.
 type ClosedLinks = <Links as crate::ComposedLinks>::Closed;
 
-type Engine = CoopEngine<ClosedLinks, PosixClock>;
+type Engine = CoopEngine<ClosedLinks, host::Clock>;
 
 /// The group a session joins over the host's sockets is the host's own transport, held by value:
 /// the links name it as their group (`SessionLinks::Group`), and so do the links closed over the
@@ -65,11 +63,11 @@ fn the_hosts_group_is_held_as_its_own_type() {
 
     same(
         PhantomData::<<Links as SessionLinks<crate::LinkCount>>::Group>,
-        PhantomData::<HostGroupTransport<PosixUdpSocket>>,
+        PhantomData::<HostGroupTransport<host::UdpSocket>>,
     );
     same(
         PhantomData::<<ClosedLinks as SessionLinks<crate::LinkCount>>::Group>,
-        PhantomData::<HostGroupTransport<PosixUdpSocket>>,
+        PhantomData::<HostGroupTransport<host::UdpSocket>>,
     );
 }
 
@@ -114,11 +112,11 @@ fn open_member_with(
         ..client_config()
     };
     tune(&mut config);
-    let links = host_links([0, 0, 0, 0], PosixTcpDial::DEFAULT)
+    let links = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
         .waited_by_owner()
-        .with_groups(HostGroups::<PosixUdpSocket>::of_policy(&policy))
+        .with_groups(HostGroups::<host::UdpSocket>::of_policy(&policy))
         .closed();
-    Engine::open_with_policy(links, PosixClock, PosixEntropy, config, policy)
+    Engine::open_with_policy(links, host::Clock, host::Entropy, config, policy)
         .expect("the member joins the group on the host's sockets")
 }
 
@@ -147,11 +145,11 @@ fn a_peer_on_the_loopback_group_opens_under_picos_terms_and_zenohs() {
             ..client_config()
         };
         let policy = SessionPolicy::defaults();
-        let links = host_links([0, 0, 0, 0], PosixTcpDial::DEFAULT)
+        let links = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
             .waited_by_owner()
-            .with_groups(HostGroups::<PosixUdpSocket>::of_policy(&policy))
+            .with_groups(HostGroups::<host::UdpSocket>::of_policy(&policy))
             .closed();
-        Engine::open_with_policy(links, PosixClock, PosixEntropy, config, policy)
+        Engine::open_with_policy(links, host::Clock, host::Entropy, config, policy)
             .map(|member| wz_capi_port::SessionDrive::close(&*member))
     };
     let pico = profile();
@@ -240,11 +238,11 @@ fn a_peer_lists_the_group_it_joined_by_the_port_its_socket_was_given() {
             ..client_config()
         };
         tune(&mut config);
-        let links = host_links([0, 0, 0, 0], PosixTcpDial::DEFAULT)
+        let links = host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
             .waited_by_owner()
-            .with_groups(HostGroups::<PosixUdpSocket>::of_policy(&policy))
+            .with_groups(HostGroups::<host::UdpSocket>::of_policy(&policy))
             .closed();
-        Engine::open_with_policy(links, PosixClock, PosixEntropy, config, policy)
+        Engine::open_with_policy(links, host::Clock, host::Entropy, config, policy)
             .expect("the peer opens")
     };
     let groups_of = |engine: &Engine| -> Vec<String> {
@@ -672,12 +670,12 @@ fn a_quiet_read_reads_a_face_and_a_group_in_one_run() {
         SessionDrive::start_read_task(&**engine).expect("the read task starts");
     }
     let client = Engine::open_with_policy(
-        host_links([0, 0, 0, 0], PosixTcpDial::DEFAULT)
+        host_links([0, 0, 0, 0], host::TcpDial::DEFAULT)
             .waited_by_owner()
-            .with_groups(HostGroups::<PosixUdpSocket>::of_policy(&policy))
+            .with_groups(HostGroups::<host::UdpSocket>::of_policy(&policy))
             .closed(),
-        PosixClock,
-        PosixEntropy,
+        host::Clock,
+        host::Entropy,
         CoopConfig {
             endpoints: vec![port_endpoint],
             zid: config_zid(3),

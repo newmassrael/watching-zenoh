@@ -4616,8 +4616,8 @@ pub(super) type DirectRows<L, C, Abi> = PumpRows<FaceSlots<L, C, Abi>>;
 fn print_the_fields_of_a_face_row() {
     use core::mem::{offset_of, size_of};
     type Row = DirectFace<
-        crate::tests::PosixLinks,
-        wz_runtime_posix::PosixClock,
+        crate::tests::HostLinks,
+        wz_runtime_posix::host::Clock,
         wz_capi_port::PortCallbacks,
     >;
     let mut fields = std::vec![
@@ -12808,9 +12808,9 @@ mod parts_size_tests {
     /// past the bound (a wire, an actions hold or a link cell that grew).
     #[test]
     fn a_links_parts_stay_within_their_bound() {
-        type Links = <crate::tests::PosixLinks as crate::ComposedLinks>::Closed;
+        type Links = <crate::tests::HostLinks as crate::ComposedLinks>::Closed;
         let bytes = core::mem::size_of::<
-            super::DirectParts<Links, wz_runtime_posix::PosixClock, wz_capi_port::PortCallbacks>,
+            super::DirectParts<Links, wz_runtime_posix::host::Clock, wz_capi_port::PortCallbacks>,
         >();
         std::println!("a link's parts, closed host links: {bytes} B");
         assert!(
@@ -12827,8 +12827,8 @@ mod parts_size_tests {
     #[cfg(feature = "group")]
     #[test]
     fn a_group_rows_send_part_is_a_handle_on_its_transmit_state() {
-        type Links = <crate::tests::PosixLinks as crate::ComposedLinks>::Closed;
-        type Clock = wz_runtime_posix::PosixClock;
+        type Links = <crate::tests::HostLinks as crate::ComposedLinks>::Closed;
+        type Clock = wz_runtime_posix::host::Clock;
         type Sink = super::super::SinkOf<Links>;
         type Group = super::super::GroupOf<Links>;
         let handle = core::mem::size_of::<super::super::group::GroupTx<Sink, Clock, Group>>();
@@ -12849,8 +12849,8 @@ mod parts_size_tests {
     #[cfg(feature = "group")]
     #[test]
     fn a_rows_read_column_holds_a_link_or_a_group_in_one_place() {
-        type Links = <crate::tests::PosixLinks as crate::ComposedLinks>::Closed;
-        type Clock = wz_runtime_posix::PosixClock;
+        type Links = <crate::tests::HostLinks as crate::ComposedLinks>::Closed;
+        type Clock = wz_runtime_posix::host::Clock;
         type Sink = super::super::SinkOf<Links>;
         type Group = super::super::GroupOf<Links>;
         let column =
@@ -12886,8 +12886,8 @@ mod hold_tests {
     /// an answer that does not read the held wire.
     #[test]
     fn a_hold_of_the_dial_place_that_holds_no_wire_lends_no_link() {
-        type Sink = crate::engine::SinkOf<crate::tests::PosixLinks>;
-        let hold = super::FaceTx::<wz_runtime_posix::PosixClock, Sink> { wire: None };
+        type Sink = crate::engine::SinkOf<crate::tests::HostLinks>;
+        let hold = super::FaceTx::<wz_runtime_posix::host::Clock, Sink> { wire: None };
         assert!(hold.lends_no_link(), "a place with no wire lends no link");
     }
 }

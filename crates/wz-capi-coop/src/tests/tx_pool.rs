@@ -26,9 +26,7 @@ use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
 use wz_runtime_coop::group_transport::NoGroups;
 use wz_runtime_coop::ip_stack::IpLinks;
 use wz_runtime_coop::stream_link::{NoDial, StreamDial};
-use wz_runtime_posix::net::PosixUdpSocket;
-use wz_runtime_posix::stream::{PosixTcpDial, PosixTcpSocket};
-use wz_runtime_posix::{PosixClock, PosixEntropy};
+use wz_runtime_posix::host;
 use wz_session_core::limits::SessionLimits;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
@@ -73,10 +71,10 @@ const SLOW_RECEIVE_BYTES: c_int = 4096;
 struct SlowReader;
 
 impl StreamDial for SlowReader {
-    type Stream = PosixTcpSocket;
+    type Stream = host::TcpSocket;
 
-    fn dial(&self, to: SocketAddr) -> Result<PosixTcpSocket, LinkOpenError> {
-        let stream = PosixTcpDial::DEFAULT.dial(to)?;
+    fn dial(&self, to: SocketAddr) -> Result<host::TcpSocket, LinkOpenError> {
+        let stream = host::TcpDial::DEFAULT.dial(to)?;
         stream
             .hold_receive_buffer(SLOW_RECEIVE_BYTES)
             .map_err(|_| LinkOpenError::Refused)?;
@@ -86,17 +84,17 @@ impl StreamDial for SlowReader {
 
 /// The slow peer's links: the host's, their streams dialled by [`SlowReader`], held as the engine's
 /// form holds a link, read as the one type it composes of them and waited for by their owner.
-type SlowLinks = <IpLinks<PosixUdpSocket, SlowReader, NoDial, NoGroups, crate::LinkCount> as crate::ComposedLinks>::Closed;
+type SlowLinks = <IpLinks<host::UdpSocket, SlowReader, NoDial, NoGroups, crate::LinkCount> as crate::ComposedLinks>::Closed;
 
 /// The slow peer: a client session of [`SlowLinks`] that dials `endpoint`.
-fn open_slow(endpoint: String) -> EngineHold<CoopEngine<SlowLinks, PosixClock>> {
+fn open_slow(endpoint: String) -> EngineHold<CoopEngine<SlowLinks, host::Clock>> {
     CoopEngine::open(
-        IpLinks::<PosixUdpSocket, SlowReader>::new(LOOPBACK, SlowReader)
+        IpLinks::<host::UdpSocket, SlowReader>::new(LOOPBACK, SlowReader)
             .counted_by::<crate::LinkCount>()
             .waited_by_owner()
             .closed(),
-        PosixClock,
-        PosixEntropy,
+        host::Clock,
+        host::Entropy,
         CoopConfig {
             endpoints: vec![endpoint],
             zid: config_zid(0xc2),
@@ -140,9 +138,9 @@ fn stepped(config: CoopConfig) -> EngineHold<Engine> {
 fn stepped_probing(config: CoopConfig) -> EngineHold<Engine> {
     let policy = crate::engine::resolve_policy(&config);
     let engine = Engine::open_with_policy(
-        host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-        PosixClock,
-        PosixEntropy,
+        host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+        host::Clock,
+        host::Entropy,
         config,
         policy,
     )

@@ -13,14 +13,13 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use wz_open_plan::open_plan::{dial_role, OpenPlan, StatedEndpoints};
-use wz_runtime_posix::stream::PosixTcpDial;
-use wz_runtime_posix::{PosixClock, PosixEntropy};
+use wz_runtime_posix::host;
 use wz_session_core::policy::Original;
 use wz_session_core::reply_acceptance::ReplyKeyDialect;
 use wz_session_core::session_init_params::TxQueueConf;
 
 use super::arena::plan_over;
-use super::{host_links, Engine, PosixLinks, LOOPBACK};
+use super::{host_links, Engine, HostLinks, LOOPBACK};
 use crate::arena::{AllocatorMemory, ArenaMemory, HeldPlaces};
 use crate::open_plan::{CoopBuild, CoopChoices, PlannedOpen};
 use crate::OpenKeyIds;
@@ -156,7 +155,7 @@ fn print_what_a_peer_of_zenohs_document_reserves_and_makes_resident() {
     ] {
         let opened = planned(connect, listen);
         let config = &opened.config;
-        let plan = plan_over::<PosixLinks, PosixClock>(config, &HeldPlaces::NONE)
+        let plan = plan_over::<HostLinks, host::Clock>(config, &HeldPlaces::NONE)
             .expect("the plan lays an arena out");
         std::println!(
             "peer that {name}: {} faces, {} pending, {} dials, {} listens, batch {}: {} B",
@@ -189,9 +188,9 @@ fn print_what_a_peer_of_zenohs_document_reserves_and_makes_resident() {
         let PlannedOpen { config, policy, .. } = planned(&[], &["tcp/127.0.0.1:0"]);
         let before = resident_kib();
         let engine = Engine::open_in(
-            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-            PosixClock,
-            PosixEntropy,
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+            host::Clock,
+            host::Entropy,
             config,
             policy,
             OpenKeyIds::none(),

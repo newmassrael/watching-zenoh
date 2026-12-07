@@ -15,7 +15,7 @@ use rcgen::{
 use wz_link_quic::QuicError;
 use wz_runtime_coop::quic_link::QuicOpen;
 use wz_runtime_coop::stream_link::{DialPeer, StreamListen, StreamSocket};
-use wz_runtime_posix::net::PosixUdpSocket;
+use wz_runtime_posix::host;
 use wz_session_core::locator::QuicStreams;
 use wz_session_core::transport_refusal::LinkOpenError;
 
@@ -59,7 +59,7 @@ fn config(roots: Option<&Pem>, listen: Option<&Pem>) -> CapiTlsConfig {
     }
 }
 
-fn host(config: &CapiTlsConfig) -> QuicHost<PosixUdpSocket> {
+fn host(config: &CapiTlsConfig) -> QuicHost<host::UdpSocket> {
     QuicHost::new((), quic_tls(config).expect("the config's TLS"))
 }
 
@@ -69,8 +69,8 @@ const LOOPBACK: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCA
 /// five seconds: `Err` with the dial's failure. The connection the listener takes is held until
 /// the dial is answered, as a link holds it: dropping it closes it under the dial.
 fn reaches(
-    dialler: &QuicHost<PosixUdpSocket>,
-    listener: &QuicHost<PosixUdpSocket>,
+    dialler: &QuicHost<host::UdpSocket>,
+    listener: &QuicHost<host::UdpSocket>,
 ) -> Result<(), QuicError> {
     let listening = listener
         .listen(LOOPBACK, QuicStreams::DEFAULT.into())
