@@ -105,6 +105,28 @@ pub struct QueryFan {
     /// Held on the FAN rather than per branch because it is a property of the
     /// query, not of the branch that happens to answer or expire.
     src_qos: wz_session_core::sample::QosLevel,
+    /// The key the querier's Request named by an id of the dictionary every node shares, when a
+    /// reply on that key is to name it as the Request did (`shared-key-ids`). A fact of the
+    /// query, held as long as the fan, so it ends with the query and needs no table of its own.
+    #[cfg(feature = "shared-key-ids")]
+    asked: Option<AskedKey>,
+}
+
+/// The key a Request arrived under by an id of the dictionary every node shares: the id, the rest
+/// of the key after it, its `M` bit, and the key it named whole. A reply on that key names it by
+/// the same id and rest with the `M` bit turned, as a session's reply does
+/// (`wz_session_core::shared_key_ids::reply_key`).
+#[cfg(feature = "shared-key-ids")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskedKey {
+    /// The dictionary's id the Request named.
+    pub id: wz_session_core::wire_id::ExprId,
+    /// The rest of the key after the id, as the Request carried it.
+    pub suffix: Option<alloc::string::String>,
+    /// The Request's `M` bit: set when the id is in the querier's space.
+    pub sender_mapping: bool,
+    /// The key the Request named, whole.
+    pub key: alloc::string::String,
 }
 
 impl QueryFan {
@@ -116,12 +138,38 @@ impl QueryFan {
         inbound_rid: wz_session_core::wire_id::RequestId,
         src_qos: wz_session_core::sample::QosLevel,
     ) -> Arc<Self> {
+        Arc::new(Self::opened(inbound, inbound_rid, src_qos))
+    }
+
+    /// [`Self::new`] for a Request that named its key as `asked` says, which its replies on that
+    /// key mirror (`shared-key-ids`).
+    #[cfg(feature = "shared-key-ids")]
+    pub fn asked(
+        inbound: FaceId,
+        inbound_rid: wz_session_core::wire_id::RequestId,
+        src_qos: wz_session_core::sample::QosLevel,
+        asked: Option<AskedKey>,
+    ) -> Arc<Self> {
         Arc::new(Self {
+            asked,
+            ..Self::opened(inbound, inbound_rid, src_qos)
+        })
+    }
+
+    /// The fan held by the routing call alone, with no key to mirror.
+    fn opened(
+        inbound: FaceId,
+        inbound_rid: wz_session_core::wire_id::RequestId,
+        src_qos: wz_session_core::sample::QosLevel,
+    ) -> Self {
+        Self {
             live: AtomicUsize::new(1),
             inbound,
             inbound_rid,
             src_qos,
-        })
+            #[cfg(feature = "shared-key-ids")]
+            asked: None,
+        }
     }
 
     /// The routing call has sent its branches: take its hold away. `true` when
@@ -300,6 +348,21 @@ impl PendingQueries {
             .get(&out_face)
             .and_then(|fp| fp.returns.get(&qid))
             .map(|r| r.fan.query_return())
+    }
+
+    /// The key the Query a `Response` carrying `qid` on `out_face` answers named by an id of the
+    /// dictionary (`shared-key-ids`), read as [`peek`](Self::peek) reads its return target.
+    /// `None` for an unknown qid, or a Query that named its key otherwise.
+    #[cfg(feature = "shared-key-ids")]
+    pub fn asked(
+        &self,
+        out_face: FaceId,
+        qid: wz_session_core::wire_id::RequestId,
+    ) -> Option<&AskedKey> {
+        self.by_face
+            .get(&out_face)
+            .and_then(|fp| fp.returns.get(&qid))
+            .and_then(|r| r.fan.asked.as_ref())
     }
 
     /// Take (remove) the return mapping for a `ResponseFinal` carrying `qid` on

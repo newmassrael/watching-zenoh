@@ -237,6 +237,13 @@ impl Codec for HandWritten {
             Ok(built) => Ok(built.bytes),
             Err(BuildError::Values(e)) => Err(layout.refusal(e)),
             Err(BuildError::PayloadTooLong { .. }) => Err(Refusal::PayloadTooLong),
+            // The corpus's layouts bound no frame size and start every frame with the header,
+            // so no vector can meet these refusals.
+            Err(
+                e @ (BuildError::FrameSize { .. } | BuildError::PayloadShorterThanOffset { .. }),
+            ) => {
+                panic!("layout `{}`: refused: {e}", layout.name)
+            }
         }
     }
 
@@ -244,7 +251,9 @@ impl Codec for HandWritten {
         let profile = layout.parsed();
         let opened = match e2e_frame::open(&profile, wire) {
             Ok(opened) => opened,
-            Err(OpenError::ShortFrame { .. }) => return Err(Refusal::ShortFrame),
+            Err(OpenError::ShortFrame { .. } | OpenError::ShortOfHeaderEnd { .. }) => {
+                return Err(Refusal::ShortFrame)
+            }
         };
         let mechanism = [
             profile.crc().field,

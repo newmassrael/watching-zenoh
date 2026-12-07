@@ -1216,7 +1216,7 @@ def memory_leak_cases() -> list[ScriptCase]:
     Linux alone: what the script holds a program to is valgrind's own report that every block of the
     whole process's heap was freed at its exit (`NO_LEAK_OUTPUT`). No tool of a Windows host reports
     that of a process run to its end: the C runtime's debug heap sees only the C runtime's heap, where
-    the release DLL takes the process heap itself (`HeapAlloc`, `crates/wz-capi-pico/src/os/no_std_host.rs`),
+    the release DLL takes the process heap itself (`HeapAlloc`, `crates/wz-cdylib-runtime/src/lib.rs`),
     and the heap snapshots of the system's tools are taken of a live process, not at its exit."""
     leak = (ScriptText(None, "NO_LEAK_OUTPUT"),)
 

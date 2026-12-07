@@ -61,9 +61,10 @@ pub(super) struct Owed<F: FaceIo> {
 }
 
 impl<F: FaceIo> Owed<F> {
-    /// Make the send, waiting for room as long as the message's congestion control allows.
-    pub(super) fn send(self) {
-        let began = std::time::Instant::now();
+    /// Make the send, waiting for room as long as the message's congestion control allows; how
+    /// long it waited is read on `clock`, the router's.
+    pub(super) fn send(self, clock: &(dyn Fn() -> u64 + Send + Sync)) {
+        let began = clock();
         let sent = self.actions.send_network_message_qos(
             self.msg,
             self.reliable,
@@ -73,7 +74,7 @@ impl<F: FaceIo> Owed<F> {
         // What it answers is not reported to the publisher: a put does not report a destination
         // that closed. The wait is what backpressure on a publisher costs it, which is worth a
         // line when it was long, and a refusal is worth one at any length.
-        let took = began.elapsed();
+        let took = super::between(began, clock());
         if took >= super::SLOW_TABLES_WAIT || sent.is_err() {
             wz_session_core::diag_debug!(
                 "router: a local put waited {took:?} for room on a destination's link and was {}",
@@ -298,13 +299,15 @@ pub(super) fn defers(msg: &NetworkMessage) -> bool {
 }
 
 /// Send `msg`, a send the span defers ([`defers`]), to `actions` without waiting, owing it when
-/// it finds no room. Whether it was sent or is owed.
+/// it finds no room. Whether it was sent or is owed. A send made here, waiting, is timed on
+/// `clock`, the router's.
 pub(super) fn send_or_owe<F: FaceIo>(
     actions: &F,
     msg: NetworkMessage,
     reliable: bool,
     express: bool,
     priority: Priority,
+    clock: &(dyn Fn() -> u64 + Send + Sync),
 ) -> bool {
     match actions.try_send_network_message_qos(&msg, reliable, express, priority) {
         Ok(()) => true,
@@ -337,7 +340,7 @@ pub(super) fn send_or_owe<F: FaceIo>(
                 }
             });
             if let Some(owed) = unowed {
-                owed.send();
+                owed.send(clock);
             }
             true
         }
