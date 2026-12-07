@@ -296,6 +296,8 @@ type AnswerOf<T> = DialAnswer<PumpOf<T>, CountOf<T>>;
 #[derive(Debug, Clone)]
 pub struct GroupPlan {
     locator: GroupLocator,
+    /// What the session states of the group beside its endpoint, which its joins carry.
+    options: crate::group_transport::GroupOptions,
     #[cfg(feature = "link-settings")]
     stated: Option<LinkSettings>,
 }
@@ -859,16 +861,22 @@ impl<T: TransportFaces> TransportState<T> {
 
     /// Read the group endpoint `endpoint` into the plan its joins are opened from
     /// ([`GroupPlan`]): the endpoint as written, the one copy of its text, read once for every
-    /// stack (`parse_group_locator`), and the statement made for it (`link-settings`). A member's
+    /// stack (`parse_group_locator`), what the session states of the group beside it
+    /// (`options`), and the statement made for it (`link-settings`). A member's
     /// link is reported by the endpoint the group was joined by, in a row of `GROUP_ROW_LEN` bytes,
     /// which holds the bound of every kind the build joins: the reading refuses an endpoint past
     /// its kind's bound before the group is joined, so no row of this engine is held on the heap.
     /// Refused with why; the caller, which knows which of the config's groups it handed, names it.
     #[cfg(feature = "group")]
-    pub fn plan_group(&self, endpoint: &str) -> Result<GroupPlan, Refusal> {
+    pub fn plan_group(
+        &self,
+        endpoint: &str,
+        options: crate::group_transport::GroupOptions,
+    ) -> Result<GroupPlan, Refusal> {
         let locator = parse_group_locator(endpoint).map_err(Refusal::GroupEndpoint)?;
         Ok(GroupPlan {
             locator,
+            options,
             #[cfg(feature = "link-settings")]
             stated: self.link_settings.of(Some(endpoint)),
         })
@@ -891,11 +899,15 @@ impl<T: TransportFaces> TransportState<T> {
         let joined = self.links.links().open_group_on(
             endpoint,
             &plan.locator,
+            plan.options,
             plan.stated
                 .map_or(LinkCarrier::Config, |stated| stated.carrier),
         );
         #[cfg(not(feature = "link-settings"))]
-        let joined = self.links.links().open_group(endpoint, &plan.locator);
+        let joined = self
+            .links
+            .links()
+            .open_group(endpoint, &plan.locator, plan.options);
         let mut transport = joined.map_err(Refusal::Link)?;
         // A group's session answers a member inside the read that delivered the ask, and a read
         // that held the transport its answer is sent on would refuse the answer: a stack's group

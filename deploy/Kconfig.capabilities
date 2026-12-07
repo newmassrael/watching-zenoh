@@ -945,6 +945,16 @@ config WZ_CAP_GROUP_SHARED_PORT
 	  Two groups of a session on one port, each group's link keeping the datagrams sent to its own group by the address the host tells it each was sent to (wz-own). Off, a group on the port of an earlier group of the session is refused by its row before it is joined, and no reading of a datagram's destination is linked.
 	  Exported by: pico.
 
+config WZ_CAP_SESSION_GROUPS
+	bool "session-groups"
+	default n
+	select WZ_CAP_UNSTABLE_API
+	select WZ_CAP_MULTICAST_TRANSPORT
+	select WZ_CAP_MULTICAST_BESIDE_UNICAST
+	help
+	  One session in several multicast groups: each a row of the config, with its own loopback, member cap and batch, beside the group the listen key names, stated by zext_config_group, the zext/groups member of the config document or a group entry of its listen/endpoints (zext_config_group and zext_group_options_default, wz-own doors).
+	  Exported by: pico.
+
 config WZ_CAP_UDP_LISTEN
 	bool "udp-listen"
 	default n

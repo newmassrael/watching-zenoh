@@ -1702,13 +1702,18 @@ impl OpenPlan {
             };
             group_endpoints
                 .into_iter()
-                .map(|endpoint| GroupJoin {
+                .enumerate()
+                .map(|(index, endpoint)| GroupJoin {
                     endpoint,
                     profile,
                     // The calling build decides whether the transports are reported as
                     // shared-memory ones, among its choices of the open.
                     is_shm: node.shared_memory,
                     declarations,
+                    // The group's place among the groups of the listen list, as the session
+                    // joins them.
+                    slot: wz_session_core::link_restriction::LinkSlot::group(index),
+                    loopback: None,
                 })
                 .collect()
         });
@@ -2256,6 +2261,29 @@ mod tests {
         let plan = plan_of::<Everything>(WhatAmI::Router, &[], &[GROUP], router).expect("opens");
         assert!(plan.groups[0].profile.compression);
         assert!(plan_of::<NoGroupCompression>(WhatAmI::Router, &[], &[BIND], router).is_ok());
+    }
+
+    /// Each group of the listen list is named in a set of links by the group slot of its place
+    /// among the list's groups, whatever unicast entries lie between them, and takes the
+    /// session's loopback. Red when the plan numbers the groups by their place in the whole list.
+    #[test]
+    fn each_listened_group_takes_the_slot_of_its_place_among_the_groups() {
+        use wz_session_core::link_restriction::LinkSlot;
+        let second = "udp/239.10.0.1:7450#iface=lo";
+        let plan =
+            plan_of::<Everything>(WhatAmI::Peer, &[], &[GROUP, BIND, second], "{}").expect("opens");
+        let slots: Vec<_> = plan
+            .groups
+            .iter()
+            .map(|group| (group.endpoint.as_str(), group.slot, group.loopback))
+            .collect();
+        assert_eq!(
+            slots,
+            [
+                (GROUP, LinkSlot::group(0), None),
+                (second, LinkSlot::group(1), None),
+            ]
+        );
     }
 
     /// An engine without gossip holds no gossip policy, and one with it holds the shipped one

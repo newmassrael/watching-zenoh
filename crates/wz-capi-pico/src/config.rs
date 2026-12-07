@@ -824,6 +824,10 @@ pub(crate) struct ConfigState {
     /// (`zext_config_set_link_settings`), which the open hands the engine.
     #[cfg(feature = "link-settings")]
     pub(crate) link_settings: wz_session_core::link_settings::LinkStatements,
+    /// The groups the session joins beside what the keys open, in the order the program added
+    /// them (`zext_config_group`), which the open composes with the document's.
+    #[cfg(feature = "session-groups")]
+    pub(crate) groups: crate::session_groups::GroupRows,
     /// The time base the program supplies (`zext_config_set_time_base`), which the session opened
     /// from this config times its deadlines by in place of the system's clock.
     #[cfg(feature = "time-base")]
@@ -938,6 +942,8 @@ impl ConfigState {
             addr_of_mut!((*at).key_ids).write(Default::default());
             #[cfg(feature = "link-settings")]
             addr_of_mut!((*at).link_settings).write(Default::default());
+            #[cfg(feature = "session-groups")]
+            addr_of_mut!((*at).groups).write(Default::default());
             #[cfg(feature = "time-base")]
             addr_of_mut!((*at).time_base).write(None);
             #[cfg(feature = "multi-thread")]
@@ -961,6 +967,8 @@ impl ConfigState {
             key_ids,
             #[cfg(feature = "link-settings")]
             link_settings,
+            #[cfg(feature = "session-groups")]
+            groups,
             #[cfg(feature = "time-base")]
             time_base,
             #[cfg(feature = "multi-thread")]
@@ -980,6 +988,8 @@ impl ConfigState {
         addr_of_mut!((*at).key_ids).write(key_ids.clone());
         #[cfg(feature = "link-settings")]
         addr_of_mut!((*at).link_settings).write(link_settings.clone());
+        #[cfg(feature = "session-groups")]
+        addr_of_mut!((*at).groups).write(groups.clone());
         #[cfg(feature = "time-base")]
         addr_of_mut!((*at).time_base).write(time_base.clone());
         #[cfg(feature = "multi-thread")]
