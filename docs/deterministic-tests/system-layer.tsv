@@ -6,14 +6,18 @@
 # rows of each crate's first day are every module of it that reached a source then (the gate's
 # --rows), and a row is added after that only for a module whose subject is the host.
 path	kind	sources	reason
+crates/wz-ap-demo-app/tests/switchboard_on_session.rs	pending	clock,socket	sessions of the zenoh API on the cooperative engine over the host loopback, the application machine driven by their subscribers, each peer on a port the test finds free by binding it; waits on or reads the wall clock; binds host sockets itself
+crates/wz-ap-demo/tests/it/files/sessions_driver_coop_binary.rs	pending	clock,thread,process	the demo program run with the cooperative engine on a sessions document, as a process of its own whose sessions meet over the host loopback; waits on or reads the wall clock; runs threads of its own; runs a process of its own
+crates/wz-capi-c/src/session/coop_engine/tests/blocked_callback.rs	system	clock,thread	a subscriber's callback that blocks each thread of a listener's read past the session's lease, while dialers on threads of their own judge that lease on the host's clock: the lease kept on the host's clock while every read thread is blocked is its subject
 crates/wz-capi-c/tests/it/files/registry_get_refusals.rs	pending	clock	a peer session opened alone through the C doors, its refused gets ended within the call; waits on or reads the wall clock
 crates/wz-capi-c/tests/it/files/registry_get_shm_value.rs	pending	clock	a peer session opened alone through the C doors, its own queryable answering a get of shared memory; waits on or reads the wall clock
+crates/wz-capi-coop/src/quic/tests.rs	system	clock	a quic/ dial and listener made from a config's TLS material, meeting over the host's UDP sockets on loopback: the host QUIC sockets are its subject; waits on or reads the wall clock only as the stall guard of an event it awaits
 crates/wz-capi-coop/src/scout/tests.rs	system	clock,socket,thread	the scouting window over sockets the test owns on loopback: the host datagram sockets are its subject
 crates/wz-capi-coop/src/tests.rs	system	clock,socket,thread,random	the test root: the router stand-in on the host and the helpers that open a session on the host links; it stays while a module of this table needs them
 crates/wz-capi-coop/src/tests/admission_heap.rs	pending	clock,socket,thread,random	takes open_with of the test root
 crates/wz-capi-coop/src/tests/advanced.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; waits on or reads the wall clock; takes open, until, Engine of the test root
 crates/wz-capi-coop/src/tests/app_listen.rs	system	thread	a group's join reported failed from a thread other than the one the program's transport is bound to, while the open over that transport is under way: the report from another host thread is its subject; the clock and the entropy are the simulated world's
-crates/wz-capi-coop/src/tests/arena_host.rs	system	clock,socket	the arena an open over the host's links on the host's clock reserves, measured at the defaults each ABI opens under: the host's own links and clock are its subject
+crates/wz-capi-coop/src/tests/arena_host.rs	system	clock,socket,random	the arena an open over the host's links on the host's clock reserves, measured at the defaults each ABI opens under: the host's own links, clock and entropy are its subject
 crates/wz-capi-coop/src/tests/closure_drops.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; takes open, open_under, Router, Engine of the test root
 crates/wz-capi-coop/src/tests/decl_watch.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; waits on or reads the wall clock; takes open, Router, until of the test root
 crates/wz-capi-coop/src/tests/dial_set.rs	system	clock,socket,thread,random	an endpoint the host refuses at once, a loopback port another socket holds and lets go of, and a node started late on a host port, beside the router stand-in on the host: the host's refused connect and held port are its subject; the tests of two answering nodes run in the simulated world
@@ -24,13 +28,21 @@ crates/wz-capi-coop/src/tests/filter_scope.rs	pending	clock,socket,thread,random
 crates/wz-capi-coop/src/tests/group.rs	pending	clock,thread,random	waits on or reads the wall clock; runs threads of its own; draws the host entropy
 crates/wz-capi-coop/src/tests/group_congested.rs	pending	clock,thread,random	waits on or reads the wall clock; runs threads of its own; draws the host entropy
 crates/wz-capi-coop/src/tests/group_stack.rs	pending	clock,random	names the host clock; draws the host entropy
+crates/wz-capi-coop/src/tests/host_app.rs	system	clock,random	two sessions over the program's transport, each stepped by its read task on a thread of its own on the host's clock: the read task's wait on its kept set between the puts is its subject; reads the wall clock only as the STALL guard and the pace of the puts; draws the host entropy
 crates/wz-capi-coop/src/tests/host_group.rs	system	clock,socket,thread,random	sessions that join a multicast group over the host sockets: the host group membership is its subject
+crates/wz-capi-coop/src/tests/host_quic.rs	system	clock,socket,thread,random	two sessions over a QUIC connection of the host's loopback, the host's links composed with quic/ links as an ABI composes them, each stepped by its read task: the host QUIC sockets are its subject; waits on or reads the wall clock only as the stall guard of an event it awaits
+crates/wz-capi-coop/src/tests/host_serial.rs	system	clock,socket,thread,random	two sessions over a wire of two host pty pairs whose masters a thread of the test pumps into each other, the host's links composed with serial/ links as every ABI composes them: the host serial devices are its subject
+crates/wz-capi-coop/src/tests/host_tls.rs	system	clock,socket,random	two sessions over a tls/ link of the host's loopback under the secure channel an ABI gives the host's links, and how the listener's read waits while its port is open: the host TLS link and the read task's wait on it are its subject
+crates/wz-capi-coop/src/tests/host_unixpipe.rs	system	clock,socket,random	sessions over the host's named FIFOs, the host's links composed with unixpipe/ links as every ABI composes them, their modes read back against the umask the kernel states: the host FIFOs are its subject
+crates/wz-capi-coop/src/tests/host_unixsock.rs	system	clock,socket,random	two sessions over a unixsock-stream/ link of the host, and how the listener's read waits while its port is open: the host Unix-domain socket and the read task's wait on it are its subject
+crates/wz-capi-coop/src/tests/host_ws.rs	system	clock,socket,random	two sessions over a ws/ link of the host's loopback, and how the listener's read waits while its port is open: the host WebSocket link and the read task's wait on it are its subject
 crates/wz-capi-coop/src/tests/in_place.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; takes open, open_under, settle, until, Engine of the test root
 crates/wz-capi-coop/src/tests/joins_host.rs	system	clock,socket,thread,random	the joins of a teardown made on one host thread while a step hands an end or a let-go out on another: the two host threads are its subject, and the simulated world is bound to the one thread that made it; the tests of the same gets and columns on one thread run in that world
 crates/wz-capi-coop/src/tests/link_facts_host.rs	system	clock,socket,thread,random	the frames a link did not write, read by the program while each end's read task steps the link on a thread of its own over loopback: the read task beside the program's asks is its subject; the clock is read by the STALL guard and the pace of the asks
 crates/wz-capi-coop/src/tests/link_policies.rs	pending	clock,socket,random	wraps the host's links to keep what a session opened under each link policy tells them, its one dial refused at once so nothing waits: the world's links answer the same calls; takes host_links, PosixLinks of the test root
 crates/wz-capi-coop/src/tests/link_sets.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; takes open, until, Router of the test root
 crates/wz-capi-coop/src/tests/listen_host.rs	system	clock,socket,thread,random	a listening session's read task on a thread of its own and its quiet read over loopback, each verdict read off the read task's own counts (its quiet waits, their bounds and ends, the KeepAlives its faces sent) and the clock read only by the STALL guard: the read task and the host wait that ends it are its subject
+crates/wz-capi-coop/src/tests/listen_locators.rs	system	clock,socket,thread,random	a port bound to the unspecified address, listed at the host's interface addresses: the host's addresses are its subject; opens on the host links through open_with of the test root; the tests of a port bound on one address run in the simulated world
 crates/wz-capi-coop/src/tests/liveliness.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; takes config, open, open_with of the test root
 crates/wz-capi-coop/src/tests/local.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; waits on or reads the wall clock; runs threads of its own; takes open, until, Engine of the test root
 crates/wz-capi-coop/src/tests/local_query.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; waits on or reads the wall clock; runs threads of its own; takes open, open_under, settle, until, Engine of the test root
@@ -42,6 +54,9 @@ crates/wz-capi-coop/src/tests/plain_put.rs	pending	clock,socket,thread,random	st
 crates/wz-capi-coop/src/tests/redial_heap.rs	pending	clock,socket,random	opens its refused sessions on the host links and the host clock; draws the host entropy; takes host_links, PosixLinks of the test root
 crates/wz-capi-coop/src/tests/region.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; opens its session on the host links; names the host clock; draws the host entropy; takes host_links, Engine, Router of the test root
 crates/wz-capi-coop/src/tests/replay.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; opens its session on the host links; waits on or reads the wall clock; draws the host entropy; takes config, open_with, router_port of the test root
+crates/wz-capi-coop/src/tests/router_role.rs	system	clock,thread	a reading of the router's faces made on one host thread while another holds a face's place and a third ticks the router, the reading's wait judged after a pause of the wall clock: the host threads' interleaving is its subject; the other tests run in the simulated world
+crates/wz-capi-coop/src/tests/scout_answer.rs	system	clock,socket,random	a session that answers Scouts, heard by the engine's own scout and survey over the host's multicast on its loopback interface: the host's loopback multicast is its subject; a deadline only names a stall
+crates/wz-capi-coop/src/tests/scout_autoconnect.rs	system	clock,socket,thread,random	a session's autoconnect finding a peer that answers the Scouts of its scouting group over the host's loopback multicast: the host's loopback multicast is its subject; waits on or reads the wall clock only as the stall guard of the connection it awaits
 crates/wz-capi-coop/src/tests/snapshot.rs	pending	clock,socket,thread,random	starts the router stand-in on the host; waits on or reads the wall clock; takes open, until, Engine of the test root
 crates/wz-capi-coop/src/tests/step_host.rs	system	clock,socket,thread,random	two threads of the host step one session at once: every interleaving the host scheduler may choose is its subject
 crates/wz-capi-coop/src/tests/ticker.rs	system	clock,socket,thread,random	a job stopped on one host thread while a step runs it on another: the two host threads are its subject, and the simulated world is bound to the one thread that made it; the other tests of the module run in that world
@@ -80,6 +95,7 @@ crates/wz-capi-c/tests/it/files/accept_bounds.rs	pending	clock,socket	census 202
 crates/wz-capi-c/tests/it/files/client_only_dials_a_listener.rs	pending	clock,thread,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/config_verdict_zenohd_interop.rs	pending	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/connect_retry_open.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate
+crates/wz-capi-c/tests/it/files/e2e_sender_roundtrip.rs	system	thread	one sender handle called through the C doors from four threads at once: the handle's own lock serving threads at once is its subject; the other tests run on the test's thread alone
 crates/wz-capi-c/tests/it/files/fragmentation_roundtrip.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/gossip_introduces.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/group_roundtrip.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
@@ -87,6 +103,7 @@ crates/wz-capi-c/tests/it/files/interceptors.rs	pending	clock	census 2026-11-28:
 crates/wz-capi-c/tests/it/files/interceptors_declare.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/interceptors_query.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/interceptors_subject.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
+crates/wz-capi-c/tests/it/files/key_ids_put.rs	pending	clock	two peer sessions opened through the C doors over host TCP, each put named on the link as the link's key-wire form says; waits on or reads the wall clock
 crates/wz-capi-c/tests/it/files/link_kinds_roundtrip.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/listen_set.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/listener_auth.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate
@@ -115,28 +132,36 @@ crates/wz-capi-c/tests/it/files/switch_doors.rs	pending	clock	census 2026-11-28:
 crates/wz-capi-c/tests/it/files/time_base_open.rs	pending	clock,thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/timestamp_roundtrip.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-c/tests/it/files/transport_events_roundtrip.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
+crates/wz-capi-c/tests/peer_open_resident.rs	system	clock,socket	a measurement, ignored by default: a peer that listens on a host loopback port found by binding it and a peer that dials it, opened through the zenoh-c doors, and the resident set and mappings the system states for the process: the host's memory is its subject; waits a second of the wall clock for the dial to link
+crates/wz-capi-coop/src/tests/arena.rs	system	thread	two threads holding one session's lock in turn, in a build with threads: the hand-off of the state the lock guards from one thread to the next is its subject; every other test runs in the simulated world
+crates/wz-capi-coop/src/tests/listen.rs	system	thread	a put made on a second thread while the test's thread holds the face's send place: a send that meets a place held on another thread is its subject; every other test runs in the simulated world
+crates/wz-capi-coop/src/tests/owed_placement.rs	system	thread	the session read on a second thread while the test's thread holds the dial role's send place, in the simulated world: the placing a look owes to a send held on another thread is its subject
+crates/wz-capi-coop/src/tests/peer_open_memory.rs	system	clock,socket,random	a measurement, ignored by default: a peer of zenoh's document opened over the host's links, clock and entropy on the system's fresh pages and on the allocator, and the pages the system states resident: the host's memory is its subject
+crates/wz-capi-core/src/faces/shm_owner_release_tests.rs	system	thread	a put of a host shared-memory chunk that waits on its link's room on a thread of its own while the test holds the local plane's observer on another: that the put does not wait on a plane another host thread holds is its subject; runs threads of its own
 crates/wz-capi-dissect/benches/live_keys_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-dissect/src/tests/transport_build.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-dissect/src/tests/transport_layout.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-pico/tests/allocation_faults.rs	system	clock,thread,process	what one process allocates when memory runs out, each case in a child process of the test binary: the process allocator is its subject; waits on or reads the wall clock; runs threads of its own; runs a process of its own
 crates/wz-capi-pico/tests/it/files/accept_timeout.rs	system	clock,socket	the accept timeout of a listening session against a raw host stream that never speaks: the host accept and its wall clock are its subject; waits on or reads the wall clock; binds or dials host sockets itself
 crates/wz-capi-pico/tests/it/files/admin_space_roundtrip.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
-crates/wz-capi-pico/tests/it/files/advanced_subscriber_faces.rs	pending	clock,thread,random	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own; draws the host entropy
+crates/wz-capi-pico/tests/it/files/advanced_subscriber_faces.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/advanced_subscriber_lent_hold_back.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/advertised_pico_numbers.rs	system	socket,thread	reads what a session advertises from a raw host stream it accepts: the bytes on the host socket are its subject; binds or dials host sockets itself; runs threads of its own
 crates/wz-capi-pico/tests/it/files/app_transport_doors.rs	pending	clock,thread	two sessions over a transport the test supplies, driven by threads of its own; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/it/files/batch_size_per_session.rs	system	clock,socket,thread	frames read through a recording relay over host sockets: the bytes on the host socket are its subject; waits on or reads the wall clock; binds or dials host sockets itself; runs threads of its own
-crates/wz-capi-pico/tests/it/files/blocking_callback_keeps_session.rs	pending	clock,thread,random	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own; draws the host entropy
+crates/wz-capi-pico/tests/it/files/blocking_callback_keeps_session.rs	pending	clock,thread	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/it/files/client_only_dials_a_listener.rs	system	clock,thread,process	a program of the build without peer, run as a process of its own against a listener: the separate build is its subject; waits on or reads the wall clock; runs threads of its own; runs a process of its own
 crates/wz-capi-pico/tests/it/files/connect_group_roundtrip.rs	pending	clock	sessions through the C doors over a host multicast group; waits on or reads the wall clock
-crates/wz-capi-pico/tests/it/files/connectivity_events.rs	pending	clock,thread,random	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own; draws the host entropy
+crates/wz-capi-pico/tests/it/files/connectivity_events.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/coop_accept_backlog.rs	system	clock,socket,thread	a listener's one handshake held by a bare host TCP client that sends nothing while peers dial it at once: the host listen backlog behind the accept is its subject; waits on or reads the wall clock; binds or dials host sockets itself; runs threads of its own
+crates/wz-capi-pico/tests/it/files/coop_gossip_mesh.rs	pending	clock	sessions through the C doors over the host loopback that come to meet through a hub's gossip; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/coop_sends_overlap.rs	system	clock,thread	threads that put and get on one session's faces at once: every interleaving the host scheduler may choose is its subject; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/it/files/coop_tcp_teardown.rs	pending	clock,thread	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/it/files/coop_threads_share_a_session.rs	system	clock,thread	threads that call one session at once: every interleaving the host scheduler may choose is its subject; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/it/files/decl_watch_doors.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
+crates/wz-capi-pico/tests/it/files/ext_handles_across_threads.rs	system	thread	the additional doors' handles used from several threads started together at a barrier: each handle's lock serving threads at once is its subject, which the race detector of Layer Vtsan reads too
 crates/wz-capi-pico/tests/it/files/fragmentation_roundtrip.rs	pending	clock,thread	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own
-crates/wz-capi-pico/tests/it/files/get_roundtrip.rs	pending	clock,thread,random	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own; draws the host entropy
+crates/wz-capi-pico/tests/it/files/get_roundtrip.rs	pending	clock,thread	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/it/files/get_to_peer_door.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/key_ids.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/link_facts_doors.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
@@ -144,20 +169,20 @@ crates/wz-capi-pico/tests/it/files/link_settings.rs	system	clock,socket,thread	t
 crates/wz-capi-pico/tests/it/files/listen_and_connect.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/listener_hears_its_dialler.rs	pending	clock,thread	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/it/files/listener_multipeer.rs	pending	clock,thread	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own
-crates/wz-capi-pico/tests/it/files/liveliness_face_death.rs	pending	clock,thread,random	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own; draws the host entropy
+crates/wz-capi-pico/tests/it/files/liveliness_face_death.rs	pending	clock,socket,thread	sessions through the C doors over the host loopback, the peer dialling through the relay of host sockets it vanishes by; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/it/files/matching_listener_release.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
-crates/wz-capi-pico/tests/it/files/matching_multiface.rs	pending	clock,thread,random	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own; draws the host entropy
+crates/wz-capi-pico/tests/it/files/matching_multiface.rs	pending	clock,socket,thread	sessions through the C doors over the host loopback, a peer dialling through the relay of host sockets it vanishes by; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/it/files/mutual_dial.rs	system	clock,socket	a node restarted on the host port its old dialler redials: the host port held and freed is its subject; waits on or reads the wall clock; binds or dials host sockets itself
 crates/wz-capi-pico/tests/it/files/open_refuses_a_refused_clock.rs	system	process	the open under an environment variable, read in a child process of the test binary: the process environment is its subject; runs a process of its own
 crates/wz-capi-pico/tests/it/files/open_scouts_for_a_locator.rs	pending	clock,thread	sessions through the C doors that scout over the host sockets; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/it/files/outbound_key_policy_faces.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/payload_release.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
-crates/wz-capi-pico/tests/it/files/placed_channel_doors.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
+crates/wz-capi-pico/tests/it/files/placed_channel_doors.rs	pending	clock,thread	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/publisher_declared_options_roundtrip.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/pubsub_roundtrip.rs	pending	clock,thread	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/it/files/put_source_info_roundtrip.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/querier_declared_encoding_roundtrip.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
-crates/wz-capi-pico/tests/it/files/queryable_roundtrip.rs	pending	thread,random	sessions through the C doors over the host loopback; runs threads of its own; draws the host entropy
+crates/wz-capi-pico/tests/it/files/queryable_roundtrip.rs	pending	clock,thread	sessions through the C doors over the host loopback; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/it/files/quic_listen_cert.rs	system	thread	a QUIC listener with its certificate files on the host: the host QUIC sockets are its subject; runs threads of its own
 crates/wz-capi-pico/tests/it/files/remote_only_local_delivery.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/it/files/remote_only_queryable.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
@@ -179,10 +204,13 @@ crates/wz-capi-pico/tests/it/files/transfer_doors.rs	pending	clock	sessions thro
 crates/wz-capi-pico/tests/it/files/udp_batches_fit_a_datagram.rs	system	clock,socket,thread	datagrams read through a recording relay over host UDP sockets: the length of each datagram on the host socket is its subject; waits on or reads the wall clock; binds or dials host sockets itself; runs threads of its own
 crates/wz-capi-pico/tests/it/files/unixpipe_link_roundtrip.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capi-pico/tests/it/files/ws_link_roundtrip.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
+crates/wz-capi-pico/tests/it/programs.rs	system	thread	a program waiting on a second thread for a permit the test's thread holds: the permit gate's wait across threads is its subject
+crates/wz-capi-pico/tests/it/relay.rs	system	socket,thread	the relay a peer that must vanish dials its listener through, both of its host sockets shut at once as a killed process or a pulled cable leaves them: the host sockets' shutdown is its subject; runs threads of its own
 crates/wz-capi-pico/tests/link_roundtrip/mod.rs	system	clock	one sample across each link the host offers, through the C doors: the host link is its subject; waits on or reads the wall clock
 crates/wz-capi-pico/tests/no_heap_after_open.rs	pending	clock,thread	what sessions through the C doors allocate after their open, over the host loopback; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/observation_links.rs	pending	clock	the instruments of the observation plane through the C doors, in a process of their own; waits on or reads the wall clock
 crates/wz-capi-pico/tests/open_heap.rs	pending	clock	what sessions through the C doors allocate to open, over the host loopback; waits on or reads the wall clock
+crates/wz-capi-pico/tests/pico_abi_option_layout.rs	system	process	a probe compiled against the headers of the reference pico build with the host's C compiler and run as a process of its own: the layout the host compiler gives those headers is its subject
 crates/wz-capi-pico/tests/query_reply_heap.rs	pending	clock	what a queryable's sessions leave on the heap, over the host loopback; waits on or reads the wall clock
 crates/wz-capi-pico/tests/region_pages.rs	system	clock,process	the resident pages of a listening peer's reservation, read from the process's own page tables as clients, each a process of its own, dial it and leave: the pages the host gives one process are its subject; waits on or reads the wall clock; runs a process of its own
 crates/wz-capi-pico/tests/snapshot_admin_space.rs	pending	clock	sessions through the C doors over the host loopback; waits on or reads the wall clock
@@ -191,16 +219,19 @@ crates/wz-capi-pico/tests/stability.rs	system	clock,thread	worker threads under 
 crates/wz-capi-pico/tests/supervision_doors.rs	pending	clock	the supervisor through the C doors; waits on or reads the wall clock
 crates/wz-capi-pico/tests/support/pipe_pair.rs	pending	clock,thread	two sessions over the program transport, driven by threads of its own; waits on or reads the wall clock; runs threads of its own
 crates/wz-capi-pico/tests/tls_handshake_drop_event.rs	system	clock,socket	a TLS listener against raw host streams whose handshake it drops: the host TLS stream is its subject; waits on or reads the wall clock; binds or dials host sockets itself
+crates/wz-mesh-client/src/tests.rs	pending	socket	a node of this process on a loopback port the test finds free by binding it, which a client dials to watch its session's end; binds host sockets itself
 crates/wz-router-core/src/router_forward/egress_tests.rs	pending	clock,thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-router-core/src/router_forward/face_watch_tests.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-router-core/src/router_forward/peer_differential_tests.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-router-core/src/router_forward/peer_network_tests.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-router-core/src/router_forward/table_sharing_pair_tests.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-router-core/src/router_forward/table_sharing_tests.rs	pending	clock,thread	census 2026-11-28: reached before the crate joined the gate
-crates/wz-session-core/src/ext_listeners/tests.rs	system	clock	a table whose rows are called with its lock held, read from a second thread while a first one's call is held: the order of the two threads at the lock is its subject; the clock is read by the wait that gives the reading thread time to reach the held lock before the test reads that it has not returned
+crates/wz-runtime-tokio/src/writer_queue/router_egress_tests.rs	pending	clock,thread	the router's egress over the engine's real outbound queue, drained by a writer on a thread of its own slower than the sender; waits on or reads the wall clock; runs threads of its own
+crates/wz-session-core/src/ext_listeners/tests.rs	system	clock,thread	a table whose rows are called with its lock held, read from a second thread while a first one's call is held: the order of the two threads at the lock is its subject; the clock is read by the wait that gives the reading thread time to reach the held lock before the test reads that it has not returned
 crates/wz-capture/benches/decode_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capture/benches/fields_row_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capture/benches/row_facts_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
+crates/wz-capture/src/selector_term_tests.rs	system	thread	the captures judged on as many threads as the host has cores, joined in the population's order so the verdict and its examples are one thread's: the host's cores fit the population into its job's time budget
 crates/wz-capture/src/transport_build_tests.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-capture/src/transport_layout_json_tests.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-codegen-build/tests/provenance.rs	pending	clock,process	census 2026-11-28: reached before the crate joined the gate
@@ -469,7 +500,7 @@ crates/wz-integration-tests/tests/it/files/zenoh_c_scouting_twice_and_diff.rs	sy
 crates/wz-integration-tests/tests/it/files/zenoh_c_session_offer_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/zenoh_c_session_shm_provider_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/zenoh_c_shm_and_advanced_on_wz_capi_c.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
-crates/wz-integration-tests/tests/it/files/zenoh_c_shm_custom_protocol_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
+crates/wz-integration-tests/tests/it/files/zenoh_c_shm_custom_protocol_twice_and_diff.rs	system	thread,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/zenoh_c_shm_local_delivery_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/zenoh_c_shm_orphan_cleanup_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/zenoh_c_shm_provider_allocation_twice_and_diff.rs	system	process	census 2026-11-28: reached before the crate joined the gate
@@ -496,10 +527,10 @@ crates/wz-integration-tests/tests/it/files/zenohd_scouts_wz_interop.rs	system	cl
 crates/wz-integration-tests/tests/it/files/zenohd_scouts_wz_router_interop.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it/files/zenohd_wire_dissection.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it_wz_capi_pico/files/close_frame_on_teardown.rs	system	clock,thread,process	census 2026-11-28: reached before the crate joined the gate
-crates/wz-integration-tests/tests/it_wz_capi_pico/files/pico_abi_option_layout.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it_wz_capi_pico/files/wz_matching_purge_on_pico_vanish.rs	system	clock,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-integration-tests/tests/it_zenoh_pico_sys/files/layer3_keyexpr_canon.rs	system	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-link-lwip/tests/link_storage_allocations.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
+crates/wz-link-quic/src/wire/tests.rs	system	clock,socket	a QUIC dial and listener over two UDP sockets of the host on loopback, driven in turn by the calls a link makes: the host datagram sockets are its subject; waits on or reads the wall clock as the stall guard of an event it awaits and for the handshake's timer to fall due
 crates/wz-replay/tests/binary.rs	pending	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-replay/tests/live.rs	pending	socket,process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-rest/tests/rest_admin_plugin_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
@@ -511,7 +542,7 @@ crates/wz-runtime-tokio/src/session/tests.rs	pending	clock,thread	census 2026-11
 crates/wz-runtime-tokio/tests/accept_and_open_session.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/connect_and_open_session.rs	pending	clock,socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/datagram_rx_pool_allocations.rs	pending	socket,thread	census 2026-11-28: reached before the crate joined the gate
-crates/wz-runtime-tokio/tests/datagram_tx_pool_allocations.rs	pending	clock,socket	census 2026-11-28: reached before the crate joined the gate
+crates/wz-runtime-tokio/tests/datagram_tx_pool_allocations.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/fragment_tx_lend_allocations.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/it/files/accept_intake_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/it/files/close_link_scope.rs	pending	clock,socket	census 2026-11-28: reached before the crate joined the gate
@@ -562,6 +593,7 @@ crates/wz-runtime-tokio/tests/it/files/udp_chaos_e2e.rs	pending	socket	census 20
 crates/wz-runtime-tokio/tests/it/files/udp_frag_e2e.rs	pending	clock,socket	two sessions fragmenting at the link MTU over a loopback UDP link; waits on or reads the wall clock only as the stall guard of an event it awaits; binds or dials host sockets itself
 crates/wz-runtime-tokio/tests/it/files/udp_group_write_fault.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/it/files/usrpwd_handshake_e2e.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
+crates/wz-runtime-tokio/tests/lock_order_allocations.rs	system	thread	a lock order taken on a helper thread joined at once, then on the measuring thread: what the order checker records for each thread, and on whose count, is its subject
 crates/wz-runtime-tokio/tests/lowlatency_e2e.rs	pending	clock,socket	two sessions on the lowlatency transport over a loopback TCP link; waits on or reads the wall clock only as the stall guard of an event it awaits; binds or dials host sockets itself
 crates/wz-runtime-tokio/tests/multicast_pubsub_loopback.rs	pending	clock,socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-runtime-tokio/tests/quic_datagram_e2e.rs	system	clock	two sessions over a loopback QUIC datagram link: the host QUIC link is its subject; waits on or reads the wall clock only as the stall guard of an event it awaits
@@ -581,12 +613,25 @@ crates/wz-runtime-tokio/tests/unixpipe_file_mask.rs	pending	clock	census 2026-11
 crates/wz-runtime-tokio/tests/unixsock_e2e.rs	system	clock	two sessions over a host unix-domain socket: the host socket link is its subject; waits on or reads the wall clock only as the stall guard of an event it awaits
 crates/wz-runtime-tokio/tests/vsock_e2e.rs	system	clock	two sessions over a host AF_VSOCK link: the host vsock link is its subject; waits on or reads the wall clock only as the stall guard of an event it awaits
 crates/wz-runtime-tokio/tests/ws_e2e.rs	pending	clock,socket	two sessions over a loopback WebSocket link; waits on or reads the wall clock only as the stall guard of an event it awaits; binds or dials host sockets itself
+crates/wz-session-core/src/app_transport.rs::tests	system	thread	a transport bound to the thread that drives it, released, opened and called from a second thread the test joins at once: which thread makes the call is its subject
+crates/wz-session-core/src/byte_cells.rs::tests	system	thread	a cell claimed on one thread and given back on another the test joins at once: the give-back from another thread is its subject
+crates/wz-session-core/src/event_ring.rs::tests	system	thread	a producer writing while three readers read, each on a thread of its own: reads racing the writes on the host's schedule are its subject; the seeded interleavings are the other tests'
+crates/wz-session-core/src/held_tick.rs::tests	system	thread	a stop made on one thread while the job runs on another, and one made inside a delivery while it runs: the rendezvous of the stop with a run on another thread is its subject; the stop is seen waiting by its count, not by the clock
+crates/wz-session-core/src/interval_meter.rs::tests	system	thread	four threads observing one meter at once: messages stored behind the latest by the host's schedule are its subject
+crates/wz-session-core/src/keyexpr_match.rs::tests	system	clock	the generated key relations timed against the hand-written ones they replaced: their speed on the host's clock is its subject
+crates/wz-session-core/src/linkstate_oam.rs::tests	system	thread	each codec call runs on a thread built with the stack it is bounded by and joined at once: the stack a thread is given is its subject, and no two threads run together
+crates/wz-session-core/src/multicast_rx.rs::held_table_tests	system	thread	a second thread reading the table under the lock the walk lets go of while it hands an event out: the read from another thread during a hand-out is its subject
 crates/wz-session-core/src/query_plane/tests.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
+crates/wz-session-core/src/row_link.rs::tests	system	thread	a send holding the face's place on another thread while the gate is retired: the retire against a send in flight on another thread is its subject
+crates/wz-session-core/src/send_gate.rs::tests	system	thread	a reader on another thread sees what was written before the gate opened: the ordering of the gate's atomics across threads is its subject
 crates/wz-session-core/src/session_tables/tests.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
+crates/wz-session-core/src/session_timers.rs::tests	system	thread	a due armed on one thread ends a wait read on another: the ordering of the bound's atomics across threads is its subject
+crates/wz-session-core/src/sn.rs::tests	system	thread	two judges of one channel on threads of their own at once: admissions racing on one baseline are its subject
 crates/wz-session-core/src/transport_compose/tests.rs	pending	socket	census 2026-11-28: reached before the crate joined the gate
 crates/wz-session-core/tests/it/files/session_slot_pool_deploy.rs	pending	process	census 2026-11-28: reached before the crate joined the gate
 crates/wz-session-core/tests/key_set_cost.rs	pending	clock	census 2026-11-28: reached before the crate joined the gate
 crates/wz-session-lwip/tests/tx_allocations.rs	pending	thread	census 2026-11-28: reached before the crate joined the gate
+crates/wz-tls-mbedtls/src/tests.rs	system	thread	two threads filling one identity slot at once, started together at a barrier: one fill made across threads is its subject; the other tests run on the test's thread over an in-memory pipe
 crates/wz-tls-mbedtls/tests/arena_exhaustion.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-tls-mbedtls/tests/chain_trust.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate
 crates/wz-tls-mbedtls/tests/common/mod.rs	pending	clock,socket,thread	census 2026-11-28: reached before the crate joined the gate

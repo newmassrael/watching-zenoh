@@ -621,11 +621,11 @@ pub struct TxQueueConf {
     /// up to `wait_before_close`. The profile's, not a key of a zenoh configuration.
     pub held_drop: HeldDrop,
     /// The `tx-fragment-credit` policy, in a build with that capability: whether a chain of
-    /// fragments draws on the session's fragment budget (`set_fragment_tx_budget`) and, cut
-    /// short once some of it left, ends with the stop fragment that tells the peer to let go of
-    /// it. `true` is zenoh's chain, whose budget is unbounded until a host declares one and
-    /// whose cut ends with a stop fragment; `false` is zenoh-pico's, which draws on nothing and
-    /// ends at the fragment whose write failed. A build without the capability has neither.
+    /// fragments draws on the session's fragment budget (`set_fragment_tx_budget`). `true` is
+    /// zenoh's chain, whose budget is unbounded until a host declares one; `false` is
+    /// zenoh-pico's, which draws on nothing. A chain cut short once some of it left ends with the
+    /// stop fragment that tells the peer to let go of it whatever this says, in a build with the
+    /// capability; a build without it has neither.
     pub fragment_credit: bool,
     /// The `query-replies-with-final` policy, in a build with that capability: whether the
     /// replies a face's queryables make wait in their conduits' open frames for the query's
@@ -1310,10 +1310,10 @@ mod no_progress_tests {
         }
     }
 
-    /// zenoh's queue credits its fragments whatever the snapshot says, as zenoh's chain ends with
-    /// a stop fragment; pico's does only under the `tx-fragment-credit` policy, and with the
-    /// policy off ends a chain where it was cut, as zenoh-pico's does. Turned red by
-    /// `pico_of_snapshot` reading anything but the policy, or `of_snapshot` reading it.
+    /// zenoh's queue credits its fragments whatever the snapshot says, as zenoh's chain draws on
+    /// its budget; pico's does only under the `tx-fragment-credit` policy, and with the policy
+    /// off draws on nothing, as zenoh-pico's does. Turned red by `pico_of_snapshot` reading
+    /// anything but the policy, or `of_snapshot` reading it.
     #[test]
     fn a_pico_queue_credits_its_fragments_only_under_its_policy() {
         use crate::policy::TxFragmentCredit;

@@ -361,9 +361,6 @@ mod tests {
         fn retire(&self) -> bool {
             true
         }
-        fn drained(&self) -> bool {
-            true
-        }
     }
 
     /// Tables of numbered queryables and no other kind with a callback.
