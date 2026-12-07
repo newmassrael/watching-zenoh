@@ -29812,6 +29812,11 @@ layer_e18_zenoh_family_conformance() {
     _runci_guarded_test "Layer E18 (differential, zenoh ext body extent)" 4 \
         cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
         --test zenoh_ext_body_extent || return 1
+    # zenoh-ext's serialization: the bytes both crates write for the same values, the lengths
+    # `internal` exposes, each crate reading the other's bytes, and the payloads both refuse.
+    _runci_guarded_test "Layer E18 (differential, zenoh-ext serialization)" 5 \
+        cargo test --locked --manifest-path ../conformance/differential/Cargo.toml \
+        --test zenoh_ext_serialization || return 1
     # A batch of several transport messages (Frames of both reliabilities, a KeepAlive behind a
     # Frame), written by upstream's codec: the observer's reader and the participant's read the
     # same messages, in the same Frames and order, as upstream's reader. Two tests, one a reader.

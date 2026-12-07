@@ -104,9 +104,10 @@
 //! profile; the small accessors they read the profile by are `#[inline]`, so
 //! their code is made where they are called.
 
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use wz_session_core::sentence;
+use wz_session_core::text_out::Hex;
 
 use wz_session_core::json5::Json5Value;
 
@@ -404,9 +405,12 @@ impl SegmentProfile {
         let max_at = path.key("total_max");
         let total_max = max_at.read_uint(path.required(body, "total_max")?)?;
         if total_max == 0 || total_max > MAX_TOTAL_BYTES {
-            return Err(max_at.refuse(format!(
-                "`total_max` is 1 to {MAX_TOTAL_BYTES} bytes, this one is {total_max}"
-            )));
+            return Err(max_at.refuse(sentence![
+                "`total_max` is 1 to ",
+                MAX_TOTAL_BYTES,
+                " bytes, this one is ",
+                total_max
+            ]));
         }
 
         let (offset_unit, segment_bytes) = read_unit(body, &path)?;
@@ -512,9 +516,11 @@ fn read_unit(body: &Entries, path: &Pointer<'_>) -> Result<(OffsetUnit, Option<u
             "bytes" => OffsetUnit::Bytes,
             "segments" => OffsetUnit::Segments,
             other => {
-                return Err(unit_at.refuse(format!(
-                    "`{other}` is not an offset unit: write \"bytes\" or \"segments\""
-                )))
+                return Err(unit_at.refuse(sentence![
+                    "`",
+                    other,
+                    "` is not an offset unit: write \"bytes\" or \"segments\""
+                ]))
             }
         },
     };
@@ -536,9 +542,12 @@ fn read_unit(body: &Entries, path: &Pointer<'_>) -> Result<(OffsetUnit, Option<u
         (OffsetUnit::Segments, Some(value)) => {
             let bytes = bytes_at.read_uint(value)?;
             if bytes == 0 || bytes > MAX_TOTAL_BYTES {
-                return Err(bytes_at.refuse(format!(
-                    "`segment_bytes` is 1 to {MAX_TOTAL_BYTES} bytes, this one is {bytes}"
-                )));
+                return Err(bytes_at.refuse(sentence![
+                    "`segment_bytes` is 1 to ",
+                    MAX_TOTAL_BYTES,
+                    " bytes, this one is ",
+                    bytes
+                ]));
             }
             Some(bytes)
         }
@@ -558,15 +567,22 @@ fn claim(
 ) -> Result<(), DocError> {
     let name = &fields[index].name;
     if let Some((_, earlier)) = taken.iter().find(|(i, _)| *i == index) {
-        return Err(path.refuse(format!(
-            "the field `{name}` is already the {earlier} field: a field has one role"
-        )));
+        return Err(path.refuse(sentence![
+            "the field `",
+            name,
+            "` is already the ",
+            earlier,
+            " field: a field has one role"
+        ]));
     }
     if fields[index].equals.is_some() {
-        return Err(path.refuse(format!(
-            "the field `{name}` holds a fixed value (`equals`), so it cannot be the \
-             {role} field"
-        )));
+        return Err(path.refuse(sentence![
+            "the field `",
+            name,
+            "` holds a fixed value (`equals`), so it cannot be the ",
+            role,
+            " field"
+        ]));
     }
     taken.push((index, role));
     Ok(())
@@ -575,10 +591,12 @@ fn claim(
 fn read_fields(value: &Json5Value, path: &Pointer<'_>) -> Result<Vec<Field>, DocError> {
     let items = path.array(value)?;
     if items.is_empty() || items.len() > MAX_FIELDS {
-        return Err(path.refuse(format!(
-            "a segment profile has 1 to {MAX_FIELDS} fields, this one has {}",
+        return Err(path.refuse(sentence![
+            "a segment profile has 1 to ",
+            MAX_FIELDS,
+            " fields, this one has ",
             items.len()
-        )));
+        ]));
     }
     let mut fields: Vec<Field> = Vec::with_capacity(items.len());
     let mut offset = 0usize;
@@ -597,9 +615,11 @@ fn read_fields(value: &Json5Value, path: &Pointer<'_>) -> Result<Vec<Field>, Doc
                     "big" => Order::Big,
                     "little" => Order::Little,
                     other => {
-                        return Err(order_at.refuse(format!(
-                            "`{other}` is not a byte order: write \"big\" or \"little\""
-                        )))
+                        return Err(order_at.refuse(sentence![
+                            "`",
+                            other,
+                            "` is not a byte order: write \"big\" or \"little\""
+                        ]))
                     }
                 }
             }
@@ -610,9 +630,12 @@ fn read_fields(value: &Json5Value, path: &Pointer<'_>) -> Result<Vec<Field>, Doc
                 let equals_at = here.key("equals");
                 let wanted = equals_at.read_uint(v)?;
                 if wanted & !width_mask((bytes * 8) as u8) != 0 {
-                    return Err(equals_at.refuse(format!(
-                        "{wanted:#x} does not fit the field's {bytes} bytes"
-                    )));
+                    return Err(equals_at.refuse(sentence![
+                        Hex(wanted),
+                        " does not fit the field's ",
+                        bytes,
+                        " bytes"
+                    ]));
                 }
                 Some(wanted)
             }
@@ -640,10 +663,11 @@ impl CrcFields for &[Field] {
 
     fn may_hold_crc(&self, index: usize, path: &Pointer<'_>) -> Result<(), DocError> {
         if self[index].equals.is_some() {
-            return Err(path.refuse(format!(
-                "the crc field `{}` holds a fixed value (`equals`): it holds the result",
-                self[index].name
-            )));
+            return Err(path.refuse(sentence![
+                "the crc field `",
+                self[index].name,
+                "` holds a fixed value (`equals`): it holds the result"
+            ]));
         }
         Ok(())
     }

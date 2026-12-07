@@ -3034,11 +3034,16 @@ mod tests {
     fn the_record_fan_hands_a_declare_to_the_declaration_planes_by_its_kind() {
         use sce_forge_runtime::codec::SceCursor;
         let mut f = fixture(false);
-        let wire = crate::declare_build::build_declare_subscriber(9, 0, Some("home/sub"))
-            .expect("build")
-            .try_as_borrowed()
-            .expect("a borrowed view")
-            .encode_to_vec();
+        let wire = crate::declare_build::build_declare_subscriber(
+            crate::policy::DeclareQosExt::Stamped,
+            9,
+            0,
+            Some("home/sub"),
+        )
+        .expect("build")
+        .try_as_borrowed()
+        .expect("a borrowed view")
+        .encode_to_vec();
         let declare = wz_codecs::declare::DeclareView::decode(&mut SceCursor::new(&wire))
             .expect("it decodes");
         let record = crate::driver_loop::InPlaceRecord::of_frame(
@@ -3083,11 +3088,16 @@ mod tests {
         use sce_forge_runtime::codec::SceCursor;
         let rows = u64::try_from(crate::caps::MAX_REMOTE_DECLS).expect("the rows fit an id");
         let wire = |id: u64| {
-            crate::declare_build::build_declare_subscriber(id, 0, Some("home/sub"))
-                .expect("build")
-                .try_as_borrowed()
-                .expect("a borrowed view")
-                .encode_to_vec()
+            crate::declare_build::build_declare_subscriber(
+                crate::policy::DeclareQosExt::Stamped,
+                id,
+                0,
+                Some("home/sub"),
+            )
+            .expect("build")
+            .try_as_borrowed()
+            .expect("a borrowed view")
+            .encode_to_vec()
         };
         let mut member = MemberTags::new().admit();
         for id in 1..=rows {
