@@ -8862,6 +8862,57 @@ mod room_ask {
         }
     }
 
+    /// A put long enough to be a chain, on a session that tries, names its sender and drops
+    /// nothing for room, whose link has no room for its first fragment, is refused for want of
+    /// room with nothing of it sent and nothing kept, BLOCK and DROP alike: zenoh-pico refuses a
+    /// message before its first fragment and never after it
+    /// (`vendor/zenoh-pico/src/transport/common/tx.c` @ `_Z_INFO("Dropping zenoh message because of congestion control");`).
+    /// The same put once there is room is a chain from its first fragment, at the first number.
+    /// The chain begun and cut past its first fragment is the case above. Turned red by a refused
+    /// chain that left a fragment, or one that took a number it did not send.
+    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    #[test]
+    fn a_chain_with_no_room_for_its_first_fragment_is_refused_whole() {
+        for congestion in [
+            crate::qos::CongestionControl::Block,
+            crate::qos::CongestionControl::Drop,
+        ] {
+            let qos = crate::sample::QosLevel::from_parts(Priority::DEFAULT, congestion, false);
+            let link = RoomLink::new(false);
+            let actions = session(&link);
+            actions.set_room_ask(RoomAsk::Tries);
+            actions.set_chain_sender(7);
+            actions.set_drops_for_room(false);
+            let (budget, _) = actions
+                .negotiated_tx_limits_for(Reliability::Reliable)
+                .expect("the limits are settled at establishment");
+            let payload = alloc::vec![0x5a; budget + 16];
+            assert_eq!(
+                actions.send_plain_put_qos(key(), &payload, Some(qos), SEND),
+                Some(Err(SendWireError::NoRoom)),
+                "refused for want of room ({congestion:?})"
+            );
+            assert!(actions.take_room_refused(), "the put is its sender's again");
+            assert!(
+                link.sent().is_empty(),
+                "nothing of it sent ({congestion:?})"
+            );
+            assert!(!actions.congestion_close_ordered(), "nothing closed");
+            link.free();
+            assert_eq!(
+                actions.send_plain_put_qos(key(), &payload, Some(qos), SEND),
+                Some(Ok(()))
+            );
+            let sent = link.sent();
+            assert_eq!(sent.len(), 2, "the whole chain ({congestion:?})");
+            // The second byte of a fragment is its SN while it is below 128.
+            assert_eq!(
+                sent[0][1], 0,
+                "from the first number: none was taken before"
+            );
+        }
+    }
+
     /// A declaration on a session that tries is refused as `NoRoom` when its link has none, and
     /// the same declaration made again once the link has room leaves. Turned red by a refusal of
     /// the declare plane that maps the wire's `NoRoom` to another, or a declaration that waits.
