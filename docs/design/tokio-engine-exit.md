@@ -1342,6 +1342,50 @@ Kconfig switch over the same seam, added when one asks.
 2. r3 gives the tokio engine's open the layer, so the Rust API on the tokio engine does not come
    to refuse a document it opens today while that engine stands.
 
+### 3.11 T9, its rows and which of them wait on T8
+
+T9 is the rest of `wz-runtime-tokio`'s consumers (the T9 row of section 3, 3.7). What it carries
+already: `wz-mesh-client` and E7m open on the cooperative engine, `wz-rest` serves a `wz-zenoh`
+session, the storage plane is hosted over `StorageHost` (`wz-storage-host`), the switchboard is
+attached over the zenoh API's subscribers, and the demo's single-session run and its sessions mode
+stand twice, each with the list of what its cooperative form refuses (above, after the step table).
+What is left is the rows below. Each lands alone; a row added later takes a name (`doc_rows.py`).
+
+T8 decides one thing T9 reads: whether the router's swap happens (decision 5, 3.9 row 2). So a row
+waits on T8 only where it deletes or moves the tokio router, or deletes what the tokio router still
+uses. Every other row starts now.
+
+| # | row | waits on | T8 |
+|---|---|---|---|
+| demo-run-transport | the demo's cooperative single run writes a dialler's `--namespace`, `--compression`, `--qos` and `--lowlatency` into its configuration (`namespace`, `transport/unicast/compression/enabled`, `transport/unicast/qos/enabled`, `transport/unicast/lowlatency`), the QoS extension stated either way, as the tokio run offers it on `--qos` alone; a listener states none of them and answers what its dialler offers, as upstream's does | 3.8 rows 10 and 16; the engine's QoS and low-latency modes (`engine-coop`) | no |
+| demo-run-shm | `--shm` on the cooperative run: `transport/shared_memory/enabled`, the demo's `shm` feature reaching the zenoh crate's `shared-memory` | 3.8 row 3 | no |
+| demo-run-link-material | `--tls-cert`/`--tls-key`, `--tls-ca`, `--tls-connect-cert`/`--tls-connect-key`, `--quic-cert`/`--quic-key`, `--quic-ca` onto `transport/link/tls`, the inverse of the `--config` expansion (`args.rs`, `expand_stock_zenoh_config`), the demo's `tls` and `quic` reaching the zenoh crate's `transport_tls` and `transport_quic` | 3.8 row 2 | no |
+| demo-run-connect | `--connect-retry`, `--connect-timeout` and the transport tuning other than the lease and the batch size onto their `connect/` and `transport/link/` keys | the keys the cooperative open reads (`wz-open-plan`) | no |
+| demo-run-entities | `--declare-token`, `--liveliness-subscribe`, `--liveliness-get`, `--query-attachment`, `--matching-log`, `--matching-poll`, `--querier-matching-log` declared on the zenoh API; `--declare-id` and `--batch`, which name tokio session doors the API has no counterpart of, stay refused with that reason | 3.8 rows 1, 4 and 5 | no |
+| demo-run-admin | `--config-queryable` as the document's `adminspace` | 3.8 row 6 | no |
+| demo-run-observers | `--on-remote-subscriber-log`, `--on-remote-queryable-log`, `--on-remote-liveliness-log` over the API's matching and liveliness entities | a design of what upstream's API offers for each | no |
+| demo-run-discovery | `--scout` with `--reconnect`, `--scout-listen` (`scouting/multicast`); `--gateway-south` | 3.8 row 7; the region partition has no cooperative design yet | no |
+| demo-run-group | `--group-join`, `--aggregation-subscribers`/`--aggregation-publishers`, and the sessions mode's `group_member`, `group_view`, group transport and `access` | 3.8 row 25, the multicast group lane's | no |
+| demo-sessions-schemes | the sessions mode reads the schemes the zenoh crate's links carry (`tls`, `quic`, `unixsock-stream`, `vsock` beside `tcp` and `udp`) off `zenoh::FEATURES` (`sessions.rs`, `coop_schemes`) | 3.8 rows 2 and 20 | no |
+| demo-legs-coop | the demo's E-layer legs of the single-session run and of `--sessions` in a `--coop-engine` form, the condition that deletes each tokio run | the rows above that a leg's flags need | no |
+| demo-peer-modes | `--peer` and `--client-node` on the cooperative engine | T5 (R9: a peer or a client that keeps its south apart opens as a node) | no |
+| demo-storage-host | `--storage-host` on the cooperative engine over `wz-storage-host`, the hot reload with it | 3.7 item 3 | no |
+| rest-plugin-record | the bridge as a plugin of the Rust API's node; `wz-rest`'s dev edge to `wz-runtime-tokio` goes | 3.7 (b); this lane's | no |
+| integration-storage-rest | `wz-integration-tests`' storage and REST targets on the cooperative engine | demo-storage-host, rest-plugin-record | no |
+| test-support-split | the test support's engine-free fixtures (`tls-fixtures` and the like) apart from its tokio harness, so a consumer that reads only fixtures names no `wz-runtime-tokio` | nothing | no |
+| demo-router-modes | `--router` and `--router-hat` on the cooperative router, beside the tokio ones; the tokio router run goes with the router's swap | T5 to stand twice; the swap (decision 5) to delete | the deletion |
+| facade-runtime-tokio | the facade's `runtime-tokio` and its forwards, once the demo names none of them | every demo row, demo-router-modes among them | yes |
+| multicast-tests | `wz-runtime-tokio-multicast-tests` | 3.8 row 25; T6's group rows | no |
+| crate-down-to-driver | `wz-runtime-tokio` deleted but the driver of 2.5 | T6's router half and T7, both on the router's swap; every row above | yes |
+
+**The namespace of the two runs differs, and the tokio run's is the defect.** `--namespace` on the
+tokio run prefixes what the session sends and nothing else (`crates/wz-ap-demo/src/runner.rs` @
+`opened.actions.set_namespace(prefix);`). The cooperative run hands it to the zenoh crate's
+`namespace`, which also strips it from what the session hears and drops what a node sends
+outside it, as upstream's face decorator does (`zenoh/src/net/routing/namespace.rs`). The
+cooperative run is the preset's behaviour; a leg whose verdict depends on the difference judges
+the tokio run wrong, and demo-legs-coop reads it so.
+
 ## 4. Interlocks: rows of other lanes that close by deletion
 
 | lane, row | the work left there | closes at |
