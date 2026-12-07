@@ -363,7 +363,7 @@ The host raises one event per `LinkInput`; the 20 classified events go.
 | `handshake.begun` | none | `HandshakeBegun` |
 | `handshake.refused.endpoint`, `.task`, `.fatal` | none | `HandshakeRefused(Endpoint, Task, Fatal)`: three names, so no enum document and no schema |
 | `link.established`, `link.ended` | none | `Established`, `Ended` |
-| `node.held`, `node.free` | none | `HeldElsewhere`, `NodeFree` |
+| `node.held`, `node.free`, `node.unreached` | none | `HeldElsewhere`, `NodeFree`, `NodeUnreached` |
 | `timer.due` | none | a `Tick` at or past the armed timer; a `Tick` before it raises nothing |
 | `link.close` | none | `Close` |
 
