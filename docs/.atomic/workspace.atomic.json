@@ -14123,6 +14123,30 @@
       "carry_forward_bullets": [
         "None from this round's own work beyond what the decision states."
       ]
+    },
+    "Round 4975": {
+      "decision_summary": "- Six of the nine static-gate reds on main repaid, each by its own cause. feature_public_surface_census: wz-capi-coop's driven-reader left the waiting list, since its cfg reaches only a private module, an enum variant, match arms and a pub(super) function, so no public item of the scan waits on it. row_table: the coop engine's shared-memory test run was carried by two legs of one package, filter, feature set and hand-off; the leg whose name is the cksum of its rows and whose note counts the module's seven tests stays.\n- gate_provenance_lint: capi_c_engine_symbol_gate.py opens with this landing's round and no register item, as the store holds no debt item for the delta it holds. facade_forward: the wz facade's session-extqos forwards to wz-runtime-coop too, which declares the feature, so a cooperative profile that names it gets the band an IP endpoint's text states. stack_bound contract: the lent-write rule anchors on the call send_lent_on now makes through its slot buffer, and its reason names the send place that writes a fragment.\n- logic_census_coverage: a merge of S2 kept two versions of row 69 and dropped row 70, the pinned query; row 69 is the version after the round's deletion and row 70 is back. S7 gains rows for the driven read, the published rows a read team reads apart and the admin space's config writes; S2 a row for the wire dialect; S6 row 105 the UDP groups of the cooperative engine's session; S9 row 24 the Windows completion port's standing operations in place of the readiness set it replaced. files.md places nine files and drops the deleted one.",
+      "changes_bullets": [
+        "scripts/lib/feature_surface_rows.toml: the driven-reader row of wz-capi-coop deleted.",
+        "scripts/lib/nondefault_test_legs.toml: the second leg of the coop engine's shared-memory tests deleted.",
+        "scripts/lib/capi_c_engine_symbol_gate.py: header opens with its provenance citation.",
+        "crates/wz/Cargo.toml: session-extqos forwards to wz-runtime-coop's.",
+        "deploy/stack_call_contracts.json: lent-write anchor and reason.",
+        "docs/zenoh-logic-as-sce-kinds/S2.md, S6.md, S7.md, S9.md, files.md: rows and placements above."
+      ],
+      "verification_bullets": [
+        "On the lane merged onto main: feature_public_surface_census, logic_census_coverage_gate, gate_provenance_lint, stack_bound_gate --contract, row_table and facade_forward_gate pass where main failed them, no new red; merge_keeps_parents passes.",
+        "cargo check -p wz --no-default-features --features runtime-coop,session-extqos through bx: pass.",
+        "The census population read against git ls-files after the merge of main: no file without a row, no row without a file, no row id twice."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates",
+        "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-4-session"
+      ],
+      "carry_forward_bullets": [
+        "Three static-gate reds of main remain and are repaid in the next round: python_selftest_layer (five scripts reach a source their row does not declare), prose_dep_graph (a dependency claim in a runtime comment, a design document and the headers of the generated pools) and family_notice (six files of wz-zenoh's session read as derived from upstream).",
+        "The feature public-surface census does not follow a public item inside a private module a cfg gates, so a feature that gates public methods there is counted as gating none; widening the scan is its own round."
+      ]
     }
   },
   "inventory_entries": {
