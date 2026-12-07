@@ -1,0 +1,15 @@
+summary = '''
+The config doors of a library built on the cooperative engine (`wz_capi_c_config_disposition`,
+`wz_capi_c_config_honoured` and `wz_capi_c_config_honoured_count`) answer by what that build
+carries, as the tokio engine's answer by its own. The one key whose answer differed between the two
+engines in the same features, `gateway/south` under `router-node`, is honoured on both: a library
+with `router-node` reads the node's partition on either engine, so the cooperative one answers
+`WZ_CAPI_C_CONFIG_HONOURED` where it answered `WZ_CAPI_C_CONFIG_NOT_IN_BUILD`, counts the key among
+its honoured keys, and opens a router whose `gateway` keeps its south apart by subregions where the
+open refused the key. A library without `router-node` answers `WZ_CAPI_C_CONFIG_NOT_IN_BUILD` on
+either engine, as before.
+'''
+change = "meaning"
+family = "capi-c"
+reason = "the doors report what the library's own build reads, and the cooperative router reads the partition it places its remotes by"
+approved_by = "owner 2026-12-07"
