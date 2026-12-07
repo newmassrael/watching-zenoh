@@ -202,3 +202,41 @@ fn a_face_accepted_after_the_open_takes_nothing_of_the_heap() {
         );
     });
 }
+
+/// A peer listening on a `udp/` port takes the face of a node that dials it after its open with
+/// nothing of the heap: the link the port sorts out for the new source, its buffers and the face
+/// lie in the memory the open reserved. CONTROL: the port is bound and the face comes up within
+/// the counted reads. Turned red by a link, a handshake or a face of the acceptor made of the heap.
+#[cfg(feature = "udp-listen")]
+#[test]
+fn a_udp_face_accepted_after_the_open_takes_nothing_of_the_heap() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let at = SocketAddr::new(host(2), 7447);
+        let listener = sim.open_ip_on(
+            host(2),
+            CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa4),
+                listen: vec![format!("udp/{at}")],
+                ..client_config()
+            },
+        );
+        assert_eq!(
+            listener.listening().len(),
+            1,
+            "CONTROL: the udp/ port is bound"
+        );
+        let client = uncounted(|| sim.udp_stand_in_dialling(host(3), at, 0xc3, WhatAmI::Client));
+        let face = counted(|| {
+            reads_until(&sim, &listener, "CONTROL: the client's face", || {
+                listener.faces_up() == 1
+            });
+        });
+        uncounted(|| drop(client));
+        assert_eq!(
+            face, 0,
+            "a udp/ face accepted after the open allocated {face} block(s) of the heap (seed {seed:#x})"
+        );
+    });
+}
