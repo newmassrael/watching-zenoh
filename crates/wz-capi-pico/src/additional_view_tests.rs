@@ -584,7 +584,7 @@ fn every_value_the_replay_doors_allocate_has_the_core_s_layout() {
         accept_replies,
     );
     // A block, as above.
-    #[cfg(feature = "local-queryable")]
+    #[cfg(feature = "locality-options-query")]
     {
         same_fields!(view::get::z_get_options_t, crate::get::z_get_options_t; allowed_destination);
     }

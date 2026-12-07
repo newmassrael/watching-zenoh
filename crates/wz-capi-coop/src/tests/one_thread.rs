@@ -585,7 +585,7 @@ mod shared_key_ids {
             .select_key_wire_form(KeyWireForm::Shared)
             .expect("a host build allows every value of the key-wire form");
         Engine::open_with_key_ids(
-            host_links(LOOPBACK, PosixTcpDial).waited_by_owner(),
+            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
             PosixClock,
             PosixEntropy,
             config,
@@ -833,7 +833,7 @@ mod group {
                     "demo/group/plain",
                     &WireKey::literal(),
                     None,
-                    false,
+                    Locality::Remote,
                     None,
                 )
                 .expect("a session with ids left declares")

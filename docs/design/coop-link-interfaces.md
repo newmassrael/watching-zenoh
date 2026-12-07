@@ -56,7 +56,10 @@ would pull a host crate under the engine's links.
    `each` every NIC that holds `address` and says whether it could answer, and its provided
    answer is `false` (undetermined). It takes no heap and no feature, so a stack without an
    allocator answers it too; a link collects the names under the engine's `link-interfaces`
-   feature, and a build without it keeps one `static` subject per kind and spends nothing. The
+   feature, which only a build with a reader of them turns on (`interceptors`, the zenoh-c ABI's
+   and the Rust API's link facts), and a build without it keeps one `static` subject per kind and
+   spends nothing: the pico ABI, whose `z_link_interfaces` answers none as zenoh-pico's does, asks
+   no stack and holds no name after its open. The
    unspecified address is on every NIC, as upstream reads it. A stack that knows answers from its
    own table:
    `wz-runtime-posix`'s sockets from the interface walk on Unix and the adapter table on

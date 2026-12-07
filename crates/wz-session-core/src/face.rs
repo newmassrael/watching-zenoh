@@ -936,7 +936,50 @@ impl FaceLinkRow {
         self.write_dst(texts, &mut text);
         text
     }
+
+    /// The locator of the peer's end, written where it is formatted ([`Self::write_dst`]): how a
+    /// record of the library's log names the link, its text written only into a record that is
+    /// kept, and into no buffer of its own.
+    pub fn dst_locator<'a, T: RowTexts + ?Sized>(&'a self, texts: &'a T) -> DstLocator<'a, T> {
+        DstLocator { row: self, texts }
+    }
 }
+
+/// The locator of the peer's end of a row's link, written where it is formatted
+/// ([`FaceLinkRow::dst_locator`]).
+pub struct DstLocator<'a, T: ?Sized> {
+    row: &'a FaceLinkRow,
+    texts: &'a T,
+}
+
+impl<T: RowTexts + ?Sized> core::fmt::Display for DstLocator<'_, T> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut out = Formatted { f, failed: false };
+        self.row.write_dst(self.texts, &mut out);
+        if out.failed {
+            Err(core::fmt::Error)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// A formatter as a [`TextOut`]: a write it refuses is remembered, since `TextOut::push_str`
+/// answers nothing.
+struct Formatted<'a, 'b> {
+    f: &'a mut core::fmt::Formatter<'b>,
+    failed: bool,
+}
+
+impl core::fmt::Write for Formatted<'_, '_> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let written = self.f.write_str(s);
+        self.failed |= written.is_err();
+        written
+    }
+}
+
+impl TextOut for Formatted<'_, '_> {}
 
 #[cfg(feature = "session-unicast")]
 impl FaceLinkRow {
@@ -2244,8 +2287,13 @@ mod tests {
             ends.write_dst(&mut dst);
             assert_eq!(
                 (row.src_text(&names), row.dst_text(&names)),
-                (src, dst),
+                (src, dst.clone()),
                 "{ends:?}"
+            );
+            assert_eq!(
+                alloc::format!("{}", row.dst_locator(&names)),
+                dst,
+                "formatted where it is written, the locator reads as the text it is written into"
             );
             let RowEnds::Lent {
                 kind,

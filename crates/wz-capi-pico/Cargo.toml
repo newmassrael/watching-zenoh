@@ -710,13 +710,12 @@ admin-space = [
     "unstable-api",
     "wz-capi-coop?/connectivity",
 ]
-# `local-subscriber` / `local-queryable` (`Z_FEATURE_LOCAL_SUBSCRIBER`, `Z_FEATURE_LOCAL_QUERYABLE`,
-# off as upstream's are): a session's own put reaches its own subscribers, and its own get its own
-# queryables, inside the call and on the calling thread, as pico delivers them
-# (`vendor/zenoh-pico/src/session/loopback.c` @ `_z_session_deliver_push_locally`). The option
-# structs gain the `allowed_origin` / `allowed_destination` fields those switches add, so a
-# program compiled with them links a build that has them; a publisher's and a querier's write
-# filter and matching status count the session's own entities.
+# `local-subscriber` / `local-queryable`: a session's own put reaches its own subscribers, and its
+# own get its own queryables, inside the call and on the calling thread, as pico delivers them
+# (`vendor/zenoh-pico/src/session/loopback.c` @ `_z_session_deliver_push_locally`), and a
+# publisher's and a querier's write filter and matching status count the session's own entities,
+# where the session's policy of the same name is on. The option structs keep upstream's default
+# layout: an entity takes every locality, so the policy alone decides.
 local-subscriber = [
     "wz-capi-coop?/local-subscriber",
     "wz-session-core/carries-local-subscriber",
@@ -725,6 +724,13 @@ local-queryable = [
     "wz-capi-coop?/local-queryable",
     "wz-session-core/carries-local-queryable",
 ]
+# `locality-options-sub` / `locality-options-query` (`Z_FEATURE_LOCAL_SUBSCRIBER`,
+# `Z_FEATURE_LOCAL_QUERYABLE`, off as upstream's are): the `allowed_origin` /
+# `allowed_destination` fields those switches add to the option structs, each read as the
+# entity's locality, so a program compiled with them links a build that has them. Layout
+# switches: the stamp names them (`src/revision.rs`), and each implies the delivery it filters.
+locality-options-sub = ["local-subscriber"]
+locality-options-query = ["local-queryable"]
 # `unstable-api` (`Z_FEATURE_UNSTABLE_API`, on in the reference build and off in upstream's
 # default): the entity ids (`z_session_id`, `z_publisher_id`, ...), the sample's reliability and
 # source info, `z_reliability_default`, `z_bytes_get_contiguous_view`, `z_reply_replier_id`, the
@@ -1109,9 +1115,14 @@ face-send-places = ["peer", "wz-capi-coop?/face-send-places"]
 # reads its transport's buffer under no lock (`vendor/zenoh-pico/src/transport/unicast/read.c` @
 # `z_result_t _zp_unicast_read(`), the session has one reader, the read task for its whole run or
 # one program read at a time, and a read beside it reads nothing and answers at once; the library
-# links no read that leads others. Only the multi-threaded library has a read task, so it
+# links no read that leads others. On, a session reads so only while its policy of the same name is
+# on, and keeps one reader while it is off. Only the multi-threaded library has a read task, so it
 # implies `multi-thread`.
-concurrent-reads = ["multi-thread", "wz-capi-coop?/concurrent-reads"]
+concurrent-reads = [
+    "multi-thread",
+    "wz-capi-coop?/concurrent-reads",
+    "wz-session-core/carries-concurrent-reads",
+]
 # `reassembly-router`: a link's fragmented messages rejoin in the reassembly Router of its face
 # (`wz-capi-coop`'s `reassembly-router`): a pool of chains the session's faces share, a quota of
 # chains a face, a deadline a chain, and a reliable first fragment left unread while no buffer is
@@ -1119,8 +1130,9 @@ concurrent-reads = ["multi-thread", "wz-capi-coop?/concurrent-reads"]
 # (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
 # `static z_result_t _z_unicast_handle_fragment_inner(`), a link rejoins them in two buffers of its
 # own claimed of the session's chain buffers, with no quota and no deadline, and a first fragment
-# that finds no buffer free closes the session.
-reassembly-router = ["wz-capi-coop?/reassembly-router"]
+# that finds no buffer free closes the session. A session takes the Router only where its policy
+# of the same name is on, which a build with the capability admits.
+reassembly-router = ["wz-capi-coop?/reassembly-router", "wz-session-core/carries-reassembly-router"]
 # `config-document`: `zext_config_apply_document` and, on a host, `zext_config_apply_file`, the doors
 # that hand a config the zenoh JSON5 document the zenoh-c ABI reads, as text or as a file, so one
 # document states both ABIs' policies, its other members written to the config's keys. Off by
@@ -1158,6 +1170,12 @@ connectivity = ["unstable-api", "wz-capi-coop?/connectivity"]
 # (`zext_link_event_*`). Off by default, as zenoh-pico has no such door; pico's listener keeps
 # pico's event as it is.
 link-event-cause = ["connectivity"]
+# `log-sink`: the library's own log handed to a sink the program sets (`zext_log_set_callback`,
+# `zext_log_set_level`), each record formatted where it is written into a ring of the process and
+# handed on where no thread holds a lock of the library (`src/log_sink.rs`). Off by default, as
+# zenoh-pico prints its log and has no such door. It turns on the session core's diagnostics
+# (`wz-session-core/log`), which a build without it compiles to nothing.
+log-sink = ["unstable-api", "wz-session-core/log"]
 # `link-facts`: wz's facts of each link of a session (`zext_link_get_facts`, `zext_session_get_links`):
 # the end that opened it and whether both ends told each other their declarations. Off by
 # default, as zenoh-pico's link has no room for either.
@@ -1382,6 +1400,8 @@ pinning-lock = [
     "admin-space",
     "local-subscriber",
     "local-queryable",
+    "locality-options-sub",
+    "locality-options-query",
     "unstable-api",
     "config-policy",
     "tables-on-use",
@@ -1427,6 +1447,7 @@ pinning-lock = [
     "config-e2e",
     "connectivity",
     "link-event-cause",
+    "log-sink",
     "session-step",
     "config-drive",
     "redeclare",
@@ -1459,6 +1480,12 @@ pinning-lock = [
     "transport-link-ws",
     "transport-link-serial",
 ]
+
+# The library's own log through its doors: the sink, the level and the logger are the process's,
+# so its tests share a binary of their own and take turns in it.
+[[test]]
+name = "log_sink"
+required-features = ["log-sink"]
 
 [[test]]
 name = "supervision_doors"

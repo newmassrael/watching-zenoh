@@ -804,6 +804,15 @@ pub const EVENT_RING_SLOTS: usize = generated::EVENT_RING_SLOTS;
 /// the count is one byte of a record's meta word.
 pub const EVENT_RECORD_ARGS: usize = generated::EVENT_RECORD_ARGS;
 
+/// How many records of the library's log the process holds until they are handed to the program's
+/// sink (`log-sink`). Each is a place of [`LOG_MESSAGE_BYTES`], so it sizes the ring's memory.
+/// At least `1`.
+pub const LOG_RECORDS_HELD: usize = generated::LOG_RECORDS_HELD;
+
+/// The most bytes of one message of the library's log (`log-sink`), before its NUL: a longer one
+/// is cut and marked. At least `16`.
+pub const LOG_MESSAGE_BYTES: usize = generated::LOG_MESSAGE_BYTES;
+
 /// How many clock sources an application can register with the node at once, when `clock-source` is
 /// on (`wz_node_time::clock_registry`). `0` registers none and leaves the system clock the only
 /// source. A count of entries in a table whose rows are allocated when they are registered.
@@ -947,3 +956,20 @@ pub const PICO_KEEPALIVES_PER_LEASE: usize = generated::PICO_KEEPALIVES_PER_LEAS
 /// accept (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 /// `z_clock_advance_ms(&recv_deadline, Z_TRANSPORT_ACCEPT_TIMEOUT);`).
 pub const PICO_ACCEPT_TIMEOUT_MS: usize = generated::PICO_ACCEPT_TIMEOUT_MS;
+
+/// The packets a QUIC connection of a fixed-memory build has in flight that its peer must
+/// acknowledge: the rows of its table of what it sent (`wz-quic`'s `SENT_ROWS`, which reads this
+/// limit from the same declaration). The session core holds no such table.
+pub const QUIC_SENT_ROWS: usize = generated::QUIC_SENT_ROWS;
+
+/// The gaps a QUIC connection of a fixed-memory build keeps in what it received, for each of its
+/// packet numbers, its stream and a CRYPTO stream (`wz-quic`'s `RANGE_ROWS`).
+pub const QUIC_RANGE_ROWS: usize = generated::QUIC_RANGE_ROWS;
+
+/// The bytes of its stream a QUIC connection of a fixed-memory build holds written and not yet
+/// acknowledged (`wz-quic`'s `SEND_RING_BYTES`).
+pub const QUIC_SEND_RING_BYTES: usize = generated::QUIC_SEND_RING_BYTES;
+
+/// The bytes of its stream a QUIC connection of a fixed-memory build holds received and not yet
+/// read, the window it states to its peer (`wz-quic`'s `RECEIVE_RING_BYTES`).
+pub const QUIC_RECEIVE_RING_BYTES: usize = generated::QUIC_RECEIVE_RING_BYTES;

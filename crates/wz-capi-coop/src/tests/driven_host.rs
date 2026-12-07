@@ -26,6 +26,8 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
+#[cfg(wz_owners)]
+use super::open_with_policy;
 use super::{client_config, config_zid, open_with, Engine};
 use crate::{CoopConfig, EngineHold, ProgramTaskRefused};
 
@@ -81,50 +83,81 @@ fn driver(session: EngineHold<Engine>, run: DrivenRun, seen: Arc<Seen>) -> JoinH
                 break;
             };
             seen.turns.fetch_add(1, Ordering::SeqCst);
-            polled.clear();
-            let mut ms = ms;
-            for wait in &waits {
-                match *wait {
-                    DriveHandle::Socket { handle, room } => {
-                        seen.sockets.fetch_add(1, Ordering::SeqCst);
-                        polled.push(libc::pollfd {
-                            fd: libc::c_int::try_from(handle).expect("a descriptor"),
-                            events: if room {
-                                libc::POLLIN | libc::POLLOUT
-                            } else {
-                                libc::POLLIN
-                            },
-                            revents: 0,
-                        });
-                    }
-                    DriveHandle::Wake { handle } => polled.push(libc::pollfd {
-                        fd: libc::c_int::try_from(handle).expect("a descriptor"),
-                        events: libc::POLLIN,
-                        revents: 0,
-                    }),
-                    DriveHandle::Unnamed => ms = ms.min(1),
-                }
-            }
-            let count = libc::nfds_t::try_from(polled.len()).expect("a count poll takes");
-            let timeout = libc::c_int::try_from(ms).unwrap_or(libc::c_int::MAX);
-            // SAFETY: `polled` holds `count` entries, each a descriptor the session holds open
-            // until the run ends, which it does not before this driver ends it.
-            unsafe { libc::poll(polled.as_mut_ptr(), count, timeout) };
+            let sockets = waits
+                .iter()
+                .filter(|wait| matches!(wait, DriveHandle::Socket { .. }))
+                .count();
+            seen.sockets.fetch_add(sockets, Ordering::SeqCst);
+            poll_on(&waits, ms, &mut polled);
         }
         seen.ending.store(true, Ordering::SeqCst);
         DrivenSession::end(&session, run);
     })
 }
 
+/// Poll what a turn named for at most `ms` (a millisecond beside a handle the host cannot name),
+/// `polled` the entries' room.
+fn poll_on(waits: &[DriveHandle], ms: u32, polled: &mut Vec<libc::pollfd>) {
+    polled.clear();
+    let mut ms = ms;
+    let input = |handle: usize| libc::pollfd {
+        fd: libc::c_int::try_from(handle).expect("a descriptor"),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    for wait in waits {
+        match *wait {
+            DriveHandle::Socket { handle, room } => polled.push(libc::pollfd {
+                events: if room {
+                    libc::POLLIN | libc::POLLOUT
+                } else {
+                    libc::POLLIN
+                },
+                ..input(handle)
+            }),
+            DriveHandle::Wake { handle } | DriveHandle::Set { handle } => {
+                polled.push(input(handle));
+            }
+            DriveHandle::Unnamed => ms = ms.min(1),
+        }
+    }
+    let count = libc::nfds_t::try_from(polled.len()).expect("a count poll takes");
+    let timeout = libc::c_int::try_from(ms).unwrap_or(libc::c_int::MAX);
+    // SAFETY: `polled` holds `count` entries, each a descriptor the session or the pool holds
+    // open until the turn after this poll, which its driver makes.
+    unsafe { libc::poll(polled.as_mut_ptr(), count, timeout) };
+}
+
 /// A session that listens on a loopback port the kernel picks and dials nothing, with no read
 /// task, and the endpoint it is bound to.
 fn listening() -> (EngineHold<Engine>, String) {
-    let engine = open_with(CoopConfig {
+    bound(open_with(listener_config()))
+}
+
+/// [`listening`], under the policies whose reads lead and follow each other (`concurrent-reads`
+/// on, which upstream leaves off): an owner reads a face beside the seat, which a session that has
+/// one reader does not admit (`CoopEngine::give_owner`).
+#[cfg(wz_owners)]
+fn listening_to_own() -> (EngineHold<Engine>, String) {
+    let mut policy = wz_session_core::policy::SessionPolicy::defaults();
+    policy
+        .select_concurrent_reads(wz_session_core::policy::ConcurrentReads::On)
+        .expect("a build carrying concurrent-reads admits it on");
+    bound(open_with_policy(listener_config(), policy))
+}
+
+/// The config of [`listening`]'s session.
+fn listener_config() -> CoopConfig {
+    CoopConfig {
         whatami: WhatAmI::Peer,
         zid: config_zid(0xa7),
         listen: vec!["tcp/127.0.0.1:0".to_owned()],
         ..client_config()
-    });
+    }
+}
+
+/// The listening `engine` with the endpoint it is bound to.
+fn bound(engine: EngineHold<Engine>) -> (EngineHold<Engine>, String) {
     let endpoint = engine.listening().pop().expect("one port is bound");
     (engine, endpoint)
 }
@@ -159,6 +192,23 @@ fn subscribe(session: &Engine, call: impl Fn() + Send + Sync + 'static) {
 /// Wait until `peer` knows a subscriber across its link on [`KEY`], then put on it once: a write
 /// filter of the peer's on the key opens once the subscriber's declaration has reached it.
 fn put_once_known(peer: &Engine) {
+    known(peer);
+    put(peer, b"d");
+}
+
+/// Put `payload` on [`KEY`] from `peer` across its link.
+fn put(peer: &Engine, payload: &[u8]) {
+    peer.publish_on_wire_all(
+        KEY,
+        &WireKey::literal(),
+        payload,
+        &PublishOptions::put().with_locality(Locality::Remote),
+    )
+    .expect("a put the link carries");
+}
+
+/// Wait until `peer` knows a subscriber across its link on [`KEY`].
+fn known(peer: &Engine) {
     let filter = peer
         .declare_write_filter(
             FilterPlane::Subscribers,
@@ -169,7 +219,7 @@ fn put_once_known(peer: &Engine) {
                 suffix: Some(KEY),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("the peer declares a write filter")
@@ -178,13 +228,6 @@ fn put_once_known(peer: &Engine) {
         !peer.write_filter_active(filter)
     });
     peer.undeclare_write_filter(filter);
-    peer.publish_on_wire_all(
-        KEY,
-        &WireKey::literal(),
-        b"d",
-        &PublishOptions::put().with_locality(Locality::Remote),
-    )
-    .expect("a put the link carries");
 }
 
 /// The driven read is armed only where no read task serves the session, once, and not on a closed
@@ -392,4 +435,150 @@ fn a_close_from_a_callback_of_a_turn_waits_for_nothing() {
     assert!(SessionDrive::is_closed(&*listener), "the callback's close");
     driving.join().expect("the driver ran to its end");
     SessionDrive::close(&*peer);
+}
+
+/// Run each owner `pool` hands its driver on a thread of the test's: each turn, then a poll of what
+/// it named for at most its bound, as an executor's task awaits its set. Counts the owners handed
+/// over.
+#[cfg(wz_owners)]
+fn driven_pool(pool: &'static crate::engine::owners::OwnerPool) -> Arc<AtomicUsize> {
+    let started = Arc::new(AtomicUsize::new(0));
+    let count = started.clone();
+    assert!(pool.drive_owners(Box::new(
+        move |mut owner: Box<dyn wz_capi_port::DrivenOwner>| {
+            count.fetch_add(1, Ordering::SeqCst);
+            std::thread::spawn(move || {
+                let (mut waits, mut polled) = (Vec::new(), Vec::new());
+                while let DrivenTurn::Wait { ms } = owner.turn(&mut waits) {
+                    poll_on(&waits, ms, &mut polled);
+                }
+            });
+        }
+    )));
+    started
+}
+
+/// What the callbacks of two peers' puts saw on a listener: the most inside at once, the threads
+/// they ran on, and how many ran.
+#[cfg(wz_owners)]
+#[derive(Default)]
+struct Meeting {
+    inside: AtomicUsize,
+    most: AtomicUsize,
+    heard: AtomicUsize,
+    threads: std::sync::Mutex<Vec<usize>>,
+}
+
+/// A listener read by a driven read armed by `arm`, its faces given to a pool of two owners its
+/// driver turns, two peers that each put once, and their callbacks, each waiting until both are
+/// inside or `bound` passes. Answers what the callbacks saw and how many owners the pool handed
+/// its driver, once both puts are heard and the listener is closed.
+#[cfg(wz_owners)]
+fn meeting_on(
+    arm: impl Fn(&Engine) -> Result<DrivenRun, ProgramTaskRefused>,
+    bound: Duration,
+) -> (Arc<Meeting>, usize) {
+    let pool = {
+        let pool = Box::leak(Box::new(crate::engine::owners::OwnerPool::new()));
+        pool.name(core::num::NonZeroUsize::new(2));
+        &*pool
+    };
+    let started = driven_pool(pool);
+    let (listener, endpoint) = listening_to_own();
+    listener.use_pool(pool);
+    let meeting = Arc::new(Meeting::default());
+    let met = meeting.clone();
+    listener
+        .declare_entity_on_wire(
+            KEY,
+            WireKey::literal(),
+            None,
+            wz_capi_port::EntityOrder::Subscriber {
+                allowed_origin: Locality::Any,
+                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    if sample.payload != b"m" {
+                        return;
+                    }
+                    let now = met.inside.fetch_add(1, Ordering::SeqCst) + 1;
+                    met.most.fetch_max(now, Ordering::SeqCst);
+                    met.threads
+                        .lock()
+                        .unwrap()
+                        .push(wz_platform::os::current_word());
+                    let until = Instant::now() + bound;
+                    while met.most.load(Ordering::SeqCst) < 2 && Instant::now() < until {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    met.inside.fetch_sub(1, Ordering::SeqCst);
+                    met.heard.fetch_add(1, Ordering::SeqCst);
+                }),
+            },
+        )
+        .expect("the listener declares the subscriber");
+    let run = arm(&listener).expect("armed");
+    let seen = Arc::new(Seen::default());
+    let driving = driver(listener.clone(), run, seen);
+    let peers = [client(&endpoint, 0xd1), client(&endpoint, 0xd2)];
+    for peer in &peers {
+        known(peer);
+    }
+    for peer in &peers {
+        put(peer, b"m");
+    }
+    until("both puts heard", || {
+        meeting.heard.load(Ordering::SeqCst) == 2
+    });
+    SessionDrive::close(&*listener);
+    driving.join().expect("the driver ran to its end");
+    for peer in &peers {
+        SessionDrive::close(&**peer);
+    }
+    (meeting, started.load(Ordering::SeqCst))
+}
+
+/// A driven read armed for the library's driver (`CoopEngine::arm_driven_team`) gives its faces
+/// to the process's owners as the library's read task does, so the callbacks of two peers run at
+/// once, each on the turn of an owner of its own, the owners turned by a driver as well: the pool
+/// handed its driver one owner a face, as wide as named. CONTROL: both puts heard. Turned red by a
+/// driven read whose faces stay with its seat (`ReadTask::gives_faces`), whose one driver then
+/// turns the two faces in turn, the first callback waiting out its bound.
+#[cfg(wz_owners)]
+#[test]
+fn a_driven_teams_owners_run_two_peers_callbacks_at_once() {
+    let (meeting, started) = meeting_on(Engine::arm_driven_team, Duration::from_secs(5));
+    assert_eq!(
+        meeting.heard.load(Ordering::SeqCst),
+        2,
+        "CONTROL: both puts heard"
+    );
+    assert_eq!(started, 2, "an owner a face, each handed to the driver");
+    assert_eq!(
+        meeting.most.load(Ordering::SeqCst),
+        2,
+        "the two peers' callbacks ran at once"
+    );
+    let mut threads = meeting.threads.lock().unwrap().clone();
+    threads.dedup();
+    assert_eq!(threads.len(), 2, "each on a thread of its own");
+}
+
+/// A driven read armed for a driver of the program's (`CoopEngine::arm_driven_reader`) reads its
+/// faces alone, as that driver's contract says: no face goes to the pool, no owner is made, and the
+/// two peers' callbacks run in turn on the driver's thread. CONTROL: both puts heard. Turned red by
+/// a read of the program's driver that gives its faces to the owners (`ReadTask::gives_faces`).
+#[cfg(wz_owners)]
+#[test]
+fn a_driven_read_of_the_programs_gives_no_face_to_the_owners() {
+    let (meeting, started) = meeting_on(Engine::arm_driven_reader, Duration::from_millis(500));
+    assert_eq!(
+        meeting.heard.load(Ordering::SeqCst),
+        2,
+        "CONTROL: both puts heard"
+    );
+    assert_eq!(started, 0, "no owner made");
+    assert_eq!(
+        meeting.most.load(Ordering::SeqCst),
+        1,
+        "the callbacks ran in turn"
+    );
 }

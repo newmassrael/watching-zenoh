@@ -100,7 +100,7 @@ fn declared_publisher(
                 suffix: Some(KEY),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")

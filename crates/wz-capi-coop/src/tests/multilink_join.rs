@@ -835,3 +835,186 @@ fn a_face_two_links_carry_hands_no_push_apart() {
         assert_eq!(aparts(), before, "a face of two links hands no Push apart");
     });
 }
+
+/// A client of `holding(2)` dialling the listener of `endpoint` whose session carries the
+/// all-or-none form and a stated retry out (policies `multi-route-atomic-tx` and
+/// `publisher-admission-retry` on), handed to the world once its face is up at `listener`.
+#[cfg(all(wz_atomic_tx, feature = "admission-retry"))]
+fn stating_dialler(sim: &Sim, listener: &HandedSession, endpoint: &str) -> HandedSession {
+    use wz_session_core::policy::{MultiRouteAtomicTx, PublisherAdmissionRetry};
+
+    let config = CoopConfig {
+        endpoints: vec![endpoint.to_owned()],
+        zid: config_zid(0xc1),
+        ..holding(2)
+    };
+    let mut policy = crate::engine::resolve_policy(&config);
+    policy
+        .select_multi_route_atomic_tx(MultiRouteAtomicTx::On)
+        .expect("the test build's domain holds every value");
+    policy
+        .select_publisher_admission_retry(PublisherAdmissionRetry::On)
+        .expect("the test build's domain holds every value");
+    let client = sim.hand(
+        sim.open_ip_keyed(CLIENT_HOST, config, policy, crate::OpenKeyIds::none())
+            .expect("the session opens"),
+    );
+    sim.turns_until("the listener to hold the client's face", || {
+        listener.faces_up() == 1
+    });
+    client
+}
+
+/// A publish of the all-or-none form, and one that states a retry, on a face two links carry are
+/// each heard once by the peer, carried in the form the build's locks take: a build that joins
+/// links keeps each face's own send place where the face's locks are made, and sends a stated
+/// publish under it (`CoopEngine::atomic_on_faces`, `CoopEngine::retry_on_faces`: the publish
+/// tries the face's place), and only a build the locks are withheld from
+/// (`WZ_COOP_VALUE_LOCKS=off`) sends it under the session's one lock
+/// (`CoopEngine::atomic_on_links`, `CoopEngine::retry_on_links`). The CONTROL is a plain
+/// publish on the same face: it leaves on the first of the face's two links alone, which no band
+/// sets apart from the second, crosses once and is heard once. Turned red by joins that choose the
+/// one-lock form again, by a stated publish sent past the face's place, by one a face of two links
+/// drops or sends twice, and by a joined link taken for a face of its own (`Face::up`), which
+/// sends every publish to the peer again.
+#[cfg(all(wz_atomic_tx, feature = "admission-retry"))]
+#[test]
+fn a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks() {
+    #[cfg(wz_face_places)]
+    use std::sync::atomic::Ordering;
+
+    use wz_session_core::admission_retry::AdmissionRetry;
+
+    let withheld = option_env!("WZ_COOP_VALUE_LOCKS") == Some("off");
+    let face_locks = !withheld
+        && cfg!(all(
+            any(unix, windows),
+            target_has_atomic = "8",
+            target_has_atomic = "64"
+        ));
+    assert_eq!(
+        cfg!(wz_one_lock),
+        cfg!(feature = "threads") && !face_locks,
+        "a build that joins links takes the one lock only where the face's locks are not made"
+    );
+    assert_eq!(
+        cfg!(wz_face_places),
+        !cfg!(wz_one_lock) && cfg!(any(feature = "threads", feature = "face-send-places")),
+        "a build that joins links keeps each face's place apart outside the one-lock form"
+    );
+    let remote = || PublishOptions::put().with_locality(Locality::Remote);
+    let retry = AdmissionRetry {
+        attempts: 2,
+        delay_ms: 1,
+    };
+    let stated = [
+        (remote().with_atomic_tx(), &b"all-or-none"[..]),
+        (remote().with_admission_retry(retry), &b"retried"[..]),
+    ];
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (listener, endpoint) = listener(&sim, holding(2));
+        let client = stating_dialler(&sim, &listener, &endpoint);
+        let heard = hear(&listener, "lab/**");
+        let first = newest_link(&sim, &endpoint);
+        client
+            .attach_face(&endpoint)
+            .expect("the second dial reaches the port");
+        sim.turns_until("the second link to join at both ends", || {
+            listener.joined_links() == 1 && client.joined_links() == 1
+        });
+        let second = newest_link(&sim, &endpoint);
+        sim.turns_to_rest();
+        hold(&listener, &client, (1, 1));
+        put_until_heard(&sim, &client, "lab/rig", &heard, b"declared");
+        let count_in = |stream: &[u8], payload: &[u8]| {
+            stream
+                .windows(payload.len())
+                .filter(|window| *window == payload)
+                .count()
+        };
+        // Each link's end at the client, tapped in turn: a plain publish leaves by one link of
+        // the two, the first, which no band sets apart from the second.
+        let mut on_each = [0; 2];
+        for (at, (link, payload)) in [
+            (first, b"plain-a".as_slice()),
+            (second, b"plain-b".as_slice()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            sim.tap_streams_at(link);
+            let sent =
+                client.publish_on_wire_all("lab/rig", &WireKey::literal(), payload, &remote());
+            assert!(sent.is_ok(), "CONTROL: a plain publish: {sent:?}");
+            sim.turns_until("the plain publish to be heard", || {
+                heard
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(_, got)| got.as_slice() == payload)
+            });
+            sim.turns_to_rest();
+            on_each[at] = count_in(&sim.tapped().from, payload);
+        }
+        let port: SocketAddr = endpoint
+            .trim_start_matches("tcp/")
+            .parse()
+            .expect("the listener's address");
+        sim.tap_streams_at(port);
+        let plain = client.publish_on_wire_all("lab/rig", &WireKey::literal(), b"plain", &remote());
+        assert!(plain.is_ok(), "CONTROL: a plain publish: {plain:?}");
+        sim.turns_until("the plain publish to be heard", || {
+            heard
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, got)| got.as_slice() == b"plain")
+        });
+        for (options, payload) in &stated {
+            #[cfg(wz_face_places)]
+            let tried = client.takes.place_tries.load(Ordering::Relaxed);
+            let sent = client.publish_on_wire_all("lab/rig", &WireKey::literal(), payload, options);
+            assert!(
+                sent.is_ok(),
+                "a stated publish on a face two links carry: {sent:?}"
+            );
+            #[cfg(wz_face_places)]
+            assert!(
+                client.takes.place_tries.load(Ordering::Relaxed) > tried,
+                "the stated publish was sent under the face's own place"
+            );
+            sim.turns_until("the stated publish to be heard", || {
+                heard
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(_, got)| got.as_slice() == *payload)
+            });
+        }
+        sim.turns_to_rest();
+        hold(&listener, &client, (1, 1));
+        let towards = sim.tapped().towards;
+        let crossed = |payload: &[u8]| count_in(&towards, payload);
+        let times = |payload: &[u8]| {
+            heard
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, got)| got.as_slice() == payload)
+                .count()
+        };
+        let payloads = [
+            b"plain".as_slice(),
+            b"all-or-none".as_slice(),
+            b"retried".as_slice(),
+        ];
+        assert_eq!(
+            (on_each, payloads.map(crossed), payloads.map(times)),
+            ([1, 0], [1, 1, 1], [1, 1, 1]),
+            "a plain publish (the CONTROL) left on the first of the face's two links alone, and \
+             each publish, the plain one and each stated one, crossed to the peer once and was \
+             heard once"
+        );
+    });
+}

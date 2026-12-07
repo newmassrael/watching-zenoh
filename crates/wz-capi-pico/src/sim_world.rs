@@ -127,6 +127,12 @@ struct State {
     send_cap: Option<usize>,
     /// The ends whose send took the cap, which the next pass reports writable.
     blocked: Vec<End>,
+    /// What the next session opened states of its limits (`ZEXT_CONFIG_LIMITS_KEY`).
+    #[cfg(feature = "config-limits")]
+    limits: Option<CString>,
+    /// The bytes the program took in its sends since the last take (`World::take_carried`).
+    #[cfg(feature = "config-limits")]
+    carried: usize,
 }
 
 impl State {
@@ -239,6 +245,19 @@ impl World {
         }
     }
 
+    /// Have the next session the world opens state `limits`, `NAME=count` items
+    /// (`ZEXT_CONFIG_LIMITS_KEY`).
+    #[cfg(feature = "config-limits")]
+    pub(crate) fn limit_next_open(&self, limits: &str) {
+        self.state().limits = Some(CString::new(limits).expect("the statement has no NUL"));
+    }
+
+    /// The bytes the program took in the sends of every link since the last take.
+    #[cfg(feature = "config-limits")]
+    pub(crate) fn take_carried(&self) -> usize {
+        core::mem::take(&mut self.state().carried)
+    }
+
     /// Have the program take at most `most` bytes in one send of any link from here on, the link
     /// then answered as one that would block until the next pass reports it writable
     /// (`ZEXT_LINK_EVENT_WRITABLE`).
@@ -326,6 +345,20 @@ impl World {
                 assert_eq!(
                     zext_config_set_drive(z_config_loan_mut(&mut config), ZEXT_DRIVE_APPLICATION),
                     Z_OK
+                );
+            }
+            #[cfg(feature = "config-limits")]
+            let limits = self.state().limits.take();
+            #[cfg(feature = "config-limits")]
+            if let Some(limits) = limits {
+                assert_eq!(
+                    zp_config_insert(
+                        z_config_loan_mut(&mut config),
+                        crate::config_limits::ZEXT_CONFIG_LIMITS_KEY,
+                        limits.as_ptr()
+                    ),
+                    Z_OK,
+                    "the session states its limits"
                 );
             }
             let mut options: z_open_options_t = core::mem::zeroed();
@@ -444,6 +477,10 @@ impl World {
                 let mut state = self.state();
                 if state.send_cap.is_some() {
                     state.blocked.push(from);
+                }
+                #[cfg(feature = "config-limits")]
+                {
+                    state.carried = state.carried.saturating_add(taken.len());
                 }
                 Some((ZEXT_LINK_OK, taken.len()))
             }

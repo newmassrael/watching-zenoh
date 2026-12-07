@@ -64,10 +64,16 @@ judged by `--check` on the merged tree, as the readers of row_table's tables jud
 each clone registers it once:
 
     git config merge.wz-doc-rows.driver \
-      'python3 scripts/lib/doc_rows.py --merge %O %A %B %P || { [ $? -eq 2 ] && git merge-file %A %O %B; }'
+      'python3 scripts/lib/doc_rows.py --merge %O %A %B %P --marker-size=%L || { [ $? -eq 2 ] && git merge-file --marker-size=%L %A %O %B; }'
 
-git runs the program of our side's tree, and a tree from before this module has no file to run:
-python ends 2 and writes nothing, and the second half gives that merge git's text merge. The
+%L is the size of the conflict markers git asks the merge for: two more than the outer merge's
+where git first merges a history's two merge bases into one, so that inner merge's conflicts stay
+inside the outer conflict's ancestor part. The text merge is made, and its conflicts read, at that
+size.
+
+git runs the program of our side's tree, and a tree from before this module, or from before
+--marker-size, has none that takes the arguments: python ends 2 and writes nothing, and the second
+half gives that merge git's text merge. The
 landing queue's integrator installs the driver from `[land.merge.doc-rows]` of bx.toml.
 
 ## Interface
@@ -79,13 +85,16 @@ landing queue's integrator installs the driver from `[land.merge.doc-rows]` of b
     row_key(line) -> str | None          a table line's first cell
     tables(text) -> list[Table]
     merge_rows(base, ours, theirs)       the lines of one conflict merged; `Refused` when not
-    merge_files(O, A, B, path)           the driver's work, into A
+    merge_files(O, A, B, path, marker_size=7)
+                                         the driver's work, into A
 
     python3 scripts/lib/doc_rows.py --selftest    the cases and the replay of the merges above
     python3 scripts/lib/doc_rows.py --check       every id of PATHS' row tables closed or a
                                                   name, no name or id twice, and .gitattributes
                                                   and [land.merge.doc-rows] naming PATHS
-    python3 scripts/lib/doc_rows.py --merge O A B [P]   merge three copies into A (above)
+    python3 scripts/lib/doc_rows.py --merge O A B [P] [--marker-size=N]
+                                                  merge three copies into A (above), its
+                                                  conflicts with markers of N characters (7)
 """
 
 from __future__ import annotations
@@ -129,7 +138,9 @@ DRIVER = "wz-doc-rows"
 #: The landing queue's declaration of the driver: `[land.merge.<BX_MERGE>]` of bx.toml.
 BX_TOML = "bx.toml"
 BX_MERGE = "doc-rows"
-BX_DRIVER = "python3 scripts/lib/doc_rows.py --merge %O %A %B %P"
+BX_DRIVER = "python3 scripts/lib/doc_rows.py --merge %O %A %B %P --marker-size=%L"
+#: The size of a conflict marker where git asks for none other (its `conflict-marker-size`).
+MARKER_SIZE = 7
 REPLAY = "scripts/lib/doc_rows_replay.json"
 #: A replay case's verdict: the person's lines, the person's lines in another order, other lines,
 #: merged where the person's lines could not be found, or refused.
@@ -255,11 +266,13 @@ def _labels(label: str) -> tuple[str, str, str]:
     return f"{label} (ours)", f"{label} (ancestor)", f"{label} (theirs)"
 
 
-def text_merge(base: pathlib.Path, ours: pathlib.Path, theirs: pathlib.Path, label: str) -> tuple[str, int]:
-    """git's text merge of the three copies, the ancestor's lines in each conflict, and the count
-    of conflicts."""
+def text_merge(base: pathlib.Path, ours: pathlib.Path, theirs: pathlib.Path, label: str,
+               marker_size: int = MARKER_SIZE) -> tuple[str, int]:
+    """git's text merge of the three copies, the ancestor's lines in each conflict, its markers
+    `marker_size` characters long, and the count of conflicts."""
     mine, common, other = _labels(label)
-    done = subprocess.run(["git", "merge-file", "-p", "--zdiff3", "-L", mine, "-L", common, "-L", other,
+    done = subprocess.run(["git", "merge-file", "-p", "--zdiff3", f"--marker-size={marker_size}",
+                           "-L", mine, "-L", common, "-L", other,
                            str(ours), str(base), str(theirs)], capture_output=True)
     if done.returncode < 0 or done.returncode > 127:
         raise OSError(f"git merge-file failed (rc={done.returncode}): "
@@ -267,10 +280,12 @@ def text_merge(base: pathlib.Path, ours: pathlib.Path, theirs: pathlib.Path, lab
     return done.stdout.decode("utf-8"), done.returncode
 
 
-def resolve(text: str, label: str) -> tuple[str, list[str]]:
-    """A text merge with each conflict of rows alone merged by key, and why each other one stays."""
-    mine, common, other = (f"{'<' * 7} {_labels(label)[0]}", f"{'|' * 7} {_labels(label)[1]}",
-                           f"{'>' * 7} {_labels(label)[2]}")
+def resolve(text: str, label: str, marker_size: int = MARKER_SIZE) -> tuple[str, list[str]]:
+    """A text merge with each conflict of rows alone merged by key, and why each other one stays;
+    the conflicts are those whose markers are `marker_size` characters long."""
+    mine, common, other = (f"{'<' * marker_size} {_labels(label)[0]}",
+                           f"{'|' * marker_size} {_labels(label)[1]}",
+                           f"{'>' * marker_size} {_labels(label)[2]}")
     lines = text.split("\n")
     out: list[str] = []
     left: list[str] = []
@@ -286,7 +301,7 @@ def resolve(text: str, label: str) -> tuple[str, list[str]]:
         while j < len(lines) and lines[j] != other:
             if side == "ours" and lines[j] == common:
                 side = "base"
-            elif side == "base" and lines[j] == "=" * 7:
+            elif side == "base" and lines[j] == "=" * marker_size:
                 side = "theirs"
             else:
                 sides[side].append(lines[j])
@@ -305,23 +320,24 @@ def resolve(text: str, label: str) -> tuple[str, list[str]]:
 
 
 def merge_files(base: pathlib.Path, ours: pathlib.Path, theirs: pathlib.Path,
-                path: str | None) -> tuple[int, str | None]:
+                path: str | None, marker_size: int = MARKER_SIZE) -> tuple[int, str | None]:
     """A git merge driver's work: the merge written into `ours` and 0, or with the conflicts it
-    leaves and 1 with why each stays."""
+    leaves, their markers `marker_size` characters long (git's %L), and 1 with why each stays."""
     label = path or str(ours)
     try:
-        text, conflicts = text_merge(base, ours, theirs, label)
+        text, conflicts = text_merge(base, ours, theirs, label, marker_size)
     except (OSError, UnicodeDecodeError) as err:
         mine, common, other = _labels(label)
         try:
-            subprocess.run(["git", "merge-file", "-q", "-L", mine, "-L", common, "-L", other,
+            subprocess.run(["git", "merge-file", "-q", f"--marker-size={marker_size}",
+                            "-L", mine, "-L", common, "-L", other,
                             str(ours), str(base), str(theirs)], check=False, capture_output=True)
         except OSError:
             pass
         return 1, f"{label} is left as git's text merge of the three copies: {err}"
     left: list[str] = []
     if conflicts:
-        text, left = resolve(text, label)
+        text, left = resolve(text, label, marker_size)
     # Bytes, so no platform turns the note's line ends into its own.
     ours.write_bytes(text.encode("utf-8"))
     if left:
@@ -558,10 +574,10 @@ def selftest() -> int:
     with tempfile.TemporaryDirectory() as tmp:
         d = pathlib.Path(tmp)
 
-        def driven(base: str, ours: str, theirs: str) -> tuple[int, str, str | None]:
+        def driven(base: str, ours: str, theirs: str, size: int = MARKER_SIZE) -> tuple[int, str, str | None]:
             for name, text in (("o", base), ("a", ours), ("b", theirs)):
                 (d / name).write_bytes(text.encode("utf-8"))
-            status, why = merge_files(d / "o", d / "a", d / "b", "n.md")
+            status, why = merge_files(d / "o", d / "a", d / "b", "n.md", size)
             return status, (d / "a").read_bytes().decode("utf-8"), why
 
         head = "# N\n\n| # | what |\n|---|---|\n| 1 | one |\n"
@@ -580,6 +596,16 @@ def selftest() -> int:
         status, text, why = driven(head, head + "| 2 | o |\n", head + "| 2 | t |\n")
         expect("one number both sides took stays a conflict", status == 1 and "| 2 | o |" in text
                and "| 2 | t |" in text and "added on both sides" in (why or ""), (status, text, why))
+        # Red if the conflicts are written or read at another marker size than git asked for (%L):
+        # the inner merge of a history's two merge bases asks for markers two longer than the
+        # outer merge's, and its conflicts stay inside the outer region only at that size.
+        wide = MARKER_SIZE + 2
+        status, text, why = driven("p\n" + head + tail, "q\n" + head + "| ours-row | o |\n" + tail,
+                                   "r\n" + head + "| theirs-row | t |\n" + tail, wide)
+        expect("at the marker size asked for, prose stays a conflict of that size and rows merge",
+               status == 1 and f"{'<' * wide} n.md (ours)\nq\n{'|' * wide} n.md (ancestor)\np\n{'=' * wide}\nr\n"
+               f"{'>' * wide} n.md (theirs)\n" in text and "| ours-row | o |\n| theirs-row | t |\n" in text
+               and "1 conflict(s)" in (why or ""), (status, text, why))
         status, text, why = driven(head, head + "| ours-row | o |\n", head)
         expect("a merge with no conflict is git's", status == 0 and text == head + "| ours-row | o |\n", text)
 
@@ -606,6 +632,8 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--merge", nargs="+", type=pathlib.Path, metavar="PATH",
                       help="the ancestor's, our and their copy, and the file's path")
+    parser.add_argument("--marker-size", type=int, default=MARKER_SIZE, metavar="N",
+                        help="the size of the conflict markers git asks the merge for (%%L)")
     args = parser.parse_args(argv)
     if args.selftest:
         return selftest()
@@ -614,7 +642,7 @@ def main(argv: list[str]) -> int:
             print("doc_rows: FAIL --merge takes O A B and the file's path", file=sys.stderr)
             return 1
         path = args.merge[3].as_posix() if len(args.merge) == 4 else None
-        status, why = merge_files(*args.merge[:3], path)
+        status, why = merge_files(*args.merge[:3], path, args.marker_size)
         if why:
             print(f"doc_rows: FAIL {why}", file=sys.stderr)
         return status

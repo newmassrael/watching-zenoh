@@ -877,7 +877,7 @@ config WZ_LIMIT_REASSEMBLY_CHAINS
 	  session's memory at open: one pool for the session, whatever its faces. A
 	  chain holds one from its first fragment until it ends, and the message it
 	  rejoined keeps it until its records are handed out. With the reassembly
-	  Router (capability reassembly-router), a reliable first fragment that
+	  Router (policy reassembly-router), a reliable first fragment that
 	  finds none free is left unread on its link until a buffer is given back; a
 	  best-effort one is refused and counted, and its message is dropped; the
 	  link stays up either way. Without it, as zenoh-pico, which ends the link
@@ -1109,6 +1109,26 @@ config WZ_LIMIT_EVENT_RECORD_ARGS
 	  has no text: the format an event is read with is a constant the reader holds,
 	  and the arguments fill it. An event with more arguments than this keeps the
 	  first of them. At most 255.
+
+config WZ_LIMIT_LOG_RECORDS_HELD
+	int "LOG_RECORDS_HELD"
+	range 1 65535
+	default 32
+	help
+	  How many records of the library's log the process holds between the points
+	  they are handed to the program's sink (log-sink). A record is formatted where
+	  it is written, into a place of its own of LOG_MESSAGE_BYTES, so this times
+	  that is the ring's memory. A record written while every place holds one is
+	  dropped and counted, and the next delivery tells how many first.
+
+config WZ_LIMIT_LOG_MESSAGE_BYTES
+	int "LOG_MESSAGE_BYTES"
+	range 16 4096
+	default 256
+	help
+	  The most bytes of one message of the library's log (log-sink), before the
+	  NUL that ends it. A longer message is cut at the last whole character that
+	  fits and handed on marked truncated.
 
 config WZ_LIMIT_CLOCK_SOURCES
 	int "CLOCK_SOURCES"
@@ -1371,5 +1391,51 @@ config WZ_LIMIT_PICO_KEEPALIVES_PER_LEASE
 	  as zenoh-pico's Z_TRANSPORT_LEASE_EXPIRE_FACTOR: whenever the line has been
 	  idle for the adopted lease divided by this, the session sends one. At least 1.
 	  The lease is the smaller of the two the peers advertised.
+
+config WZ_LIMIT_QUIC_SENT_ROWS
+	int "QUIC_SENT_ROWS"
+	range 1 65535
+	default 16
+	help
+	  How many packets a QUIC connection of a fixed-memory build has in flight at
+	  once that its peer must acknowledge: the rows of its table of what it sent,
+	  20 bytes each. With packets of 1,200 bytes it bounds the congestion window to
+	  this many packets. When every row is held the connection sends nothing more a
+	  peer must acknowledge until one is acknowledged or declared lost. At least 1.
+
+config WZ_LIMIT_QUIC_RANGE_ROWS
+	int "QUIC_RANGE_ROWS"
+	range 1 255
+	default 4
+	help
+	  How many gaps a QUIC connection of a fixed-memory build keeps in what it has
+	  received, for each of the packet numbers, its stream and a CRYPTO stream: the
+	  rows of each table of received ranges, 8 bytes each. A packet whose bytes would
+	  need one more row is dropped whole and not acknowledged, which a receiver may
+	  always do; the peer sends it again. At least 1.
+
+config WZ_LIMIT_QUIC_SEND_RING_BYTES
+	int "QUIC_SEND_RING_BYTES"
+	range 1200 4294967295
+	default 2920
+	help
+	  The bytes of its stream a QUIC connection of a fixed-memory build holds once
+	  written and not yet acknowledged: its send buffer, as a TCP connection's is. A
+	  write takes what the ring and the window have room for and leaves the rest
+	  owed. The default is the send buffer of the slot profile's tcp/ link over lwIP
+	  (TCP_SND_BUF, two segments of 1,460 bytes), which holds one batch of 1,472 bytes
+	  and a packet. At least one packet of 1,200 bytes.
+
+config WZ_LIMIT_QUIC_RECEIVE_RING_BYTES
+	int "QUIC_RECEIVE_RING_BYTES"
+	range 1200 4294967295
+	default 3072
+	help
+	  The bytes of its stream a QUIC connection of a fixed-memory build holds once
+	  received and not yet read by its link, which is the window it states to its
+	  peer: no peer may send past it. The default is the receive ring of the slot
+	  profile's tcp/ link over lwIP (3,072 bytes, at least lwIP's window of two
+	  segments of 1,460 bytes). At least one packet of 1,200 bytes, so a packet is
+	  never dropped for want of room the window allowed.
 
 endmenu

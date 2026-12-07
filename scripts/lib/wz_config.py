@@ -278,9 +278,11 @@ RUST_LIMIT_BINDINGS = ROOT / "crates" / "wz-session-core" / "src" / "caps_bindin
 # The crates below the session core that size storage of their own by a limit (`crate` of a
 # `[[limit]]`), each reading it from a module generated into it, as the session core reads every
 # limit from `RUST_LIMITS`: the module, and the crate's feature a zenoh preset's build turns on
-# through the session core's `limits-zenoh`.
+# through the session core's `limits-zenoh`, or None for a crate the session core does not reach,
+# whose limits no zenoh preset states.
 LIMIT_CRATES = {
     "wz-host-sync": (ROOT / "crates" / "wz-host-sync" / "src" / "limits_generated.rs", "limits-zenoh"),
+    "wz-quic": (ROOT / "crates" / "wz-quic" / "src" / "limits_generated.rs", None),
 }
 # The limits a stage after the build may decide, as types and snapshots (`crate::limits`).
 RUST_LIMIT_SNAPSHOTS = ROOT / "crates" / "wz-session-core" / "src" / "limits_generated.rs"
@@ -2195,6 +2197,11 @@ def validate_limit_crates(data: dict) -> list[str]:
         where = f"limit `{lim.get('id', '?')}`"
         if lim["crate"] not in LIMIT_CRATES:
             out.append(f"{where}: `crate` is {lim['crate']!r}, not one of {sorted(LIMIT_CRATES)}")
+        elif LIMIT_CRATES[lim["crate"]][1] is None and (
+                "zenoh_preset" in lim
+                or isinstance(lim.get("upstream"), dict) and "zenoh_build" in lim["upstream"]):
+            out.append(f"{where}: {lim['crate']} has no feature a zenoh preset's build turns on, "
+                       f"so the limit's zenoh value would be read nowhere")
         if lim.get("storage") != "capacity" or "read" in lim or "read_by" in lim:
             out.append(f"{where}: a limit a crate below the session core reads is a capacity of "
                        f"the build, read from no snapshot")
@@ -3761,11 +3768,29 @@ def header_unstated_switches(decl: dict) -> set[str]:
             if row.get("original") == "zenoh-pico" and row.get("header_unstated") is True}
 
 
+def policy_held_switches(decl: dict) -> set[str]:
+    """The zenoh-pico switches whose capability is a behaviour a session's policy turns on and
+    leaves off by default (a bool `[[policy]]` naming the capability, at `off`): a `maps` on/off
+    switch of zenoh-pico to such a capability. zenoh-pico's switch turns the behaviour on for
+    every session of a build, where wz's build carries it and a session's policy turns it on at the
+    open, so the switch is stated as a session that states nothing has it, 0, and the capability
+    by its own `ZEXT_FEATURE_*` macro. A switch that also lays out a struct a program allocates
+    is a layout capability's, which no policy turns on (`locality-options-sub` beside
+    `local-subscriber`)."""
+    held = {p["capability"] for p in decl.get("policies", [])
+            if p.get("capability") and p.get("kind") == "bool" and p.get("default") == "off"}
+    return {row["switch"] for row in decl["switches"]
+            if row.get("original") == "zenoh-pico" and row.get("class") == "maps"
+            and row["switch"].startswith("Z_FEATURE_")
+            and row["anchor"].removeprefix(PICO_DROP_IN) in held}
+
+
 def header_off_switches(decl: dict, platform: str | None) -> set[str]:
     """The zenoh-pico switches a header of wz rendered for `platform` states 0 whatever the build
     has, the capability each names stated by its own macro instead: those the platform's port has
-    not (`absent_switches`) and those no header of wz states (`header_unstated_switches`)."""
-    return absent_switches(decl, platform) | header_unstated_switches(decl)
+    not (`absent_switches`), those no header of wz states (`header_unstated_switches`) and those
+    a session's policy turns on (`policy_held_switches`)."""
+    return absent_switches(decl, platform) | header_unstated_switches(decl) | policy_held_switches(decl)
 
 
 def pico_reference(decl: dict, enabled: set[str], triple: str | None = None) -> dict[str, int]:
@@ -3779,7 +3804,9 @@ def pico_reference(decl: dict, enabled: set[str], triple: str | None = None) -> 
     Built for the target `triple`, a switch zenoh-pico's port for that platform has not
     (`upstream_absent_on`) is off whatever the build has, so the reference is one zenoh-pico
     builds there and wz's plane over it is held apart; with no target the switches are the
-    declaration's alone, as a header of wz's own states them.
+    declaration's alone, as a header of wz's own states them. A switch a session's policy turns on
+    (`policy_held_switches`) is off, as a session that states nothing has it: the code a build
+    carries for it is held apart as the behaviour it is, as a behaviour no switch names is.
     This is the denominator a size ratio is taken against, derived and never written by hand:
     a hand-written one is how the ratios of rounds 3393 to 3395 came to rest on a build nobody
     recorded."""
@@ -3791,8 +3818,8 @@ def pico_switch_values(decl: dict, enabled: set[str], platform: str | None) -> d
     on `platform` (a declared platform's id; none for the declaration's answer alone): the
     reference's switches (`pico_reference`), and the header's (`pico_config_values`) before the
     switches no wz header states. A switch the platform's port has not (`absent_switches`) is 0
-    whatever the build has."""
-    absent = absent_switches(decl, platform)
+    whatever the build has, and so is one a session's policy turns on (`policy_held_switches`)."""
+    absent = absent_switches(decl, platform) | policy_held_switches(decl)
     out: dict[str, int] = {}
     for row in decl["switches"]:
         if row.get("original") != "zenoh-pico":
@@ -8243,6 +8270,45 @@ def cmd_selftest() -> int:
         expect(f"the size reference keeps {switch} where zenoh-pico's port has it",
                all(pico_reference(decl, built, p["triple"])[switch] == 1
                    for p in decl["platforms"] if p["id"] not in row.get("upstream_absent_on", [])))
+    # A switch whose capability a session's policy turns on (`policy_held_switches`): 0 in every
+    # header and in the size reference whatever the build carries, the capability stated by its own
+    # macro and read back, as a session that states nothing behaves. The local delivery switches lay
+    # out option structs, so they are their layout capabilities' and no policy holds them.
+    held = policy_held_switches(decl)
+    expect("the multicast declarations switch is the one a session's policy holds",
+           held == {"Z_FEATURE_MULTICAST_DECLARATIONS"})
+    expect("the local delivery switches are the locality fields' layout",
+           pico_rows_to(decl["switches"], "locality-options-sub") == ["Z_FEATURE_LOCAL_SUBSCRIBER"]
+           and pico_rows_to(decl["switches"], "locality-options-query") == ["Z_FEATURE_LOCAL_QUERYABLE"]
+           and not pico_rows_to(decl["switches"], "local-subscriber")
+           and not pico_rows_to(decl["switches"], "local-queryable"))
+    for row in decl["switches"]:
+        if row.get("original") != "zenoh-pico" or row["switch"] not in held:
+            continue
+        switch, cid = row["switch"], row["anchor"].removeprefix(PICO_DROP_IN)
+        built = closure(caps, {cid})
+        for platform in [None, *(p["id"] for p in decl["platforms"])]:
+            try:
+                header = pico_config_header(decl, built, {}, platform=platform)
+            except (OSError, ValueError) as exc:
+                expect(f"the header of {cid} renders for {platform or 'no platform'} ({exc})", False)
+                continue
+            expect(f"the header for {platform or 'no platform'} states {switch} at its policy's default "
+                   f"and {cid} by its macro",
+                   f"#define {switch} 0\n" in header
+                   and wz_feature_states(header).get(wz_feature_macro(cid)) == 1
+                   and cid in read_config(decl, header)
+                   and cid in wz_own_header_features(decl, platform)
+                   and cid not in pico_header_features(decl, platform))
+        expect(f"the size reference states {switch} as a session that states nothing has it",
+               pico_reference(decl, built)[switch] == 0
+               and all(pico_reference(decl, built, p["triple"])[switch] == 0 for p in decl["platforms"]))
+    on_by_default = {**decl, "policies": [{**p, "default": "on"} if p.get("capability") == "multicast-declarations"
+                                          else p for p in decl["policies"]]}
+    expect("a behaviour a session has by default is stated by its switch",
+           "Z_FEATURE_MULTICAST_DECLARATIONS" not in policy_held_switches(on_by_default)
+           and pico_reference(on_by_default, closure(caps, {"multicast-declarations"}))[
+               "Z_FEATURE_MULTICAST_DECLARATIONS"] == 1)
     try:
         absent_switches(decl, "no-such-platform")
         expect("a header for a platform nobody declared is refused", False)
@@ -8262,7 +8328,8 @@ def cmd_selftest() -> int:
     # same header-stated capabilities, and the build's arm switches are what it was built with.
     pico_table = manifest_features(MANIFESTS["pico"])
     header_caps = pico_header_features(decl)
-    for engine, asked in (("default", []), ("default", ["app-transport", "e2e-sender", "local-subscriber"]),
+    for engine, asked in (("default", []), ("default", ["app-transport", "e2e-sender", "locality-options-sub"]),
+                          ("coop", ["peer", "multicast-declarations", "local-queryable"]),
                           ("coop", ["query", "queryable"]), ("coop", ["peer", "multi-thread", "liveliness"])):
         label = f"{engine} {','.join(asked) or 'defaults'}"
         enabled = pico_build_features(engine, asked, pico_table)
@@ -10091,6 +10158,14 @@ Close early.
     expect("a limit read by a crate the declaration does not know is refused",
            limit_refused(below.replace('crate = "wz-host-sync"', 'crate = "wz-other"'),
                          "`crate` is 'wz-other'"))
+    beside = held.replace(none_block, 'crate = "wz-quic"\n' + none_block)
+    expect("a limit of a crate with no zenoh feature validates, read at the declared default",
+           validate_decl(read_decl_toml(beside)) == []
+           and 'limit(option_env!("WZ_LIMIT_MAX_A"), 4)'
+           in emit_rust_crate_limits({"limits": read_decl_toml(beside)["limit"]}, "wz-quic"))
+    expect("a limit of a crate with no zenoh feature that states a zenoh preset is refused",
+           limit_refused(below.replace('crate = "wz-host-sync"', 'crate = "wz-quic"'),
+                         "wz-quic has no feature a zenoh preset's build turns on"))
     expect("a limit a crate below the session core reads is a capacity, read from no snapshot",
            limit_refused(SAMPLE.replace(none_block, 'crate = "wz-host-sync"\n' + none_block),
                          "a capacity of the build, read from no snapshot"))
@@ -10101,7 +10176,7 @@ Close early.
            "reads a limit, and a build that is no zenoh preset's does not",
            all((crate, feature) in reached_features("wz-capi-c", ["os-host"])
                and (crate, feature) not in reached_features("wz-capi-c", ["default"])
-               for crate, (_, feature) in LIMIT_CRATES.items()))
+               for crate, (_, feature) in LIMIT_CRATES.items() if feature is not None))
     expect("no pico image of the size lane builds the core for a zenoh preset",
            size_lane_zenoh_limits_findings() == [])
     coop_core = workspace_dependencies("wz-capi-coop").get(SESSION_CORE)

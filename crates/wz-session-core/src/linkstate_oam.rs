@@ -120,7 +120,14 @@ pub fn build_linkstate_oam(list: &LinkstateListOwned) -> Result<Vec<u8>, CodecEr
 /// via `send_network_message` (c3d). [`build_linkstate_oam`] is the same
 /// message rendered to wire bytes (for inspection / byte-parity tests).
 pub fn build_linkstate_oam_owned(list: &LinkstateListOwned) -> Result<OamOwned, CodecError> {
-    let list_bytes = list.encode_to_vec();
+    linkstate_oam_owned_of(&list.encode_to_vec())
+}
+
+/// [`build_linkstate_oam_owned`] of a list already encoded: `list_bytes` are the list's bytes as
+/// its encode writes them, which the OAM carries as they are. A gossip table owes its lists so
+/// (`wz-router-core`'s `gossip::rows`), and a host that sends owned messages carries them in
+/// this.
+pub fn linkstate_oam_owned_of(list_bytes: &[u8]) -> Result<OamOwned, CodecError> {
     let value_len = list_bytes.len() as u64;
 
     // The qos extension (QoSType::OAM). Its header is composed from named
@@ -164,7 +171,7 @@ pub fn build_linkstate_oam_owned(list: &LinkstateListOwned) -> Result<OamOwned, 
             // the linkstate carrier is alloc-only, so a multi-node payload
             // larger than 32 bytes rides the heap copy without truncation
             // (exercised by `round_trips_multinode_payload_over_32_bytes`).
-            value: crate::codec_owned::owned_bytes(&list_bytes)?,
+            value: crate::codec_owned::owned_bytes(list_bytes)?,
         }),
     };
     Ok(oam)

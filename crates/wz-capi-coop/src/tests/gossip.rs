@@ -201,10 +201,10 @@ fn a_face_counted(seed: u64, whatami: WhatAmI, gossip: Option<GossipPolicy>) -> 
 }
 
 /// A peer that gossips takes a client's face with no more of the heap than a peer that gossips
-/// with nobody: a client's face is not gossip's (`GossipCore::takes_face_of`), so nothing of it
+/// with nobody: a client's face is not gossip's (`takes_face_of`), so nothing of it
 /// is built or held for gossip. CONTROL: the client's face comes up within the counted reads of
 /// either. Turned red by a face coming up that builds its far end's identity or the session's
-/// locators for gossip, or by a core that holds a client's face.
+/// locators for gossip, or by a table that holds a client's face.
 #[test]
 fn a_peer_that_gossips_takes_a_clients_face_with_nothing_allocated_for_gossip() {
     each_seed(|seed| {

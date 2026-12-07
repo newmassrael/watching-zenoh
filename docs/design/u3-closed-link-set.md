@@ -764,7 +764,8 @@ the Zephyr image moved with it. Tests: `an_owned_pump_steps_its_session_and_lets
 `a_link_is_owned_only_as_the_one_handle_on_its_cell` (`owned_session`),
 `an_owned_link_is_let_go_by_its_sink_and_frees_its_port` (`owned_links`),
 `an_acceptor_with_no_room_for_its_link_is_never_established_and_its_peer_is_silent`
-(wz-mcu-session-acceptor). Left: wz-session-mcu's nodes, the task form's links
+(wz-mcu-session-acceptor). Left at that point, and closed below ("The closed-set step closed"):
+wz-session-mcu's nodes, the task form's links
 (`TransportState::place_link`, its `CoopPlace::Cell` arm) and wz-capi-coop's admission tests;
 `CoopPlace::Cell` goes once the last of them is closed.
 

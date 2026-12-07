@@ -56,10 +56,13 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("unstable-api", &["core", "pico"]),
     ("connectivity", &["core", "pico"]),
     ("link-event-cause", &["core", "pico"]),
+    ("log-sink", &["core", "pico"]),
     ("link-facts", &["core", "pico"]),
     ("admin-space", &["core", "pico"]),
     ("local-subscriber", &["core", "pico", "c"]),
     ("local-queryable", &["core", "pico", "c"]),
+    ("locality-options-sub", &["core", "pico"]),
+    ("locality-options-query", &["core", "pico"]),
     ("multi-thread", &["core", "pico"]),
     ("session-step", &["core", "pico"]),
     ("config-drive", &["core", "pico"]),
@@ -432,6 +435,8 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     ),
     ("EVENT_RING_SLOTS", "WZ_LIMIT_EVENT_RING_SLOTS", 64),
     ("EVENT_RECORD_ARGS", "WZ_LIMIT_EVENT_RECORD_ARGS", 4),
+    ("LOG_RECORDS_HELD", "WZ_LIMIT_LOG_RECORDS_HELD", 32),
+    ("LOG_MESSAGE_BYTES", "WZ_LIMIT_LOG_MESSAGE_BYTES", 256),
     ("CLOCK_SOURCES", "WZ_LIMIT_CLOCK_SOURCES", 1),
     ("E2E_SENDER_SLOTS", "WZ_LIMIT_E2E_SENDER_SLOTS", 8),
     ("REPLAY_DEPTH_MAX", "WZ_LIMIT_REPLAY_DEPTH_MAX", 32),
@@ -514,6 +519,18 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "PICO_KEEPALIVES_PER_LEASE",
         "WZ_LIMIT_PICO_KEEPALIVES_PER_LEASE",
         3,
+    ),
+    ("QUIC_SENT_ROWS", "WZ_LIMIT_QUIC_SENT_ROWS", 16),
+    ("QUIC_RANGE_ROWS", "WZ_LIMIT_QUIC_RANGE_ROWS", 4),
+    (
+        "QUIC_SEND_RING_BYTES",
+        "WZ_LIMIT_QUIC_SEND_RING_BYTES",
+        2920,
+    ),
+    (
+        "QUIC_RECEIVE_RING_BYTES",
+        "WZ_LIMIT_QUIC_RECEIVE_RING_BYTES",
+        3072,
     ),
 ];
 
@@ -861,8 +878,20 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "concurrent-reads",
+        "WZ_POLICY_CONCURRENT_READS",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "query-replies-with-final",
         "WZ_POLICY_QUERY_REPLIES_WITH_FINAL",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "reassembly-router",
+        "WZ_POLICY_REASSEMBLY_ROUTER",
         &["off", "on"],
         "off",
     ),
@@ -893,6 +922,18 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
     (
         "outbound-key-canon",
         "WZ_POLICY_OUTBOUND_KEY_CANON",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "tls-material-at-link",
+        "WZ_POLICY_TLS_MATERIAL_AT_LINK",
+        &["off", "on"],
+        "off",
+    ),
+    (
+        "tls-empty-roots-refused",
+        "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED",
         &["off", "on"],
         "off",
     ),
@@ -932,10 +973,12 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_INTEREST_ANSWER", "interest-answer"),
     ("WZ_POLICY_LISTEN_IN_BACKGROUND", "listen-in-background"),
     ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "accept-pending-close"),
+    ("WZ_POLICY_CONCURRENT_READS", "concurrent-reads"),
     (
         "WZ_POLICY_QUERY_REPLIES_WITH_FINAL",
         "query-replies-with-final",
     ),
+    ("WZ_POLICY_REASSEMBLY_ROUTER", "reassembly-router"),
     ("WZ_POLICY_MULTICAST_SEND_HOLD", "multicast-send-hold"),
     ("WZ_POLICY_LINK_ADMISSION", "link-admission"),
     ("WZ_POLICY_HANDSHAKE_REGIONS", "handshake-regions"),
@@ -971,6 +1014,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh", "on"),
     ("WZ_POLICY_LINK_ADMISSION", "zenoh-c", "on"),
     ("WZ_POLICY_LINK_ADMISSION", "zenoh", "on"),
+    ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh", "on"),
+    ("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED", "zenoh-pico", "on"),
     ("WZ_POLICY_DECLARE_QOS_EXT", "zenoh-pico", "implied"),
 ];
 

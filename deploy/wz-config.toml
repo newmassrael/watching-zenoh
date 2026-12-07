@@ -1432,6 +1432,23 @@ abis = ["core", "pico"]
 implies = ["connectivity"]
 help = "A link events listener whose events tell why a link left, kind and number (zext_declare_link_events_listener, zext_link_event_*, wz-own doors)."
 
+# The library's own log handed to the program: the records the library writes about itself (a link
+# that ended and why, an endpoint that came to no link), each formatted where it is written into a
+# ring of the process and handed to the sink the program set where no thread holds a lock of the
+# library. Off by default: zenoh-pico chooses its log level when it is built and prints to its
+# output, and has no door for a program to take the records. wz's own doors, part of the unstable
+# surface. The ring's size is `LOG_RECORDS_HELD` records of `LOG_MESSAGE_BYTES`; the tokio engine
+# carries the name alone (docs/design/tokio-engine-exit.md, 3.8).
+[[capability]]
+id = "log-sink"
+kconfig = "WZ_CAP_LOG_SINK"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["unstable-api"]
+help = "Hand the library's own log to a sink the program sets, at a level it sets, with no heap (zext_log_set_callback, zext_log_set_level, wz-own doors)."
+
 # wz's facts of each link of a session: which end opened it (dialled, accepted, a group's member),
 # whether both ends told each other their declarations, and the frames the session handed it that it
 # did not write, for one link a program was handed and counted over the session's links. Off by default: zenoh-pico's link has no room for either. The
@@ -1468,9 +1485,12 @@ help = "pico's admin space: zp_start_admin_space, zp_stop_admin_space and the @/
 # destination admitting both by default (`zenoh/src/api/sample.rs` @
 # `/// Request / serve data to both local and remote entities`), and zenoh-c's session is zenoh's.
 # zenoh-pico's switches (`Z_FEATURE_LOCAL_SUBSCRIBER`, `Z_FEATURE_LOCAL_QUERYABLE`) are off
-# upstream, and on they give its option structs `allowed_origin` and `allowed_destination`, so
-# the pico ABI's layouts differ from its default arm's and that ABI leaves them off unless named.
-# Either engine runs the delivery only where the session's policy of the same name is on.
+# upstream, and on they give its option structs `allowed_origin` and `allowed_destination`: that
+# layout is a capability of its own (`locality-options-sub`, `locality-options-query`), which
+# the pico ABI leaves off unless named, so a build carries the delivery with upstream's default
+# layout. Either engine runs the delivery only where the session's policy of the same name is on;
+# an entity of a build without the option fields takes every locality (`Z_LOCALITY_ANY`, what
+# `z_locality_default()` gives), so that policy alone decides whether its own traffic reaches it.
 [[capability]]
 id = "local-subscriber"
 kconfig = "WZ_CAP_LOCAL_SUBSCRIBER"
@@ -1492,6 +1512,36 @@ abis = ["core", "pico", "c"]
 default_off_abis = ["pico"]
 implies = []
 help = "Session-local queryables: a session's own get reaches its own queryables, as zenoh's does and zenoh-pico's with its local queryable switch."
+
+# The option fields zenoh-pico's local subscriber switch adds (`Z_FEATURE_LOCAL_SUBSCRIBER`):
+# `allowed_origin` on a subscriber's options and `allowed_destination` on a publisher's, a put's
+# and a delete's (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @
+# `#if Z_FEATURE_LOCAL_SUBSCRIBER == 1`), so each entity states its own locality. A layout switch:
+# the structs a program allocates grow, so a build with it is an arm of its own. The delivery the
+# fields filter is `local-subscriber`'s, which a program that states a locality needs.
+[[capability]]
+id = "locality-options-sub"
+kconfig = "WZ_CAP_LOCALITY_OPTIONS_SUB"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+default = "off"
+implies = ["local-subscriber"]
+help = "The locality fields of pico's subscriber, publisher, put and delete options, as its local subscriber switch lays them out."
+
+# The option fields zenoh-pico's local queryable switch adds (`Z_FEATURE_LOCAL_QUERYABLE`):
+# `allowed_origin` on a queryable's options and `allowed_destination` on a get's and a querier's
+# (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @ `#if Z_FEATURE_LOCAL_QUERYABLE == 1`). A
+# layout switch, as `locality-options-sub` is; the delivery is `local-queryable`'s.
+[[capability]]
+id = "locality-options-query"
+kconfig = "WZ_CAP_LOCALITY_OPTIONS_QUERY"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+default = "off"
+implies = ["local-queryable"]
+help = "The locality fields of pico's queryable, get and querier options, as its local queryable switch lays them out."
 
 # pico's header arm for its tasks. On, the C ABI is the one pico's multi-threaded headers declare:
 # the read and lease task doors, the host mutex, condvar and task, and the channel collections
@@ -2746,14 +2796,15 @@ default = "off"
 # session and reads its transport's buffer under no lock
 # (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `z_result_t _zp_unicast_read(`), so a
 # program's read beside the task is the program's to order. It changes what a read beside another
-# answers and is off in that preset all the same, the preset's contract being zenoh-pico's. A behaviour of the cooperative engine (wz-capi-coop's feature of the
-# same name), decided at a read's start and never on a message. The tokio engine's runtime reads its
-# links on tasks of its own whatever is named.
+# answers and is off in that preset all the same, the preset's contract being zenoh-pico's. A
+# behaviour of the cooperative engine (wz-capi-coop's feature of the same name), decided at a read's
+# start and never on a message, which a session turns on with its policy of the same name. The tokio
+# engine's runtime reads its links on tasks of its own whatever is named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = ["multi-thread"]
-help = "Reads of one session from several threads at once, each leading in turn: the read that leads waits on every face no other read is reading, claims the faces with input, and reads them after the next read has taken the lead, so faces are read in parallel, each by one thread at a time (wz-own). Off, as zenoh-pico runs one read task a session, the session has one reader, the read task for its whole run or one program read at a time, and a read beside it reads nothing and answers at once."
+help = "Reads of one session from several threads at once, each leading in turn: the read that leads waits on every face no other read is reading, claims the faces with input, and reads them after the next read has taken the lead, so faces are read in parallel, each by one thread at a time, for a session whose policy of the same name is on (wz-own). Off, or with the policy off, as zenoh-pico runs one read task a session, the session has one reader, the read task for its whole run or one program read at a time, and a read beside it reads nothing and answers at once."
 
 [[capability]]
 id = "reassembly-router"
@@ -2762,16 +2813,17 @@ default = "off"
 # Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico rejoins a peer's
 # fragmented messages in one buffer for each reliability, allocated at a message's first fragment
 # (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
-# `static z_result_t _z_unicast_handle_fragment_inner(`), with no quota, no deadline and no wait for
-# a buffer, and drops the peer whose buffer it cannot allocate. The Router is a stronger guarantee
-# than that and is off in that preset, the preset's contract being zenoh-pico's
-# (docs/design/d1-10-pico-face-reassembly.md). A behaviour of the cooperative engine (wz-capi-coop's
-# feature of the same name). The tokio engine's runtime keeps its Router whatever is named.
+# `static z_result_t _z_unicast_handle_fragment_inner(`), with no quota, no deadline and no wait
+# for a buffer, and drops the peer whose buffer it cannot allocate. The Router is a stronger
+# guarantee than that and is off in that preset, the preset's contract being zenoh-pico's
+# (docs/design/d1-10-pico-face-reassembly.md). A behaviour of the cooperative engine
+# (wz-capi-coop's feature of the same name), chosen at a session's open, which a session turns on
+# with its policy of the same name. The tokio engine's runtime keeps its Router whatever is named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "A link's fragmented messages rejoin in its face's reassembly Router: the session's pool of chain buffers shared by its faces, a quota of chains a face, a deadline a chain, and a reliable first fragment that finds no buffer free left unread on its link until one is given back (wz-own). Off, as zenoh-pico, a link rejoins its messages in one buffer for each reliability, claimed of the session's chain buffers at a message's first fragment, with no quota and no deadline, and a first fragment that finds none free closes the session."
+help = "A link's fragmented messages rejoin in its face's reassembly Router: the session's pool of chain buffers shared by its faces, a quota of chains a face, a deadline a chain, and a reliable first fragment that finds no buffer free left unread on its link until one is given back, for a session whose policy of the same name is on (wz-own). Off, or with the policy off, as zenoh-pico, a link rejoins its messages in one buffer for each reliability, claimed of the session's chain buffers at a message's first fragment, with no quota and no deadline, and a first fragment that finds none free closes the session."
 
 [[capability]]
 id = "handshake-regions"
@@ -3112,8 +3164,8 @@ note = "set on every TCP-backed link, as zenoh does; turning it off would be a p
 original = "zenoh-pico"
 switch = "Z_FEATURE_LOCAL_SUBSCRIBER"
 class = "maps"
-anchor = "wz-capi-pico/local-subscriber"
-note = "a session's own put reaches its own subscribers inside the call; allowed_origin and allowed_destination in the option structs; the write filter and matching count them"
+anchor = "wz-capi-pico/locality-options-sub"
+note = "allowed_origin and allowed_destination in the subscriber, publisher, put and delete options; the delivery they filter is local-subscriber's, under its policy"
 
 [[upstream_switch]]
 original = "zenoh-pico"
@@ -3180,8 +3232,8 @@ note = "on a group: keyexpr declarations, the open-time and write-filter interes
 original = "zenoh-pico"
 switch = "Z_FEATURE_LOCAL_QUERYABLE"
 class = "maps"
-anchor = "wz-capi-pico/local-queryable"
-note = "a session's own get reaches its own queryables, and their replies it, inside the calls; allowed_origin and allowed_destination in the option structs"
+anchor = "wz-capi-pico/locality-options-query"
+note = "allowed_origin and allowed_destination in the queryable, get and querier options; the delivery they filter is local-queryable's, under its policy"
 
 [[upstream_switch]]
 original = "zenoh-pico"
@@ -5490,7 +5542,7 @@ share to rejoin fragmented messages in when its engine lends them from the
 session's memory at open: one pool for the session, whatever its faces. A
 chain holds one from its first fragment until it ends, and the message it
 rejoined keeps it until its records are handed out. With the reassembly
-Router (capability reassembly-router), a reliable first fragment that
+Router (policy reassembly-router), a reliable first fragment that
 finds none free is left unread on its link until a buffer is given back; a
 best-effort one is refused and counted, and its message is dropped; the
 link stays up either way. Without it, as zenoh-pico, which ends the link
@@ -6044,6 +6096,50 @@ first of them. At most 255.
 [limit.upstream]
 zenoh = "none"
 reason = "No key of upstream's configuration states it: the event ring is a wz capability."
+
+[[limit]]
+id = "LOG_RECORDS_HELD"
+kconfig = "WZ_LIMIT_LOG_RECORDS_HELD"
+kind = "parameter"
+range = [1, 65535]
+default = 32
+storage = "capacity"
+scope = "runtime"
+binding_heap = "build"
+binding_fixed = "none"
+wire = "none"
+help = '''
+How many records of the library's log the process holds between the points
+they are handed to the program's sink (log-sink). A record is formatted where
+it is written, into a place of its own of LOG_MESSAGE_BYTES, so this times
+that is the ring's memory. A record written while every place holds one is
+dropped and counted, and the next delivery tells how many first.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: the library's log handed to the program is a wz capability."
+
+[[limit]]
+id = "LOG_MESSAGE_BYTES"
+kconfig = "WZ_LIMIT_LOG_MESSAGE_BYTES"
+kind = "parameter"
+range = [16, 4096]
+default = 256
+storage = "capacity"
+scope = "runtime"
+binding_heap = "build"
+binding_fixed = "none"
+wire = "none"
+help = '''
+The most bytes of one message of the library's log (log-sink), before the
+NUL that ends it. A longer message is cut at the last whole character that
+fits and handed on marked truncated.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: the library's log handed to the program is a wz capability."
 
 [[limit]]
 id = "CLOCK_SOURCES"
@@ -6665,6 +6761,116 @@ The lease is the smaller of the two the peers advertised.
 [limit.upstream]
 zenoh = "transport/link/tx/keep_alive"
 cite = ["`commons/zenoh-config/src/lib.rs` @ `/// Number of keep-alive messages in a link lease duration (default: 4)`", "`io/zenoh-transport/src/unicast/manager.rs` @ `self = self.keep_alive(*config.transport().link().tx().keep_alive());`"]
+
+# The capacities of a QUIC connection of fixed memory (`wz-quic`, docs/design/slot-quic.md,
+# section 4): each a constant of the image that sizes a table of every connection, read by that
+# crate alone, which only a build with a `quic` feature links. The heap profile's `quic/` link is
+# quinn's, whose tables grow on the heap, so none of them binds it.
+[[limit]]
+id = "QUIC_SENT_ROWS"
+kconfig = "WZ_LIMIT_QUIC_SENT_ROWS"
+kind = "parameter"
+range = [1, 65535]
+default = 16
+storage = "capacity"
+scope = "link"
+binding_heap = "none"
+binding_fixed = "build"
+# `wire` is timing: with every row held the connection sends nothing a peer must acknowledge until
+# a row is acknowledged or lost, so the same bytes leave later.
+wire = "timing"
+crate = "wz-quic"
+help = '''
+How many packets a QUIC connection of a fixed-memory build has in flight at
+once that its peer must acknowledge: the rows of its table of what it sent,
+20 bytes each. With packets of 1,200 bytes it bounds the congestion window to
+this many packets. When every row is held the connection sends nothing more a
+peer must acknowledge until one is acknowledged or declared lost. At least 1.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: zenoh's quic/ link is quinn's, which keeps what it sent in a map on the heap that grows with the congestion window."
+
+[[limit]]
+id = "QUIC_RANGE_ROWS"
+kconfig = "WZ_LIMIT_QUIC_RANGE_ROWS"
+kind = "parameter"
+range = [1, 255]
+default = 4
+storage = "capacity"
+scope = "link"
+binding_heap = "none"
+binding_fixed = "build"
+# `wire` is timing: a packet the rows cannot note is dropped unacknowledged and sent again by the
+# peer, so the same bytes arrive later.
+wire = "timing"
+crate = "wz-quic"
+help = '''
+How many gaps a QUIC connection of a fixed-memory build keeps in what it has
+received, for each of the packet numbers, its stream and a CRYPTO stream: the
+rows of each table of received ranges, 8 bytes each. A packet whose bytes would
+need one more row is dropped whole and not acknowledged, which a receiver may
+always do; the peer sends it again. At least 1.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: zenoh's quic/ link is quinn's, which keeps the ranges it received in sets on the heap."
+
+[[limit]]
+id = "QUIC_SEND_RING_BYTES"
+kconfig = "WZ_LIMIT_QUIC_SEND_RING_BYTES"
+kind = "parameter"
+range = [1200, 4294967295]
+default = 2920
+storage = "capacity"
+scope = "link"
+binding_heap = "none"
+binding_fixed = "build"
+# `wire` is timing: a write past the ring's room is owed, and leaves once the peer acknowledges
+# what is ahead of it.
+wire = "timing"
+crate = "wz-quic"
+help = '''
+The bytes of its stream a QUIC connection of a fixed-memory build holds once
+written and not yet acknowledged: its send buffer, as a TCP connection's is. A
+write takes what the ring and the window have room for and leaves the rest
+owed. The default is the send buffer of the slot profile's tcp/ link over lwIP
+(TCP_SND_BUF, two segments of 1,460 bytes), which holds one batch of 1,472 bytes
+and a packet. At least one packet of 1,200 bytes.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: zenoh's quic/ link is quinn's, whose send buffer is quinn's own send window, held on the heap."
+
+[[limit]]
+id = "QUIC_RECEIVE_RING_BYTES"
+kconfig = "WZ_LIMIT_QUIC_RECEIVE_RING_BYTES"
+kind = "parameter"
+range = [1200, 4294967295]
+default = 3072
+storage = "capacity"
+scope = "link"
+binding_heap = "none"
+binding_fixed = "build"
+# `wire` is visible: the connection states it to its peer as its stream's flow-control window, in
+# a transport parameter the peer reads without having agreed to it.
+wire = "visible"
+crate = "wz-quic"
+help = '''
+The bytes of its stream a QUIC connection of a fixed-memory build holds once
+received and not yet read by its link, which is the window it states to its
+peer: no peer may send past it. The default is the receive ring of the slot
+profile's tcp/ link over lwIP (3,072 bytes, at least lwIP's window of two
+segments of 1,460 bytes). At least one packet of 1,200 bytes, so a packet is
+never dropped for want of room the window allowed.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration states it: zenoh's quic/ link is quinn's, whose stream window is quinn's own receive window, held on the heap."
 
 # A policy is behaviour upstream does not have; it is declared with what upstream does and
 # defaults to that, so a build that states nothing is the original's (a policy is never on in an
@@ -8118,6 +8324,29 @@ zenoh = "on"
 zenoh-c = "on"
 
 [[policy]]
+id = "concurrent-reads"
+kind = "bool"
+kconfig = "WZ_POLICY_CONCURRENT_READS"
+default = "off"
+capability = "concurrent-reads"
+upstream = "zenoh-pico runs one read task a session and reads its transport's buffer under no lock (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `z_result_t _zp_unicast_read(`), so a program's read beside the task is the program's to order."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+wire = "timing"
+since = 2
+help = '''
+Whether reads of the session from several threads lead and follow each other. Off,
+as zenoh-pico runs one read task a session, the session has one reader: the read
+task, its threads all, for its whole run, or one read of the program's at a time;
+a read of the program's beside it reads nothing and answers at once, and the read
+task begins its run once a read of the program's under way has returned. On, each
+read waits for the reader's seat, leads a pass, claims the faces with input and
+reads them while the next read leads, so faces are read in parallel, each by one
+thread at a time. A build without the concurrent-reads capability has only off.
+'''
+
+[[policy]]
 id = "query-replies-with-final"
 kind = "bool"
 kconfig = "WZ_POLICY_QUERY_REPLIES_WITH_FINAL"
@@ -8135,6 +8364,32 @@ Off, as zenoh-pico, each reply leaves as its callback makes it and the Final
 after the callbacks, possibly in a later frame. On, the replies wait in the
 face's open frame and leave with the Final in one send. A build without the
 query-replies-with-final capability has only off.
+'''
+
+[[policy]]
+id = "reassembly-router"
+kind = "bool"
+kconfig = "WZ_POLICY_REASSEMBLY_ROUTER"
+default = "off"
+capability = "reassembly-router"
+upstream = "zenoh-pico rejoins a peer's fragmented messages in one buffer for each reliability, allocated at a message's first fragment, with no quota, no deadline and no wait for a buffer, and drops the peer whose buffer it cannot allocate (`vendor/zenoh-pico/src/transport/unicast/rx.c` @ `static z_result_t _z_unicast_handle_fragment_inner(`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is visible: off, a first fragment that finds no buffer free closes the session, which its
+# peer is told; on, the fragment is left unread on its link and the session stays.
+wire = "visible"
+since = 2
+help = '''
+Where a session's links rejoin their fragmented messages. Off, as zenoh-pico,
+each link rejoins its messages in one buffer for each reliability, claimed of
+the session's chain buffers at a message's first fragment, with no quota and no
+deadline, and a first fragment that finds none free closes the session; a
+group's members rejoin theirs in buffers of their own in the group's row. On,
+each face's reassembly Router rejoins them: the session's chain buffers shared
+by its faces, a quota of chains a face, a deadline a chain, and a reliable first
+fragment that finds no buffer free left unread on its link until one is given
+back. A build without the reassembly-router capability has only off.
 '''
 
 
@@ -8255,6 +8510,65 @@ is declared. A build without the outbound-key-canon capability has only off.
 '''
 
 [[policy]]
+id = "tls-material-at-link"
+kind = "bool"
+kconfig = "WZ_POLICY_TLS_MATERIAL_AT_LINK"
+# Off is the behaviour the zenoh-c and zenoh-pico ABIs were made with, which no original has: each
+# reads a link's certificate files as it makes the link. Turning it on for those ABIs changes what
+# their open answers, which waits on the owner's approval; the zenoh preset turns it on below.
+default = "off"
+upstream = "zenoh reads a TLS link's files as it makes the link: a listener's as it is added, failing the open where the listener must be added (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @ `let tls_server_config = TlsServerConfig::new(&epconf)`), a dial's as it dials, failing that dial alone (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @ `let client_config = TlsClientConfig::new(&epconf)`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is none: it decides when the open reads the files and what it answers, not the bytes sent.
+wire = "none"
+since = 2
+help = '''
+When the certificate files of the tls/ and quic/ links are read. Off, the open
+reads every file the config names, and a file it cannot read fails the open,
+whichever link would have used it. On, as zenoh, a file is read where its link
+is made: a listener's files fail the open where the listener is required to be
+added, in zenoh's words, and a dial's files fail that dial alone, so a peer
+whose roots cannot be read opens and its tls/ dials are refused. A file that is
+read and holds what no channel can be made of fails the open either way.
+'''
+
+[policy.original_default]
+# zenoh reads a TLS link's files as it makes the link
+# (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `.map_err(|e| zerror!("Invalid TLS private key file: {}", e))?)`).
+zenoh = "on"
+
+[[policy]]
+id = "tls-empty-roots-refused"
+kind = "bool"
+kconfig = "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED"
+# Off is zenoh's, and zenoh-c's, whose TLS link is zenoh's; zenoh-pico's own refuses, below.
+default = "off"
+upstream = "zenoh's dial verifies a server against the public authorities and the certificates its roots hold, so roots that hold none leave it the public authorities alone (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is none: it decides what a dial verifies a server against, not the bytes sent.
+wire = "none"
+since = 2
+help = '''
+Whether a dial refuses roots that hold no certificate: a root_ca_certificate
+file, or its base64 form, with no PEM certificate in it. Off, as zenoh, such a
+dial verifies the server against the public authorities alone, as one whose
+config names no roots does. On, as zenoh-pico, each such dial is refused: roots
+named and none got are taken for a mistake. A listener under mutual TLS refuses
+such roots either way, as it has nothing to verify a client by.
+'''
+
+[policy.original_default]
+# zenoh-pico reads the roots with Mbed TLS, which makes nothing of a file that holds no
+# certificate and fails the link
+# (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+# `int ret = mbedtls_x509_crt_parse_file(&ctx->_ca_cert, ca_cert_str);`).
+zenoh-pico = "on"
+
+[[policy]]
 id = "declare-qos-ext"
 kind = "choice"
 kconfig = "WZ_POLICY_DECLARE_QOS_EXT"
@@ -8361,12 +8675,16 @@ interest-future = "off"
 interest-answer = "off"
 listen-in-background = "off"
 accept-pending-close = "off"
+concurrent-reads = "off"
 query-replies-with-final = "off"
 multicast-send-hold = "off"
+reassembly-router = "off"
 link-admission = "off"
 handshake-regions = "off"
 ext-body-rules = "off"
 outbound-key-canon = "off"
+tls-material-at-link = "off"
+tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 
 # `fixed-keys` is `standard` but for the seven values a deployment whose nodes share fixed key ids
@@ -8439,12 +8757,16 @@ interest-future = "off"
 interest-answer = "off"
 listen-in-background = "off"
 accept-pending-close = "off"
+concurrent-reads = "off"
 query-replies-with-final = "off"
 multicast-send-hold = "off"
+reassembly-router = "off"
 link-admission = "off"
 handshake-regions = "off"
 ext-body-rules = "off"
 outbound-key-canon = "off"
+tls-material-at-link = "off"
+tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 
 # `extended` is `standard` but for every behaviour a capability carries, each on, so a document turns
@@ -8514,12 +8836,16 @@ interest-future = "on"
 interest-answer = "on"
 listen-in-background = "on"
 accept-pending-close = "on"
+concurrent-reads = "on"
 query-replies-with-final = "on"
 multicast-send-hold = "on"
+reassembly-router = "on"
 link-admission = "on"
 handshake-regions = "on"
 ext-body-rules = "on"
 outbound-key-canon = "on"
+tls-material-at-link = "off"
+tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────

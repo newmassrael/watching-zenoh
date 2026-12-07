@@ -351,3 +351,21 @@ red.)
   admission (`ExtCarrier::Scouting(S_MID_HELLO)`, which refuses an unknown mandatory entry as
   zenoh-pico's `_z_msg_ext_skip_non_mandatories` does), but that changes what the window
   accepts and is not taken here to buy bytes.
+- **C14.** A written chain is staged in place: `lent_layout::EntrySlots` stores each entry a
+  writer presents once, in wire order, in an array of the chain's longest length, and its slice is
+  the codec's list. It replaces `filled` (an array of the optional entries moved through a zip
+  into the slots) and, for the get's Query chain, the three clones of the first entry the slots
+  were made of; the slots of that chain hold a unit entry under the identity 0
+  (`lent_request::unused_entry`). The reply no longer sets each entry's chain bit
+  (`link_chain`): every chain writer of the codec sets it from the entry's place. Bodies it
+  shrinks, by the explain of `8e0b3c7fac`: `RequestWriter::write_layout` 7,664 B (1,443 of
+  them `lent_layout` lines, the zip over the Query's entries, and 2,650 `lent_request` lines),
+  `ResponseWriter::with_envelope` 1,424 and `write_layout` 1,219, `lay_push` 1,626; est.
+  -1,500 to -3,000 B in the API twin, the reading main's. No byte on the wire changes. Tests:
+  `lent_layout::tests::a_chain_holds_the_entries_presented_in_order` (new; red if `push`
+  stores an absent entry or one past the last slot, or `as_slice` reaches past the entries
+  stored), `a_chain_is_empty_until_an_entry_is_stored` (new),
+  `lent_request::tests::an_unused_slot_of_the_query_chain_is_a_unit_under_no_arms_identity`
+  (new; red if `unused_entry` names the value's identity or a body its encoding does not name),
+  and every `lent_request`, `lent_response` and `lent_push` writer-against-builder test, which
+  hold the chain bits the codec now writes alone.

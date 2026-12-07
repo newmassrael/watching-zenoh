@@ -545,6 +545,12 @@ impl DatagramSocket for WindowsUdpSocket {
     wz_runtime_coop::with_heap_link_seams! {
         type Waits = super::WindowsWaits;
 
+        // Each socket keeps the cell its standing operation is posted from; a session that lent
+        // its tables keeps those of its links as it opens, so a link made after takes no heap.
+        fn reserve_links(links: usize) -> wz_runtime_coop::udp_link::LinkReserve {
+            super::posted::reserve(links)
+        }
+
         // The socket itself, whose receive completes on the session's port.
         fn input_wait(&self) -> Option<wz_runtime_coop::session_drive::WaitOn> {
             Some(wz_runtime_coop::session_drive::WaitOn::Socket(self.socket))

@@ -1234,6 +1234,30 @@ pub const EVENT_RECORD_ARGS: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
+/// Where [`super::LOG_RECORDS_HELD`] is bound.
+pub const LOG_RECORDS_HELD: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((1, 65535)),
+    storage: Storage::Capacity,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: None,
+    wire: Wire::None,
+};
+
+/// Where [`super::LOG_MESSAGE_BYTES`] is bound.
+pub const LOG_MESSAGE_BYTES: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((16, 4096)),
+    storage: Storage::Capacity,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: None,
+    wire: Wire::None,
+};
+
 /// Where [`super::CLOCK_SOURCES`] is bound.
 pub const CLOCK_SOURCES: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,
@@ -1508,4 +1532,52 @@ pub const PICO_KEEPALIVES_PER_LEASE: LimitBinding = LimitBinding {
     binding_heap: Some(Binding::Open),
     binding_fixed: None,
     wire: Wire::Timing,
+};
+
+/// Where [`super::QUIC_SENT_ROWS`] is bound.
+pub const QUIC_SENT_ROWS: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((1, 65535)),
+    storage: Storage::Capacity,
+    scope: &[Scope::Link],
+    binding_heap: None,
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::Timing,
+};
+
+/// Where [`super::QUIC_RANGE_ROWS`] is bound.
+pub const QUIC_RANGE_ROWS: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((1, 255)),
+    storage: Storage::Capacity,
+    scope: &[Scope::Link],
+    binding_heap: None,
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::Timing,
+};
+
+/// Where [`super::QUIC_SEND_RING_BYTES`] is bound.
+pub const QUIC_SEND_RING_BYTES: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((1200, 4294967295)),
+    storage: Storage::Capacity,
+    scope: &[Scope::Link],
+    binding_heap: None,
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::Timing,
+};
+
+/// Where [`super::QUIC_RECEIVE_RING_BYTES`] is bound.
+pub const QUIC_RECEIVE_RING_BYTES: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((1200, 4294967295)),
+    storage: Storage::Capacity,
+    scope: &[Scope::Link],
+    binding_heap: None,
+    binding_fixed: Some(Binding::Build),
+    wire: Wire::Visible,
 };

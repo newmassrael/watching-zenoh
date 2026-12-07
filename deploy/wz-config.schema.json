@@ -695,6 +695,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "timing"
             },
+            "concurrent-reads": {
+              "description": "Whether reads of the session from several threads lead and follow each other.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
+            },
             "query-replies-with-final": {
               "description": "Whether the replies a queryable's callbacks make leave with the query's Final.",
               "enum": [
@@ -706,6 +718,18 @@
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "timing"
+            },
+            "reassembly-router": {
+              "description": "Where a session's links rejoin their fragmented messages.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
             },
             "multicast-send-hold": {
               "description": "What a group's send does when its socket has no room for a datagram.",
@@ -766,6 +790,30 @@
               "x-zext-binding": "open",
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
+            },
+            "tls-material-at-link": {
+              "description": "When the certificate files of the tls/ and quic/ links are read.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
+            "tls-empty-roots-refused": {
+              "description": "Whether a dial refuses roots that hold no certificate: a root_ca_certificate file, or its base64 form, with no PEM certificate in it.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
             },
             "declare-qos-ext": {
               "description": "How a session's Declares state their QoS.",

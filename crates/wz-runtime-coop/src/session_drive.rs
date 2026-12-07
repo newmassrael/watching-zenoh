@@ -570,6 +570,16 @@ pub trait ReadySet: Send + Sync {
     /// found is taken and answers no key; a wait that failed answers none, and the owner's step
     /// reads each of its links as after a bound.
     fn wait(&self, keys: &mut [usize], timeout_ms: u32) -> usize;
+
+    /// The set itself as a handle the host's readiness waits on, by the stack's number for it
+    /// (an `epoll` or a `kqueue` descriptor): ready while a link it holds is ready or its wake
+    /// was made, so a driver of an executor waits on it in the owner's place and the owner's next
+    /// [`Self::wait`], bounded at nothing, takes what it found. `None` for a set no readiness of
+    /// the host names, whose owner is looked at again after a millisecond; the provided form has
+    /// none.
+    fn handle(&self) -> Option<usize> {
+        None
+    }
 }
 
 /// The waits of a stack whose links name nothing to wait on: each of them waits in its own loop,
@@ -3522,6 +3532,20 @@ where
         self,
         place: &mut MaybeUninit<wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S>>,
     ) -> &mut wz_session_core::face_rejoin::FaceRejoin<SLOTS, CAP, S> {
+        place.write(self)
+    }
+}
+
+/// A stage its session chose at its open (`wz_session_core::unicast_rx::ChosenStage`) is its own
+/// maker, as each stage it may hold is: the pump holds it as the receive's stage.
+#[cfg(all(feature = "reassembly", not(feature = "session-slot")))]
+impl<R, O> MakeRouter<wz_session_core::unicast_rx::ChosenStage<R, O>>
+    for wz_session_core::unicast_rx::ChosenStage<R, O>
+{
+    fn make_in(
+        self,
+        place: &mut MaybeUninit<wz_session_core::unicast_rx::ChosenStage<R, O>>,
+    ) -> &mut wz_session_core::unicast_rx::ChosenStage<R, O> {
         place.write(self)
     }
 }
