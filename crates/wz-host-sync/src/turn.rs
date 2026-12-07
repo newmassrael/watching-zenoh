@@ -5,21 +5,30 @@
 //! ([`crate::RawMutex`]), with a list of records other threads leave for whoever holds it
 //! (`docs/design/o1-one-owner.md` 11).
 //!
-//! An operation handed to [`Turn::run`] or [`Turn::try_run`] runs on the thread that called it.
-//! A [`Record`] posted to a turn ([`Turn::post`]) runs on the poster's thread when the turn is
-//! free, and otherwise on the thread that holds the turn, as that thread lets it go: a post never
-//! waits. Every take runs the records already posted before its own operation, so the records of
-//! a turn run in the order they were posted, and before any operation that takes the turn after
-//! them.
+//! A hold of the turn ([`Turn::hold`], [`Turn::try_hold`]) reaches the value on the thread that
+//! took it until it drops; [`Turn::run`] and [`Turn::try_run`] are an operation under one hold. A
+//! [`Record`] posted to a turn ([`Turn::post`]) runs on the poster's thread when the turn is free,
+//! and otherwise on the thread that holds the turn, as that thread lets it go: a post never waits.
+//! Every take runs the records already posted before the holder reaches the value, so the records
+//! of a turn run in the order they were posted, and before any hold taken after them.
+//!
+//! A holder waits for a change of the value on a [`Condition`] ([`Hold::wait_while`]), the
+//! monitor's wait in Mesa's form: the turn is let go for the wait and taken again after it, and
+//! the condition is read again each time, so the thread that changed the value notifies with the
+//! turn held or after letting it go.
+//!
+//! The value says what a hold does at its edges ([`Owned`]): what it marks as each take begins and
+//! what it publishes before each release, records' runs included.
 //!
 //! A record lies in its poster's frame, pinned, and borrows what its operation needs from there;
 //! its drop waits for its run, so the frame cannot leave while the record is in the list. Nothing
 //! is allocated.
 
 use core::cell::{Cell, UnsafeCell};
-use core::marker::PhantomPinned;
+use core::marker::{PhantomData, PhantomPinned};
+use core::ops::{Deref, DerefMut};
 use core::pin::Pin;
-use core::ptr;
+use core::ptr::{self, addr_of, addr_of_mut, NonNull};
 use core::sync::atomic::{fence, AtomicPtr, Ordering};
 
 use crate::{ConstRawMutex, HostLock, RawMutex};
@@ -27,6 +36,51 @@ use crate::{ConstRawMutex, HostLock, RawMutex};
 /// What a try of a turn another take holds comes to: nothing ran, and nothing waited.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NotNow;
+
+/// What a hold of a turn does to the turn's value at its edges: each runs with the turn held, on
+/// the holding thread. Both do nothing unless the value says otherwise.
+pub trait Owned {
+    /// As a take of the turn begins, before the records waiting run and before the holder reaches
+    /// the value.
+    fn taken(&mut self) {}
+
+    /// Before each release of the turn, after the records the release runs: what is read of the
+    /// value with the turn let go is written here.
+    fn leaving(&mut self) {}
+}
+
+/// A condition the holder of a turn waits on for a change of the turn's value
+/// ([`Hold::wait_while`]): a word the waiter marks with the turn held and sleeps on with the turn
+/// let go, which a notification moves.
+pub trait Condition {
+    /// Mark the calling thread as waiting, the turn held: the word as the mark leaves it.
+    fn waiting(&self) -> u32;
+
+    /// Sleep while the word reads `seen`, nothing held. A wake may come without a notification.
+    fn sleep(&self, seen: u32);
+
+    /// Wake every thread that waits.
+    fn notify_all(&self);
+}
+
+/// The host's condition variable as a turn's condition: the word a waiter marks and the
+/// notification moves is its own.
+#[cfg(any(unix, windows))]
+impl Condition for crate::RawCondvar {
+    fn waiting(&self) -> u32 {
+        crate::RawCondvar::waiting(self)
+    }
+
+    /// In a build of one thread no other thread is left to notify, so the sleep lasts for good,
+    /// as [`crate::RawCondvar::wait`]'s does.
+    fn sleep(&self, seen: u32) {
+        crate::sys::wait(&self.epoch, seen, None);
+    }
+
+    fn notify_all(&self) {
+        crate::RawCondvar::notify_all(self);
+    }
+}
 
 /// A value one thread at a time reaches, behind the raw lock `R` (the build's [`HostLock`] unless
 /// named), with the records posted to it while it was held.
@@ -37,10 +91,10 @@ pub struct Turn<T, R: RawMutex = HostLock> {
     value: UnsafeCell<T>,
 }
 
-// SAFETY: the value is reached only by the thread that holds `raw` (an operation of `run` or
-// `try_run`, or a record's operation run by a take), one thread at a time by `RawMutex`'s
-// contract, whose release orders one holder's writes before the next holder's reads; a record's
-// operation and its answer are `Send`.
+// SAFETY: the value is reached only by the thread that holds `raw` (through a hold, or by a
+// record's operation run under one), one thread at a time by `RawMutex`'s contract, whose release
+// orders one holder's writes before the next holder's reads; a record's operation and its answer
+// are `Send`.
 unsafe impl<T: Send, R: RawMutex + Sync> Sync for Turn<T, R> {}
 
 impl<T> Turn<T> {
@@ -60,6 +114,37 @@ impl<T, R: RawMutex> Turn<T, R> {
         }
     }
 
+    /// The place of the value of the turn at `place`, where a maker writes it before or after the
+    /// lock is made ([`Self::init_lock_at`]). Nothing is read or written.
+    ///
+    /// # Safety
+    /// `place` is the place of a `Self`, aligned for it; none of it need be written.
+    pub unsafe fn value_at(place: NonNull<Self>) -> NonNull<T> {
+        // SAFETY: the caller's: the field lies inside `place`, so it is not null, and no reference
+        // to anything unwritten is made.
+        unsafe { NonNull::new_unchecked(UnsafeCell::raw_get(addr_of!((*place.as_ptr()).value))) }
+    }
+
+    /// The turn made in `place` but for its value: the lock, which no thread holds, and an empty
+    /// list, and the place of the value handed back ([`Self::value_at`]) for the caller to write,
+    /// part by part where it stays.
+    ///
+    /// # Safety
+    /// `place` is valid for writes of a `Self` and aligned for it, and what it held is overwritten
+    /// without being dropped; the caller writes a whole `T` at the place handed back before the
+    /// turn is taken, dropped or reached by another thread. A turn over a raw lock that is not a
+    /// [`ConstRawMutex`] is not moved from `place` until it is dropped there.
+    pub unsafe fn init_lock_at(place: NonNull<Self>) -> NonNull<T> {
+        let at = place.as_ptr();
+        // SAFETY: the caller's: each field but the value is written once, in its place inside
+        // `at`, which is not null.
+        unsafe {
+            R::init_at(NonNull::new_unchecked(addr_of_mut!((*at).raw)));
+            addr_of_mut!((*at).posted).write(AtomicPtr::new(ptr::null_mut()));
+            Self::value_at(place)
+        }
+    }
+
     /// The value, through the only reference there is.
     pub fn get_mut(&mut self) -> &mut T {
         self.value.get_mut()
@@ -70,29 +155,58 @@ impl<T, R: RawMutex> Turn<T, R> {
         self.value.into_inner()
     }
 
-    /// Take the turn, waiting while another thread holds it; run the records posted before the
-    /// take, then `op` on the value, on this thread; and let the turn go, running what was posted
-    /// meanwhile. A take on the thread that holds the turn waits as the raw lock's take does.
+    /// Put the posting at `link` at the head of the list of posted records.
+    fn push(&self, link: *mut Link) {
+        let mut head = self.posted.load(Ordering::Relaxed);
+        loop {
+            // SAFETY: `link` is a pinned posting's, which no other thread reads before this push
+            // publishes it.
+            unsafe { (*link).next.set(head) };
+            match self.posted.compare_exchange_weak(
+                head,
+                link,
+                Ordering::Release,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return,
+                Err(now) => head = now,
+            }
+        }
+    }
+}
+
+impl<T: Owned, R: RawMutex> Turn<T, R> {
+    /// Take the turn, waiting while another thread holds it, and run the records posted before
+    /// the take: the hold reaches the value until it drops, and its drop lets the turn go, running
+    /// what was posted meanwhile. A take on the thread that holds the turn waits as the raw lock's
+    /// take does.
     #[inline]
-    pub fn run<U>(&self, op: impl FnOnce(&mut T) -> U) -> U {
+    pub fn hold(&self) -> Hold<'_, T, R> {
         self.raw.lock();
-        let _held = Held(self);
-        self.drain();
-        // SAFETY: the calling thread holds `raw` until `_held` drops, after `op` returns.
-        op(unsafe { &mut *self.value.get() })
+        self.begin()
     }
 
-    /// [`Self::run`] if no thread holds the turn now, and [`NotNow`], with nothing run and nothing
-    /// waited for, if one does, the calling thread included.
+    /// [`Self::hold`] if no thread holds the turn now, and [`NotNow`], with nothing run and
+    /// nothing waited for, if one does, the calling thread included.
+    #[inline]
+    pub fn try_hold(&self) -> Result<Hold<'_, T, R>, NotNow> {
+        if self.raw.try_lock() {
+            Ok(self.begin())
+        } else {
+            Err(NotNow)
+        }
+    }
+
+    /// `op` on the value under one hold ([`Self::hold`]), on this thread.
+    #[inline]
+    pub fn run<U>(&self, op: impl FnOnce(&mut T) -> U) -> U {
+        op(&mut self.hold())
+    }
+
+    /// `op` on the value under one hold if the turn is free now ([`Self::try_hold`]).
     #[inline]
     pub fn try_run<U>(&self, op: impl FnOnce(&mut T) -> U) -> Result<U, NotNow> {
-        if !self.raw.try_lock() {
-            return Err(NotNow);
-        }
-        let _held = Held(self);
-        self.drain();
-        // SAFETY: as in `run`.
-        Ok(op(unsafe { &mut *self.value.get() }))
+        self.try_hold().map(|mut hold| op(&mut hold))
     }
 
     /// A record of `op` for this turn, posted nowhere yet: pin it in the caller's frame
@@ -141,54 +255,101 @@ impl<T, R: RawMutex> Turn<T, R> {
         // two sees the other's write, so the record is run by this take or by the holder's let-go.
         fence(Ordering::SeqCst);
         if self.raw.try_lock() {
+            // SAFETY: the calling thread holds `raw`, and the value is the turn's.
+            unsafe { taken_of::<T>(self.value.get().cast()) };
             self.let_go();
             // The record was in the list this take ran: its answer is written.
             record.stage.set(Stage::Ran);
         }
     }
 
-    /// Put the posting at `link` at the head of the list of posted records.
-    fn push(&self, link: *mut Link) {
-        let mut head = self.posted.load(Ordering::Relaxed);
-        loop {
-            // SAFETY: `link` is a pinned posting's, which no other thread reads before this push
-            // publishes it.
-            unsafe { (*link).next.set(head) };
-            match self.posted.compare_exchange_weak(
-                head,
-                link,
-                Ordering::Release,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => return,
-                Err(now) => head = now,
-            }
-        }
-    }
-
-    /// Run the records posted before now. The calling thread holds `raw`.
+    /// The hold of a take just made: the value marked taken, then the records posted before it
+    /// run. The calling thread holds `raw`.
     #[inline]
-    fn drain(&self) {
+    fn begin(&self) -> Hold<'_, T, R> {
+        // SAFETY: the calling thread holds `raw`, and the value is the turn's.
+        unsafe { taken_of::<T>(self.value.get().cast()) };
         if !self.posted.load(Ordering::Relaxed).is_null() {
-            // SAFETY: the calling thread holds `raw`, and `value` is the value it keeps.
+            // SAFETY: as above.
             unsafe { drain_posted(&self.posted, self.value.get().cast()) }
+        }
+        Hold {
+            turn: self,
+            _on_this_thread: PhantomData,
         }
     }
 
     /// Let the turn go, running what was posted while it was held. The calling thread holds `raw`.
     #[inline]
     fn let_go(&self) {
-        // SAFETY: the calling thread holds `raw`, and `value` is the value it keeps.
-        unsafe { let_go_posted(&self.raw, &self.posted, self.value.get().cast()) }
+        // SAFETY: the calling thread holds `raw`, and the value is the turn's, a `T`.
+        unsafe {
+            let_go_posted(
+                &self.raw,
+                &self.posted,
+                self.value.get().cast(),
+                taken_of::<T>,
+                leaving_of::<T>,
+            )
+        }
     }
 }
 
-/// The holder's let-go of a turn, as it leaves `run` or `try_run`, unwinding too.
-struct Held<'a, T, R: RawMutex>(&'a Turn<T, R>);
+/// A hold of a turn: the value, reached on the thread that took the turn until the hold drops,
+/// which lets the turn go ([`Turn::hold`]).
+#[must_use = "a hold lets the turn go as it drops"]
+pub struct Hold<'a, T: Owned, R: RawMutex> {
+    turn: &'a Turn<T, R>,
+    /// Let go on the thread that took it, as the raw lock's release asks.
+    _on_this_thread: PhantomData<*const ()>,
+}
 
-impl<T, R: RawMutex> Drop for Held<'_, T, R> {
+impl<T: Owned, R: RawMutex> Hold<'_, T, R> {
+    /// Wait while `keep` holds of the value: each time it holds, the waiter is marked on `cond`,
+    /// the turn let go as a drop lets it go, the thread asleep until `cond` is notified, and the
+    /// turn taken again as [`Turn::hold`] takes it; then `keep` is read again. The hold handed back
+    /// holds the turn, and `keep` was false of the value it reaches.
+    ///
+    /// Whoever changes what `keep` reads does it under the turn and then notifies `cond`. A record
+    /// that the let-go of the wait runs and notifies wakes this wait at once.
+    pub fn wait_while<K: Condition>(
+        mut self,
+        cond: &K,
+        mut keep: impl FnMut(&mut T) -> bool,
+    ) -> Self {
+        while keep(&mut self) {
+            let seen = cond.waiting();
+            let turn = self.turn;
+            drop(self);
+            cond.sleep(seen);
+            self = turn.hold();
+        }
+        self
+    }
+}
+
+impl<T: Owned, R: RawMutex> Deref for Hold<'_, T, R> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        // SAFETY: this hold keeps the turn from its take to its drop, and the reference borrows
+        // the hold, so no other thread reaches the value meanwhile.
+        unsafe { &*self.turn.value.get() }
+    }
+}
+
+impl<T: Owned, R: RawMutex> DerefMut for Hold<'_, T, R> {
+    fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: as `deref`; the hold is borrowed mutably, so no other reference it handed out is
+        // live.
+        unsafe { &mut *self.turn.value.get() }
+    }
+}
+
+impl<T: Owned, R: RawMutex> Drop for Hold<'_, T, R> {
+    #[inline]
     fn drop(&mut self) {
-        self.0.let_go();
+        self.turn.let_go();
     }
 }
 
@@ -223,7 +384,7 @@ enum Stage {
 /// poster's frame: pinned there, and waited for by its drop if [`Self::wait`] did not wait for it
 /// first. Neither its wait nor its drop is on a thread that holds the turn then: each would wait
 /// on itself.
-pub struct Record<'t, T, R: RawMutex, F, V> {
+pub struct Record<'t, T: Owned, R: RawMutex, F, V> {
     posting: Posting<F, V>,
     turn: &'t Turn<T, R>,
     /// Read and written by the poster alone.
@@ -231,7 +392,7 @@ pub struct Record<'t, T, R: RawMutex, F, V> {
     _pinned: PhantomPinned,
 }
 
-impl<T, R: RawMutex, F, V> Record<'_, T, R, F, V> {
+impl<T: Owned, R: RawMutex, F, V> Record<'_, T, R, F, V> {
     /// Wait until the record has run and take its answer: `None` if it was never posted, or its
     /// answer was taken before. The wait is a take of the turn, which runs every record posted
     /// before it.
@@ -243,16 +404,34 @@ impl<T, R: RawMutex, F, V> Record<'_, T, R, F, V> {
 
     fn wait_run(&self) {
         if self.stage.get() == Stage::Posted {
-            self.turn.run(|_| ());
+            drop(self.turn.hold());
             self.stage.set(Stage::Ran);
         }
     }
 }
 
-impl<T, R: RawMutex, F, V> Drop for Record<'_, T, R, F, V> {
+impl<T: Owned, R: RawMutex, F, V> Drop for Record<'_, T, R, F, V> {
     fn drop(&mut self) {
         self.wait_run();
     }
+}
+
+/// [`Owned::taken`] of the value at `value`.
+///
+/// # Safety
+/// `value` is the value of a turn the calling thread holds, a `T`.
+unsafe fn taken_of<T: Owned>(value: *mut ()) {
+    // SAFETY: the caller's.
+    unsafe { (*value.cast::<T>()).taken() }
+}
+
+/// [`Owned::leaving`] of the value at `value`.
+///
+/// # Safety
+/// As [`taken_of`].
+unsafe fn leaving_of<T: Owned>(value: *mut ()) {
+    // SAFETY: the caller's.
+    unsafe { (*value.cast::<T>()).leaving() }
 }
 
 /// Run the operation of the posting at `link` on the value at `value` and keep its answer.
@@ -298,17 +477,27 @@ unsafe fn drain_posted(posted: &AtomicPtr<Link>, value: *mut ()) {
     core::mem::forget(unwinding);
 }
 
-/// Let a turn go: run what was posted, release, and look at the list again, taking the turn back
-/// for what a poster left after the run. Out of line, one body for each raw lock.
+/// Let a turn go: run what was posted, publish the value (`leaving`), release, and look at the
+/// list again, taking the turn back (`taken`) for what a poster left after the run. A take back
+/// is only a try, so a lock its release handed to a sleeper stays the sleeper's. Out of line, one
+/// body for each raw lock.
 ///
 /// # Safety
-/// The calling thread holds `raw`, the turn's lock; `posted` is its list and `value` its value.
+/// The calling thread holds `raw`, the turn's lock; `posted` is its list, `value` its value, and
+/// `taken` and `leaving` the value's edges ([`taken_of`], [`leaving_of`]).
 #[inline(never)]
-unsafe fn let_go_posted<R: RawMutex>(raw: &R, posted: &AtomicPtr<Link>, value: *mut ()) {
+unsafe fn let_go_posted<R: RawMutex>(
+    raw: &R,
+    posted: &AtomicPtr<Link>,
+    value: *mut (),
+    taken: unsafe fn(*mut ()),
+    leaving: unsafe fn(*mut ()),
+) {
     loop {
         // SAFETY: the caller's.
         unsafe {
             drain_posted(posted, value);
+            leaving(value);
             raw.unlock();
         }
         // The release before the look, against the push before the try of `Turn::post`.
@@ -316,6 +505,8 @@ unsafe fn let_go_posted<R: RawMutex>(raw: &R, posted: &AtomicPtr<Link>, value: *
         if posted.load(Ordering::Relaxed).is_null() || !raw.try_lock() {
             return;
         }
+        // SAFETY: the try above took `raw`.
+        unsafe { taken(value) };
     }
 }
 
@@ -336,6 +527,11 @@ mod tests {
 
     use super::*;
     use crate::Flag;
+
+    impl Owned for u32 {}
+    impl Owned for usize {}
+    impl Owned for Vec<u32> {}
+    impl Owned for Vec<&'static str> {}
 
     /// A turn of one thread at a time over the flag.
     fn flag_turn<T>(value: T) -> Turn<T, Flag> {
@@ -461,6 +657,111 @@ mod tests {
         other.post(record.as_ref());
     }
 
+    /// A hold reaches the value until it drops: a try meanwhile is refused, and a record posted
+    /// under it runs as it drops, before the next hold. Turned red by a hold whose drop does not
+    /// let the turn go (the try after it is refused) or does not run the list.
+    #[test]
+    fn a_hold_keeps_the_turn_until_it_drops_and_its_drop_runs_the_list() {
+        let turn = flag_turn(Vec::new());
+        let record = pin!(turn.record(|value: &mut Vec<u32>| value.push(2)));
+        let mut hold = turn.hold();
+        hold.push(1);
+        assert_eq!(
+            turn.try_hold().err(),
+            Some(NotNow),
+            "held, a try is refused"
+        );
+        turn.post(record.as_ref());
+        assert_eq!(hold.as_slice(), [1], "not run while held");
+        drop(hold);
+        let again = turn.try_hold().map(|hold| hold.clone());
+        assert_eq!(again.ok(), Some(std::vec![1, 2]));
+    }
+
+    /// What the value marks at a hold's edges.
+    #[derive(Default)]
+    struct Edges {
+        held: bool,
+        takes: u32,
+        leaves: u32,
+        /// Whether the value was marked held when each operation reached it.
+        seen: Vec<bool>,
+    }
+
+    impl Owned for Edges {
+        fn taken(&mut self) {
+            assert!(!self.held, "a take begins on a value let go");
+            self.held = true;
+            self.takes += 1;
+        }
+
+        fn leaving(&mut self) {
+            self.held = false;
+            self.leaves += 1;
+        }
+    }
+
+    /// Every take marks the value taken before anything reaches it, and every release publishes
+    /// it after the records it runs: a hold's operation, a record run by a post to a free turn and
+    /// one run by its holder's let-go all see it marked, and the takes and releases pair up.
+    /// Turned red by a let-go that releases without ´leaving´ (the counts part), or a take that
+    /// runs the list before ´taken´ (a record sees the value unmarked).
+    #[test]
+    fn the_edges_bracket_every_hold_and_every_record_run() {
+        let mut turn = flag_turn(Edges::default());
+        {
+            turn.run(|value| {
+                let held = value.held;
+                value.seen.push(held);
+            });
+            let at_once = pin!(turn.record(|value: &mut Edges| {
+                let held = value.held;
+                value.seen.push(held);
+            }));
+            turn.post(at_once.as_ref());
+            let at_let_go = pin!(turn.record(|value: &mut Edges| {
+                let held = value.held;
+                value.seen.push(held);
+            }));
+            turn.run(|_| turn.post(at_let_go.as_ref()));
+            let waiting = pin!(turn.record(|value: &mut Edges| {
+                let held = value.held;
+                value.seen.push(held);
+            }));
+            turn.push(ptr::from_ref(&waiting.posting).cast::<Link>().cast_mut());
+            drop(turn.hold());
+        }
+        let edges = turn.get_mut();
+        assert_eq!(edges.seen, [true; 4]);
+        assert!(!edges.held, "let go at the end");
+        // The fifth take is the drop of the record its holder's let-go ran: a record known only to
+        // have been posted is waited for by a take.
+        assert_eq!((edges.takes, edges.leaves), (5, 5));
+    }
+
+    /// A turn made in place holds the value written at the place it handed back, which is its
+    /// value's place and lies inside the turn, with an empty list and its lock free. Turned red by
+    /// a make that leaves the list unwritten or hands back a place outside the turn.
+    #[test]
+    fn a_turn_made_in_place_holds_the_value_written_at_its_place() {
+        let mut place = core::mem::MaybeUninit::<Turn<u32, Flag>>::uninit();
+        let at = NonNull::from(&mut place).cast::<Turn<u32, Flag>>();
+        let start = at.as_ptr() as usize;
+        let inside = start..start + core::mem::size_of::<Turn<u32, Flag>>();
+        // SAFETY: the place is this frame's and stays there; the value is written at the place
+        // handed back before the turn is reached.
+        let (handed, named) = unsafe {
+            let handed = Turn::init_lock_at(at);
+            handed.as_ptr().write(7);
+            (handed, Turn::value_at(at))
+        };
+        assert_eq!(handed, named, "the place handed back is the value's");
+        assert!(inside.contains(&(handed.as_ptr() as usize)));
+        // SAFETY: made whole above.
+        let turn = unsafe { place.assume_init_ref() };
+        assert_eq!(turn.try_run(|value| *value), Ok(7));
+    }
+
     #[cfg(not(feature = "one-thread"))]
     mod threads {
         use core::pin::pin;
@@ -469,7 +770,20 @@ mod tests {
         use std::thread;
         use std::time::{Duration, Instant};
 
+        use std::sync::Arc;
+        use std::vec::Vec;
+
         use crate::turn::Turn;
+        use crate::{RawCondvar, SLEEPER, WAITERS};
+
+        /// Wait, at most five seconds, until `done` reads true.
+        fn until(what: &str, done: impl Fn() -> bool) {
+            let since = Instant::now();
+            while !done() {
+                assert!(since.elapsed() < Duration::from_secs(5), "{what}");
+                thread::yield_now();
+            }
+        }
 
         /// A record posted while another thread holds the turn does not run on the poster's
         /// thread and waits for nothing: the holder runs it as it lets go. Turned red by a post
@@ -603,6 +917,86 @@ mod tests {
                 assert!(ran.load(Ordering::Relaxed), "the drop waited for the run");
             });
             assert_eq!(turn.run(|value| *value), 1);
+        }
+
+        /// A holder waits with the turn let go: another thread takes it, changes the value and
+        /// notifies, and the waiter comes back holding the turn and reading the change. Turned red
+        /// by a wait that sleeps with the turn held (the other thread's try never takes it) or
+        /// that does not take the turn again (the waiter reads before the change is let go).
+        #[test]
+        fn a_waiter_lets_the_turn_go_and_wakes_holding_it_on_the_change() {
+            let turn = Arc::new(Turn::new(0u32));
+            let cond = Arc::new(RawCondvar::new());
+            let waiter = {
+                let (turn, cond) = (turn.clone(), cond.clone());
+                thread::spawn(move || *turn.hold().wait_while(&*cond, |value| *value == 0))
+            };
+            until("the waiter never marked itself", || {
+                cond.epoch.load(Ordering::SeqCst) & WAITERS != 0
+            });
+            until("the waiting holder never let the turn go", || {
+                turn.try_run(|value| *value = 5).is_ok()
+            });
+            cond.notify_all();
+            until("the waiter never woke", || waiter.is_finished());
+            assert_eq!(waiter.join().unwrap(), 5);
+        }
+
+        /// A record posted while the holder waits runs, the turn being free, and its notification
+        /// wakes the waiter, which reads what the record wrote. Turned red by a wait that keeps
+        /// the turn (the record is left for a let-go that never comes).
+        #[test]
+        fn a_record_posted_while_its_holder_waits_runs_and_wakes_it() {
+            let turn = Arc::new(Turn::new(0u32));
+            let cond = Arc::new(RawCondvar::new());
+            let waiter = {
+                let (turn, cond) = (turn.clone(), cond.clone());
+                thread::spawn(move || *turn.hold().wait_while(&*cond, |value| *value == 0))
+            };
+            until("the waiter never marked itself", || {
+                cond.epoch.load(Ordering::SeqCst) & WAITERS != 0
+            });
+            let ran = AtomicBool::new(false);
+            {
+                let record = pin!(turn.record(|value: &mut u32| {
+                    *value = 3;
+                    ran.store(true, Ordering::Relaxed);
+                    cond.notify_all();
+                }));
+                turn.post(record.as_ref());
+                until("the record never ran", || ran.load(Ordering::Relaxed));
+            }
+            until("the waiter never woke", || waiter.is_finished());
+            assert_eq!(waiter.join().unwrap(), 3);
+        }
+
+        /// A holder that lets the turn go and takes it again and again, as a loop of puts does,
+        /// with a thread asleep on the turn, comes after that thread: the release hands the turn to
+        /// the sleeper and the take that follows waits behind it. Turned red by a turn whose
+        /// release frees the lock with a sleeper counted, or a let-go that takes the turn back by a
+        /// wait rather than a try (the puts come first).
+        #[test]
+        fn puts_one_after_another_do_not_take_the_turn_ahead_of_its_sleeper() {
+            let turn = Arc::new(Turn::new(Vec::<&'static str>::new()));
+            let hold = turn.hold();
+            let sleeper = {
+                let turn = turn.clone();
+                thread::spawn(move || turn.run(|value| value.push("sleeper")))
+            };
+            until("the sleeper never counted itself on the turn", || {
+                turn.raw.state.load(Ordering::SeqCst) >= SLEEPER
+            });
+            drop(hold);
+            for _ in 0..100 {
+                turn.run(|value| value.push("put"));
+            }
+            sleeper.join().unwrap();
+            let order = turn.run(|value| value.clone());
+            assert_eq!(order.len(), 101);
+            assert_eq!(
+                order[0], "sleeper",
+                "the sleeper took the turn its release handed it"
+            );
         }
     }
 }
