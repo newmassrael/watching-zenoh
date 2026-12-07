@@ -92,62 +92,12 @@ impl CoopRun {
     /// either a door of the tokio session the zenoh API has no counterpart of, or one the
     /// cooperative engine does not run yet.
     pub(crate) fn refused(&self) -> Vec<&'static str> {
-        let mut refused = Vec::new();
+        let mut refused = role_refused(&self.role);
         let mut refuse = |asked: bool, flag: &'static str| {
             if asked {
                 refused.push(flag);
             }
         };
-        match &self.role {
-            Role::Acceptor {
-                listen: _,
-                tls_cert,
-                tls_key,
-                quic_cert,
-                quic_key,
-                shm,
-            } => {
-                refuse(
-                    tls_cert.is_some() || tls_key.is_some(),
-                    "--tls-cert/--tls-key",
-                );
-                refuse(
-                    quic_cert.is_some() || quic_key.is_some(),
-                    "--quic-cert/--quic-key",
-                );
-                refuse(*shm, "--shm");
-            }
-            Role::Initiator {
-                connect: _,
-                reconnect: _,
-                tls_ca,
-                tls_connect,
-                quic_ca,
-                namespace,
-                qos,
-                lowlatency,
-                compression,
-                shm,
-                rescout,
-                south_partition,
-            } => {
-                refuse(tls_ca.is_some(), "--tls-ca");
-                refuse(tls_connect.cert.is_some(), "--tls-connect-cert");
-                #[cfg(feature = "tls")]
-                refuse(tls_connect.key.is_some(), "--tls-connect-key");
-                refuse(quic_ca.is_some(), "--quic-ca");
-                refuse(namespace.is_some(), "--namespace");
-                refuse(*qos, "--qos");
-                refuse(*lowlatency, "--lowlatency");
-                refuse(*compression, "--compression");
-                refuse(*shm, "--shm");
-                refuse(rescout.is_some(), "--scout with --reconnect");
-                refuse(
-                    *south_partition != wz::runtime_tokio::region_partition::SouthPartition::Auto,
-                    "--gateway-south",
-                );
-            }
-        }
         if let Some(publisher) = &self.publisher {
             refuse(publisher.declare_id.is_some(), "--declare-id");
             refuse(publisher.batch, "--batch");
@@ -197,6 +147,59 @@ impl CoopRun {
     }
 }
 
+/// The flags of `role` the run does not carry, in the order the run reads them: the link
+/// material, shared memory and the discovery of the tokio run.
+fn role_refused(role: &Role) -> Vec<&'static str> {
+    let mut refused = Vec::new();
+    let mut refuse = |asked: bool, flag: &'static str| {
+        if asked {
+            refused.push(flag);
+        }
+    };
+    match role {
+        Role::Acceptor {
+            listen: _,
+            tls_cert,
+            tls_key,
+            quic_cert,
+            quic_key,
+            shm,
+        } => {
+            refuse(
+                tls_cert.is_some() || tls_key.is_some(),
+                "--tls-cert/--tls-key",
+            );
+            refuse(
+                quic_cert.is_some() || quic_key.is_some(),
+                "--quic-cert/--quic-key",
+            );
+            refuse(*shm, "--shm");
+        }
+        Role::Initiator {
+            tls_ca,
+            tls_connect,
+            quic_ca,
+            shm,
+            rescout,
+            south_partition,
+            ..
+        } => {
+            refuse(tls_ca.is_some(), "--tls-ca");
+            refuse(tls_connect.cert.is_some(), "--tls-connect-cert");
+            #[cfg(feature = "tls")]
+            refuse(tls_connect.key.is_some(), "--tls-connect-key");
+            refuse(quic_ca.is_some(), "--quic-ca");
+            refuse(*shm, "--shm");
+            refuse(rescout.is_some(), "--scout with --reconnect");
+            refuse(
+                *south_partition != wz::runtime_tokio::region_partition::SouthPartition::Auto,
+                "--gateway-south",
+            );
+        }
+    }
+    refused
+}
+
 /// Whether `tuning` differs from the build's only in what the configuration carries to the
 /// cooperative engine: the lease and the batch size.
 fn tuning_is_carried(tuning: &TransportTuning) -> bool {
@@ -235,6 +238,56 @@ enum Endpoints<'a> {
     Connect(&'a [String]),
 }
 
+/// What a dialling run asks of its session beside its endpoints: the routing namespace, and the
+/// transport modes and the compression its handshake offers. A listening run states none of
+/// them, so its configuration keeps upstream's, which answers what the dialler offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DialTransport<'a> {
+    namespace: Option<&'a str>,
+    qos: bool,
+    lowlatency: bool,
+    compression: bool,
+}
+
+impl<'a> DialTransport<'a> {
+    /// What `role` asks, `None` for a listening one.
+    fn of(role: &'a Role) -> Option<Self> {
+        match role {
+            Role::Acceptor { .. } => None,
+            Role::Initiator {
+                namespace,
+                qos,
+                lowlatency,
+                compression,
+                ..
+            } => Some(DialTransport {
+                namespace: namespace.as_deref(),
+                qos: *qos,
+                lowlatency: *lowlatency,
+                compression: *compression,
+            }),
+        }
+    }
+
+    /// The members of the configuration that state it. QoS is stated either way: upstream's
+    /// default offers it, where the tokio run offers it on `--qos` alone, and the flag is to mean
+    /// one thing on both engines. The two modes asked together never reach here: the arguments
+    /// are refused first (`runner::exclusive_modes`).
+    fn members(&self) -> Vec<(&'static str, String)> {
+        let mut members = Vec::new();
+        if let Some(namespace) = self.namespace {
+            members.push(("namespace", json_text(namespace)));
+        }
+        members.push(("transport/unicast/qos/enabled", self.qos.to_string()));
+        members.push(("transport/unicast/lowlatency", self.lowlatency.to_string()));
+        members.push((
+            "transport/unicast/compression/enabled",
+            self.compression.to_string(),
+        ));
+        members
+    }
+}
+
 /// `endpoint` as the locator the configuration names: the demo's scheme-less `HOST:PORT` is a
 /// tcp endpoint, as its tokio run reads it; any other is kept.
 fn locator_of(endpoint: &str) -> String {
@@ -268,9 +321,11 @@ pub(crate) fn json_list(texts: &[&str]) -> String {
 
 /// The configuration a session of the run opens with: a peer that listens or a client that dials,
 /// named `zid`, scouting for nobody, with the lease and the batch size of `tuning` where they are
-/// not the build's and the timestamping the arguments stated.
+/// not the build's, the timestamping the arguments stated and what a dialler asks of its
+/// transport.
 fn config_of(
     endpoints: Endpoints<'_>,
+    dial: Option<DialTransport<'_>>,
     zid: &[u8],
     tuning: &TransportTuning,
     timestamping: Option<bool>,
@@ -309,6 +364,9 @@ fn config_of(
     }
     if let Some(on) = timestamping {
         members.push(("timestamping/enabled", on.to_string()));
+    }
+    if let Some(dial) = dial {
+        members.extend(dial.members());
     }
     let mut config = Config::default();
     for (key, value) in members {
@@ -393,7 +451,13 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
             connect, reconnect, ..
         } => (Endpoints::Connect(connect), *reconnect),
     };
-    let config = config_of(endpoints, &zid, &tuning, timestamping.stated())?;
+    let config = config_of(
+        endpoints,
+        DialTransport::of(&role),
+        &zid,
+        &tuning,
+        timestamping.stated(),
+    )?;
     let session = Arc::new(zenoh::open(config).wait().map_err(io::Error::other)?);
     log::info!(
         "wz-ap-demo: OPENED SESSION zid={} on the cooperative engine ({endpoints:?})",
@@ -985,8 +1049,14 @@ mod tests {
     fn the_configuration_carries_the_role_its_endpoints_and_the_node_id() {
         let zid = [0x01, 0x02, 0x03, 0x04];
         let tuning = TransportTuning::default();
-        let listen = config_of(Endpoints::Listen("tcp/127.0.0.1:7447"), &zid, &tuning, None)
-            .expect("configures");
+        let listen = config_of(
+            Endpoints::Listen("tcp/127.0.0.1:7447"),
+            None,
+            &zid,
+            &tuning,
+            None,
+        )
+        .expect("configures");
         assert_eq!(read(&listen, "mode"), r#""peer""#);
         assert_eq!(
             read(&listen, "listen/endpoints"),
@@ -1007,7 +1077,7 @@ mod tests {
 
         let connect = ["10.0.0.1:7447".to_owned(), "tcp/10.0.0.2:7447".to_owned()];
         let dial =
-            config_of(Endpoints::Connect(&connect), &zid, &tuning, None).expect("configures");
+            config_of(Endpoints::Connect(&connect), None, &zid, &tuning, None).expect("configures");
         assert_eq!(read(&dial, "mode"), r#""client""#);
         assert_eq!(
             read(&dial, "connect/endpoints"),
@@ -1028,6 +1098,7 @@ mod tests {
         };
         let config = config_of(
             Endpoints::Listen("tcp/127.0.0.1:7447"),
+            None,
             &[0x0a],
             &tuning,
             Some(true),
@@ -1067,6 +1138,7 @@ mod tests {
         let tuning = TransportTuning::default();
         let Err(refused) = config_of(
             Endpoints::Listen("tcp/127.0.0.1:7447"),
+            None,
             &[0u8; 17],
             &tuning,
             None,
@@ -1074,5 +1146,134 @@ mod tests {
             panic!("a 17-byte id is refused");
         };
         assert!(refused.to_string().contains("--zid"), "{refused}");
+    }
+
+    /// A dialler that asks a namespace, compression, and either transport mode.
+    fn dialler(namespace: Option<&str>, qos: bool, lowlatency: bool, compression: bool) -> Role {
+        Role::Initiator {
+            connect: vec!["tcp/127.0.0.1:7447".to_owned()],
+            reconnect: false,
+            tls_ca: None,
+            tls_connect: crate::args::TlsConnectIdentity::default(),
+            quic_ca: None,
+            namespace: namespace.map(str::to_owned),
+            qos,
+            lowlatency,
+            compression,
+            shm: false,
+            rescout: None,
+            south_partition: wz::runtime_tokio::region_partition::SouthPartition::Auto,
+        }
+    }
+
+    /// A dialler's namespace, compression and transport modes are carried, not refused, and
+    /// what the run still does not carry beside them is. Turned red by a refusal of
+    /// `--namespace`, `--qos`, `--lowlatency` or `--compression` left in `role_refused`, or by
+    /// `--shm` dropped from it.
+    #[test]
+    fn a_diallers_namespace_modes_and_compression_are_carried() {
+        assert!(role_refused(&dialler(Some("ns"), true, false, true)).is_empty());
+        assert!(role_refused(&dialler(None, false, true, false)).is_empty());
+        let mut with_shm = dialler(None, false, false, false);
+        if let Role::Initiator { shm, .. } = &mut with_shm {
+            *shm = true;
+        }
+        assert_eq!(role_refused(&with_shm), ["--shm"]);
+    }
+
+    /// A dialler's configuration states its namespace, its compression and both transport modes,
+    /// QoS off where `--qos` was not given, as the tokio run offers none then; a listener's states
+    /// none of them and keeps upstream's. Turned red by QoS left to upstream's default for a
+    /// dialler, by a flag written under another key, or by a listener given a dialler's members.
+    #[test]
+    fn a_diallers_transport_is_written_and_a_listener_keeps_upstreams() {
+        let zid = [0x0b];
+        let tuning = TransportTuning::default();
+        let connect = ["tcp/127.0.0.1:7447".to_owned()];
+        let asked = dialler(Some("site/a"), false, true, true);
+        let dial = DialTransport::of(&asked);
+        assert_eq!(
+            dial,
+            Some(DialTransport {
+                namespace: Some("site/a"),
+                qos: false,
+                lowlatency: true,
+                compression: true,
+            })
+        );
+        let config =
+            config_of(Endpoints::Connect(&connect), dial, &zid, &tuning, None).expect("configures");
+        assert_eq!(read(&config, "namespace"), r#""site/a""#);
+        assert_eq!(read(&config, "transport/unicast/qos/enabled"), "false");
+        assert_eq!(read(&config, "transport/unicast/lowlatency"), "true");
+        assert_eq!(
+            read(&config, "transport/unicast/compression/enabled"),
+            "true"
+        );
+
+        let qos = dialler(None, true, false, false);
+        let config = config_of(
+            Endpoints::Connect(&connect),
+            DialTransport::of(&qos),
+            &zid,
+            &tuning,
+            None,
+        )
+        .expect("configures");
+        assert_eq!(read(&config, "transport/unicast/qos/enabled"), "true");
+        assert_eq!(read(&config, "transport/unicast/lowlatency"), "false");
+        assert_eq!(
+            read(&config, "transport/unicast/compression/enabled"),
+            "false"
+        );
+        assert_eq!(
+            read(&config, "namespace"),
+            read(&Config::default(), "namespace")
+        );
+
+        let listener = Role::Acceptor {
+            listen: "tcp/127.0.0.1:7447".to_owned(),
+            tls_cert: None,
+            tls_key: None,
+            quic_cert: None,
+            quic_key: None,
+            shm: false,
+        };
+        assert_eq!(DialTransport::of(&listener), None);
+        let config = config_of(
+            Endpoints::Listen("tcp/127.0.0.1:7447"),
+            DialTransport::of(&listener),
+            &zid,
+            &tuning,
+            None,
+        )
+        .expect("configures");
+        let default = Config::default();
+        for key in [
+            "namespace",
+            "transport/unicast/qos/enabled",
+            "transport/unicast/lowlatency",
+            "transport/unicast/compression/enabled",
+        ] {
+            assert_eq!(read(&config, key), read(&default, key), "{key}");
+        }
+    }
+
+    /// A namespace that is no key expression without wildcards is refused by the configuration,
+    /// as `--zid` is, not dropped. Turned red by a namespace written past a refusal.
+    #[test]
+    fn a_namespace_that_is_no_key_is_refused() {
+        let asked = dialler(Some("a/*"), false, false, false);
+        let connect = ["tcp/127.0.0.1:7447".to_owned()];
+        let Err(refused) = config_of(
+            Endpoints::Connect(&connect),
+            DialTransport::of(&asked),
+            &[0x0c],
+            &TransportTuning::default(),
+            None,
+        ) else {
+            panic!("a wildcard namespace is refused");
+        };
+        assert!(refused.to_string().contains("namespace"), "{refused}");
     }
 }
