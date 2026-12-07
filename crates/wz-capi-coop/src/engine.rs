@@ -7380,6 +7380,16 @@ impl<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks> Fac
         Some(row.id)
     }
 
+    /// The face's link is one the session's sends go through once it came up as a face, which
+    /// keeps what the link said of its peer (`Core::bring_up_with`). A link that joined the face
+    /// of another place is established and no face of its own: what is sent to its peer is sent
+    /// to that face, and goes out on one of the face's links, as upstream's transport sends each
+    /// message on one of its links (`io/zenoh-transport/src/unicast/universal/tx.rs` @
+    /// `pub(crate) fn internal_schedule(`).
+    fn up(&self, row: &registry::RowHold) -> Option<&FacePlaced<C, L, Abi>> {
+        self.established(row).filter(|_| self.up.facts.is_some())
+    }
+
     fn link(&self) -> &Link<FacePlaced<C, L, Abi>, L::Dial> {
         &self.link
     }
@@ -10263,6 +10273,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// The links of the faces that are up, each with its face's place: what a put is sent over.
     fn up_wires_at(&self) -> impl Iterator<Item = (usize, FaceLink<'_, C, L, Abi>)> {
         self.up_wires_on(Reach::every())
+    }
+
+    /// The links that are established, each with its place: each face's and each link that joined
+    /// a face (`FaceRecord::established`). What a duty of every link walks, its lease and its
+    /// keep-alive, as upstream's transport keeps each of its links alive on its own
+    /// (`io/zenoh-transport/src/unicast/universal/link.rs` @ `async fn tx_task(`).
+    fn established_wires_at(&self) -> impl Iterator<Item = (usize, FaceLink<'_, C, L, Abi>)> {
+        self.session
+            .faces
+            .placed()
+            .filter_map(|(at, place)| Some((at, place.face.established_wire(place.row)?)))
     }
 
     /// [`Self::up_wires_at`] of the faces `reach` takes a put to (`filter_scope`): those its set
@@ -21564,7 +21585,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.planned_with(Some(&keep_alive), |core, legs| {
             // A link that is down has no lease to keep; the session is not closed.
             let mut entry = None;
-            for (at, wire) in core.up_wires_at() {
+            for (at, wire) in core.established_wires_at() {
                 let _ = legs.own(at, &wire, &mut entry);
             }
         })

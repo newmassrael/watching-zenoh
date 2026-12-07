@@ -244,9 +244,10 @@ pub trait FaceRecord<N: CountKind = OneTask>: 'static {
         })
     }
 
-    /// What the face keeps of its link while it is established: a face whose link the session's
-    /// sends go through.
-    fn up(&self, row: &Self::Row) -> Option<&Self::Placed> {
+    /// What the face keeps of its link while the link is established, whether or not the session's
+    /// sends go through it: what a duty of the link itself, its lease and its keep-alive, is done
+    /// over.
+    fn established(&self, row: &Self::Row) -> Option<&Self::Placed> {
         if self
             .life(row)
             .is_some_and(|life| life.phase() == LinkPhase::Up)
@@ -257,9 +258,22 @@ pub trait FaceRecord<N: CountKind = OneTask>: 'static {
         }
     }
 
+    /// What the face keeps of its link while it is established: a face whose link the session's
+    /// sends go through. A record whose established link the sends do not go through, one that
+    /// carries another record's face, answers `None`; the provided answer is every established
+    /// link's.
+    fn up(&self, row: &Self::Row) -> Option<&Self::Placed> {
+        self.established(row)
+    }
+
     /// The wire of the face's link while it is up ([`Self::up`]).
     fn up_wire(&self, row: &Self::Row) -> Option<<Self::Placed as PlacedWire>::Wire<'_>> {
         self.up(row).map(PlacedWire::wire)
+    }
+
+    /// The wire of the face's link while it is established ([`Self::established`]).
+    fn established_wire(&self, row: &Self::Row) -> Option<<Self::Placed as PlacedWire>::Wire<'_>> {
+        self.established(row).map(PlacedWire::wire)
     }
 }
 

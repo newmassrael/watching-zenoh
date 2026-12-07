@@ -872,9 +872,11 @@ fn stating_dialler(sim: &Sim, listener: &HandedSession, endpoint: &str) -> Hande
 /// tries the face's place), and only a build the locks are withheld from
 /// (`WZ_COOP_VALUE_LOCKS=off`) sends it under the session's one lock
 /// (`CoopEngine::atomic_on_links`, `CoopEngine::retry_on_links`). The CONTROL is a plain
-/// publish on the same face, heard once. Turned red by joins that choose the one-lock form again,
-/// by a stated publish sent past the face's place, or by one a face of two links drops or sends
-/// twice.
+/// publish on the same face: it leaves on the first of the face's two links alone, which no band
+/// sets apart from the second, crosses once and is heard once. Turned red by joins that choose the
+/// one-lock form again, by a stated publish sent past the face's place, by one a face of two links
+/// drops or sends twice, and by a joined link taken for a face of its own (`Face::up`), which
+/// sends every publish to the peer again.
 #[cfg(all(wz_atomic_tx, feature = "admission-retry"))]
 #[test]
 fn a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks() {
@@ -914,15 +916,47 @@ fn a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks() {
         let (listener, endpoint) = listener(&sim, holding(2));
         let client = stating_dialler(&sim, &listener, &endpoint);
         let heard = hear(&listener, "lab/**");
+        let first = newest_link(&sim, &endpoint);
         client
             .attach_face(&endpoint)
             .expect("the second dial reaches the port");
         sim.turns_until("the second link to join at both ends", || {
             listener.joined_links() == 1 && client.joined_links() == 1
         });
+        let second = newest_link(&sim, &endpoint);
         sim.turns_to_rest();
         hold(&listener, &client, (1, 1));
         put_until_heard(&sim, &client, "lab/rig", &heard, b"declared");
+        let count_in = |stream: &[u8], payload: &[u8]| {
+            stream
+                .windows(payload.len())
+                .filter(|window| *window == payload)
+                .count()
+        };
+        // Each link's end at the client, tapped in turn: a plain publish leaves by one link of
+        // the two, the first, which no band sets apart from the second.
+        let mut on_each = [0; 2];
+        for (at, (link, payload)) in [
+            (first, b"plain-a".as_slice()),
+            (second, b"plain-b".as_slice()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            sim.tap_streams_at(link);
+            let sent =
+                client.publish_on_wire_all("lab/rig", &WireKey::literal(), payload, &remote());
+            assert!(sent.is_ok(), "CONTROL: a plain publish: {sent:?}");
+            sim.turns_until("the plain publish to be heard", || {
+                heard
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(_, got)| got.as_slice() == payload)
+            });
+            sim.turns_to_rest();
+            on_each[at] = count_in(&sim.tapped().from, payload);
+        }
         let port: SocketAddr = endpoint
             .trim_start_matches("tcp/")
             .parse()
@@ -961,12 +995,7 @@ fn a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks() {
         sim.turns_to_rest();
         hold(&listener, &client, (1, 1));
         let towards = sim.tapped().towards;
-        let crossed = |payload: &[u8]| {
-            towards
-                .windows(payload.len())
-                .filter(|window| *window == payload)
-                .count()
-        };
+        let crossed = |payload: &[u8]| count_in(&towards, payload);
         let times = |payload: &[u8]| {
             heard
                 .lock()
@@ -981,10 +1010,11 @@ fn a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks() {
             b"retried".as_slice(),
         ];
         assert_eq!(
-            (payloads.map(crossed), payloads.map(times)),
-            ([1, 1, 1], [1, 1, 1]),
-            "each publish crossed to the peer on one link of the two once and was heard once, \
-             the plain one (the CONTROL) and each stated one"
+            (on_each, payloads.map(crossed), payloads.map(times)),
+            ([1, 0], [1, 1, 1], [1, 1, 1]),
+            "a plain publish (the CONTROL) left on the first of the face's two links alone, and \
+             each publish, the plain one and each stated one, crossed to the peer once and was \
+             heard once"
         );
     });
 }
