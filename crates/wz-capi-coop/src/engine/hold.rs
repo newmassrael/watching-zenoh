@@ -88,6 +88,18 @@ impl<E> AsRef<E> for EngineHold<E> {
     }
 }
 
+/// A driver of the program's keeps the engine standing by its holder while it steps it.
+#[cfg(feature = "handed-wait")]
+impl<E: wz_runtime_coop::session_drive::HandsWaits> wz_runtime_coop::session_drive::HandsWaits
+    for EngineHold<E>
+where
+    Self: Send + Sync,
+{
+    fn step_handing(&self, hand: &mut wz_runtime_coop::session_drive::HandedWait) -> bool {
+        E::step_handing(self, hand)
+    }
+}
+
 #[cfg(any(feature = "engine-rows", test))]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     EngineHold<CoopEngine<L, C, Abi>>

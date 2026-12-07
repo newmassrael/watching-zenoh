@@ -5920,6 +5920,9 @@ mod shared_key_ids;
     feature = "threads"
 ))]
 mod scout_autoconnect;
+// A driver of the program's steps the session, handed each read's wait.
+#[cfg(feature = "handed-wait")]
+mod handed;
 mod sim;
 #[cfg(feature = "liveliness-get")]
 mod snapshot;

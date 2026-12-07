@@ -83,6 +83,8 @@ use wz_runtime_coop::link_cells::{FaceHeld, FaceParts};
 use wz_runtime_coop::pump_rows::PumpRows;
 #[cfg(any(feature = "listen", feature = "group"))]
 use wz_runtime_coop::pump_rows::RowMarks;
+#[cfg(feature = "handed-wait")]
+use wz_runtime_coop::session_drive::HandedWait;
 use wz_runtime_coop::session_runtime::CoopActions;
 use wz_runtime_coop::session_runtime::RowCell;
 use wz_runtime_coop::stream_link::DialPeer;
@@ -2523,6 +2525,9 @@ pub(crate) struct ReaderOwn {
     /// The rows whose faces another read steps now, as the reads that led last left them.
     #[cfg(wz_leaders)]
     lent: LentSet,
+    /// The wait the last pass handed a driver of the program's (`handed-wait`).
+    #[cfg(feature = "handed-wait")]
+    hand: HandOff,
 }
 
 impl ReaderOwn {
@@ -2534,6 +2539,51 @@ impl ReaderOwn {
             kept: KeptWaits::new(),
             #[cfg(wz_leaders)]
             lent: LentSet::new(),
+            #[cfg(feature = "handed-wait")]
+            hand: HandOff::new(),
+        }
+    }
+}
+
+/// The wait a pass of a session armed for a driver of the program's handed it
+/// (`CoopEngine::step_handed`), kept in the reader's seat until the step that made the pass takes
+/// it, and whether a pass wrote it since the last take.
+#[cfg(feature = "handed-wait")]
+struct HandOff {
+    wait: HandedWait,
+    fresh: bool,
+}
+
+#[cfg(feature = "handed-wait")]
+impl HandOff {
+    const fn new() -> Self {
+        Self {
+            wait: HandedWait::new(),
+            fresh: false,
+        }
+    }
+
+    /// Keep `wait`, gathered for a pass, as the wait the pass hands its driver, and leave it a
+    /// wait of no time: a look at the same entries, so what is ready now is read by this pass.
+    fn take(&mut self, wait: &mut IdleWait) {
+        self.wait.on.clear();
+        self.wait.ms = match wait {
+            IdleWait::None => 0,
+            IdleWait::Input { on, ms, .. } => {
+                self.wait.on.extend_from_slice(on);
+                core::mem::take(ms)
+            }
+            IdleWait::Sleep(ms) => core::mem::take(ms),
+        };
+        self.fresh = true;
+    }
+
+    /// Hand the wait the last pass kept to `hand`, the driver's buffer, the two buffers traded so
+    /// neither is made again; `hand` left as it is where no pass kept one since the last take.
+    fn give(&mut self, hand: &mut HandedWait) {
+        if core::mem::take(&mut self.fresh) {
+            core::mem::swap(&mut self.wait.on, &mut hand.on);
+            hand.ms = self.wait.ms;
         }
     }
 }
@@ -5539,6 +5589,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// One read of a session armed for a driver of the program's (`Self::arm_handed_driver`) that
+    /// waits for nothing: the read's own bound (`NO_STEP_BOUND_MS`), its wait handed to `hand`
+    /// and made as a look of no time (`HandOff::take`). A read that read nothing (the seat taken,
+    /// a callback's read) leaves `hand` at no entry and no time, so the driver steps again at once.
+    /// `false` once the session is closed or no driver is armed: the driver ends.
+    #[cfg(feature = "handed-wait")]
+    pub(crate) fn step_handed(&self, hand: &mut HandedWait) -> bool {
+        hand.clear();
+        if !self.hands_waits() {
+            return false;
+        }
+        let read = self.read_direct(NO_STEP_BOUND_MS);
+        // The seat is tried, never waited for: a read sitting in it now hands its own wait to the
+        // step that made it.
+        if let Some(mut own) = self.seat.sit(&self.core) {
+            own.hand.give(hand);
+        }
+        read.is_ok() && self.hands_waits()
+    }
+
     /// The read the read task makes, over and over, as one of the reads that lead and follow each
     /// other (`ReaderBody`): [`Self::read_direct`], with no bound of its own
     /// ([`NO_STEP_BOUND_MS`]). With `read-team`, `run` is the run of read tasks the read's
@@ -6734,8 +6804,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // names the bound of the wait gathered below. It names every face's entry, so it serves no
         // pass that leaves a face lent to another read's step out: that pass gathers its wait, and
         // the set's buffer goes back to the room for it.
+        // A pass that hands its wait to a driver of the program's gathers it whole: the wait on the
+        // kept set is made with nothing of the session held, where no driver could be handed it.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
-        let most_ms = if lent.none() {
+        let most_ms = if lent.none() && !self.hands_waits() {
             match self.pass_on_kept(&mut own.kept, &mut own.room, most_ms, &mut wait, ready) {
                 ControlFlow::Break(Some(pass)) => {
                     return ControlFlow::Continue(Waited {
@@ -6805,6 +6877,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(wz_leaders)]
             if lends {
                 self.begin_lent_wait(&mut gathered);
+            }
+            // A driver of the program's is handed the wait, and the pass looks at its entries for
+            // no time.
+            #[cfg(feature = "handed-wait")]
+            if self.hands_waits() {
+                own.hand.take(&mut gathered);
             }
             gathered.wait(self.rooms.waits(), sleep_ms);
             #[cfg(wz_leaders)]
@@ -9195,8 +9273,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A session whose transport is its group waits in the group's receive where the group's
         // half waits there, its bound read off the session's dues with no wait over the rows
         // gathered: the reactor with one handle (`Core::group_receive_ms`).
+        // A pass that hands its wait to a driver of the program's waits in no receive: the group's
+        // input is one of the entries it gathers.
         #[cfg(all(feature = "group", not(feature = "multicast-beside-unicast")))]
-        if self.joins_groups {
+        if self.joins_groups && !self.hands_waits() {
             if let Some(ms) = held.0.group_receive_ms(due_us, most_ms) {
                 *awaits = (ms > 0).then(|| u64::from(ms) * 1000);
                 return Some(IdleWait::None);
@@ -9208,7 +9288,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
         let mut wait = wait;
         #[cfg(all(feature = "group", feature = "multicast-beside-unicast"))]
-        if let IdleWait::Input { on, ms, .. } = &mut wait {
+        if let (false, IdleWait::Input { on, ms, .. }) = (self.hands_waits(), &mut wait) {
             let core = &held.0;
             if let Some(most) =
                 super::group::awaited_alone(on, *ms, core.wake_left_to_groups(), |only| {

@@ -281,6 +281,9 @@ members = [
     # over a POSIX libc (a clock, entropy, the date, a UDP socket), for the shared MCU session
     # code run as a Linux process.
     "wz-runtime-posix",
+    # The cooperative engine's form C driver over tokio: a task of the program's runtime steps a
+    # session in place of its read task (docs/design/tokio-engine-exit.md 2.6).
+    "wz-driver-tokio",
     # A host's lock, condition variable and threads over its own calls (pthreads, Win32), for a host
     # library built without `std`: what the cooperative runtime's critical section and the engine
     # port's `os` are made of there, in place of `std::sync` and of a `critical-section`

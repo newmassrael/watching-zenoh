@@ -565,6 +565,68 @@ pub trait ReadySet: Send + Sync {
     fn wait(&self, keys: &mut [usize], timeout_ms: u32) -> usize;
 }
 
+/// The wait one step of a session handed its driver instead of making it (form C): the entries
+/// the step's read would have waited on, and for how long at most. A driver of the program's
+/// waits on these in its own reactor, then steps the session again ([`HandsWaits`]). The buffer
+/// is the driver's, handed to each step, which writes it anew in place.
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HandedWait {
+    /// The links, ports and wakes the read would have waited on. Empty for a wait on none, which
+    /// is a sleep of `ms`.
+    pub on: alloc::vec::Vec<LinkWait>,
+    /// The longest the session may go unstepped with no entry ready, in milliseconds of its clock:
+    /// `0` where the next step has work now, `u32::MAX` for no bound.
+    pub ms: u32,
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl HandedWait {
+    /// A wait of no entry and no time: what a step that handed nothing leaves, so its driver
+    /// steps again at once.
+    pub const fn new() -> Self {
+        Self {
+            on: alloc::vec::Vec::new(),
+            ms: 0,
+        }
+    }
+
+    /// Back to [`Self::new`]'s value, the buffer kept.
+    pub fn clear(&mut self) {
+        self.on.clear();
+        self.ms = 0;
+    }
+}
+
+/// A session stepped by a driver of the program's (form C): each step is one read that waits for
+/// nothing and hands its wait to the driver instead (`docs/design/tokio-engine-exit.md` 2.6).
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+pub trait HandsWaits: Send + Sync {
+    /// One read of the session that waits for nothing: what it would have waited on written to
+    /// `hand`, which a step that read nothing leaves at [`HandedWait::new`]'s value. `false` once
+    /// the session is closed or no driver is armed for it, and the driver ends.
+    fn step_handing(&self, hand: &mut HandedWait) -> bool;
+}
+
+#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+impl<T: HandsWaits + ?Sized> HandsWaits for &T {
+    fn step_handing(&self, hand: &mut HandedWait) -> bool {
+        T::step_handing(self, hand)
+    }
+}
+
+/// A driver that keeps the session standing by a count of it.
+#[cfg(all(
+    feature = "alloc",
+    not(feature = "session-slot"),
+    target_has_atomic = "ptr"
+))]
+impl<T: HandsWaits + ?Sized> HandsWaits for alloc::sync::Arc<T> {
+    fn step_handing(&self, hand: &mut HandedWait) -> bool {
+        T::step_handing(self, hand)
+    }
+}
+
 /// The waits of a stack whose links name nothing to wait on: each of them waits in its own loop,
 /// so no wait is asked of this. One asked anyway ends at once, and a wait for room finds it.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -5920,5 +5982,27 @@ mod locator_kind_tests {
             widest.text().finish().map(str::len),
             Ok(LONGEST_VSOCK_LOCATOR_LEN)
         );
+    }
+}
+
+#[cfg(all(test, feature = "alloc", not(feature = "session-slot")))]
+mod handed_wait_tests {
+    use super::{HandedWait, LinkWait, WaitOn};
+
+    /// A wait cleared names no entry and no time, so its driver steps again at once, and keeps the
+    /// buffer a steady session reuses. Turned red by a clear that leaves the time, or that lets go
+    /// of the buffer.
+    #[test]
+    fn a_handed_wait_cleared_names_nothing_and_keeps_its_buffer() {
+        let mut hand = HandedWait::new();
+        assert_eq!(hand, HandedWait::default());
+        hand.on.push(LinkWait::input(WaitOn::Socket(3)));
+        hand.on.push(LinkWait::input_or_room(WaitOn::Wake(4)));
+        hand.ms = 250;
+        let room = hand.on.capacity();
+        hand.clear();
+        assert!(hand.on.is_empty());
+        assert_eq!(hand.ms, 0);
+        assert_eq!(hand.on.capacity(), room);
     }
 }
