@@ -1352,6 +1352,11 @@ impl<'a> Peers<'a> {
     /// [`PeerDeclarations::declares`] with each face's declarations read by `rule`: the one body
     /// both an ordinary filter and an aggregated one are read by. The router's own tables answer
     /// once it speaks for the session, by its rule for any filter.
+    // In line at each of its two callers, as each reader of a verdict holds them in line: there
+    // the face table's type is known, so its walk calls the face's closure directly, where out of
+    // line the walk goes through the closure's vtable and the build keeps a copy of each closure
+    // of the table's walk behind that vtable.
+    #[inline(always)]
     fn declares_by(&self, plane: Plane, key: &str, rule: KeyRule) -> bool {
         #[cfg(test)]
         self.looks.set(self.looks.get() + 1);
