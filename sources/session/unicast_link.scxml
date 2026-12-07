@@ -34,8 +34,9 @@
     Backoff     - no endpoint answered after the link had been up once; every endpoint is
                   dialled again when the wait the host armed is over.
     Held        - the dial role's handshake reached a node another face holds: it stands by,
-                  and dials again once no other face holds the node. Present only with
-                  `link-dial-walk`.
+                  and dials again once no other face holds the node, from the first endpoint
+                  where a link reached the node, and past the endpoint of its own handshake
+                  where none did. Present only with `link-dial-walk`.
     Departing   - the dial role's established link ended and the session dials again, once the
                   face's departure is told to the session's watchers of its faces: its place
                   holds one departure untold at most, and the next arrival comes after it.
@@ -75,6 +76,7 @@
     dial.exhausted      - no endpoint is left, and the session dials again later; without
                           `link-dial-walk`, raised in Idle by the host's own open.
     dial.ended          - no endpoint is left, and the session dials none again.
+                          Both are raised in Held too, where the walk goes on from a stand-by.
     handshake.done      - the handshake completed.
     handshake.next      - the handshake ended or ran out of time: dial the next endpoint.
     handshake.exhausted - the same with no endpoint left, and the session dials again later.
@@ -85,11 +87,14 @@
                           dial the first endpoint. Present only with `face-departures`.
     link.ended          - the established link ended, and the session dials none again.
     backoff.over        - the wait is over.
-    dial.gone           - a taken face's dial failed: the face goes.
+    dial.gone           - a taken face's dial failed: the face goes. For the dial role, in
+                          Dialing or Held, the link rests: the session goes on without it.
     handshake.gone      - a taken face's handshake ended or ran out of time: the face goes.
     link.gone           - a taken face's established link ended: the face goes.
     handshake.held      - the dial role's handshake reached a node another face holds.
-    held.over           - no other face holds that node now: dial the first endpoint.
+    held.over           - no other face holds that node now: dial the endpoint the host
+                          names, the first where a link reached the node, the one after its
+                          own handshake's where none did.
     link.close          - the session closes.
 -->
 <!--
@@ -204,8 +209,16 @@
     <transition event="link.close" target="Closed"/>
   </state>
 
+  <!-- Nothing is held here: the handshake was ended on the way in. A stand-by no link reached
+       its node through goes on with the walk that handshake's end would have gone on with, so
+       past the last endpoint it leaves as a dial that failed there does. -->
   <state id="Held" sce:requires="link-dial-walk">
     <transition event="held.over" target="Dialing"/>
+    <transition event="dial.exhausted" target="Backoff"/>
+    <transition event="dial.ended" target="Closed">
+      <sce:action name="end_session" effect="duty"/>
+    </transition>
+    <transition event="dial.gone" target="Closed"/>
     <transition event="link.close" target="Closed"/>
   </state>
 

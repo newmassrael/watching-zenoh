@@ -28,6 +28,7 @@
 //! | `Idle` | `Taken` | a link accepted on a port: its handshake runs, given up `accept_timeout_ms` from now |
 //! | `Handshaking` | `HeldElsewhere` | end the handshake; stand by (`Held`) |
 //! | `Held` | `NodeFree` | dial the first endpoint |
+//! | `Held` | `NodeUnreached` | dial the next endpoint; none left: back off or end |
 //! | any but `Closed` | `Close` | let go of the dial or the link; `Closed` |
 //!
 //! "Back off or end": the session dials every endpoint again `redial_ms` after the dials ended,
@@ -405,8 +406,13 @@ pub enum LinkInput {
     Ended,
     /// The handshake ended because the node it reached is held by another face.
     HeldElsewhere,
-    /// No other face holds the node the dial role stands by for.
+    /// No other face holds the node the dial role stands by for, a node a link reached: its
+    /// endpoints are dialled from the first.
     NodeFree,
+    /// No other face holds the node the dial role stands by for, and no link reached it: the
+    /// handshake the stand-by began at was cut, and the link stood by for went without coming up.
+    /// The walk goes on past the endpoint of that handshake, as it does where a handshake ended.
+    NodeUnreached,
     /// The departure of the dial role's lost link is told, or its owner held none: the face's
     /// place may hold the arrival of the next link.
     #[cfg(feature = "face-departures")]
@@ -703,6 +709,15 @@ const FROM_HANDSHAKING: WalkEvents = WalkEvents {
     gone: UnicastLinkEvent::HandshakeGone,
 };
 
+// A stand-by holds no dial and no handshake, its own ended on the way in: past the last endpoint
+// it leaves by the events a dial that failed leaves by, which end none.
+const FROM_HELD: WalkEvents = WalkEvents {
+    next: UnicastLinkEvent::HeldOver,
+    exhausted: UnicastLinkEvent::DialExhausted,
+    ended: UnicastLinkEvent::DialEnded,
+    gone: UnicastLinkEvent::DialGone,
+};
+
 /// The one link of a session that holds one face, with its life's machine.
 pub struct UnicastLink {
     engine: UnicastLinkMachine<LinkBinding>,
@@ -984,6 +999,9 @@ impl UnicastLink {
                         self.dial_row(0);
                         Some(UnicastLinkEvent::HeldOver)
                     }
+                    // Dialled from the first endpoint at once, a node that cuts each handshake
+                    // would be dialled as often as it cuts, at no pace and past the open's retry.
+                    LinkInput::NodeUnreached => Some(self.walk_on(now_us, &FROM_HELD)),
                     _ => None,
                 },
                 #[cfg(feature = "face-departures")]
@@ -1105,8 +1123,8 @@ impl UnicastLink {
     }
 
     /// The event that takes the walk on past the endpoint dialled now ([`Self::walk`]). Out of
-    /// line: five arms of [`Self::input`] walk on, and each would otherwise carry its own copy
-    /// of the walk, which only a dial or a handshake that ended runs.
+    /// line: six arms of [`Self::input`] walk on, and each would otherwise carry its own copy
+    /// of the walk, which only a dial, a handshake or a stand-by that ended runs.
     #[inline(never)]
     fn walk_on(&mut self, now_us: u64, from: &WalkEvents) -> UnicastLinkEvent {
         // Only a row below `endpoints`, itself a `usize`, is dialled, so the next one never
@@ -2741,6 +2759,121 @@ mod tests {
         let gone = other.input(LinkInput::HeldElsewhere, 1);
         assert_eq!(gone.end_handshake(), Some(0));
         assert!(gone.removes());
+    }
+
+    /// Stand `link`, the dial role's over two endpoints, by: its handshake at the last endpoint
+    /// when `last`, the first refused, else at the first, ended for a node held elsewhere.
+    fn stand_by(link: &mut UnicastLink, last: bool, now_us: u64) {
+        if !matches!(link.phase(), LinkPhase::Dialing { .. }) {
+            link.input(LinkInput::Open, now_us);
+        }
+        if last {
+            link.input(LinkInput::DialRefused, now_us);
+        }
+        link.input(LinkInput::DialMade, now_us);
+        link.input(LinkInput::HandshakeBegun, now_us);
+        let held = link.input(LinkInput::HeldElsewhere, now_us);
+        assert_eq!(held.end_handshake(), Some(usize::from(last)));
+        assert_eq!(link.phase(), LinkPhase::Held);
+    }
+
+    /// A stand-by that reached no node goes on by the walk, from the endpoint its handshake was
+    /// cut at: the next endpoint is dialled, and past the last the open's retry answers as it
+    /// does where a handshake ended, with its pace's wait while it lasts and the session's end
+    /// once it is over, its bound counted through the stand-by. It ends no handshake: the
+    /// stand-by ended its own. CONTROL: a free node is dialled from the first endpoint at once,
+    /// whatever the retry. Turned red by a stand-by that answers an unreached node as a free one
+    /// (`dial_row(0)`), or by a `Held` of `sources/session/unicast_link.scxml` that leaves only
+    /// by `held.over`.
+    #[test]
+    fn a_stand_by_that_reached_no_node_walks_on_by_the_opens_retry() {
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, TIMES, 2);
+        stand_by(link, false, 0);
+        let on = link.input(LinkInput::NodeUnreached, 7);
+        assert_eq!(on.dial(), Some(1), "the endpoint after the one cut");
+        assert_eq!(on.end_handshake(), None);
+        assert_eq!(link.phase(), LinkPhase::Dialing { row: 1 });
+
+        let mut slot = MaybeUninit::uninit();
+        let once = made(&mut slot, TIMES, 2);
+        stand_by(once, true, 0);
+        let end = once.input(LinkInput::NodeUnreached, 7);
+        assert!(end.ends_session(), "an open tried once ends");
+        assert_eq!(end.dial(), None);
+        assert_eq!(end.end_handshake(), None);
+        assert!(!end.rests() && !end.removes() && !end.backs_off());
+        assert_eq!(once.phase(), LinkPhase::Closed);
+
+        let mut slot = MaybeUninit::uninit();
+        let control = made(&mut slot, TIMES, 2);
+        stand_by(control, true, 0);
+        assert_eq!(
+            control.input(LinkInput::NodeFree, 7).dial(),
+            Some(0),
+            "CONTROL: a free node is dialled at once"
+        );
+
+        let times = LinkTimes {
+            open_retry: OpenRetry::For { ms: 250 },
+            ..TIMES
+        };
+        let mut slot = MaybeUninit::uninit();
+        let paced = made(&mut slot, times, 2);
+        stand_by(paced, true, 0);
+        let off = paced.input(LinkInput::NodeUnreached, 7);
+        assert!(off.backs_off());
+        assert!(!off.ends_session());
+        assert_eq!(off.dial(), None, "no endpoint before the pace's wait");
+        assert_eq!(off.end_handshake(), None);
+        let until = 7 + 100 * MS;
+        assert_eq!(paced.phase(), LinkPhase::Backoff { until_us: until });
+        assert_eq!(paced.wake_at(7), Some(until));
+        assert!(
+            !paced.open_settled(),
+            "an open waits through the retry again"
+        );
+        assert!(paced.input(LinkInput::Tick, until - 1).is_empty());
+        assert_eq!(paced.input(LinkInput::Tick, until).dial(), Some(0));
+        stand_by(paced, true, until);
+        let end = paced.input(LinkInput::NodeUnreached, 250 * MS);
+        assert!(end.ends_session(), "the bound passed while it stood by");
+        assert_eq!(end.dial(), None);
+        assert_eq!(paced.phase(), LinkPhase::Closed);
+    }
+
+    /// Past the last endpoint, a stand-by that reached no node leaves as the walk does for the
+    /// link it is: one the session goes on without rests, ending no session and keeping its face;
+    /// one that has been up waits `redial_ms` from when the node was read, and dials the first
+    /// endpoint then. Turned red by a stand-by that ends the session whatever its link is, or
+    /// that dials at once.
+    #[test]
+    fn a_stand_by_that_reached_no_node_rests_or_waits_to_dial_again_as_its_link_does() {
+        let mut slot = MaybeUninit::uninit();
+        let resting = made(&mut slot, TIMES, 2);
+        resting.rest_when_unreached();
+        stand_by(resting, true, 0);
+        let rest = resting.input(LinkInput::NodeUnreached, 7);
+        assert!(rest.rests());
+        assert!(!rest.ends_session());
+        assert!(!rest.removes());
+        assert_eq!(rest.dial(), None);
+        assert_eq!(resting.phase(), LinkPhase::Closed);
+
+        let mut slot = MaybeUninit::uninit();
+        let again = made(&mut slot, TIMES, 2);
+        bring_up(again, 0);
+        let lost = again.input(LinkInput::Ended, 1);
+        assert_eq!(redial_of(again, lost, 1).dial(), Some(0));
+        stand_by(again, true, 2);
+        let off = again.input(LinkInput::NodeUnreached, 7);
+        assert!(off.backs_off());
+        assert!(!off.ends_session());
+        assert_eq!(off.dial(), None);
+        let until = 7 + 5000 * MS;
+        assert_eq!(again.phase(), LinkPhase::Backoff { until_us: until });
+        assert!(again.input(LinkInput::Tick, until - 1).is_empty());
+        assert_eq!(again.input(LinkInput::Tick, until).dial(), Some(0));
     }
 
     /// The end of a handshake names the endpoint its link was dialled to, read before the walk

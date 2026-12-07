@@ -2272,6 +2272,8 @@ pub type FaceDialAnswer<P, N = OneTask> = (Result<OpenedLink<P, N>, LinkOpenErro
 enum NodeLinks {
     /// Every link to the node, up or in its handshake, whichever way it went.
     Any,
+    /// A link to the node whose handshake completed, whichever way it went.
+    Reached,
     /// The link a new one to the node is judged against (`LinkSupervisor::read_node`).
     Rival {
         /// Whether the new link ran the multilink extension with the node: a link that ran it
@@ -3054,6 +3056,12 @@ pub struct LinkSupervisor<L: SessionLinks<N>, F, N: CountKind = OneTask> {
     /// handshake ended, kept until no other face holds the node. Only the dial role stands by.
     #[cfg(feature = "listen")]
     stood_by: Option<SessionZid>,
+    /// Whether no link has reached the node stood by for: the stand-by began where the dial
+    /// role's handshake was cut, beside links still in their own, and no handshake completed at
+    /// the node since. Such a node, once no face holds it, is not free but unreached
+    /// (`LinkInput::NodeUnreached`).
+    #[cfg(feature = "listen")]
+    unreached: bool,
     /// The session's own node and the `link-tie-order` two links to one node are judged by
     /// (`Self::tie_links_by`): the order both ends read alike. Until the session tells it, its
     /// node is none, which orders below every zid in either order, so no order is read.
@@ -3103,6 +3111,8 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             generation: 0,
             #[cfg(feature = "listen")]
             stood_by: None,
+            #[cfg(feature = "listen")]
+            unreached: false,
             #[cfg(feature = "listen")]
             tie: None,
             #[cfg(all(feature = "listen", feature = "link-admission"))]
@@ -4043,8 +4053,12 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// up at a node another face holds is held elsewhere too, whichever face's it is, and the
     /// face's life answers by its role: the dial role's stands by, and dials again once no other
     /// face holds the node; one taken or added beside it goes with its link, so that a face added
-    /// to an endpoint of a node the session holds dials that node no further. Only a table that
-    /// takes faces besides the dial role's has another face to hold a node.
+    /// to an endpoint of a node the session holds dials that node no further. A node the dial
+    /// role stood by for is free where a link reached it, the dial role's own or one it stood by
+    /// for, and unreached where the stand-by began at a handshake cut and every link it stood by
+    /// for went without completing its own: the node then answered nothing, and the life walks on
+    /// by its retry where a free node is dialled at once (`LinkInput::NodeUnreached`). Only a
+    /// table that takes faces besides the dial role's has another face to hold a node.
     #[cfg(feature = "listen")]
     #[allow(clippy::too_many_arguments)]
     fn read_node<P: FacePlaces<F, N>>(
@@ -4066,12 +4080,22 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             if let Some(node) = node.filter(|node| self.node_is_held(faces, node.as_slice(), id)) {
                 if role == LinkRole::Dial {
                     self.stood_by = Some(node);
+                    // The handshake over here reached no node; whether a link it stands by for
+                    // did is read off those links.
+                    self.unreached = self
+                        .link_to_node(faces, node.as_slice(), id, false, NodeLinks::Reached)
+                        .is_none();
                 }
                 return LinkInput::HeldElsewhere;
             }
         }
         if input == LinkInput::Established {
             if let (Some(own), Some(node)) = (own, node) {
+                // A handshake completed at the node: a stand-by for it, begun here or held
+                // already, is for a node a link reached.
+                if self.stood_by == Some(node) {
+                    self.unreached = false;
+                }
                 let own_dialled = own.dialled();
                 if let Some((rival_at, dialled)) = self.link_to_node(
                     faces,
@@ -4104,6 +4128,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                         SecondLink::Refuse => {
                             if role == LinkRole::Dial {
                                 self.stood_by = Some(node);
+                                self.unreached = false;
                             }
                             return LinkInput::HeldElsewhere;
                         }
@@ -4112,6 +4137,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                         SecondLink::Replace => {
                             if rival_at == 0 {
                                 self.stood_by = Some(node);
+                                self.unreached = false;
                             }
                             if let Some(wire) =
                                 faces.face(rival_at).and_then(|face| face.link().wire())
@@ -4129,7 +4155,11 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                 .stood_by
                 .is_some_and(|node| self.node_is_held(faces, node.as_slice(), id))
         {
-            return LinkInput::NodeFree;
+            return if self.unreached {
+                LinkInput::NodeUnreached
+            } else {
+                LinkInput::NodeFree
+            };
         }
         input
     }
@@ -4177,6 +4207,7 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             // face of its own.
             let found = match asked {
                 NodeLinks::Any => true,
+                NodeLinks::Reached => wire.established(),
                 // Two links that ran the multilink extension are links of one session, which the
                 // session's join takes or closes, as upstream's transport adds a link to the one
                 // it holds to the node.
