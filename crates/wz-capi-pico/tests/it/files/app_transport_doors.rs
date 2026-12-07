@@ -2029,3 +2029,96 @@ mod link_cause {
         });
     }
 }
+
+/// A session that dials over the program's transport on a time base the program supplies, whose
+/// time stands still through the open: the program waits in `z_open` and cannot move its time
+/// meanwhile, while its own thread reports the dial up a moment after the open asked it.
+#[cfg(feature = "time-base")]
+mod time_base {
+    use super::*;
+    use wz_capi_pico::time_base::{
+        zext_config_set_time_base, zext_owned_time_base_t, zext_time_base_drop,
+        zext_time_base_loan, zext_time_base_move, zext_time_base_new, zext_time_base_t,
+    };
+
+    /// How long the dialling open is given on the wall clock: the dial is reported up 2 ms after
+    /// it is asked (`Pipe::later`), and the handshake runs over the pipe with no wait.
+    const OPEN_BOUND: Duration = Duration::from_secs(10);
+
+    /// The program's time in nanoseconds, which the library reads and nothing moves.
+    unsafe extern "C" fn now_ns(context: *mut c_void) -> u64 {
+        (*(context as *const AtomicU64)).load(Ordering::SeqCst)
+    }
+
+    /// The dialling transport handed to the thread that opens over it.
+    struct Dialling(*mut zext_owned_transport_t);
+
+    // SAFETY: the transport is owned at a stable address by the pipe's slot until the test drops
+    // it, which it does only once the thread that opens over it has ended.
+    unsafe impl Send for Dialling {}
+
+    /// The dialling session's open returns `Z_OK` within the bound of the wall clock, the
+    /// program's time standing still at zero. Turned red by an open that asks its dial under way
+    /// only at the pace of a dial's look on the session's clock, which a time that stands still
+    /// never reaches: the open then never returns, and the test fails at the bound with the
+    /// dialling thread left waiting.
+    #[test]
+    fn a_dial_the_program_reports_up_later_opens_while_its_time_stands_still() {
+        let _program = crate::programs::admit();
+        let pipe = Arc::new(Pipe::default());
+        let listening = make_transport(&pipe, Side::Listening);
+        let dialling = Dialling(make_transport(&pipe, Side::Dialling));
+        let listener = unsafe { open_over(Z_CONFIG_LISTEN_KEY, LISTEN, listening) };
+
+        // The dialling program on a thread of its own, which owns its time and its session, so an
+        // open that never returns leaves nothing of the test's behind it.
+        let (told, opened) = mpsc::channel();
+        let dialler = std::thread::spawn(move || {
+            let dialling = dialling;
+            let time = AtomicU64::new(0);
+            let mut time_base: zext_owned_time_base_t = unsafe { std::mem::zeroed() };
+            unsafe {
+                let calls = zext_time_base_t {
+                    struct_size: core::mem::size_of::<zext_time_base_t>(),
+                    context: &time as *const AtomicU64 as *mut c_void,
+                    now_ns: Some(now_ns),
+                    drop: None,
+                };
+                assert_eq!(zext_time_base_new(&mut time_base, &calls), Z_OK);
+                let mut cfg = config_over(Z_CONFIG_CONNECT_KEY, LISTEN, dialling.0);
+                assert_eq!(
+                    zext_config_set_time_base(
+                        z_config_loan_mut(&mut cfg),
+                        zext_time_base_loan(&time_base)
+                    ),
+                    Z_OK
+                );
+                let mut session: z_owned_session_t = std::mem::zeroed();
+                let rc = z_open(&mut session, z_config_move(&mut cfg), std::ptr::null());
+                let _ = told.send(rc);
+                if rc == Z_OK {
+                    close(session);
+                }
+                zext_time_base_drop(zext_time_base_move(&mut time_base));
+            }
+            drop(time);
+        });
+
+        let answered = opened.recv_timeout(OPEN_BOUND);
+        let rc = answered.unwrap_or_else(|_| {
+            panic!(
+                "the dialling open did not return within {OPEN_BOUND:?} of the wall clock, the \
+                 program's time standing still; {}",
+                pipe.summary()
+            )
+        });
+        assert_eq!(rc, Z_OK, "the dialling open on the program's time base");
+        dialler.join().expect("the dialling program ends");
+        unsafe { close(listener) };
+        drop_transport(&pipe, Side::Dialling);
+        drop_transport(&pipe, Side::Listening);
+        wait_until("both transports to drop", Duration::from_secs(10), || {
+            pipe.drops.load(Ordering::SeqCst) == 2
+        });
+    }
+}
