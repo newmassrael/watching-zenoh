@@ -127,7 +127,7 @@ default = [
 # be built beside those selectors. The session core is told its engine lends the bytes of the
 # parameters bound at the open from the session's arena (`wz-session-core/limits-lent-at-open`)
 # and keeps a session's declared key expressions on the session for every link
-# (`session-keeps-keyexprs`).
+# (`session-keeps-keyexprs`), and builds no table of the growable policy (`heap-tables-refused`).
 # `os-zephyr`: the library in a Zephyr image, without `std`: the cooperative engine over Zephyr's
 # own sockets, kernel tick and random source (`wz-runtime-zephyr`, `src/coop_host.rs`), the host
 # layer of `src/os/zephyr.rs` under the platform exports (the kernel heap, Zephyr's POSIX clocks
@@ -146,6 +146,7 @@ os-zephyr = [
     "wz-session-core/limits-lent-at-open",
     "wz-session-core/session-fixed-storage",
     "wz-session-core/session-keeps-keyexprs",
+    "wz-session-core/heap-tables-refused",
 ]
 # `os-host`: the library on a host, without `std` (`docs/win-budget/std-heap.md`, S1: a C
 # library has no `std` form). The cooperative engine over the host's sockets, clock and random
@@ -185,6 +186,7 @@ os-host = [
     "wz-session-core/limits-lent-at-open",
     "wz-session-core/session-fixed-storage",
     "wz-session-core/session-keeps-keyexprs",
+    "wz-session-core/heap-tables-refused",
     # The advanced plane's lock and the node clock's wall clock, where `advanced` builds them.
     "wz-ext-pubsub?/host-sync",
     "wz-node-time?/host-sync",
