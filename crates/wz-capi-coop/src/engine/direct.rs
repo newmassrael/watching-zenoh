@@ -895,6 +895,13 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
             #[cfg(feature = "queryable")]
             RecordKind::Request => {
                 self.request(held, record);
+                // The Final the Request owes, left in its row under the session's lock, leaves
+                // before the next record is read: left there for the end of the step, the rows of
+                // the Requests read so far would be taken when the step's next one arrives, and
+                // a step that reads more of them than the session holds Finals would refuse the
+                // rest.
+                #[cfg(wz_finals_kept)]
+                self.engine.send_finals_owed();
                 AfterRecord::NOTHING
             }
             #[cfg(feature = "query")]
@@ -9430,9 +9437,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// read that the place still holds the session the query came on. A Final whose place holds
     /// another session since is let go of and counted as dropped (`QueryPlane::note_stale`), as
     /// a reply there is; one its link still has no room for stays for the next walk, made after
-    /// the next step of a face or look at its life. The walk takes the plane's holds once for each
-    /// Final and once more, and reads nothing where no Final was left unsent since the last walk
-    /// (`QueryPlane::send_unsent`).
+    /// the next Request a read hands out, step of a face or look at its life. The walk takes the
+    /// plane's holds once for each Final and once more, and reads nothing where no Final was left
+    /// unsent since the last walk (`QueryPlane::send_unsent`).
     #[cfg(wz_finals_kept)]
     #[inline(never)]
     pub(super) fn send_finals_owed(&self) {
