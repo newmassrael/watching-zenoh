@@ -556,13 +556,6 @@ fn take_cell(
     })
 }
 
-/// A free cell of the lent table whose record is `record`, its cells after it.
-#[inline(never)]
-fn claim_lent(record: NonNull<CellRecord>) -> Option<LentCell> {
-    let (size, count) = shape_of(record);
-    take_cell(record, first_of(record), size, count)
-}
-
 /// Give back the cell `cell` names, to the table it was lent by.
 ///
 /// # Safety
@@ -861,11 +854,14 @@ impl<F: CellFlag> LentByteCells<F> {
         first_of(self.record)
     }
 
-    /// Lend a free buffer, or `None` when every one is out: the head of the free list, one step,
-    /// one body for every table of every form.
+    /// Lend a free buffer, or `None` when every one is out: the head of the free list, one step.
+    /// Out of line, one body for each form of the flag: inlined, each site carried the copy of the
+    /// cell the take answers into its claim.
+    #[inline(never)]
     pub fn claim(&self) -> Option<ByteBuf<F>> {
+        let (size, count) = self.shape();
         Some(ByteBuf {
-            cell: claim_lent(self.record)?,
+            cell: take_cell(self.record, self.first(), size, count)?,
             form: PhantomData,
         })
     }
