@@ -14931,6 +14931,26 @@
       "source": "open-debt register",
       "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the entity-link-restriction policy was read by the tokio engine alone; the release DLL runs the cooperative engine. PAID: the cooperative engine honours a set on unicast faces (d7be0aec5a) and on groups, slot 32 + the group's configured row (108c0910c6); the pico ABI states a set by slot through zext_link_set_from_slots and the zext_*_on_links doors on both engines, a publisher's set kept by its write filter; the release profile carries them (configs/profiles/host-peer-ext.conf, CONFIG_WZ_CAP_SWITCH_DOORS; size budget 9,086 and 11,357 bytes, owner 2026-12-01). OWED, all three waiting for the multicast group work (branch mgroup-1201, not on main on 2026-12-02), which brings LinkNames, GroupJoin::slot and the zext member reader of crates/wz-capi-pico/src/config_policy.rs: (1) links named by configured id: zext_link_set_from_ids, zext_config_link_name and the member zext/link_names; (2) the configuration rows zext/entity-links, read as one more zext member with its own document field and policy accessor; (3) the cooperative engine taking a group's slot from GroupJoin::slot instead of computing 32 + row in wz-capi-coop engine/link_sets.rs group(), so one place numbers a group for both engines. Closes when the three are on main with tests on both engines."
     },
+    "debt-coop-interest-timeout": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, preset parity PARTIAL: the coop engine waits on no interest's answers, so routing/interests/timeout is refused on it (EngineCarries::interest_timeout false, crates/wz-capi-coop/src/open_plan.rs:82, key map crates/wz-open-plan/src/open_plan.rs:305). Upstream times out a propagated interest (zenoh/src/net/routing/dispatcher/interests.rs:149). Closes when the coop engine times out a propagated interest as upstream's tables do."
+    },
+    "debt-coop-link-weights": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, preset parity PARTIAL: the coop router keeps no weights of its links, so routing/router/linkstate/transport_weights is refused on it (crates/wz-capi-coop/src/open_plan.rs:83, crates/wz-open-plan/src/open_plan.rs:306). Upstream's router hat reads them (zenoh/src/net/routing/hat/router/mod.rs:307). Closes when the coop router weights its links as upstream's router hat does."
+    },
+    "debt-coop-peer-linkstate": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, preset parity PARTIAL: the coop engine routes a peer peer-to-peer only, so routing/peer/mode linkstate is refused on it (crates/wz-capi-coop/src/open_plan.rs:84, crates/wz-open-plan/src/open_plan.rs:307; the key's reader crates/wz-open-plan/src/zenoh_config.rs:8580). Closes when a coop peer routes by the linkstate graph."
+    },
+    "debt-coop-plugin-host": {
+      "status": "active",
+      "source": "open-debt register",
+      "reason": "OPEN, preset parity PARTIAL: the coop engine hosts no plugin, so a document's plugins section is refused on it (crates/wz-capi-coop/src/open_plan.rs:85, crates/wz-open-plan/src/open_plan.rs:308). Upstream starts the plugins its section configures (zenoh/src/api/loader.rs:75). Closes when a coop session hosts the plugins its section configures."
+    },
     "debt-coop-reads-no-retry-or-gap-reconnect": {
       "status": "active",
       "reason": "OPEN, RELEASE-BLOCKING (owner 2026-12-01: paid before the first release): the release pico library runs on the cooperative engine, which refuses a publish that states an admission retry (publisher-admission-retry is read by the tokio engine only), and the pico ABI has no door through which a program could state one. reliable-gap-reconnect has no effect on the release library as measured on 2026-12-01 (docs/link-policy-effects.md, rows R0 and R5): a TCP link never jumps (S3), and on a lossy multicast group (S5) `always` loses and reports exactly what the standard row does, so the group path does not read the policy, and no reopen after a gap was observed. Paid when a pico program on the release library can state a bounded retry and the cooperative engine honours it, and a gap under reliable-gap-reconnect is followed by the session opening again on the release library, both measured in the table of docs/link-policy-effects.md. Re-read 2026-12-07 on main 4c466326f4: a pico program states a bounded retry (zext_retry_t, publish-retry in RELEASE_DOORS, 7180ffb377), the cooperative engine carries it out in the form with a send place per face (admission-retry, f5a40fa68a; the other forms refuse it by name), and a group member let go for a gap is asked again at its return (9883daef04 83b2a775e2 bcb06da98c), each tested. Left: rows R5 and S5 of docs/link-policy-effects.md measured again on the release library with a row for the retry; the table still holds the 2026-12-01 run."
