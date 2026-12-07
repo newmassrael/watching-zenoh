@@ -10986,6 +10986,23 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
+    /// The Interest a write filter declared on `keyexpr`, named on the wire as `wire` names it,
+    /// asks the peers: as its caller named it, or by its declaring ABI's rule on the session's peers
+    /// as this take finds them.
+    // Out of line: the declaration's one body reads a single answer, whichever way it was made.
+    #[inline(never)]
+    fn filter_interest<'w>(
+        &self,
+        ask: FilterAsk<'w>,
+        keyexpr: &'w str,
+        wire: &'w WireKey,
+    ) -> Option<InterestAsk<'w>> {
+        match ask {
+            FilterAsk::Given(ask) => ask,
+            FilterAsk::Rule(rule) => rule.ask(|| self.has_router_peer(), keyexpr, wire),
+        }
+    }
+
     /// Whether some peer of the session is a router, as its face's facts name it.
     // Out of line: the session's answer and a write filter's rule under a declaration's take share
     // this one body.
@@ -18178,13 +18195,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     if asks {
                         filter_ask = Some((plane, &*wire));
                     }
-                    let ask = match ask {
-                        FilterAsk::Given(ask) => ask,
-                        FilterAsk::Rule(rule) => {
-                            rule.ask(|| core.has_router_peer(), keyexpr, &wire)
-                        }
-                    }
-                    .filter(|_| asks);
+                    let ask = core.filter_interest(ask, keyexpr, &wire).filter(|_| asks);
                     // A publisher's filter an aggregate includes asks nothing of its own: the
                     // aggregate's filter asks for it, once for every publisher under it.
                     #[cfg(feature = "open-plan")]
