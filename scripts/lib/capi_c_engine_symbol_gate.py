@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
-"""The zenoh-c ABI's symbols on the two engines: for each cooperative library that stands beside a
-tokio one, the names the tokio library exports and the cooperative one does not, held so that they
-only fall, until the doors that differ are exported on both engines and the delta is empty.
+"""R<landing> (no register item) -- the zenoh-c ABI's symbols on the two engines: for each
+cooperative library that stands beside a tokio one, the names the tokio library exports and the
+cooperative one does not, held so that they only fall, until the doors that differ are exported on
+both engines and the delta is empty.
 
 ## Why
 
