@@ -505,6 +505,10 @@ impl StreamSender {
     /// value, as every frame of the stream does, whichever cell it carries. A part the profile's
     /// cell does not name, a part derived from the node's address and a value that does not fit
     /// its part or is above its `max` are refused, and consume no counter value.
+    ///
+    /// Out of line: [`Self::protect_into`], which the transfer sender calls, and the door that
+    /// states a cell per frame protect through this one body, and no caller is given a copy of it.
+    #[inline(never)]
     pub fn protect_cell_into(
         &mut self,
         stream: usize,
