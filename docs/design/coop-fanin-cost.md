@@ -226,9 +226,13 @@ With the pool the threads are at most one a session plus the pool's width, whate
 - *Width.* min(the CPUs the process may run on, 16): `sched_getaffinity` on a Linux host, the
   online CPUs on another Unix, the process's affinity mask on Windows; 2, upstream's receive
   workers (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`), where the host
-  cannot tell. A count the program names replaces it for the process, from the next owner made on
-  (`name_read_team`, moved from the session to the pool, as `ZENOH_RUNTIME` names the
-  process's runtime and not a session's). An image of one thread has no pool.
+  cannot tell. The process's `ZENOH_RUNTIME` variable replaces it where it names the worker
+  threads of upstream's receive runtime (`rx`, or the runtime `rx` hands over to), read as RON
+  at the process's first open, which a text upstream's reader refuses refuses with every open
+  after it (`OpenError::RuntimeVariable`); a count the program names comes before both, from the
+  next owner made on (`name_read_team`, moved from the session to the pool, as the variable names
+  the process's runtime and not a session's). `read_team_width` reads the width. An image of one
+  thread has no pool.
 - *Made as needed.* No owner is made at a start. The seat gives an established face to the pool;
   the pool makes an owner where every owner made holds a face and the width allows one more, and
   gives the face to the owner holding fewest otherwise. An owner that has held no face for one

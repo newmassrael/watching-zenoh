@@ -301,6 +301,11 @@ mod leader_seat;
 // The faces a read team's threads own, each waited on in its owner's own readiness set.
 #[cfg(wz_owners)]
 pub(crate) mod owners;
+// The process's runtime variable, read once for the width of that pool.
+#[cfg(wz_owners)]
+mod runtime_variable;
+#[cfg(wz_owners)]
+pub use runtime_variable::RuntimeVariableRefused;
 // An operation's sends decided under the session's lock and written after it.
 #[cfg(wz_plans)]
 mod plan;
@@ -1535,6 +1540,13 @@ pub enum OpenError {
     /// bound, joined or dialled.
     #[cfg(feature = "node-clock")]
     ClockRefused(wz_node_time::node_clock::MaxDeltaRefused),
+    /// The process's runtime variable (`ZENOH_RUNTIME`), read at its first open for the width of
+    /// the pool its sessions' faces go to, is no configuration of the runtimes (see
+    /// [`RuntimeVariableRefused`]): upstream's process panics at every use of its runtimes past
+    /// such a text, and every open of this one is refused. Nothing was reserved, bound, joined or
+    /// dialled.
+    #[cfg(wz_owners)]
+    RuntimeVariable(RuntimeVariableRefused),
     /// What a link states apart from the session cannot open under the session's width: an
     /// origin that states no width of its own past the session's ring (`link-settings`). Nothing
     /// was reserved, bound, joined or dialled.
@@ -5957,8 +5969,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dro
 /// How many threads the library's read task is made of where its reads lead and follow each other
 /// as a team (`read-team`): upstream's default for the runtime its links' receive tasks run on
 /// (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`), so the callbacks of
-/// two peers run at once as they do there. Upstream reads another count from its `ZENOH_RUNTIME`
-/// environment variable, which this preset does not read: a parity item of its own.
+/// two peers run at once as they do there. Where the faces go to the pool's owners (`owners`),
+/// the pool is as wide as upstream's `ZENOH_RUNTIME` variable names that runtime's threads, else
+/// as the CPUs, and this count is the team's only where its reads lead and follow each other on
+/// the seat.
 #[cfg(feature = "read-team")]
 pub(crate) const READ_TEAM: usize = 2;
 
@@ -6140,15 +6154,37 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-/// Name how many threads own faces in the process from here on, `None` to leave it to the CPUs
-/// the process may run on: what a configuration that names a worker count asks, as upstream's
-/// `ZENOH_RUNTIME` names its runtime's for the process
-/// (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`). The owners are the
+/// Name how many threads own faces in the process from here on, before the count the process's
+/// `ZENOH_RUNTIME` variable names, as upstream's names its receive runtime's for the process
+/// (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`); `None` leaves it to
+/// the variable's count and else to the CPUs the process may run on. The owners are the
 /// process's, shared by every session (`owners`), so the count is the process's and not a
 /// session's; owners made already past a narrower count are given no face more.
 #[cfg(wz_owners)]
 pub fn name_read_team(owners: Option<core::num::NonZeroUsize>) {
     owners::PROCESS.name(owners);
+}
+
+/// How many threads step the faces of the process's sessions at once, so how many faces'
+/// callbacks run at once (`read-team`): where the faces go to owners, the pool's width (the
+/// count `name_read_team` named, else the count the `ZENOH_RUNTIME` variable names for the
+/// workers of upstream's receive runtime, read at the process's first open, else the CPUs the
+/// process may run on); where the team's reads lead and follow each other on the seat, its two
+/// threads; one where every read is made under the session's one lock.
+#[cfg(feature = "read-team")]
+pub fn read_team_width() -> usize {
+    #[cfg(wz_owners)]
+    {
+        owners::PROCESS.width()
+    }
+    #[cfg(all(wz_leaders, not(wz_owners)))]
+    {
+        READ_TEAM
+    }
+    #[cfg(not(wz_leaders))]
+    {
+        1
+    }
 }
 
 /// A callback's mark that it is about to wait for what another thread brings
@@ -11855,6 +11891,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let pubkey = config.pubkey.take();
         #[cfg(feature = "interceptors")]
         let ingress_rules = ingress::IngressRules::of(config.traffic_policy.as_ref());
+        // The width of the pool the session's faces go to, which the process's runtime variable
+        // names once for the process.
+        #[cfg(wz_owners)]
+        owners::PROCESS
+            .configure_from_environment()
+            .map_err(OpenError::RuntimeVariable)?;
         admit_sn_widths(&config)?;
         #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
         admit_transport_mode(config.transport_mode)?;

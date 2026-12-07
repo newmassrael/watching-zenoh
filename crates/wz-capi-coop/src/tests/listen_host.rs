@@ -3861,3 +3861,35 @@ fn a_reach_of_a_faces_slot_beside_the_read_task_is_not_held_by_its_wait() {
     });
     drop(peer);
 }
+
+/// An open reads the process's runtime variable before it reserves anything, so past one the
+/// process's pool holds what it read and reads it no more; a pool no open read reads it at once.
+/// CONTROL: that fresh pool. Turned red by an open that does not read the variable
+/// (`CoopEngine::assemble`).
+#[cfg(wz_owners)]
+#[test]
+fn an_open_reads_the_processs_runtime_variable_before_it_goes_on() {
+    use crate::engine::owners::{OwnerPool, PROCESS};
+    use std::sync::atomic::AtomicBool;
+
+    let read = AtomicBool::new(false);
+    let fresh: &'static OwnerPool = Box::leak(Box::new(OwnerPool::new()));
+    let _ = fresh.configure(|| {
+        read.store(true, Ordering::SeqCst);
+        Ok(None)
+    });
+    assert!(
+        read.swap(false, Ordering::SeqCst),
+        "CONTROL: a pool no open read"
+    );
+    let (listener, _) = listening(|_| {});
+    let _ = PROCESS.configure(|| {
+        read.store(true, Ordering::SeqCst);
+        Ok(None)
+    });
+    assert!(
+        !read.load(Ordering::SeqCst),
+        "the open read the variable first"
+    );
+    drop(listener);
+}

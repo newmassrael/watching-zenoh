@@ -257,7 +257,8 @@ growing-chains = ["grow-with-peers"]
 # Where the session takes faces and its stack makes readiness sets, one thread sits in the
 # reader's seat for the ports and the session's own entry, and each of the others owns a share of
 # the faces and waits on them alone in a set of its own (`src/engine/owners.rs`), as many as the
-# CPUs the starting thread may run on or as a program names; elsewhere `READ_TEAM` threads lead
+# CPUs the starting thread may run on, as upstream's `ZENOH_RUNTIME` names its receive runtime's
+# threads, or as a program names; elsewhere `READ_TEAM` threads lead
 # and follow each other on the seat (`concurrent-reads`). Off, which is zenoh-pico's one read
 # task, a pass claims every face it owes a turn and one thread steps them in turn.
 read-team = ["concurrent-reads"]

@@ -407,6 +407,9 @@ pub mod time_base;
 /// How many threads own faces in the process, the pool every session's faces go to.
 #[cfg(wz_owners)]
 pub use engine::name_read_team;
+/// How many threads step the faces of the process's sessions at once.
+#[cfg(feature = "read-team")]
+pub use engine::read_team_width;
 /// Why the share of the rows kept for history caches a session states was refused.
 #[cfg(feature = "queryable")]
 pub use engine::HistoryShareRefused;
@@ -416,6 +419,9 @@ pub use engine::LeaseTask;
 /// Why a door of the read task run on the program's thread refused.
 #[cfg(feature = "threads")]
 pub use engine::ProgramTaskRefused;
+/// Why the process's runtime variable refused an open ([`OpenError::RuntimeVariable`]).
+#[cfg(wz_owners)]
+pub use engine::RuntimeVariableRefused;
 pub use engine::{
     BlockedOwner, ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks,
     DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused,
