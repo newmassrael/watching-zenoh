@@ -274,34 +274,40 @@ impl Drop for Scope {
     }
 }
 
-/// Send `msg` to `actions` without waiting when it is a local publish that would wait, owing the
-/// rest. `Ok` with whether it was sent (or is owed), or `Err` with the message when this send is
-/// none that is deferred and the caller makes it as it always did.
+/// Whether the span open on this thread defers the send of `msg`: one is open, and `msg` is a
+/// push that may not be dropped whose payload is not in shared memory (the module's rule). Any
+/// other send is none that is deferred, and the caller makes it as it always did.
+pub(super) fn defers(msg: &NetworkMessage) -> bool {
+    if OWED.with(|owed| owed.borrow().is_none()) {
+        return false;
+    }
+    let NetworkMessage::Push(push) = msg else {
+        return false;
+    };
+    if wz_session_core::declare_ext_qos::read_push_qos(push).congestion() == CongestionControl::Drop
+    {
+        return false;
+    }
+    #[cfg(feature = "transport-shm")]
+    if let wz_session_core::wire::PushOwnedVariant::CodecZenohMsgPut(put) = &push.body {
+        if !wz_session_core::put_payload::shm_descriptors(put).is_empty() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Send `msg`, a send the span defers ([`defers`]), to `actions` without waiting, owing it when
+/// it finds no room. Whether it was sent or is owed.
 pub(super) fn send_or_owe<F: FaceIo>(
     actions: &F,
     msg: NetworkMessage,
     reliable: bool,
     express: bool,
     priority: Priority,
-) -> Result<bool, NetworkMessage> {
-    if OWED.with(|owed| owed.borrow().is_none()) {
-        return Err(msg);
-    }
-    let NetworkMessage::Push(push) = &msg else {
-        return Err(msg);
-    };
-    if wz_session_core::declare_ext_qos::read_push_qos(push).congestion() == CongestionControl::Drop
-    {
-        return Err(msg);
-    }
-    #[cfg(feature = "transport-shm")]
-    if let wz_session_core::wire::PushOwnedVariant::CodecZenohMsgPut(put) = &push.body {
-        if !wz_session_core::put_payload::shm_descriptors(put).is_empty() {
-            return Err(msg);
-        }
-    }
+) -> bool {
     match actions.try_send_network_message_qos(&msg, reliable, express, priority) {
-        Ok(()) => Ok(true),
+        Ok(()) => true,
         // No room now, or a chain of fragments, which cannot be sent without waiting between
         // them: both are sent by the publisher once the tables are free.
         Err(Unsent::NoRoom | Unsent::Chain) => {
@@ -333,8 +339,51 @@ pub(super) fn send_or_owe<F: FaceIo>(
             if let Some(owed) = unowed {
                 owed.send();
             }
-            Ok(true)
+            true
         }
-        Err(Unsent::Failed(_)) => Ok(false),
+        Err(Unsent::Failed(_)) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use wz_session_core::metadata::PushMetadata;
+    use wz_session_core::sample::QosLevel;
+
+    use super::*;
+
+    /// A Put whose congestion control is `congestion`.
+    fn put_with(congestion: CongestionControl) -> NetworkMessage {
+        let meta = PushMetadata {
+            qos: Some(QosLevel::DEFAULT.with_congestion(congestion)),
+            ..PushMetadata::default()
+        };
+        NetworkMessage::Push(Box::new(
+            wz_session_core::push_build::build_push_literal_with_meta("demo/owed", b"owed", &meta)
+                .expect("build push"),
+        ))
+    }
+
+    /// A span defers the put that would wait for room and nothing else: a put that may be
+    /// dropped and a message that is no put keep the send they had, as every send does where no
+    /// span is open.
+    #[test]
+    fn a_span_defers_a_put_that_may_not_be_dropped_and_no_other_send() {
+        let blocking = put_with(CongestionControl::Block);
+        assert!(!defers(&blocking), "no span is open on the thread");
+
+        let span = Scope::enter();
+        assert!(defers(&blocking));
+        assert!(
+            !defers(&put_with(CongestionControl::Drop)),
+            "a put that may be dropped waits a bounded time and is not owed"
+        );
+        let declare = NetworkMessage::Declare(Box::new(
+            wz_session_core::declare_build::build_declare_final_reply(1),
+        ));
+        assert!(!defers(&declare), "only a put is owed");
+
+        drop(span);
+        assert!(!defers(&blocking), "the span ended with its scope");
     }
 }
