@@ -42,6 +42,10 @@ struct HeldState<J> {
     stopped: bool,
     /// Whether the job has been let go of, its drop run.
     gone: bool,
+    /// The stops waiting now for a run on another thread to end, which a test reads to know one
+    /// is held there.
+    #[cfg(test)]
+    waiting: usize,
 }
 
 impl<J: PeriodicJob> HeldTick<J> {
@@ -81,6 +85,8 @@ impl<J: PeriodicJob> HeldTick<J> {
                     runner: NO_RUNNER,
                     stopped: false,
                     gone: false,
+                    #[cfg(test)]
+                    waiting: 0,
                 })
             });
             os::condvar_in(NonNull::new_unchecked(addr_of_mut!((*at).let_go)));
@@ -143,8 +149,16 @@ impl<J: PeriodicJob> HeldTick<J> {
             } else if state.runner == os::current_word() || delivers_here {
                 return;
             } else {
+                #[cfg(test)]
+                {
+                    state.waiting = state.waiting.saturating_add(1);
+                }
                 while !state.gone {
                     state = self.let_go.wait(state);
+                }
+                #[cfg(test)]
+                {
+                    state.waiting = state.waiting.saturating_sub(1);
                 }
                 return;
             }
@@ -157,6 +171,12 @@ impl<J: PeriodicJob> HeldTick<J> {
     /// Whether the job has been let go of.
     pub fn is_let_go(&self) -> bool {
         self.state.lock().gone
+    }
+
+    /// The stops waiting now for a run on another thread to end.
+    #[cfg(test)]
+    fn stops_waiting(&self) -> usize {
+        self.state.lock().waiting
     }
 
     /// The job has been let go of: its runner's word is cleared and every stop waiting is told.
@@ -267,7 +287,9 @@ mod tests {
     }
 
     /// A stop made on another thread while the job runs returns only once the run has ended and
-    /// the job has been let go of. Turned red by a stop that returns while the run is in flight.
+    /// the job has been let go of: the stop is seen waiting, not finished, with the job held, and
+    /// returns once the run is let end. Turned red by a stop that returns while the run is in
+    /// flight.
     #[test]
     fn a_stop_on_another_thread_waits_for_the_run_in_flight() {
         static SEEN: Seen = Seen::new(false);
@@ -277,8 +299,11 @@ mod tests {
             let held = Arc::clone(&held);
             std::thread::spawn(move || held.stop(false))
         };
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        while held.stops_waiting() == 0 && !stopper.is_finished() {
+            std::thread::yield_now();
+        }
         assert!(!stopper.is_finished(), "the stop waits for the run");
+        assert_eq!(held.stops_waiting(), 1, "one stop waits for the run");
         assert!(!SEEN.dropped.load(Ordering::SeqCst));
         SEEN.release.store(true, Ordering::SeqCst);
         stopper.join().expect("the stopper");

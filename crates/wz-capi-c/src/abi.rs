@@ -1360,7 +1360,6 @@ pub const WZ_CAPI_C_LAYOUT_NAMES_SHM: &[&str] = &[];
 
 /// The full name table for THIS build: base half, then unstable, then the capabilities built
 /// (scout, liveliness, query, queryable, advanced), then SHM.
-#[cfg(feature = "engine-tokio")]
 pub fn layout_names() -> Vec<&'static str> {
     WZ_CAPI_C_LAYOUT_NAMES_BASE
         .iter()
@@ -1377,7 +1376,6 @@ pub fn layout_names() -> Vec<&'static str> {
 }
 
 /// This build's footprint table, in [`layout_names`] order.
-#[cfg(feature = "engine-tokio")]
 fn layout_values() -> Vec<usize> {
     use std::mem::{align_of, size_of};
     #[allow(unused_mut)]
@@ -1522,7 +1520,6 @@ fn layout_values() -> Vec<usize> {
 ///
 /// # Safety
 /// Takes no pointers; the returned pointer is `'static` and must not be freed.
-#[cfg(feature = "engine-tokio")]
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_layout_name(index: usize) -> *const std::ffi::c_char {
     use std::sync::OnceLock;
@@ -1568,112 +1565,19 @@ pub extern "C" fn wz_capi_c_abi_version() -> i32 {
     WZ_CAPI_C_ABI_REVISION
 }
 
-/// The revision [`wz_capi_c_abi_version`] reports, and the value
-/// `wz_capi_c.h`'s `WZ_CAPI_C_ABI_REVISION` must equal.
-///
-/// R2301 starts it at 1: the wz door set of `wz-capi-c` had no revision at all
-/// before this round, so there is no earlier number to be compatible with. The
-/// pin that keeps it honest is `scripts/lib/capi_c_abi_pin.py`, which reads
-/// this number by CALLING the built library rather than by finding this
-/// literal — a gate that read this line would be pinning the text an author had
-/// just edited.
-///
-/// R2797 moves it to 2: `wz_capi_c_config_disposition` is a new door, and a
-/// new door under the old revision is a library whose version cannot answer
-/// the only question a new door raises.
-///
-/// ⚠ R2799 — AND IT STILL DOES NOT ANSWER "IS DOOR X HERE". A consumer read
-/// the header's pair check as a feature probe, which it is not: `== N` refuses
-/// a later library that still has the door, `>= N` survives a removal, and
-/// neither observes anything. A single door is tested by RESOLVING ITS SYMBOL;
-/// this number is what EXPLAINS an absence afterwards. The header block carries
-/// the full argument, because the caller who needs it is reading C.
-///
-/// R2932 moves it to 3: the group membership doors (`crate::group`).
-///
-/// It moves to 4 for the config verdict as rows
-/// (`crate::config_verdict_rows`), fifteen new symbols.
-///
-/// It moves to 5 for the sender of an end-to-end protected message
-/// (`crate::e2e_sender`), eight new symbols.
-///
-/// It moves to 6 for the size of a message (`crate::limits`), one new symbol,
-/// and for the code `z_put`, `z_delete` and the publisher's put and delete answer
-/// with when a message is larger than the session sends
-/// (`WZ_CAPI_C_E_VALUE_TOO_LARGE`, which was `Z_EINVAL` before).
-///
-/// It moves to 7 for what an open of a configuration would ask of the operating system
-/// (`wz_capi_c_config_device_requires`), one new symbol.
-///
-/// It moves to 8 for the four instruments of the observation plane
-/// (`crate::clock_source`, `crate::event_log`, `crate::supervision`, `crate::snapshot`),
-/// eighteen new symbols and the code `WZ_CAPI_C_E_FULL`. Each set is a feature that is off in a
-/// build made as the reference is, so a library without it exports none of its doors and the
-/// number says which header the library was built against, not which doors it has.
-///
-/// It moves to 9 for the conformance digest of the build (`crate::conformance`,
-/// `wz_capi_c_conformance_digest`, decision C15), one new symbol present in every build.
-///
-/// It moves to 10 for a node's lifecycle verbs from a client (`crate::lifecycle`): the key a verb
-/// is asked by (`wz_capi_c_lifecycle_key`) and the answer read back (`wz_capi_c_lifecycle_read`),
-/// two new symbols and the two structs they take, in a build with `lifecycle-doors` (off by
-/// default since the doors cost every build about 19 KB; zenoh-c has none).
-///
-/// It moves to 11 for the identity a client presents over TLS, made on the computer it runs on
-/// (`crate::identity`, `wz_capi_c_identity_make`), one new symbol and the struct it fills, in a
-/// build with `identity-make` (off by default, as the observation plane's features are) on unix.
-///
-/// It moves to 12 for the statements a call makes beyond the zenoh-c options
-/// (`crate::switch_doors`): seven `wz_capi_c_*_ext` doors, three `_default` functions and the three
-/// statement structs, ten new symbols, and the code `WZ_CAPI_C_E_POLICY_OFF`, in a build with
-/// `switch-doors` (off by default, as the features above are).
-///
-/// It moves to 13 for the two doors that state the links of a liveliness entity
-/// (`wz_capi_c_liveliness_declare_token_ext`, `wz_capi_c_liveliness_declare_subscriber_ext`), two
-/// new symbols taking the revision-12 `wz_capi_c_entity_ext_t`, in a build with `switch-doors`,
-/// which now names the liveliness capability as it names query and queryable.
-///
-/// It moves to 14 for the sender of a declared segment profile (`crate::segment_sender`): ten new
-/// symbols (seven `wz_capi_c_segment_sender_*`, `wz_capi_c_segment_put_options_default` and the two
-/// internal doors) and the structs they take, in a build with `segment-sender` (off by default).
-///
-/// It moves to 15 with no new symbol: `wz_capi_c_config_disposition` has a fourth answer,
-/// `WZ_CAPI_C_CONFIG_NOT_IN_BUILD`, and `wz_capi_c_config_honoured` lists the keys THIS
-/// library honours, which leaves out the keys of a capability it was built without (the traffic
-/// policy's in a build without `interceptors`, for one).
-///
-/// It moves to 16 with no new symbol: the rule `wz_capi_c.h` states for the clock a program
-/// registers changed. `z_timestamp_new` gives a program the node clock's time (the registered
-/// clock where one is), whatever the clock's standing, and the `clock-quality-stamping` policy
-/// holds back only the data the node stamps; before it, `z_timestamp_new` read the system clock.
-/// Under that policy an advanced publisher, every sample of which carries a time, refuses its put
-/// (`Z_EGENERIC`) and its delete until the clock is reported synchronised, and sends nothing;
-/// before it, the sample went out stamped with the system clock.
-///
-/// It moves to 17 for a subscriber whose callback runs off the receive path (`crate::offload`):
-/// `wz_capi_c_declare_subscriber_offloaded`, `wz_capi_c_offload_options_default` and
-/// `wz_capi_c_subscriber_offload_stats`, three new symbols and the two structs they take, in a
-/// build with `rx-callback-offload` (off by default).
-///
-/// It moves to 18 for the door that states the links of a liveliness get
-/// (`wz_capi_c_liveliness_get_ext`), one new symbol taking the revision-12 `wz_capi_c_entity_ext_t`,
-/// in a build with `switch-doors` and `liveliness-get`.
-///
-/// It moves to 19 for a time base the program supplies (`crate::time_base`): eight new symbols
-/// (`wz_capi_c_time_base_new`, `_advanced`, `_loan`, `_move`, `_drop`, `wz_capi_c_config_time_base`
-/// and the two internal doors) and the structs they take, in a build with `time-base` (off by
-/// default).
-///
-/// It moves to 20 for what a config's access control decides for a list of messages
-/// (`crate::acl_verdict`, `wz_capi_c_config_acl_verdicts`), one new symbol answering refusals in
-/// the revision-4 verdict rows, in a build with `config-verdict` and `interceptors` (both on by
-/// default).
-///
-/// It moves to 21 with no new symbol: the reading a program's resource source writes
-/// (`wz_capi_c_resource_reading_t`) starts with `struct_size`, which the library sets before it
-/// calls the source and past which the source writes nothing, so a source built against 20 writes
-/// its readings where the library reads the size and the availability bits.
-pub const WZ_CAPI_C_ABI_REVISION: i32 = 21;
+// The revision `wz_capi_c_abi_version` reports and `wz_capi_c.h` states as
+// `WZ_CAPI_C_ABI_REVISION` (through `wz_capi_c_revision.h`), generated with that header from the
+// register of this library's ABI (`docs/abi/capi-c/register.toml`), whose `[[revision]]` rows
+// say what moved it each time. The landing of each change numbers it
+// (`docs/design/abi-revision-at-landing.md`), so no change writes a number here; a change declares
+// itself in a pending record of the family `capi-c`. `scripts/lib/capi_c_abi_pin.py` holds the
+// built library to the register by CALLING it, not by reading this line.
+//
+// It is no feature probe: `== N` refuses a later library that still has a door, `>= N` survives
+// a removal, and neither observes anything. A single door is tested by RESOLVING ITS SYMBOL; this
+// number explains an absence afterwards. The header's block carries the argument, because the
+// caller who needs it is reading C.
+include!("revision_generated.rs");
 
 // The same revision, carried as an ELF note for a tool that describes this library for a device it
 // cannot run on and so cannot call `wz_capi_c_abi_version` (`wz-abi-stamp`;
@@ -1697,7 +1601,6 @@ wz_abi_stamp::stamp!(
 ///
 /// # Safety
 /// `out` must be null, or valid and writable for `cap` `usize`s.
-#[cfg(feature = "engine-tokio")]
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_layout(out: *mut usize, cap: usize) -> usize {
     let values = layout_values();
@@ -1779,7 +1682,6 @@ pub unsafe extern "C" fn wz_capi_c_layout(out: *mut usize, cap: usize) -> usize 
 ///
 /// # Safety
 /// None; takes no arguments and touches no memory.
-#[cfg(feature = "engine-tokio")]
 #[no_mangle]
 pub extern "C" fn wz_capi_c_config_honoured_count() -> usize {
     wz_open_plan::zenoh_config::honoured_config_keys_in_build().count()
@@ -1808,7 +1710,6 @@ pub extern "C" fn wz_capi_c_config_honoured_count() -> usize {
 ///
 /// # Safety
 /// Takes no pointers; the returned pointer is `'static` and must not be freed.
-#[cfg(feature = "engine-tokio")]
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_config_honoured(index: usize) -> *const std::ffi::c_char {
     use std::sync::OnceLock;
@@ -1833,21 +1734,17 @@ pub unsafe extern "C" fn wz_capi_c_config_honoured(index: usize) -> *const std::
 /// against, so adding one is a `WZ_CAPI_C_ABI_REVISION` event (the fourth,
 /// [`WZ_CAPI_C_CONFIG_NOT_IN_BUILD`], moved it to 15) and renumbering them is a
 /// breaking one.
-#[cfg(feature = "engine-tokio")]
 pub const WZ_CAPI_C_CONFIG_HONOURED: i32 = 0;
 /// See [`WZ_CAPI_C_CONFIG_HONOURED`]. This build does not act on the key AND
 /// SAYS SO ON PURPOSE.
-#[cfg(feature = "engine-tokio")]
 pub const WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED: i32 = 1;
 /// See [`WZ_CAPI_C_CONFIG_HONOURED`]. This build has NO STATEMENT about the
 /// key — a misspelling, or surface upstream grew after this build was cut.
-#[cfg(feature = "engine-tokio")]
 pub const WZ_CAPI_C_CONFIG_UNKNOWN: i32 = 2;
 /// See [`WZ_CAPI_C_CONFIG_HONOURED`]. wz honours the key in a library built with the capability
 /// its reader belongs to, and THIS library was built without it: a configuration that states an
 /// instruction there does not open, and one that states upstream's default opens and applies
 /// nothing.
-#[cfg(feature = "engine-tokio")]
 pub const WZ_CAPI_C_CONFIG_NOT_IN_BUILD: i32 = 3;
 
 /// R2797 — WHAT THIS BUILD SAYS ABOUT ONE CONFIG KEY, ASKED BY NAME.
@@ -1899,7 +1796,6 @@ pub const WZ_CAPI_C_CONFIG_NOT_IN_BUILD: i32 = 3;
 /// # Safety
 /// `path` must be null or a valid NUL-terminated string; `out` must be null or
 /// valid and writable.
-#[cfg(feature = "engine-tokio")]
 #[no_mangle]
 pub unsafe extern "C" fn wz_capi_c_config_disposition(
     path: *const std::ffi::c_char,
@@ -1939,24 +1835,22 @@ pub unsafe extern "C" fn wz_capi_c_config_disposition(
 /// What [`wz_capi_c_config_disposition`] answers for a key only a session applies
 /// (`wz_open_plan::zenoh_config::SESSION_HONOURED_KEYS`), which the reader's disposition
 /// cannot answer for this library: whether THIS library's session acts on it is a fact of its
-/// build ([`crate::session::SESSION_REACH`]). Acted on is honoured; a key this library has
-/// looked at and does not act on, though its build carries shared memory, is declared
-/// unhonoured; a shared-memory key in a library built without shared memory is not in the
+/// build and of the engine its sessions run on ([`crate::session::Build`],
+/// [`crate::session::SESSION_REACH`]). Acted on is honoured; a key this library has looked at and
+/// does not act on, though its build carries shared memory, is declared unhonoured; a shared-memory key in a library built without shared memory is not in the
 /// build, and a configuration that states it opens and applies nothing, as upstream's library
 /// built so does. `None` for any other key.
-#[cfg(feature = "engine-tokio")]
 fn session_key_answer(path: &str) -> Option<i32> {
-    use wz_capi_core::open_plan::{session_key_state, KeyState, TokioEngine};
-    Some(
-        match session_key_state::<TokioEngine>(path, crate::session::SESSION_REACH)? {
-            KeyState::Mapped => WZ_CAPI_C_CONFIG_HONOURED,
-            KeyState::Unmapped => WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED,
-            KeyState::Inert => WZ_CAPI_C_CONFIG_NOT_IN_BUILD,
-        },
-    )
+    use crate::session::{Build, SESSION_REACH};
+    use wz_open_plan::open_plan::{session_key_state, KeyState};
+    Some(match session_key_state::<Build>(path, SESSION_REACH)? {
+        KeyState::Mapped => WZ_CAPI_C_CONFIG_HONOURED,
+        KeyState::Unmapped => WZ_CAPI_C_CONFIG_DECLARED_UNHONOURED,
+        KeyState::Inert => WZ_CAPI_C_CONFIG_NOT_IN_BUILD,
+    })
 }
 
-#[cfg(all(test, feature = "engine-tokio"))]
+#[cfg(test)]
 mod config_disposition_tests {
     use super::*;
     use crate::result::{Z_ENULL, Z_EPARSE, Z_OK};
@@ -2224,7 +2118,7 @@ mod config_disposition_tests {
     }
 }
 
-#[cfg(all(test, feature = "engine-tokio"))]
+#[cfg(test)]
 mod layout_tests {
     use super::*;
 

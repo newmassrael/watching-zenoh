@@ -57,8 +57,8 @@ of `bx.toml` into its clone as `merge.bx-land-ratchet-table` and its
   <=72 bytes per line, no multi-line bullet wraps, no
   Co-Authored-By / "Generated with Claude Code" / emoji).
 - **pre-push** -- by default only the publication gates (0q, 0, 0b, 0b2, 0c),
-  main's one writer (0p), the schema pin (1), no pending ABI record on main (1b)
-  and the SSOT (2) (owner, 2026-12-05: local verification and a landing each
+  main's one writer (0p), the schema pin (1), no pending ABI record on main (1b),
+  no gate header waiting for its landing's round on main (1d) and the SSOT (2) (owner, 2026-12-05: local verification and a landing each
   within five minutes, every other check on hosted CI on each push to main; the
   opt-in extended sweep that ran the rest locally was deleted). The owner's
   2026-09-23 instruction supersedes the accumulated local-sweep requirements:
@@ -142,8 +142,8 @@ of `bx.toml` into its clone as `merge.bx-land-ratchet-table` and its
 
   The hook's gates are the one writer of main (0p), the queue's refs (0q),
   confidential vocabulary, home paths and identities (0/0b/0b2/0c), the schema
-  and tool pins (1), no pending ABI record on main (1b) and workspace SSOT
-  validation (2). Every other check runs on hosted CI on each push to main
+  and tool pins (1), no pending ABI record on main (1b), no gate header citing
+  `R<landing>` on main (1d) and workspace SSOT validation (2). Every other check runs on hosted CI on each push to main
   (owner, 2026-12-05); the opt-in extended sweep that ran them below a policy
   boundary was deleted as a second copy of hosted CI.
   `scripts/lib/hook_default_region_gate.py` holds the list: the checks every
@@ -210,7 +210,11 @@ only the job log holds the verdict. Every such site has an entry in
 days after its date, moved only by a renewal that says why. `python3
 scripts/lib/soft_job_gate.py --check` (Layer C0) refuses a site with no entry, an entry with no site, a lapsed entry and
 a malformed one, and a workflow file over 480,000 bytes (GitHub starts no run of one past
-500 KB, so every verdict of the file is lost at once). The hosted half belongs to the first move of a round, beside
+500 KB, so every verdict of the file is lost at once). It also fails the workflows a push to
+main starts when they can hold more than six runners at once (PUSH_JOBS, a matrix row a job,
+jobs ordered by `needs` not held together) or when their longest `needs` chain by
+`timeout-minutes` passes 60 minutes (PUSH_TIME): the owner's 2026-12-06 limits for a push,
+`ci.yml`'s PUSH TIER. The hosted half belongs to the first move of a round, beside
 the previous run's jobs, and to the preflight before a landing:
 
 ```
