@@ -1301,6 +1301,8 @@ mod tests {
 
     impl StreamDial for Below {
         type Stream = OverlongBelow;
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        type Listener = crate::stream_link::NoListen<OverlongBelow>;
 
         fn dial(&self, _to: SocketAddr) -> Result<OverlongBelow, LinkOpenError> {
             Err(LinkOpenError::Exhausted)
@@ -1511,6 +1513,8 @@ mod tests {
     #[cfg(feature = "link-expiry")]
     impl StreamDial for Meets {
         type Stream = Quiet;
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        type Listener = crate::stream_link::NoListen<Quiet>;
 
         fn dial(&self, _to: SocketAddr) -> Result<Quiet, LinkOpenError> {
             Ok(Quiet::default())
