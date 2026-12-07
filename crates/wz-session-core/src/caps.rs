@@ -896,10 +896,12 @@ pub const DECLARATION_SYNC_RX_NO_PROGRESS_MS: usize = generated::DECLARATION_SYN
 /// `msg._body._init._batch_size = Z_BATCH_UNICAST_SIZE;`). At most `u16::MAX`.
 pub const PICO_UNICAST_BATCH_BYTES: usize = generated::PICO_UNICAST_BATCH_BYTES;
 
-/// The batch size a group session of the pico ABI advertises in its Join, pico's
-/// `BATCH_MULTICAST_SIZE`, which pico requires every member to state alike
-/// (`vendor/zenoh-pico/src/transport/multicast/rx.c` @ `(msg->_batch_size != Z_BATCH_MULTICAST_SIZE)`).
-/// At most `u16::MAX`.
+/// The most batch size a group session of the pico ABI may advertise in its Join, pico's
+/// `BATCH_MULTICAST_SIZE`, and what a group's datagrams are read into. pico requires every member
+/// to state one batch alike
+/// (`vendor/zenoh-pico/src/transport/multicast/rx.c` @ `(msg->_batch_size != Z_BATCH_MULTICAST_SIZE)`),
+/// so a session opens at pico's CMake default where this is more (`[limit.opening]` of
+/// `deploy/wz-config.toml`), and its config states up to this. At most `u16::MAX`.
 pub const PICO_MULTICAST_BATCH_BYTES: usize = generated::PICO_MULTICAST_BATCH_BYTES;
 
 /// The lease, in milliseconds, a session of the pico ABI advertises, unicast and in a Join: pico's

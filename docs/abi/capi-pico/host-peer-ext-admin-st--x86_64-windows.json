@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 25,
+ "revision": 26,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -434,6 +434,14 @@
    "breaks": [
     "macro ZEXT_OBJECT_POOL_KIND_LINK_EVENTS_LISTENER removed",
     "macro ZEXT_OBJECT_POOL_KIND_TRANSPORT_EVENTS_LISTENER removed"
+   ]
+  },
+  {
+   "major": 1,
+   "revision": 26,
+   "reason": "mcastinterop-1207: A change of break, approved by coordinator under owner delegation 2026-12-05 (preset parity, mcast group batch): the group batch is a term every member of a group states alike; a session opens at the batch of zenoh-pico built with CMake and a config raises it up to the build's capacity",
+   "breaks": [
+    "macro Z_BATCH_MULTICAST_SIZE: = 8192 -> = 2048"
    ]
   }
  ],
@@ -2971,7 +2979,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 25",
+  "ZEXT_ABI_REVISION": "= 26",
   "ZEXT_API": "text __declspec(dllimport)",
   "ZEXT_CALL": "text ",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",
@@ -3475,7 +3483,7 @@
   "ZP_ASM_NOP": "text __asm__(\"nop\")",
   "ZP_PLATFORM_SOCKET_LINKS_ENABLED": "= 1",
   "ZP_PLATFORM_SOCKET_WINDOWS": "= 1",
-  "Z_BATCH_MULTICAST_SIZE": "= 8192",
+  "Z_BATCH_MULTICAST_SIZE": "= 2048",
   "Z_BATCH_UNICAST_SIZE": "= 65535",
   "Z_CONFIG_ADD_TIMESTAMP_DEFAULT": "text \"false\"",
   "Z_CONFIG_ADD_TIMESTAMP_KEY": "= 74",
