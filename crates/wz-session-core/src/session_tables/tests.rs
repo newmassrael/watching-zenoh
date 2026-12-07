@@ -2764,10 +2764,7 @@ fn a_retired_get_hands_back_every_row_it_held() {
             ReplyAdmitted::Held
         ));
     }
-    let held = |tables: &mut Tables| {
-        let lend = tables.held_lend();
-        tables.held.lend(lend).len()
-    };
+    let held = |tables: &mut Tables| tables.held.len();
     assert_eq!(held(&mut tables), keys.len(), "CONTROL: a row a key held");
     assert!(tables.cancel_get(first, |_| {}).is_some());
     assert_eq!(held(&mut tables), 0, "the retired get's rows are free");
@@ -2817,10 +2814,7 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
     assert!(!GetEnd::TimedOut.hands_held(HeldRepliesAtDeadline::Discard));
 
     let mut tables = Tables::new();
-    let held = |tables: &mut Tables| {
-        let lend = tables.held_lend();
-        tables.held.lend(lend).len()
-    };
+    let held = |tables: &mut Tables| tables.held.len();
     for (at_deadline, handed) in [
         (HeldRepliesAtDeadline::Deliver, 1),
         (HeldRepliesAtDeadline::Discard, 0),
