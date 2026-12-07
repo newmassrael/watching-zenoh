@@ -1287,7 +1287,9 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # advanced plane's do, and keys whose rest is a copy of their own (`owned-key-rests`). Every kind
 # of order is stated in every test build (`queryable`, `liveliness`), so a test hands an engine
 # built without a kind an order of it, as another crate of a build may, and reads the refusal.
-wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "key-anchors", "owned-key-rests", "queryable", "liveliness"] }
+# And the in-memory groups the tests of a session in several groups run over (`test-groups`), the
+# same network the tokio engine's tests take.
+wz-capi-port = { path = "../wz-capi-port", default-features = false, features = ["shared-sinks", "key-anchors", "owned-key-rests", "queryable", "liveliness", "test-groups"] }
 
 [lints]
 workspace = true

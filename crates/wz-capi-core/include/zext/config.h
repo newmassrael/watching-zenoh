@@ -160,7 +160,12 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * instance key, a segment profile, senders named for a message the node
  * receives in a build without e2e-sender-demux, a protection with no frame
  * bound); the member's
- * path is logged with each. */
+ * path is logged with each. In a build with the session-groups capability
+ * its zext/groups states group rows (zext_config_group, zext/links.h), and
+ * listen/endpoints may name several groups beside at most one unicast
+ * locator: Z_CONFIG_LISTEN_KEY takes the unicast one, else the first group,
+ * and each other group is an unnamed row; a build without it refuses
+ * zext/groups and, as above, a listen/endpoints of more than one. */
 #if defined(ZEXT_FEATURE_CONFIG_POLICY) && ZEXT_FEATURE_CONFIG_POLICY == 1
 ZEXT_API z_result_t ZEXT_CALL
 zext_config_set_policy(z_loaned_config_t *config, const char *policy,

@@ -121,6 +121,7 @@ capabilities! {
     115 "locality-options-sub"
     116 "locality-options-query"
     117 "config-e2e"
+    118 "session-groups"
 }
 
 retired_capabilities! {

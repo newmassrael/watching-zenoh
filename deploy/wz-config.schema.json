@@ -1483,6 +1483,25 @@
               "x-zext-binding-fixed": "build",
               "x-zext-wire": "none"
             },
+            "MAX_SESSION_GROUPS": {
+              "description": "The multicast groups a session joins at once: the group its listen key names and the rows its config states beside it (the pico ABI's zext_config_group, zext/groups and the group entries of listen/endpoints).",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
+            },
             "MAX_STATIC_CONNECT": {
               "description": "The locators a node is told to connect to.",
               "oneOf": [

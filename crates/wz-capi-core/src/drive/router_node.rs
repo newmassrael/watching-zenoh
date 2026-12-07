@@ -569,7 +569,7 @@ async fn join_group(
             policy: link_conf.policy,
             limits: link_conf.limits,
         },
-        opts,
+        *opts,
         None,
     );
     Ok(JoinedGroup {
