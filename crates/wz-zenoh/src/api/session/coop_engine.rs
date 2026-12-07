@@ -429,11 +429,13 @@ impl CoopSession {
     /// query answered under the read permission, the metadata and the document `config` holds at
     /// that query, which the space's own `config/**` writes change, as upstream's runtime reads
     /// them there (`zenoh/src/net/runtime/adminspace.rs` @
-    /// `if !query_handler.permissions.read`). The session is held weakly, as the queryable lives
-    /// in it. A session whose open did not enable the space declares nothing.
+    /// `if !query_handler.permissions.read`), and the plugins started on the node at that query,
+    /// each with what it answers of its own part of the space. The session is held weakly, as the
+    /// queryable lives in it. A session whose open did not enable the space declares nothing.
     pub(super) fn host_admin_space(
         &self,
         config: crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
+        #[cfg(feature = "plugins")] plugins: crate::api::plugins::PluginsStatus,
     ) {
         use wz_capi_coop::admin_space::{AdminStated, COMPLETE};
         use wz_capi_port::{EngineHolder, EntityOrder, QueryRow, QueryableSink};
@@ -449,10 +451,15 @@ impl CoopSession {
             let statement = crate::api::runtime_admin::statement_of(&config);
             // A session that is gone answers nothing.
             if let Some(engine) = <Held as EngineHolder>::upgrade(&session) {
+                #[cfg(feature = "plugins")]
+                let records = plugins.records(query.keyexpr);
                 let stated = AdminStated {
                     read: statement.read,
                     metadata_json: &statement.metadata_json,
                     config_json: &statement.config_json,
+                    #[cfg(feature = "plugins")]
+                    plugins: &records,
+                    #[cfg(not(feature = "plugins"))]
                     plugins: &[],
                 };
                 let _ = space.answer_stated(&*engine, query, row, stated);
@@ -2341,6 +2348,104 @@ mod tests {
             !wait_for(&read_only, "plugins/admin_refused/value", Some("1")),
             "a peer granted no write is not written"
         );
+    }
+
+    /// A plugin started on a peer whose document enables the runtime admin space is put each write
+    /// under `config/plugins/<name>` before it lands, with the path below the plugin and the
+    /// document the write makes, and a write it refuses does not land; a plugin of another name is
+    /// not asked (the control). Turned red by an admin space that does not hang the check on the
+    /// node's configuration, by a refused write that lands, or by a check put to another plugin.
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn a_started_plugin_is_put_each_write_of_its_configuration_through_the_admin_space() {
+        use std::sync::{Arc, Mutex};
+
+        use zenoh_util::ffi::JsonKeyValueMap;
+
+        type Asked = Arc<Mutex<Vec<(String, String)>>>;
+        struct Volumes(Asked);
+        impl crate::internal::plugins::RunningPluginTrait for Volumes {
+            fn plugin_version(&self) -> &'static str {
+                "0.0.1"
+            }
+
+            fn plugin_long_version(&self) -> &'static str {
+                "v0.0.1"
+            }
+
+            fn config_checker(
+                &self,
+                path: &str,
+                _current: &JsonKeyValueMap,
+                new: &JsonKeyValueMap,
+            ) -> zenoh_result::ZResult<Option<JsonKeyValueMap>> {
+                let new: serde_json::Map<String, serde_json::Value> = new.into();
+                let volume = new
+                    .get("volume")
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((path.to_owned(), volume.clone()));
+                if volume == r#""refused""# {
+                    zenoh_result::bail!("no such volume");
+                }
+                Ok(None)
+            }
+        }
+        let asked_at_least = |asked: &Asked, count: usize| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while asked.lock().unwrap().len() < count && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            asked.lock().unwrap().len() >= count
+        };
+
+        let session = admin_peer("\"tcp/127.0.0.1:0\"", true, true);
+        let zid = session.zid();
+        let (asked, other): (Asked, Asked) = Default::default();
+        session.start_plugin("volumes", Box::new(Volumes(asked.clone())));
+        session.start_plugin("other", Box::new(Volumes(other.clone())));
+        let held = || {
+            session
+                .0
+                .config
+                .lock()
+                .get_json("plugins/volumes/volume")
+                .ok()
+        };
+
+        session
+            .put(
+                format!("@/{zid}/peer/config/plugins/volumes/volume"),
+                r#""mem""#,
+            )
+            .wait()
+            .expect("puts");
+        assert!(asked_at_least(&asked, 1), "the plugin is asked");
+        assert_eq!(held().as_deref(), Some(r#""mem""#));
+        session
+            .put(
+                format!("@/{zid}/peer/config/plugins/volumes/volume"),
+                r#""refused""#,
+            )
+            .wait()
+            .expect("puts");
+        assert!(asked_at_least(&asked, 2), "the plugin is asked again");
+        assert_eq!(
+            held().as_deref(),
+            Some(r#""mem""#),
+            "a refused write does not land"
+        );
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [
+                ("volume".to_owned(), r#""mem""#.to_owned()),
+                ("volume".to_owned(), r#""refused""#.to_owned()),
+            ]
+        );
+        assert!(other.lock().unwrap().is_empty());
     }
 
     /// A get of either session is answered by the other's queryable, and by its own; once the

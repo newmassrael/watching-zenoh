@@ -4042,12 +4042,12 @@ dependencies = [
  "wz-app-frame",
  "wz-capi-coop",
  "wz-capi-port",
+ "wz-cdylib-runtime",
  "wz-codecs",
  "wz-codegen-build",
  "wz-conformance-build",
  "wz-ext-pubsub",
  "wz-host-sync",
- "wz-msvc-runtime",
  "wz-node-time",
  "wz-platform",
  "wz-router-core",
@@ -4064,6 +4064,7 @@ version = "0.1.0"
 dependencies = [
  "wz-app-frame",
  "wz-cdylib-build",
+ "wz-cdylib-runtime",
  "wz-host-sync",
  "wz-session-core",
 ]
@@ -4109,6 +4110,15 @@ dependencies = [
 [[package]]
 name = "wz-cdylib-build"
 version = "0.1.0"
+
+[[package]]
+name = "wz-cdylib-runtime"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+ "wz-msvc-runtime",
+]
 
 [[package]]
 name = "wz-codecs"
@@ -4520,6 +4530,7 @@ name = "wz-plugin-example"
 version = "0.1.0"
 dependencies = [
  "wz-cdylib-build",
+ "wz-codegen-build",
  "wz-plugin-abi",
 ]
 
@@ -4545,6 +4556,7 @@ version = "0.1.0"
 dependencies = [
  "tokio",
  "wz-admin",
+ "wz-codegen-build",
  "wz-runtime-tokio",
  "wz-runtime-tokio-test-support",
  "wz-session-core",
@@ -4684,6 +4696,7 @@ dependencies = [
  "wz-node-time",
  "wz-open-plan",
  "wz-packet-socket",
+ "wz-platform",
  "wz-plugin-abi",
  "wz-router-core",
  "wz-routing-graph",
@@ -4844,8 +4857,27 @@ dependencies = [
  "bincode",
  "log",
  "serde",
+ "wz-platform",
  "wz-session-core",
  "xxhash-rust",
+]
+
+[[package]]
+name = "wz-storage-host"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde_json",
+ "wz-admin",
+ "wz-codegen-build",
+ "wz-node-time",
+ "wz-platform",
+ "wz-session-core",
+ "wz-storage",
+ "zenoh",
+ "zenoh-buffers",
+ "zenoh-protocol",
+ "zenoh-util",
 ]
 
 [[package]]
@@ -4991,6 +5023,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uhlc",
+ "wz-admin",
  "wz-capi-coop",
  "wz-capi-core",
  "wz-capi-port",
@@ -5002,6 +5035,7 @@ dependencies = [
  "wz-runtime-tokio-test-support",
  "wz-session-core",
  "wz-shm-host",
+ "wz-storage",
  "zenoh-buffers",
  "zenoh-codec",
  "zenoh-collections",

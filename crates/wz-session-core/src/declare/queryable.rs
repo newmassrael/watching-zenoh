@@ -1445,7 +1445,7 @@ mod tests {
     ))]
     #[test]
     fn the_peers_declaration_counter_moves_after_every_change_and_only_then() {
-        let keys = crate::bounded::InlineKeys::default();
+        let keys = crate::bounded::InlineKeys;
         use core::sync::atomic::Ordering::Acquire;
         let mut reg = RemoteQueryableRegistry::new();
         let counter = reg.peer().epoch();

@@ -3079,6 +3079,9 @@ pub(crate) struct SessionInner {
     /// session was opened with one, and the clock of a node that holds none.
     #[cfg(feature = "unstable")]
     timestamps: Arc<TimestampSource>,
+    /// The plugins started on the node ([`Session::start_plugin`]).
+    #[cfg(feature = "plugins")]
+    plugins: crate::api::plugins::StartedPlugins,
     /// The node's clock as the session lends it ([`Session::hlc`]), `None` for a node that holds
     /// none.
     #[cfg(feature = "internal")]
@@ -4040,14 +4043,31 @@ impl Session {
             shm_clients,
         )?;
         let session = Session::on(core, true)?;
-        // The runtime's admin space first, as upstream's runtime starts it before the session's
-        // own is declared (`zenoh/src/net/runtime/mod.rs` @
-        // `let start_admin_space = *config.adminspace.enabled();`).
-        #[cfg(wz_engine)]
-        crate::api::runtime_admin::start(&session.downgrade());
-        #[cfg(feature = "unstable")]
-        crate::api::admin::init(session.downgrade());
+        // The session owns the node it made, so it stands for the node: the node's own space first,
+        // as upstream's runtime starts it before the session's own is declared.
+        session.start_node();
+        session.start_own_admin();
         Ok(session)
+    }
+
+    /// Start what a node runs for itself once it is open, on `self`, a session that stands for the
+    /// node for as long as the node lives: the runtime's admin space, when the configuration
+    /// enables it, and with it the check a started plugin makes of a change of its configuration
+    /// (`zenoh/src/net/runtime/mod.rs` @ `let start_admin_space = *config.adminspace.enabled();`).
+    /// Both ways a node is opened come here once: [`Session::open`], whose session owns the node,
+    /// and `Runtime::start`, which keeps a session of its own for it, as upstream's runtime
+    /// declares its admin space on a face of its own.
+    pub(crate) fn start_node(&self) {
+        #[cfg(wz_engine)]
+        crate::api::runtime_admin::start(&self.downgrade());
+    }
+
+    /// Start the session's own part of the admin space, which every session the application is
+    /// handed declares, whether `open` made its node or it was made on a runtime
+    /// (`zenoh/src/api/session.rs` @ `admin::init(session.downgrade());`).
+    pub(crate) fn start_own_admin(&self) {
+        #[cfg(feature = "unstable")]
+        crate::api::admin::init(self.downgrade());
     }
 
     /// A session on the node `core` holds. One that `owns_engine` closes the node when it closes.
@@ -4075,6 +4095,8 @@ impl Session {
             config: core.config,
             #[cfg(feature = "unstable")]
             timestamps: core.timestamps,
+            #[cfg(feature = "plugins")]
+            plugins: core.plugins,
             #[cfg(feature = "internal")]
             hlc,
             #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
@@ -4118,6 +4140,8 @@ pub(crate) struct RuntimeCore {
     config: crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
     #[cfg(feature = "unstable")]
     timestamps: Arc<TimestampSource>,
+    #[cfg(feature = "plugins")]
+    plugins: crate::api::plugins::StartedPlugins,
     #[cfg(all(feature = "unstable", feature = "shared-memory"))]
     shm_provider: Option<Arc<crate::api::shm::LazyShmProvider>>,
     #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
@@ -4151,6 +4175,8 @@ impl RuntimeCore {
     /// Close the node: its faces end, and every session on it is closed with it.
     pub(crate) fn close(&self) {
         self.engine.close();
+        #[cfg(feature = "plugins")]
+        self.plugins.stop_all();
     }
 }
 
@@ -4220,6 +4246,8 @@ impl RuntimeCore {
             config: crate::api::config::Notifier::new(config.0.clone().expanded()),
             #[cfg(feature = "unstable")]
             timestamps,
+            #[cfg(feature = "plugins")]
+            plugins: Default::default(),
             #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
             shm_promoter,
             #[cfg(all(feature = "unstable", feature = "shared-memory"))]
@@ -4227,6 +4255,28 @@ impl RuntimeCore {
             #[cfg(feature = "shared-memory")]
             shm_clients,
         })
+    }
+}
+
+/// The door to the plugins a node runs. Upstream's plugins manager starts a plugin from the
+/// configuration; here the application starts one, and the node puts every later change of the
+/// plugin's configuration to it ([`RunningPluginTrait::config_checker`]), whether it comes by the
+/// admin space's `config/**` or from the application.
+///
+/// [`RunningPluginTrait::config_checker`]: crate::internal::plugins::RunningPluginTrait::config_checker
+#[cfg(feature = "plugins")]
+impl Session {
+    /// Run `plugin` as the plugin `name` of the session's node, in place of one started under that
+    /// name before. A change under `plugins/<name>` is checked by it from then on, on a node
+    /// whose configuration enables the admin space, as upstream's admin space checks one.
+    pub fn start_plugin(&self, name: &str, plugin: crate::api::plugins::RunningPlugin) {
+        self.0.plugins.start(name, plugin);
+    }
+
+    /// Stop the plugin `name` of the session's node: a change of its configuration is then
+    /// accepted as written, as one of a plugin that is not started is. Whether one was started.
+    pub fn stop_plugin(&self, name: &str) -> bool {
+        self.0.plugins.stop(name)
     }
 }
 
@@ -4435,6 +4485,13 @@ impl WeakSession {
         self.0.config.clone()
     }
 
+    /// The plugins started on the session's node, which the admin space puts a change of their
+    /// configuration to.
+    #[cfg(all(feature = "plugins", wz_engine))]
+    pub(crate) fn started_plugins(&self) -> &crate::api::plugins::StartedPlugins {
+        &self.0.plugins
+    }
+
     /// A group for the callback of one entity of the session, which the session's close can wait
     /// for as it waits for the callbacks of all of them.
     pub(crate) fn callback_group(&self) -> SyncGroup {
@@ -4592,10 +4649,17 @@ impl WeakSession {
     /// what the session's configuration states at that query.
     #[cfg(wz_engine_coop)]
     pub(crate) fn host_engine_admin_space(&self) {
-        self.0
-            .engine
-            .coop()
-            .host_admin_space(self.config_notifier());
+        let config = self.config_notifier();
+        #[cfg(feature = "plugins")]
+        {
+            let whatami = config.lock().mode();
+            let plugins = self
+                .started_plugins()
+                .admin_status(&self.zid().to_string(), whatami.to_str());
+            self.0.engine.coop().host_admin_space(config, plugins);
+        }
+        #[cfg(not(feature = "plugins"))]
+        self.0.engine.coop().host_admin_space(config);
     }
 
     /// Declare a transport events listener. The id of the engine's watch, released at undeclare or
@@ -5728,6 +5792,8 @@ impl Closee for WeakSession {
                 // (`zenoh/src/api/session.rs` @ `info!(zid = %self.zid(), "close session");`).
                 tracing::info!(zid = %session.zid, "close session");
                 session.engine.close();
+                #[cfg(feature = "plugins")]
+                session.plugins.stop_all();
             } else {
                 // The node goes on, and the session is closed without it: what it declared is
                 // let go of just below, and nothing is declared on it afresh.

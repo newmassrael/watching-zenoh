@@ -455,7 +455,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/option_fields.rs` | S12 | |
 | `crates/wz-capi-pico/src/os/arith.rs` | S12 | |
 | `crates/wz-capi-pico/src/os/mod.rs` | S7 | |
-| `crates/wz-capi-pico/src/os/no_std_host.rs` | S7 | |
 | `crates/wz-capi-pico/src/os/unix.rs` | S7 | |
 | `crates/wz-capi-pico/src/os/windows.rs` | S7 | |
 | `crates/wz-capi-pico/src/os/zephyr.rs` | S7 | |
@@ -528,6 +527,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-port/src/query.rs` | S7 | |
 | `crates/wz-capi-port/src/refusal.rs` | S7 | |
 | `crates/wz-capi-port/src/scout_ask.rs` | S7 | |
+| `crates/wz-cdylib-runtime/src/lib.rs` | S7 | |
 | `crates/wz-codecs/src/encoding_ids.rs` | S9 | |
 | `crates/wz-codecs/src/lib.rs` | S9 | |
 | `crates/wz-codecs/src/vle.rs` | S9 | |
@@ -1449,7 +1449,21 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-spi-scb/src/lib.rs` | S9 | |
 | `crates/wz-spi-scb/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-statechart-bridge/src/lib.rs` | S9 | |
+| `crates/wz-storage-host/src/aligner.rs` | S6 | |
+| `crates/wz-storage-host/src/aligner/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-storage-host/src/garbage_collector.rs` | S6 | |
+| `crates/wz-storage-host/src/lib.rs` | S6 | |
+| `crates/wz-storage-host/src/manager.rs` | S6 | |
+| `crates/wz-storage-host/src/manager/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-storage-host/src/periodic.rs` | S6 | |
+| `crates/wz-storage-host/src/plugin.rs` | S6 | |
+| `crates/wz-storage-host/src/plugin/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-storage-host/src/replication.rs` | S6 | |
+| `crates/wz-storage-host/src/replication/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-storage-host/src/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-storage/src/lib.rs` | S6 | |
+| `crates/wz-storage/src/replica_exchange.rs` | S6 | |
+| `crates/wz-storage/src/replica_exchange/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-storage/src/storage_aligner.rs` | S6 | |
 | `crates/wz-storage/src/storage_backend.rs` | S6 | |
 | `crates/wz-storage/src/storage_config.rs` | S6 | |
@@ -1457,6 +1471,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-storage/src/storage_manager.rs` | S6 | |
 | `crates/wz-storage/src/storage_plugin_config.rs` | S6 | |
 | `crates/wz-storage/src/storage_replication.rs` | S6 | |
+| `crates/wz-storage/src/storage_service.rs` | S6 | |
 | `crates/wz-storage/src/storage_state.rs` | S6 | |
 | `crates/wz-storage/src/storage_strip_prefix.rs` | S6 | |
 | `crates/wz-storage/src/storage_volume.rs` | S6 | |
@@ -1730,6 +1745,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/liveliness.rs` | S6 | |
 | `crates/wz-zenoh/src/api/matching.rs` | S6 | |
 | `crates/wz-zenoh/src/api/mod.rs` | S6 | |
+| `crates/wz-zenoh/src/api/plugins.rs` | S6 | |
 | `crates/wz-zenoh/src/api/publisher.rs` | S6 | |
 | `crates/wz-zenoh/src/api/querier.rs` | S6 | |
 | `crates/wz-zenoh/src/api/query.rs` | S6 | |

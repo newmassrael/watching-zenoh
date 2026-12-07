@@ -2835,11 +2835,6 @@
 "wz-capi-pico:os::tests::the_single_threaded_arm_starts_no_thread_of_the_host:434cf65a os-host" = ""
 "wz-capi-pico:os::tests::the_single_threaded_arm_starts_no_thread_of_the_host:434cf65a single-thread" = ""
 
-# The report a panic of the host's library writes, formatted whole (`panic-report-formatted`):
-# the formatted form's tests beside the literal form's, which the default build runs.
-"wz-capi-pico:panic_report_tests:::cc4a4475" = "wz-capi-pico|hook|panic_report_tests::|"
-"wz-capi-pico:panic_report_tests:::cc4a4475 panic-report-formatted" = ""
-
 # The channels a program places in its own memory (`zext_channel_*`, behind `placed-channels`,
 # which no preset turns on): the tests of the doors, and the file that feeds them from two
 # sessions over loopback TCP. Nothing leaves the host.
@@ -3043,6 +3038,12 @@
 # (`proto_encode_tests::`): its one test needs `message-payload`, which no row above builds.
 "wz-capture:proto_encode_tests:::9c8c02ac" = "wz-capture|hook|proto_encode_tests::|"
 "wz-capture:proto_encode_tests:::9c8c02ac message-payload" = ""
+
+# The report a panic of a host's library writes, formatted whole (`panic-report-formatted`):
+# the formatted form's tests beside the literal form's, which the default build runs. The pico
+# ABI's feature of that name is a forward to this one.
+"wz-cdylib-runtime:panic_report_tests:::cc4a4475" = "wz-cdylib-runtime|hook|panic_report_tests::|"
+"wz-cdylib-runtime:panic_report_tests:::cc4a4475 panic-report-formatted" = ""
 
 # The rules of the advanced plane that no runtime owns (the `@adv` grammar, the `_time` selector,
 # the cache ring and its answer, the publisher's composite). `transport-shm` makes a cached
@@ -4521,6 +4522,13 @@
 "wz-session-core:ext_listeners::tests:::fd3fd8f4" = "wz-session-core|hook|ext_listeners::tests::|"
 "wz-session-core:ext_listeners::tests:::fd3fd8f4 ext-listeners-reentrant" = ""
 
+# Shared memory with puts and none of the registries' test modules that read the receive side's
+# doubles (`extshm::test_support`): the doubles' gate is their readers', and this build compiles
+# them for no one if it is wider. The filter is the module's own tests, which this build runs.
+"wz-session-core:extshm::tests:::114ae5fa" = "wz-session-core|hook|extshm::tests::|"
+"wz-session-core:extshm::tests:::114ae5fa pubsub-put" = ""
+"wz-session-core:extshm::tests:::114ae5fa transport-shm" = ""
+
 # A group endpoint's keys zenoh-pico's multicast link does not read left out
 # (`multicast-locator-keys`, a default of the crate), as the zenoh-pico preset builds the session
 # core: the crate's defaults without it, spelled out. The filter is the endpoint reader's own
@@ -5974,6 +5982,16 @@
 "wz-shm-host:shm_reader::tests:::64318d31" = "wz-shm-host|hook|shm_reader::tests::|"
 "wz-shm-host:shm_reader::tests:::64318d31 session-extshm" = ""
 
+# The drivers of a storage hosted on a session of the Rust API (`wz-storage-host`): the sweep of
+# its wildcard updates, the digest it publishes and reads, and the alignment it answers and pulls,
+# each behind the wz-storage feature of its name, which this crate forwards, and the storage
+# manager as a plugin of the node (`plugins`). No filter, so the crate's default tests run beside
+# them and a test added later is claimed without touching the row.
+"wz-storage-host:*:8338adeb" = "wz-storage-host|hook||"
+"wz-storage-host:*:8338adeb plugins" = ""
+"wz-storage-host:*:8338adeb storage-aligner" = ""
+"wz-storage-host:*:8338adeb storage-mgr-garbage-collection" = ""
+
 # The storage plane is the wz-storage crate's (server-layer split, steps 2-4), and its
 # gated tests went with it: the plugins document reader's (step 3) and the history,
 # strip-prefix, replication, aligner, wildcard and garbage-collection subsets (step 4),
@@ -6100,6 +6118,25 @@
 "zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718" = "zenoh|hook|api::config::tests::the_members_key_ids_are_read_as_a_documents|"
 "zenoh:api::config::tests::the_members_key_ids_are_read_as_a_documents:821ad718 shared-key-ids" = ""
 
+# The same tests on the cooperative engine (`engine-coop` without the default tokio one): the
+# runtime's admin space putting a write of a plugin's configuration to the plugin is the engine's.
+"zenoh:api::plugins:::5b69e0e8" = "zenoh|hook|api::plugins::|"
+"zenoh:api::plugins:::5b69e0e8 -default" = ""
+"zenoh:api::plugins:::5b69e0e8 engine-coop" = ""
+"zenoh:api::plugins:::5b69e0e8 internal" = ""
+"zenoh:api::plugins:::5b69e0e8 plugins" = ""
+"zenoh:api::plugins:::5b69e0e8 transport_tcp" = ""
+"zenoh:api::plugins:::5b69e0e8 unstable" = ""
+
+# The check a plugin started on a node makes of a change of its configuration, before the change
+# lands (`plugins`, which upstream turns on with `unstable` and `internal`): the table of the
+# started plugins and its answers, and a runtime's admin space putting a write to it on the
+# default engine.
+"zenoh:api::plugins:::93a970d0" = "zenoh|hook|api::plugins::|"
+"zenoh:api::plugins:::93a970d0 internal" = ""
+"zenoh:api::plugins:::93a970d0 plugins" = ""
+"zenoh:api::plugins:::93a970d0 unstable" = ""
+
 # The crate's sessions on the cooperative engine (`engine-coop`), which a build that also names
 # `engine-tokio` does not run, so the leg builds without the default features: the open, the
 # entities the engine carries, the refusals of what it does not, a blocking wait inside its
@@ -6184,6 +6221,17 @@
 "zenoh:api::session::coop_engine::tests::a_port_:be04c196 engine-coop" = ""
 "zenoh:api::session::coop_engine::tests::a_port_:be04c196 transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::a_port_:be04c196 unstable" = ""
+
+# A plugin started on a cooperative engine's peer, checking each write of its configuration that
+# comes by the runtime admin space (`plugins`, with `unstable` and `internal`), whose test names
+# begin `a_started_plugin_`.
+"zenoh:api::session::coop_engine::tests::a_started_plugin_:5b69e0e8" = "zenoh|hook|api::session::coop_engine::tests::a_started_plugin_|"
+"zenoh:api::session::coop_engine::tests::a_started_plugin_:5b69e0e8 -default" = ""
+"zenoh:api::session::coop_engine::tests::a_started_plugin_:5b69e0e8 engine-coop" = ""
+"zenoh:api::session::coop_engine::tests::a_started_plugin_:5b69e0e8 internal" = ""
+"zenoh:api::session::coop_engine::tests::a_started_plugin_:5b69e0e8 plugins" = ""
+"zenoh:api::session::coop_engine::tests::a_started_plugin_:5b69e0e8 transport_tcp" = ""
+"zenoh:api::session::coop_engine::tests::a_started_plugin_:5b69e0e8 unstable" = ""
 
 # Shared memory on the cooperative engine's session (`engine-coop`), which a build that also
 # names `engine-tokio` does not compile, so the leg builds without the default features: a

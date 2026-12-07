@@ -991,16 +991,45 @@ the session chooses it, and the crate's own tests open theirs on the cooperative
 `wz` facade's `rest-http-bridge` carries the marker that has the tokio engine's plugin registry
 report `rest` while a build carries that engine. One residual, with the condition that ends it:
 `wz-rest` keeps a dev-dependency on `wz-runtime-tokio` and its test support for
-`rest_admin_plugin_e2e` alone, whose node is a tokio session because the Rust API's admin space
-folds no plugin record (`crates/wz-zenoh/src/api/runtime_admin.rs` @
-`let plugins: Vec<AdminPlugin> = Vec::new();`). When that admin space answers upstream's
-`plugins` keys through `wz-zenoh`'s internal door, the test moves onto the bridge's own session
-and the dev edge goes; that is (b).
+`rest_admin_plugin_e2e` alone, whose node is a tokio session because the bridge is no plugin of
+the Rust API's node yet. That API's admin space lists the plugins an application started on the
+node (`Session::start_plugin`) and answers each one's part of the space with what the plugin
+answers (`crates/wz-zenoh/src/api/plugins.rs` @ `pub(crate) fn records(`). When the bridge starts
+as such a plugin, the test moves onto the bridge's own session and the dev edge goes; that is (b).
+
+Where the hot reload of (c) stands: upstream reloads a plugin through its configuration alone. A
+write below `plugins/<name>`, by the admin space's `config/**` or by the application, is put to
+the started plugin `<name>` with the document before and after (`config_checker`), which applies
+it, answers another document or refuses, and a refused write does not land
+(`zenoh/src/net/runtime/adminspace.rs` @ `config.set_plugin_validator(Arc::downgrade(&admin));`).
+`wz-zenoh` does the same on either engine under `plugins`: the runtime admin space hangs the
+check on the node's configuration, and an application starts a plugin by
+`Session::start_plugin` (`internal::plugins::RunningPluginTrait`), where upstream's plugins
+manager starts one from the configuration. The storage host's own plugin
+(`wz_storage_host::plugin::StorageManagerPlugin`) applies the storage manager's document
+difference (`wz_storage::storage_plugin_config::diffs`) to a `HostedStorageManager` kept on a
+thread of its own, since a volume need not be `Send`. wz's storage intents (`storage-add`,
+`volume-add` and their removals) reach it as the writes of that document the runtime admin space
+makes of them (`write_storage_intent`), the one reader of the space's `config/**`. The plugin
+answers its part of the admin space, `status/plugins/storage_manager` (its version, each
+registered volume's path and body, each hosted storage's config), as the tokio manager's
+`admin_status_leaves` reports it, from what the manager's thread leaves after every step
+(`RunningPluginTrait::adminspace_getter`). The plugins manager and the report of a plugin are
+(b)'s.
 
 `wz-mesh-client` opens its own session, so its manifest names the cooperative engine, and so does
 `wz-integration-tests`' line for the zenoh crate that Layer E7m and the zenohd REST leg open their
 sessions from. The zenoh crate runs the tokio engine where a build turns both on, so E7m holds what
 its build resolved (`zenoh::FEATURES`), not what the manifests say.
+
+Where item 3 stands: `StorageService` is `wz-storage`'s (`storage_service`), `no_std` with `alloc`,
+written once over a seam any session implements (`StorageHost`: the capture's and the answer's
+declarations, which of the session's refusals reached no wire, and the stamp of a sample that
+carries none), and its data is shared under the platform's lock (`wz_platform::sync::Lock`), so it
+names no engine. The binding's home is therefore `wz-storage`, which answers the open question of
+T1. The tokio `Session` is one host (`wz-runtime-tokio/src/storage_service.rs`), and its digest
+publisher, aligner and garbage collector take the same shared state. The Rust API's session is the
+next host, in a crate of its own above `wz-zenoh` and `wz-storage`.
 
 ### 3.8 T7, what `wz-zenoh`'s cooperative arm does not carry yet
 
