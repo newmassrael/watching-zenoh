@@ -709,13 +709,12 @@ admin-space = [
     "unstable-api",
     "wz-capi-coop?/connectivity",
 ]
-# `local-subscriber` / `local-queryable` (`Z_FEATURE_LOCAL_SUBSCRIBER`, `Z_FEATURE_LOCAL_QUERYABLE`,
-# off as upstream's are): a session's own put reaches its own subscribers, and its own get its own
-# queryables, inside the call and on the calling thread, as pico delivers them
-# (`vendor/zenoh-pico/src/session/loopback.c` @ `_z_session_deliver_push_locally`). The option
-# structs gain the `allowed_origin` / `allowed_destination` fields those switches add, so a
-# program compiled with them links a build that has them; a publisher's and a querier's write
-# filter and matching status count the session's own entities.
+# `local-subscriber` / `local-queryable`: a session's own put reaches its own subscribers, and its
+# own get its own queryables, inside the call and on the calling thread, as pico delivers them
+# (`vendor/zenoh-pico/src/session/loopback.c` @ `_z_session_deliver_push_locally`), and a
+# publisher's and a querier's write filter and matching status count the session's own entities,
+# where the session's policy of the same name is on. The option structs keep upstream's default
+# layout: an entity takes every locality, so the policy alone decides.
 local-subscriber = [
     "wz-capi-coop?/local-subscriber",
     "wz-session-core/carries-local-subscriber",
@@ -724,6 +723,13 @@ local-queryable = [
     "wz-capi-coop?/local-queryable",
     "wz-session-core/carries-local-queryable",
 ]
+# `locality-options-sub` / `locality-options-query` (`Z_FEATURE_LOCAL_SUBSCRIBER`,
+# `Z_FEATURE_LOCAL_QUERYABLE`, off as upstream's are): the `allowed_origin` /
+# `allowed_destination` fields those switches add to the option structs, each read as the
+# entity's locality, so a program compiled with them links a build that has them. Layout
+# switches: the stamp names them (`src/revision.rs`), and each implies the delivery it filters.
+locality-options-sub = ["local-subscriber"]
+locality-options-query = ["local-queryable"]
 # `unstable-api` (`Z_FEATURE_UNSTABLE_API`, on in the reference build and off in upstream's
 # default): the entity ids (`z_session_id`, `z_publisher_id`, ...), the sample's reliability and
 # source info, `z_reliability_default`, `z_bytes_get_contiguous_view`, `z_reply_replier_id`, the
@@ -1376,6 +1382,8 @@ pinning-lock = [
     "admin-space",
     "local-subscriber",
     "local-queryable",
+    "locality-options-sub",
+    "locality-options-query",
     "unstable-api",
     "config-policy",
     "tables-on-use",

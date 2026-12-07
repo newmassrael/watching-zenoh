@@ -81,6 +81,13 @@ differs from git's re-merge of its parents outside the conflict regions
 landing to main that moves a unit red on main without a commit that repays it, or
 that claims a repay of a unit that is not red (`red_lanes.py --judge`).
 
+## 2026-12-07: the size ledger's ratchet
+
+Gate 0s refuses a landing to main that raises a job ceiling of `deploy/size_ledger.json` beyond
+what its commits' size trailers account for (`size_ledger_gate.py --ceilings`,
+docs/design/twin-reading-per-landing.md): the ceilings follow the API twin's readings down, and a
+raise no reading judged would open room every later landing could spend.
+
 ## 2026-12-07: the landing's Rust sources
 
 Hosted CI's whole-tree rustfmt check (Layer 0) moved to the nightly run, so that a push fits in
@@ -191,6 +198,15 @@ REQUIRED: tuple[Required, ...] = (
         "would land on a red no run has judged since; this refuses a landing to main that "
         "moves a red unit with no commit saying `Repays: <unit>`, or that claims a repay "
         "of a unit that is not red",
+        judges=True,
+    ),
+    Required(
+        ("scripts/lib/size_ledger_gate.py --ceilings",),
+        "not timed; two git shows of the ledger and one git log and diff of the range, no build",
+        "the job ceilings of deploy/size_ledger.json are a ratchet the postsubmit sheriff "
+        "lowers to each reading of the API twin, and a landing that raised one would open room no "
+        "reading judged; this refuses a landing to main that raises a ceiling no `Size-Move`, "
+        "`Size-Profile` or `Size-Rebase` trailer of its commits accounts for",
         judges=True,
     ),
     Required(
