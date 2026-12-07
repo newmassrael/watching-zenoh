@@ -3019,6 +3019,9 @@ where
     type Runtime = super::LinkRuntime<C, K>;
     type Driver = FaceDriver<G>;
 
+    // One body for the step's four reaches of the stage (the offer, its own sends, the flush and
+    // the Close), each of which inlined the hold's and the try's paths.
+    #[inline(never)]
     fn lend(&mut self, f: &mut dyn FnMut(&GroupCore<K, C, G>)) -> bool {
         if let Some(held) = self.held.as_mut() {
             let Some(tx) = held.tx() else {
