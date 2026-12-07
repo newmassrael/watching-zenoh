@@ -3703,18 +3703,16 @@ fn release_keyexpr<P: Storage>(
 }
 
 /// A declaration found with its row: the handle the table knows it by and the row it reads.
-type FoundKeyexpr<'a, P> = Option<(
-    KeyexprHandle,
-    &'a KeyexprRow<<P as Storage>::Key, <P as Storage>::KeyLen>,
-)>;
+type FoundKeyexpr<'a, Key, Len> = Option<(KeyexprHandle, &'a KeyexprRow<Key, Len>)>;
 
 /// The declaration the wire names by `id` and its row: the one search of the declarations by id,
-/// which every lookup that knows only the id reads.
+/// which every lookup that knows only the id reads. Generic over the row's key and not the
+/// storage, so storages that keep the same key share the one body.
 #[inline(never)]
-pub(crate) fn keyexpr_row_by_id<P: Storage>(
-    keyexprs: KeyexprsRef<'_, P>,
+pub(crate) fn keyexpr_row_by_id<Key, Len: crate::bounded::KeyLength>(
+    keyexprs: SlotsRef<'_, kind::Keyexpr, KeyexprRow<Key, Len>>,
     id: ExprId,
-) -> FoundKeyexpr<'_, P> {
+) -> FoundKeyexpr<'_, Key, Len> {
     keyexprs.iter().find(|(_, row)| row.id() == id)
 }
 
@@ -4018,7 +4016,7 @@ fn admit_key<'a, P: Storage>(
         .and_then(|own| Some(found(own.handle, keyexprs.get(own.handle)?)))
         .or_else(|| match form.retraction {
             Retraction::Named(named) if named.mapping_id != 0 => {
-                keyexpr_row_by_id::<P>(keyexprs, named.mapping_id)
+                keyexpr_row_by_id(keyexprs, named.mapping_id)
                     .map(|(handle, row)| found(handle, row))
             }
             _ => None,
@@ -4788,7 +4786,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// [`Self::keyexpr_at`] with the row it found: the one lookup of a declaration a holder names,
     /// which a reader of the row's key reads it in, with no second look at the handle.
     #[inline(never)]
-    fn keyexpr_row_at(&self, declared: KeyexprRef) -> FoundKeyexpr<'_, P> {
+    fn keyexpr_row_at(&self, declared: KeyexprRef) -> FoundKeyexpr<'_, P::Key, P::KeyLen> {
         if declared.id == 0 {
             return None;
         }
@@ -4796,7 +4794,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             let kept = self.keyexpr(row)?;
             (kept.id() == declared.id).then_some((row, kept))
         });
-        kept.or_else(|| keyexpr_row_by_id::<P>(self.keyexprs(), declared.id))
+        kept.or_else(|| keyexpr_row_by_id(self.keyexprs(), declared.id))
     }
 
     /// The declaration in row `row` when it declares the first bytes of `key`: its id and how many
@@ -4823,7 +4821,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     /// The declaration the wire names by `id`: a search of the declarations, which a holder that
     /// keeps the row it found ([`Self::keyexpr_at`]) does not make.
     pub fn keyexpr_by_id(&self, id: ExprId) -> Option<KeyexprHandle> {
-        keyexpr_row_by_id::<P>(self.keyexprs(), id).map(|(handle, _)| handle)
+        keyexpr_row_by_id(self.keyexprs(), id).map(|(handle, _)| handle)
     }
 
     /// The form of an entity's key whose wire names the declaration `mapping_id` (`0` for none):

@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use wz_capi_port::{
     DeclareRequest, EngineHolder, EntityOrder, FanoutError, FilterPlane, FilteredPut,
-    FilteredRequest, InterestRule, OwnPrefix, SessionApi, SessionDrive, SubscriberSink, WireKey,
+    FilteredRequest, InterestRule, OwnPrefix, SessionDrive, SubscriberSink, WireKey,
 };
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;

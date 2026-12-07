@@ -395,7 +395,7 @@ impl<'a, P: Storage> OwnSpace<'a, P> {
         match self.0 {
             OwnSpaceRepr::Handle(_) => None,
             OwnSpaceRepr::Table(table) => {
-                crate::session_tables::keyexpr_row_by_id::<P>(table, id).map(|(_, row)| row.key())
+                crate::session_tables::keyexpr_row_by_id(table, id).map(|(_, row)| row.key())
             }
         }
     }
@@ -655,6 +655,17 @@ impl<'a, P: Storage, O: Storage> MappingSpaces<'a, P, O> {
     #[inline(always)]
     fn shared_literal(&self, _id: crate::wire_id::ExprId) -> Option<&'a str> {
         None
+    }
+
+    /// This pair's peer half and dictionary, its own space set apart: what a reader that read
+    /// its own space already reads on, over the peer's policy alone.
+    fn peer_half(self) -> MappingSpaces<'a, P> {
+        MappingSpaces {
+            peer: self.peer,
+            own: None,
+            #[cfg(feature = "shared-key-ids")]
+            shared: self.shared,
+        }
     }
 
     /// This pair with `own` as its own space, the peer's half unchanged: what a
@@ -1475,19 +1486,37 @@ fn resolve_parts_lent<'k, P: Storage, O: Storage, T: Storage>(
     out: &mut dyn KeyexprOut,
 ) -> Result<Resolved<'k>, KeyexprPastBound> {
     out.clear();
+    // Ours, which lives behind the session's lock: copied out of it into `out`. The one read of
+    // the own spaces' policies.
+    let ours = match arm {
+        Space::Peer => None,
+        Space::Own | Space::Declared => own_append(spaces, own, id, out),
+    };
+    settle_parts(arm, id, suffix_opt, spaces.peer_half(), ours, out)
+}
+
+/// [`resolve_parts_lent`] once our own literal for `id` was appended to `out` (`ours`, `None` where
+/// no own space holds it or none was read): the peer's half and the dictionary read, and the
+/// suffix joined.
+// Out of line and over the peer's policy alone: an own space of each policy made a copy of it.
+#[inline(never)]
+fn settle_parts<'k, P: Storage>(
+    arm: Space,
+    id: crate::wire_id::ExprId,
+    suffix_opt: Option<&str>,
+    spaces: MappingSpaces<'k, P>,
+    ours: Option<Result<(), crate::bounded::CapacityFull<()>>>,
+    out: &mut dyn KeyexprOut,
+) -> Result<Resolved<'k>, KeyexprPastBound> {
     // The peer's literal, lent from its table.
     let peer = match arm {
         Space::Own => None,
         Space::Peer | Space::Declared => spaces.peer.literal(id),
     };
-    // Ours, which lives behind the session's lock: copied out of it into `out`.
-    let ours = match arm {
-        Space::Peer => false,
-        Space::Own | Space::Declared => match own_append(spaces, own, id, out) {
-            None => false,
-            Some(Err(_)) => return Err(KeyexprPastBound),
-            Some(Ok(())) => true,
-        },
+    let ours = match ours {
+        None => false,
+        Some(Err(_)) => return Err(KeyexprPastBound),
+        Some(Ok(())) => true,
     };
     if !ours {
         // The peer's literal alone, or the dictionary's: lent as it is when nothing follows it.

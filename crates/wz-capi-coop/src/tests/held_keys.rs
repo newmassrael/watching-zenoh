@@ -1458,3 +1458,189 @@ fn publisher_request(keyexpr: &str, held: Option<HeldDeclaration>) -> FilteredRe
         node: None,
     }
 }
+
+/// How often `declare` took the session's lock, and what it answered.
+fn takes_of<T>(engine: &SimEngine, declare: impl FnOnce() -> T) -> (usize, T) {
+    let before = engine.takes.core.load(Ordering::SeqCst);
+    let declared = declare();
+    (engine.takes.core.load(Ordering::SeqCst) - before, declared)
+}
+
+/// A request that declares its entity's own key takes the session's lock as often as one whose key
+/// the caller's declaration names already: the key's declaration and the entity's are made under
+/// one take, so the key step takes none of its own, and the entity's row holds the declaration.
+///
+/// # Control
+///
+/// The request on the caller's declaration declares no key, which the list shows. A key step made
+/// under a take of its own (the port's two-take body, `declare_request::declare`) reds the
+/// equality.
+#[test]
+fn a_request_declares_its_key_and_its_entity_under_one_take_of_the_session() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let program = engine
+            .acquire_keyexpr("demo/named")
+            .expect("room for a declaration");
+        let held = HeldDeclaration {
+            declaration: KeyexprRef {
+                id: program.mapping_id(),
+                row: program.row(),
+            },
+            prefix_len: "demo/named".len(),
+        };
+        let (named, on_held) = takes_of(&engine, || {
+            engine.declare_entity(subscriber_request(
+                "demo/named/**",
+                OwnPrefix::NonWild,
+                Some(held),
+                &dropped,
+            ))
+        });
+        let on_held = on_held.expect("declared").id;
+        assert_eq!(
+            engine.keyexpr_declarations().len(),
+            1,
+            "CONTROL: nothing declared beside the caller's"
+        );
+        let (declaring, on_own) = takes_of(&engine, || {
+            engine.declare_entity(subscriber_request(
+                "demo/own/**",
+                OwnPrefix::NonWild,
+                None,
+                &dropped,
+            ))
+        });
+        let on_own = on_own.expect("declared").id;
+        let texts: Vec<String> = engine
+            .keyexpr_declarations()
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect();
+        assert_eq!(texts, ["demo/named", "demo/own"], "its own key declared");
+        assert_eq!(declaring, named, "the key step took no take of its own");
+        assert_eq!(live_holds(&engine), 1, "the caller's hold alone");
+        engine.undeclare_entity(on_own);
+        engine.undeclare_entity(on_held);
+        program.release(&*engine);
+        assert!(engine.keyexpr_declarations().is_empty());
+        assert_eq!(dropped.load(Ordering::SeqCst), 2);
+    });
+}
+
+/// A filtered request that declares its whole key takes the session's lock as often as one whose
+/// key the caller's declaration names: the key, the entity's id and the write filter are made under
+/// one take, and the id taken between the two still comes before the filter's Interest's.
+///
+/// # Control
+///
+/// The request on the caller's declaration declares no key. A key step under a take of its own
+/// reds the equality; an id taken after the filter's reds the order.
+#[test]
+fn a_filtered_request_declares_its_key_its_id_and_its_filter_under_one_take() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let program = engine
+            .acquire_keyexpr("demo/pub/named")
+            .expect("room for a declaration");
+        let held = HeldDeclaration {
+            declaration: KeyexprRef {
+                id: program.mapping_id(),
+                row: program.row(),
+            },
+            prefix_len: "demo/pub/named".len(),
+        };
+        let (named, on_held) = takes_of(&engine, || {
+            engine.declare_filtered(publisher_request("demo/pub/named", Some(held)))
+        });
+        let on_held = on_held.expect("declared");
+        let (declaring, on_own) = takes_of(&engine, || {
+            engine.declare_filtered(publisher_request("demo/pub/own", None))
+        });
+        let on_own = on_own.expect("declared");
+        assert_eq!(declaring, named, "the key step took no take of its own");
+        assert_eq!(
+            engine.keyexpr_declarations().len(),
+            2,
+            "its own key declared beside the caller's"
+        );
+        let next = engine.next_entity_id().expect("ids left");
+        assert!(
+            next > on_own.entity + 1,
+            "the entity's id was taken before its filter's Interest"
+        );
+        engine.undeclare_write_filter(on_own.filter);
+        engine.undeclare_write_filter(on_held.filter);
+        program.release(&*engine);
+        assert!(engine.keyexpr_declarations().is_empty());
+        assert_eq!(live_holds(&engine), 0, "no hold is live");
+    });
+}
+
+/// A request refused at its entity after its key was declared under the same take gives the key's
+/// hold back there: the declaration a caller holds besides stands, the one the step made alone
+/// goes. Here a session of one subscriber row refuses the second on a key the caller holds too.
+///
+/// # Control
+///
+/// A refusal that gives back no hold leaves the step's declaration (the second list); one that
+/// gives back a hold it did not take retracts the caller's (the first).
+#[test]
+fn a_refused_entity_gives_back_only_the_hold_its_key_step_took() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let limits = lowered(|l| l.select_max_subscriptions(Quota::at_most(1)));
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = open_under(&sim, limits);
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let first = engine
+            .declare_entity(subscriber_request(
+                "demo/one/**",
+                OwnPrefix::NonWild,
+                None,
+                &dropped,
+            ))
+            .expect("the one row")
+            .id;
+        let program = engine
+            .acquire_keyexpr("demo/two")
+            .expect("room for a declaration");
+        let refused = engine.declare_entity(subscriber_request(
+            "demo/two/**",
+            OwnPrefix::NonWild,
+            None,
+            &dropped,
+        ));
+        assert!(
+            matches!(refused, Err(DeclareRefusal::Entity(_))),
+            "the table refused the entity: {refused:?}"
+        );
+        let texts = |engine: &SimEngine| -> Vec<String> {
+            engine
+                .keyexpr_declarations()
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect()
+        };
+        assert_eq!(
+            texts(&engine),
+            ["demo/one", "demo/two"],
+            "the caller's declaration stands"
+        );
+        program.release(&*engine);
+        assert_eq!(
+            texts(&engine),
+            ["demo/one"],
+            "the step's own hold went back with the refusal"
+        );
+        engine.undeclare_entity(first);
+        assert!(engine.keyexpr_declarations().is_empty());
+        assert_eq!(live_holds(&engine), 0, "no hold is live");
+        assert_eq!(dropped.load(Ordering::SeqCst), 2, "both sinks let go of");
+    });
+}
