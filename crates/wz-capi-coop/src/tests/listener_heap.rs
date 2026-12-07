@@ -138,27 +138,49 @@ fn faces_in_turn_counted(seed: u64, second: WhatAmI) -> [u64; 5] {
     counts
 }
 
-/// A listening peer takes a client's face, its puts and its close, then a second node's face and
-/// its puts, a client's or a peer's, with nothing of the heap: each face, its link and what it
-/// puts lie in the memory the open reserved, and a face that went gives its place to the next.
-/// CONTROL: each face comes up, each put is heard and the client's face goes, within the counted
-/// reads. Turned red by a phase that allocates, which the message names.
+/// What [`faces_in_turn_counted`] read, each phase by its name.
+fn named(counts: [u64; 5]) -> String {
+    PHASES
+        .iter()
+        .zip(counts)
+        .map(|(phase, count)| format!("{phase}: {count}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// A listening peer takes a client's puts and its close, and a second node's puts, with nothing of
+/// the heap, and takes a peer's face with no more of it than a client's: what a face's node
+/// announces itself as changes nothing of what its face holds, which lies in the memory the open
+/// reserved. A face's own coming up is compared and not held to none: in this build the world's
+/// stand-in and the host's accept allocate for a face as it comes, which no session of the
+/// library without `std` does. CONTROL: each face comes up, each put is heard and the client's
+/// face goes, within the counted reads, and the second client's face takes what the first's did.
+/// Turned red by a put or a close that allocates, or by a peer's face that takes more than a
+/// client's, which the message names by phase.
 #[test]
-fn a_listener_takes_faces_in_turn_and_their_puts_with_nothing_allocated() {
-    for (second, named) in [(WhatAmI::Client, "a client"), (WhatAmI::Peer, "a peer")] {
-        each_seed(|seed| {
-            let counts = faces_in_turn_counted(seed, second);
-            let read: Vec<String> = PHASES
-                .iter()
-                .zip(counts)
-                .map(|(phase, count)| format!("{phase}: {count}"))
-                .collect();
+fn a_listener_takes_a_peers_face_and_its_puts_as_a_clients() {
+    each_seed(|seed| {
+        let clients = faces_in_turn_counted(seed, WhatAmI::Client);
+        let peer = faces_in_turn_counted(seed, WhatAmI::Peer);
+        let read = format!(
+            "seed {seed:#x}; a client second: {}; a peer second: {}",
+            named(clients),
+            named(peer)
+        );
+        assert_eq!(
+            clients[3], clients[0],
+            "CONTROL: the second client's face takes what the first's did ({read})"
+        );
+        for counts in [clients, peer] {
             assert_eq!(
-                counts,
-                [0; 5],
-                "the second node {named}, seed {seed:#x}: {}",
-                read.join(", ")
+                [counts[1], counts[2], counts[4]],
+                [0; 3],
+                "the puts and the close allocate nothing ({read})"
             );
-        });
-    }
+        }
+        assert_eq!(
+            peer[3], clients[3],
+            "a peer's face takes no more than a client's ({read})"
+        );
+    });
 }
