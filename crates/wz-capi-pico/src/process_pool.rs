@@ -84,6 +84,7 @@ use core::ptr::NonNull;
 use wz_capi_coop::arena::ArenaMemory;
 use wz_platform::sync::Lock;
 use wz_session_core::caps;
+use wz_session_core::chunks::{ChunkClass, ChunkTable};
 #[cfg(any(test, feature = "object-pool"))]
 use wz_session_core::limit_binding::Quota;
 #[cfg(any(test, feature = "object-pool"))]
@@ -589,12 +590,35 @@ const fn put(row: &mut [usize], at: usize, value: usize) {
     }
 }
 
-/// Each pool, its slots and the bytes of each: one for each kind, then the pools of payload
-/// blocks.
+/// Write `count` into the class of `row` at `at`, and `size` where one is given, reaching it by
+/// walking the row from its first class, so no write names an index. A row has no class past its
+/// end to write; a plan's row holds one per pool, which `POOLS` counts, so a kind's index is always
+/// in it.
+const fn put_class(row: &mut [ChunkClass], at: usize, count: usize, size: Option<usize>) {
+    let mut rest = row;
+    let mut left = at;
+    while let [first, more @ ..] = rest {
+        match left.checked_sub(1) {
+            None => {
+                first.count = count;
+                if let Some(size) = size {
+                    first.size = size;
+                }
+                return;
+            }
+            Some(next) => {
+                left = next;
+                rest = more;
+            }
+        }
+    }
+}
+
+/// Each pool, its slots and the bytes of each, as the class of the pools' table it is laid as: one
+/// for each kind, then the pools of payload blocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Plan {
-    slots: [usize; POOLS],
-    sizes: [usize; POOLS],
+    classes: [ChunkClass; POOLS],
 }
 
 impl Plan {
@@ -607,9 +631,9 @@ impl Plan {
     /// This plan, where it holds a slot and its pools' bytes fit the address space.
     const fn checked(self) -> Result<Self, Unplanned> {
         let mut holds = false;
-        let mut rest: &[usize] = &self.slots;
-        while let [slots, tail @ ..] = rest {
-            holds |= *slots != 0;
+        let mut rest: &[ChunkClass] = &self.classes;
+        while let [class, tail @ ..] = rest {
+            holds |= class.count != 0;
             rest = tail;
         }
         if !holds {
@@ -624,22 +648,27 @@ impl Plan {
     /// ([`Self::checked`]). Its slots' bytes are copied from [`Self::SIZES`] whole, not written one
     /// pool at a time where an open lays its plan.
     const fn laid(objects: &Counts) -> Self {
-        Self {
-            slots: Self::listed(objects).slots,
-            sizes: Self::SIZES,
+        let listed = Self::listed(objects);
+        let mut plan = Self {
+            classes: Self::SIZES,
+        };
+        let mut rows: (&mut [ChunkClass], &[ChunkClass]) = (&mut plan.classes, &listed.classes);
+        while let ([class, rest @ ..], [listed, listed_rest @ ..]) = rows {
+            class.count = listed.count;
+            rows = (rest, listed_rest);
         }
+        plan
     }
 
     /// The bytes of a slot of each pool in every plan the build lays, whatever its counts: each
     /// kind's object's, then the payload blocks', smallest first.
-    const SIZES: [usize; POOLS] = Self::listed(&Counts::NONE).sizes;
+    const SIZES: [ChunkClass; POOLS] = Self::listed(&Counts::NONE).classes;
 
     /// Each kind's pool of its count of `objects` and the payload blocks' pools: the one listing
     /// of the pools a build has, which [`Self::laid`] takes the slots of.
     const fn listed(objects: &Counts) -> Self {
         let mut plan = Self {
-            slots: [0; POOLS],
-            sizes: [0; POOLS],
+            classes: [ChunkClass { size: 0, count: 0 }; POOLS],
         }
         .with_payloads(&objects.payload_blocks);
         // An entity of the cooperative engine lies in its own session's arena, as many as the
@@ -668,8 +697,12 @@ impl Plan {
 
     /// This plan with the pool of `kind`: `count` slots, each of the bytes a slot for a `T` takes.
     const fn with<T>(mut self, kind: Kind, count: usize) -> Self {
-        put(&mut self.slots, kind as usize, count);
-        put(&mut self.sizes, kind as usize, const { slot_size::<T>() });
+        put_class(
+            &mut self.classes,
+            kind as usize,
+            count,
+            Some(const { slot_size::<T>() }),
+        );
         self
     }
 
@@ -687,8 +720,7 @@ impl Plan {
         let mut at = KINDS;
         let mut rest: &[(usize, usize)] = &pools;
         while let [(size, count), tail @ ..] = rest {
-            put(&mut self.slots, at, *count);
-            put(&mut self.sizes, at, *size);
+            put_class(&mut self.classes, at, *count, Some(*size));
             at = at.saturating_add(1);
             rest = tail;
         }
@@ -698,23 +730,42 @@ impl Plan {
     /// The bytes every pool's slots take together.
     const fn slot_bytes(&self) -> Result<usize, Unplanned> {
         let mut total: usize = 0;
-        let mut pools: (&[usize], &[usize]) = (&self.slots, &self.sizes);
-        while let ([slots, slots_rest @ ..], [size, sizes_rest @ ..]) = pools {
-            total = match slots.checked_mul(*size) {
+        let mut pools: &[ChunkClass] = &self.classes;
+        while let [class, rest @ ..] = pools {
+            total = match class.count.checked_mul(class.size) {
                 Some(bytes) => match total.checked_add(bytes) {
                     Some(total) => total,
                     None => return Err(Unplanned::TooLarge),
                 },
                 None => return Err(Unplanned::TooLarge),
             };
-            pools = (slots_rest, sizes_rest);
+            pools = rest;
         }
         Ok(total)
     }
 
-    /// The bytes the pools take together.
+    /// The bytes the pools take together: their slots and nothing beside them, the span of the
+    /// table of [`Self::classes`] ([`ChunkTable::span`]).
     pub(crate) const fn bytes(&self) -> Result<usize, Unplanned> {
         self.slot_bytes()
+    }
+
+    /// The classes of the table the pools are laid as: a class for each pool, its slots' bytes and
+    /// their count, in the order of the pools.
+    fn classes(&self) -> &[ChunkClass; POOLS] {
+        &self.classes
+    }
+
+    /// Each pool's count of slots, in the order of the pools.
+    #[cfg(test)]
+    fn slots(&self) -> [usize; POOLS] {
+        self.classes.map(|class| class.count)
+    }
+
+    /// Each pool's bytes of a slot, in the order of the pools.
+    #[cfg(test)]
+    fn sizes(&self) -> [usize; POOLS] {
+        self.classes.map(|class| class.size)
     }
 }
 
@@ -742,6 +793,17 @@ enum Origin {
 }
 
 impl Origin {
+    /// Whether the memory came zeroed, so the pools are laid over it without writing a slot.
+    fn zeroed(self) -> bool {
+        match self {
+            #[cfg(any(test, feature = "object-pool"))]
+            Origin::Heap(_) => false,
+            Origin::Memory(memory, _) => memory.reserves_zeroed(),
+            #[cfg(any(test, feature = "object-pool-region"))]
+            Origin::Program => false,
+        }
+    }
+
     /// Let go of the memory at `base` as its origin says.
     ///
     /// # Safety
@@ -755,63 +817,6 @@ impl Origin {
             #[cfg(any(test, feature = "object-pool-region"))]
             Origin::Program => {}
         }
-    }
-}
-
-/// The pool of one kind: where its slots start, their bytes, how many of them were ever handed
-/// out, and the slots given back, linked through their first word.
-///
-/// A slot never handed out is not on the list: the pool hands out its untouched slots in order
-/// after the list is empty, so laying the pools out writes nothing into their slots and the
-/// reservation is not a pass over every slot of every kind.
-#[derive(Clone, Copy, Debug)]
-struct Pool {
-    /// The offset of its first slot from the start of the memory.
-    start: usize,
-    slots: usize,
-    size: usize,
-    /// The slots handed out at least once: the next untouched slot is this one.
-    fresh: usize,
-    free: Option<NonNull<u8>>,
-}
-
-/// Every pool of no slot: the pools before they are laid out.
-const NO_POOLS: &[Pool; POOLS] = &[Pool {
-    start: 0,
-    slots: 0,
-    size: 0,
-    fresh: 0,
-    free: None,
-}; POOLS];
-
-impl Pool {
-    /// A free slot of this pool, or `None` when it has none: a slot given back before an untouched
-    /// one, and the untouched ones lowest first. Counted by its caller.
-    ///
-    /// # Safety
-    /// The pool was laid over the memory at `base`.
-    unsafe fn take(&mut self, base: NonNull<u8>) -> Option<NonNull<u8>> {
-        if let Some(slot) = self.free {
-            // SAFETY: the first word of a slot on the list is the link to the next one, written
-            // when it was given back.
-            self.free = unsafe { slot.as_ptr().cast::<Option<NonNull<u8>>>().read() };
-            return Some(slot);
-        }
-        if self.fresh >= self.slots {
-            return None;
-        }
-        // SAFETY: an untouched slot lies within the pool's slots, inside the memory the pools were
-        // laid over, which is not null; the plan counted those bytes with checked arithmetic, so
-        // the slot's offset does not saturate.
-        let slot = unsafe {
-            NonNull::new_unchecked(
-                base.as_ptr()
-                    .add(self.start)
-                    .add(self.fresh.saturating_mul(self.size)),
-            )
-        };
-        self.fresh = self.fresh.saturating_add(1);
-        Some(slot)
     }
 }
 
@@ -840,17 +845,14 @@ pub(crate) struct ClassReport {
     pub(crate) refused: usize,
 }
 
-/// Every pool, laid out over one memory: each pool's slots after the one before, the kinds' first,
-/// then the pools of payload blocks.
+/// Every pool, laid out over one memory as one table of chunks, a class for each pool: the kinds'
+/// first, then the pools of payload blocks, each pool's slots after the one before. The memory is
+/// the slots and nothing else ([`ChunkTable::span`]): a free slot links the next free one
+/// through its first bytes, written when the pools are laid over memory not said zero.
 pub(crate) struct Pools {
     base: NonNull<u8>,
-    /// The bytes of the slots, from `base`.
-    bytes: usize,
     origin: Origin,
-    pools: [Pool; POOLS],
-    /// Where each pool ends, from `base`: the pools lie one after another, so the pool a place
-    /// lies in is the first that ends past it.
-    ends: [usize; POOLS],
+    table: ChunkTable<POOLS>,
     #[cfg(any(test, feature = "object-pool"))]
     counts: [ClassCount; CLASSES + 1],
     /// What each pool has done, the same counts as [`Self::counts`] kept pool by pool, so a
@@ -865,10 +867,8 @@ impl Pools {
     fn unlaid(base: NonNull<u8>, origin: Origin) -> Self {
         Self {
             base,
-            bytes: 0,
             origin,
-            pools: *NO_POOLS,
-            ends: [0; POOLS],
+            table: ChunkTable::none(),
             #[cfg(any(test, feature = "object-pool"))]
             counts: [ClassCount::default(); CLASSES + 1],
             #[cfg(any(test, feature = "object-pool"))]
@@ -876,29 +876,33 @@ impl Pools {
         }
     }
 
-    /// Lay `plan` out over the pools' memory, every slot free and none of them written. The bytes
-    /// they take together are counted here, held at `usize::MAX`, which no layout admits, where
-    /// they would pass it: the plan's bytes, which its memory was sized by.
+    /// Lay `plan` out over the pools' memory as the table of its classes ([`Plan::classes`]),
+    /// every slot free: none of them written over memory its origin says is zero, one link in each
+    /// over any other. A plan no table is laid by leaves the pools of no slot; a checked plan
+    /// ([`Plan::bytes`]) is always laid.
     ///
     /// # Safety
     /// The pools are [`Self::unlaid`] and hold no object. Before a slot is taken their `base` is
-    /// aligned to `SLOT_ALIGN`, the `self.bytes` bytes from it are writable and used by nothing
-    /// else while the pools live, and their `origin` says where they came from.
+    /// aligned to `SLOT_ALIGN`, the plan's bytes from it are writable and used by nothing else
+    /// while the pools live, and their `origin` says where they came from.
     unsafe fn lay(&mut self, plan: &Plan) {
-        let mut at: usize = 0;
-        let planned = plan.slots.iter().zip(plan.sizes.iter());
-        let laid = self.pools.iter_mut().zip(self.ends.iter_mut());
-        for ((pool, end), (&slots, &size)) in laid.zip(planned) {
-            pool.size = size;
-            pool.start = at;
-            pool.slots = slots;
-            at = at.saturating_add(slots.saturating_mul(size));
-            *end = at;
-        }
-        self.bytes = at;
+        let classes = plan.classes();
+        // SAFETY: the caller's: the plan's bytes from `base` are the pools' alone, and zero where
+        // their origin says so.
+        let laid = unsafe {
+            if self.origin.zeroed() {
+                self.table.lay(self.base, classes)
+            } else {
+                self.table.lay_dirty(self.base, classes)
+            }
+        };
+        debug_assert!(
+            laid || plan.bytes().is_err(),
+            "a checked plan is always laid"
+        );
     }
 
-    /// Lay `plan` out over the memory at `base`, every slot free and none of them written.
+    /// Lay `plan` out over the memory at `base`, every slot free ([`Self::lay`]).
     ///
     /// # Safety
     /// As [`Self::lay`], for `base` and `origin`.
@@ -915,16 +919,14 @@ impl Pools {
     /// was stated for it and no more. A slot given back is taken before an untouched one, and the
     /// untouched ones go lowest first.
     fn take(&mut self, kind: Kind, size: usize) -> Option<NonNull<u8>> {
-        let base = self.base;
-        let pool = self.pools.get_mut(kind as usize)?;
+        let pool = kind as usize;
         debug_assert!(
-            pool.slots == 0 || size <= pool.size,
+            self.table.capacity(pool) == 0 || size <= self.table.size(pool),
             "an object is taken from the pool of its own kind, whose slots hold it"
         );
-        let size = pool.size;
-        // SAFETY: the pool was laid over the memory at `base`.
-        let slot = unsafe { pool.take(base) };
-        self.counted(Some(kind as usize), size, slot)
+        let size = self.table.size(pool);
+        let slot = self.table.take_place(pool);
+        self.counted(Some(pool), size, slot)
     }
 
     /// A block of at least `bytes` bytes from the pools of payload blocks, and the bytes it has:
@@ -932,19 +934,18 @@ impl Pools {
     /// first; `None`, counted against the smallest pool that holds them, when none has, or against
     /// the bytes' own class when no pool's blocks hold them.
     fn take_payload(&mut self, bytes: usize) -> Option<(NonNull<u8>, usize)> {
-        let base = self.base;
         // The smallest pool whose blocks hold the bytes, by its place among the pools and its
         // blocks' size: where a refusal is counted.
         let mut home = None;
         let mut taken = None;
-        for (at, pool) in self.pools.iter_mut().enumerate().skip(KINDS) {
-            if pool.size < bytes {
+        for at in KINDS..POOLS {
+            let size = self.table.size(at);
+            if size < bytes {
                 continue;
             }
-            home = home.or(Some((at, pool.size)));
-            // SAFETY: the pool was laid over the memory at `base`.
-            if let Some(block) = unsafe { pool.take(base) } {
-                taken = Some((at, block, pool.size));
+            home = home.or(Some((at, size)));
+            if let Some(block) = self.table.take_place(at) {
+                taken = Some((at, block, size));
                 break;
             }
         }
@@ -1005,47 +1006,34 @@ impl Pools {
     /// Whether `place` lies in the memory of the pools.
     #[cfg(test)]
     fn lies_in(&self, place: NonNull<u8>) -> bool {
-        (place.as_ptr() as usize).wrapping_sub(self.base.as_ptr() as usize) < self.bytes
+        (place.as_ptr() as usize).wrapping_sub(self.base.as_ptr() as usize) < self.table.bytes()
     }
 
     /// Whether `place` lies in the pools of payload blocks.
     #[cfg(test)]
     fn lies_in_payloads(&self, place: NonNull<u8>) -> bool {
         let at = (place.as_ptr() as usize).wrapping_sub(self.base.as_ptr() as usize);
-        self.pools
-            .get(KINDS)
-            .is_some_and(|first| at >= first.start && at < self.bytes)
+        let kinds: usize = (0..KINDS)
+            .map(|kind| self.table.capacity(kind) * self.table.size(kind))
+            .sum();
+        at >= kinds && at < self.table.bytes()
     }
 
     /// Give `place` back to the pool it lies in; `false` when it lies in none of them.
     fn give_back(&mut self, place: NonNull<u8>) -> bool {
         let at = (place.as_ptr() as usize).wrapping_sub(self.base.as_ptr() as usize);
-        if at >= self.bytes {
+        if at >= self.table.bytes() {
             return false;
         }
-        // The first pool that ends past the place, a pool of no slots ending where it starts.
-        let kind = self.ends.partition_point(|&end| end <= at);
-        let Some(pool) = self.pools.get_mut(kind) else {
-            return false;
-        };
-        debug_assert_eq!(
-            at.checked_sub(pool.start)
-                .and_then(|offset| offset.checked_rem(pool.size)),
-            Some(0),
-            "a place given back is the start of a slot"
+        // A place in the pools is a slot's start, handed out: the table takes nothing else back.
+        let given = self.table.give_place(place);
+        debug_assert!(
+            given.is_some(),
+            "a place given back is the start of a slot handed out"
         );
-        // SAFETY: the slot lies in this pool and was handed out, and its value is gone, so its
-        // first word may hold the link.
-        unsafe {
-            place
-                .as_ptr()
-                .cast::<Option<NonNull<u8>>>()
-                .write(pool.free)
-        };
-        pool.free = Some(place);
         #[cfg(any(test, feature = "object-pool"))]
-        {
-            let size = pool.size;
+        if let Some(kind) = given {
+            let size = self.table.size(kind);
             let by_pool = self.by_pool.get_mut(kind);
             let by_class = self.counts.get_mut(count_of(size));
             for count in [by_pool, by_class].into_iter().flatten() {
@@ -1061,10 +1049,8 @@ impl Pools {
     /// the pool that holds too few, as a take that finds it full is ([`Self::counted`]).
     fn admit(&mut self, asked: &Held) -> Result<(), OpenRefusal> {
         let short = HELD_ROWS.iter().zip(asked.0).find_map(|(row, count)| {
-            self.pools
-                .get(row.pool)
-                .filter(|pool| count > pool.slots)
-                .map(|pool| (row.pool, pool.size))
+            (row.pool < POOLS && count > self.table.capacity(row.pool))
+                .then(|| (row.pool, self.table.size(row.pool)))
         });
         let Some((pool, size)) = short else {
             return Ok(());
@@ -1087,10 +1073,7 @@ impl Pools {
     #[cfg(any(test, feature = "object-pool"))]
     fn pool_report(&self, pool: usize) -> ClassReport {
         let count = self.by_pool.get(pool).copied().unwrap_or_default();
-        let (slots, size) = self
-            .pools
-            .get(pool)
-            .map_or((0, 0), |pool| (pool.slots, pool.size));
+        let (slots, size) = (self.table.capacity(pool), self.table.size(pool));
         ClassReport {
             slot_bytes: size,
             slots,
@@ -1106,15 +1089,15 @@ impl Pools {
     fn report(&self, class: usize) -> ClassReport {
         let count = self.counts.get(class).copied().unwrap_or_default();
         let pools = || {
-            self.pools
-                .iter()
-                .filter(move |pool| count_of(pool.size) == class)
+            (0..POOLS)
+                .map(|pool| (self.table.capacity(pool), self.table.size(pool)))
+                .filter(move |&(_, size)| count_of(size) == class)
         };
         ClassReport {
             slot_bytes: slot_bytes(class),
-            slots: pools().map(|pool| pool.slots).sum(),
+            slots: pools().map(|(slots, _)| slots).sum(),
             bytes: pools()
-                .map(|pool| pool.slots.saturating_mul(pool.size))
+                .map(|(slots, size)| slots.saturating_mul(size))
                 .sum(),
             in_use: count.in_use,
             high_water: count.high_water,
@@ -1289,7 +1272,7 @@ const fn open_plan(held: &Held) -> Plan {
     let mut plan = OPEN_FRAME;
     let mut rows: (&[HeldRow], &[usize]) = (&HELD_ROWS, &held.0);
     while let ([row, rows_rest @ ..], [count, counts_rest @ ..]) = rows {
-        put(&mut plan.slots, row.pool, *count);
+        put_class(&mut plan.classes, row.pool, *count, None);
         rows = (rows_rest, counts_rest);
     }
     plan
@@ -1638,7 +1621,7 @@ const _: () = assert!(
 fn kept(pool: usize) -> Option<usize> {
     Plan::SIZES
         .get(pool)
-        .is_some_and(|&bytes| bytes > 0)
+        .is_some_and(|class| class.size > 0)
         .then_some(pool)
 }
 
@@ -1713,7 +1696,7 @@ pub(crate) fn kind_report(number: usize) -> Result<ClassReport, KindNotReported>
     Ok(RESERVED.with(|reserved| match &reserved.pools {
         Some(pools) => pools.pool_report(pool),
         None => ClassReport {
-            slot_bytes: Plan::SIZES.get(pool).copied().unwrap_or(0),
+            slot_bytes: Plan::SIZES.get(pool).map_or(0, |class| class.size),
             ..Default::default()
         },
     }))
@@ -1774,8 +1757,8 @@ mod tests {
         for kind in [Kind::Config, Kind::Sample, Kind::Encoding] {
             let first = first_plan().expect("the test binary's counts make pools");
             assert_eq!(
-                first.slots[kind as usize],
-                built.slots[kind as usize].saturating_mul(programs),
+                first.slots()[kind as usize],
+                built.slots()[kind as usize].saturating_mul(programs),
                 "{kind:?}"
             );
         }
@@ -1852,10 +1835,10 @@ mod tests {
             assert_eq!(ascending(stated), sorted, "{stated:?}");
         }
         let plan = plan_of(&[]).with_payloads(&[4, 5, 6]);
-        let mut laid: alloc::vec::Vec<(usize, usize)> = plan.sizes[KINDS..]
+        let mut laid: alloc::vec::Vec<(usize, usize)> = plan.sizes()[KINDS..]
             .iter()
             .copied()
-            .zip(plan.slots[KINDS..].iter().copied())
+            .zip(plan.slots()[KINDS..].iter().copied())
             .collect();
         assert!(laid.windows(2).all(|pair| pair[0].0 <= pair[1].0));
         laid.sort_unstable();
@@ -1863,7 +1846,11 @@ mod tests {
             PAYLOAD_BLOCKS.iter().copied().zip([4, 5, 6]).collect();
         stated.sort_unstable();
         assert_eq!(laid, stated);
-        assert_eq!(plan.slots[..KINDS], [0; KINDS], "no kind's pool is touched");
+        assert_eq!(
+            plan.slots()[..KINDS],
+            [0; KINDS],
+            "no kind's pool is touched"
+        );
     }
 
     /// Memory for pools in a test, aligned as a slot.
@@ -1896,12 +1883,10 @@ mod tests {
     /// A plan of `slots` slots of `size` bytes for each kind named.
     fn plan_of(kinds: &[(Kind, usize, usize)]) -> Plan {
         let mut plan = Plan {
-            slots: [0; POOLS],
-            sizes: [0; POOLS],
+            classes: [ChunkClass::default(); POOLS],
         };
         for &(kind, slots, size) in kinds {
-            plan.slots[kind as usize] = slots;
-            plan.sizes[kind as usize] = size;
+            plan.classes[kind as usize] = ChunkClass { size, count: slots };
         }
         plan
     }
@@ -2095,11 +2080,11 @@ mod tests {
         let plan = Plan::of(&objects).expect("three samples and two configs");
         let sample_size = slot_size::<crate::pubsub::KeptSample>();
         let config_size = slot_size::<crate::config::ConfigState>();
-        assert_eq!(plan.slots[Kind::Sample as usize], 3);
-        assert_eq!(plan.sizes[Kind::Sample as usize], sample_size);
-        assert_eq!(plan.slots[Kind::Config as usize], 2);
-        assert_eq!(plan.sizes[Kind::Config as usize], config_size);
-        assert_eq!(plan.slots.iter().sum::<usize>(), 5);
+        assert_eq!(plan.slots()[Kind::Sample as usize], 3);
+        assert_eq!(plan.sizes()[Kind::Sample as usize], sample_size);
+        assert_eq!(plan.slots()[Kind::Config as usize], 2);
+        assert_eq!(plan.sizes()[Kind::Config as usize], config_size);
+        assert_eq!(plan.slots().iter().sum::<usize>(), 5);
         assert_eq!(plan.bytes(), Ok(3 * sample_size + 2 * config_size));
     }
 
@@ -2262,10 +2247,11 @@ mod tests {
         assert_eq!(pools.report(count_of(48)).in_use, 1);
     }
 
-    /// Laying the pools writes nothing into their slots; a pool hands out its untouched slots lowest
-    /// first, a slot given back before any untouched one, and refuses, counted, once all are held.
+    /// Laying the pools over memory not said zero writes the link of each slot and nothing else; a
+    /// pool hands out its slots lowest first, a slot given back before any untouched one, and
+    /// refuses, counted, once all are held.
     #[test]
-    fn a_pool_hands_out_untouched_slots_in_order_and_lays_none() {
+    fn a_pool_hands_out_untouched_slots_in_order_and_lays_one_link_in_each() {
         let mut memory = Memory([0xA5; 512]);
         let plan = plan_of(&[(Kind::Config, 3, 16)]);
         let bytes = plan.bytes().expect("small");
@@ -2274,10 +2260,10 @@ mod tests {
         let mut pools = unsafe { Pools::over(base, &plan, Origin::Program) };
         // SAFETY: the pools' memory, read through the pointer they were laid over.
         let laid = unsafe { core::slice::from_raw_parts(base.as_ptr(), bytes) };
-        assert!(
-            laid.iter().all(|&byte| byte == 0xA5),
-            "laying the pools writes into no slot"
-        );
+        for (at, &byte) in laid.iter().enumerate() {
+            let link = at % 16 < wz_session_core::chunks::LINK_BYTES;
+            assert_eq!(byte == 0, link, "byte {at}: a slot's link and nothing else");
+        }
         let slot = |index: usize| {
             // SAFETY: the slots lie within the memory.
             NonNull::new(unsafe { base.as_ptr().add(index * 16) }).expect("in the array")
@@ -2337,8 +2323,8 @@ mod tests {
         let plan = BUILT_PLAN.expect("the build's counts make pools");
         let (mut laid, mut left, mut left_exact) = (0usize, 0usize, 0usize);
         let mut row = |name: &str, kind: Kind, size: usize| {
-            let count = plan.slots[kind as usize];
-            let slot = plan.sizes[kind as usize];
+            let count = plan.slots()[kind as usize];
+            let slot = plan.sizes()[kind as usize];
             let exact = size.next_multiple_of(SLOT_ALIGN);
             let unused = slot.saturating_sub(size).saturating_mul(count);
             let unused_exact = exact.saturating_sub(size).saturating_mul(count);
@@ -2394,9 +2380,9 @@ mod tests {
             caps::CONFIG_ENTRIES,
             caps::CONFIG_TEXT_BYTES,
         );
-        let payloads: usize = plan.slots[KINDS..]
+        let payloads: usize = plan.slots()[KINDS..]
             .iter()
-            .zip(plan.sizes[KINDS..].iter())
+            .zip(plan.sizes()[KINDS..].iter())
             .map(|(slots, size)| slots * size)
             .sum();
         std::println!(
@@ -2413,22 +2399,30 @@ mod tests {
     #[test]
     fn the_region_is_laid_where_it_is_held_whole_and_once() {
         let plan = first_plan().expect("the test binary's counts make pools");
-        let mut aside = Pools::unlaid(NonNull::dangling(), Origin::Program);
-        // SAFETY: laid out for its table alone; nothing is taken from it.
+        // Memory of the program's, aligned to a slot: the pools lay a link in each of its slots.
+        let bytes = plan.bytes().expect("a checked plan");
+        let mut memory = alloc::vec![0u128; bytes.div_ceil(16)];
+        let at = NonNull::new(memory.as_mut_ptr()).expect("a vector").cast();
+        let mut aside = Pools::unlaid(at, Origin::Program);
+        // SAFETY: the memory holds the plan's bytes and is used by nothing else while it lives.
         unsafe { aside.lay(plan) };
         let mut reserved = Reserved::NONE;
         let pools = reserved.region().expect("the test's heap has the memory");
         let base = pools.base;
-        assert_eq!(pools.bytes, aside.bytes);
-        assert_eq!(pools.ends, aside.ends);
-        let laid = pools.pools.iter().zip(aside.pools.iter()).zip(plan.slots);
-        for ((laid, kept), slots) in laid {
+        assert_eq!(pools.table.bytes(), aside.table.bytes());
+        assert_eq!(Ok(pools.table.bytes()), plan.bytes());
+        for (pool, &slots) in plan.slots().iter().enumerate() {
+            let laid = |pools: &Pools| {
+                (
+                    pools.table.size(pool),
+                    pools.table.capacity(pool),
+                    pools.table.free_in(pool),
+                )
+            };
+            assert_eq!(laid(pools), laid(&aside));
             assert_eq!(
-                (laid.start, laid.slots, laid.size, laid.fresh, laid.free),
-                (kept.start, kept.slots, kept.size, kept.fresh, kept.free)
-            );
-            assert_eq!(
-                laid.slots, slots,
+                pools.table.capacity(pool),
+                slots,
                 "every pool of the plan lies in the region"
             );
         }
@@ -2450,7 +2444,7 @@ mod tests {
             if stated.is_some() {
                 return;
             }
-            let size = plan.sizes[kind as usize];
+            let size = plan.sizes()[kind as usize];
             let taken: alloc::vec::Vec<Option<NonNull<u8>>> = (0..HELD_BY_A_FULL_CHANNEL)
                 .map(|_| pools.take(kind, size))
                 .collect();
@@ -2495,7 +2489,11 @@ mod tests {
         };
         for objects in [Counts::NONE, built, ones] {
             let listed = Plan::listed(&objects);
-            assert_eq!(listed.sizes, Plan::SIZES, "{objects:?}");
+            assert_eq!(
+                listed.classes.map(|class| class.size),
+                Plan::SIZES.map(|class| class.size),
+                "{objects:?}"
+            );
             assert_eq!(Plan::laid(&objects), listed, "{objects:?}");
         }
     }
@@ -2580,8 +2578,8 @@ mod tests {
             .expect("the build's counts make pools");
         let mut pools = reserve_from_heap(&plan).expect("the test's heap has the memory");
         let mut check = |kind: Kind| {
-            let count = plan.slots[kind as usize];
-            let size = plan.sizes[kind as usize];
+            let count = plan.slots()[kind as usize];
+            let size = plan.sizes()[kind as usize];
             let taken: alloc::vec::Vec<NonNull<u8>> = (0..count)
                 .map(|_| pools.take(kind, size).expect("a slot within its count"))
                 .collect();
@@ -2685,8 +2683,7 @@ mod tests {
     ) -> Pools {
         let mut plan = plan_of(kinds);
         for (at, (size, slots)) in payloads.into_iter().enumerate() {
-            plan.sizes[KINDS + at] = size;
-            plan.slots[KINDS + at] = slots;
+            plan.classes[KINDS + at] = ChunkClass { size, count: slots };
         }
         assert!(plan.bytes().expect("small") <= memory.0.len());
         let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
@@ -2825,14 +2822,14 @@ mod tests {
             let pools = reserved.region().expect("the region is held");
             assert_eq!(pools.base, base, "and not reserved again");
             for kind in [Kind::Config, Kind::Sample] {
-                let pool = pools.pools[kind as usize];
-                if pool.slots > 0 {
-                    let slot = pools.take(kind, pool.size).expect("a slot of the region");
+                if pools.table.capacity(kind as usize) > 0 {
+                    let size = pools.table.size(kind as usize);
+                    let slot = pools.take(kind, size).expect("a slot of the region");
                     assert!(pools.lies_in(slot));
                     assert!(pools.give_back(slot));
                 }
             }
-            if pools.pools.iter().skip(KINDS).any(|pool| pool.slots > 0) {
+            if (KINDS..POOLS).any(|pool| pools.table.capacity(pool) > 0) {
                 let (block, _) = pools.take_payload(1).expect("a block of the region");
                 assert!(pools.lies_in(block));
                 assert!(pools.give_back(block));
@@ -2855,8 +2852,12 @@ mod tests {
         let mut reserved = Reserved::NONE;
         let (base, slots, class) = {
             let pools = reserved.region().expect("the test's heap has the memory");
-            let pool = pools.pools[Kind::Sample as usize];
-            (pools.base, pool.slots, count_of(pool.size))
+            let pool = Kind::Sample as usize;
+            (
+                pools.base,
+                pools.table.capacity(pool),
+                count_of(pools.table.size(pool)),
+            )
         };
         let refused = |reserved: &Reserved| {
             reserved
@@ -2920,12 +2921,12 @@ mod tests {
             .pools
             .as_mut()
             .expect("the open reserved the region");
-        let pool = pools.pools[Kind::Sample as usize];
-        if pool.slots == 0 {
+        let pool = Kind::Sample as usize;
+        if pools.table.capacity(pool) == 0 {
             return;
         }
         let slot = pools
-            .take(Kind::Sample, pool.size)
+            .take(Kind::Sample, pools.table.size(pool))
             .expect("a sample past the open's none");
         assert!(pools.give_back(slot));
     }
@@ -3007,14 +3008,14 @@ mod tests {
             held.0[at] = 1;
             let plan = plan_of(&held);
             let changed: alloc::vec::Vec<usize> = (0..POOLS)
-                .filter(|pool| plan.slots[*pool] != none.slots[*pool])
+                .filter(|pool| plan.slots()[*pool] != none.slots()[*pool])
                 .collect();
             if row.pool >= POOLS {
                 assert!(changed.is_empty(), "{}: {changed:?}", row.id);
             } else {
                 assert_eq!(changed, [row.pool], "{}", row.id);
-                assert_eq!(plan.slots[row.pool], 1, "{}", row.id);
-                assert!(plan.sizes[row.pool] > 0, "{}", row.id);
+                assert_eq!(plan.slots()[row.pool], 1, "{}", row.id);
+                assert!(plan.sizes()[row.pool] > 0, "{}", row.id);
             }
         }
     }
@@ -3110,7 +3111,8 @@ mod tests {
         let bytes = reserved
             .region_from(|bytes| arena_memory(&COUNTED, bytes))
             .expect("the test's heap has the memory")
-            .bytes;
+            .table
+            .bytes();
         assert_eq!(COUNTED.reserved.load(Ordering::SeqCst), bytes);
         assert_eq!(
             COUNTED.released.load(Ordering::SeqCst),

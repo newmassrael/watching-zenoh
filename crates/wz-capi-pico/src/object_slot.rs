@@ -1634,19 +1634,18 @@ mod tests {
 
     /// What one entity of each kind takes of its session's arena for the ABI's object, printed for
     /// reading beside the engine's own rows of the kind: the place, the object and the session that
-    /// lent it, and the flag that says it is lent. Run with `cargo test -p wz-capi-pico --lib
+    /// lent it, and the record its table of places keeps once. Run with `cargo test -p wz-capi-pico --lib
     /// print_the_place_bytes_of_each_entity_kind -- --ignored --nocapture` under the features of
     /// the build to read.
     #[test]
     #[ignore = "a measurement printed for reading, not a check"]
     fn print_the_place_bytes_of_each_entity_kind() {
-        let flag = wz_session_core::byte_cells::LentByteCells::FLAG_BYTES;
+        let record = wz_session_core::byte_cells::LentByteCells::RECORD_BYTES;
         for (kind, layout) in BUILT_KINDS.into_iter().flatten().filter_map(entity_place) {
             std::println!(
-                "place-row: {kind:?} place_bytes={} align={} flag_bytes={flag} per_entity={}",
+                "place-row: {kind:?} place_bytes={} align={} table_record_bytes={record}",
                 layout.size(),
                 layout.align(),
-                layout.size() + flag
             );
         }
     }
