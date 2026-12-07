@@ -5152,6 +5152,57 @@ reason = "No key of upstream's configuration bounds it: zenoh holds the key ids 
 cite = ["`zenoh/src/net/routing/dispatcher/face.rs` @ `pub(crate) remote_mappings: IntHashMap<ExprId, Arc<Resource>>,`"]
 
 [[limit]]
+id = "MAX_GOSSIP_NODES"
+kconfig = "WZ_LIMIT_MAX_GOSSIP_NODES"
+kind = "bound"
+driven = "remote"
+default = 16
+storage = "capacity"
+scope = "session"
+binding_heap = "build"
+binding_fixed = "build"
+# `wire` is none: within the limit no byte a peer sees changes; past it, a node is not kept and
+# is counted, and the next list that names it tells of it again.
+wire = "none"
+help = '''
+The nodes a session's gossip holds beside its own, each the row of a node a
+face reached or a list told of: its zid, role, sequence number, locators and
+links. A node told of when every row is held is not kept, not dialled and
+counted, and is told of again by the next list that names it. A face whose
+far end finds no row is held and told nothing. Read only by a build with
+gossip, and reserved only by a session that gossips.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds the nodes a peer's gossip holds: zenoh keeps each in a graph on the heap that grows with every node a list names, and zenoh-pico runs no gossip. 16 is a mesh of peers that each hold a face to every other, as many as the default MAX_FACES holds and as many again told of beyond them."
+
+[[limit]]
+id = "MAX_GOSSIP_LOCATORS"
+kconfig = "WZ_LIMIT_MAX_GOSSIP_LOCATORS"
+kind = "bound"
+driven = "remote"
+default = 4
+storage = "capacity"
+scope = "session"
+binding_heap = "build"
+binding_fixed = "build"
+# `wire` is none: past the limit a locator is skipped whole and counted; the node is dialled
+# at the first of the locators kept.
+wire = "none"
+help = '''
+The locators a session's gossip keeps of one node, each a row of
+MAX_LOCATOR_LEN bytes, in the order the node advertised them. A locator past
+them, or longer than a row, is skipped whole and counted, never cut short;
+the node is dialled at the first of the kept locators a dial begins to. Read
+only by a build with gossip, and reserved only by a session that gossips.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds the locators a peer keeps of a node it was told of: zenoh keeps each node's locators in a vector on the heap, as many as the node advertised. 4 is a node that listens on a port of each of tcp, udp, quic and ws."
+
+[[limit]]
 id = "MAX_SCOUT_INTERFACES"
 kconfig = "WZ_LIMIT_MAX_SCOUT_INTERFACES"
 kind = "bound"

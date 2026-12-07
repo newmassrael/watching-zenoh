@@ -114,8 +114,10 @@ In `wz-router-core`, beside `GossipCore`, with no I/O and no lock, as the core i
 - The rows are a store's (`GossipStore`): the fixed store of step 2 holds arrays of the sizes of
   4.4, and the growing store of step 5 holds the same rows in vectors. Each store gives the
   scratch the encode borrows (the parts of a node's locators and links) from its own rows.
-- The dial under way to a node is a column of its node row (the face it was dialled as), in
-  place of the engine's list of zids. It comes with the engine, in step 4.
+- The dials under way are a list of the engine's gossip, each the zid dialled and the face it
+  was dialled as, as many as the face rows, since a dial is a face. Not a column of the node row:
+  a node is named to dial by zid and locators, its row possibly let go of in the same turn
+  (4.3), and the dial is of the node that was named.
 - The session's listeners are written into its own node's locator rows as each face comes up,
   from the links' listening endpoints, with no text of the heap between.
 
@@ -136,7 +138,10 @@ In `wz-router-core`, beside `GossipCore`, with no I/O and no lock, as the core i
   (`carry_gossip`). What is owed is kept as its encoded bytes, each with the face it is for, in
   a span of the session's arena reserved at the open, as the advanced caches' ring is
   (`cache_bytes` of `crates/wz-capi-coop/src/arena.rs`). The bytes are those the pin would have
-  sent at that moment, so nothing changes in what a peer reads or in which order.
+  sent at that moment, so nothing changes in what a peer reads or in which order. The session's
+  turn reads the records owed so far past the lock while the table writes after them, one
+  reader at a time; once it is done, what was owed meanwhile moves to the span's start
+  (`begin_carry`, `end_carry` of `crates/wz-capi-coop/src/engine/gossip/held.rs`).
 - Named to dial: a record of the same owed span, the node's zid and the locators it had when
   it was named, in the order the core names them. Not a node row: a later list of the same
   turn may let the row go, and the dial is of the node that was named.
@@ -241,7 +246,12 @@ Estimates from the row shapes, about 17 KiB a session that gossips. The landing 
   values.
 
 The reservation is made only by a session that gossips (a peer or a router of a build with
-`gossip`, whose document does not turn it off). The three images the size lanes read
+`gossip`, whose document does not turn it off). The plan names it in three rows, `gossip nodes`,
+`gossip faces` and `gossip owed`; where the tables take their memory on use they are counted
+and taken as the open fills them. A build whose regions are laid out when it is compiled (the
+pico preset's) reserves the rows in each region whose shape may gossip (`PlanShape::gossiping`),
+and such a region admits a session that does not gossip as well; a region without them refuses
+one that does. The three images the size lanes read
 (`nostd`, `pdef`, `api`) are built without `gossip`, and every line of this change is behind
 that feature or one it turns on, so their target is no byte.
 
@@ -262,7 +272,7 @@ that feature or one it turns on, so their target is no byte.
    other holder of `GossipCore` while it stands (`docs/design/tokio-engine-exit.md`) and moves
    with it.
 
-Each step is a tip of its own, in that order.
+Each step is a tip of its own, in that order. Steps 1 to 4 are written; step 5 is open.
 
 ## 7. What this leaves
 

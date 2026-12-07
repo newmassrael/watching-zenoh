@@ -25,6 +25,9 @@
 //! lists them, where the graph takes them in the order of its own map: the numbers differ, the
 //! nodes do not.
 
+use core::fmt::Write as _;
+use core::ops::DerefMut;
+
 use sce_forge_runtime::codec::{Bounded, FrameBytes, FrameRun, FrameSlice, FrameText, SliceSink};
 use wz_codecs::linkstate::{LinkstateOptionsH, LinkstateParts, LinkstateView};
 use wz_codecs::linkstate_link::LinkstateLinkParts;
@@ -36,6 +39,8 @@ use wz_routing_graph::{AutoConnect, WhatAmI, Zid};
 use wz_session_core::extbound::{region_and_bound_of, Bound};
 use wz_session_core::linkstate_oam::{read_linkstate_oam, LinkstateOamIn};
 use wz_session_core::locator_directory::LocatorText;
+use wz_session_core::text_out::TextOut;
+use wz_session_core::zid_hex::write_zenoh_hex;
 
 use super::{role_of_wire, FaceIdentity, GossipCore, GossipPolicy, WhatAmIMatcher};
 
@@ -233,6 +238,15 @@ pub trait GossipStore {
     /// The face rows, to change.
     fn faces_mut(&mut self) -> &mut [Option<FaceRow<Self::Numbers>>];
 }
+
+/// A node row of the shapes [`FixedGossipStore`] and [`HeldGossipStore`] hold: links to up to
+/// `NODES` rows and `LOCATORS` locator rows.
+pub type NodeSlotOf<const NODES: usize, const LOCATORS: usize> =
+    NodeSlot<FixedLocators<LOCATORS>, FixedLinks<NODES>>;
+
+/// A face row of the shape [`FixedGossipStore`] and [`HeldGossipStore`] hold: numbers for up to
+/// `NODES` nodes.
+pub type FaceSlotOf<const NODES: usize> = Option<FaceRow<FixedNumbers<NODES>>>;
 
 /// The locators of a node row of [`FixedGossipStore`]: `N` rows of a locator each.
 pub struct FixedLocators<const N: usize> {
@@ -456,6 +470,58 @@ impl<const NODES: usize, const LOCATORS: usize, const FACES: usize> GossipStore
     }
 }
 
+/// A store over rows a host holds in containers of its own, of the shapes [`FixedGossipStore`]
+/// holds: as many node rows as `nodes` holds, at most `NODES`, the first the session's own, and
+/// as many face rows as `faces` holds. A host whose rows lie in memory it reserved, as a
+/// session's arena lends them, holds them so; the containers hold their rows before the table is
+/// made over them, which sets each.
+pub struct HeldGossipStore<Nodes, Faces, const NODES: usize, const LOCATORS: usize> {
+    nodes: Nodes,
+    faces: Faces,
+}
+
+impl<Nodes, Faces, const NODES: usize, const LOCATORS: usize>
+    HeldGossipStore<Nodes, Faces, NODES, LOCATORS>
+{
+    /// A store over `nodes` and `faces`.
+    pub fn new(nodes: Nodes, faces: Faces) -> Self {
+        // A link keeps a row as a u16.
+        const { assert!(NODES <= 1 << 16, "rows a u16 numbers") };
+        Self { nodes, faces }
+    }
+}
+
+impl<Nodes, Faces, const NODES: usize, const LOCATORS: usize> GossipStore
+    for HeldGossipStore<Nodes, Faces, NODES, LOCATORS>
+where
+    Nodes: DerefMut<Target = [NodeSlotOf<NODES, LOCATORS>]>,
+    Faces: DerefMut<Target = [FaceSlotOf<NODES>]>,
+{
+    type Locators = FixedLocators<LOCATORS>;
+    type Links = FixedLinks<NODES>;
+    type Numbers = FixedNumbers<NODES>;
+
+    // A row past `NODES` is none of the table's: a node's links and a face's numbers have room
+    // for `NODES` rows alone.
+    fn nodes(&self) -> &[NodeSlot<Self::Locators, Self::Links>] {
+        let nodes = &*self.nodes;
+        nodes.get(..NODES).unwrap_or(nodes)
+    }
+
+    fn nodes_mut(&mut self) -> &mut [NodeSlot<Self::Locators, Self::Links>] {
+        let len = self.nodes.len().min(NODES);
+        self.nodes.get_mut(..len).unwrap_or_default()
+    }
+
+    fn faces(&self) -> &[Option<FaceRow<Self::Numbers>>] {
+        &self.faces
+    }
+
+    fn faces_mut(&mut self) -> &mut [Option<FaceRow<Self::Numbers>>] {
+        &mut self.faces
+    }
+}
+
 /// The record tags of an owed span.
 const TAG_LIST: u8 = 1;
 const TAG_DIAL: u8 = 2;
@@ -463,6 +529,38 @@ const TAG_DIAL: u8 = 2;
 const LIST_HEAD: usize = 13;
 /// A dial's record before its body: the tag and the body's length (4 bytes).
 const DIAL_HEAD: usize = 5;
+
+/// The most bytes a vle writes of a number below 2^16: a row's number, and a count of rows or of
+/// locators.
+const ROW_VLE: usize = 3;
+/// The longest zid an entry carries.
+const ZID_BYTES: usize = 16;
+/// The longest locator a locator row keeps (`KeptLocators::keep`).
+const LOCATOR_BYTES: usize = if MAX_DECODED_LOCATOR_LEN < wz_session_core::caps::MAX_LOCATOR_LEN {
+    MAX_DECODED_LOCATOR_LEN
+} else {
+    wz_session_core::caps::MAX_LOCATOR_LEN
+};
+
+/// The most bytes one node's entry takes in a list a table of `nodes` node rows, each keeping
+/// `locators` locators, writes: every field carried, the sequence number at its longest, each
+/// locator at its longest and a link to every row.
+pub const fn longest_entry_bytes(nodes: usize, locators: usize) -> usize {
+    // The options byte, the number, the sequence number, the zid behind its length, the role.
+    let head = 1 + ROW_VLE + VLE_LEN + 1 + ZID_BYTES + 1;
+    // A locator's length is below 2^14, two bytes of vle.
+    let locators = ROW_VLE + locators * (2 + LOCATOR_BYTES);
+    let links = ROW_VLE + nodes * ROW_VLE;
+    head + locators + links
+}
+
+/// The bytes of the span a table of `nodes` node rows, each keeping `locators` locators, is lent
+/// to owe what it decides in ([`Owed`]): two lists of every node with every field, one for a new
+/// face and one more for what a list read is passed on. What a turn owes past it is not sent and
+/// is counted ([`GossipCounts::lists_unsent`], [`GossipCounts::dials_unsent`]).
+pub const fn owed_span_bytes(nodes: usize, locators: usize) -> usize {
+    2 * (LIST_HEAD + ROW_VLE + nodes * longest_entry_bytes(nodes, locators))
+}
 
 /// What a table owes once its caller lets go of it, written into a span the caller lends: lists,
 /// each with the face it is for, and the nodes named to dial. Records are read back in the order
@@ -476,6 +574,18 @@ impl<'s> Owed<'s> {
     /// Nothing owed, in `span`.
     pub fn new(span: &'s mut [u8]) -> Self {
         Self { span, used: 0 }
+    }
+
+    /// The records an earlier `Owed` wrote in its first `used` bytes, still owed, and room for
+    /// more after them in `span`: what a caller that keeps its span between calls owes into.
+    pub fn resume(span: &'s mut [u8], used: usize) -> Self {
+        let used = used.min(span.len());
+        Self { span, used }
+    }
+
+    /// The bytes the records owed take, from the span's first.
+    pub fn used(&self) -> usize {
+        self.used
     }
 
     /// Whether nothing is owed.
@@ -636,6 +746,14 @@ pub struct OwedRecords<'a> {
     rest: &'a [u8],
 }
 
+impl<'a> OwedRecords<'a> {
+    /// The records an [`Owed`] wrote in `bytes`, the span's first [`Owed::used`] bytes: what a
+    /// caller reads back of a span it kept once it let go of the table.
+    pub fn of(bytes: &'a [u8]) -> Self {
+        Self { rest: bytes }
+    }
+}
+
 impl<'a> Iterator for OwedRecords<'a> {
     type Item = OwedRecord<'a>;
 
@@ -704,6 +822,20 @@ fn link_psids<'e, 'f>(entry: &'e LinkstateView<'f>) -> impl Iterator<Item = u64>
     links.iter().map(|link| link.psid)
 }
 
+/// Write the line of the node `zid` numbered `index` of a graph's text.
+fn write_node(out: &mut dyn TextOut, index: usize, zid: &Zid) {
+    let _ = write!(out, "    {index} [ label = \"");
+    write_zenoh_hex(zid.as_slice(), out);
+    out.push_str("\" ]\n");
+}
+
+/// Whether `node` links to the row `row`.
+fn links_to<L, K: LinkedRows>(node: &NodeRow<L, K>, row: usize) -> bool {
+    (0..)
+        .map_while(|at| node.links.get(at))
+        .any(|linked| linked == row)
+}
+
 /// The gossip rules of one node over the rows of `S`. See the module documentation.
 pub struct GossipTable<S: GossipStore> {
     store: S,
@@ -768,17 +900,101 @@ impl<S: GossipStore> GossipTable<S> {
     }
 
     /// Where this node can be reached: the locators that ride every entry it sends about itself,
-    /// in place of the ones it had. A locator a row cannot hold is skipped and counted.
-    pub fn set_self_locators<'l>(&mut self, locators: impl IntoIterator<Item = &'l str>) {
+    /// in place of the ones it had, each the text its `Display` writes, written into a locator's
+    /// row with nothing of the heap. A locator a row cannot hold is skipped and counted.
+    pub fn set_self_locators<D: core::fmt::Display>(
+        &mut self,
+        locators: impl IntoIterator<Item = D>,
+    ) {
         let refused = &mut self.counts.locators_refused;
         if let Some(NodeSlot::Held(node)) = self.store.nodes_mut().get_mut(SELF_ROW) {
             node.locators.clear();
             for locator in locators {
-                if !node.locators.keep(locator) {
+                let mut text = LocatorText::new();
+                // A text longer than a row is refused by the write, as `keep` refuses it.
+                let written = write!(text, "{locator}").is_ok();
+                if !(written && node.locators.keep(&text)) {
                     bump(refused);
                 }
             }
         }
+    }
+
+    /// The graph the table holds, written into `out` as the text an admin space answers a
+    /// `linkstate` query with, as [`GossipCore::graph_text`] writes it. Single hop: the
+    /// session's node and the far end of each face, in the order of the faces' ids, each once,
+    /// numbered from 0. Multihop: every node, numbered by its row, and an edge between each two
+    /// that link to each other, of the cost the graph gives it ([`wz_routing_graph::edge_cost`]),
+    /// at the weight of a link that states none, as the table keeps no weight.
+    pub fn write_graph(&self, out: &mut dyn TextOut) {
+        out.push_str("graph {\n");
+        if self.multihop {
+            for row in self.held_rows() {
+                if let Some(node) = self.node(row) {
+                    write_node(out, row, &node.zid);
+                }
+            }
+            for row in self.held_rows() {
+                let Some(node) = self.node(row) else {
+                    continue;
+                };
+                for other in (0..).map_while(|at| node.links.get(at)) {
+                    let Some(far) = self
+                        .node(other)
+                        .filter(|far| other > row && links_to(far, row))
+                    else {
+                        continue;
+                    };
+                    let cost = wz_routing_graph::edge_cost(
+                        &node.zid,
+                        &far.zid,
+                        wz_routing_graph::LinkEdgeWeight::DEFAULT,
+                    );
+                    let _ = writeln!(out, "    {row} -- {other} [ label = \"{cost:?}\" ]");
+                }
+            }
+        } else {
+            let Some(own) = self.node(SELF_ROW) else {
+                out.push_str("}\n");
+                return;
+            };
+            write_node(out, 0, &own.zid);
+            let mut index = 1;
+            let mut after = None;
+            while let Some(at) = self.next_face_after(after) {
+                let Some(face) = self.face_row(at) else {
+                    break;
+                };
+                after = Some(face.face);
+                let Some(zid) = face.zid else {
+                    continue;
+                };
+                let told = zid == own.zid
+                    || self
+                        .store
+                        .faces()
+                        .iter()
+                        .flatten()
+                        .any(|earlier| earlier.face < face.face && earlier.zid == Some(zid));
+                if !told {
+                    write_node(out, index, &zid);
+                    index += 1;
+                }
+            }
+        }
+        out.push_str("}\n");
+    }
+
+    /// The slot of the face with the lowest id past `after`, or the lowest of all.
+    fn next_face_after(&self, after: Option<u64>) -> Option<usize> {
+        self.store
+            .faces()
+            .iter()
+            .enumerate()
+            .filter_map(|(at, slot)| slot.as_ref().map(|face| (at, face.face)))
+            .filter(|&(_, id)| after.is_none_or(|after| id > after))
+            .min_by_key(|&(_, id)| id)
+            .map(|(at, _)| at)
     }
 
     fn node(&self, row: usize) -> Option<&NodeRow<S::Locators, S::Links>> {
@@ -2196,5 +2412,218 @@ mod tests {
             table.face_down(5);
             Some((records, dials, table.node_count()))
         })
+    }
+
+    /// A table over rows a host holds answers what one over the fixed store answers, row for row,
+    /// and holds no node row past `NODES` however many its container holds; a container of no
+    /// node row has none for the session's own node, and no table is made over it. Turned red by
+    /// a held store that reads its container's rows past `NODES` (a node kept that the fixed
+    /// store refuses), or one that hands the table other rows than its own.
+    #[test]
+    fn a_held_store_answers_what_the_fixed_store_answers() {
+        let list = hub_bootstrap(&[locator(1)], &[2, 3, 4]);
+        let hub = zid(1);
+        let policy = policy_of(WhatAmI::Peer, false);
+        let mut fixed = GossipTable::with_policy(
+            FixedGossipStore::<4, 2, 3>::new(),
+            &zid(9),
+            WhatAmI::Peer,
+            policy,
+        )
+        .expect("a zid");
+        // Two node rows more than `NODES`, which the table must not take.
+        let nodes: Vec<NodeSlotOf<4, 2>> = (0..6).map(|_| NodeSlot::Fresh).collect();
+        let faces: Vec<FaceSlotOf<4>> = (0..3).map(|_| None).collect();
+        let mut held = GossipTable::with_policy(
+            HeldGossipStore::<_, _, 4, 2>::new(nodes, faces),
+            &zid(9),
+            WhatAmI::Peer,
+            policy,
+        )
+        .expect("a zid");
+        fn said(table: &mut dyn FnMut(&mut Owed<'_>)) -> Vec<u8> {
+            let mut span = vec![0u8; 4096];
+            let used = {
+                let mut owed = Owed::new(&mut span);
+                table(&mut owed);
+                owed.used()
+            };
+            span.truncate(used);
+            span
+        }
+        let up_fixed = said(&mut |owed| fixed.face_up(5, hub_seen(&hub), owed));
+        let up_held = said(&mut |owed| held.face_up(5, hub_seen(&hub), owed));
+        assert!(!up_fixed.is_empty(), "CONTROL: the hub is told the session");
+        assert_eq!(up_held, up_fixed);
+        let heard_fixed = said(&mut |owed| fixed.received(5, &view(&list), owed));
+        let heard_held = said(&mut |owed| held.received(5, &view(&list), owed));
+        assert_eq!(heard_held, heard_fixed);
+        assert_eq!(held.counts(), fixed.counts());
+        assert_eq!(
+            fixed.counts().nodes_refused,
+            1,
+            "CONTROL: the rows refuse a node"
+        );
+        assert_eq!(held.node_count(), fixed.node_count());
+
+        let none: Vec<NodeSlotOf<4, 2>> = Vec::new();
+        let faces: Vec<FaceSlotOf<4>> = (0..3).map(|_| None).collect();
+        assert!(
+            GossipTable::with_policy(
+                HeldGossipStore::<_, _, 4, 2>::new(none, faces),
+                &zid(9),
+                WhatAmI::Peer,
+                policy,
+            )
+            .is_none(),
+            "no row for the session's own node"
+        );
+    }
+
+    /// The graph's text of a single-hop table is the core's, character for character: the
+    /// session's node and each face's far end in the order of the faces' ids, a node two faces
+    /// reach written once. Turned red by faces written in the order of their slots, by a far end
+    /// written twice, or by a label that is not the zid's zenoh text.
+    #[test]
+    fn a_single_hop_graph_reads_as_the_cores() {
+        let mut core = GossipCore::new(&zid(1), WhatAmI::Peer).expect("a zid");
+        let mut table = table_of::<6, 2, 4>(1);
+        let mut span = vec![0u8; 4096];
+        // Slots fill in the order the faces come; ids are not in that order.
+        for (face, n) in [(9, 3), (2, 2), (5, 3), (7, 4)] {
+            let _ = core.face_up(face, &identity(n, WIRE_PEER, None));
+            table.face_up(
+                face,
+                identity(n, WIRE_PEER, None).seen(),
+                &mut Owed::new(&mut span),
+            );
+        }
+        let mut text = String::new();
+        table.write_graph(&mut text);
+        assert_eq!(text, core.graph_text());
+        assert_eq!(text.matches("label").count(), 4, "{text}");
+    }
+
+    /// A multihop table writes each node once and an edge between each two that link to each
+    /// other, costed as the graph costs it: the same labels and the same edges as the core's
+    /// graph, whose numbers for the nodes are its own. Turned red by an edge written for a link
+    /// only one end states, by an edge written twice, or by a cost that is not the graph's.
+    #[test]
+    fn a_multihop_graph_holds_the_cores_nodes_and_edges() {
+        let policy = policy_of(WhatAmI::Peer, true);
+        let list = hub_list(&[locator(1)], &[2, 3], true);
+        let hub = zid(1);
+        let mut core = GossipCore::with_policy(&zid(9), WhatAmI::Peer, policy).expect("a zid");
+        let mut table =
+            GossipTable::with_policy(Ample::new(), &zid(9), WhatAmI::Peer, policy).expect("a zid");
+        let mut span = vec![0u8; 8192];
+        let _ = core.face_up(5, &identity(1, WIRE_PEER, None));
+        table.face_up(5, hub_seen(&hub), &mut Owed::new(&mut span));
+        let owned = LinkstateListOwned::decode(&mut SceCursor::new(&list)).expect("a list");
+        let _ = core.received(5, owned);
+        table.received(5, &view(&list), &mut Owed::new(&mut span));
+        // Each line without its numbers: a node's label, or an edge's cost.
+        let shape = |text: &str| {
+            let mut lines: Vec<String> = text
+                .lines()
+                .filter_map(|line| line.split_once("label").map(|(_, rest)| rest.to_string()))
+                .collect();
+            lines.sort_unstable();
+            lines
+        };
+        let mut text = String::new();
+        table.write_graph(&mut text);
+        let ours = shape(&text);
+        assert_eq!(ours, shape(&core.graph_text()));
+        assert_eq!(
+            text.matches(" -- ").count(),
+            3,
+            "the hub to each and to this node: {text}"
+        );
+        let cost = wz_routing_graph::edge_cost(
+            &Zid::from_slice(&zid(1)),
+            &Zid::from_slice(&zid(9)),
+            wz_routing_graph::LinkEdgeWeight::DEFAULT,
+        );
+        assert!(
+            text.contains(&format!("[ label = \"{cost:?}\" ]")),
+            "{text}"
+        );
+    }
+
+    /// A span kept between calls is owed into again where its records end, and its records are
+    /// read back from its bytes alone. Turned red by a `resume` that writes over what was owed,
+    /// or by a `used` that is not where the records end.
+    #[test]
+    fn a_resumed_span_owes_after_its_records() {
+        let mut span = vec![0u8; 256];
+        let first = {
+            let mut owed = Owed::new(&mut span);
+            assert!(owed.push_list(7, 0, |_| true));
+            owed.used()
+        };
+        let mut kept = FixedLocators::<1>::default();
+        assert!(kept.keep("tcp/1.2.3.4:5"));
+        let used = {
+            let mut owed = Owed::resume(&mut span, first);
+            assert!(owed.push_dial(&Zid::from_slice(&zid(3)), &kept));
+            owed.used()
+        };
+        assert!(used > first);
+        let records: Vec<OwedRecord<'_>> =
+            OwedRecords::of(span.get(..used).expect("within")).collect();
+        assert_eq!(records.len(), 2, "{records:?}");
+        assert_eq!(
+            records[0],
+            OwedRecord::List {
+                face: 7,
+                list: &[0]
+            }
+        );
+        assert!(matches!(records[1], OwedRecord::Dial(dial) if dial.zid() == zid(3)));
+        // A record count past the span is held to the span.
+        assert_eq!(Owed::resume(&mut span, 999).used(), 256);
+    }
+
+    /// An entry with every field at its longest fits the bound the owed span is sized by: the
+    /// longest sequence number, a zid of sixteen bytes, every locator row full and a link to every
+    /// row, numbered by the highest row. Turned red by a bound that leaves out a field, or counts
+    /// a vle short.
+    #[test]
+    fn the_longest_entry_fits_its_bound() {
+        fn longest<const NODES: usize, const LOCATORS: usize>() -> (usize, usize) {
+            let text = "x".repeat(LOCATOR_BYTES);
+            let zid = [0xab; ZID_BYTES];
+            let zid_bytes = FrameBytes::new(&zid);
+            let locators: Vec<LocatorParts<'_>> = (0..LOCATORS)
+                .map(|_| LocatorParts {
+                    locator: Bounded::new(FrameText::new(&text)).expect("a row's text"),
+                })
+                .collect();
+            let links: Vec<LinkstateLinkParts> = (0..NODES)
+                .map(|_| LinkstateLinkParts {
+                    psid: (NODES - 1) as u64,
+                })
+                .collect();
+            let parts = LinkstateParts {
+                options: OPT_P | OPT_W | OPT_L | OPT_G,
+                psid: (NODES - 1) as u64,
+                sn: u64::MAX,
+                zid: Some(Bounded::new(FrameRun::one(&zid_bytes)).expect("a zid")).into(),
+                whatami: Some(WhatAmI::Router.to_api()).into(),
+                locators: Some(Bounded::new(FrameSlice::new(&locators)).expect("locators")).into(),
+                options_h: LinkstateOptionsH::NotH {
+                    links: Bounded::new(FrameSlice::new(&links)).expect("links"),
+                },
+            };
+            let mut buffer = vec![0u8; 1 << 20];
+            let mut sink = SliceSink::new(&mut buffer);
+            assert!(parts.encode(&mut sink).is_ok());
+            (sink.position(), longest_entry_bytes(NODES, LOCATORS))
+        }
+        for (written, bound) in [longest::<17, 4>(), longest::<1, 0>(), longest::<300, 2>()] {
+            assert!(written <= bound, "{written} bytes past the bound {bound}");
+        }
+        assert!(owed_span_bytes(17, 4) >= 2 * (LIST_HEAD + 17 * longest_entry_bytes(17, 4)));
     }
 }
