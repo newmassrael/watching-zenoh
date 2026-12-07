@@ -21956,6 +21956,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::acquire_keyexpr_on`].
+    // Out of line: a door declaring a key keeps only its own work, the declaration under the
+    // session's take being the engine's.
+    #[inline(never)]
     pub fn acquire_keyexpr_on(
         &self,
         keyexpr: &str,
