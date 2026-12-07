@@ -6803,7 +6803,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// room kept for it on the place and gone on with when it comes back, the chain waiting for
     /// room within the message's one deadline with nothing held
     /// (`crate::tx_deadline::PushDeadline::of_sender`). Its name tells it from every other sender
-    /// of the session while the chain is kept, and it comes back to the place before it ends
+    /// of the session while the chain is kept; the chain goes on only with the message it was cut
+    /// from, byte for byte, and one the sender comes back with otherwise has it cut and is sent as
+    /// a chain of its own. It comes back to the place before it ends
     /// (`RoomAsk::Spent`). The session's reader, which does not come back, names none. Named
     /// under the lock the way is named under ([`Self::set_room_ask`]).
     #[cfg(feature = "alloc")]

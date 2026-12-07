@@ -1235,12 +1235,6 @@ impl FragmentPlan {
         self.len = len;
     }
 
-    /// Whether the message the plan cuts is `len` bytes long, as a fragment's write answers it:
-    /// what tells a message written again into a plan made before apart from another one.
-    pub fn measured_as(&self, len: usize) -> bool {
-        self.len == len
-    }
-
     /// Whether the plan waits for [`Self::measure`]: one measured by its first fragment
     /// ([`Self::measured_by_first`]) that has not been told the message's length, so the write
     /// of its next span is the one that measures it.
