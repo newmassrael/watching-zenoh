@@ -6508,7 +6508,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_owners)]
     fn give_owner(&self, at: usize, on: wz_runtime_coop::session_drive::WaitOn) -> bool {
         // A stack that makes no set has its faces read by a team of leaders (`start_reader`).
-        if !wz_runtime_coop::session_drive::LinkWaits::makes_ready_sets(self.rooms.waits()) {
+        if !self.makes_owner_sets() {
             return false;
         }
         let reader = super::lock(&self.reader);
@@ -6538,6 +6538,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             self.takes.faces_owned.fetch_add(1, Ordering::Relaxed);
         }
         given
+    }
+
+    /// Whether the stack makes readiness sets, so the session's faces go to the pool's owners as
+    /// each link is up and its read task is the seat alone (`owners`); elsewhere a team of reads
+    /// that lead and follow each other reads them (`CoopEngine::start_reader`). A test can have it
+    /// make none (`Takes::no_owner_sets`), as a host whose waits make none.
+    #[cfg(wz_owners)]
+    pub(super) fn makes_owner_sets(&self) -> bool {
+        #[cfg(test)]
+        if self.takes.no_owner_sets.load(Ordering::Relaxed) {
+            return false;
+        }
+        wz_runtime_coop::session_drive::LinkWaits::makes_ready_sets(self.rooms.waits())
     }
 
     /// The pool of owners the session gives its faces to: the process's, or one a test gave it

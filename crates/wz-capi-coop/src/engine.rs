@@ -19566,12 +19566,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // is up, and the task is the seat alone, which serves the ports and the session's own entry
         // (`owners`); elsewhere the rest of a team of reads that lead and follow each other.
         #[cfg(wz_owners)]
-        let owning =
-            if wz_runtime_coop::session_drive::LinkWaits::makes_ready_sets(self.rooms.waits()) {
-                self.pool().width()
-            } else {
-                0
-            };
+        let owning = if self.makes_owner_sets() {
+            self.pool().width()
+        } else {
+            0
+        };
         // Written under the reader's lock, which the stop clears it under: a pass of the seat
         // reads whether the team leads and follows by it (`CoopEngine::team_follows`).
         #[cfg(wz_owners)]
