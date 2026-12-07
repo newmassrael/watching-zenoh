@@ -28,7 +28,7 @@ use wz_session_core::qos::{CongestionControl, Priority};
 use wz_session_core::sample::QosLevel;
 
 use crate::accept_loop::{FaceForwarder, FaceId};
-use crate::router_forward::TokioRouter;
+use crate::router_forward::{router_clock, TokioRouter};
 use crate::session_glue::SessionLinkActions;
 use crate::stream_link::{stream_outbound_channel, writer_task, StreamWriteDriver};
 use crate::writer_queue::{InlineWrite, OutboundRx, WriterHandle};
@@ -261,7 +261,7 @@ fn a_router_fan_out_is_written_by_the_faces_writers_and_not_by_the_routing_threa
     let routing_thread = std::thread::current().id();
     let gate = Arc::new(Gate::default());
     let sender = Arc::new(SenderWrite::default());
-    let fwd = TokioRouter::new(zid(0x01));
+    let fwd = TokioRouter::with_clock(zid(0x01), router_clock());
 
     // Every session and writer stays alive to the end: a writer's handle dropped seals its queue.
     let mut held = Vec::new();
@@ -344,9 +344,10 @@ fn only_a_router_takes_the_senders_own_write_from_the_faces_it_holds() {
     ] {
         let sender = Arc::new(SenderWrite::default());
         let (actions, mut rx) = face_over(&sender, zid(0xB0));
-        let fwd = TokioRouter::for_node(
+        let fwd = TokioRouter::for_node_with_clock(
             mode,
             zid(0x01),
+            router_clock(),
             wz_node_time::node_clock::TimestampingEnabled::default(),
             &wz_session_core::policy::SessionPolicy::of_original(
                 wz_session_core::policy::Original::Zenoh,

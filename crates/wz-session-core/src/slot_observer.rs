@@ -3276,9 +3276,6 @@ mod tests {
         fn retire(&self) -> bool {
             true
         }
-        fn drained(&self) -> bool {
-            true
-        }
     }
 
     /// The callbacks of a table set whose queryables a context asks: boxed closures for the
@@ -3298,6 +3295,7 @@ mod tests {
         type FilterPresence = crate::session_tables::Present;
         type GetPresence = crate::session_tables::Present;
         type GetLegs = crate::get_legs::OwedLegs<1, 2>;
+        type Published<Row> = crate::session_tables::Unpublished;
     }
 
     /// The callbacks of a table set whose queryables hold no callback.
@@ -3316,6 +3314,7 @@ mod tests {
         type FilterPresence = crate::session_tables::Present;
         type GetPresence = crate::session_tables::Present;
         type GetLegs = crate::get_legs::OwedLegs<1, 2>;
+        type Published<Row> = crate::session_tables::Unpublished;
     }
 
     /// A delivery context that records the handle of each queryable row it is asked through and
@@ -3633,6 +3632,7 @@ mod tests {
         type FilterPresence = crate::session_tables::Present;
         type GetPresence = crate::session_tables::Present;
         type GetLegs = crate::get_legs::OwedLegs<1, 2>;
+        type Published<Row> = crate::session_tables::Unpublished;
     }
 
     /// A delivery context that records the handle of each liveliness subscriber's row it is told
@@ -4584,6 +4584,7 @@ mod placed_tests {
         type FilterPresence = crate::session_tables::Present;
         type GetPresence = crate::session_tables::Present;
         type GetLegs = crate::get_legs::OwedLegs<1, 2>;
+        type Published<Row> = crate::session_tables::Unpublished;
     }
 
     /// An observer whose subscriptions are kept in the session's one table set.
@@ -5166,7 +5167,7 @@ mod placed_tests {
     #[cfg(all(feature = "declare-subscriber", feature = "interest-future"))]
     #[test]
     fn a_table_writes_a_future_push_for_a_peer_of_another_policy() {
-        let keys = crate::bounded::InlineKeys::default();
+        let keys = crate::bounded::InlineKeys;
         let mut observer = SlotObserverOf::<HeapSinks>::with_limits(&SessionLimits::defaults());
         let mut peer = crate::pubsub::SubscriberPeer::<crate::bounded::Static>::default();
         let written = crate::declare_reply_sink::Recorder::default();

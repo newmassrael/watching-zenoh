@@ -19,8 +19,8 @@
 //! ([`PlanRoom::wait_moved`]), which every ticket's advance and every slot let go of rings.
 //!
 //! A build of one thread has no one to wait behind a face's write and decides and sends under the
-//! one hold, as the round does: this module is the form's where a read task beside the program's
-//! calls steps the faces (`wz_plans`).
+//! one hold, as the one-lock form does: this module is the form's where a read task beside the
+//! program's calls steps the faces (`wz_plans`).
 
 use core::cell::{Cell, UnsafeCell};
 use core::mem::MaybeUninit;

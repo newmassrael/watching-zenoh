@@ -38,7 +38,7 @@ const CLOSE_INGRESS: &str = "DEP_WZ_SESSION_CORE_SESSION_CLOSE_INGRESS";
 
 /// The features of this crate an item an engine implements is under, and the metadata key each is
 /// stated as.
-const IMPLEMENTED_ITEMS: [(&str, &str); 6] = [
+const IMPLEMENTED_ITEMS: [(&str, &str); 7] = [
     ("CARGO_FEATURE_TRANSPORT_STATS", "transport_stats"),
     ("CARGO_FEATURE_RESOURCE_SNAPSHOT", "resource_snapshot"),
     ("CARGO_FEATURE_TRANSPORT_SHM", "transport_shm"),
@@ -48,6 +48,7 @@ const IMPLEMENTED_ITEMS: [(&str, &str); 6] = [
         "CARGO_FEATURE_ROUTER_MULTICAST_FACES",
         "router_multicast_faces",
     ),
+    ("CARGO_FEATURE_SHARED_KEY_IDS", "shared_key_ids"),
 ];
 
 fn main() {

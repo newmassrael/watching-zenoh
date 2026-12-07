@@ -200,10 +200,16 @@ pub struct FaceIdentity {
 impl FaceIdentity {
     /// The role, taking an absent or unknown wire value for a peer, as the routing plane does.
     fn whatami(&self) -> WhatAmI {
-        self.whatami_wire
-            .and_then(WhatAmI::from_wire)
-            .unwrap_or(WhatAmI::Peer)
+        role_of_wire(self.whatami_wire)
     }
+}
+
+/// The role a far end announced in the 2-bit wire form, an absent or unknown value taken for a
+/// peer, as the routing plane takes it.
+fn role_of_wire(whatami_wire: Option<u8>) -> WhatAmI {
+    whatami_wire
+        .and_then(WhatAmI::from_wire)
+        .unwrap_or(WhatAmI::Peer)
 }
 
 /// One message for a face to send.
@@ -245,7 +251,7 @@ pub struct Effects {
 #[derive(Debug)]
 struct Face {
     /// The face's link in the graph: absent for a face that is not a routing neighbour (no zid,
-    /// this node's own zid, a client).
+    /// or this node's own zid).
     link: Option<LinkId>,
     zid: Option<Zid>,
     whatami: WhatAmI,
@@ -328,20 +334,33 @@ impl GossipCore {
         self.target.matches(whatami)
     }
 
+    /// Whether gossip takes a face whose far end announced `whatami_wire` (the 2-bit wire form,
+    /// `None` where the handshake gave none): every face but a client's. A client is a leaf that
+    /// is never sent topology and never introduced, and upstream places a client's face on a peer
+    /// in a region of its own, south of the one whose hat gossips
+    /// (`zenoh/src/net/runtime/region.rs` @ `fn compute_auto_region`), so its gossip never sees
+    /// it. A host asks this before it builds anything of a face for [`Self::face_up`].
+    pub fn takes_face_of(whatami_wire: Option<u8>) -> bool {
+        role_of_wire(whatami_wire) != WhatAmI::Client
+    }
+
     /// A face came up: bring its far end into the graph and tell it, and the faces that hear of
     /// a new link, what upstream's `Gossip::add_link` tells.
     ///
-    /// A face with no usable zid, one that is this node's own, and a client are held and not
-    /// linked: a client is a leaf, and a node with no identity has nothing to be introduced by.
+    /// A client's face is not gossip's ([`Self::takes_face_of`]): nothing of it is held and
+    /// nothing is answered. A face with no usable zid, or one that is this node's own, is held and
+    /// not linked: a node with no identity has nothing to be introduced by.
     pub fn face_up(&mut self, face: u64, who: &FaceIdentity) -> Effects {
+        if !Self::takes_face_of(who.whatami_wire) {
+            return Effects::default();
+        }
         let self_zid = *self.net.self_zid();
         let whatami = who.whatami();
         let neighbour = who
             .zid
             .as_deref()
             .and_then(|bytes| Zid::try_from(bytes).ok())
-            .filter(|zid| *zid != self_zid)
-            .filter(|_| whatami != WhatAmI::Client);
+            .filter(|zid| *zid != self_zid);
         let Some(neighbour) = neighbour else {
             self.faces.insert(
                 face,
@@ -434,8 +453,8 @@ impl GossipCore {
     /// `list` arrived on `face`: take in what it tells, pass on what that changed, and name the
     /// nodes it makes worth dialling.
     ///
-    /// A list from a face that is not linked (a client, a face with no zid) is dropped, as
-    /// upstream drops one from a link it does not hold.
+    /// A list from a face that is not linked (a client's, which is not held, or one with no zid)
+    /// is dropped, as upstream drops one from a link it does not hold.
     pub fn received(&mut self, face: u64, list: LinkstateListOwned) -> Effects {
         let Some(link) = self.faces.get(&face).and_then(|held| held.link) else {
             return Effects::default();
@@ -729,7 +748,7 @@ mod tests {
         );
     }
 
-    /// A client is a leaf: it is held and not gossiped to, and nothing it sends is taken in. A
+    /// A client is a leaf: it is not held, not gossiped to, and nothing it sends is taken in. A
     /// peer behind the hub is not introduced to it.
     #[test]
     fn a_client_is_neither_told_nor_introduced() {
@@ -749,6 +768,27 @@ mod tests {
             from_client.sends.is_empty() && from_client.dials.is_empty(),
             "a list from a client is not taken in"
         );
+    }
+
+    /// A client's face is not gossip's: the core holds nothing of it, and a host asks
+    /// [`GossipCore::takes_face_of`] before it builds anything of the face. Every other role, and
+    /// a face whose handshake named none, is taken. Turned red by a core that keeps a client's
+    /// face among its faces, or by a role read that takes a client for another.
+    #[test]
+    fn a_clients_face_is_not_held() {
+        assert!(!GossipCore::takes_face_of(Some(WIRE_CLIENT)));
+        for wire in [Some(WIRE_ROUTER), Some(WIRE_PEER), Some(3), None] {
+            assert!(GossipCore::takes_face_of(wire), "{wire:?} is taken");
+        }
+        let mut core = GossipCore::new(&zid(1), WhatAmI::Peer).expect("a zid");
+        let _ = core.face_up(7, &identity(&zid(9), WIRE_CLIENT));
+        assert!(
+            core.faces.is_empty(),
+            "nothing of the client's face is held"
+        );
+        core.face_down(7);
+        let _ = core.face_up(8, &identity(&zid(2), WIRE_PEER));
+        assert_eq!(core.faces.len(), 1, "CONTROL: a peer's face is held");
     }
 
     /// A face that is this node's own zid, or has none, is held without a link: it is no

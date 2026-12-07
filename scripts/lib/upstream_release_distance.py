@@ -775,6 +775,16 @@ def record_installs(workflow: str, repo: str) -> int:
     )
 
 
+def workflow_texts(root: pathlib.Path) -> dict[str, str]:
+    """The text of every workflow under `root` and of every local action they run (by path from
+    `root`): a step a workflow takes from `.github/actions/<name>/action.yml` installs a
+    toolchain as surely as one written in the workflow, so both are held to the record."""
+    github = root / ".github"
+    paths = [*(github / "workflows").glob("*.yml"), *(github / "workflows").glob("*.yaml"),
+             *(github / "actions").glob("*/action.yml"), *(github / "actions").glob("*/action.yaml")]
+    return {str(path.relative_to(root)): path.read_text(errors="replace") for path in sorted(paths)}
+
+
 def pin_consistency(workflows: dict[str, str], pins: dict[str, str]) -> list[str]:
     """Complaints about version literals in the workflows (`name -> text`) that no pin
     explains, and about a toolchain whose channel is not taken from the record."""
@@ -1074,10 +1084,7 @@ def run(fetch=None, tc_fetch=None, stale: list[str] | None = None) -> int:
     workflow_dir = ROOT / ".github" / "workflows"
     drift: list[str] = []
     try:
-        workflows = {
-            str(path.relative_to(ROOT)): path.read_text(errors="replace")
-            for path in sorted([*workflow_dir.glob("*.yml"), *workflow_dir.glob("*.yaml")])
-        }
+        workflows = workflow_texts(ROOT)
         if workflows:
             drift = pin_consistency(workflows, pins)
         else:
@@ -1545,6 +1552,30 @@ def selftest() -> int:
         if len(got) != len(want) or not all(any(w in g for g in got) for w in want):
             bad += 1
             print(f"  selftest FAIL: {label} gave {got}, want one complaint naming each of {want}")
+    # A local action is read beside the workflows, so a literal channel moved into one is still
+    # a complaint naming its file, and the record install it holds is still counted.
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        (root / ".github" / "workflows").mkdir(parents=True)
+        (root / ".github" / "actions" / "router").mkdir(parents=True)
+        (root / ".github" / "workflows" / "ci.yml").write_text(cache_step)
+        (root / ".github" / "actions" / "router" / "action.yml").write_text(env_step.replace("\n      ", "\n    "))
+        (root / ".github" / "actions" / "notes.yml").write_text(literal_step)
+        texts = workflow_texts(root)
+        got = pin_consistency(texts, fx_pins)
+        if sorted(texts) != [".github/actions/router/action.yml", ".github/workflows/ci.yml"] or got:
+            bad += 1
+            print(f"  selftest FAIL: a workflow and a local action read {sorted(texts)}, gave {got}; "
+                  "want both files read (and no stray file) and no complaint")
+        (root / ".github" / "actions" / "router" / "action.yml").write_text(literal_step)
+        got = pin_consistency(workflow_texts(root), fx_pins)
+        want = [".github/actions/router/action.yml: installs toolchain 1.97.1 as a literal",
+                "no step of any workflow installs"]
+        if len(got) != len(want) or not all(any(w in g for g in got) for w in want):
+            bad += 1
+            print(f"  selftest FAIL: a literal channel in a local action gave {got}, want {want}")
 
     # ── 2026-11-07: the snapshot, which is all the verdict reads ──────────
     #

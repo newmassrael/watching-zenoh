@@ -2379,7 +2379,7 @@ os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
-help = "A session's budget of fragments, and the stop fragment that tells the peer a chain was cut once some of it left (wz-own). Off, a chain is never cut for want of credit, and one its link cuts ends where it was cut, as zenoh-pico's does."
+help = "A session's budget of fragments, under the policy of the same name, and the stop fragment that tells the peer a chain was cut once some of it left, which ends every chain its link cuts (wz-own). Off, a chain is never cut for want of credit, and one its link cuts ends where it was cut, as zenoh-pico's does."
 
 [[capability]]
 id = "tx-held-wait"
@@ -6399,15 +6399,22 @@ read = "snapshot"
 # `wire` is visible: the Join states it, and a member that states another size is refused.
 wire = "visible"
 help = '''
-The batch size, in bytes, a session of the zenoh-pico interface advertises in
-the Join of a multicast group, as zenoh-pico's BATCH_MULTICAST_SIZE. zenoh-pico
-refuses a member whose Join states another size, so every member of a group
-states the same. At least 1 and at most 65535.
+The most batch size, in bytes, a session of the zenoh-pico interface may
+advertise in the Join of a multicast group, as zenoh-pico's
+BATCH_MULTICAST_SIZE, and the size of the buffers a group's datagrams are read
+into. A session advertises 2048, zenoh-pico's CMake default, or this value
+where it is less, unless its configuration states another up to this value.
+zenoh-pico refuses a member whose Join states another size, so every member of
+a group states the same. At least 1 and at most 65535.
 '''
 
 [limit.upstream]
 zenoh = "transport/link/tx/batch_size"
 cite = ["`io/zenoh-transport/src/manager.rs` @ `self = self.batch_size(*link.tx().batch_size());`", "`io/zenoh-transport/src/multicast/transport.rs` @ `.min(batch_size::MULTICAST);`", "`io/zenoh-transport/src/multicast/rx.rs` @ `if join.batch_size != batch_size {`"]
+
+[limit.opening]
+value = 2048
+reason = "The batch a Join states is a term every member of a group states alike, not a bound of what one session holds: zenoh-pico refuses a member whose Join states another (`vendor/zenoh-pico/src/transport/multicast/rx.c` @ `(msg->_batch_size != Z_BATCH_MULTICAST_SIZE)) {`). A session opens at zenoh-pico's CMake default (`vendor/zenoh-pico/cmake/feature_config.cmake` @ `set(BATCH_MULTICAST_SIZE 2048`), which a zenoh-pico built with its CMake states, and a build that holds more lets a session's config state up to it, to join a group of zenoh-pico built by make or of a zenohd."
 
 [[limit]]
 id = "PICO_LEASE_MS"
@@ -7765,18 +7772,19 @@ kind = "bool"
 kconfig = "WZ_POLICY_TX_FRAGMENT_CREDIT"
 default = "off"
 capability = "tx-fragment-credit"
-upstream = "zenoh-pico's chain of fragments draws on no budget and ends at the fragment whose write failed, with no fragment that tells the peer the chain was cut."
+upstream = "zenoh-pico's chain of fragments draws on no budget."
 scope = "session"
 binding = "open"
 mutability = "fixed"
 wire = "visible"
 since = 2
 help = '''
-Whether a session holds a budget of fragments and tells a peer that a chain was
-cut. Off, as zenoh-pico, a chain is never cut for want of credit, and one its
-link cuts ends where it was cut. On, a chain draws on the session's fragment
-budget, and a chain cut once some of it left is ended by a stop fragment the
-peer reads. A build without the tx-fragment-credit capability has only off.
+Whether a session holds a budget of fragments. Off, as zenoh-pico, a chain is
+never cut for want of credit. On, a chain draws on the session's fragment
+budget, and one the budget cuts once some of it left is ended by a stop
+fragment the peer reads, as every chain its link cuts is in a build with the
+tx-fragment-credit capability, whatever this policy says. A build without the
+capability has only off.
 '''
 
 [[policy]]

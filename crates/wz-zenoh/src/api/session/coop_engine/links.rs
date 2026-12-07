@@ -168,7 +168,7 @@ pub(super) type Links = Pipe;
 /// A `ws/` listener answers as many opening requests at once as the session admits handshakes
 /// (`transport/unicast/accept_pending`), read as the open's config reads it.
 pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {
-    let links = host::links();
+    let links = host::links(&plan.session_policy);
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
     let material = material(plan)?;
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]

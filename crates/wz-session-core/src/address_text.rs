@@ -218,8 +218,12 @@ pub(crate) mod host {
             IpAddr::V4(ip) => write(AF_INET, &ip.octets(), text),
             IpAddr::V6(ip) => write(AF_INET6, &ip.octets(), text),
         };
+        // The text's length is the C library's `strlen`'s, as zenoh-pico measures the text
+        // `inet_ntop` wrote: a search of the buffer's fixed length for its NUL was unrolled
+        // into a test and a branch for each of its bytes.
         let len = if written {
-            text.iter().position(|&byte| byte == 0).unwrap_or(0)
+            // SAFETY: the library wrote a NUL-ended text at the front of `text`.
+            unsafe { core::ffi::CStr::from_ptr(text.as_ptr().cast()) }.count_bytes()
         } else {
             0
         };

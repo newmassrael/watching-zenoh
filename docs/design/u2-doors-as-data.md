@@ -128,6 +128,30 @@ int-1130a is merged, because E5's request is the core call and only its receiver
 was read and needs no step (4.3); K1 waits on nothing (4.4); then W1, G1, D2 behind U1's P1 and K steps; S1, S2 and X1 are U1's own
 deletions read in this area.
 
+### 4.0 State of the steps
+
+Read on main at `9d23f37f95` (2026-12-07), by the bodies each row replaces. A step is done when
+the bodies its row replaces are gone and the tests that accept it are on main, partly when some are,
+open when none are, withdrawn when it was closed without being built. Paths are under
+`crates/wz-capi-pico/src`.
+
+| step | state | commit | what is on main | left, and what it waits on |
+|---|---|---|---|---|
+| R1 | done | `d9284a62cf` | `abi.rs` @ `macro_rules! retire_doors`; every retire door a row of it (4.1) | nothing |
+| D1 | done | `a83e69f8f7` | `door.rs` @ `pub(crate) struct EntityFacts`, `unsafe fn declare_entity`, `declare_by`; no `DeclareKind` (4.2) | nothing |
+| D2 | partly | `d80751470a`, `a0f689cb88` | the publisher's and the querier's doors are rows of the declaration body (`pubsub.rs` @ `static PUBLISHER: crate::door::DeclareRow`), each kind a function that writes its own handle (`Declare::Written`); the key's loan and the id are written by the one body of both (`write_filter::declare_filtered`); every matching listener door calls one body | the kinds as facts: what a publisher's and a querier's `Declare::Written` function does apart from the other's, as data of one body. D2's own; D1 and U1 K1 are done, so it can start |
+| W1 | done | `21d607ee28`, `640a2769e0` | `pubsub.rs` @ `pub(crate) struct SendFacts`, one reader `SendParts::of`; a row for each of the four write and three reply doors (4.5) | nothing |
+| G1 | done | `cd25909bbc`, `cdac12a031`, `2f24c4e479` | `get.rs` @ `pub(crate) struct GetFacts`, one take `GetMoved::of`, one shape reader `GetShape::of`, one body for every get door (4.5) | nothing |
+| A1 | withdrawn | none | closed by measurement (4.3): no accessor is larger than the row that would replace it | nothing |
+| K1 | done (K1a); K1b withdrawn | `e7d893b682` | the owned key is its six words, no box (7.1) | nothing; K1b is closed, not taken (7.1) |
+| O1 | partly | `a5728f58db` | every `*_options_default` door hands the one writer a row (`option_defaults.rs` @ `pub(crate) unsafe fn write_defaults`, `pub(crate) struct Defaults`) | a default's row and a read's row are still two statics for one struct (`pubsub.rs` @ `static PUT_SEND: SendFacts` beside `static PUT_DEFAULTS: Defaults`), so a default and a read can name a field apart. An earlier form wrote the send doors' defaults from their `SendFacts` rows (`55b997d402`); `a5728f58db`, written over it, gave every door a `Defaults` row of its own. O1's own; W1 is done, so it can start |
+| S1, S2 | done, by their owners | S1: `ac51facda9` and the commits of `u1-r1-region-open.md` 3.1; S2: `6f6faedabc`, `d73bcbc6cc` | the open is a region in every build that fixes its shape (U1 R1); the scout's window is the session core's (`crates/wz-session-core/src/scouting_host/window.rs` @ `pub struct ScoutWindow`), a scout and an open's lookup run on the one window (B12) | nothing of this note's: neither was a family |
+| X1 | done | `0cab4c23a0` | no `ffi::callback_table`: a thread in a callback is marked with no table to fill, and no callback is refused | nothing |
+| the port's bodies in doors | withdrawn | none | U1 P1 was closed with no bytes (`u1-one-session-core.md` 5.8): the doors reach the engine as its own type, and the contract they name stays (`SessionApi`, `d3-one-call-path.md`) | nothing |
+
+Totals: 7 done (R1, D1, W1, G1, K1a, S1 and S2 as one row, X1), 2 partly (D2, O1), 0 open,
+3 withdrawn (A1, K1b, the port's bodies). What can start now: the rest of D2 and of O1.
+
 ### 4.1 R1, the retire family, read to the line
 
 Every entity's undeclare is the type's drop with a code: the subscriber's, publisher's, querier's and
@@ -187,8 +211,10 @@ The rows using these facts:
 
 Every kind is released by the one `entity_handle::release_entity_handle`, and so are a matching
 listener and a declaration listener: their doors write the same `EntityHandle`, the engine's row
-holds their C closure, and what each kind's undeclaration answers is a fact of its `TypeFacts` row
-(`UndeclareAnswer`). The place, `SubscriberState`,
+holds their C closure, and what each kind's undeclaration answers is read off its row's word
+(`entity_handle.rs` @ `pub(crate) fn undeclare_code`: `Z_OK` for a matching listener's row, what the
+undeclaration found for every other kind; `32c06ac2da` took the `UndeclareAnswer` fact of `TypeFacts`
+out for it). The place, `SubscriberState`,
 `fill_subscriber_place` and `settle_subscriber` are deleted. `token_state.rs` is the token's link-state
 door, not the old store.
 
@@ -291,6 +317,46 @@ estimate is the engine's 2,700 B less what the walk and the closure carry.
 Estimate: K1a -1,000 to -1,600 (the box and the pool's paths, the store, the copied facts, the second
 engine's shape); K1b -500 to -900.
 
+### 4.5 W1 and G1, as landed
+
+**W1** (`21d607ee28` the write doors, `640a2769e0` the reply doors). `SendFacts` is where an options
+struct of a write or reply door holds what the door sends beside its payload, each field's offset or
+none (`pubsub.rs` @ `pub(crate) struct SendFacts`, the levels in `LevelFacts`); an offset is made by
+`option_fields::field_at!`, which holds the field to its type when it is compiled. The rows are
+`PUT_SEND`, `DELETE_SEND`, `PUBLISHER_PUT_SEND`, `PUBLISHER_DELETE_SEND` (`pubsub.rs`) and
+`REPLY_SEND`, `REPLY_DEL_SEND`, `REPLY_ERR_SEND` (`query.rs`), all read by one out-of-line body
+(`pubsub.rs` @ `pub(crate) unsafe fn of(options: *const c_void, facts: &'static SendFacts)`), which
+takes the moved attachment and encoding first, so a refusal after has spent them. The per-door
+readers and the replies' tail cast are gone.
+
+Tests, each with the change that turns it red:
+- `pubsub::tests::every_write_row_reads_its_own_struct`, `query::tests::every_reply_row_reads_its_own_struct`:
+  a row whose offset names another field than the struct holds the value in, or a body that reads
+  a field from another row's offsets.
+- `pubsub::tests::each_write_door_reads_its_options_through_its_row`,
+  `query::tests::each_reply_door_reads_its_options_through_its_row`: a door that keeps a reader of
+  its own or hands the body another door's row.
+
+**G1** (`cd25909bbc` the options through their tables, `cdac12a031` one body for every get door,
+`2f24c4e479` the tables built only where they are read). `GetFacts` is where a get door's options hold
+what the get moves in (`get.rs` @ `pub(crate) struct GetFacts`; the rows `GET_MOVED`,
+`querier::QUERIER_GET_MOVED`, `liveliness::LIVELINESS_GET_MOVED`), taken once by `GetMoved::of`; what
+a get states (target, consolidation, timeout, levels) is a second table (`ShapeFacts`) read by `GetShape::of`, one
+reader for `z_get_options_t` and `z_querier_options_t`. `get_family` asks a query or a liveliness
+snapshot as data of one get; `ask_snapshot`, `asked_on_session`, `issue_get` and `get_door` are
+folded into it.
+
+Tests: `get::tests::a_get_doors_options_move_their_parts_in_through_its_table_once`,
+`a_get_doors_token_is_taken_through_its_table_once`, `a_gets_shape_reads_each_field_the_caller_set`,
+`a_null_gets_shape_is_the_default_options_shape`.
+
+The gate was taught the table form ahead of both, as section 6 asked: a field a `*Facts` static
+names in `field_at!` or `offset_of!` is read (`scripts/lib/pico_option_field_reader_gate.py`), and a
+`Defaults` row, which names the fields a default writes, reads nothing.
+
+What was not recorded when they landed: the doors' bytes each moved, against the estimates of
+section 4. They are read by `nm` on the twin and the client by the main session.
+
 ## 5. What stays hand-written, and why
 
 - **The header** (`include/wz_capi_pico.h`) and the layout pins (`csrc/pico_layout_pins.c`, the
@@ -327,20 +393,22 @@ Each step deletes the bodies it replaces in its own commit and adds the tests na
 | step | commit | test, and the line whose change turns it red |
 |---|---|---|
 | U2-0 | this note | |
-| R1 | `refactor(capi-pico)`: the entity retire doors as rows of one body | `abi::tests::a_retire_row_lets_its_handle_go_once_and_answers_ok` (a generated row that calls anything but `obj_drop` with its own type's facts, frees twice, leaves the padding, or answers another code reds it); `abi::tests::every_retired_entity_names_its_release` (an entity type whose facts go back to `None` reds it: its undeclaration would answer `Z_OK` and retract nothing); the existing `obj_drop_frees_once_and_leaves_the_block_null`, `connectivity::tests::an_undeclared_null_listener_is_a_success` and the doors' round trips (`tests/it/files/pubsub_roundtrip.rs`'s self-undeclare leg, `matching_listener_release.rs`, `connectivity_events.rs`) |
+| R1 | `refactor(capi-pico)`: the entity retire doors as rows of one body | `abi::tests::a_retire_row_lets_its_handle_go_once_and_answers_what_it_found` (a generated row that calls anything but `obj_drop` with its own type's facts, frees twice, leaves the padding, or answers another code reds it; the test was written as `..._answers_ok` and took this name when an undeclaration came to answer what it found) and `abi::tests::a_retire_row_answers_its_gravestones_code_and_its_releases_code`; `abi::tests::every_retired_entity_names_its_release` (an entity type whose facts go back to `None` reds it: its undeclaration would answer `Z_OK` and retract nothing); the existing `obj_drop_frees_once_and_leaves_the_block_null`, `connectivity::tests::an_undeclared_null_listener_is_a_success` and the doors' round trips (`tests/it/files/pubsub_roundtrip.rs`'s self-undeclare leg, `matching_listener_release.rs`, `connectivity_events.rs`) |
 | D1 | `refactor(capi-pico)`: the entity kinds of the declare family as facts | `door::tests`: one body over two facts rows declares each with its own `OwnPrefix` and announce rule (a body that reads either from the wrong row reds it); the declare round trips |
 | A1 | none: closed by measurement (4.3) | |
 | K1a | `refactor(capi-pico)`: the owned key is its six words | `keyexpr::tests`: a declared key, its clone and a join each read back their text, name the declaration on the wire and give the declaration back with the last of them (a word read from the wrong place, a hold not taken or given back twice reds it); a key copied after its declaration went goes whole; `process_pool::tests` with no pool of kind 13; the doors' round trips |
 | K1b | `refactor(session-core)`: a declaration found by its text's block | `session_tables::tests`: a key declared twice holds one row, one declared on another set holds its own, and one whose row was retracted is declared apart (a find by text that no longer compares the block reds it) |
-| W1, G1, D2 | after U1 P1 and K | written with U1's steps |
+| W1, G1 | landed: 4.5 | 4.5 |
+| D2, O1 | partly: 4.0 | written with each step |
 
 What to measure for R1: the twin's doors area and the client's (the client has the subscriber, publisher
 and their undeclares), the exports named in 4.1 and `obj_drop`, the image's `.rodata`.
 
 ### 7.1 K1, read by measurement
 
-K1 was split in two. K1a makes the owned key six words long. It is `c56f12db05`; the branch that
-carries it ends at `219d5e9f6c`. K1b would find a declaration by the block that holds its text, not by
+K1 was split in two. K1a makes the owned key six words long. On main it is `e7d893b682`. (It was
+measured as `c56f12db05`, the merge that carried it on its branch, which ended at `219d5e9f6c`;
+neither of those two is an ancestor of main, whose copy of the branch's tip is `3ec9396d6a`.) K1b would find a declaration by the block that holds its text, not by
 the text itself. The main session measured the key symbols of K1a against its merge base `65b5d2c788`.
 The symbols counted are the declare path, `mint_expr`, the lent keys' `shared`, the session keys'
 `key` and every symbol whose name has `keyexpr` in it:

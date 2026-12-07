@@ -1363,9 +1363,7 @@ pub struct SessionPolicy {
     /// (`vendor/zenoh-pico/src/protocol/codec/message.c` @
     /// `ret |= _z_msg_ext_skip_non_mandatories(zbf, 0x06);`).
     scouting_ext_read_past: ScoutingExtReadPastBound,
-    /// `tx-fragment-credit`. Upstream: zenoh-pico's chain of fragments draws on no budget
-    /// and ends at the fragment whose write failed, with no fragment that tells the peer
-    /// the chain was cut.
+    /// `tx-fragment-credit`. Upstream: zenoh-pico's chain of fragments draws on no budget.
     tx_fragment_credit: TxFragmentCreditBound,
     /// `tx-held-wait`. Upstream: zenoh-pico's dropping send tries its transmit lock and
     /// drops the message when another send holds it.
