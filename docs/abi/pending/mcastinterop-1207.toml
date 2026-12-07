@@ -1,0 +1,12 @@
+summary = '''
+The release libraries of the pico ABI (host-peer-ext-admin, host-peer-ext-admin-st) and their twins
+state zenoh-pico's CMake default of the group batch, 2048, where they stated the 8192 zenoh-pico's
+make builds at: `Z_BATCH_MULTICAST_SIZE` in the package's config.h reads 2048, and a session's Join
+on a group states that batch. Every member of a group states one batch and zenoh-pico refuses a
+Join of another, so a release session joins the groups of zenoh-pico built with its CMake at its
+defaults, and no longer those of a zenoh-pico built by make or of a zenohd. The fragment and unicast
+batch limits keep their make numbers.
+'''
+change = "break"
+reason = "the group batch is a term every member of a group states alike, and the release joins groups of zenoh-pico built with CMake"
+approved_by = "coordinator 2026-12-07"

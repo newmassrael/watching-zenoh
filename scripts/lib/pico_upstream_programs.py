@@ -63,10 +63,12 @@ THE SCRIPTS of zenoh-pico's `tests/` (the `scripts` set, `SCRIPT_CASES`) are pla
 each script plays its programs: the same arguments, order, pauses and stops, beside the router its
 CI starts, and held to the statuses and outputs the script holds them to, read from the script's
 own text at the pin. Each script not played is in `SCRIPTS_NOT_PLAYED` with its reason. The scripts
-that send past zenoh-pico's CMake defaults of its value switches (a message past FRAG_MAX_SIZE, a
-multicast batch zenohd does not take) need the numbers its `make` builds them at (`MAKE_SWITCHES`,
-read from its GNUmakefile at the pin), which the release profile states, as the selftest holds it to:
-every case plays on the library's own build.
+that send past zenoh-pico's CMake defaults of its value switches (a message past FRAG_MAX_SIZE)
+need the numbers its `make` builds them at (`MAKE_SWITCHES`, read from its GNUmakefile at the pin),
+which the release profile states, as the selftest holds it to (`release_values`). The group batch is
+the one switch the release states at zenoh-pico's CMake default instead (`WIRE_TERMS`): every member
+of a group states it alike, so a case whose router takes a group's Join only at `make`'s number
+(`ScriptCase.group_batch`) is NOT-MEASURED on a library at another, with that reason, before it plays.
 
 THE PEERS are real: a program that talks to another is paired with zenoh-pico's own counterpart
 program built against zenoh-pico itself, which is compiled from the pinned tree with CMake as the
@@ -895,7 +897,9 @@ class ScriptCase:
     `certificates`: the case first writes the files its script writes and runs the `openssl`
     commands it runs (`script_tls_steps`), in the directory it plays in (`TESTDIR`), and needs the
     tls/ link of the library. `arms`: the threading arms it plays in (`Program.arms`), each of
-    which every program it starts plays in."""
+    which every program it starts plays in. `group_batch`: the batch its router takes a group's Join
+    at, which zenoh-pico's CI builds the case's programs to; a library whose group states another
+    cannot join that group (`group_unmet`)."""
 
     script: str
     name: str
@@ -915,6 +919,7 @@ class ScriptCase:
     quotes: tuple[tuple[str, str], ...] = ()
     certificates: bool = False
     arms: tuple[bool, ...] = (True,)
+    group_batch: int | None = None
 
     @property
     def id(self) -> str:
@@ -1172,7 +1177,9 @@ def routed_peer_client_cases() -> list[ScriptCase]:
                 own_network="its router listens on the fixed port 7447 and the fixed group 224.0.0.123:7447",
                 delay_s=2.0, waits_for="pub",
                 # zenohd ignores a Join whose batch is not its own multicast batch (8192 at most), which
-                # zenoh-pico's CI builds the peer with, and the release profile's BATCH_MULTICAST_SIZE is.
+                # zenoh-pico's CI builds the peer with (the last quote): the UDP arm plays on a library
+                # whose group states that batch, and on another is NOT-MEASURED (`group_unmet`).
+                group_batch=8192 if arm == "udp" else None,
                 quotes=((ROUTED_PEER_CLIENT, '/z_pub {pub_args} -n 10"'),
                         (ROUTED_PEER_CLIENT, '/z_sub {sub_args} -n 1"'),
                         (ROUTED_PEER_CLIENT, 'pub_args = f"-m peer -e {locator}"'),
@@ -2157,9 +2164,15 @@ REFERENCE_CORRECTIONS = {"Z_FEATURE_RX_CACHE": 0}
 MAKEFILE = PICO / "GNUmakefile"
 # The value switches `make` sets past zenoh-pico's CMake defaults: the largest message rejoined from
 # fragments and the batch of a unicast and of a multicast session. The release profile and its twin
-# state each at its `make` number (configs/profiles/host-peer-ext-admin.conf), which the selftest
-# holds them to, so the scripts that send past the CMake defaults play on the release build.
+# state each at the number `release_values` gives (configs/profiles/host-peer-ext-admin.conf), which
+# the selftest holds them to, so the scripts that send past the CMake defaults play on the release build.
 MAKE_SWITCHES = ("BATCH_MULTICAST_SIZE", "BATCH_UNICAST_SIZE", "FRAG_MAX_SIZE")
+# The value switches that are a term every member of a group states alike rather than a bound of what
+# one library holds: zenoh-pico refuses a member whose Join states another batch
+# (`vendor/zenoh-pico/src/transport/multicast/rx.c` @ `(msg->_batch_size != Z_BATCH_MULTICAST_SIZE)) {`),
+# so the release states each at zenoh-pico's CMake default, the number a zenoh-pico built with its CMake
+# states, and not at `make`'s.
+WIRE_TERMS = ("BATCH_MULTICAST_SIZE",)
 MAKE_VALUE_RE = re.compile(r"^(?P<name>[A-Z_]+)\?=(?P<value>\d+)[ \t]*$", re.M)
 
 
@@ -2185,6 +2198,32 @@ def profile_values_findings(decl: dict, profile: str, text: str, values: dict[st
         elif re.search(rf"^CONFIG_{symbol}={value}[ \t]*$", text, re.M) is None:
             out.append(f"{profile} does not state CONFIG_{symbol}={value}, zenoh-pico's `make` {name}")
     return out
+
+
+def cmake_value(decl: dict, switch: str) -> int:
+    """zenoh-pico's CMake default of the value switch `switch`: the default of the limit the
+    declaration anchors it to (`wz_config.limit_rows`), which is zenoh-pico's own number."""
+    anchored = dict(wz_config.limit_rows(decl))
+    defaults = {lim["id"]: lim["default"] for lim in decl.get("limits", [])}
+    if anchored.get(switch) not in defaults:
+        raise Refusal(f"the declaration anchors zenoh-pico's {switch} to no limit with a default")
+    return defaults[anchored[switch]]
+
+
+def release_values(decl: dict, made: dict[str, int]) -> dict[str, int]:
+    """The number the release profile and its twin state each of `MAKE_SWITCHES` at: `make`'s
+    (`made`), and zenoh-pico's CMake default for each of `WIRE_TERMS`."""
+    return {name: cmake_value(decl, name) if name in WIRE_TERMS else value for name, value in made.items()}
+
+
+def group_unmet(case: ScriptCase, group_batch: int | None) -> str:
+    """Why `case` cannot play on a library whose group states `group_batch` (None: not known), empty
+    when it can: its router takes a group's Join at another batch, and every member of a group states
+    one (`vendor/zenoh-pico/src/transport/multicast/rx.c` @ `(msg->_batch_size != Z_BATCH_MULTICAST_SIZE)) {`)."""
+    if case.group_batch is None or group_batch is None or case.group_batch == group_batch:
+        return ""
+    return (f"its router takes a group's Join at a batch of {case.group_batch}, as zenoh-pico's CI builds its "
+            f"programs, and the library's group states {group_batch}, which every member of a group states alike")
 
 
 def library_values(library: Library) -> dict[str, int]:
@@ -3130,8 +3169,11 @@ class Built:
 
 class Runner:
     def __init__(self, host, subject: Library, reference: Library, zenohd: pathlib.Path, scratch: pathlib.Path,
-                 control: bool, network: Network | None = None):
+                 control: bool, network: Network | None = None, group_batch: int | None = None):
         self.host = host
+        # The batch the library's group states (BATCH_MULTICAST_SIZE), which a case whose router takes
+        # another cannot play on (`group_unmet`); None when not known.
+        self.group_batch = group_batch
         self.network = network if network is not None else Network("own")
         self.libs = {LIBRARY: subject, REFERENCE: reference}
         self.zenohd = zenohd
@@ -3233,6 +3275,10 @@ class Runner:
         if tool and shutil.which(tool[0]) is None:
             self.line(sc, subject, f"NOT-MEASURED: it runs its programs under {tool[0]}, which this host does not have")
             return "NOT-MEASURED"
+        unmet = group_unmet(sc, self.group_batch) if isinstance(sc, ScriptCase) else ""
+        if unmet:
+            self.line(sc, subject, f"NOT-MEASURED: {unmet}")
+            return "NOT-MEASURED"
         if isinstance(sc, ScriptCase) and sc.certificates and shutil.which("openssl") is None:
             self.line(sc, subject, "NOT-MEASURED: it makes its certificates with openssl, which this host does not "
                                    "have on its PATH")
@@ -3316,14 +3362,16 @@ def cmd_run(args: argparse.Namespace) -> int:
         mbedtls = pathlib.Path(args.mbedtls) if args.mbedtls else None
         # The control is built at the numbers of the library's own value switches, so a script that
         # sends past zenoh-pico's CMake defaults plays on two builds that both rejoin it or neither.
-        reference = reference_library(host, features, target, scratch, library_values(subject), mbedtls)
+        values = library_values(subject)
+        reference = reference_library(host, features, target, scratch, values, mbedtls)
         if reference.multi != subject.multi:
             raise Refusal(f"zenoh-pico built as the same build is its {ARM_WORDS[reference.multi]} arm, and the "
                           f"library its {ARM_WORDS[subject.multi]} one")
         if any(PROGRAMS[proc.program].crypto for sc in scenarios if isinstance(sc, Scenario)
                for _, proc in order_of(sc)):
             subject.crypto = vendored_crypto(host, scratch)
-        runner = Runner(host, subject, reference, zenohd, scratch, not args.no_control, network)
+        group_batch = values.get("BATCH_MULTICAST_SIZE", cmake_value(wz_config.load_decl(), "BATCH_MULTICAST_SIZE"))
+        runner = Runner(host, subject, reference, zenohd, scratch, not args.no_control, network, group_batch)
         tally = runner.tally(scenarios)
         say(f"pico-upstream on {host.name} {host.width}: {tally['PASS']}/{len(scenarios)} scenario(s) "
             f"pass on {subject.label}; {tally['FAIL']} fail, "
@@ -3566,12 +3614,33 @@ def selftest() -> int:
     expect("a GNUmakefile that states a value switch no value is refused",
            refused(lambda: make_values("FRAG_MAX_SIZE?=300000\nBATCH_UNICAST_SIZE?=65535\n")))
     decl = wz_config.load_decl()
+    released = release_values(decl, made)
+    expect("the release states each make value but the group batch, which it states at zenoh-pico's CMake "
+           "default, 2048, a number make does not build at",
+           all(released[name] == made[name] for name in MAKE_SWITCHES if name not in WIRE_TERMS)
+           and released["BATCH_MULTICAST_SIZE"] == cmake_value(decl, "BATCH_MULTICAST_SIZE") == 2048
+           and made["BATCH_MULTICAST_SIZE"] != 2048, released)
+    expect("a switch the declaration anchors to no limit has no CMake value",
+           refused(lambda: cmake_value(decl, "Z_NONE")))
     for profile in (pwp.LIKE_PROFILE, wz_config.PACKAGE_PICO_PROFILE.stem):
         found = profile_values_findings(decl, profile, (wz_config.PROFILES / f"{profile}.conf")
-                                        .read_text(encoding="utf-8"), made)
-        expect(f"{profile} states each of zenoh-pico's make values through the limit its switch is "
-               "anchored to, so a script that sends past zenoh-pico's CMake defaults plays on it", found == [],
-               found)
+                                        .read_text(encoding="utf-8"), released)
+        expect(f"{profile} states each release value through the limit its switch is anchored to, so a "
+               "script that sends past zenoh-pico's CMake defaults plays on it and its group joins a group "
+               "of zenoh-pico built with CMake", found == [], found)
+    rpc = {case.name: case for case in routed_peer_client_cases()}
+    arms_of = {name: name.split("_")[0] for name in rpc}
+    expect("the UDP arms of routed_peer_client.py take a group's Join at the batch zenoh-pico's CI builds them "
+           "to, and the TCP arms name none",
+           len(rpc) == 4 and sorted(set(arms_of.values())) == ["tcp", "udp"]
+           and all(case.group_batch == (made["BATCH_MULTICAST_SIZE"] if arms_of[name] == "udp" else None)
+                   for name, case in rpc.items()), sorted(rpc))
+    udp = rpc["udp_pub_first"]
+    expect("a case whose router takes another group batch than the library's is unmet, with both numbers",
+           "8192" in group_unmet(udp, 2048) and "2048" in group_unmet(udp, 2048))
+    expect("a case is met at its own group batch, by a library whose batch is not known, and when it names none",
+           group_unmet(udp, 8192) == "" and group_unmet(udp, None) == ""
+           and group_unmet(rpc["tcp_pub_first"], 2048) == "")
     expect("a profile silent on a make value or at another number is named, and a switch anchored to "
            "no limit is a finding",
            len(profile_values_findings(decl, "p", "CONFIG_WZ_LIMIT_PICO_FRAG_MAX_BYTES=4096\n",

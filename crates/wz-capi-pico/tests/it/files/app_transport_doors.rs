@@ -1458,6 +1458,127 @@ fn a_two_member_group_carries_a_put_and_a_get() {
     });
 }
 
+/// zenoh-pico's Join of a peer of `zid` built with `batch` as its `BATCH_MULTICAST_SIZE`, `sn_res` as
+/// the code of its `Z_SN_RESOLUTION` and its other switches at their defaults, byte for byte as it
+/// writes one (`vendor/zenoh-pico/src/protocol/definitions/transport.c` @
+/// `_z_transport_message_t _z_t_msg_make_join(`, `vendor/zenoh-pico/src/protocol/codec/transport.c` @
+/// `z_result_t _z_join_encode(`): the S flag, and the resolutions and the batch after the zid, only
+/// when the batch is not the protocol's 8192 or the resolution not its 2; its 10 s lease in whole
+/// seconds (T); both next sequence numbers 0; and the patch level its fragmentation states, the one
+/// extension (Z).
+#[cfg(feature = "multicast-transport")]
+fn pico_join(zid: [u8; 16], batch: u16, sn_res: u8) -> Vec<u8> {
+    let stated = batch != 8192 || sn_res != 0x02;
+    let s_flag = if stated { 0x40 } else { 0x00 };
+    // mid 0x07 with T, S and Z; the protocol version; a peer whose zid is 16 bytes
+    let mut join = vec![0x07 | 0x20 | s_flag | 0x80, 0x09, 0xf1];
+    join.extend_from_slice(&zid);
+    if stated {
+        // the SN resolution, the request id resolution 2 above it; the batch, little endian
+        join.push((sn_res & 0x03) | (0x02 << 2));
+        join.extend_from_slice(&batch.to_le_bytes());
+    }
+    // the lease, 10 s; next reliable SN; next best-effort SN; the patch extension, level 1
+    join.extend_from_slice(&[0x0a, 0x00, 0x00, 0x27, 0x01]);
+    join
+}
+
+#[cfg(feature = "multicast-transport")]
+unsafe extern "C" fn on_member(id: *const wz_capi_pico::zid::z_id_t, context: *mut c_void) {
+    let members = &*(context as *const Mutex<Vec<Vec<u8>>>);
+    members.lock().unwrap().push((*id).id.to_vec());
+}
+
+/// The zids of the peers `session` knows, as `z_info_peers_zid` lists them.
+#[cfg(feature = "multicast-transport")]
+unsafe fn members(session: &z_owned_session_t) -> Vec<Vec<u8>> {
+    use wz_capi_pico::zid::{z_closure_zid, z_closure_zid_move, z_info_peers_zid};
+    let found = Mutex::new(Vec::new());
+    let mut closure = std::mem::zeroed();
+    assert_eq!(
+        z_closure_zid(
+            &mut closure,
+            Some(on_member),
+            None,
+            &found as *const Mutex<Vec<Vec<u8>>> as *mut c_void,
+        ),
+        Z_OK
+    );
+    assert_eq!(
+        z_info_peers_zid(z_session_loan(session), z_closure_zid_move(&mut closure)),
+        Z_OK
+    );
+    found.into_inner().unwrap()
+}
+
+/// A group member admits zenoh-pico's Join of the batch its build states and refuses one of
+/// another, as zenoh-pico does (`vendor/zenoh-pico/src/transport/multicast/rx.c` @
+/// `(msg->_batch_size != Z_BATCH_MULTICAST_SIZE)) {`): the session joins a group over the
+/// program's transport, and the program hands it the Join of a peer built at another batch, then
+/// that of a peer built at the session's. A build at 2048 is handed, as the other, the Join of a
+/// peer built by zenoh-pico's `make` (8192), which states no batch and is read as the protocol's
+/// (`vendor/zenoh-pico/src/protocol/codec/transport.c` @
+/// `msg->_batch_size = _Z_DEFAULT_MULTICAST_BATCH_SIZE;`). The two arrive on one link and are read
+/// in that order, so once the second peer is known the first was judged: only the second is a
+/// member. Turned red by a judge that admits a Join whose batch is not the session's (both are
+/// members), or one that reads a Join with no S flag as stating the session's batch.
+#[cfg(feature = "multicast-transport")]
+#[test]
+fn a_group_member_admits_a_pico_join_of_its_batch_and_refuses_one_of_another() {
+    let _program = crate::programs::admit();
+    let own = u16::try_from(wz_session_core::caps::PICO_MULTICAST_BATCH_BYTES)
+        .expect("the group batch fits the two bytes a Join states it in");
+    let other = if own == 8192 { 2048 } else { 8192 };
+    // The resolution the session's Join states, which a Join that is admitted states too.
+    let sn_res = wz_session_core::policy::SessionPolicy::from_build().sn_resolution() as u8;
+    let (refused, admitted) = ([0x5a_u8; 16], [0xa5_u8; 16]);
+    let pipe = Arc::new(Pipe::default());
+    let transport = make_transport(&pipe, Side::Listening);
+    unsafe {
+        let session = open_over(Z_CONFIG_LISTEN_KEY, GROUP, transport);
+        let link = *pipe
+            .groups
+            .lock()
+            .unwrap()
+            .get(&Side::Listening)
+            .expect("the session joined the group");
+        for (zid, batch, source) in [
+            (refused, other, c"udp/192.0.2.3:7447"),
+            (admitted, own, c"udp/192.0.2.4:7447"),
+        ] {
+            let join = pico_join(zid, batch, sn_res);
+            assert_eq!(
+                pipe.through(Side::Listening, |transport| {
+                    zext_transport_received(
+                        transport,
+                        link,
+                        join.as_ptr(),
+                        join.len(),
+                        source.as_ptr(),
+                    )
+                }),
+                Z_OK,
+                "the transport takes the Join of a peer built at {batch}"
+            );
+        }
+        wait_until(
+            "the peer built at the session's batch to be a member",
+            Duration::from_secs(10),
+            || !members(&session).is_empty(),
+        );
+        assert_eq!(
+            members(&session),
+            [admitted.to_vec()],
+            "the peer built at {own} is a member and the one built at {other} is not"
+        );
+        close(session);
+    }
+    drop_transport(&pipe, Side::Listening);
+    wait_until("the transport to drop", Duration::from_secs(10), || {
+        pipe.drops.load(Ordering::SeqCst) == 1
+    });
+}
+
 /// The answer a session gives a peer's liveliness Interest, over the program's transport: the
 /// listening session holds a token, the dialling one asks which tokens are alive on its key and is
 /// answered with it, and with none on a key no token is on; once the token is dropped, the same
