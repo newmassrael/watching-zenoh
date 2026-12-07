@@ -29,7 +29,6 @@ use wz_open_plan::session_defaults::ShmPromotion;
 use wz_open_plan::session_defaults::{PromotedMessages, PublicationQos};
 use wz_session_core::policy::SessionPolicy;
 use wz_session_core::policy_document::Resolved;
-use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::reply_acceptance::ReplyKeyDialect;
 use wz_session_core::session_init_params::TxQueueConf;
 use zenoh_config::qos::PublisherQoSConfig;
@@ -583,22 +582,6 @@ impl CoopSession {
         )
         .map(|_delivered| ())
         .map_err(|refusal| port_glue::publish_error(refusal, publication))
-    }
-
-    /// `options` of a publication of the session, stamped off the node's clock where the program
-    /// stated no time and the clock stamps the session's data: one time for every leg of the
-    /// publication, the links' and the session's own subscribers', as upstream's session gives a
-    /// put or a delete its time before it routes it (`zenoh/src/api/session.rs` @
-    /// `let timestamp = timestamp.or_else(|| self.0.runtime.new_timestamp());`), under the
-    /// stamping policy the tokio engine's session applies.
-    fn stamped<'a>(&self, options: PublishOptions<'a>) -> PublishOptions<'a> {
-        if options.timestamp.is_some() {
-            return options;
-        }
-        match self.drive.engine_ref().node_clock().view().stamp() {
-            Some(timestamp) => options.with_timestamp(timestamp),
-            None => options,
-        }
     }
 
     /// Take samples for what `subscription` says, through the port's one entry for an entity,
