@@ -16,6 +16,10 @@ use wz_capi_port::EngineCallbacks;
 /// carries.
 const NAMED_SENDER: u64 = 1 << 63;
 
+/// The one name of every send of a session its program drives (`CoopEngine::program_sender`):
+/// past the names the count gives under `NAMED_SENDER` and every plan leg's.
+const PROGRAM_SENDER: u64 = u64::MAX;
+
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     CoopEngine<L, C, Abi>
 {
@@ -190,15 +194,32 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// which comes back to the place with the message once it waited, and goes on with it then,
     /// so the chain waits for room between its fragments within the message's one wait with
     /// nothing held. The top bit is set: a plan's leg names its sends by its slot and its ticket,
-    /// below it (`Self::write_leg_on`). A sender that waits for no room, and so never comes back,
-    /// names none.
+    /// below it (`Self::write_leg_on`). The session's reader, which waits for no room and does not
+    /// come back, names none; a session its program drives names every send alike
+    /// (`Self::program_sender`).
     pub(super) fn chain_sender(&self) -> u64 {
-        if self.waits_for_no_room() {
+        if let Some(program) = self.program_sender() {
+            return program;
+        }
+        if self.reads_here() {
             return 0;
         }
         self.chain_senders
             .fetch_add(1, core::sync::atomic::Ordering::Relaxed)
             | NAMED_SENDER
+    }
+
+    /// The name of every send of a session its program drives (`Self::program_drives`), `None`
+    /// in any other. Its links are given room only by the program's steps, so a send there waits
+    /// for nothing and is refused what they have no room for; the program comes back after a step
+    /// with the put it was refused, and a chain cut at a fragment its link had no room for goes on
+    /// from that fragment then, as upstream's queue waits for each fragment's batch, rather than
+    /// being sent again from its first: a chain past the link's bound is sent whole once over the
+    /// steps it takes. The program is the one sender that comes back, so one name serves all of
+    /// its sends: any other message of its lets the cut chain go, and no send of the session waits
+    /// on a put the program gave up.
+    pub(super) fn program_sender(&self) -> Option<u64> {
+        self.program_drives().then_some(PROGRAM_SENDER)
     }
 
     /// Whether a send of the calling thread waits for no room on the session's links, and gives up
