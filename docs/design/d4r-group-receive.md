@@ -125,6 +125,16 @@ D4c and D4d (`d4c-1207` at `781e423274`, compared with `a4a4faa20f`):
   `admit_member_head` and changes nothing in either.
 - `multicast_rx.rs`, `unit_walk.rs`, `unicast_rx.rs`: D4c touches none of them.
 
+The D4 lane checked this list against `d4c-1207` at `be595cff7b` and found no conflict. Three
+of its seams bind this step's code:
+
+- a member's admission and a restated lease set the dispatcher's lapse re-arm, and the next
+  `settle`'s sweep reads the least member lease off that walk (`transport-keepalive`). The
+  group's half of the seam keeps that: the gate and the control arm call what sets the re-arm,
+  as they do now;
+- `GroupHost` gains a required `end_keep_alive_tick`, so a host this step adds implements it;
+- `peer_rx` gains `lease_ms`, which this step only reads.
+
 D5: the group's half of the seam calls the member's chains and row through the dispatcher. D5
 replaces what that half calls (the member a peer, its chains the peer's), not the seam. So D4r
 lands first, and D5's diff to the receive is the group arm's body alone.
