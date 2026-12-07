@@ -36,6 +36,9 @@ use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use wz_session_core::sentence;
+use wz_session_core::text_out::{hexadecimal, PieceOut, Pieces};
+
 pub use crate::proto_types::Pos;
 
 /// A lexical or syntactic refusal, with the place it is blamed on.
@@ -330,11 +333,12 @@ impl<'a> Lexer<'a> {
                     // line a person must fix.
                     return Err(SyntaxError::new(
                         self.pos(),
-                        alloc::format!(
-                            "end of file inside a block comment that began at line {}, column {}",
+                        sentence![
+                            "end of file inside a block comment that began at line ",
                             started.line,
+                            ", column ",
                             started.col
-                        ),
+                        ],
                     ));
                 }
                 Some(b'\n') => {
@@ -497,11 +501,22 @@ impl<'a> Lexer<'a> {
         // code point when it is one, because "invalid character" alone sends a
         // reader hunting for a byte they cannot see.
         let reason = match self.src[self.at..].chars().next() {
-            Some(c) if !c.is_ascii() => alloc::format!(
-                "the character U+{:04X} is not allowed outside a string or a comment",
-                c as u32
-            ),
-            _ => alloc::format!("the control byte 0x{b:02X} is not allowed in a .proto file"),
+            Some(c) if !c.is_ascii() => sentence![
+                "the character U+",
+                UpperHex {
+                    value: u32::from(c),
+                    width: 4
+                },
+                " is not allowed outside a string or a comment"
+            ],
+            _ => sentence![
+                "the control byte 0x",
+                UpperHex {
+                    value: u32::from(b),
+                    width: 2
+                },
+                " is not allowed in a .proto file"
+            ],
         };
         Err(SyntaxError::new(pos, reason))
     }
@@ -720,6 +735,26 @@ fn hex_value(d: u8) -> u32 {
         b'0'..=b'9' => u32::from(d - b'0'),
         b'a'..=b'f' => u32::from(d - b'a') + 10,
         _ => u32::from(d - b'A') + 10,
+    }
+}
+
+/// A number as `{value:0width$X}` prints it: its uppercase hexadecimal digits, zeros in front up
+/// to `width`, the way a refusal names a code point and a byte.
+struct UpperHex {
+    value: u32,
+    width: usize,
+}
+
+impl Pieces for UpperHex {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        // `hexadecimal` leaves the bytes before its digits as they were: zeros.
+        let mut nibbles = [b'0'; 32];
+        let digits = hexadecimal(u128::from(self.value), &mut nibbles).len();
+        let start = nibbles.len().saturating_sub(digits.max(self.width));
+        if let Some(text) = nibbles.get_mut(start..) {
+            text.make_ascii_uppercase();
+            out.put(core::str::from_utf8(text).unwrap_or_default());
+        }
     }
 }
 

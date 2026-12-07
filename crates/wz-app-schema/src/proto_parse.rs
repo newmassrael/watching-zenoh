@@ -65,9 +65,11 @@
 //! numbers and names, map key types and every type reference.
 
 use alloc::collections::VecDeque;
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+
+use wz_session_core::text_out::{PieceOut, Pieces};
+use wz_session_core::{put_pieces, sentence};
 
 use crate::proto_lex::{Lexer, Pos, SyntaxError, Tok, Token};
 pub use crate::proto_types::{
@@ -250,14 +252,28 @@ pub struct FileAst {
 }
 
 /// A readable name for what a token is, for "expected X, found Y".
-fn describe(tok: &Tok<'_>) -> String {
-    match tok {
-        Tok::Ident(s) => format!("`{s}`"),
-        Tok::Int(n) => format!("the number {n}"),
-        Tok::Float => String::from("a floating-point number"),
-        Tok::Str(_) => String::from("a string"),
-        Tok::Sym(c) => format!("`{c}`"),
-        Tok::Eof => String::from("the end of the file"),
+struct Found<'t, 'a>(&'t Tok<'a>);
+
+impl Pieces for Found<'_, '_> {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        match self.0 {
+            Tok::Ident(s) => put_pieces!(out, "`", *s, "`"),
+            Tok::Int(n) => put_pieces!(out, "the number ", *n),
+            Tok::Float => out.put("a floating-point number"),
+            Tok::Str(_) => out.put("a string"),
+            Tok::Sym(c) => put_pieces!(out, "`", Character(*c), "`"),
+            Tok::Eof => out.put("the end of the file"),
+        }
+    }
+}
+
+/// A character as `{c}` prints it.
+struct Character(char);
+
+impl Pieces for Character {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        let mut utf8 = [0u8; 4];
+        out.put(self.0.encode_utf8(&mut utf8));
     }
 }
 
@@ -385,7 +401,14 @@ impl<'a> Parser<'a> {
         } else {
             Err(SyntaxError::new(
                 t.pos,
-                format!("expected `{c}` {context}, found {}", describe(&t.tok)),
+                sentence![
+                    "expected `",
+                    Character(c),
+                    "` ",
+                    context,
+                    ", found ",
+                    Found(&t.tok)
+                ],
             ))
         }
     }
@@ -399,7 +422,7 @@ impl<'a> Parser<'a> {
             }),
             other => Err(SyntaxError::new(
                 t.pos,
-                format!("expected {what}, found {}", describe(&other)),
+                sentence!["expected ", what, ", found ", Found(&other)],
             )),
         }
     }
@@ -426,7 +449,7 @@ impl<'a> Parser<'a> {
         let Tok::Str(mut bytes) = t.tok else {
             return Err(SyntaxError::new(
                 t.pos,
-                format!("expected a string, found {}", describe(&t.tok)),
+                sentence!["expected a string, found ", Found(&t.tok)],
             ));
         };
         while matches!(self.peek(), Ok(n) if matches!(n.tok, Tok::Str(_))) {
@@ -521,11 +544,11 @@ impl<'a> Parser<'a> {
                 other => {
                     return Err(SyntaxError::new(
                         t.pos,
-                        format!(
+                        sentence![
                             "expected a top-level statement (`message`, `enum`, `import`, ...), \
-                             found {}",
-                            describe(&other)
-                        ),
+                             found ",
+                            Found(&other)
+                        ],
                     ))
                 }
             }
@@ -543,9 +566,11 @@ impl<'a> Parser<'a> {
             "proto3" => Ok(Syntax::Proto3),
             other => Err(SyntaxError::new(
                 pos,
-                format!(
-                    "unrecognised syntax \"{other}\": this reader knows \"proto2\" and \"proto3\""
-                ),
+                sentence![
+                    "unrecognised syntax \"",
+                    other,
+                    "\": this reader knows \"proto2\" and \"proto3\""
+                ],
             )),
         }
     }
@@ -579,7 +604,7 @@ impl<'a> Parser<'a> {
     /// Consume a `{ ... }` block, whatever is inside it, and report where it
     /// ended. The brace under the cursor opens it.
     fn skip_braces(&mut self, what: &str) -> Result<(), SyntaxError> {
-        self.expect_sym('{', &format!("to open {what}"))?;
+        self.expect_sym('{', &sentence!["to open ", what])?;
         let mut depth = 1usize;
         loop {
             let t = self.bump()?;
@@ -587,7 +612,7 @@ impl<'a> Parser<'a> {
                 Tok::Eof => {
                     return Err(SyntaxError::new(
                         t.pos,
-                        format!("end of file inside {what} (missing `}}`)"),
+                        sentence!["end of file inside ", what, " (missing `}`)"],
                     ))
                 }
                 Tok::Sym('{') => depth += 1,
@@ -639,11 +664,11 @@ impl<'a> Parser<'a> {
                             other => {
                                 return Err(SyntaxError::new(
                                     inner.pos,
-                                    format!(
+                                    sentence![
                                         "expected `)` to close the extension name in an \
-                                         option, found {}",
-                                        describe(&other)
-                                    ),
+                                         option, found ",
+                                        Found(&other)
+                                    ],
                                 ))
                             }
                         }
@@ -653,7 +678,7 @@ impl<'a> Parser<'a> {
                 other => {
                     return Err(SyntaxError::new(
                         t.pos,
-                        format!("expected an option name, found {}", describe(&other)),
+                        sentence!["expected an option name, found ", Found(&other)],
                     ))
                 }
             }
@@ -672,12 +697,12 @@ impl<'a> Parser<'a> {
                 let n = self.bump()?;
                 match n.tok {
                     Tok::Int(magnitude) => OptionValue::Int(-i128::from(magnitude)),
-                    Tok::Ident(word) => OptionValue::Ident(format!("-{word}")),
-                    Tok::Float => OptionValue::Float(format!("-{}", self.text_of(&n))),
+                    Tok::Ident(word) => OptionValue::Ident(sentence!["-", word]),
+                    Tok::Float => OptionValue::Float(sentence!["-", self.text_of(&n)]),
                     other => {
                         return Err(SyntaxError::new(
                             n.pos,
-                            format!("expected a number after `-`, found {}", describe(&other)),
+                            sentence!["expected a number after `-`, found ", Found(&other)],
                         ))
                     }
                 }
@@ -699,7 +724,7 @@ impl<'a> Parser<'a> {
             other => {
                 return Err(SyntaxError::new(
                     v.pos,
-                    format!("expected an option value, found {}", describe(&other)),
+                    sentence!["expected an option value, found ", Found(&other)],
                 ))
             }
         };
@@ -718,10 +743,7 @@ impl<'a> Parser<'a> {
         if open.tok != Tok::Sym('{') {
             return Err(SyntaxError::new(
                 open.pos,
-                format!(
-                    "expected `{{` to open {what}, found {}",
-                    describe(&open.tok)
-                ),
+                sentence!["expected `{` to open ", what, ", found ", Found(&open.tok)],
             ));
         }
         let mut depth = 1usize;
@@ -731,7 +753,7 @@ impl<'a> Parser<'a> {
                 Tok::Eof => {
                     return Err(SyntaxError::new(
                         t.pos,
-                        format!("end of file inside {what} (missing `}}`)"),
+                        sentence!["end of file inside ", what, " (missing `}`)"],
                     ))
                 }
                 Tok::Sym('{') => depth += 1,
@@ -760,10 +782,7 @@ impl<'a> Parser<'a> {
                 other => {
                     return Err(SyntaxError::new(
                         t.pos,
-                        format!(
-                            "expected `,` or `]` in the options, found {}",
-                            describe(&other)
-                        ),
+                        sentence!["expected `,` or `]` in the options, found ", Found(&other)],
                     ))
                 }
             }
@@ -829,10 +848,7 @@ impl<'a> Parser<'a> {
                     let Tok::Int(magnitude) = n.tok else {
                         return Err(SyntaxError::new(
                             n.pos,
-                            format!(
-                                "expected the enum value's number, found {}",
-                                describe(&n.tok)
-                            ),
+                            sentence!["expected the enum value's number, found ", Found(&n.tok)],
                         ));
                     };
                     if self.is_sym('[') {
@@ -849,7 +865,7 @@ impl<'a> Parser<'a> {
                 other => {
                     return Err(SyntaxError::new(
                         t.pos,
-                        format!("expected an enum value, found {}", describe(&other)),
+                        sentence!["expected an enum value, found ", Found(&other)],
                     ))
                 }
             }
@@ -863,7 +879,11 @@ impl<'a> Parser<'a> {
         if depth >= MAX_MESSAGE_NESTING {
             return Err(SyntaxError::new(
                 keyword.pos,
-                format!("messages are nested more than {MAX_MESSAGE_NESTING} levels deep"),
+                sentence![
+                    "messages are nested more than ",
+                    MAX_MESSAGE_NESTING,
+                    " levels deep"
+                ],
             ));
         }
         let name = self.expect_ident("a message name")?;
@@ -1023,11 +1043,11 @@ impl<'a> Parser<'a> {
             other => {
                 return Err(SyntaxError::new(
                     t.pos,
-                    format!(
+                    sentence![
                         "expected a field number range or a quoted field name after `reserved`, \
-                         found {}",
-                        describe(&other)
-                    ),
+                         found ",
+                        Found(&other)
+                    ],
                 ))
             }
         }
@@ -1043,7 +1063,7 @@ impl<'a> Parser<'a> {
             let Tok::Int(first) = a.tok else {
                 return Err(SyntaxError::new(
                     a.pos,
-                    format!("expected a field number, found {}", describe(&a.tok)),
+                    sentence!["expected a field number, found ", Found(&a.tok)],
                 ));
             };
             let mut last = first;
@@ -1056,10 +1076,10 @@ impl<'a> Parser<'a> {
                     other => {
                         return Err(SyntaxError::new(
                             b.pos,
-                            format!(
-                                "expected a field number or `max` after `to`, found {}",
-                                describe(&other)
-                            ),
+                            sentence![
+                                "expected a field number or `max` after `to`, found ",
+                                Found(&other)
+                            ],
                         ))
                     }
                 };
@@ -1189,7 +1209,7 @@ impl<'a> Parser<'a> {
         let Tok::Int(number) = n.tok else {
             return Err(SyntaxError::new(
                 n.pos,
-                format!("expected the field number, found {}", describe(&n.tok)),
+                sentence!["expected the field number, found ", Found(&n.tok)],
             ));
         };
         Ok((number, n.pos))
@@ -1234,16 +1254,20 @@ impl<'a> Parser<'a> {
         if open.tok != Tok::Sym('{') {
             return Err(SyntaxError::new(
                 open.pos,
-                format!(
-                    "missing group body: expected `{{` after the group's number, found {}",
-                    describe(&open.tok)
-                ),
+                sentence![
+                    "missing group body: expected `{` after the group's number, found ",
+                    Found(&open.tok)
+                ],
             ));
         }
         if body_depth >= MAX_MESSAGE_NESTING {
             return Err(SyntaxError::new(
                 keyword.pos,
-                format!("messages are nested more than {MAX_MESSAGE_NESTING} levels deep"),
+                sentence![
+                    "messages are nested more than ",
+                    MAX_MESSAGE_NESTING,
+                    " levels deep"
+                ],
             ));
         }
         let body = self.message_body(name.clone(), body_depth)?;
@@ -1286,10 +1310,11 @@ impl<'a> Parser<'a> {
         if ScalarKind::from_keyword(&extendee.text).is_some() {
             return Err(SyntaxError::new(
                 extendee.pos,
-                format!(
-                    "expected a message type to extend, found the scalar type `{}`",
-                    extendee.text
-                ),
+                sentence![
+                    "expected a message type to extend, found the scalar type `",
+                    extendee.text,
+                    "`"
+                ],
             ));
         }
         self.expect_sym('{', "to open the extend block")?;
@@ -1357,10 +1382,11 @@ impl<'a> Parser<'a> {
         let key_text = self.raw_type("the map's key type")?;
         let key = ScalarKind::from_keyword(&key_text.text).filter(|k| k.may_key_a_map());
         let key_error = key.is_none().then(|| {
-            format!(
-                "`{}` cannot be a map key: a key must be an integral type or `string`",
-                key_text.text
-            )
+            sentence![
+                "`",
+                key_text.text,
+                "` cannot be a map key: a key must be an integral type or `string`"
+            ]
         });
         self.expect_sym(',', "between the map's key and value types")?;
         let value = match self.type_name("the map's value type")? {
@@ -1386,6 +1412,7 @@ impl<'a> Parser<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::format;
 
     fn parse(src: &str) -> FileAst {
         parse_file(src).unwrap_or_else(|e| panic!("{src}\n=> {e:?}"))
