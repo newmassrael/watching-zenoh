@@ -110,6 +110,19 @@
     },
     {
       "workflow": ".github/workflows/platform.yml",
+      "job": "capi-coop",
+      "step": "the zenoh-c library's shared memory on the cooperative engine (observed)",
+      "kind": "continue-on-error",
+      "why_soft": "the zenoh-c library's unit tests with its shared-memory arm on the cooperative engine (os-host, peer and zenoh-c-shared-memory) on the Windows row alone, where its segment is a named file mapping; the arm had never been built or run on a hosted Windows runner on this engine when it was declared",
+      "gate_when": "two consecutive green main runs on the Windows row, each with its verdict line reading PASS with both counts above 0; then the arm moves beside the tokio engine's in the capi job's gated step",
+      "promote_after_green": 2,
+      "allowed_consecutive_red": 1,
+      "declared": "2026-12-07",
+      "expires": "2027-02-05",
+      "note": "added on 2026-12-07 with no main run read yet (docs/design/tokio-engine-exit.md, 5.2 and A7)"
+    },
+    {
+      "workflow": ".github/workflows/platform.yml",
       "job": "pico-upstream-windows",
       "step": "zenoh-pico's own programs on the release DLL (observed)",
       "kind": "continue-on-error",

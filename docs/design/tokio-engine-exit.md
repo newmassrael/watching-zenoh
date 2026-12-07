@@ -1138,7 +1138,13 @@ The steps the exit waits on:
   pico's cells are measured on Windows today (`deploy/pico_perf_ceiling_windows.json`,
   `deploy/pico_perf_ceiling_windows_x86.json`).
 - **zenoh-c's shared-memory arm is built and tested on Windows** (`platform.yml:792-809`). T4's shared
-  memory must map on Windows before T6.
+  memory must map on Windows before T6. The cooperative engine's arm runs on the Windows row of
+  `capi-coop` (`the zenoh-c library's shared memory on the cooperative engine (observed)`): the
+  library's unit tests with `os-host`, `peer` and `zenoh-c-shared-memory`, a pass only when its
+  shared-memory tests ran. It is observed until two main runs read it green (`deploy/soft_jobs.json`),
+  then joins the tokio engine's arm in the gated `capi` step. The library of that feature set
+  type-checks for `x86_64-pc-windows-msvc` on Linux; its tests had not run on Windows when the step
+  was added.
 - **Links with no Windows form.** Unix sockets, vsock and unixpipe have none. Their zenoh-c features
   stay inert there, as the tokio engine's are.
 - **Form C over tokio is Unix-only** (2.5). Windows programs get form B.
