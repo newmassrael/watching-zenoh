@@ -6455,27 +6455,58 @@ def emit_image_cmake(decl: dict, image: str) -> str:
     return "\n".join(out) + "\n"
 
 
+def image_unstated_policy_value(pol: dict) -> str:
+    """The value an image's build runs `pol` at where its environment states none: the build
+    default, upstream's. An image opens its sessions from the build's defaults
+    (`SessionPolicy::defaults`, the `resolve_policy` of its crate) and stands in for no
+    original, so its domain keeps no original's own value (`unstated_policy_value`)."""
+    return pol["default"]
+
+
+def image_policy_env(decl: dict, image: str) -> list[tuple[dict, str]]:
+    """Each policy of `image` with each value its environment states when the image's Kconfig
+    selects that value (`policy_env_value` over `image_unstated_policy_value`), in the
+    declaration's order."""
+    return [(pol, value) for pol, _ in image_policy_rows(decl, image) for value in policy_values(pol)
+            if policy_env_value(pol, value, image_unstated_policy_value(pol)) is not None]
+
+
+def image_route_findings(decl: dict, image: str, told: list[tuple[dict, str]]) -> list[str]:
+    """Where a value the Kconfig of `image` selects for a policy it reads is not the value its
+    build runs, given `told`, the values its environment states (`image_policy_env`): a value
+    the environment does not state runs at `image_unstated_policy_value`."""
+    stated = {(pol["id"], value) for pol, value in told}
+    out: list[str] = []
+    for pol, _ in image_policy_rows(decl, image):
+        for value in policy_values(pol):
+            built = value if (pol["id"], value) in stated else image_unstated_policy_value(pol)
+            if built != value:
+                out.append(f"image {image}: policy {pol['id']} is {value} in its configuration and "
+                           f"{built} in the build its environment gives")
+    return out
+
+
 def policy_env_cmake(decl: dict, image: str) -> list[str]:
-    """`wz_axes_policy_env`: the `WZ_POLICY_<NAME>=<value>` of every policy of `image` whose
-    Kconfig value is not upstream's, for the image's CMake to hand to `wz_zephyr_rust_app` as
-    cargo environment, where `SessionPolicy` reads it. A value that is upstream's states nothing,
-    as `resolved_policy_env` leaves it out, so an image that sets no policy builds as it did.
-    A symbol the build's Kconfig does not have (its `depends on` does not hold) is not set in
+    """`wz_axes_policy_env`: the `WZ_POLICY_<NAME>=<value>` of every value of a policy of `image`
+    its environment states (`image_policy_env`), for the image's CMake to hand to
+    `wz_zephyr_rust_app` as cargo environment, where `SessionPolicy` reads it. Upstream's value
+    of a build that runs it unstated states nothing, so an image that sets no policy builds as it
+    did. A symbol the build's Kconfig does not have (its `depends on` does not hold) is not set in
     CMake, so its condition is false."""
-    rows = image_policy_rows(decl, image)
-    if not rows:
+    if not image_policy_rows(decl, image):
         return []
     out = ["", 'set(wz_axes_policy_env "")']
-    for pol, _ in rows:
-        if pol["kind"] == "bool":
-            out += [f"if(CONFIG_{pol['kconfig']})",
-                    f"  list(APPEND wz_axes_policy_env {pol['kconfig']}=on)", "endif()"]
-            continue
-        for value in pol["choices"]:
-            if value != pol["default"]:
-                symbol = f"{pol['kconfig']}_{snake(value).upper()}"
-                out += [f"if(CONFIG_{symbol})",
-                        f"  list(APPEND wz_axes_policy_env {pol['kconfig']}={value})", "endif()"]
+    for pol, value in image_policy_env(decl, image):
+        if pol["kind"] == "choice":
+            symbol = f"{pol['kconfig']}_{snake(value).upper()}"
+        elif value == "on":
+            symbol = pol["kconfig"]
+        else:
+            # A bool's default is `off`, which an image runs unstated: Zephyr's CMake leaves a
+            # bool that is off unset, as it leaves one its `depends on` hides.
+            raise ValueError(f"policy {pol['id']}: an image's CMake cannot state its {value}")
+        out += [f"if(CONFIG_{symbol})",
+                f"  list(APPEND wz_axes_policy_env {pol['kconfig']}={value})", "endif()"]
     return out
 
 
@@ -7130,11 +7161,21 @@ def resolved_policy_domain(kconf, pol: dict) -> list[str]:
             if kconf.syms[policy_allows_symbol(pol, value)].tri_value == 2]
 
 
+def policy_env_value(pol: dict, value: str, unstated: str) -> str | None:
+    """What the environment of a build states of `pol` for a configuration that gives it `value`,
+    where the build runs it at `unstated` when its environment states none: nothing where both
+    are upstream's (the policy's `default`), so a configuration that sets no policy builds as it
+    did, and the value itself otherwise, also where it is upstream's, so the build runs the
+    configuration's value whatever it would run unstated. The one rule of every route from a
+    configuration to a build's environment (`resolved_policy_env`, `policy_env_cmake`)."""
+    return None if value == pol["default"] == unstated else value
+
+
 def resolved_policy_env(decl: dict, kconf, abi: str, features: list[str]) -> list[str]:
     """`WZ_POLICY_<NAME>=<value>` for every policy the configuration sets off upstream's or off the
     value the build of `abi` with `features` runs it at where its environment states none
     (`unstated_policy_value`: its original's own value, which a carried policy keeps where the
-    build has the capability), each followed by `WZ_POLICY_<NAME>_ALLOWS_<VALUE>=off` for every
+    build has the capability; `policy_env_value`), each followed by `WZ_POLICY_<NAME>_ALLOWS_<VALUE>=off` for every
     value the configuration leaves out of its domain and `=on` for every other value a fragment
     assigns its allowance, so a configuration that narrows nothing states no allowance. The value
     reaches the build whenever the build would run another one unstated, so the library states
@@ -7164,7 +7205,8 @@ def resolved_policy_env(decl: dict, kconf, abi: str, features: list[str]) -> lis
             unstated = unstated_policy_value(pol, abi, features, allows)
         except ValueError as exc:
             raise PresetError(str(exc)) from exc
-        env = {} if value == pol["default"] == unstated else {pol["kconfig"]: value}
+        stated = policy_env_value(pol, value, unstated)
+        env = {} if stated is None else {pol["kconfig"]: stated}
         env.update(allows)
         try:
             policy_domain(pol, env)
@@ -7740,6 +7782,7 @@ def cmd_check() -> int:
                         "policy: remove it")
     findings += check_policy_reads(CRATES_ROOT)
     for image in decl["images"]:
+        findings += image_route_findings(decl, image, image_policy_env(decl, image))
         kconfig = ROOT / decl["image_dirs"][image] / "Kconfig"
         if kconfig.is_file():
             findings += check_image_sources(image, kconfig.read_text(encoding="utf-8"),
@@ -11217,6 +11260,20 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
            and "if(CONFIG_WZ_POLICY_WIRE_MODE_ON)\n  list(APPEND wz_axes_policy_env WZ_POLICY_WIRE_MODE=on)\n" in icmake
            and "if(CONFIG_WZ_POLICY_WIRE_MODE_OFF)\n  list(APPEND wz_axes_policy_env WZ_POLICY_WIRE_MODE=off)\n" in icmake
            and "CONFIG_WZ_POLICY_WIRE_MODE_OS_DEFAULT" not in icmake)
+    expect("an image's build runs every value its Kconfig selects of a policy it reads",
+           image_route_findings(ipdecl, "img", image_policy_env(ipdecl, "img")) == [])
+    expect("an image whose environment leaves out a value its Kconfig selects is found",
+           image_route_findings(ipdecl, "img", [(pol, value) for pol, value in image_policy_env(ipdecl, "img")
+                                                if pol["id"] != "eager-flush"])
+           == ["image img: policy eager-flush is on in its configuration and off in the build its "
+               "environment gives"])
+    expect("an image's environment follows the rule of a configuration's: upstream's value that "
+           "the build runs unstated states nothing, every other value is stated",
+           policy_env_value({"default": "off"}, "off", "off") is None
+           and policy_env_value({"default": "off"}, "on", "off") == "on"
+           and policy_env_value({"default": "off"}, "off", "on") == "off"
+           and [(pol["id"], value) for pol, value in image_policy_env(ipdecl, "img")]
+           == [("wire-mode", "on"), ("wire-mode", "off"), ("eager-flush", "on")])
     expect("an image that reads no policy has no policy environment and no policy Kconfig",
            "wz_axes_policy_env" not in emit_image_cmake(gdecl, "img")
            and "image-policies:img" not in generated_files(gdecl))
