@@ -332,6 +332,13 @@ whose two looks came within a short turn, and took its faces: the two faces of a
 lay on one owner, each side's waits counted twice. The owners are built only for a host's target
 (POSIX or Windows), whose stacks are the ones that make readiness sets.
 
+*A marked wait.* A callback that knows it is about to wait for what another face brings marks its
+owner blocked (`CoopEngine::blocking_in_callback`, a guard held for the wait): the owner's other
+faces are taken at once, with no time for the clock to judge, and the blocked owner is not counted
+in the width, so a pool one owner wide still makes the owner the wait needs. Upstream's callback
+calls `tokio::task::block_in_place` for the same wait, which hands the worker's other tasks to a
+thread of their own.
+
 **Expected.** For one session nothing of 4.5 changes: the pool's width is the team's. As many
 callbacks at once as the tokio arm where the faces are as many as the CPUs, with less overhead
 each: the 1 us cell wins (4.5). Beside it, the tokio arm pays allocations the cooperative arm does
