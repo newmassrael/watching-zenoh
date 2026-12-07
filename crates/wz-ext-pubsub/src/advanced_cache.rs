@@ -308,6 +308,7 @@ impl Default for CacheConfig {
 #[cfg(any(test, feature = "cache-heap"))]
 const HEAP_POISONED: &str = "advanced cache heap mutex poisoned";
 
+mod chunks;
 mod lent;
 pub(crate) mod ring;
 
