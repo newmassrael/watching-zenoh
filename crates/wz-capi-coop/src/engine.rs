@@ -6189,6 +6189,11 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// Whether a reader sits in the session's reader's seat, and how many wait for it
     /// ([`seat::SeatMark`]): the seat's one mark, under the session's lock.
     seat: seat::SeatMark,
+    /// The wake of the thread that writes what the session's senders leave in the windows they
+    /// pace (`CoopEngine::pace_batches`), given to each link as it comes up: `None` while no such
+    /// thread runs, or where the session's queue does not batch.
+    #[cfg(feature = "lease-beside-read")]
+    paced_wake: Option<alloc::sync::Arc<dyn Fn() + Send + Sync>>,
     /// The session's own due as the last hold that read it left it, with what it was read off
     /// (`Core::left_dues`): a hold that changed none of that leaves the same due unread again.
     #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -12298,6 +12303,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).engine.aggregation).write(aggregation::Aggregation::default());
             addr_of_mut!((*at).engine.released).write(false);
             addr_of_mut!((*at).engine.seat).write(seat::SeatMark::new());
+            #[cfg(feature = "lease-beside-read")]
+            addr_of_mut!((*at).engine.paced_wake).write(None);
             #[cfg(all(feature = "resource-snapshot", feature = "group"))]
             addr_of_mut!((*at).engine.retired_groups)
                 .write(wz_session_core::resource_snapshot::BuildReceiveLedger::new());
@@ -12441,6 +12448,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         #[cfg(feature = "listen")]
                             besides: _,
                         seat: _,
+                        #[cfg(feature = "lease-beside-read")]
+                            paced_wake: _,
                         #[cfg(test)]
                             services: _,
                         #[cfg(test)]

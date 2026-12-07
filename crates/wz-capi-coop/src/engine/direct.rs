@@ -4990,6 +4990,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             if self.engine.batching.load(Ordering::SeqCst) {
                 super::batch_link(&*records.actions, BatchStep::Start);
             }
+            // The window the session's senders pace is the link's from its first send, its replay
+            // among them (`CoopEngine::pace_batches`).
+            #[cfg(feature = "lease-beside-read")]
+            if let Some(wake) = &self.half.paced_wake {
+                records
+                    .actions
+                    .pace_link_window(alloc::sync::Arc::clone(wake));
+            }
             self.half
                 .bring_up_with(state, at, now_us, records.up_facts());
         }
