@@ -10837,7 +10837,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let named = wire.actions.set_chain_sender(sender);
             let (refused, stopped) = if refused_by_test {
                 (None, 0)
-            } else if self.passes_over(at, pass.again) {
+            } else if self.passes_over(at, pass.again, || wire.actions.keeps_chain_for(sender)) {
                 (None, leg.entries)
             } else {
                 write_entries(slot.plan(), leg.entries, &wire.actions, noted)
@@ -11652,12 +11652,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.until_room(
             0,
             |spent, again, no_room| {
-                // The face another send's wait for its room stands ahead of this one on is one with
-                // no room (`Self::passes_over`).
-                if self.passes_over(0, again) {
-                    no_room.insert(0);
-                    return Ok(0);
-                }
                 // SAFETY: as in `Self::hold_dial`: `leg` reaches the send part only as `LinkTx`.
                 let mut send = unsafe { face.site.hold_send() };
                 let Some(send) = send.as_mut() else {
@@ -11666,7 +11660,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 let tx = FaceTx {
                     wire: send.tx().and_then(|tx| tx.wire()),
                 };
-                let Some(alone) = tx.alone_wire() else {
+                // The face another send's wait for its room stands ahead of this one on is one with
+                // no room (`Self::passes_over`), unless its link keeps this send's chain.
+                let alone = tx.alone_wire();
+                if self.passes_over(0, again, || {
+                    alone.is_some_and(|alone| alone.actions.keeps_chain_for(sender))
+                }) {
+                    no_room.insert(0);
+                    return Ok(0);
+                }
+                let Some(alone) = alone else {
                     return leg(tx);
                 };
                 // The way is named under the face's place, which every send on the link takes,
