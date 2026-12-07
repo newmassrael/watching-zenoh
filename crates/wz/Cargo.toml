@@ -929,8 +929,8 @@ time-timestamp-source = []
 # SSOT once the feature is on) are wired such cascades.
 transport-batching = ["wz-runtime-tokio?/transport-batching", "wz-runtime-coop?/transport-batching"]
 # transport-compression — lz4 per-batch wrap (zenoh batch.rs); weak-forwards
-# the runtime-tokio gate. AP-only. session-extcompression adds the 0x6 handshake.
-transport-compression = ["wz-runtime-tokio?/transport-compression"]
+# each runtime's gate. session-extcompression adds the 0x6 handshake.
+transport-compression = ["wz-runtime-tokio?/transport-compression", "wz-runtime-coop?/transport-compression"]
 # R311mg — transport-fragmentation additionally weak-forwards to
 # wz-session-lwip: R311mf landed the MCU multicast Fragment RX/TX in the
 # wz-session-lwip crate's OWN transport-fragmentation feature, so without
@@ -997,9 +997,9 @@ transport-link-vsock = ["transport-link-tcp", "wz-runtime-tokio?/transport-link-
 # TCP StreamEnvelope), so it composes like udp, not tls. `locator-ws` selects this.
 transport-link-ws = ["wz-runtime-tokio?/transport-link-ws"]
 # transport-lowlatency — runtime-negotiated lean transport (zenoh
-# zextunit!(0x5,false)); weak-forwards the runtime-tokio lowlatency gate. AP-only
-# (no lwip forward). The functional alternative to transport-fragmentation.
-transport-lowlatency = ["wz-runtime-tokio?/transport-lowlatency"]
+# zextunit!(0x5,false)); weak-forwards each runtime's lowlatency gate (no lwip
+# forward). The functional alternative to transport-fragmentation.
+transport-lowlatency = ["wz-runtime-tokio?/transport-lowlatency", "wz-runtime-coop?/transport-lowlatency"]
 
 # transport-qos (R311y215, extqos) — per-priority SN conduits + is_qos Init
 # negotiation + Frame ext_qos wire. Opt-in (not in any preset yet); the
@@ -1031,9 +1031,9 @@ transport-qos = [
 # feature set for the MCU multicast footprint bin (Q.5).
 transport-multicast = ["wz-runtime-tokio?/transport-multicast", "wz-session-lwip?/transport-multicast"]
 # transport-shm — scoped same-host shared-memory data path (memmap2 over
-# /dev/shm); weak-forwards the runtime-tokio gate. AP-only (no lwip forward --
-# pico has no SHM). session-extshm (R3b) adds the Z_EXT_SHM 0x2 handshake.
-transport-shm = ["wz-runtime-tokio?/transport-shm"]
+# /dev/shm); weak-forwards each runtime's gate, both on a host with `std` (no lwip
+# forward -- pico has no SHM). session-extshm (R3b) adds the Z_EXT_SHM 0x2 handshake.
+transport-shm = ["wz-runtime-tokio?/transport-shm", "wz-runtime-coop?/transport-shm"]
 transport-unicast = ["wz-runtime-tokio?/transport-unicast"]
 
 # ============================================================
@@ -1353,7 +1353,7 @@ api-compat-pico = [
 # the published facade (foundation slice; establishment wiring is IMPL-2).
 transport-link-quic-datagram = ["transport-link-quic", "wz-runtime-tokio?/transport-link-quic-datagram"]
 transport-link-unixpipe = ["transport-link-tcp", "wz-runtime-tokio?/transport-link-unixpipe"]
-transport-multilink = ["wz-runtime-tokio?/transport-multilink"]
+transport-multilink = ["wz-runtime-tokio?/transport-multilink", "wz-runtime-coop?/transport-multilink"]
 transport-stats = ["wz-runtime-tokio?/transport-stats"]
 # The node's resource snapshot (the sampled snapshot of the observation plane): the hosted
 # platform's source, the task that takes a snapshot on the period, and each face's message counter;

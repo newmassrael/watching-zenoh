@@ -534,11 +534,21 @@ AGGREGATE_TAGS = ("DW_TAG_structure_type", "DW_TAG_union_type")
 
 
 FORM_RE = re.compile(r"^\(\w+\)\s*")
+# A DW_FORM_udata constant readelf printed with a sign: binutils 2.38, the hosted runner's, prints
+# every udata as signed (binutils/dwarf.c @ `printf ("%c%s", delimiter, dwarf_vmatoa ("d", uvalue));`)
+# where 2.42 prints it unsigned (same file @ `printf ("%c%" PRIu64, delimiter, uvalue);`).
+SIGNED_UDATA_RE = re.compile(r"^\(udata\)\s*(-\d+)$")
 
 
 def attr_value(raw: str) -> str:
     """An attribute's value as readelf prints it, without its form ('(ref4) <0x33>, int' is
-    '<0x33>, int') and without the place of a string ('(offset: 0x12): name' is 'name')."""
+    '<0x33>, int') and without the place of a string ('(offset: 0x12): name' is 'name'). A udata
+    constant is unsigned whichever readelf printed it: one printed with a sign is the 64-bit value
+    it was read as ('(udata) -1' is '18446744073709551615'), so an enumerator of UINT64_MAX reads
+    the same on every binutils."""
+    signed = SIGNED_UDATA_RE.match(raw.strip())
+    if signed:
+        return str(int(signed.group(1)) + (1 << 64))
     raw = FORM_RE.sub("", raw.strip())
     if raw.startswith("(") and "): " in raw:
         return raw.split("): ", 1)[1].strip()
@@ -1811,6 +1821,7 @@ typedef struct z_named_t { int32_t a; } z_named_t;
 int z_named_take(z_named_t in);
 typedef struct z_array_t { uint8_t id[16]; uint8_t grid[2][3]; } z_array_t;
 int z_array_take(z_array_t in);
+#define ZEXT_ALL_ONES UINT64_MAX
 """
 # Declarations a shipped header makes whose first token a macro of another file writes: stdbool.h's
 # bool, and a shipped macro that pastes the declared name. Through SELFTEST_OUTSIDE, outside.h in
@@ -2022,6 +2033,10 @@ def cmd_selftest() -> int:
                       "#endif"])
     expect("a declaration's guards are read without the include guard, an #else as its #if false",
            enclosing_conditions(nested, 6) == ["!(defined(A) && A == 1)"])
+    expect("a udata constant reads unsigned whether readelf printed it signed (2.38) or not (2.42)",
+           attr_value("(udata) -1") == attr_value("(udata) 18446744073709551615")
+           == "18446744073709551615"
+           and attr_value("(sdata) -1") == "-1" and attr_value("(udata) 7") == "7")
     expect("a header in a directory under a shipped include directory is shipped, a sibling tree not",
            in_shipped("/w/include/zext/errors.h", ["/w/include"])
            and not in_shipped("/w/include2/zext.h", ["/w/include"]))
@@ -2075,6 +2090,8 @@ def cmd_selftest() -> int:
     expect("an array member is spelled with its length in each dimension",
            spelled["types"].get("struct <z_array_t>")
            == "struct <z_array_t> size=22 {id@0:uint8_t[16]; grid@16:uint8_t[2][3]}")
+    expect("a macro of UINT64_MAX is read as its unsigned value",
+           spelled["macros"].get("ZEXT_ALL_ONES") == "= 18446744073709551615")
     expect("an anonymous struct passed by value is held under its typedef's key",
            "struct <z_anon_t>" in spelled["types"]
            and spelled["types"].get("z_anon_t") == "typedef z_anon_t = struct <z_anon_t>")

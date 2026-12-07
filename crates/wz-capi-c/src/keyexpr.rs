@@ -117,7 +117,7 @@ impl DeclaredKeyexpr {
         feature = "query",
         all(
             feature = "advanced",
-            feature = "router-node",
+            wz_tokio_node,
             not(feature = "zenoh-c-no-unstable-api")
         )
     ))]
@@ -1082,13 +1082,10 @@ fn declared_on(
     literal: String,
 ) -> Result<KeyexprState, ZResult> {
     // A build without `router-node` holds the registry alone, and the match has the one arm.
-    #[cfg_attr(
-        not(feature = "router-node"),
-        allow(clippy::infallible_destructuring_match)
-    )]
+    #[cfg_attr(not(wz_tokio_node), allow(clippy::infallible_destructuring_match))]
     let state = match held {
         crate::session::SessionHandle::Registry(state) => state,
-        #[cfg(feature = "router-node")]
+        #[cfg(wz_tokio_node)]
         crate::session::SessionHandle::Node(_) => return Ok(KeyexprState::new(literal)),
     };
     let mapping = state
@@ -1161,13 +1158,10 @@ fn undeclared_on(
 ) -> ZResult {
     let mapping = state.and_then(|state| state.mapping);
     // A build without `router-node` holds the registry alone, and the match has the one arm.
-    #[cfg_attr(
-        not(feature = "router-node"),
-        allow(clippy::infallible_destructuring_match)
-    )]
+    #[cfg_attr(not(wz_tokio_node), allow(clippy::infallible_destructuring_match))]
     let state = match held {
         crate::session::SessionHandle::Registry(state) => state,
-        #[cfg(feature = "router-node")]
+        #[cfg(wz_tokio_node)]
         crate::session::SessionHandle::Node(_) => return Z_OK,
     };
     if let Some(mapping) = mapping {

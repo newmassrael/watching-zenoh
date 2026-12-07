@@ -10,7 +10,7 @@
 //! the host's sockets and clock, and its read task starts with the open, as zenoh-c's runtime
 //! drives a session from its open.
 
-use wz_capi_coop::arena::ArenaRefused;
+use wz_capi_coop::arena::{ArenaRefused, HostPages};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::{ComposedLinks, CoopDrive, CoopEngine, LeaseBesideRead, LeaseTask, OpenError};
 use wz_open_plan::open_plan::{OpenPlan, OpenRefusal};
@@ -33,6 +33,13 @@ use crate::abi::{z_moved_config_t, z_owned_session_t, Handle};
 use crate::config::ConfigState;
 use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_OK};
 
+// The host this build runs on: one name for the two hosts' modules, which the lint of module
+// names holds apart even where their `cfg`s are disjoint.
+#[cfg(not(windows))]
+use posix_host as host;
+#[cfg(windows)]
+use windows_host as host;
+
 /// What the host gives the engine: its sockets as the session's links, the clock that times them
 /// and the random source a zid is minted from. `tcp/` links, `udp/` ones to dial where the build
 /// dials them (`link-udp`), `tls/` and `ws/` ones over the same streams where the build has them,
@@ -41,7 +48,7 @@ use crate::result::{ZResult, Z_EINVAL, Z_ENETWORK, Z_OK};
 /// and on Linux `vsock/` ones (`transport_vsock`): the doors that would carry another link are the
 /// tokio engine's until they move onto the port.
 #[cfg(not(windows))]
-mod host {
+mod posix_host {
     /// The host's sockets as the engine makes its links of them: without its datagram links in a
     /// build that dials no `udp/`, which refuses such an endpoint by its scheme.
     #[cfg(feature = "link-udp")]
@@ -177,9 +184,10 @@ mod host {
     }
 }
 
-/// [`host`] on Windows: Winsock's sockets, the performance counter and the system's generator.
+/// The host's half on Windows, as `posix_host` is on a POSIX host: Winsock's sockets, the
+/// performance counter and the system's generator.
 #[cfg(windows)]
-mod host {
+mod windows_host {
     /// See the POSIX host's.
     #[cfg(feature = "link-udp")]
     type Made = wz_runtime_posix::windows::links::WindowsLinks;
@@ -276,8 +284,29 @@ mod host {
 }
 
 /// This engine, as a plan is read for it.
-#[cfg(feature = "config-verdict")]
-pub(super) type Build = CoopBuild;
+pub(crate) type Build = CoopBuild;
+
+/// What this ABI's session applies itself of the keys only a session applies, for
+/// [`wz_open_plan::open_plan::session_key_state`]: the QoS `qos/publication` gives its
+/// publications, always ([`SessionHandle`]'s `defaults`); shared memory on the shared-memory arm,
+/// where its open makes the subsystem when asked; and, where it also holds the session's provider
+/// (that arm with the unstable API), the copy of a large put, query value and reply
+/// (`crate::shm::Promotion`), so that the list of messages a copy is made for is acted on whole
+/// there. The doors that copy are the ones the tokio engine's session copies through, so the two
+/// engines reach the same keys.
+pub(crate) const SESSION_REACH: wz_open_plan::open_plan::SessionReach =
+    wz_open_plan::open_plan::SessionReach {
+        publication_qos: true,
+        shared_memory: cfg!(feature = "zenoh-c-shared-memory"),
+        promotion: if cfg!(all(
+            feature = "zenoh-c-shared-memory",
+            not(feature = "zenoh-c-no-unstable-api")
+        )) {
+            wz_open_plan::session_defaults::PromotedMessages::ALL
+        } else {
+            wz_open_plan::session_defaults::PromotedMessages::NONE
+        },
+    };
 
 /// The link schemes a session of this build opens a link of: those the host's links carry, as
 /// their stack states it (`IpLinks::carries`), and `ws`, `quic`, `serial` and `unixpipe` where the stacks
@@ -855,6 +884,9 @@ enum NotOpened {
     ShmClients,
     /// The thread that sends the session's keep-alives beside its read did not start.
     LeaseTask,
+    /// The session did not take the aggregates of the document's `aggregation/*`: it closed
+    /// before the program could declare on it.
+    Aggregation,
     /// The session refused the admin space's queryable.
     #[cfg(feature = "queryable")]
     AdminSpace,
@@ -873,8 +905,13 @@ impl NotOpened {
                 refusal_code(*refusal)
             }
             // A capability the document asks of the links and this build does not carry is a
-            // setting the open cannot honour, refused before anything is dialled.
-            Self::Planned(PlanNotOpened::Arena(_) | PlanNotOpened::NotInBuild(_)) => Z_EINVAL,
+            // setting the open cannot honour, refused before anything is dialled, as is one the
+            // node asks of the router that it does not carry yet, as the tokio node refuses it.
+            Self::Planned(
+                PlanNotOpened::Arena(_)
+                | PlanNotOpened::NotInBuild(_)
+                | PlanNotOpened::NotOnNode(_),
+            ) => Z_EINVAL,
             Self::Engine(
                 OpenError::NoEndpoint
                 | OpenError::Listen(_)
@@ -887,7 +924,8 @@ impl NotOpened {
                 | OpenError::HeapRefused,
             )
             | Self::ReadTask
-            | Self::LeaseTask => Z_ENETWORK,
+            | Self::LeaseTask
+            | Self::Aggregation => Z_ENETWORK,
             // A session with no room for the admin space's queryable is one the host did not
             // give what it runs on.
             #[cfg(feature = "queryable")]
@@ -1402,10 +1440,28 @@ fn open_planned(
             .map_err(|_| NotOpened::Read(OpenRefusal::TlsMaterial))?,
     )
     .waited_by_owner();
-    let engine =
-        CoopEngine::open_with_key_ids(links, clock, host::entropy(), config, policy, key_ids)
-            .map_err(NotOpened::Engine)?;
+    // The arena in the system's fresh pages: reserved whole here, its bounds and its address space,
+    // and resident only as the session writes it, so the tables a peer's bounds lay out for links
+    // and faces it never holds cost no memory (docs/design/coop-open-memory.md).
+    let engine = CoopEngine::open_in(
+        links,
+        clock,
+        host::entropy(),
+        config,
+        policy,
+        key_ids,
+        &HostPages,
+    )
+    .map_err(NotOpened::Engine)?;
     let drive = CoopEngine::into_drive(engine);
+    // The session declares its subscribers and publishers under the document's aggregates, as
+    // the tokio engine's session is handed them, before the program can declare anything.
+    if !drive
+        .engine_ref()
+        .set_declaration_aggregation(defaults.aggregation.clone())
+    {
+        return Err(NotOpened::Aggregation);
+    }
     // zenoh-c's runtime drives a session from its open: a session whose read task cannot start
     // is one that could not be established, and is closed as the drive drops.
     drive.start_read_task().map_err(|_| NotOpened::ReadTask)?;
