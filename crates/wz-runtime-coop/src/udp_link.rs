@@ -2253,6 +2253,10 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
 
     const RESOLVES: bool = S::RESOLVES;
 
+    // A socket of its own posts its receives as the platform's does; a share is lent what its
+    // port read, in the call (`recv_posted`).
+    const COMPLETES_INTO_BUFFER: bool = S::COMPLETES_INTO_BUFFER;
+
     // Both kinds lend over a socket that lends: the own socket its queue, a share what its port
     // sorted (`PortPeer`).
     const LENT_CAPACITY: Option<usize> = S::LENT_CAPACITY;
@@ -2330,6 +2334,21 @@ impl<S: DatagramSocket, N: CountKind, P: PortSource<N::Flag>> DatagramSocket
         match self {
             Self::Own(socket) => socket.try_recv(buf).map_err(PortPeerError::Socket),
             Self::Port(share) => share.try_recv(buf),
+        }
+    }
+
+    unsafe fn recv_posted(&self, buf: &mut [u8]) -> Result<Option<Received>, Self::Error> {
+        match self {
+            // SAFETY: the caller's contract for this socket is the platform socket's, passed on.
+            Self::Own(socket) => unsafe { socket.recv_posted(buf) }.map_err(PortPeerError::Socket),
+            Self::Port(share) => share.try_recv(buf),
+        }
+    }
+
+    fn posted_read(&self) -> PostedRead {
+        match self {
+            Self::Own(socket) => socket.posted_read(),
+            Self::Port(_) => PostedRead::None,
         }
     }
 
@@ -2470,6 +2489,57 @@ mod tests {
                 "round {round}: the same buffer"
             );
         }
+    }
+
+    /// A link's socket of its own posts its receives into the buffer as its platform socket does,
+    /// and a share of a port, which its port reads, is lent the datagram in the call and posts
+    /// nothing. CONTROL: the receive posted finds nothing before it completes. Turned red by a
+    /// link socket that reads its own socket in the call (`COMPLETES_INTO_BUFFER` left to the
+    /// provided `false`, or `recv_posted` left to the provided `try_recv`, which this platform
+    /// socket refuses), or a share that says a receive stands.
+    #[cfg(all(
+        feature = "udp-listen",
+        not(feature = "session-slot"),
+        feature = "posted-reads"
+    ))]
+    #[test]
+    fn a_link_socket_of_its_own_posts_as_its_platform_socket_and_a_share_does_not() {
+        assert!(<LinkSocket<PostingUdp> as DatagramSocket>::COMPLETES_INTO_BUFFER);
+        let own = LinkSocket::<PostingUdp>::Own(PostingUdp::default());
+        let LinkSocket::Own(platform) = &own else {
+            unreachable!("made as its own");
+        };
+        let mut buf = [0u8; 16];
+        // SAFETY: the same buffer at each call, untouched between them, outliving the socket.
+        assert_eq!(unsafe { own.recv_posted(&mut buf) }, Ok(None), "CONTROL");
+        assert_eq!(own.posted_read(), PostedRead::Pending);
+        platform
+            .inbound
+            .borrow_mut()
+            .push_back((b"own".to_vec(), PEER));
+        platform.complete();
+        assert_eq!(own.posted_read(), PostedRead::Done);
+        // SAFETY: as above.
+        assert_eq!(unsafe { own.recv_posted(&mut buf) }, Ok(Some((3, PEER))));
+        assert_eq!(&buf[..3], b"own");
+        assert_eq!(own.posted_read(), PostedRead::None);
+
+        let port = shared(
+            HeapPort::new(Loop::default(), HeapPorts::sized(1, 4, 64)).expect("the heap has room"),
+        );
+        queued(&port.socket, SYN);
+        let share = LinkSocket::Port(
+            UdpPort::take_fresh(&port)
+                .expect("the socket reads")
+                .expect("the share of the peer whose InitSyn came"),
+        );
+        let mut buf = [0u8; 64];
+        // SAFETY: a share posts nothing, so the buffer is free after the call.
+        assert_eq!(
+            unsafe { share.recv_posted(&mut buf) },
+            Ok(Some((SYN.len(), PEER)))
+        );
+        assert_eq!(share.posted_read(), PostedRead::None);
     }
 
     /// A port of the test's socket over a source the test lent.
