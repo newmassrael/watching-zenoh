@@ -5402,6 +5402,15 @@
 "wz-session-core:session_tables::tests:::08f80a50 transport-keepalive" = ""
 "wz-session-core:session_tables::tests:::08f80a50 tx-lend-only" = ""
 
+# A write filter's and a key listener's count of the session's own entities where the build
+# carries the session's own delivery to them (`carries-local-subscriber`,
+# `carries-local-queryable`, `session_tables::CountsOwn`): the default build carries neither and
+# runs these tests' other side. The aggregate's filter is here for its control.
+"wz-session-core:session_tables::tests:::2ca7426a" = "wz-session-core|hook|session_tables::tests::|"
+"wz-session-core:session_tables::tests:::2ca7426a carries-local-queryable" = ""
+"wz-session-core:session_tables::tests:::2ca7426a carries-local-subscriber" = ""
+"wz-session-core:session_tables::tests:::2ca7426a declaration-aggregation" = ""
+
 # The row an aggregate's subscribers stand on and the filter its publishers share
 # (`declaration-aggregation`), which no default build keeps.
 "wz-session-core:session_tables::tests::an_aggregate:ab253ff5" = "wz-session-core|hook|session_tables::tests::an_aggregate|"
