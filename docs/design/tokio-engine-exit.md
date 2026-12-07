@@ -292,6 +292,15 @@ transmit tasks run there (`start_turns` in `crates/wz-zenoh/src/api/session/coop
 stop or a close waits for the driver to end the run; one made from a callback of a turn waits for
 nothing. Windows keeps form B.
 
+The read team is driven too. `wz-zenoh` arms its read for the library's driver as a team
+(`arm_driven_team`): the faces the read establishes go to the process's owners as the read task's
+do, so the callbacks of two links run at once. On a POSIX host each owner is a task of the receive
+runtime (`drive_read_team`, `owner_turns`), turned on its readiness set's descriptor, and each face
+an owner of its own, as each link's receive task is upstream: the callbacks run on the runtime's
+workers (2 unless `ZENOH_RUNTIME` names them, whatever the host's CPUs), any two links' at once.
+On Windows the owners are the pool's threads, max(CPUs, 2) of them. A read armed for a program's own
+driver gives no face to the pool: the program's driver reads the whole session.
+
 The door for a driver of the program's own (`program-driver`, a wz-only door of `wz-zenoh`, off by
 default; it names the cooperative engine, so it turns `engine-coop` on) hands the same run to the
 program. `open(config).for_driver()` resolves to the session and its `SessionDriver`, the session
@@ -1102,11 +1111,47 @@ which another lane takes in parallel (`scripts/lib/doc_rows.py`).
 | 12 | the `tracing-instrument` spans of the runtime and its close | tokio-only | this lane | done: one carrier below both engines (`wz-platform/src/caller_span.rs`), which the facade's `tracing-instrument` turns on; the read task, the keep-alive thread, the autoconnect, the router's offloaded sends and a scout run in the span current where they are started, and the facade's close in its caller's, as upstream's spawns and close carry it (`commons/zenoh-task/src/lib.rs` @ `let future = tracing::Instrument::instrument(future, tracing::Span::current());`); `a_session_opened_in_a_span_calls_back_and_closes_in_it_exactly_when_the_feature_is_on` holds both engines to it |
 | 13 | the tests: `session.rs`'s tests module, four of `config.rs`, the scouting tests | built with `engine-tokio` alone | this lane | done: the legs `zenoh:api::session::tests:::393d45d5` (173 tests), `zenoh:api::config::tests:::393d45d5` (12) and `zenoh:api::scouting::tests:::393d45d5` (7) run them on the cooperative engine, built with no default features and with the group's `udp/` links, the key ids, `unstable` and `internal` |
 | 14 | `mode` = `"router"` | refused | R9 of `docs/design/t5-router-on-coop.md` | done: `engine-coop` turns on the engine's router (`wz-capi-coop/router`), a router opens as a node whose session is the router's local face, its open held for `scouting/delay`, and a peer or a client that keeps its south apart and fits a node opens as one; what a node's router does not carry (a multicast group) is refused by name, a router opens under every `key-wire-form` with the member's key ids or without them, and the role itself is refused only by a build that carries no node (`refuse_unrouted_router`); `a_router_routes_a_put_and_a_get_between_two_clients`, `a_routers_own_entities_meet_its_clients`, `a_router_routes_a_key_named_by_its_id_between_two_clients`. Z8's reading on this engine is R9's arm, not part of this table's close |
+| 15 | user-password and public-key authentication (`transport/auth/usrpwd`, `transport/auth/pubkey`) | refused by key: `engine-coop` turns on neither of `wz-capi-coop`'s `auth-usrpwd` and `auth-pubkey`, which the tokio arm's `wz-capi-core` carries in its default features | this lane | done: `engine-coop` turns both on; `api::session::coop_engine::tests::auth::` holds a listener's dictionary to the clients it admits, and an identity to the links that present it |
+| 16 | compression (`transport/unicast/compression/enabled`) | refused at the open, naming `transport-compression` (`wz-capi-coop`'s `PlannedOpen::of`) | this lane | done: `engine-coop` turns on `wz-capi-coop`'s `transport-compression`; `api::session::coop_engine::tests::compression::` holds a put across a link that one or both ends compress |
+| 17 | multilink (`transport/unicast/max_links` above one) | refused at the open, naming `transport-multilink` (`wz-capi-coop`'s `PlannedOpen::of`) | this lane | waits for 4.1 (a950): after its lock structure, in a form whose join does not make the session's lock hold every face (`wz_face_joins` makes a threads build `wz_one_lock` today, `wz-capi-coop/build.rs`); a session that admits one link to a node already keeps one transport to it, by its `link-admission` policy, which the zenoh and zenoh-c originals turn on |
+| 18 | gossip (`scouting/gossip`) | a document that states it is refused (`OpenRefusal::GossipNotInBuild`); decision Q7 makes it an opt-in the engine starts | a651 | done: `engine-coop` turns on `wz-capi-coop`'s `gossip`; `api::session::coop_engine::tests::gossip::` holds two peers of one hub introduced by it, none with the hub's gossip off, and a target that names clients refused in upstream's words |
+| 19 | the interceptors: access control, downsampling, quota and the QoS overwrite of `qos/network` | a document that states a traffic policy is refused (`EngineCarries::interceptors`) | af70 | carried: `engine-coop` turns on `wz-capi-coop`'s `interceptors`, `access-downsampling`, `access-quota` and `access-qos-overwrite` (`crates/wz-zenoh/Cargo.toml`), one test of each against upstream's behaviour (`coop_engine/tests/interceptors.rs`); the all-or-none promise is made through each face's egress gate (below), so the interceptors no longer take `wz_atomic_tx` out of a build (`crates/wz-capi-coop/build.rs` @ `if set("CARGO_FEATURE_ATOMIC_TX") && face_places && set("CARGO_FEATURE_LISTEN") {`); the lock form does not move |
 | 21 | the NICs a link's local address sits on (`LinkSubject::interfaces`), which a rule narrowed by `interfaces` and a link's facts read | `None` on every link, and no group subject: a rule narrowed to one NIC applies on all of them | this lane | designed: `docs/design/coop-link-interfaces.md` (the socket answers its NICs, the link keeps its subject from its making, the addressless families state upstream's answers) |
 | 22 | the socket keys of an endpoint and of a link kind (`tcp/...#so_sndbuf=...;so_rcvbuf=...`, which `DEFAULT_CONFIG.json5` documents; `transport/link/tcp/so_sndbuf`) | the endpoint is refused by its `#config` part, and the document's keys are read and applied nowhere | the socket keys lane | done for the two buffers of a `tcp/` and a `tls/` link (3.10, r1 to r4): `a_listeners_socket_takes_the_documents_buffers_under_its_endpoints` (`wz-zenoh`) and `a_peers_listener_takes_the_configs_buffers_under_its_endpoints` (`wz-capi-c`) read a session's listener back from the kernel, `a_dial_of_a_kinds_layer_sizes_its_sockets_beneath_the_endpoints_own` each dial; `iface`, `bind`, `dscp` and the QUIC keys are rows of its table |
 | 23 | zenoh-ext's advanced publisher and subscriber (the `zenoh-ext` crate) | `crates/wz-zenoh-ext` carries both over this arm, re-exported as `wz::zenoh_family::zenoh_ext` (`zenoh-ext-advanced`), and the demo's `advanced_publish` and `advanced_subscribe` play on it | af33 | done but for the items section 5 of `docs/design/zenoh-ext-on-the-session-engine.md` leaves out |
 | 24 | the `ws`, `serial` and `unixpipe` links | the host links carry `tcp` and, with `transport_udp`, `udp` (`api::session::coop_engine`, `mod host`) | af70 | the seam row 2 opens for TLS and QUIC |
 | 25 | a multicast group session, and zenoh-ext's group | refused at the open | a6f3 | |
+
+**Row 19, the all-or-none promise through the egress gate.** Upstream has no all-or-none
+publish (`crates/wz-capi-coop/src/engine/atomic.rs`: the form is wz's, under the policy
+`multi-route-atomic-tx`), so no upstream line counts a face an interceptor refused inside such a
+promise. What upstream fixes is how a refusal stands beside the other faces. Each face's egress
+interceptors are asked before its transport takes the message, and a face they refuse is not
+scheduled, while the route goes on to the next face (`zenoh/src/net/primitives/mux.rs` @
+`self.can_schedule(&mut msg) && self.handler.schedule(msg).unwrap_or(false)`, called for each face
+from `zenoh/src/net/routing/dispatcher/pubsub.rs` @
+`if dst_face.primitives.send_push(msg, reliability) {`). A rule that keeps state counts the message
+when it admits it, whether or not the transport then takes it (`zenoh/src/net/routing/interceptor/downsampling.rs` @
+`*latest_message_timestamp = timestamp;`). The engine follows both points:
+
+- In phase one, each face's Push is asked of the face's gate first, as a first offer
+  (`EgressAsk::Admission`), and only then asked for room.
+  - A face the gate admits is asked for room for the Push as the gate leaves it. If the gate
+    gives the Push a QoS of its own, the room is asked on that QoS's band, and the Push is later
+    sent with that QoS and its express flag.
+  - A face the gate refuses takes no part in the promise (`LegRoom::Absent`), as a face that is
+    down takes none. It is not short of room, so it neither aborts the publish nor counts as a
+    face the publish reached.
+  - A refusal the sender is told (`SendWireError::EgressRefused`) ends the publish with it, as
+    any refused send does.
+- A further pass of a stated retry does not ask the gate whether the Push leaves. The faces it
+  refused stay out. The faces it admitted are asked their QoS alone (`EgressAsk::Qos`), as a send
+  that offers a message again after the link had no room for it is.
+- In phase two, the Push goes under each face's promise as the gate left it, and nothing asks the
+  gate again.
+- A pass that ends short of room gives every promise back. A rate limit that admitted the Push
+  has counted it all the same, as upstream's downsampler counts a message the transport then
+  drops.
 
 Debts the rows above found and left unassigned:
 
@@ -1435,6 +1480,9 @@ to it.
      T4 restates the test to the partitioned contract in the commit that builds the pool.
    - D4's blocking wait inside a callback is met when the reply arrives on another partition and
      refused with a named error otherwise (2.3).
+   - Width (2026-12-07): max(the CPUs, 2) where nothing is named, a named width as it is, because
+     upstream's receive runtime has two workers on any host, one CPU included; read-team presets only,
+     an MCU's and pico's have no pool.
 5. **A default moves only when the cooperative engine wins every measured cell** (owner, 2026-12-06,
    in place of "no worse within the tolerance"). A cell is won when the 95% bootstrap interval of the
    cooperative engine's ratio to the tokio engine over the run's alternating boots lies wholly on the

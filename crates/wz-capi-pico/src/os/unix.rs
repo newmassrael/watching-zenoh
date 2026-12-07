@@ -332,8 +332,33 @@ pub unsafe fn random_fill(buf: *mut c_void, len: usize) {
     feature = "tls-mbedtls"
 ))]
 pub(crate) fn read_file(path: &str) -> Option<alloc::vec::Vec<u8>> {
+    read_bounded(path, usize::MAX).ok()
+}
+
+/// The whole file at the path a config is read from, at most `most` bytes: its bytes go to
+/// `fopen` as they are, which is how a POSIX host names a file whatever its characters.
+#[cfg(feature = "config-document")]
+pub(crate) fn read_config_file(
+    path: &str,
+    most: usize,
+) -> Result<alloc::vec::Vec<u8>, super::ReadRefused> {
+    read_bounded(path, most)
+}
+
+/// The bytes of the file at `path`, read with `fopen` and `fread` to its end and at most `most`:
+/// the read stops one byte past `most`, so a file larger than the bound is refused after no more
+/// than that. A path that holds a NUL, which no C string carries, a failed open and a failed read
+/// are `Unreadable`.
+#[cfg(any(
+    feature = "transport-link-tls",
+    feature = "transport-link-quic",
+    feature = "tls-mbedtls",
+    feature = "config-document"
+))]
+fn read_bounded(path: &str, most: usize) -> Result<alloc::vec::Vec<u8>, super::ReadRefused> {
+    use super::ReadRefused;
     if path.as_bytes().contains(&0) {
-        return None;
+        return Err(ReadRefused::Unreadable);
     }
     let mut name = alloc::vec::Vec::with_capacity(path.len().saturating_add(1));
     name.extend_from_slice(path.as_bytes());
@@ -341,22 +366,34 @@ pub(crate) fn read_file(path: &str) -> Option<alloc::vec::Vec<u8>> {
     // SAFETY: `name` and the mode are NUL-terminated and live across the call.
     let file = unsafe { libc::fopen(name.as_ptr().cast(), c"rb".as_ptr()) };
     if file.is_null() {
-        return None;
+        return Err(ReadRefused::Unreadable);
     }
     let mut bytes = alloc::vec::Vec::new();
     let mut chunk = [0u8; 4096];
     let whole = loop {
-        // SAFETY: `chunk` is writable for its length and `file` is open.
-        let got = unsafe { libc::fread(chunk.as_mut_ptr().cast(), 1, chunk.len(), file) };
+        let room = most
+            .saturating_add(1)
+            .saturating_sub(bytes.len())
+            .min(chunk.len());
+        // SAFETY: `chunk` is writable for `room` bytes and more, and `file` is open.
+        let got = unsafe { libc::fread(chunk.as_mut_ptr().cast(), 1, room, file) };
         bytes.extend_from_slice(chunk.get(..got).unwrap_or(&chunk));
-        if got < chunk.len() {
+        if bytes.len() > most {
+            break Err(ReadRefused::PastBound);
+        }
+        if got < room {
             // SAFETY: `file` is open.
-            break unsafe { libc::ferror(file) } == 0;
+            let failed = unsafe { libc::ferror(file) } != 0;
+            break if failed {
+                Err(ReadRefused::Unreadable)
+            } else {
+                Ok(())
+            };
         }
     };
     // SAFETY: `file` is open, and closed once.
     unsafe { libc::fclose(file) };
-    whole.then_some(bytes)
+    whole.map(|()| bytes)
 }
 
 /// The host primitives of pico's multi-threaded arm: mutex, condvar and task. pico

@@ -188,7 +188,7 @@ fn until_known_on(peer: &Engine, key: &str) {
                 suffix: Some(key),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("the peer declares a write filter")
@@ -4005,7 +4005,7 @@ fn filter_on(peer: &Engine, key: &str) -> wz_capi_port::FilterId {
             suffix: Some(key),
             aggregate: false,
         }),
-        false,
+        Locality::Remote,
         None,
     )
     .expect("the peer declares a write filter")

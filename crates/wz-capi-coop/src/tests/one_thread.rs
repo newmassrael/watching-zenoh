@@ -833,7 +833,7 @@ mod group {
                     "demo/group/plain",
                     &WireKey::literal(),
                     None,
-                    false,
+                    Locality::Remote,
                     None,
                 )
                 .expect("a session with ids left declares")

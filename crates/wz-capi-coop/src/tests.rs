@@ -2386,10 +2386,11 @@ fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_s
     );
 }
 
-/// The session's step ends a chain of its one reassembly Router once the chain is past its
-/// deadline, though no link's receive sweeps it, and not before: a step at once leaves a chain
-/// staged now on the Router's epoch open, as one measured on another epoch would not be. The
-/// CONTROL is the chain, open when it is begun.
+/// The session's step ends a best-effort chain of its one reassembly Router once the chain is
+/// past its deadline (a reliable one has none: `ReassemblyConfig::untimed_reliable`), though no
+/// link's receive sweeps it, and not before: a step at once leaves a chain staged now on the
+/// Router's epoch open, as one measured on another epoch would not be. The CONTROL is the chain,
+/// open when it is begun.
 #[cfg(feature = "reassembly-router")]
 #[test]
 fn the_sessions_step_ends_a_chain_past_its_deadline() {
@@ -2403,7 +2404,7 @@ fn the_sessions_step_ends_a_chain_past_its_deadline() {
         reassembly.ingest(
             Fragment {
                 peer_key: &[0x5a; 16],
-                reliable: true,
+                reliable: false,
                 sn: 1,
                 more: 1,
                 payload: b"part",
@@ -2645,7 +2646,7 @@ fn a_retraction_after_a_push_in_one_batch_is_applied_after_the_pushs_callback() 
             "demo/o",
             &WireKey::literal(),
             ask,
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3059,7 +3060,7 @@ fn a_write_filter_suppresses_until_a_subscriber_is_declared() {
                 suffix: Some("demo/x"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3119,7 +3120,7 @@ fn a_filtered_publish_is_held_back_then_sent() {
                 suffix: Some("demo/x"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3209,7 +3210,7 @@ fn a_listener_from_a_filter_counts_what_the_filter_counts() {
                 suffix: Some("demo/f"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3262,7 +3263,7 @@ fn a_listener_declared_on_a_matching_filter_is_told_as_it_is_declared() {
                 suffix: Some("demo/f"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3311,7 +3312,7 @@ fn a_matching_verdict_is_called_by_its_reader_with_no_lock() {
                 suffix: Some("demo/v"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3384,7 +3385,7 @@ fn a_build_without_the_queryables_plane_refuses_their_listener_and_filter() {
                 suffix: Some("demo/q"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         ),
         Err(wz_capi_port::Refusal::NotBuilt)
@@ -3448,7 +3449,7 @@ fn a_queryable_matching_listener_counts_what_its_filter_counts() {
             "demo/q",
             &WireKey::literal(),
             ask(),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3459,7 +3460,7 @@ fn a_queryable_matching_listener_counts_what_its_filter_counts() {
             "demo/q",
             &WireKey::literal(),
             ask(),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3540,7 +3541,7 @@ fn a_listener_declared_on_a_match_is_told_once() {
                 suffix: Some("demo/x"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -3610,7 +3611,7 @@ fn a_lost_link_is_dialled_again_and_the_session_declares_again() {
                 suffix: Some("demo/x"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")
@@ -5751,6 +5752,9 @@ mod multilink_join;
 // link sends.
 #[cfg(feature = "interceptors")]
 mod access_rules;
+// The same rules narrowed by the NICs the host's stack names, over loopback.
+#[cfg(all(feature = "interceptors", feature = "listen", feature = "threads"))]
+mod access_rules_host;
 // The rate and size limits and the QoS overwrite of the session's traffic policy, on each face
 // and each link.
 #[cfg(any(

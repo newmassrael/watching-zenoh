@@ -49,6 +49,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// library's, one of the program's thread or a driven one; [`ProgramTaskRefused::Closed`] for a
     /// closed session.
     pub fn arm_driven_reader(&self) -> Result<DrivenRun, ProgramTaskRefused> {
+        self.arm_driven(false)
+    }
+
+    /// Arm the session's read for a driver the library runs on the program's executor, as
+    /// [`Self::arm_driven_reader`] does, with the session's faces going to the process's owners as
+    /// each link is up (`owners`), as the library's read task gives them: the driver's turns are
+    /// the seat, which serves the ports and the session's own entry, and the owners turn the faces,
+    /// so the callbacks of two faces run at once. Where a driver turns the owners too
+    /// (`crate::drive_read_team`) the whole read is the executor's; a build or a stack whose read
+    /// has no owners arms the read alone.
+    pub fn arm_driven_team(&self) -> Result<DrivenRun, ProgramTaskRefused> {
+        self.arm_driven(true)
+    }
+
+    /// Arm the driven read, its faces given to the process's owners where `team`.
+    fn arm_driven(&self, team: bool) -> Result<DrivenRun, ProgramTaskRefused> {
         if CoopEngine::is_closed(self) {
             return Err(ProgramTaskRefused::Closed);
         }
@@ -58,7 +74,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // Read under the reader's lock, which every stop moves the run under too.
         let run = self.reader_run.load(Ordering::Acquire);
-        *reader = Some(ReadTask::Driven { run, on: None });
+        // Written under the reader's lock, as the library's start writes it: a pass of the seat
+        // reads whether the team leads and follows by it (`CoopEngine::team_follows`).
+        #[cfg(wz_owners)]
+        let pooled = team && self.makes_owner_sets();
+        #[cfg(wz_owners)]
+        self.owners
+            .set_width(if pooled { self.pool().width() } else { 0 });
+        #[cfg(not(wz_owners))]
+        let _ = team;
+        *reader = Some(ReadTask::Driven {
+            run,
+            on: None,
+            #[cfg(wz_owners)]
+            pooled,
+        });
         Ok(DrivenRun::of(run))
     }
 
@@ -99,6 +129,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(ReadTask::Driven { run: armed, .. }) if *armed == run.get()
         ) {
             *reader = None;
+            #[cfg(wz_owners)]
+            self.owners.set_width(0);
         }
         self.reader_ended.notify_all();
     }
@@ -117,6 +149,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(ReadTask::Driven {
                 run: armed,
                 on: turning,
+                ..
             }) if *armed == run.get() => {
                 *turning = on;
                 // A turn begins only in the run current now; one ends whatever the run.

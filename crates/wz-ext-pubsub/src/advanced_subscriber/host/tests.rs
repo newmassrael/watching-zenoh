@@ -471,7 +471,7 @@ impl wz_capi_port::SessionApi for Script {
         _keyexpr: &str,
         _wire: &WireKey,
         _ask: Option<InterestAsk<'_>>,
-        _count_local: bool,
+        _destination: Locality,
         _schema: Option<&[u8]>,
     ) -> Result<wz_capi_port::Declared<FilterId>, Refusal> {
         // The script keeps no write filter's key.
