@@ -10355,8 +10355,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// object until a ticket advances (`plan::PlanRoom::wait_moved`). A face whose link had no
     /// room for the rest of its leg has the leg step aside, its turn passed on
     /// (`plan::FaceLegs::step_aside`), and is waited for with every place let go of, as every
-    /// send that may not be dropped waits (`Self::until_room`), and written again. The session's
-    /// reader waits for no room: its write gives up what its links had none for
+    /// send that may not be dropped waits (`Self::until_room`), and written again. A writer that
+    /// waits for no room (`Self::waits_for_no_room`) gives up what its links had none for
     /// (`Self::write_leg_on`), so no leg of it is left. Returns once every leg is written.
     #[cfg(wz_plans)]
     #[inline(never)]
@@ -10569,9 +10569,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             });
             // The leg's sends are named by its plan's slot and its ticket, which no other writer
             // holds while this one writes the plan, and which this writer comes back with once
-            // it waited for room (`SessionLinkActions::set_chain_sender`). The reader, which
-            // does not come back, names none.
-            let reader = self.reads_here();
+            // it waited for room (`SessionLinkActions::set_chain_sender`). A writer that waits for
+            // no room (`Self::waits_for_no_room`) does not come back, and names none.
+            let reader = self.waits_for_no_room();
             let sender = if reader {
                 0
             } else {
@@ -10586,9 +10586,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             wire.actions.set_chain_sender(named);
             wire.actions.set_room_ask(before);
             left = stopped;
-            // The session's reader waits for no room, as the room its links lack is made by the
-            // reads of peers that may be waiting for this reader's own: what the link had no room
-            // for is refused as a link refuses it, the face's replay telling its declarations
+            // A writer that waits for no room (`Self::waits_for_no_room`) has what the link had no
+            // room for refused as a link refuses it, the face's replay telling its declarations
             // again, and no leg is left to wait for. The session is kept.
             let for_room = if left != 0 && reader {
                 let gave_up = if refused.is_none() {
@@ -11380,10 +11379,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// place, its link asked for room once with no wait (`RoomAsk::Tries`), the place let go of
     /// before a wait for the room the link had none of, and the leg made again once the wait is
     /// spent, the link then asked as one whose wait was spent (`RoomAsk::Spent`). A refusal for
-    /// want of room is no outcome of the leg's, which the next pass makes; the session's reader,
-    /// which waits for no room, is refused the put (`FanoutError::NoRoom`). What the last leg
-    /// came to. A place that holds no link sends nothing, and a face whose place holds no wire is
-    /// handed `leg` as it is, which answers for itself.
+    /// want of room is no outcome of the leg's, which the next pass makes; a sender that waits for
+    /// no room (`Self::waits_for_no_room`) is refused the put (`FanoutError::NoRoom`). What the
+    /// last leg came to. A place that holds no link sends nothing, and a face whose place holds no
+    /// wire is handed `leg` as it is, which answers for itself.
     #[cfg(wz_dial_alone)]
     pub(super) fn on_dial_unheld(
         &self,
