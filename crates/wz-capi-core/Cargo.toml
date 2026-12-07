@@ -222,8 +222,8 @@ access-extauth-pubkey = [
 ]
 # The zenoh-c switches that are capabilities (`deploy/wz-config.toml`), under zenoh-c's own
 # names, each the link kind or the handshake method above.
-transport_tls = ["transport-link-tls"]
-transport_quic = ["transport-link-quic"]
+transport_tls = ["transport-link-tls", "tls-material-at-link", "tls-empty-roots-refused"]
+transport_quic = ["transport-link-quic", "tls-material-at-link", "tls-empty-roots-refused"]
 transport_quic_datagram = ["transport_quic", "transport-link-quic-datagram"]
 transport_ws = ["transport-link-ws"]
 transport_unixsock-stream = ["transport-link-unixsock"]
@@ -342,6 +342,10 @@ key-set-closed = []
 # The JSON5 document a pico config is handed for its policies (`wz-capi-pico/config-document`): the
 # reader of the document is session-core's, so this feature only carries the capability's name.
 config-document = []
+# End-to-end protection a pico config's document states (`wz-capi-pico/config-e2e`): the reader of
+# the catalog, the frame writer and the judge are `wz-app-frame`'s, so this feature only carries
+# the capability's name.
+config-e2e = []
 # The doors of a pico config that state its sessions' policies and profile
 # (`wz-capi-pico/config-policy`), and the door that hands out a pico build's conformance digest
 # (`wz-capi-pico/conformance-digest`): this engine's sessions take the policies the ABI resolves,
@@ -430,6 +434,10 @@ multicast-beside-unicast = []
 # over the host's sockets keep each datagram by the address it was sent to whatever is named, so
 # the feature only carries the capability's name.
 group-shared-port = []
+# One pico session in several groups (`wz-capi-pico/session-groups`): a door of the pico ABI's
+# config over the groups this engine already holds beside its links, so the feature only carries
+# the capability's name.
+session-groups = ["unstable-api", "multicast-transport", "multicast-beside-unicast"]
 # The advanced subscriber's sweep of the sources that went away
 # (`wz-capi-pico/advanced-source-retention`): this engine's runtime compiles it with `advanced`
 # whatever is named, and a pico session asks for it by its policy, so the feature only carries
@@ -645,6 +653,15 @@ advanced = [
     "wz-runtime-tokio/ext-pubsub-advanced-history",
     "wz-runtime-tokio/ext-pubsub-sample-miss-detection",
 ]
+# The traffic policy held to a session's multicast groups too (`govern-multicast`), beyond
+# upstream, which installs no interceptor on a multicast transport (`wz-runtime-tokio`'s
+# `access-acl-multicast`). Off, the policy has only `off`.
+access-acl-multicast = [
+    "interceptors",
+    "multicast-transport",
+    "wz-runtime-tokio/access-acl-multicast",
+    "wz-session-core/carries-access-acl-multicast",
+]
 # The group membership plane (R2932): the face registry's `groups` slot and `group.rs`, over the
 # union and the port's host of a group the hosts share (`wz-ext-pubsub`'s `group-membership`).
 group = [
@@ -700,7 +717,12 @@ publisher-settings = ["unstable-api", "encoding-parts"]
 tls-mbedtls = ["link-tls"]
 # The tls/ link, which a secure channel provides (`deploy/wz-config.toml`): every capability is one
 # of the core's, and this one turns nothing on here.
-link-tls = []
+link-tls = ["tls-material-at-link", "tls-empty-roots-refused"]
+# The policies of the same names over the certificate material of the tls/ and quic/ links, which
+# a TLS link provides: the plan and the pico ABI read them, not this engine, so each carries the
+# name alone.
+tls-material-at-link = []
+tls-empty-roots-refused = []
 # wz's test hooks, the doors of `zext_testing.h`, never on in a release; a hold of every link's
 # transmit admission behind one of them, and a session opened with its declarations: doors the
 # cooperative engine of the pico ABI keeps and the model answers unsupported, features here because
@@ -941,6 +963,9 @@ wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support", fea
 # `node_auth`'s tests write the dictionary files a config names. Already in `crates/Cargo.lock`
 # through the C ABI crate's tests.
 tempfile = "3"
+# The in-memory groups the tests of a session in several groups run over (`test-groups`), the
+# same network the cooperative engine's tests take.
+wz-capi-port = { path = "../wz-capi-port", features = ["shared-sinks", "test-groups"] }
 # Paused time (`test-util`) for the multicast face's tests, whose beacons and lease then run
 # on their own schedule at no cost; the demo's group tests take it the same way.
 tokio = { version = "1", features = ["test-util"] }

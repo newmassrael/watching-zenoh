@@ -23,7 +23,7 @@
 //! performs its `open_multicast_link` and `release_multicast_link` duties, so a
 //! transport is the session's link only between the two.
 
-use core::net::{Ipv4Addr, SocketAddr};
+use core::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 // A buffer a session lends exists only where the crate carries sessions.
 #[cfg(feature = "session-unicast")]
@@ -214,6 +214,32 @@ pub trait GroupTransport {
     fn group_addr(&self) -> Option<SocketAddr> {
         None
     }
+
+    /// Name to `each` the NICs that hold `address`, as the stack the group's sockets live in
+    /// knows them, and answer whether the stack could say: asked once per join, for the subject
+    /// the group is judged as where its `#iface=` names its NIC by an address
+    /// ([`group_subject`]). A stack that answers `true` and names none says no NIC holds the
+    /// address; `false`, the provided answer, leaves it undetermined, which a rule narrowed by
+    /// `interfaces` reads as matching. A transport over another names that one's answer.
+    fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        let _ = (address, each);
+        false
+    }
+}
+
+/// The subject a group joined over `transport` is judged as by a traffic policy: a link of
+/// `kind` on `iface`, its locator's `#iface=` (`LinkSubject::group`), an address there resolved
+/// to the NICs the transport's stack names for it, each once, and undetermined where the stack
+/// cannot say.
+#[cfg(all(feature = "link-interfaces", feature = "session-unicast"))]
+pub fn group_subject<T: GroupTransport + ?Sized>(
+    transport: &T,
+    kind: wz_session_core::link::LinkKind,
+    iface: Option<&str>,
+) -> wz_session_core::link::LinkSubject {
+    wz_session_core::link::LinkSubject::group(kind, iface, |address| {
+        crate::erased_socket::interface_names(|each| transport.interfaces_of(address, each))
+    })
 }
 
 /// A group's transport whose half that receives can be taken out of it, of a type the transport
@@ -734,6 +760,10 @@ impl<T: GroupTransport + ?Sized> GroupTransport for alloc::boxed::Box<T> {
     fn group_addr(&self) -> Option<SocketAddr> {
         (**self).group_addr()
     }
+
+    fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        (**self).interfaces_of(address, each)
+    }
 }
 
 /// The transport of a stack that joins no group (`SessionLinks::Group`): no value of it can be
@@ -864,6 +894,10 @@ impl<A: GroupTransport, B: GroupTransport> GroupTransport for EitherGroup<A, B> 
 
     fn group_addr(&self) -> Option<SocketAddr> {
         on_group!(self, group => group.group_addr())
+    }
+
+    fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        on_group!(self, group => group.interfaces_of(address, each))
     }
 }
 
@@ -996,6 +1030,15 @@ impl SplitGroup for NoGroup {
     }
 }
 
+/// What a session states of one group beside its endpoint: the choices of the group's sockets that
+/// the endpoint's keys do not carry. `Default` states none, and the joiner takes the session's.
+#[cfg(feature = "session-unicast")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GroupOptions {
+    /// The `multicast-loopback` value the group's sockets take in place of the session's.
+    pub loopback: Option<wz_session_core::policy::MulticastLoopback>,
+}
+
 /// What joins the multicast groups a stack's links are asked for
 /// ([`SessionLinks::open_group`](crate::session_drive::SessionLinks::open_group)) when the stack
 /// itself is a host's sockets: the joining is the host's (its interface table, its membership
@@ -1016,9 +1059,15 @@ pub trait GroupJoiner {
     /// buffer the transport receives into, as its session gave it ([`GroupSource::buffer`]): the
     /// session's, or the length of one of the transport's own ([`GroupRx::given`]). A buffer of
     /// its own the heap refuses is [`LinkOpenError::Exhausted`](wz_session_core::transport_refusal::LinkOpenError).
+    ///
+    /// `options` is what the session states of this group beside its endpoint; a joiner that
+    /// cannot carry out a choice it states refuses the group as
+    /// [`LinkOpenError::Unsupported`](wz_session_core::transport_refusal::LinkOpenError::Unsupported)
+    /// rather than join it without that choice.
     fn join(
         &self,
         group: &wz_session_core::group_locator::GroupLocator,
+        options: GroupOptions,
         rx: GroupBuffer,
     ) -> Result<Self::Transport, wz_session_core::transport_refusal::LinkOpenError>;
 
@@ -1053,9 +1102,10 @@ impl GroupJoiner for NoGroups {
     fn join(
         &self,
         group: &wz_session_core::group_locator::GroupLocator,
+        options: GroupOptions,
         rx: GroupBuffer,
     ) -> Result<NoGroup, wz_session_core::transport_refusal::LinkOpenError> {
-        let _ = (group, rx);
+        let _ = (group, options, rx);
         Err(wz_session_core::transport_refusal::LinkOpenError::Unsupported)
     }
 }
@@ -1155,6 +1205,30 @@ impl<const N: usize> JoinedPorts<N> {
         Ok(None)
     }
 
+    /// Whether a group of `group`'s address and non-zero port is kept on another interface than
+    /// the one `group` names: one group joined on two interfaces, which a receive that keeps each
+    /// datagram by its destination alone cannot tell apart. Port 0 asks for a port of its own.
+    pub fn joined_on_another_interface(
+        &self,
+        group: &wz_session_core::group_locator::UdpGroup,
+    ) -> bool {
+        if group.group().port() == 0 {
+            return false;
+        }
+        let places: &core::cell::Cell<[JoinedPort]> = &self.0;
+        places.as_slice_of_cells().iter().any(|place| {
+            let joined = place.get();
+            core::str::from_utf8(joined.endpoint())
+                .ok()
+                .and_then(|text| wz_session_core::group_locator::parse_group_locator(text).ok())
+                .is_some_and(|kept| {
+                    kept.udp().is_some_and(|kept| {
+                        kept.group() == group.group() && kept.iface() != group.iface()
+                    })
+                })
+        })
+    }
+
     /// Keep `port` as the one `group` was joined on, at its first join ([`Self::port_of`], which
     /// found a free place for it).
     pub fn keep(&self, group: &wz_session_core::group_locator::UdpGroup, port: u16) {
@@ -1198,6 +1272,40 @@ fn keep_in(
 mod tests {
     use super::*;
     use core::net::Ipv6Addr;
+
+    /// A group kept on another interface is found by its address and its port alone: the same
+    /// interface, another group, another port and port 0 are not. Turned red by a lookup that
+    /// compares endpoints, or reads the interface of a free place.
+    #[cfg(feature = "alloc")]
+    #[test]
+    fn a_group_kept_on_another_interface_is_found_by_its_address_and_port() {
+        use wz_session_core::group_locator::{parse_group_locator, UdpGroup};
+
+        let udp = |endpoint: &str| -> UdpGroup {
+            parse_group_locator(endpoint)
+                .expect("a group endpoint")
+                .udp()
+                .expect("a UDP group")
+                .clone()
+        };
+        let ports = JoinedPorts::<4>::default();
+        let elsewhere = udp("udp/239.1.1.1:7447#iface=eth1");
+        assert!(!ports.joined_on_another_interface(&elsewhere), "none kept");
+        ports.keep(&udp("udp/239.1.1.1:7447#iface=eth0"), 7447);
+        assert!(ports.joined_on_another_interface(&elsewhere));
+        for (other, why) in [
+            ("udp/239.1.1.1:7447#iface=eth0", "the same interface"),
+            ("udp/239.1.1.2:7447#iface=eth1", "another group"),
+            ("udp/239.1.1.1:7448#iface=eth1", "another port"),
+        ] {
+            assert!(!ports.joined_on_another_interface(&udp(other)), "{why}");
+        }
+        ports.keep(&udp("udp/239.1.1.4:0#iface=eth0"), 40000);
+        assert!(
+            !ports.joined_on_another_interface(&udp("udp/239.1.1.4:0#iface=eth1")),
+            "port 0 asks for a port of its own"
+        );
+    }
 
     /// A group on the port of another group the session joined is refused where the links tell
     /// no groups apart and let be where they do; the same endpoint again finds the port it kept,
@@ -1535,6 +1643,136 @@ mod tests {
                 alloc::boxed::Box::new(Addressed(at));
             assert_eq!(addr_of(&boxed), Some(at), "boxed");
         }
+    }
+
+    /// A transport whose stack names `eth0`, `eth1` and `eth0` again for 192.0.2.7 and says no
+    /// NIC holds any other address.
+    #[cfg(all(feature = "link-interfaces", feature = "session-unicast"))]
+    struct Nics;
+
+    #[cfg(all(feature = "link-interfaces", feature = "session-unicast"))]
+    impl GroupTransport for Nics {
+        fn open(&mut self) -> bool {
+            true
+        }
+
+        fn close(&mut self) {}
+
+        fn service(&self) {}
+
+        fn carrier_up(&self) -> bool {
+            true
+        }
+
+        fn send_to_group(&mut self, _datagram: &[u8]) {}
+
+        fn recv_with(&mut self, _f: &mut dyn FnMut(&[u8], SocketAddr)) -> bool {
+            false
+        }
+
+        fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+            if address == IpAddr::from([192, 0, 2, 7]) {
+                each("eth0");
+                each("eth1");
+                each("eth0");
+            }
+            true
+        }
+    }
+
+    /// The NICs a subject names, as a rule reads them.
+    #[cfg(all(feature = "link-interfaces", feature = "session-unicast"))]
+    fn nics(subject: &wz_session_core::link::LinkSubject) -> Option<alloc::vec::Vec<&str>> {
+        subject
+            .interfaces
+            .as_ref()
+            .map(|names| names.iter().map(alloc::string::String::as_str).collect())
+    }
+
+    /// A group joined on a NIC named by its name is a UDP link on that NIC as written, whatever
+    /// the stack names for addresses. Turned red by a name read as an address, or a kind left
+    /// unstated.
+    #[cfg(all(feature = "link-interfaces", feature = "session-unicast"))]
+    #[test]
+    fn a_group_joined_on_a_named_nic_is_judged_on_that_nic() {
+        use wz_session_core::link::LinkKind;
+        let subject = group_subject(&Nics, LinkKind::Udp, Some("lo"));
+        assert_eq!(subject.kind, Some(LinkKind::Udp));
+        assert_eq!(nics(&subject), Some(alloc::vec!["lo"]));
+    }
+
+    /// A group joined on a NIC named by an address is on the NICs the transport's stack names for
+    /// it, each once, through each holder that wraps the transport; an address no NIC holds is on
+    /// none, which is a definite answer. Turned red by a holder that leaves the call to the
+    /// provided answer (`EitherGroup`, `Box`), or by a NIC kept once per entry of the stack's
+    /// list.
+    #[cfg(all(feature = "link-interfaces", feature = "session-unicast"))]
+    #[test]
+    fn a_group_joined_on_an_address_is_judged_on_the_nics_that_hold_it() {
+        use wz_session_core::link::LinkKind;
+        let held = Some(alloc::vec!["eth0", "eth1"]);
+        let at = Some("192.0.2.7");
+        assert_eq!(nics(&group_subject(&Nics, LinkKind::Udp, at)), held);
+        assert_eq!(
+            nics(&group_subject(
+                &EitherGroup::<Nics, Socket>::Left(Nics),
+                LinkKind::Udp,
+                at
+            )),
+            held
+        );
+        assert_eq!(
+            nics(&group_subject(
+                &EitherGroup::<Socket, Nics>::Right(Nics),
+                LinkKind::Udp,
+                at
+            )),
+            held
+        );
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        {
+            let boxed: alloc::boxed::Box<dyn GroupTransport> = alloc::boxed::Box::new(Nics);
+            assert_eq!(
+                nics(&group_subject(&boxed, LinkKind::Udp, at)),
+                held,
+                "boxed"
+            );
+        }
+        assert_eq!(
+            nics(&group_subject(&Nics, LinkKind::Udp, Some("192.0.2.8"))),
+            Some(alloc::vec![]),
+            "an address no NIC holds"
+        );
+    }
+
+    /// A group joined with no `#iface=` is on the NIC the kernel's route picks, which nothing here
+    /// reads: undetermined, not none. Turned red by an empty set in its place, which a rule
+    /// narrowed by `interfaces` would read as no NIC.
+    #[cfg(all(feature = "link-interfaces", feature = "session-unicast"))]
+    #[test]
+    fn a_group_joined_without_an_iface_is_on_an_undetermined_nic() {
+        use wz_session_core::link::LinkKind;
+        let subject = group_subject(&Nics, LinkKind::Udp, None);
+        assert_eq!(subject.kind, Some(LinkKind::Udp));
+        assert_eq!(nics(&subject), None);
+    }
+
+    /// A transport whose stack cannot say which NICs hold an address leaves a group joined on that
+    /// address undetermined, as the CONTROL, a stack that answers, does not. Turned red by an
+    /// unanswered ask read as an answer of none.
+    #[cfg(all(feature = "link-interfaces", feature = "session-unicast"))]
+    #[test]
+    fn a_transport_that_cannot_answer_leaves_an_address_undetermined() {
+        use wz_session_core::link::LinkKind;
+        let at = Some("192.0.2.7");
+        assert_eq!(
+            nics(&group_subject(&Socket::default(), LinkKind::Udp, at)),
+            None
+        );
+        assert!(
+            nics(&group_subject(&Nics, LinkKind::Udp, at)).is_some(),
+            "the CONTROL"
+        );
     }
 
     /// A receive half handed out boxed answers every read as the half it boxes, those the trait
@@ -1961,7 +2199,7 @@ mod tests {
                 .expect("a group endpoint");
         for rx in [GroupBuffer::Unsized, GroupBuffer::Sized(48)] {
             assert!(matches!(
-                NoGroups.join(&group, rx),
+                NoGroups.join(&group, GroupOptions::default(), rx),
                 Err(wz_session_core::transport_refusal::LinkOpenError::Unsupported)
             ));
         }

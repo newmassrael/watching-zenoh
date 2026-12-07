@@ -761,12 +761,14 @@ pub struct ChainCounts {
 /// Where a column's rows lie, apart from their type: the first of rows that follow one another,
 /// or the list of the places of a column's chunks (`Chunked`), which hold `CHUNK_ROWS` rows
 /// each. What the bodies every table shares ([`RawSlots`]) find a row by, with the bytes of one.
+/// A build that refuses the growable policy's tables (`heap-tables-refused`) has no chunks, so
+/// it carries no flag and every row access it inlines reads one place.
 #[derive(Clone, Copy, Debug)]
 pub struct RowsAt {
     /// The first row, or the first of the chunks' places.
     at: NonNull<u8>,
     /// Whether `at` is the list of the chunks' places.
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
     chunked: bool,
 }
 
@@ -775,13 +777,13 @@ impl RowsAt {
     fn flat(first: NonNull<u8>) -> Self {
         Self {
             at: first,
-            #[cfg(feature = "alloc")]
+            #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
             chunked: false,
         }
     }
 
     /// The rows of a column kept in chunks, the place of each listed at `chunks`.
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
     fn chunks(chunks: NonNull<NonNull<u8>>) -> Self {
         Self {
             at: chunks.cast(),
@@ -794,7 +796,7 @@ impl RowsAt {
     ///
     /// # Safety
     /// `at` is a place the column has made.
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
     unsafe fn run_of(self, at: usize) -> (NonNull<u8>, usize) {
         if !self.chunked {
             return (self.at, at);
@@ -814,7 +816,7 @@ impl RowsAt {
     ///
     /// # Safety
     /// As the other form's.
-    #[cfg(not(feature = "alloc"))]
+    #[cfg(not(all(feature = "alloc", not(feature = "heap-tables-refused"))))]
     unsafe fn run_of(self, at: usize) -> (NonNull<u8>, usize) {
         (self.at, at)
     }
@@ -839,7 +841,7 @@ impl RowsAt {
     /// # Safety
     /// The column has made `slots` rows.
     unsafe fn place_over(self, slots: usize, at: usize, stride: usize) -> Option<usize> {
-        #[cfg(feature = "alloc")]
+        #[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
         if self.chunked {
             return (0..slots.div_ceil(CHUNK_ROWS)).find_map(|chunk| {
                 let first = chunk.wrapping_mul(CHUNK_ROWS);
@@ -1093,7 +1095,7 @@ impl<T, const N: usize, P: SeqsGrow> RowColumn<T> for BoundedVec<T, N, P> {
 }
 
 /// How many rows a chunk of a [`Chunked`] column holds.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 pub const CHUNK_ROWS: usize = 32;
 
 /// The rows of a table of the growable policy, kept in chunks of [`CHUNK_ROWS`] that are only ever
@@ -1104,7 +1106,7 @@ pub const CHUNK_ROWS: usize = 32;
 ///
 /// The chunks are kept as their places alone, so the list of them is what [`RowsAt`] finds a row
 /// by apart from its type, and every row is reached through the place its chunk was made at.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 pub struct Chunked<T> {
     /// The place of each chunk, made for `CHUNK_ROWS` rows; growing this list moves the places and
     /// none of the rows.
@@ -1114,13 +1116,13 @@ pub struct Chunked<T> {
 }
 
 // SAFETY: the column owns its rows, as a `Vec<T>` does; the places are of its own chunks.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 unsafe impl<T: Send> Send for Chunked<T> {}
 // SAFETY: a shared column hands out only `&T`, as a `Vec<T>` does.
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 unsafe impl<T: Sync> Sync for Chunked<T> {}
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 impl<T> Chunked<T> {
     /// The memory of one chunk.
     fn chunk_layout() -> Option<core::alloc::Layout> {
@@ -1138,7 +1140,7 @@ impl<T> Chunked<T> {
     }
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 impl<T> Drop for Chunked<T> {
     fn drop(&mut self) {
         for at in 0..self.len {
@@ -1160,7 +1162,7 @@ impl<T> Drop for Chunked<T> {
     }
 }
 
-#[cfg(feature = "alloc")]
+#[cfg(all(feature = "alloc", not(feature = "heap-tables-refused")))]
 impl<T> RowColumn<T> for Chunked<T> {
     fn empty() -> Self {
         Self {
@@ -1212,6 +1214,70 @@ impl<T> RowColumn<T> for Chunked<T> {
 
     fn rows_at_mut(&mut self) -> RowsAt {
         self.rows_at()
+    }
+}
+
+/// Whether this build refuses a table of the growable policy (`heap-tables-refused`): a constant
+/// beside the `cfg`, so a crate whose tables are of that policy refuses by name, when it is
+/// checked, a build graph that unified the selector in.
+pub const HEAP_TABLES_REFUSED: bool = cfg!(feature = "heap-tables-refused");
+
+/// The rows' column of a table of the growable policy in a build that refuses one
+/// (`heap-tables-refused`, which the final build of a C library on the cooperative engine names):
+/// a type no value has. Its one way to be made is a constant whose evaluation fails, so a build
+/// that makes such a table is refused by the compiler, not by a call at run time:
+///
+/// ```compile_fail
+/// use wz_session_core::bounded::Heap;
+/// use wz_session_core::slot_map::SlotMap;
+/// let table = SlotMap::<(), u32, 4, Heap>::new();
+/// assert!(table.is_empty());
+/// ```
+///
+/// where a table of the fixed policy is made:
+///
+/// ```
+/// use wz_session_core::bounded::Static;
+/// use wz_session_core::slot_map::SlotMap;
+/// let table = SlotMap::<(), u32, 4, Static>::new();
+/// assert!(table.is_empty());
+/// ```
+#[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
+pub struct HeapRowsRefused<T>(core::convert::Infallible, PhantomData<fn() -> T>);
+
+#[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
+impl<T> HeapRowsRefused<T> {
+    /// The column of a table this build refuses: its evaluation fails where a table is made.
+    const MADE: Self = panic!(
+        "a table of the growable policy (`bounded::Heap`) is refused by this build \
+         (`wz-session-core/heap-tables-refused`)"
+    );
+}
+
+#[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
+impl<T> RowColumn<T> for HeapRowsRefused<T> {
+    fn empty() -> Self {
+        Self::MADE
+    }
+
+    fn has_room(&self) -> bool {
+        match self.0 {}
+    }
+
+    fn room_for_one(&mut self) -> bool {
+        match self.0 {}
+    }
+
+    fn push(&mut self, _: T) -> Result<(), CapacityFull<T>> {
+        match self.0 {}
+    }
+
+    fn rows_at(&self) -> RowsAt {
+        match self.0 {}
+    }
+
+    fn rows_at_mut(&mut self) -> RowsAt {
+        match self.0 {}
     }
 }
 

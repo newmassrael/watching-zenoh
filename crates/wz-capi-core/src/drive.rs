@@ -4135,6 +4135,8 @@ struct ResolvedGroup {
     is_shm: bool,
     /// [`GroupJoin::declarations`].
     declarations: GroupDeclarations,
+    /// [`GroupJoin::slot`].
+    slot: Option<wz_session_core::link_restriction::LinkSlot>,
     link: GroupLinkSpec,
     params: wz_runtime_tokio::multicast_glue::MulticastParams,
 }
@@ -4142,11 +4144,12 @@ struct ResolvedGroup {
 /// The link a group runs over, as its endpoint names it.
 #[cfg(feature = "multicast-transport")]
 enum GroupLinkSpec {
-    /// A UDP multicast group: its address, its port and the socket keys of its metadata.
+    /// A UDP multicast group: its address, its port and the socket keys of its metadata, held
+    /// apart because they are many times the size of the other kinds' handles.
     Udp {
         group: std::net::IpAddr,
         port: u16,
-        opts: wz_runtime_tokio::McastGroupOptions,
+        opts: Box<wz_runtime_tokio::McastGroupOptions>,
     },
     /// Open-debt item 911 — raw Ethernet, as the `reth/` endpoint configures it.
     #[cfg(all(feature = "raweth-transport", target_os = "linux"))]
@@ -4176,11 +4179,17 @@ impl ResolvedGroup {
         policy: &SessionPolicy,
         limits: &SessionLimits,
     ) -> Option<Self> {
-        let link = Self::link_of(&join.endpoint, policy)?;
+        let mut link = Self::link_of(&join.endpoint, policy)?;
+        // A group that states its own loopback takes it over the session's; the ABI admitted
+        // only a value the build's domain holds.
+        if let (GroupLinkSpec::Udp { opts, .. }, Some(loopback)) = (&mut link, join.loopback) {
+            opts.loopback = loopback;
+        }
         Some(Self {
             endpoint: join.endpoint.clone(),
             is_shm: join.is_shm,
             declarations: join.declarations,
+            slot: join.slot,
             link,
             // The port's conversion, which the cooperative engine's groups take too.
             params: join
@@ -4200,10 +4209,10 @@ impl ResolvedGroup {
             Ok(GroupLocator::Udp(group)) => Some(GroupLinkSpec::Udp {
                 group: group.group().ip(),
                 port: group.group().port(),
-                opts: wz_runtime_tokio::McastGroupOptions {
+                opts: Box::new(wz_runtime_tokio::McastGroupOptions {
                     keys: Some(group),
                     ..wz_runtime_tokio::McastGroupOptions::of_policy(policy)
-                },
+                }),
             }),
             #[cfg(all(feature = "raweth-transport", target_os = "linux"))]
             Ok(GroupLocator::RawEth(reth)) => Some(GroupLinkSpec::RawEth(reth)),
@@ -4311,6 +4320,7 @@ async fn serve_beside_groups(setup: GroupSetup, role: impl Future<Output = ()>) 
                             endpoint,
                             is_shm,
                             declarations,
+                            slot,
                             link,
                             params,
                         } = group;
@@ -4318,6 +4328,7 @@ async fn serve_beside_groups(setup: GroupSetup, role: impl Future<Output = ()>) 
                             endpoint: &endpoint,
                             is_shm,
                             declarations,
+                            slot,
                         };
                         match link {
                             GroupLinkSpec::Udp { group, port, opts } => {
@@ -4438,6 +4449,8 @@ struct GroupLabel<'a> {
     endpoint: &'a str,
     is_shm: bool,
     declarations: GroupDeclarations,
+    /// [`GroupJoin::slot`].
+    slot: Option<wz_session_core::link_restriction::LinkSlot>,
 }
 
 /// One group face for its whole life: bind and join, register as face `id` of the
@@ -4517,6 +4530,7 @@ async fn serve_group<D, B, Fut>(
                         endpoint: label.endpoint,
                         is_shm: label.is_shm,
                         declarations: label.declarations,
+                        slot: label.slot,
                         #[cfg(feature = "resource-snapshot")]
                         messages: &messages,
                     },
@@ -6967,7 +6981,7 @@ mod tests {
     #[cfg(all(feature = "peer", feature = "multicast-transport"))]
     fn groups_on_one_port(first: &str, second: &str, port: u16) -> Vec<GroupJoin> {
         use wz_capi_port::group::{GroupDeclarations, GroupProfile};
-        let join = |endpoint: String| GroupJoin {
+        let join = |endpoint: String, index: usize| GroupJoin {
             endpoint,
             profile: GroupProfile {
                 lease_ms: 10_000,
@@ -6982,10 +6996,12 @@ mod tests {
             },
             is_shm: false,
             declarations: GroupDeclarations::Entities,
+            slot: wz_session_core::link_restriction::LinkSlot::group(index),
+            loopback: None,
         };
         vec![
-            join(format!("udp/{first}:{port}#iface=127.0.0.1")),
-            join(format!("udp/{second}:{port}#iface=127.0.0.1")),
+            join(format!("udp/{first}:{port}#iface=127.0.0.1"), 0),
+            join(format!("udp/{second}:{port}#iface=127.0.0.1"), 1),
         ]
     }
 
@@ -7073,6 +7089,165 @@ mod tests {
             "no group was opened: {:?}",
             asked.lock().unwrap()
         );
+    }
+
+    /// The tokio engine's form of one session in two groups, over the program's transport: each
+    /// group is a link of its own opened with its own locator; the session lists the member of
+    /// each, its put reaches both and each member's put reaches it; the members of one group never
+    /// see the other's traffic, the session forwarding nothing between its groups. A group whose
+    /// profile admits one member turns a second away. Red when a session joins only its first
+    /// group, dispatches one group's datagrams to another, or reads a group's cap off another.
+    #[cfg(all(
+        feature = "peer",
+        feature = "multicast-transport",
+        feature = "app-transport"
+    ))]
+    #[test]
+    fn two_groups_over_the_programs_stack() {
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+        use wz_capi_port::group::{GroupDeclarations, GroupJoin, GroupProfile};
+        use wz_capi_port::{SessionApi, SubscriberSink, WireKey};
+        use wz_session_core::locality::Locality;
+        use wz_session_core::publish_options::PublishOptions;
+        use wz_session_core::sink::SampleRef;
+
+        const FIRST: &str = "udp/239.7.7.1:7451#iface=lan7";
+        const SECOND: &str = "udp/239.7.7.2:7452#iface=lan7";
+        let join = |endpoint: &str, index: usize, cap: Option<usize>| GroupJoin {
+            endpoint: endpoint.to_owned(),
+            profile: GroupProfile {
+                lease_ms: 10_000,
+                join_interval_ms: 100,
+                max_sessions: cap,
+                seq_num_res: SnResolution::default(),
+                req_id_res: 0x02,
+                batch_size: 2_048,
+                is_qos: false,
+                compression: false,
+                join_rule: wz_runtime_tokio::multicast_glue::GroupJoinRule::Pico,
+            },
+            is_shm: false,
+            declarations: GroupDeclarations::Entities,
+            slot: wz_session_core::link_restriction::LinkSlot::group(index),
+            loopback: None,
+        };
+        let groups = Arc::new(wz_capi_port::test_groups::Groups::default());
+        let open = |member: u8, joins: Vec<GroupJoin>| {
+            open_blocking(
+                Vec::new(),
+                Vec::new(),
+                SessionTls::default(),
+                WhatAmI::Peer,
+                DialPhase::ONCE,
+                OpenStance {
+                    zid: ConfiguredZid::from_wire(&[member; 4]),
+                    groups: joins,
+                    app_transport: Some(groups.transport(member)),
+                    ..peer_stance()
+                },
+            )
+            .expect("the member joins its groups over the program's stack")
+        };
+        let eventually = |what: &str, done: &mut dyn FnMut() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !done() {
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let members = |state: &SessionState| {
+            let mut zids = state.shared.group_member_zids();
+            zids.sort();
+            zids
+        };
+        let zid = |member: u8| vec![member; 4];
+        let subscribe = |state: &SessionState| {
+            let heard = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+            let into = Arc::clone(&heard);
+            state
+                .shared
+                .declare_entity_on_wire(
+                    "demo/two/**",
+                    WireKey::literal(),
+                    None,
+                    wz_capi_port::EntityOrder::Subscriber {
+                        allowed_origin: Locality::Any,
+                        sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                            into.lock().unwrap().push(sample.payload.to_vec());
+                        }),
+                    },
+                )
+                .expect("a session with ids left declares");
+            heard
+        };
+        let put = |state: &SessionState, key: &str, payload: &[u8]| {
+            state
+                .shared
+                .publish_all(
+                    key,
+                    payload,
+                    &PublishOptions::put().with_locality(Locality::Remote),
+                )
+                .expect("a put the groups carry");
+        };
+        let holds = |heard: &Arc<Mutex<Vec<Vec<u8>>>>, payload: &[u8]| {
+            heard.lock().unwrap().iter().any(|p| p == payload)
+        };
+
+        // The first group admits one member of the session's in both; the second states no cap.
+        let both = open(1, vec![join(FIRST, 0, Some(1)), join(SECOND, 1, None)]);
+        assert_eq!(
+            groups.opened_by(1),
+            [FIRST.to_owned(), SECOND.to_owned()],
+            "one group link a group, each opened with its own locator"
+        );
+        let first = open(2, vec![join(FIRST, 0, None)]);
+        let second = open(3, vec![join(SECOND, 0, None)]);
+        eventually(
+            "each session to list the members of its groups",
+            &mut || {
+                members(&both) == [zid(2), zid(3)]
+                    && members(&first) == [zid(1)]
+                    && members(&second) == [zid(1)]
+            },
+        );
+        let at_both = subscribe(&both);
+        let at_first = subscribe(&first);
+        let at_second = subscribe(&second);
+        put(&both, "demo/two/both", b"from-both");
+        put(&first, "demo/two/first", b"from-first");
+        put(&second, "demo/two/second", b"from-second");
+        eventually("each put to reach the members of its group", &mut || {
+            holds(&at_first, b"from-both")
+                && holds(&at_second, b"from-both")
+                && holds(&at_both, b"from-first")
+                && holds(&at_both, b"from-second")
+        });
+        assert!(
+            !holds(&at_first, b"from-second"),
+            "the first heard the second group"
+        );
+        assert!(
+            !holds(&at_second, b"from-first"),
+            "the second heard the first group"
+        );
+
+        // A second member of the capped group is turned away; the other group's cap is its own.
+        let capped_out = open(4, vec![join(FIRST, 0, None)]);
+        let other = open(5, vec![join(SECOND, 0, None)]);
+        eventually("the newcomers to list the session in both", &mut || {
+            members(&capped_out).contains(&zid(1)) && members(&other).contains(&zid(1))
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            members(&both),
+            [zid(2), zid(3), zid(5)],
+            "the capped group keeps its one member; the other admits both of its own"
+        );
+        for state in [&other, &capped_out, &second, &first, &both] {
+            state.close();
+        }
     }
 
     /// The node clock an open makes stamps by the `clock-quality-stamping` value of its stance's
@@ -7978,6 +8153,8 @@ mod multicast_face_tests {
             },
             is_shm: false,
             declarations: GroupDeclarations::None,
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback: None,
         };
         for value in [MulticastLoopback::On, MulticastLoopback::Off] {
             let mut policy = SessionPolicy::defaults();
@@ -8007,6 +8184,59 @@ mod multicast_face_tests {
             assert_eq!(opts.loopback, value);
             assert_eq!(opts.link_requires_iface, requires);
         }
+    }
+
+    /// A group that states its own loopback opens its sockets with it, whatever the session's
+    /// policy, and a group that states none takes the session's. Red when `ResolvedGroup::resolve`
+    /// drops `GroupJoin::loopback`.
+    #[test]
+    fn a_groups_own_loopback_is_taken_over_the_sessions() {
+        use wz_runtime_tokio::policy::MulticastLoopback;
+        let policy = SessionPolicy::defaults();
+        let join = |loopback| GroupJoin {
+            endpoint: ENDPOINT.to_owned(),
+            profile: GroupProfile {
+                lease_ms: 10_000,
+                join_interval_ms: 100,
+                max_sessions: None,
+                seq_num_res: wz_session_core::policy::SnResolution::Bits32,
+                req_id_res: 0x02,
+                batch_size: 2_048,
+                is_qos: false,
+                compression: false,
+                join_rule: wz_runtime_tokio::multicast_glue::GroupJoinRule::Zenoh,
+            },
+            is_shm: false,
+            declarations: GroupDeclarations::None,
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback,
+        };
+        let loopback_of = |loopback| {
+            let group = ResolvedGroup::resolve(
+                &join(loopback),
+                wz_session_core::session_zid::SessionZid::from_array([0x0A]),
+                WhatAmI::Peer,
+                TxQueueConf::of_snapshot(&policy, &wz_session_core::limits::SessionLimits::BUILD),
+                LinkRxConf::default(),
+                &policy,
+                &wz_session_core::limits::SessionLimits::BUILD,
+            )
+            .expect("a udp multicast endpoint names a group");
+            match group.link {
+                GroupLinkSpec::Udp { opts, .. } => opts.loopback,
+                // The other variants exist only in builds with their transports.
+                #[allow(unreachable_patterns)]
+                _ => panic!("a udp/ endpoint is a UDP group"),
+            }
+        };
+        for stated in [
+            MulticastLoopback::OsDefault,
+            MulticastLoopback::On,
+            MulticastLoopback::Off,
+        ] {
+            assert_eq!(loopback_of(Some(stated)), stated, "{stated:?}");
+        }
+        assert_eq!(loopback_of(None), policy.multicast_loopback());
     }
 
     /// `TX_NO_PROGRESS_WINDOW_US` stated in the session's limits reaches its group: the group's
@@ -8044,6 +8274,8 @@ mod multicast_face_tests {
             },
             is_shm: false,
             declarations: GroupDeclarations::None,
+            slot: wz_session_core::link_restriction::LinkSlot::group(0),
+            loopback: None,
         };
         let group = ResolvedGroup::resolve(
             &join,
@@ -8151,6 +8383,7 @@ mod multicast_face_tests {
                     endpoint: ENDPOINT,
                     is_shm: false,
                     declarations,
+                    slot: wz_session_core::link_restriction::LinkSlot::group(0),
                 },
                 &params(&zid),
                 move || {

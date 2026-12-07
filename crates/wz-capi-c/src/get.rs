@@ -1169,6 +1169,18 @@ pub(crate) fn with_promoted_value(
     (opts, promoted)
 }
 
+/// `opts` with the session's `queries_default_timeout` (`session_ms`) where they state no
+/// timeout, as upstream's get and querier leave such a query the session's
+/// (`zenoh-c/src/get.rs` @ `if options.timeout_ms != 0 {`). The raw field is read for whether the
+/// call stated one; a build without `query-timeout` keeps no timeout to state either way.
+pub(crate) fn with_session_timeout(opts: QueryOptions, session_ms: u32) -> QueryOptions {
+    if opts.timeout_ms == 0 {
+        opts.with_timeout_ms(session_ms)
+    } else {
+        opts
+    }
+}
+
 /// A token a get was handed, one count of the token both C ABIs share.
 pub(crate) type CancelToken = Strong<CancellationToken>;
 
@@ -1430,6 +1442,7 @@ pub(crate) unsafe fn get_with_selector(
         if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
             return Z_EINVAL;
         }
+        let opts = with_session_timeout(opts, held.queries_default_timeout_ms());
         // The node asks by its own tables and reads neither a set of links nor a node to address:
         // it does not carry the call, and asks nothing.
         #[cfg(wz_tokio_node)]
@@ -1460,6 +1473,24 @@ pub(crate) unsafe fn get_with_selector(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A query whose call states no timeout takes the session's `queries_default_timeout`, and
+    /// one that states a timeout keeps it (the CONTROL). Turned red by a get that leaves an
+    /// unstated timeout to the engine's own constant.
+    #[test]
+    fn a_query_that_states_no_timeout_takes_the_sessions() {
+        let stated = with_session_timeout(QueryOptions::default().with_timeout_ms(99), 1234);
+        assert_eq!(
+            stated.timeout_ms,
+            QueryOptions::default().with_timeout_ms(99).timeout_ms,
+            "CONTROL: a timeout the call states"
+        );
+        let unstated = with_session_timeout(QueryOptions::default(), 1234);
+        assert_eq!(
+            unstated.timeout_ms,
+            QueryOptions::default().with_timeout_ms(1234).timeout_ms
+        );
+    }
 
     /// A get the engine took answers `Z_OK`, one that reached nobody among them; each refusal
     /// answers upstream's code for its cause: a token cancelled before the call

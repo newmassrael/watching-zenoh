@@ -57,11 +57,19 @@ as today (`begin_frame` at the frame's open); no reserved header room or late pa
    cursor as far as the socket takes them without waiting; a short stream write advances the cursor and
    the rest is the ring's one tail. A datagram link sends one record per call. The driver flushes on its
    own steps (the pump's service, the writable wait) and after each commit; the session never waits.
+   The ring follows the send place (`docs/design/d4a-one-send-place.md` section 1): one place, so one
+   ring, per transport where the build carries one conduit, zenoh-pico's form; one place and one ring
+   per conduit where `transport-qos` holds a place per conduit, as upstream zenoh holds one queue per
+   priority (`io/zenoh-transport/src/common/pipeline.rs` @ `// Each priority queue has its own Mutex`).
+   A ring has one reservation, so two places never share one; the link takes the rings in ascending
+   priority, as the conduits drain today. The place numbers its frames from whatever holder D4a gives
+   it (`TxNumbers`); the ring does not number.
 5. **Full is `WouldBlock`.** A reservation the ring has no room for is answered before anything is
    numbered: a droppable message is dropped as congested, a blocking one waits outside every lock of the
    session for the writable signal, as `wait_for_room` does today.
-6. **One contract for every engine.** The reader side is a span API, `published() -> &[u8]` (the
-   contiguous published bytes) and `consume(n)`: the coop links write it to their sockets; the tokio
+6. **One contract for every engine.** The reader side is a span API, `take_published(|span| written)`
+   (the contiguous published bytes, and how many of them the wire took), or `take_record` for a
+   datagram link; one writer and one reader share the ring, on one thread or two: the coop links write it to their sockets; the tokio
    pipelines' writer tasks drain it in place of their queues of lent slots; lwIP, whose link copies each
    datagram into a pbuf by `sendto` today (`crates/wz-session-lwip/src/datagram.rs` 24), sends the span
    and may later hand it as a referenced pbuf for a send with no copy.
@@ -82,7 +90,7 @@ when the session opens, in the memory the open reserves, so nothing is allocated
 
 | step | what | crates | red tests (the line whose change turns each red) | verdicts |
 |---|---|---|---|---|
-| S1 | `TxRing`: the bipartite ring, reserve / truncate / abort / commit, reader `published` / `consume` | wz-session-core | a reservation past the free bytes is refused and changes nothing; a wrap reserves at the front only when the end is short and the front is free; a partial `consume` leaves the tail first in `published`; a commit of zero bytes publishes nothing; the record length is the batch's | unit tests; not linked by any image, size 0 |
+| S1 | `TxRing`: the bipartite ring, reserve / abort / commit, one writer and one reader on one thread or two, reader `take_published` / `take_record` | wz-session-core | a reservation past the free bytes is refused and changes nothing; a wrap reserves at the front only when the end is short and the front is free; a partial `consume` leaves the tail first in `published`; a commit of zero bytes publishes nothing; the record length is the batch's | unit tests; not linked by any image, size 0 |
 | S2 | the send place over the ring (`RingBatch`, a `BatchLend`): the open batch is the ring's reservation, a frame of another conduit commits it first, full answers before numbering | wz-session-core | `next_sn` is unchanged by a push the ring had no room for (red if the number is minted before the reservation); a driver that takes no byte leaves the batch owed and the next push `Congested`, never refused after `Pushed`; two conduits leave in commit order | session tests with a test driver; the selector off in every shipped build |
 | S3 | the coop links read the ring: stream, datagram, ws, serial `flush`; the engine lays one ring per link in the arena; the twin's `tx-lend-only` becomes the ring selector | wz-runtime-coop, wz-capi-coop | a short write keeps one tail and writes it before the next record (red if the next record is written first); a datagram send writes the batch without its length; the arena lays a ring of the configured bytes per link | twin and client explain (links, session, heap jobs); opprofile of the send (`docs/win-budget/ir-send-query.md` section 1) at or below the base; RAM: ring bytes per link against `SESSION_TX_SLOTS` x slot today and zenoh-pico's one buffer per transport, per cell |
 | S4 | delete the coop lend: `SlotBook`, `TxRegion` transmit, `PoolClaim` transmit, `OwedQueue`, `copied_send`, the flows' `tx_slot_*` | wz-runtime-coop | the tests of the deleted bodies go with them; the S3 tests stay | twin links job read against 4,555 B of send bodies |

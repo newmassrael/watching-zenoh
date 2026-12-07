@@ -524,6 +524,9 @@ pub extern "C" fn wz_dissect_abi_version() -> c_int {
     // library before 70 refuses: no symbol moves, and a caller passes the flag
     // only to a library that reports 70 or more. The row-facts document moved
     // to revision 38 (`keys`); the memory rule does not move.
+    // 71, for `wz_dissect_live_settled_ns`: the instant before which a handle
+    // hands out no further record, to a `uint64_t` the caller owns. One symbol;
+    // nothing is retained and the memory rule does not move.
     WZ_DISSECT_ABI_REVISION
 }
 
@@ -541,7 +544,7 @@ pub extern "C" fn wz_dissect_abi_version() -> c_int {
 /// It lives AFTER the function rather than above it on purpose: an item placed
 /// between a doc comment and the item it documents takes that doc, which is
 /// the doc-ownership defect the C1bz budget records.
-pub const WZ_DISSECT_ABI_REVISION: c_int = 70;
+pub const WZ_DISSECT_ABI_REVISION: c_int = 71;
 
 /// R2108 (open-debt item 525) — THE RECORD'S LAYOUT, reported by the artifact.
 ///
@@ -4568,8 +4571,9 @@ pub unsafe extern "C" fn wz_dissect_live_release_containers(
 /// Records are grouped by the flow-list they came from, each list in the order
 /// it decoded them. They are NOT globally sorted by time; a consumer that needs
 /// that sorts on `ts_ns`, which is on every record. A live reader cannot sort
-/// globally without holding messages back until nothing older can arrive, and
-/// on a link that moment never comes.
+/// globally without holding messages back until nothing older can arrive;
+/// [`wz_dissect_live_settled_ns`] says, after each drain, up to which instant
+/// that has happened.
 ///
 /// # Safety
 /// `handle` must be a live handle, `out` must point to at least `cap` writable
@@ -4623,6 +4627,50 @@ pub unsafe extern "C" fn wz_dissect_live_lost(handle: *const live::LiveDissectio
     }
     // SAFETY: caller contract above.
     unsafe { (*handle).lost() }
+}
+
+/// (ABI 71) — THE SETTLED INSTANT: `*settled_ns` receives the instant, in
+/// nanoseconds on the clock of [`WzDissectRecord::ts_ns`], before which this
+/// handle will hand out no further record.
+///
+/// It is the instant of the packet that carried the first byte of the earliest
+/// message still being assembled (a message split across packets, a segment
+/// held ahead of a hole, a record still arriving), or the latest instant pushed
+/// when no message is in progress. Where the framing unit a message travels in
+/// began in an earlier packet than the message (its length prefix arrived
+/// first), it is that earlier packet's instant: never late, and early by at
+/// most the packets between the two. [`WZ_DISSECT_NO_TIMESTAMP`] until a packet
+/// carried an instant.
+///
+/// Read it after a drain that returned fewer records than its buffer holds:
+/// every record with an earlier `ts_ns` has been handed out then, and every
+/// record drained after the call carries this `ts_ns` or a later one. A
+/// consumer that numbers its records in time order can number every record
+/// before the instant for good. It holds for packets pushed in the order of
+/// their instants, each with one; see [`live::LiveDissection::settled_ns`] for
+/// the cases outside that.
+///
+/// # Errors
+///
+/// [`WZ_DISSECT_ERR_INVALID_ARG`] for a null argument; `*settled_ns` is not
+/// written.
+///
+/// # Safety
+/// `handle` must be a live handle that has not been closed, and `settled_ns`
+/// a writable `uint64_t`. Neither may be null.
+#[no_mangle]
+pub unsafe extern "C" fn wz_dissect_live_settled_ns(
+    handle: *const live::LiveDissection,
+    settled_ns: *mut u64,
+) -> c_int {
+    if handle.is_null() || settled_ns.is_null() {
+        return WZ_DISSECT_ERR_INVALID_ARG;
+    }
+    // SAFETY: caller contract above.
+    let at = unsafe { (*handle).settled_ns() };
+    // SAFETY: null-checked above.
+    unsafe { *settled_ns = at };
+    WZ_DISSECT_OK
 }
 
 /// R2205 (open-debt item 560) — THE BYTES a drained record was decoded from,
@@ -7469,6 +7517,10 @@ mod tests {
     // `wz_dissect_live_follow_next`: one capture written as two containers,
     // read by one handle, against the same capture read as one.
     mod next_container;
+
+    // `wz_dissect_live_settled_ns`: the instant before which a live handle
+    // hands out no further record, over messages split across packets.
+    mod settled_instant;
 
     // Classic pcap files joined end to end, through every door that takes a
     // container, against the same packets merged into one file.
@@ -11464,7 +11516,9 @@ mod tests {
         // and the session rows it wrote; no struct is new.
         // 70, for `WZ_DISSECT_ROW_FACTS_NUMBERED_KEYS`: a flag value of that
         // door and no symbol; a library before 70 refuses it.
-        assert_eq!(wz_dissect_abi_version(), 70);
+        // 71, for `wz_dissect_live_settled_ns`: one symbol, a `uint64_t` the
+        // caller owns out; nothing retained.
+        assert_eq!(wz_dissect_abi_version(), 71);
     }
 
     /// R311y913 (unregistered item 435) — THE LINKED SURFACE CAN SAY WHAT IT

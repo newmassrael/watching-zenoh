@@ -382,6 +382,13 @@ impl SampleMarshal {
         self.parts().link_peer
     }
 
+    /// The verdict the session's judge gave the sample (`crate::config_e2e`), which a sample is
+    /// handed with for its callback alone: a sample kept past it carries none.
+    #[cfg(feature = "config-e2e")]
+    pub(crate) fn verdict(&self) -> Option<&wz_session_core::frame_verdict::Verdict> {
+        self.parts().verdict
+    }
+
     /// The sample this marshal views.
     fn parts(&self) -> &SampleRef<'_> {
         // SAFETY: a marshal is read only once it views a sample, which outlives it.
@@ -2168,7 +2175,7 @@ impl PlainPublisher {
 
     /// The publisher's key, where the filter's row on `engine` keeps it: valid while the
     /// publisher stands, which outlives the borrow its owner lends it by.
-    #[cfg(feature = "advanced")]
+    #[cfg(any(feature = "advanced", feature = "config-e2e"))]
     pub(crate) fn keyexpr<'a>(&'a self, engine: &crate::session::EngineHold) -> &'a str {
         // SAFETY: the row keeps the text, which was a `str` there, at one address until the
         // filter is undeclared, which is when the publisher goes.
@@ -2177,7 +2184,7 @@ impl PlainPublisher {
 
     /// The publisher's key as the filter's row on `engine` lends it, read through its loan;
     /// absent once the filter is gone.
-    #[cfg(feature = "advanced")]
+    #[cfg(any(feature = "advanced", feature = "config-e2e"))]
     fn key(&self, engine: &crate::session::EngineHold) -> wz_capi_port::KeyView {
         // SAFETY: the words are the standing filter's own, as the engine answered them at the
         // declaration (`Self::loan`).
@@ -2289,7 +2296,7 @@ impl PlainPublisher {
 ///
 /// # Safety
 /// The text `key` names stands, a `str`, for `'a`.
-#[cfg(feature = "advanced")]
+#[cfg(any(feature = "advanced", feature = "config-e2e"))]
 unsafe fn text_of<'a>(key: &wz_capi_port::KeyView) -> &'a str {
     if key.is_absent() {
         return "";
@@ -4316,6 +4323,17 @@ unsafe fn session_write(
         }
         let wire = wire_key_of(keyexpr, engine);
         let payload = buf.as_deref().map_or(&[][..], ByteBuf::as_slice);
+        // A put on a message the session protects puts the frame that protects it.
+        #[cfg(feature = "config-e2e")]
+        if write.kind == SampleKind::Put {
+            if let Some(judge) = engine.sample_judge() {
+                return crate::config_e2e::put_protected(judge, ke, payload, |frame| {
+                    let sent = engine.publish_on_wire_all(ke, &wire, frame, &opts);
+                    stated.sent(&sent);
+                    publish_code(sent)
+                });
+            }
+        }
         let sent = engine.publish_on_wire_all(ke, &wire, payload, &opts);
         stated.sent(&sent);
         publish_code(sent)
@@ -4500,12 +4518,22 @@ unsafe fn publisher_write(
         if let Err(code) = stated.admitted(opts.as_deref(), None) {
             return code;
         }
-        handle.publisher.publish_stated(
-            &handle.engine,
-            buf.as_deref().map_or(&[][..], ByteBuf::as_slice),
-            opts,
-            Some(stated),
-        )
+        let payload = buf.as_deref().map_or(&[][..], ByteBuf::as_slice);
+        // As a session's put (`session_write`), on the key the publisher was declared on.
+        #[cfg(feature = "config-e2e")]
+        if write.kind == SampleKind::Put {
+            if let Some(judge) = handle.engine.sample_judge() {
+                let key = handle.publisher.keyexpr(&handle.engine);
+                return crate::config_e2e::put_protected(judge, key, payload, |frame| {
+                    handle
+                        .publisher
+                        .publish_stated(&handle.engine, frame, opts, Some(stated))
+                });
+            }
+        }
+        handle
+            .publisher
+            .publish_stated(&handle.engine, payload, opts, Some(stated))
     })
 }
 

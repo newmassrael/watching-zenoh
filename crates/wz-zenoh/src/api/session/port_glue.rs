@@ -433,13 +433,35 @@ pub(super) fn subscriber_sink(
     })
 }
 
-/// The sample the engine's view of a frame is.
-///
-/// The payload is copied out of the frame: handing it over as the frame's own bytes is the
-/// zero-copy payload of slice Z2 that no engine offers yet.
+/// A payload the engine names the storage of (`SampleRef::payload_shared_owned`), held as a
+/// slice: a reference to that storage, which goes home when the last slice of it drops, as
+/// upstream's payload is a slice of the batch or the defragmented message it arrived in.
+struct ReceivedPayload(wz_session_core::link::RxBytes);
+
+impl std::fmt::Debug for ReceivedPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl zenoh_buffers::ZSliceBuffer for ReceivedPayload {
+    fn as_slice(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
 /// The payload of a sample the engine hands up: the buffer of shared memory it is when the
-/// reader of this crate made it (`crate::api::shm::transport`), the bytes copied out of the
-/// frame otherwise.
+/// reader of this crate made it (`crate::api::shm::transport`), a reference to the storage it
+/// lies in where the engine names that storage, a message rejoined from its fragments among
+/// them, and the bytes copied out of the frame otherwise.
 pub(super) fn payload_of_sample(sample: &SampleRef<'_>) -> ZBytes {
     #[cfg(all(feature = "shared-memory", wz_engine))]
     if let Some(shared) = sample
@@ -448,7 +470,20 @@ pub(super) fn payload_of_sample(sample: &SampleRef<'_>) -> ZBytes {
     {
         return shared;
     }
+    if let Some(received) = sample.payload_shared_owned() {
+        let slice = zenoh_buffers::ZSlice::from(Arc::new(ReceivedPayload(received)));
+        return ZBytes::from(zenoh_buffers::ZBuf::from(slice));
+    }
     ZBytes::from(sample.payload.to_vec())
+}
+
+/// Whether `payload` is handed on as references to storage the engine received, every slice of
+/// it, rather than as a copy.
+#[cfg(all(test, wz_engine_coop))]
+pub(super) fn lies_in_received_storage(payload: &ZBytes) -> bool {
+    let whole = zenoh_buffers::ZBuf::from(payload.clone());
+    let mut slices = whole.zslices().peekable();
+    slices.peek().is_some() && slices.all(|slice| slice.downcast_ref::<ReceivedPayload>().is_some())
 }
 
 pub(super) fn sample_of(

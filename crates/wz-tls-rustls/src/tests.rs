@@ -22,8 +22,8 @@ use wz_session_core::credential_identity::zid_from_spki_der;
 use wz_session_core::transport_refusal::LinkOpenError;
 
 use crate::{
-    Clock, Identity, MaterialCause, MaterialError, MaterialPart, QuicTls, Roots, RustlsChannel,
-    RustlsError, RustlsPolicy, RustlsTrust, WALL_CLOCK,
+    chain_expiry, Clock, Identity, MaterialCause, MaterialError, MaterialPart, QuicTls, Roots,
+    RustlsChannel, RustlsError, RustlsPolicy, RustlsTrust, WALL_CLOCK,
 };
 
 /// A certificate authority: a P-256 key and its self-signed root.
@@ -345,6 +345,103 @@ fn the_dates_are_read_against_the_policys_clock() {
         clock: Clock(|| None),
     });
     assert!(matches!(stopped, Err(RustlsError::NoClock)));
+}
+
+/// 2001-01-01T00:00:00Z, when a certificate issued for the year 2000 ends.
+const ENDS_2001: u64 = 978_307_200;
+/// 4096-01-01T00:00:00Z, when a certificate the tests issue with no dates ends.
+const ENDS_4096: u64 = 67_090_118_400;
+
+/// A channel answers when the chain its peer presented expires, once its handshake is done: a
+/// dial reads the end of the listener's certificate off the encoding the listener sent, a
+/// listener that asked its client for no chain has none to read, and under mutual TLS it reads
+/// its client's; a chain's expiry is its first certificate's to end, the end certificate's here
+/// and not its authority's. CONTROL: the channel before its handshake, which has no chain.
+/// Turned red by a `peer_chain_expiry` left at the provided `None`, one that reads the
+/// channel's own chain, and a reader that misreads a certificate an issuer really writes.
+#[test]
+fn a_channel_answers_when_the_chain_its_peer_presented_expires() {
+    let ca = Authority::new();
+    let end = ca.issue(ExtendedKeyUsagePurpose::ServerAuth, Some((2000, 2001)));
+    // 2000-06-01T00:00:00Z, within the certificate's year.
+    let trust = |identity, roots| RustlsTrust {
+        identity,
+        roots,
+        mutual: false,
+        verify_name: true,
+        clock: Clock(|| Some((959_817_600, 0))),
+    };
+    let dial = RustlsPolicy::chain(trust(None, Some(ca.roots()))).expect("the dial's policy");
+    let listen = RustlsPolicy::chain(trust(Some(end.identity()), None)).expect("the listen's");
+    let client = open(&dial, Role::Client, Some(LOCALHOST));
+    let server = open(&listen, Role::Server, None);
+    assert_eq!(
+        client.peer_chain_expiry(),
+        Ok(None),
+        "CONTROL: no chain before the handshake"
+    );
+    assert_eq!(meet(&client, &server), (Some(Ok(())), Some(Ok(()))));
+    assert_eq!(client.peer_chain_expiry(), Ok(Some(ENDS_2001)));
+    assert_eq!(
+        server.peer_chain_expiry(),
+        Ok(None),
+        "a client that was asked for no chain"
+    );
+    assert_eq!(
+        chain_expiry(&[end.cert.der().clone(), ca.cert.der().clone()]),
+        Ok(Some(ENDS_2001)),
+        "the first to end, behind which the authority's stands"
+    );
+    assert_eq!(chain_expiry(&[ca.cert.der().clone()]), Ok(Some(ENDS_4096)));
+
+    let server_end = ca.server();
+    let client_end = ca.issue(ExtendedKeyUsagePurpose::ClientAuth, Some((2000, 2001)));
+    let mutual = |identity| {
+        RustlsPolicy::chain(RustlsTrust {
+            identity: Some(identity),
+            roots: Some(ca.roots()),
+            mutual: true,
+            verify_name: true,
+            clock: Clock(|| Some((959_817_600, 0))),
+        })
+        .expect("a mutual policy")
+    };
+    let client = open(
+        &mutual(client_end.identity()),
+        Role::Client,
+        Some(LOCALHOST),
+    );
+    let server = open(&mutual(server_end.identity()), Role::Server, None);
+    assert_eq!(meet(&client, &server), (Some(Ok(())), Some(Ok(()))));
+    assert_eq!(server.peer_chain_expiry(), Ok(Some(ENDS_2001)));
+    assert_eq!(client.peer_chain_expiry(), Ok(Some(ENDS_4096)));
+}
+
+/// The TLS of a QUIC stack keeps the wall clock it is told its connections close at their peers'
+/// expiry on, and its halves with it; told none, as it is made, it keeps none. Turned red by a
+/// `closing_at_expiry` that keeps no clock or another's.
+#[test]
+fn a_quic_stacks_tls_keeps_the_clock_its_connections_close_at_expiry_on() {
+    let ca = Authority::new();
+    let made = QuicTls::chain(RustlsTrust {
+        identity: None,
+        roots: Some(ca.roots()),
+        mutual: false,
+        verify_name: true,
+        clock: WALL_CLOCK,
+    })
+    .expect("a dial's TLS");
+    assert!(
+        made.expiry_clock().is_none(),
+        "CONTROL: a stack as it is made closes at no date"
+    );
+    let told = made.closing_at_expiry(Some(Clock(|| Some((7, 9)))));
+    assert_eq!(
+        told.expiry_clock().and_then(|clock| (clock.0)()),
+        Some((7, 9))
+    );
+    assert!(told.client().is_some(), "the halves are kept");
+    assert!(told.closing_at_expiry(None).expiry_clock().is_none());
 }
 
 /// Under mutual TLS each end names the other by its key, and a client whose chain reaches another

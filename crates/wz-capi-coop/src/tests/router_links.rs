@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
-use wz_runtime_posix::PosixClock;
+use wz_runtime_posix::host;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
@@ -30,7 +30,7 @@ const KEY: &str = "demo/links/routed";
 const STALL: Duration = Duration::from_secs(20);
 
 /// A session over the links `L` of the host.
-type Over<L> = CoopEngine<L, PosixClock>;
+type Over<L> = CoopEngine<L, host::Clock>;
 
 /// A session whose read task is running, closed when it is let go of.
 struct Stepped<L: CoopLinks + 'static>(EngineHold<Over<L>>);
@@ -160,10 +160,9 @@ fn a_node_on_udp_holds_two_clients_and_routes_between_them() {
 /// The node over the host's `unixsock-stream/` links, composed as an ABI composes them.
 #[cfg(unix)]
 mod unixsock {
+    use wz_runtime_posix::host;
     use wz_runtime_posix::sock_stream::PosixSockStream;
-    use wz_runtime_posix::stream::PosixTcpDial;
     use wz_runtime_posix::unixsock::{PosixUnixsockLinks, PosixUnixsockOpen};
-    use wz_runtime_posix::{PosixClock, PosixEntropy};
 
     use super::super::{host_links, HostLinks, LOOPBACK};
     use super::{a_node_routes_between_two_faces_over, Over};
@@ -179,13 +178,13 @@ mod unixsock {
     /// The open of a session over the host's links and their Unix-domain stream links.
     fn open_on(config: CoopConfig) -> EngineHold<Over<Links>> {
         let policy = crate::engine::resolve_policy(&config);
-        let links = host_links(LOOPBACK, PosixTcpDial::DEFAULT)
+        let links = host_links(LOOPBACK, host::TcpDial::DEFAULT)
             .waited_by_owner()
             .placed_in::<Place>();
         let links = PosixUnixsockLinks::<()>::new((), PosixUnixsockOpen)
             .counted_by::<crate::LinkCount, _>(links)
             .waited_by_owner();
-        Over::<Links>::open_with_policy(links, PosixClock, PosixEntropy, config, policy)
+        Over::<Links>::open_with_policy(links, host::Clock, host::Entropy, config, policy)
             .expect("the session opens")
     }
 
@@ -209,9 +208,7 @@ mod quic {
     use std::net::Ipv4Addr;
 
     use wz_platform::tls_material::CapiTlsConfig;
-    use wz_runtime_posix::net::PosixUdpSocket;
-    use wz_runtime_posix::stream::PosixTcpDial;
-    use wz_runtime_posix::{PosixClock, PosixEntropy};
+    use wz_runtime_posix::host;
 
     use super::super::{host_links, tls_material, HostLinks};
     use super::{a_node_routes_between_two_faces_over, Over};
@@ -219,12 +216,12 @@ mod quic {
     use crate::{ComposedLinks, CoopConfig, EngineHold};
 
     /// The place of the host's sockets with a QUIC connection beside them.
-    type Place = crate::OneOf<<HostLinks as ComposedLinks>::Place, QuicConnection<PosixUdpSocket>>;
+    type Place = crate::OneOf<<HostLinks as ComposedLinks>::Place, QuicConnection<host::UdpSocket>>;
 
     /// The host's links placed in [`Place`], with `quic/` links beside them.
     type Links = QuicLinks<
         <HostLinks as ComposedLinks>::PlacedIn<Place>,
-        QuicHost<PosixUdpSocket>,
+        QuicHost<host::UdpSocket>,
         crate::LinkCount,
     >;
 
@@ -232,14 +229,14 @@ mod quic {
     /// `material`.
     fn open_on(config: CoopConfig, material: &CapiTlsConfig) -> EngineHold<Over<Links>> {
         let policy = crate::engine::resolve_policy(&config);
-        let links = host_links(Ipv4Addr::LOCALHOST, PosixTcpDial::DEFAULT)
+        let links = host_links(Ipv4Addr::LOCALHOST, host::TcpDial::DEFAULT)
             .waited_by_owner()
             .placed_in::<Place>();
         let host = QuicHost::new((), quic_tls(material).expect("the config's TLS"));
         let links = QuicLinks::new((), host)
             .counted_by::<crate::LinkCount, _>(links)
             .waited_by_owner();
-        Over::<Links>::open_with_policy(links, PosixClock, PosixEntropy, config, policy)
+        Over::<Links>::open_with_policy(links, host::Clock, host::Entropy, config, policy)
             .expect("the session opens")
     }
 

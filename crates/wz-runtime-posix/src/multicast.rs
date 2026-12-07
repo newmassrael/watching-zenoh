@@ -1727,6 +1727,14 @@ impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
     fn group_addr(&self) -> Option<SocketAddr> {
         Some(self.group)
     }
+
+    // The host's sockets share one walk of its NICs, which the send socket asks while the group
+    // holds it; a group that let its link go cannot say.
+    fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        self.write
+            .as_ref()
+            .is_some_and(|socket| socket.interfaces_of(address, each))
+    }
 }
 
 #[cfg(feature = "host-multicast")]
@@ -2084,6 +2092,42 @@ mod tests {
             "the member's datagram, past the two its own sender sent"
         );
         assert!(!group.recv_with(&mut |_, _| panic!("its own datagrams were dropped")));
+    }
+
+    /// The NICs `ask` names, each as named, or `None` where it could not say.
+    fn named(
+        ask: impl FnOnce(&mut dyn FnMut(&str)) -> bool,
+    ) -> Option<std::vec::Vec<std::string::String>> {
+        let mut names = std::vec::Vec::new();
+        let answered = ask(&mut |name: &str| names.push(std::string::String::from(name)));
+        answered.then_some(names)
+    }
+
+    /// A group names the NICs that hold an address as the host's sockets name them, while it holds
+    /// its send socket, and cannot say once it let its link go. The CONTROL is a socket of the
+    /// host's asked the same, which names the loopback's NIC. Turned red by a transport that
+    /// leaves the call to the provided answer.
+    #[test]
+    fn a_group_names_the_nics_of_an_address_as_the_hosts_sockets_do() {
+        let loopback = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
+        let read = PosixUdpSocket::bind(loopback).expect("a reading socket");
+        let write = PosixUdpSocket::bind(loopback).expect("a sending socket");
+        let control = PosixUdpSocket::bind(loopback).expect("a socket of the host's");
+        let to = read.local();
+        let mut group = HostGroupTransport::new(read, write, to, None);
+        let address = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let host = named(|each| control.interfaces_of(address, each));
+        assert!(
+            host.as_ref().is_some_and(|names| !names.is_empty()),
+            "the host names the loopback's NIC: {host:?}"
+        );
+        assert_eq!(named(|each| group.interfaces_of(address, each)), host);
+        group.close();
+        assert_eq!(
+            named(|each| group.interfaces_of(address, each)),
+            None,
+            "a group that let its link go"
+        );
     }
 
     /// The rule of a receive's timeout: armed where none was, again for a wait longer than the armed

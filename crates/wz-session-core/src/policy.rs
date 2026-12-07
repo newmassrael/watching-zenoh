@@ -582,6 +582,8 @@ mod tests {
         carried!(HandshakeRegions, "carries-handshake-regions");
         carried!(ExtBodyRules, "carries-ext-body-rules");
         carried!(OutboundKeyCanon, "carries-outbound-key-canon");
+        carried!(TlsMaterialAtLink, "carries-tls-material-at-link");
+        carried!(TlsEmptyRootsRefused, "carries-tls-empty-roots-refused");
     }
 
     /// An ABI that stands in for an original opens its sessions at that original's own value of a
@@ -611,11 +613,10 @@ mod tests {
             original_default("tls-material-at-link", Original::Zenoh),
             Some("on")
         );
-        // zenoh-c's own reads at the link as zenoh's does; its ABI keeps the open's read until
-        // the change of what its open answers is approved.
+        // zenoh-c's open is zenoh's, which reads a TLS link's files as it makes the link.
         assert_eq!(
             original_default("tls-material-at-link", Original::ZenohC),
-            None
+            Some("on")
         );
         assert_eq!(
             original_default("tls-material-at-link", Original::ZenohPico),

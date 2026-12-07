@@ -10,8 +10,7 @@ use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
 use wz_capi_port::{ScoutAsk, SessionDrive};
-use wz_runtime_posix::net::PosixUdpSocket;
-use wz_runtime_posix::PosixClock;
+use wz_runtime_posix::host;
 use wz_session_core::ext_admit::{ChainRules, ScoutingExtRule};
 use wz_session_core::policy::MulticastLoopback;
 use wz_session_core::WhatAmI;
@@ -61,8 +60,8 @@ fn an_autoconnecting_peer_opens_a_face_to_the_peer_that_answers_it() {
         !reaches(&finding, &[0xa2; 4]) && !reaches(&found, &[0xa3; 4]),
         "CONTROL: the two peers reach each other before any scout"
     );
-    let connecting = Connecting::start::<PosixUdpSocket, _, _, _, _>(
-        PosixClock,
+    let connecting = Connecting::start::<host::UdpSocket, _, _, _, _>(
+        host::Clock,
         ScoutAsk {
             group,
             port,

@@ -743,6 +743,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "timing"
             },
+            "govern-multicast": {
+              "description": "Whether the session's traffic policy holds its multicast groups too.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "visible"
+            },
             "link-admission": {
               "description": "How many links a session keeps to one remote node.",
               "enum": [
@@ -1471,6 +1483,25 @@
               "x-zext-binding-fixed": "build",
               "x-zext-wire": "none"
             },
+            "MAX_SESSION_GROUPS": {
+              "description": "The multicast groups a session joins at once: the group its listen key names and the rows its config states beside it (the pico ABI's zext_config_group, zext/groups and the group entries of listen/endpoints).",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "const": "unbounded"
+                }
+              ],
+              "x-zext-kind": "bound",
+              "x-zext-driven": "local",
+              "x-zext-storage": "both",
+              "x-zext-scope": "session",
+              "x-zext-binding-heap": "open",
+              "x-zext-binding-fixed": "open",
+              "x-zext-wire": "none"
+            },
             "MAX_STATIC_CONNECT": {
               "description": "The locators a node is told to connect to.",
               "oneOf": [
@@ -1542,7 +1573,7 @@
               "x-zext-wire": "none"
             },
             "TX_POOL_SLOTS": {
-              "description": "How many outbound slots, each of the batch a session advertises, the links of a session share when its engine lends their buffers from the session's memory at open.",
+              "description": "How many spare outbound slots, each of the batch a session advertises, the links of a session share beyond the place each link holds of its own, when its engine lends their buffers from the session's memory at open: the pool is the links and the fewer of this and the links, as a spare slot no link can borrow is memory nothing uses.",
               "type": "integer",
               "minimum": 1,
               "maximum": 4294967295,
@@ -2171,6 +2202,24 @@
             ],
             "additionalProperties": false
           }
+        },
+        "e2e": {
+          "description": "End-to-end protection of the node's messages: the node the program runs as, and the message catalog of its deployment, by which each session protects what it puts on a protected message the node publishes and judges what it receives on one it subscribes to (the config-e2e capability of the pico ABI).",
+          "type": "object",
+          "properties": {
+            "node": {
+              "type": "string",
+              "minLength": 1
+            },
+            "catalog": {
+              "type": "object"
+            }
+          },
+          "required": [
+            "node",
+            "catalog"
+          ],
+          "additionalProperties": false
         },
         "owned-address": {
           "description": "The node's own IPv4 address, dotted, which heads the zid zid-derivation = address-ports derives in place of the address of a listener, so that a node that only dials derives one.",

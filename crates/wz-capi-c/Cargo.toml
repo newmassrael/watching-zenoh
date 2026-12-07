@@ -187,6 +187,9 @@ os-host = [
     # The session's read task is a team of threads whose reads lead and follow each other, so the
     # callbacks of two peers run at once, as zenoh-c's receive tasks run on its runtime's two.
     "wz-capi-coop/read-team",
+    # On Windows each thread of that team that owns faces waits on a completion port of its own
+    # (`wz-runtime-posix`'s `owner-ports`); elsewhere the kernel's sets serve it.
+    "wz-runtime-posix/owner-ports",
     # A `tcp/` and a `tls/` link's socket buffers, from the endpoint's `#config` laid over the
     # document's `transport/link/{tcp,tls}/so_{sndbuf,rcvbuf}`, as zenoh-c's links size theirs.
     "wz-capi-coop/stream-socket-buffers",
@@ -272,6 +275,12 @@ accept-pending-close = [
     "wz-capi-coop?/accept-pending-close",
     "wz-session-core/carries-accept-pending-close",
 ]
+# The session's policies of the same names over the certificate material of the `tls/` and
+# `quic/` links, which `transport_tls` and `transport_quic` provide (`deploy/wz-config.toml`):
+# each puts `on` in its policy's domain, and the plan reads both on the cooperative engine. The
+# tokio engine reads neither, so they forward to no engine.
+tls-material-at-link = ["wz-session-core/carries-tls-material-at-link"]
+tls-empty-roots-refused = ["wz-session-core/carries-tls-empty-roots-refused"]
 # One transport to a remote node when both dial, or one dials twice, as zenoh-c's session holds
 # one for each zid: a second link to a node the session holds is refused with MAX_LINKS in its
 # handshake (`wz-capi-coop`'s `link-admission`), of two that went the same way the first up being
@@ -414,6 +423,15 @@ multicast-transport = [
     "wz-capi-coop?/group-host",
     "wz-capi-coop?/multicast-beside-unicast",
 ]
+# The traffic policy held to a session's multicast groups too (`govern-multicast`), beyond
+# upstream, which installs no interceptor on a multicast transport. Off, the policy has only `off`.
+access-acl-multicast = [
+    "interceptors",
+    "multicast-transport",
+    "wz-capi-core?/access-acl-multicast",
+    "wz-capi-coop?/access-acl-multicast",
+    "wz-session-core/carries-access-acl-multicast",
+]
 # A session that forwards between the faces it holds, where the registry of faces joins none: a
 # router, and a config that keeps its south apart (`gateway/south` names subregions), since only a
 # node places a remote by a subregion; without it that config is refused by the key. Both engines
@@ -445,9 +463,14 @@ transport_tls = [
     # The reader of the `transport/link/tls` keys, which the plan reads the material by on
     # either engine; without it a document that states them is refused by those keys.
     "wz-open-plan/transport-link-tls",
+    "tls-material-at-link",
+    "tls-empty-roots-refused",
     "wz-capi-core?/transport_tls",
     "wz-runtime-tokio?/transport-link-tls",
     "wz-capi-coop?/tls-rustls",
+    # `transport/link/tls/close_link_on_expiration` on the cooperative engine: a link closes when
+    # its peer's certificate chain expires.
+    "wz-capi-coop?/link-expiry",
 ]
 # `wz_capi_c_identity_make` (`src/identity.rs`): the identity a client presents over TLS, made on
 # the computer it runs on by the contract of a declared node's `--make-identity`, answering the
@@ -522,9 +545,13 @@ transport_quic = [
     # either engine; without it or `transport_tls` a document that states them is refused by
     # those keys.
     "wz-open-plan/transport-link-quic",
+    "tls-material-at-link",
+    "tls-empty-roots-refused",
     "wz-capi-core?/transport_quic",
     "wz-runtime-tokio?/transport-link-quic",
     "wz-capi-coop?/quic",
+    # As `transport_tls` names it: the one key closes a `quic/` link at its peer's expiry too.
+    "wz-capi-coop?/link-expiry",
 ]
 # The link of QUIC datagrams alone (`quic/...?rel=0`, `quic-datagram/`), on the `quic/` link's
 # connections and material; on the cooperative engine `wz-capi-coop`'s `quic-datagram`. Without

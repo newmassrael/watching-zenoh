@@ -691,6 +691,42 @@ impl TimeFilter for PicoTimeReader {
     }
 }
 
+/// Either reading, chosen for each query by the host's session: a cache's answer built for it is one
+/// body for both, where one built for each reader would be two.
+#[derive(Clone, Copy)]
+pub enum ChosenTime {
+    /// zenoh's whole grammar.
+    Grammar(TimeGrammar),
+    /// zenoh-pico's reading.
+    Pico(PicoTimeReader),
+}
+
+/// The range a [`ChosenTime`] read, as the reader it names resolved it.
+pub enum ChosenTimeRange {
+    /// Read by [`ChosenTime::Grammar`].
+    Grammar(<TimeGrammar as TimeFilter>::Range),
+    /// Read by [`ChosenTime::Pico`].
+    Pico(<PicoTimeReader as TimeFilter>::Range),
+}
+
+impl TimeFilter for ChosenTime {
+    type Range = ChosenTimeRange;
+
+    fn read(&self, value: &str, now_ntp64: u64) -> Option<Self::Range> {
+        match self {
+            Self::Grammar(grammar) => grammar.read(value, now_ntp64).map(ChosenTimeRange::Grammar),
+            Self::Pico(pico) => pico.read(value, now_ntp64).map(ChosenTimeRange::Pico),
+        }
+    }
+
+    fn contains(range: &Self::Range, sample_ntp64: u64) -> bool {
+        match range {
+            ChosenTimeRange::Grammar(range) => TimeGrammar::contains(range, sample_ntp64),
+            ChosenTimeRange::Pico(range) => PicoTimeReader::contains(range, sample_ntp64),
+        }
+    }
+}
+
 /// A cache's samples in its session's table of cached samples, as data: a queue of its own there
 /// ([`ChunkQueue`]), what it does with a sample it has no room for, and the QoS its answers carry.
 /// It holds no reach of the table: each call is handed the bytes the table lies in, under the one

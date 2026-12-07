@@ -466,6 +466,10 @@ pub mod registry_error;
 // R311gh).
 pub mod sink;
 
+// The verdict an end-to-end receiving judge gives a frame: a value the application frame's judge
+// writes and a sample's record carries.
+pub mod frame_verdict;
+
 // The callbacks an ABI hands its session, typed by the ABI: what a row of the session's tables
 // holds of the program.
 pub mod callbacks;
