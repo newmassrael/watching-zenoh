@@ -106,6 +106,7 @@
         "engine-tokio"
       ],
       "forward": [
+        "advanced-host",
         "shared-key-ids",
         "shared-memory",
         "tracing-instrument",

@@ -3823,6 +3823,7 @@ dependencies = [
  "zenoh-collections",
  "zenoh-config",
  "zenoh-core",
+ "zenoh-ext",
  "zenoh-keyexpr",
  "zenoh-macros",
  "zenoh-protocol",
@@ -5045,6 +5046,7 @@ dependencies = [
  "wz-capi-core",
  "wz-capi-port",
  "wz-driver-tokio",
+ "wz-node-time",
  "wz-open-plan",
  "wz-platform",
  "wz-runtime-posix",
@@ -5128,6 +5130,20 @@ dependencies = [
  "tokio",
  "zenoh-result",
  "zenoh-runtime",
+]
+
+[[package]]
+name = "zenoh-ext"
+version = "1.10.2"
+dependencies = [
+ "futures",
+ "tokio",
+ "tracing",
+ "wz-ext-pubsub",
+ "wz-runtime-tokio-test-support",
+ "wz-session-core",
+ "zenoh",
+ "zenoh-macros",
 ]
 
 [[package]]

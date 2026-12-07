@@ -741,6 +741,11 @@ impl<U: DatagramSocket> StreamSocket for QuicConnection<U> {
         }
     }
 
+    // A connection is on the NICs of the endpoint's socket.
+    fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
+        self.shared.socket.interfaces_of(address, each)
+    }
+
     fn write(&self, bytes: &[u8]) -> Result<usize, QuicError> {
         self.write_lane(bytes, Priority::Control)
     }

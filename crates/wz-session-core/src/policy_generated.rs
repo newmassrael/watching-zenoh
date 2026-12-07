@@ -1109,6 +1109,50 @@ impl Default for WriteFilterScope {
     }
 }
 
+/// `declare-qos-ext`: How a session's Declares state their QoS. `stamped` is upstream's:
+/// every Declare the session writes carries the QoS extension of a declaration, control
+/// priority and blocking, and a Declare that arrives without one is read at the default
+/// QoS. `implied`, as zenoh-pico, writes no QoS extension on a Declare, so its bytes are
+/// zenoh-pico's, and a Declare that arrives without one is read as a declaration's QoS, as
+/// zenoh-pico sends its own. Either way the session sends its own Declares at control
+/// priority and blocking.
+/// Upstream: Makes each Declare with the QoS of a declaration, control priority and
+/// blocking, which its codec writes as the QoS extension because it is not the default
+/// (`commons/zenoh-codec/src/network/declare.rs` @
+/// `if ext_qos != &declare::ext::QoSType::DEFAULT {`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeclareQosExt {
+    /// `stamped`.
+    Stamped,
+    /// `implied`.
+    Implied,
+}
+
+impl DeclareQosExt {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Stamped => "stamped",
+            Self::Implied => "implied",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["stamped", "implied"];
+    const ALL: [Self; 2] = [Self::Stamped, Self::Implied];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_DECLARE_QOS_EXT");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Stamped)
+    }
+}
+
+impl Default for DeclareQosExt {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// An upstream implementation an ABI stands in for: the sessions that ABI opens start from
 /// that implementation's own behaviour ([`SessionPolicy::of_original`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1155,6 +1199,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("accept-pending-close", Original::Zenoh, "on"),
     ("tls-material-at-link", Original::Zenoh, "on"),
     ("tls-empty-roots-refused", Original::ZenohPico, "on"),
+    ("declare-qos-ext", Original::ZenohPico, "implied"),
 ];
 
 /// The value `original`'s own build gives the policy named `policy` where it is not the
@@ -1444,6 +1489,11 @@ pub struct SessionPolicy {
     /// leave it the public authorities alone (`io/zenoh-links/zenoh-link-tls/src/utils.rs`
     /// @ `roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),`).
     tls_empty_roots_refused: TlsEmptyRootsRefusedBound,
+    /// `declare-qos-ext`. Upstream: Makes each Declare with the QoS of a declaration,
+    /// control priority and blocking, which its codec writes as the QoS extension because
+    /// it is not the default (`commons/zenoh-codec/src/network/declare.rs` @
+    /// `if ext_qos != &declare::ext::QoSType::DEFAULT {`).
+    declare_qos_ext: DeclareQosExtBound,
 }
 
 impl SessionPolicy {
@@ -1514,6 +1564,7 @@ impl SessionPolicy {
             outbound_key_canon: Bound::build_default(),
             tls_material_at_link: Bound::build_default(),
             tls_empty_roots_refused: Bound::build_default(),
+            declare_qos_ext: Bound::build_default(),
         }
     }
 
@@ -1542,6 +1593,7 @@ impl SessionPolicy {
             accept_pending_close: Bound::inside(AcceptPendingClose::of_original(original)),
             tls_material_at_link: Bound::inside(TlsMaterialAtLink::of_original(original)),
             tls_empty_roots_refused: Bound::inside(TlsEmptyRootsRefused::of_original(original)),
+            declare_qos_ext: Bound::inside(DeclareQosExt::of_original(original)),
             ..Self::from_build()
         }
     }
@@ -2422,6 +2474,20 @@ impl SessionPolicy {
         value: TlsEmptyRootsRefused,
     ) -> Result<(), OutsideDomain<TlsEmptyRootsRefused>> {
         self.tls_empty_roots_refused = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `declare-qos-ext` as this snapshot holds it.
+    pub const fn declare_qos_ext(&self) -> DeclareQosExt {
+        self.declare_qos_ext.get()
+    }
+
+    /// Selects `declare-qos-ext`, when the build's domain holds `value`.
+    pub fn select_declare_qos_ext(
+        &mut self,
+        value: DeclareQosExt,
+    ) -> Result<(), OutsideDomain<DeclareQosExt>> {
+        self.declare_qos_ext = Bound::select(value)?;
         Ok(())
     }
 }
@@ -8860,6 +8926,93 @@ impl PolicyField for TlsEmptyRootsRefused {
     }
 }
 
+/// How `declare-qos-ext` is held: in no byte when its domain is one value.
+type DeclareQosExtBound = Bound<DeclareQosExt, { DeclareQosExt::HELD }>;
+
+impl PolicyValue for DeclareQosExt {
+    const POLICY: &'static str = "declare-qos-ext";
+    const ALL: &'static [Self] = &[Self::Stamped, Self::Implied];
+    const IDS: &'static [&'static str] = &["stamped", "implied"];
+    const NAMES: &'static str = "declare-qos-ext\0stamped\0implied";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_STAMPED"),
+            option_env!("WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_IMPLIED"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_IMPLIED"),
+        Self::Implied as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::Stamped,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl DeclareQosExt {
+    /// Whether the build's environment states `declare-qos-ext` (`WZ_POLICY_DECLARE_QOS_EXT`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_DECLARE_QOS_EXT").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohPico => Self::Implied,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohPico => option_env!("WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_IMPLIED"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    DeclareQosExt::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<DeclareQosExt>(DeclareQosExt::DEFAULT as usize),
+    "the default of declare-qos-ext is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for DeclareQosExt {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_declare_qos_ext(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.declare_qos_ext.get()
+    }
+}
+
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
 const CARRIED: [bool; 25] = [
@@ -8999,6 +9152,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<OutboundKeyCanon>(),
     PolicyEntry::of::<TlsMaterialAtLink>(),
     PolicyEntry::of::<TlsEmptyRootsRefused>(),
+    PolicyEntry::of::<DeclareQosExt>(),
 ];
 
 /// The profile `standard`: Every policy at upstream's behaviour, stated explicitly, so a
@@ -9096,6 +9250,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("outbound-key-canon", "off"),
         Statement::new("tls-material-at-link", "off"),
         Statement::new("tls-empty-roots-refused", "off"),
+        Statement::new("declare-qos-ext", "stamped"),
     ]),
 };
 
@@ -9200,6 +9355,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("outbound-key-canon", "off"),
         Statement::new("tls-material-at-link", "off"),
         Statement::new("tls-empty-roots-refused", "off"),
+        Statement::new("declare-qos-ext", "stamped"),
     ]),
 };
 
@@ -9300,6 +9456,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("outbound-key-canon", "on"),
         Statement::new("tls-material-at-link", "off"),
         Statement::new("tls-empty-roots-refused", "off"),
+        Statement::new("declare-qos-ext", "stamped"),
     ]),
 };
 

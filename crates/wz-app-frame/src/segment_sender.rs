@@ -71,11 +71,12 @@
 //! caller holds and allocates nothing either; [`SegmentSender::split`] makes
 //! that area.
 
-use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::fmt;
+
+use wz_session_core::text_out::{show, Hex, PieceOut, Pieces};
+use wz_session_core::{put_pieces, sentence};
 
 use crate::e2e_profile::{read_json, DocError, Pointer};
 use crate::segment_profile::{crc_over, OffsetUnit, SegmentProfile};
@@ -142,36 +143,59 @@ pub enum Refusal {
     },
 }
 
-impl fmt::Display for Refusal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Pieces for Refusal {
+    fn put_to(&self, out: &mut dyn PieceOut) {
         match self {
-            Self::Profile(e) => write!(f, "profile {e}"),
-            Self::Values(e) => write!(f, "values {e}"),
-            Self::EmptyMessage => f.write_str("the message is empty: no piece can carry it"),
-            Self::PastTotalMax { len, max } => write!(
-                f,
-                "the message is {len} bytes, past the profile's total_max of {max}"
+            Self::Profile(e) => put_pieces!(out, "profile ", e),
+            Self::Values(e) => put_pieces!(out, "values ", e),
+            Self::EmptyMessage => out.put("the message is empty: no piece can carry it"),
+            Self::PastTotalMax { len, max } => put_pieces!(
+                out,
+                "the message is ",
+                len,
+                " bytes, past the profile's total_max of ",
+                max
             ),
-            Self::ZeroChunk => f.write_str("the chunk size is zero"),
-            Self::ChunkNotSegment { chunk, segment } => write!(
-                f,
-                "the chunk size is {chunk} bytes, and the profile's offsets count segments of \
-                 {segment}"
+            Self::ZeroChunk => out.put("the chunk size is zero"),
+            Self::ChunkNotSegment { chunk, segment } => put_pieces!(
+                out,
+                "the chunk size is ",
+                chunk,
+                " bytes, and the profile's offsets count segments of ",
+                segment
             ),
-            Self::AreaShort { need, have } => write!(
-                f,
-                "the area is {have} bytes, short of the {need} the largest piece takes"
+            Self::AreaShort { need, have } => put_pieces!(
+                out,
+                "the area is ",
+                have,
+                " bytes, short of the ",
+                need,
+                " the largest piece takes"
             ),
-            Self::DoesNotFit { field, value, max } => write!(
-                f,
-                "the field `{field}` would hold {value}, past the largest value it holds, {max}"
+            Self::DoesNotFit { field, value, max } => put_pieces!(
+                out,
+                "the field `",
+                field,
+                "` would hold ",
+                value,
+                ", past the largest value it holds, ",
+                max
             ),
-            Self::Spent { field, max } => write!(
-                f,
-                "the transfer field `{field}` has sent its largest value, {max}, and this \
-                 sender does not restart: no piece is written"
+            Self::Spent { field, max } => put_pieces!(
+                out,
+                "the transfer field `",
+                field,
+                "` has sent its largest value, ",
+                max,
+                ", and this sender does not restart: no piece is written"
             ),
         }
+    }
+}
+
+impl core::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        show(self, f)
     }
 }
 
@@ -534,28 +558,38 @@ fn template(profile: &SegmentProfile, values_text: &str) -> Result<Vec<u8>, DocE
     for (key, value) in entries {
         let path = doc.key(key);
         let Some(index) = fields.iter().position(|f| &f.name == key) else {
-            return Err(path.refuse(format!("the profile has no field called `{key}`")));
+            return Err(path.refuse(sentence!["the profile has no field called `", key, "`"]));
         };
         if let Some(why) = written_by(index) {
-            return Err(path.refuse(format!("the field `{key}` {why}: it cannot be stated")));
+            return Err(path.refuse(sentence![
+                "the field `",
+                key,
+                "` ",
+                why,
+                ": it cannot be stated"
+            ]));
         }
         let value = path.read_uint(value)?;
         let field = &fields[index];
         if value > field.max_value() {
-            return Err(path.refuse(format!(
-                "{value:#x} does not fit the field's {} bytes",
-                field.bytes
-            )));
+            return Err(path.refuse(sentence![
+                Hex(value),
+                " does not fit the field's ",
+                field.bytes,
+                " bytes"
+            ]));
         }
         field.write(&mut header, value);
         stated[index] = true;
     }
     if let Some(missing) = (0..fields.len()).find(|&i| !stated[i] && written_by(i).is_none()) {
         let name = &fields[missing].name;
-        return Err(doc.key(name).refuse(format!(
-            "the field `{name}` is not stated: every field the profile and the \
-             mechanism do not write needs a value"
-        )));
+        return Err(doc.key(name).refuse(sentence![
+            "the field `",
+            name,
+            "` is not stated: every field the profile and the mechanism do not write needs a \
+             value"
+        ]));
     }
     Ok(header)
 }
@@ -764,6 +798,108 @@ mod tests {
                 assert!(text.contains("the last field"), "{text}");
             }
             other => panic!("expected the values refused, got {other:?}"),
+        }
+    }
+
+    /// What a refusal says, in its words and numbers, and the values texts refused at their
+    /// place. Turned red by a word or a number of one changed.
+    #[test]
+    fn a_refusal_is_said_in_these_words() {
+        use crate::e2e_profile::DocError;
+
+        let cases: [(Refusal, &str); 9] = [
+            (
+                Refusal::Profile(DocError::Invalid {
+                    path: String::from("/segments"),
+                    reason: String::from("why"),
+                }),
+                "profile /segments: why",
+            ),
+            (
+                Refusal::Values(DocError::Syntax {
+                    offset: 1,
+                    expected: "a value",
+                }),
+                "values not JSON at byte 1: expected a value",
+            ),
+            (
+                Refusal::EmptyMessage,
+                "the message is empty: no piece can carry it",
+            ),
+            (
+                Refusal::PastTotalMax {
+                    len: 5000,
+                    max: 4096,
+                },
+                "the message is 5000 bytes, past the profile's total_max of 4096",
+            ),
+            (Refusal::ZeroChunk, "the chunk size is zero"),
+            (
+                Refusal::ChunkNotSegment {
+                    chunk: 5,
+                    segment: 4,
+                },
+                "the chunk size is 5 bytes, and the profile's offsets count segments of 4",
+            ),
+            (
+                Refusal::AreaShort { need: 9, have: 3 },
+                "the area is 3 bytes, short of the 9 the largest piece takes",
+            ),
+            (
+                Refusal::DoesNotFit {
+                    field: String::from("n"),
+                    value: 300,
+                    max: 255,
+                },
+                "the field `n` would hold 300, past the largest value it holds, 255",
+            ),
+            (
+                Refusal::Spent {
+                    field: String::from("n"),
+                    max: 255,
+                },
+                "the transfer field `n` has sent its largest value, 255, and this sender does not \
+                 restart: no piece is written",
+            ),
+        ];
+        for (refusal, words) in cases {
+            assert_eq!(alloc::format!("{refusal}"), words);
+        }
+
+        const FREE: &str = concat!(
+            r#"{"name":"t","segments":{"fields":["#,
+            r#"{"name":"mark","bytes":1,"equals":"0x5A"},"#,
+            r#"{"name":"tag","bytes":1},"#,
+            r#"{"name":"number","bytes":1},"#,
+            r#"{"name":"size","bytes":2},"#,
+            r#"{"name":"at","bytes":2}],"#,
+            r#""transfer":"number","total":"size","offset":"at","total_max":4096}}"#
+        );
+        let values: [(&str, &str); 4] = [
+            (
+                "{}",
+                "values /tag: the field `tag` is not stated: every field the profile and the \
+                 mechanism do not write needs a value",
+            ),
+            (
+                r#"{"tag":256}"#,
+                "values /tag: 0x100 does not fit the field's 1 bytes",
+            ),
+            (
+                r#"{"tag":1,"nope":2}"#,
+                "values /nope: the profile has no field called `nope`",
+            ),
+            (
+                r#"{"tag":1,"number":2}"#,
+                "values /number: the field `number` is the transfer field, which the sender \
+                 numbers: it cannot be stated",
+            ),
+        ];
+        for (text, words) in values {
+            match SegmentSender::new(FREE, text, 0, Rollover::Refuse) {
+                Err(refusal) => assert_eq!(alloc::format!("{refusal}"), words, "{text}"),
+                Ok(_) => panic!("expected {text} refused"),
+            }
         }
     }
 }

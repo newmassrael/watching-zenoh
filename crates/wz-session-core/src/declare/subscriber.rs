@@ -2014,8 +2014,13 @@ mod tests {
 
         let others =
             vec![
-                NetworkMessage::Declare(Box::new(build_declare_final_reply(7))),
-                NetworkMessage::Declare(Box::new(build_declare_final())),
+                NetworkMessage::Declare(Box::new(build_declare_final_reply(
+                    crate::policy::DeclareQosExt::Stamped,
+                    7,
+                ))),
+                NetworkMessage::Declare(Box::new(build_declare_final(
+                    crate::policy::DeclareQosExt::Stamped,
+                ))),
                 NetworkMessage::Declare(Box::new(declare_envelope_decl_subscriber(
                     decl_subscriber(1, 0, Some("a")),
                 ))),
@@ -2027,7 +2032,10 @@ mod tests {
         );
 
         let initial = vec![NetworkMessage::Declare(Box::new(
-            build_declare_final_reply(crate::extbound::INITIAL_INTEREST_ID),
+            build_declare_final_reply(
+                crate::policy::DeclareQosExt::Stamped,
+                crate::extbound::INITIAL_INTEREST_ID,
+            ),
         ))];
         reg.dispatch_messages(&initial, &HashMap::new());
         assert!(reg.peer().initial_declarations_final());
@@ -2052,7 +2060,10 @@ mod tests {
         let mut reg = RemoteSubscriberRegistry::new();
         let counter = reg.peer().epoch();
         let initial = vec![NetworkMessage::Declare(Box::new(
-            build_declare_final_reply(crate::extbound::INITIAL_INTEREST_ID),
+            build_declare_final_reply(
+                crate::policy::DeclareQosExt::Stamped,
+                crate::extbound::INITIAL_INTEREST_ID,
+            ),
         ))];
         let start = counter.load(Acquire);
 

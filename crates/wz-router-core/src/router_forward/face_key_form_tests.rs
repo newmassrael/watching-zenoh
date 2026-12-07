@@ -105,7 +105,12 @@ fn pushed_by_ids(keyed: bool) -> Vec<String> {
     bring(
         &fwd,
         FaceId(1),
-        declare(build_declare_subscriber(1, 0, Some("lab/**"))),
+        declare(build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            1,
+            0,
+            Some("lab/**"),
+        )),
     );
     sink_b.reset();
     bring(
@@ -160,17 +165,28 @@ fn a_peers_declaration_of_an_id_reads_before_the_dictionary() {
     bring(
         &fwd,
         FaceId(1),
-        declare(build_declare_subscriber(1, 0, Some("lab/**"))),
+        declare(build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            1,
+            0,
+            Some("lab/**"),
+        )),
     );
     bring(
         &fwd,
         FaceId(1),
-        declare(build_declare_subscriber(2, 0, Some("other/**"))),
+        declare(build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            2,
+            0,
+            Some("other/**"),
+        )),
     );
     bring(
         &fwd,
         FaceId(0),
         declare(wz_session_core::declare_build::build_declare_kexpr(
+            wz_session_core::policy::DeclareQosExt::Stamped,
             40,
             "other/key",
         )),
@@ -202,12 +218,22 @@ fn pushed_to_a_subscriber_by_id(keyed: bool) -> Vec<String> {
     bring(
         &fwd,
         FaceId(1),
-        declare(build_declare_subscriber(1, 40, None)),
+        declare(build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            1,
+            40,
+            None,
+        )),
     );
     bring(
         &fwd,
         FaceId(1),
-        declare(build_declare_subscriber(2, 0, Some("lab/mark"))),
+        declare(build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            2,
+            0,
+            Some("lab/mark"),
+        )),
     );
     sink_b.reset();
     bring(&fwd, FaceId(0), push(build_push_literal("lab/rig", b"rig")));
@@ -242,7 +268,12 @@ fn asked_by_id(keyed: bool) -> (Vec<String>, bool) {
     bring(
         &fwd,
         FaceId(1),
-        declare(build_declare_queryable(1, 0, Some("lab/rig"))),
+        declare(build_declare_queryable(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            1,
+            0,
+            Some("lab/rig"),
+        )),
     );
     sink_a.reset();
     sink_b.reset();
@@ -286,7 +317,12 @@ fn replied_by_id(keyed: bool) -> Vec<String> {
     bring(
         &fwd,
         FaceId(1),
-        declare(build_declare_queryable(1, 0, Some("lab/rig"))),
+        declare(build_declare_queryable(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            1,
+            0,
+            Some("lab/rig"),
+        )),
     );
     sink_b.reset();
     let request = wz_session_core::request_build::build_request_query(
@@ -342,7 +378,12 @@ fn answered_by_id(keyed: bool) -> Vec<String> {
     bring(
         &fwd,
         FaceId(1),
-        declare(build_declare_subscriber(1, 0, Some("lab/rig"))),
+        declare(build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            1,
+            0,
+            Some("lab/rig"),
+        )),
     );
     sink_a.reset();
     let interest =
@@ -444,7 +485,12 @@ fn fanned_to_three() -> [Vec<Wire>; 3] {
         bring(
             &fwd,
             FaceId(at),
-            declare(build_declare_subscriber(1, 0, Some("lab/**"))),
+            declare(build_declare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                1,
+                0,
+                Some("lab/**"),
+            )),
         );
     }
     for sink in [&sink_b, &sink_c, &sink_d] {
@@ -504,7 +550,12 @@ fn fanned_to_two_under_shared(same: bool) -> (usize, Vec<Wire>, Vec<Wire>) {
         bring(
             &fwd,
             FaceId(at),
-            declare(build_declare_subscriber(1, 0, Some("lab/**"))),
+            declare(build_declare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                1,
+                0,
+                Some("lab/**"),
+            )),
         );
     }
     sink_b.reset();
@@ -583,13 +634,19 @@ fn sent_under_egress_denying(denied: &str) -> [Vec<Wire>; 2] {
         bring(
             &fwd,
             FaceId(at),
-            declare(build_declare_subscriber(1, 0, Some("lab/**"))),
+            declare(build_declare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                1,
+                0,
+                Some("lab/**"),
+            )),
         );
     }
     bring(
         &fwd,
         FaceId(1),
         declare(wz_session_core::declare_build::build_declare_kexpr(
+            wz_session_core::policy::DeclareQosExt::Stamped,
             41,
             "lab/elsewhere",
         )),
@@ -662,7 +719,12 @@ fn asked_of_b_under(form: KeyWireForm) -> Vec<Wire> {
     bring(
         &fwd,
         FaceId(1),
-        declare(build_declare_queryable(1, 0, Some("lab/**"))),
+        declare(build_declare_queryable(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            1,
+            0,
+            Some("lab/**"),
+        )),
     );
     sink_b.reset();
     let request = wz_session_core::request_build::build_request_query(
@@ -701,7 +763,12 @@ fn replied_to_a_asking(asked: WireKey<'_>) -> Vec<Wire> {
     bring(
         &fwd,
         FaceId(1),
-        declare(build_declare_queryable(1, 0, Some("lab/**"))),
+        declare(build_declare_queryable(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            1,
+            0,
+            Some("lab/**"),
+        )),
     );
     sink_b.reset();
     let request = wz_session_core::request_build::build_request_query(7, asked).expect("a request");
@@ -757,7 +824,12 @@ fn told_to_a_under(form: KeyWireForm) -> Vec<Wire> {
     bring(
         &fwd,
         FaceId(1),
-        declare(build_declare_subscriber(1, 0, Some("lab/rig/alpha"))),
+        declare(build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            1,
+            0,
+            Some("lab/rig/alpha"),
+        )),
     );
     sink_a.reset();
     let interest = wz_session_core::interest_build::build_interest_subscribers(
@@ -803,18 +875,29 @@ fn replayed_to_a_late_peer_under(form: KeyWireForm) -> Vec<Wire> {
     bring(
         &fwd,
         FaceId(0),
-        declare(build_declare_subscriber(1, 0, Some("lab/rig/alpha"))),
+        declare(build_declare_subscriber(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            1,
+            0,
+            Some("lab/rig/alpha"),
+        )),
     );
     bring(
         &fwd,
         FaceId(0),
-        declare(build_declare_queryable(2, 0, Some("lab/rig"))),
+        declare(build_declare_queryable(
+            wz_session_core::policy::DeclareQosExt::Stamped,
+            2,
+            0,
+            Some("lab/rig"),
+        )),
     );
     #[cfg(feature = "routing-token-tables")]
     bring(
         &fwd,
         FaceId(0),
         declare(wz_session_core::declare_build::build_declare_token(
+            wz_session_core::policy::DeclareQosExt::Stamped,
             3,
             0,
             Some("lab/rig/gamma"),

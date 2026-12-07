@@ -30,6 +30,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-admin/src/lib.rs` | S6 | |
 | `crates/wz-ap-demo-app/src/lib.rs` | S10 | |
 | `crates/wz-ap-demo-app/src/session.rs` | S10 | |
+| `crates/wz-ap-demo/src/advanced_lines.rs` | S10 | |
 | `crates/wz-ap-demo/src/args.rs` | S10 | |
 | `crates/wz-ap-demo/src/coop_demo.rs` | S10 | |
 | `crates/wz-ap-demo/src/flags.rs` | S10 | |
@@ -60,6 +61,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ap-demo/src/sessions_driver/roles/scout.rs` | S10 | |
 | `crates/wz-ap-demo/src/sessions_driver/roles/subscribe.rs` | S10 | |
 | `crates/wz-ap-demo/src/sessions_driver/stream.rs` | S10 | |
+| `crates/wz-ap-demo/src/sessions_driver/survey.rs` | S10 | |
 | `crates/wz-ap-demo/src/sessions_facilities.rs` | S10 | |
 | `crates/wz-ap-demo/src/sessions_run.rs` | S10 | |
 | `crates/wz-ap-demo/src/sessions_scouting.rs` | S10 | |
@@ -574,6 +576,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/advanced_contract.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_ke.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_publisher.rs` | S6 | |
+| `crates/wz-ext-pubsub/src/advanced_publisher/host.rs` | S6 | |
+| `crates/wz-ext-pubsub/src/advanced_publisher/host/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ext-pubsub/src/advanced_publisher/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/host.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/host/tests.rs` | excluded: test | Test-only file by its name. |
@@ -1590,6 +1594,21 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh-config/src/wrappers.rs` | S6 | |
 | `crates/wz-zenoh-core/src/lib.rs` | S6 | |
 | `crates/wz-zenoh-core/src/macros.rs` | S6 | |
+| `crates/wz-zenoh-ext/src/advanced_cache.rs` | S6 | |
+| `crates/wz-zenoh-ext/src/advanced_cache/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-zenoh-ext/src/advanced_publisher.rs` | S6 | |
+| `crates/wz-zenoh-ext/src/advanced_publisher/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-zenoh-ext/src/advanced_subscriber.rs` | S6 | |
+| `crates/wz-zenoh-ext/src/advanced_subscriber/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-zenoh-ext/src/lib.rs` | S6 | |
+| `crates/wz-zenoh-ext/src/publication_cache.rs` | S6 | |
+| `crates/wz-zenoh-ext/src/publisher_ext.rs` | S6 | |
+| `crates/wz-zenoh-ext/src/querying_subscriber.rs` | S6 | |
+| `crates/wz-zenoh-ext/src/querying_subscriber/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-zenoh-ext/src/serialization.rs` | S6 | |
+| `crates/wz-zenoh-ext/src/serialization/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-zenoh-ext/src/session_ext.rs` | S6 | |
+| `crates/wz-zenoh-ext/src/subscriber_ext.rs` | S6 | |
 | `crates/wz-zenoh-keyexpr/src/key_expr/borrowed.rs` | S6 | |
 | `crates/wz-zenoh-keyexpr/src/key_expr/canon.rs` | S6 | |
 | `crates/wz-zenoh-keyexpr/src/key_expr/format.rs` | S6 | |
@@ -1779,6 +1798,8 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/scouting.rs` | S6 | |
 | `crates/wz-zenoh/src/api/selector.rs` | S6 | |
 | `crates/wz-zenoh/src/api/session.rs` | S6 | |
+| `crates/wz-zenoh/src/api/session/advanced_host.rs` | S6 | |
+| `crates/wz-zenoh/src/api/session/advanced_host/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/session/coop_engine.rs` | S6 | |
 | `crates/wz-zenoh/src/api/session/coop_engine/group.rs` | S6 | |
 | `crates/wz-zenoh/src/api/session/coop_engine/links.rs` | S6 | |
