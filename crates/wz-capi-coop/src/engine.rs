@@ -5230,18 +5230,21 @@ impl LinkLeg<'_> {
         how: FaceSend,
         sender: u64,
     ) -> LegSent {
-        if sender == 0 {
-            return self.send_as(actions, how);
-        }
-        let named = actions.set_chain_sender(sender);
+        // One send in either case: two would each inline the whole of it.
+        let named = (sender != 0).then(|| actions.set_chain_sender(sender));
         let sent = self.send_as(actions, how);
-        actions.set_chain_sender(named);
+        if let Some(named) = named {
+            actions.set_chain_sender(named);
+        }
         sent
     }
 
     /// [`Self::send_to`] under the name the link's sends are made under. A link that does not
     /// take the plain form (one that rewrites the keys the session originates) is sent the owned
     /// message in its place.
+    // Out of line: the session's sends are inlined into this one body, and each caller pays only
+    // the call and the name set around it.
+    #[inline(never)]
     fn send_as<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
         actions: &LinkActions<C, D>,

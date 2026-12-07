@@ -389,8 +389,7 @@ fn abi_choices(
 }
 
 /// This engine, as a plan is read for it.
-#[cfg(feature = "config-verdict")]
-pub(super) type Build = TokioEngine;
+pub(crate) type Build = TokioEngine;
 
 /// The link schemes a session of this build opens a link of: those the runtime was compiled with.
 #[cfg(feature = "config-verdict")]
