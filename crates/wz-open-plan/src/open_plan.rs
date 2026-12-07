@@ -67,10 +67,11 @@ use crate::session_defaults::{
 };
 use crate::startup_phase::{DialPhase, ListenPhase, PhasePolicy};
 use crate::zenoh_config::{
-    admit_connect_list, config_key_in_build, default_listen_endpoint, honours_config_key,
-    ConfigIngestError, LinkSocketBuffers, ShmInitMode, ZenohConfigIngest, ZenohNodeConfig,
-    HONOURED_CONFIG_KEYS, HONOURED_KEY_PROBES, UNHONOURED_READER_GAP,
-    UNHONOURED_UPSTREAM_CONFIG_KEYS, UPSTREAM_INERT_CONFIG_KEYS, WZ_EXTENSION_CONFIG_KEYS,
+    admit_connect_list, config_key_disposition, config_key_in_build, default_listen_endpoint,
+    honoured_config_keys_in_build, honours_config_key, ConfigIngestError, ConfigKeyDisposition,
+    LinkSocketBuffers, ShmInitMode, ZenohConfigIngest, ZenohNodeConfig, HONOURED_CONFIG_KEYS,
+    HONOURED_KEY_PROBES, UNHONOURED_READER_GAP, UNHONOURED_UPSTREAM_CONFIG_KEYS,
+    UPSTREAM_INERT_CONFIG_KEYS, WZ_EXTENSION_CONFIG_KEYS,
 };
 
 /// What the engine that opens a plan carries of the capabilities a document can ask for. A
@@ -346,6 +347,42 @@ pub fn key_state<E: EngineBuild>(path: &str, reach: SessionReach) -> Option<KeyS
     } else {
         None
     }
+}
+
+/// What a library whose sessions run on the engine `E` and reach `reach` does with the key
+/// `path`, in the reader's words ([`ConfigKeyDisposition`]): the reader's own answer
+/// ([`config_key_disposition`]) where the key is neither a session's ([`session_key_state`])
+/// nor one the engine decides ([`engine_key_state`]), and theirs where it is. A key the reader
+/// honours and the engine drops, for a capability it does not carry, is declared unhonoured, so
+/// a door that answers for one library never says a key is acted on that its sessions leave
+/// undone; one with nothing for it to shape is out of the build, as in a build without the
+/// capability that would act on it.
+pub fn config_key_disposition_of<E: EngineBuild>(
+    path: &str,
+    reach: SessionReach,
+) -> ConfigKeyDisposition {
+    let of_state = |state| match state {
+        KeyState::Mapped => ConfigKeyDisposition::Honoured,
+        KeyState::Unmapped => ConfigKeyDisposition::DeclaredUnhonoured,
+        KeyState::Inert => ConfigKeyDisposition::NotInBuild,
+    };
+    if let Some(state) = session_key_state::<E>(path, reach) {
+        return of_state(state);
+    }
+    match config_key_disposition(path) {
+        ConfigKeyDisposition::Honoured => {
+            engine_key_state::<E>(path).map_or(ConfigKeyDisposition::Honoured, of_state)
+        }
+        other => other,
+    }
+}
+
+/// The keys of [`HONOURED_CONFIG_KEYS`] a library of this build whose sessions run on the engine
+/// `E` acts on, in that list's order: [`honoured_config_keys_in_build`] less the keys the engine
+/// drops ([`engine_key_state`]), each of which [`config_key_disposition_of`] answers as not
+/// honoured.
+pub fn honoured_config_keys_of<E: EngineBuild>() -> impl Iterator<Item = &'static str> + Clone {
+    honoured_config_keys_in_build().filter(|key| engine_key_state::<E>(key).is_none())
 }
 
 /// The keys of [`HONOURED_KEY_PROBES`] whose effect needs a setting the document states as well,
@@ -2595,6 +2632,63 @@ mod tests {
                 "{key} has no mechanism refusal"
             );
         }
+    }
+
+    /// A key the reader honours is answered for the engine asked: honoured by an engine that acts
+    /// on it (the CONTROL) and for a key no engine decides, declared unhonoured by one that drops
+    /// it for a capability it does not carry, and out of the build by one with no scout for a
+    /// scouting key to shape; a session's key is answered by what the session reaches. The list of
+    /// the keys an engine honours leaves out the ones it drops. Turned red by
+    /// `config_key_disposition_of` answering the reader's word whatever the engine, or by
+    /// `honoured_config_keys_of` listing a key the engine drops.
+    #[test]
+    fn a_key_the_engine_drops_is_answered_as_dropped() {
+        use ConfigKeyDisposition as D;
+        const BUFFER: &str = "transport/link/tcp/so_rcvbuf";
+        const LEASE: &str = "transport/link/tx/lease";
+        const SCOUT_WAIT: &str = "scouting/timeout";
+        let reach = SessionReach::default();
+        for key in [BUFFER, LEASE, SCOUT_WAIT] {
+            assert_eq!(config_key_disposition(key), D::Honoured, "CONTROL: {key}");
+            assert_eq!(
+                config_key_disposition_of::<Everything>(key, reach),
+                D::Honoured,
+                "CONTROL: {key}"
+            );
+        }
+        assert_eq!(
+            config_key_disposition_of::<Nothing>(BUFFER, reach),
+            D::DeclaredUnhonoured
+        );
+        assert_eq!(
+            config_key_disposition_of::<Nothing>(LEASE, reach),
+            D::Honoured
+        );
+        assert_eq!(
+            config_key_disposition_of::<Nothing>(SCOUT_WAIT, reach),
+            D::NotInBuild
+        );
+        assert_eq!(
+            config_key_disposition_of::<Everything>("qos/publication", reach),
+            D::DeclaredUnhonoured
+        );
+        let publishing = SessionReach {
+            publication_qos: true,
+            ..reach
+        };
+        assert_eq!(
+            config_key_disposition_of::<Everything>("qos/publication", publishing),
+            D::Honoured
+        );
+        assert_eq!(
+            honoured_config_keys_of::<Everything>().collect::<Vec<_>>(),
+            honoured_config_keys_in_build().collect::<Vec<_>>(),
+            "CONTROL: an engine that carries everything drops nothing"
+        );
+        let nothing: Vec<_> = honoured_config_keys_of::<Nothing>().collect();
+        assert!(nothing.contains(&LEASE), "CONTROL");
+        assert!(!nothing.contains(&BUFFER));
+        assert!(!nothing.contains(&SCOUT_WAIT));
     }
 
     /// A key of a link kind's configuration is acted on by an engine that carries the kind's
