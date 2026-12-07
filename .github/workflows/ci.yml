@@ -910,6 +910,18 @@ jobs:
           path: ~/.cache/wz-apt
           key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
 
+      - name: Restore the pinned mnemosyne-cli build
+        # The build of the pinned CLI, about 110 s of this step's 130 to 161 s on hosted run
+        # 47750295603, is the same on every run of one pin, so it is kept between runs (class
+        # `mnemosyne-cli`, .github/cache-classes.json). The key hashes the install script, which
+        # holds the pin, and rust-toolchain.toml; the script takes a cached binary only when it
+        # stamps the pin and builds otherwise.
+        id: mnemosyne-cli
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/wz-mnemosyne-cli
+          key: mnemosyne-cli-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/install-mnemosyne-cli.sh', 'rust-toolchain.toml') }}
+
       - name: Install mnemosyne-cli (pinned)
         # R311y417 — the `|| { ::warning; MNEMOSYNE_SKIP=1 }` fallback that used
         # to wrap this is GONE, and with it the `if: env.MNEMOSYNE_SKIP != '1'`
@@ -920,7 +932,17 @@ jobs:
         # exit 0 from a tool that skipped its real work is indistinguishable
         # from a pass") and then not applied here. An install failure is a
         # provisioning regression; it now reds this step.
+        env:
+          WZ_MNEMOSYNE_CLI_CACHE: ~/.cache/wz-mnemosyne-cli
         run: bash scripts/install-mnemosyne-cli.sh
+
+      - name: Save the pinned mnemosyne-cli build
+        # Only on a miss, and from the default branch, as every save here.
+        if: github.ref == 'refs/heads/main' && steps.mnemosyne-cli.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/wz-mnemosyne-cli
+          key: ${{ steps.mnemosyne-cli.outputs.cache-primary-key }}
 
       - name: Layer A — Mnemosyne workspace validate
         run: bash scripts/run-ci.sh --layer A
@@ -1745,10 +1767,19 @@ jobs:
         # `defaults-off` copy gives: `reason_citation_gate.py` reads the full
         # history to tell a deleted path from one wz never had, and the pico
         # submodule is read by the gates that cite it.
+        #
+        # `filter: blob:none`, as the `ci` job's: what reads the history here
+        # reads its shape (the commits and the names each added or deleted,
+        # `reason_citation_gate.py` without rename detection), not an old
+        # blob's content; a blob something does ask for is fetched then. MEASURED
+        # on hosted run 47750295603: this step 339 s with every blob of the
+        # history (232 s of it this repository's fetch), the `ci` job's 114 s.
+        # To be read off the next run: this step's seconds, and Layer C0's.
         uses: actions/checkout@v4
         with:
           submodules: recursive
           fetch-depth: 0
+          filter: blob:none
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
         id: apt-archives
@@ -1794,10 +1825,32 @@ jobs:
             crates -> target
             vendor/sce -> target
 
+      - name: Restore the pinned mnemosyne-cli build
+        # The build of the pinned CLI, about 110 s of this step's 130 to 161 s on hosted run
+        # 47750295603, is the same on every run of one pin, so it is kept between runs (class
+        # `mnemosyne-cli`, .github/cache-classes.json). The key hashes the install script, which
+        # holds the pin, and rust-toolchain.toml; the script takes a cached binary only when it
+        # stamps the pin and builds otherwise.
+        id: mnemosyne-cli
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/wz-mnemosyne-cli
+          key: mnemosyne-cli-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/install-mnemosyne-cli.sh', 'rust-toolchain.toml') }}
+
       - name: Install mnemosyne-cli (pinned)
         # R4290 — for Layer C0's citation half below, which reads the store. An
         # install failure reds this step, as it does in `validate-codegen`.
+        env:
+          WZ_MNEMOSYNE_CLI_CACHE: ~/.cache/wz-mnemosyne-cli
         run: bash scripts/install-mnemosyne-cli.sh
+
+      - name: Save the pinned mnemosyne-cli build
+        # Only on a miss, and from the default branch, as every save here.
+        if: github.ref == 'refs/heads/main' && steps.mnemosyne-cli.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/wz-mnemosyne-cli
+          key: ${{ steps.mnemosyne-cli.outputs.cache-primary-key }}
 
       - name: Layer C0 (armed) — binary-dep discipline and gate provenance citations
         # R235-hotfix — pre-flight scan: any wz-integration-tests

@@ -10,6 +10,13 @@
 #
 # The default build of wz-capi-pico links the same doors into one library; this crate is the
 # second form of that build, never a second implementation.
+#
+# Built as the core is, with the `capi-nostd` profile and its configuration
+# (`.cargo/capi-nostd.toml`), the library is without `std`: its last crate is this one, which
+# defines what a library without `std` defines (`wz-cdylib-runtime`), for itself, as the core's
+# library does for the core. Under a profile that unwinds, the workspace's own build and lint of
+# this crate, it links `std`, since a stable toolchain builds no unwinding library without it
+# (`src/lib.rs`).
 
 [package]
 name = "wz-capi-pico-ext"
@@ -44,9 +51,7 @@ wz-cdylib-build = { path = "../wz-cdylib-build" }
 [features]
 # The arm of wz-capi-pico's default build that the doors' sources and the core view read: a build
 # of this crate with its defaults runs over a core built with its own.
-default = ["std", "unstable-api", "multi-thread", "query"]
-# The host's standard library, which every door is written over.
-std = []
+default = ["unstable-api", "multi-thread", "query"]
 # What the core library this one runs over is built with, as far as the doors read it: the layout
 # of the C types the doors allocate (`unstable-api`, `local-queryable` in `z_get_options_t`), the
 # interface functions a core has (`query`: `zext_interface_session_facts`), the event log the
@@ -55,7 +60,7 @@ std = []
 # `zext_interface_time_base_*`). Each is the wz-capi-pico feature of that name, and the two
 # libraries are built from one feature list (scripts/pico-additional-forms.sh,
 # scripts/lib/pico_windows_package.py).
-unstable-api = ["std"]
+unstable-api = []
 local-queryable = []
 query = []
 event-ring = []
@@ -63,12 +68,12 @@ multi-thread = []
 time-base = []
 # The doors, each the wz-capi-pico feature of that name, with what the doors' own rules need of
 # the libraries they link (`wz-app-frame`, the models of `wz-session-core`).
-e2e-sender = ["std", "unstable-api", "dep:wz-app-frame"]
-e2e-receiver = ["std", "unstable-api", "dep:wz-app-frame"]
+e2e-sender = ["unstable-api", "dep:wz-app-frame"]
+e2e-receiver = ["unstable-api", "dep:wz-app-frame"]
 e2e-sender-demux = ["e2e-receiver"]
-e2e-supervision = ["std", "unstable-api", "wz-session-core/e2e-supervision"]
-instance-key = ["std", "unstable-api", "dep:wz-app-frame", "wz-app-frame/instance-key"]
-message-catalog = ["std", "unstable-api", "dep:wz-app-frame"]
+e2e-supervision = ["unstable-api", "wz-session-core/e2e-supervision"]
+instance-key = ["unstable-api", "dep:wz-app-frame", "wz-app-frame/instance-key"]
+message-catalog = ["unstable-api", "dep:wz-app-frame"]
 message-payload = ["message-catalog", "dep:wz-app-frame", "wz-app-frame/message-payload"]
 # The doors of `message-payload` and `instance-key` that read a schema from `.proto` text, over the
 # text reader of `wz-app-frame`; it turns neither of them on.
@@ -76,7 +81,6 @@ proto-text = ["wz-app-frame?/proto-text"]
 transfer-receiver = ["e2e-receiver"]
 transfer-sender = ["e2e-sender"]
 replay-cache = [
-    "std",
     "unstable-api",
     "query",
     "e2e-receiver",
@@ -95,6 +99,12 @@ wz-session-core = { path = "../wz-session-core", default-features = false, featu
 # `std`'s in a build without it (`scripts/lib/layer_direction_gate.py`'s `LIBRARY_CRATES`): named
 # here so that the doors' files name the same crate in both libraries that compile them.
 wz-host-sync = { path = "../wz-host-sync" }
+# What this library's last crate, this one, defines in `std`'s place in a build that does not
+# unwind: its own global allocator over the host's heap, its own panic handler and personality
+# routine, and on an MSVC target the C runtime it links in Visual Studio's place, which that crate
+# loads (`src/lib.rs`). The core has the same from the same crate, in its own library: the two
+# share no allocator static and no handler (docs/capi-pico-additional-library.md).
+wz-cdylib-runtime = { path = "../wz-cdylib-runtime" }
 
 [lints]
 workspace = true

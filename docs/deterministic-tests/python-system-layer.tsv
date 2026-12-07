@@ -5,6 +5,7 @@
 # kind system has the host as its subject. The gate holds each row to the sources its script
 # reaches, both ways. A row is added only for a script whose subject is the host.
 path	kind	sources	reason
+scripts/host-bench/ap_matrix.py	system	process	its subject is router_node.c as the host's C compiler builds it: the selftest compiles the C file's own selftest with cc into a scratch directory and runs it, and fails without that compiler
 scripts/host-bench/parity.py	pending	clock,process	census 2026-11-28: reached before the gate
 scripts/host-bench/perf_matrix.py	pending	clock,process	census 2026-11-28: reached before the gate
 scripts/host-bench/readiness.py	system	socket	its subject is the kernel's socket tables: the selftest reads a listener of its own back from /proc/net/tcp; the wait runs on a clock it hands
@@ -60,6 +61,7 @@ scripts/lib/relicense_spdx.py	pending	process	census 2026-11-28: reached before 
 scripts/lib/router_interest_qos_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/runci_plan.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/sce_autoroll.py	pending	process	census 2026-11-28: reached before the gate
+scripts/lib/shipped_names.py	system	process	its subject is the pinned toolchain's prebuilt Windows libraries: the selftest asks the pinned rustc for its sysroot and commit and judges every source path those libraries name, and skips without that compiler
 scripts/lib/size_ledger_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/stack_bound_gate.py	pending	process	census 2026-11-28: reached before the gate
 scripts/lib/stream_fault.py	pending	clock,socket,thread,process	census 2026-11-28: reached before the gate

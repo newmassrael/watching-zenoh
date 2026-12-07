@@ -18,8 +18,17 @@
 //! tick ends once whichever of the two reaches it first, so a keep-alive is sent once for a silent
 //! tick, and none for a tick the line spoke in. The peers' lease is judged by the read alone: what a
 //! peer sent while a callback blocked waits in the link until the read reads it.
+//!
+//! The thread that makes the turns is also the writer of the windows the session's senders pace
+//! ([`CoopEngine::pace_batches`]): a link of this engine has no writer of its own, so a sender
+//! that finds its link written within the quiet floor leaves its message in the open batch, and
+//! the thread writes that batch at the batching time limit where no later sender has, as
+//! upstream's transmit task writes the batches its producers stage
+//! (`io/zenoh-transport/src/common/pipeline.rs` @ `if let Ok(mut g) = self.current.try_lock() {`).
 
 use core::cell::Cell;
+
+use alloc::sync::Arc;
 
 use wz_capi_port::EngineCallbacks;
 use wz_runtime_coop::ClockSource;
@@ -77,6 +86,40 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OnLease {
     }
 }
 
+/// What a turn of the windows the session's senders pace does at each face it reaches
+/// ([`CoopEngine::pace_batches`]).
+#[derive(Clone, Copy)]
+enum PacedStep<'w> {
+    /// Pace the face's window, the thread's wake given to it.
+    Pace(&'w Arc<dyn Fn() + Send + Sync>),
+    /// Write what a sender left in it.
+    Flush,
+    /// Close it, writing what it holds.
+    End,
+}
+
+/// A turn of the paced windows, as the operation's own message: the step and the faces whose
+/// window held something owed.
+struct OnPaced<'w> {
+    step: PacedStep<'w>,
+    flushed: Cell<usize>,
+}
+
+impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for OnPaced<'_> {
+    fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
+        match self.step {
+            PacedStep::Pace(wake) => actions.pace_link_window(Arc::clone(wake)),
+            PacedStep::Flush => {
+                if actions.flush_paced() {
+                    self.flushed.set(self.flushed.get().saturating_add(1));
+                }
+            }
+            PacedStep::End => actions.end_paced_window(),
+        }
+        true
+    }
+}
+
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     CoopEngine<L, C, Abi>
 {
@@ -118,5 +161,78 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             sent: lease.sent.get(),
             next_in_ms,
         })
+    }
+
+    /// Have the session's own senders write each link's window, `wake` called when one leaves a
+    /// batch in it that no write carries yet: the window of every face that is up, and of each
+    /// that comes up after (`direct`'s `DirectIo::bring_up`). A message then joins the open
+    /// batch while its link was written within the quiet floor, and is written by the next send
+    /// past it, a batch that fills, or [`Self::batch_turn`], which the woken thread owes within
+    /// the batching time limit; a lone message leaves at once. Upstream's transmit pipeline batches
+    /// so, its writer the task that also sends the keep-alives, as the thread that turns these is.
+    ///
+    /// Answers the batching time limit in microseconds, or `None` for a session whose queue does
+    /// not batch (`TxQueueConf::batching`), whose windows are left as they are. Refused as
+    /// [`Self::lease_turn`] is: a session whose keep-alives the read sends has no thread beside
+    /// it to write what a sender leaves.
+    pub fn pace_batches(
+        &self,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Option<u64>, LeaseTurnRefused> {
+        let paced = OnPaced {
+            step: PacedStep::Pace(&wake),
+            flushed: Cell::new(0),
+        };
+        self.planned_with(Some(&paced), |core, legs| {
+            let config = &core.engine.config;
+            if config.lease_beside_read.is_none() {
+                return Err(LeaseTurnRefused::InRead);
+            }
+            if !config.tx_queue.batching {
+                return Ok(None);
+            }
+            let limit_us = config.tx_queue.batching_time_limit_us;
+            core.engine.paced_wake = Some(Arc::clone(&wake));
+            let mut entry = None;
+            for (at, wire) in core.up_wires_at() {
+                let _ = legs.own(at, &wire, &mut entry);
+            }
+            Ok(Some(limit_us))
+        })
+        .ok_or(LeaseTurnRefused::Closed)?
+    }
+
+    /// Write what the senders left in the windows they pace ([`Self::pace_batches`]), on each face
+    /// that is up, through its send place: how many held something owed. What the thread their
+    /// wake woke calls at the batching time limit. Refused once the session is closed.
+    pub fn batch_turn(&self) -> Result<usize, LeaseTurnRefused> {
+        self.paced_turn(PacedStep::Flush)
+    }
+
+    /// Close the windows the senders pace, writing what each holds: each message is written as it
+    /// is sent from then on, by its sender. What the thread that paced them calls as it ends.
+    /// Refused once the session is closed.
+    pub fn end_paced_batches(&self) -> Result<(), LeaseTurnRefused> {
+        self.paced_turn(PacedStep::End).map(|_| ())
+    }
+
+    /// A turn of `step` over the faces that are up, the wake no link that comes up is given any
+    /// more where it ends the windows.
+    fn paced_turn(&self, step: PacedStep<'_>) -> Result<usize, LeaseTurnRefused> {
+        let paced = OnPaced {
+            step,
+            flushed: Cell::new(0),
+        };
+        self.planned_with(Some(&paced), |core, legs| {
+            if matches!(step, PacedStep::End) {
+                core.engine.paced_wake = None;
+            }
+            let mut entry = None;
+            for (at, wire) in core.up_wires_at() {
+                let _ = legs.own(at, &wire, &mut entry);
+            }
+        })
+        .ok_or(LeaseTurnRefused::Closed)?;
+        Ok(paced.flushed.get())
     }
 }

@@ -52,6 +52,10 @@ members = [
     # The C runtime that library links on the MSVC targets in Visual Studio's place, so it links
     # with the toolchain's own linker and imports no C runtime DLL.
     "wz-msvc-runtime",
+    # What a host's C library without `std` defines in its last crate (the global allocator, the
+    # panic handler, the personality routine), for the pico library and for the library of its
+    # additional doors alike.
+    "wz-cdylib-runtime",
     # The doors of wz-capi-pico's additional features as a library of their own, built from the
     # same sources over the core library's C ABI: the second form of the pico library
     # (docs/capi-pico-additional-library.md).
@@ -74,6 +78,10 @@ members = [
     # The cooperative engine behind the port: one session-core session the program steps, as
     # zenoh-pico's single-threaded arm does, with no runtime thread of its own.
     "wz-capi-coop",
+    # The cooperative engine's read made by tasks of a tokio runtime (driver form C,
+    # docs/design/tokio-engine-exit.md 2.5): a session's turns waited on with the reactor's
+    # readiness, for a program that runs tokio and wants no read thread of the library's.
+    "wz-driver-tokio",
     # Inventory atom `api-compat-rust` (open-debt item 910, the zenoh family's Rust API): the
     # zenoh crate's public Rust API at the pin, its library named `zenoh` and versioned as the
     # pinned zenoh, so a Rust user replaces zenoh by changing one dependency line.
@@ -249,6 +257,10 @@ members = [
     # (Session) + wz-session-core (keyexpr canon + encoding). No MCU build
     # pulls it.
     "wz-rest",
+    # A storage hosted on a session of the Rust API, over wz-storage's `StorageHost` seam. At the
+    # layer of wz-rest, above both: wz-storage cannot name the API (zenoh -> wz-capi-coop -> wz-admin
+    # -> wz-storage would close a cycle) and the API carries nothing wz-only (C10).
+    "wz-storage-host",
     "wz-runtime-tokio",
     "wz-runtime-tokio-test-support",
     # The port pickers and TLS certificates of the tests, naming no engine, so a test build of
@@ -312,6 +324,10 @@ members = [
     # The host's QUIC connections over quinn-proto, the streams the cooperative runtime's `quic/`
     # links run over.
     "wz-link-quic",
+    # A QUIC connection of fixed memory and the TLS 1.3 handshake it carries, over the primitives of
+    # the image's crypto library: the protocol under the `quic/` link of an image with no allocator
+    # (docs/design/slot-quic.md).
+    "wz-quic",
     "wz-link-lwip",
     # The MCU session shell that is written once for every network stack (no_std
     # lib; the application layer, the admin node, the connection manager and the

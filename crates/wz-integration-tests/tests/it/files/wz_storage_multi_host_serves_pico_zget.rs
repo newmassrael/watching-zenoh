@@ -167,14 +167,14 @@ async fn wz_multi_storage_host_serves_both_storages_to_a_pico_zget() {
     .expect("host storage sb on b/**");
     for (name, key, value) in [("sa", KEY_A, VALUE_A), ("sb", KEY_B, VALUE_B)] {
         let hosted = mgr.storage(name).expect("storage hosted");
-        let shared = hosted.shared_state();
-        let mut st = shared.lock().expect("seed lock");
-        let _ = st.process_put(
-            Some(key),
-            value.as_bytes().to_vec(),
-            None,
-            TimestampHint::new(1, &[0x03]).unwrap(),
-        );
+        let _ = hosted.shared_state().with(|st| {
+            st.process_put(
+                Some(key),
+                value.as_bytes().to_vec(),
+                None,
+                TimestampHint::new(1, &[0x03]).unwrap(),
+            )
+        });
     }
 
     let timeouts = SessionTimeouts::spec_defaults();

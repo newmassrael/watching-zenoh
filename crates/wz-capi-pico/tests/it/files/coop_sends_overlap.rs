@@ -14,7 +14,8 @@
 //!
 //! - every put that blocks rather than drops reaches the peer once, in the order its thread made
 //!   them;
-//! - every get ends by its Final, before its timeout, and each session's gets are answered;
+//! - every get ends by its Final, within [`READ_OUT`] of the threads' last put, which is before
+//!   its timeout whenever it was asked, and each session's gets are answered;
 //! - every reply a queryable's callback made reaches its get, and a reply the callback was refused
 //!   is the one that did not: the replies the gets were handed are the replies made, exactly, and
 //!   the callbacks were handed the replies made and refused;
@@ -60,8 +61,11 @@ use wz_capi_pico::{
 };
 use wz_host_test_support::free_port;
 
-/// The peers that dial the listener.
-const DIALLERS: usize = 4;
+/// The peers that dial the listener: with the listener, the sessions one program holds at once in
+/// the build's default (`HELD_SESSIONS`), since the run is one program of the executable and holds
+/// one program's share of the process pools (`crate::programs`); a session past that share opens
+/// only while another test leaves its own unused, and is refused as out of memory otherwise.
+const DIALLERS: usize = 3;
 
 /// The sessions of the run: the listener, at index 0, and the diallers.
 const NODES: usize = DIALLERS + 1;
@@ -79,8 +83,25 @@ const THREADS_PER_NODE: usize = PUTTERS + 1;
 /// How long the threads call.
 const RUN: Duration = Duration::from_secs(10);
 
-/// The timeout of each get; one that is not answered ends at it.
-const GET_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long past the threads' last put a get may still be pending: what the sessions take to read
+/// out what their streams hold then, at their own pace. A get waits its turn in two streams, its
+/// Request behind the puts its session sent before it and its Final behind the puts its peer sent
+/// before that, and how much a stream holds is the host's kernel's to bound, not the run's: a
+/// Linux default lets a sender's buffer grow to 4 MiB (`net.ipv4.tcp_wmem`), some 15,000 of the
+/// run's puts at their 245 bytes on average. At a slow subscriber's pace ([`SLOW_EVERY`] samples
+/// a [`SLOW_FOR`], which the listener's links share) that is some 14 s a stream, and more on a
+/// host whose buffers are deeper or whose processor is shared. So the subscribers are slow only
+/// while the threads put ([`slow_now`]) and the gets are held to the end of the run, not to a
+/// time of their own: the depth of a host's buffers then weighs what a read with nothing slow
+/// takes to cross it.
+const READ_OUT: Duration = Duration::from_secs(20);
+
+/// When every get has ended, counted from the threads' start.
+const GETS_ENDED_BY: Duration = RUN.saturating_add(READ_OUT);
+
+/// The timeout of each get; one that is not answered ends at it. The whole of [`GETS_ENDED_BY`],
+/// so a get that ends at its timeout ends past it at whatever moment of the run it was asked.
+const GET_TIMEOUT: Duration = GETS_ENDED_BY;
 
 /// How long a get is waited for to end, or a peer for what was sent to it.
 const ANSWER_WITHIN: Duration = Duration::from_secs(60);
@@ -97,8 +118,8 @@ const CONGESTION_BLOCK: z_congestion_control_t = 1;
 /// below its largest message (4,096).
 const LARGEST_PAYLOAD: usize = 3000;
 
-/// Every this many samples a subscriber is handed, it holds the read of its session for
-/// [`SLOW_FOR`].
+/// Every this many samples a subscriber is handed while the threads put, it holds the read of
+/// its session for [`SLOW_FOR`].
 const SLOW_EVERY: u64 = 64;
 const SLOW_FOR: Duration = Duration::from_millis(20);
 
@@ -191,8 +212,8 @@ struct Heard {
     /// When the threads began to put, once they have.
     began: OnceLock<Instant>,
     /// By the session a sample came from: when the last one was heard (milliseconds since the
-    /// threads began, `0` for none yet), and the longest stretch between two heard while the
-    /// threads put.
+    /// threads began, `0` for none yet), and the longest stretch of the run with none heard
+    /// after one was ([`Heard::silent`]).
     last_from_ms: [AtomicU64; NODES],
     longest_silence_ms: [AtomicU64; NODES],
 }
@@ -206,6 +227,27 @@ impl Heard {
             .iter()
             .filter(|put| put.node == node && put.putter == putter)
             .map(|put| put.seq)
+            .collect()
+    }
+
+    /// Count the stretch from `last` to `until` (milliseconds since the threads began) in which
+    /// no sample of `from` was heard, as far as it lies in the run: one that ends past the run's
+    /// end, or is still open there, is a silence of the run up to that end, where a stretch
+    /// counted only once it closed within the run would leave a link unread for the rest of the
+    /// run uncounted.
+    fn silent(&self, from: usize, last: u64, until: u64) {
+        let until = until.min(u64::try_from(RUN.as_millis()).unwrap_or(u64::MAX));
+        if last != 0 && until > last {
+            self.longest_silence_ms[from].fetch_max(until - last, Ordering::SeqCst);
+        }
+    }
+
+    /// When this subscriber last heard each session, milliseconds since the threads began (`0`
+    /// for none yet).
+    fn last_heard(&self) -> Vec<u64> {
+        self.last_from_ms
+            .iter()
+            .map(|ms| ms.load(Ordering::SeqCst))
             .collect()
     }
 }
@@ -298,9 +340,7 @@ unsafe extern "C" fn heard_sample(sample: *const z_loaned_sample_t, context: *mu
             .unwrap_or(u64::MAX)
             .max(1);
         let last = heard.last_from_ms[from].swap(now, Ordering::SeqCst);
-        if last != 0 && Duration::from_millis(now) <= RUN {
-            heard.longest_silence_ms[from].fetch_max(now - last, Ordering::SeqCst);
-        }
+        heard.silent(from, last, now);
     }
     if let Some(put) = blocking_put(&bytes) {
         if let Ok(mut puts) = heard.puts.lock() {
@@ -309,9 +349,19 @@ unsafe extern "C" fn heard_sample(sample: *const z_loaned_sample_t, context: *mu
     }
     // Now and then the subscriber takes its time, as a program's does, so the read of its session
     // falls behind its peers' puts, their streams fill and their sends wait for room.
-    if heard.samples.fetch_add(1, Ordering::Relaxed) % SLOW_EVERY == SLOW_EVERY - 1 {
+    let nth = heard.samples.fetch_add(1, Ordering::Relaxed);
+    if nth % SLOW_EVERY == SLOW_EVERY - 1 && slow_now(heard.began.get()) {
         std::thread::sleep(SLOW_FOR);
     }
+}
+
+/// Whether a subscriber takes its time over a sample now: while the threads put, which began at
+/// `began`, and never before or after. What the streams hold when the threads stop is then read
+/// out at the sessions' own pace, so a get asked during the run is held to the run's end
+/// ([`READ_OUT`]) and not to a slow subscriber's pace over whatever the host's kernel let the
+/// streams hold.
+fn slow_now(began: Option<&Instant>) -> bool {
+    began.is_some_and(|began| began.elapsed() < RUN)
 }
 
 unsafe extern "C" fn heard_drop(context: *mut c_void) {
@@ -585,16 +635,16 @@ unsafe extern "C" fn replies_end(context: *mut c_void) {
     replies.ended.store(true, Ordering::SeqCst);
 }
 
-/// What one get came to: the answers it was handed and how long it took to end.
+/// What one get came to: the answers it was handed and when it ended, counted from the threads'
+/// start.
 struct Got {
     answers: usize,
-    took: Duration,
+    ended: Duration,
 }
 
-/// A get of every session's queryable: how many answered and when it ended, once it ended within
-/// [`ANSWER_WITHIN`]; `None` for a get still pending then.
-unsafe fn get(session: &z_owned_session_t) -> Option<Got> {
-    let started = Instant::now();
+/// A get of every session's queryable: how many answered and when it ended, counted from `since`,
+/// once it ended within [`ANSWER_WITHIN`]; `None` for a get still pending then.
+unsafe fn get(session: &z_owned_session_t, since: Instant) -> Option<Got> {
     let replies = Arc::new(Replies::default());
     let mut closure = std::mem::zeroed();
     assert_eq!(
@@ -630,7 +680,7 @@ unsafe fn get(session: &z_owned_session_t) -> Option<Got> {
         if replies.ended.load(Ordering::SeqCst) {
             return Some(Got {
                 answers: replies.answers.load(Ordering::SeqCst),
-                took: started.elapsed(),
+                ended: since.elapsed(),
             });
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -694,9 +744,18 @@ fn putter(run: &Run, node: usize, putter: usize) -> Putted {
         if block {
             let took = called.elapsed();
             longest = longest.max(took);
+            // Its peers' side of the wait, beside its own: a peer that last heard this session
+            // when the put began to wait did not read its link since, and one that heard it
+            // through the wait read a link that still took nothing.
             assert_eq!(
-                rc, Z_OK,
-                "node {node} putter {putter}: the put {blocked} that blocks ({call:?}), answered after {took:?}"
+                rc,
+                Z_OK,
+                "node {node} putter {putter}: the put {blocked} that blocks ({call:?}), answered after {took:?}, {:?} into the run; when each node last heard this one, ms into the run (0 for never): {:?}",
+                run.started.elapsed(),
+                run.nodes
+                    .iter()
+                    .map(|peer| peer.heard.last_from_ms[node].load(Ordering::SeqCst))
+                    .collect::<Vec<u64>>()
             );
             blocked += 1;
         } else {
@@ -708,13 +767,15 @@ fn putter(run: &Run, node: usize, putter: usize) -> Putted {
     Putted { blocked, longest }
 }
 
-/// What `node`'s getter came to: the answers its gets were handed, how many it made, and those
-/// that took their whole timeout, which were not ended by the Finals of the queries they asked.
+/// What `node`'s getter came to: the answers its gets were handed, how many it made, those still
+/// pending at [`GETS_ENDED_BY`], which no Final of the queries they asked ended in time, and how
+/// long past the threads' last put the last of them ended.
 #[derive(Debug)]
 struct Gets {
     answers: usize,
     made: usize,
-    timed_out: usize,
+    outlived: usize,
+    longest_tail: Duration,
 }
 
 /// `node`'s gets for the run, each one waited for to end.
@@ -724,12 +785,13 @@ fn getter(run: &Run, node: usize) -> Gets {
     let mut gets = Gets {
         answers: 0,
         made: 0,
-        timed_out: 0,
+        outlived: 0,
+        longest_tail: Duration::ZERO,
     };
     while run.started.elapsed() < RUN {
         beat.start(DOING_GET);
         // SAFETY: the session is open until every thread has ended.
-        let got = unsafe { get(&run.nodes[node].session) };
+        let got = unsafe { get(&run.nodes[node].session, run.started) };
         let Some(got) = got else {
             panic!(
                 "node {node}: the get {} ends within {ANSWER_WITHIN:?}",
@@ -738,9 +800,10 @@ fn getter(run: &Run, node: usize) -> Gets {
         };
         gets.answers += got.answers;
         gets.made += 1;
-        if got.took >= GET_TIMEOUT {
-            gets.timed_out += 1;
+        if got.ended >= GETS_ENDED_BY {
+            gets.outlived += 1;
         }
+        gets.longest_tail = gets.longest_tail.max(got.ended.saturating_sub(RUN));
         beat.end();
     }
     gets
@@ -856,7 +919,21 @@ fn sends_that_overlap_on_a_sessions_faces_each_reach_their_peer() {
         .map(|(node, at, thread)| (node, at, thread.join()))
         .collect();
     // What each session went without from each of its senders, and how long each put that
-    // blocks waited.
+    // blocks waited. A sender not heard since some moment of the run was not heard up to its end.
+    let run_end_ms = u64::try_from(RUN.as_millis()).unwrap_or(u64::MAX);
+    let last_heard: Vec<Vec<u64>> = run
+        .nodes
+        .iter()
+        .map(|node| node.heard.last_heard())
+        .collect();
+    for (node, lasts) in run.nodes.iter().zip(&last_heard) {
+        for (from, &last) in lasts.iter().enumerate() {
+            node.heard.silent(from, last, run_end_ms);
+        }
+    }
+    eprintln!(
+        "when each node last heard each sender, ms into the run (0 for never): {last_heard:?}"
+    );
     let silences: Vec<Vec<u64>> = run
         .nodes
         .iter()
@@ -929,8 +1006,8 @@ fn sends_that_overlap_on_a_sessions_faces_each_reach_their_peer() {
     for (node, got) in gets.iter().enumerate() {
         assert!(got.answers > 0, "node {node}: its gets are answered");
         assert_eq!(
-            got.timed_out, 0,
-            "node {node}: every get ends by its Finals, not its timeout"
+            got.outlived, 0,
+            "node {node}: every get ends by its Finals within {READ_OUT:?} of the threads' last put, not by its timeout ({GET_TIMEOUT:?})"
         );
     }
     assert_eq!(

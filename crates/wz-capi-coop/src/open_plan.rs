@@ -23,6 +23,7 @@ use wz_session_core::retry_period::RetryPolicy;
 use wz_session_core::session_init_params::TxQueueConf;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_session_core::transport_mode::UnsupportedCapability;
+use wz_session_core::wire_dialect::WireDialect;
 use wz_session_core::WhatAmI;
 
 use crate::arena::{admitted_faces, admitted_handshakes, ArenaRefused};
@@ -66,10 +67,9 @@ impl EngineBuild for CoopBuild {
         // The shared memory `transport/shared_memory/enabled` asks for becomes the session's
         // (`PlannedOpen::of`), whose open makes its auth segment, as the tokio engine's does.
         shared_memory: cfg!(feature = "transport-shm"),
-        // A group's batches go behind the `BatchHeader` the session core's wrap writes and reads
-        // (`MulticastParams::compression`), through the group's send place and its read alike, where
-        // the build compresses; without it a node that joins a group with the key on is refused by
-        // the key, since every member of a group must run the one setting.
+        // A group the document compresses (`transport/multicast/compression/enabled`) has its
+        // profile say so (`GroupProfile::compression`), and the session wraps each of its batches
+        // in the lz4 batch codec the unicast links use, the JOIN and the Close among them.
         multicast_compression: cfg!(feature = "transport-compression"),
     };
 }
@@ -87,6 +87,9 @@ pub struct CoopChoices {
     pub initial_interest: bool,
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
     pub reply_keys: ReplyKeyDialect,
+    /// The wire the session writes where zenoh and zenoh-pico write the same act apart
+    /// ([`CoopConfig::wire_dialect`]).
+    pub wire_dialect: WireDialect,
     /// Whether the session's own tokens answer its own liveliness gets
     /// ([`CoopConfig::liveliness_to_self`]).
     pub liveliness_to_self: Option<crate::LivelinessToSelf>,
@@ -274,6 +277,7 @@ impl PlannedOpen {
             limits: plan.session_limits,
             initial_interest: choices.initial_interest,
             reply_keys: choices.reply_keys,
+            wire_dialect: choices.wire_dialect,
             liveliness_to_self: choices.liveliness_to_self,
             namespace,
             #[cfg(feature = "gossip")]
@@ -359,10 +363,6 @@ fn uncarried_on_node(plan: &OpenPlan) -> Option<&'static str> {
     // The router holds no group as a face yet, so a node would route nothing into one.
     if !plan.groups.is_empty() {
         return Some("a multicast group");
-    }
-    // The router names keys as upstream's does and reads no id of a dictionary.
-    if plan.session_policy.key_wire_form() != wz_session_core::policy::KeyWireForm::Declared {
-        return Some("a `key-wire-form` other than `declared`");
     }
     None
 }
@@ -573,6 +573,7 @@ mod tests {
             idle_wait_ms: 7,
             initial_interest: true,
             reply_keys: ReplyKeyDialect::Zenoh,
+            wire_dialect: WireDialect::Zenoh,
             #[cfg(feature = "liveliness-to-self")]
             liveliness_to_self: Some(crate::LivelinessToSelf),
             #[cfg(not(feature = "liveliness-to-self"))]
@@ -1043,6 +1044,48 @@ mod tests {
                 feature: "transport-compression",
             }))
         );
+    }
+
+    /// `transport/multicast/compression/enabled` on a peer that joins a group reaches the group's
+    /// profile in a build with the lz4 wrap (`transport-compression`), and fails the open by its key
+    /// in one without it: a group's members cannot settle the wrap by handshake, so a member that
+    /// dropped the switch would be one the others cannot read. A peer that joins no group has
+    /// nothing to compress and opens either way. Turned red by a build that states it carries the
+    /// wrap and leaves it out of the group, or that opens a compressing group it cannot wrap.
+    #[cfg(all(feature = "listen", feature = "group"))]
+    #[test]
+    fn a_compressing_group_is_carried_or_refused_by_the_build() {
+        let stated = |endpoints: &str| {
+            format!(
+                r#"{{ mode: "peer", listen: {{ endpoints: [{endpoints}] }}, scouting: {{ multicast: {{ enabled: false }}, gossip: {{ enabled: false }} }}, transport: {{ multicast: {{ compression: {{ enabled: true }} }} }} }}"#
+            )
+        };
+        let joining = plan(
+            &stated(r#""udp/224.0.0.224:7446#iface=lo""#),
+            Some("peer"),
+            &[],
+        );
+        #[cfg(feature = "transport-compression")]
+        {
+            let open = PlannedOpen::of(joining.expect("a compressing group plans"), choices())
+                .expect("a compressing group opens");
+            assert_eq!(
+                open.config.groups.len(),
+                1,
+                "the one group the document lists"
+            );
+            assert!(
+                open.config.groups[0].profile.compression,
+                "the group compresses as the document states"
+            );
+        }
+        #[cfg(not(feature = "transport-compression"))]
+        assert_eq!(
+            joining.err(),
+            Some(OpenRefusal::MulticastCompressionNotInBuild)
+        );
+        // No group is joined, so the key governs nothing.
+        assert!(plan(&stated(""), Some("peer"), &[]).is_ok());
     }
 
     /// A build without `admin-space` refuses a document that enables the admin space, naming the
