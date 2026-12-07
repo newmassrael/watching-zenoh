@@ -3689,7 +3689,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Sen
 /// that node makes so before the dial's handshake ends. What an open that listens returns at,
 /// whether the open's own look or a read's came to it; a link up is returned at once it stands
 /// (`CoopEngine::carry_look`).
+// One body for the open's own look and a read's, which each inlined the life's state reads.
 #[cfg(feature = "listen")]
+#[inline(never)]
 fn settled_without_link(life: &wz_session_core::link_life::UnicastLink) -> bool {
     life.open_settled() && life.phase() != LinkPhase::Up
 }
