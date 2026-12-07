@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 use wz_session_core::query_sink::AnswerParts;
 
 use wz_capi_port::{BatchStep, FilterPlane, SessionDrive, SubscriberSink, WireKey};
+#[cfg(all(wz_owners, feature = "ticker"))]
+use wz_capi_port::{Tick, Tickers};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
@@ -3546,6 +3548,86 @@ fn a_link_comes_up_while_every_owners_callback_is_blocked() {
     until("the blocked callbacks return", || {
         inside.load(Ordering::SeqCst) == 0
     });
+}
+
+/// A periodic job whose run blocks holds up no connection: where the faces go to the pool's owners
+/// the seat makes no program call, and an owner runs the jobs that come due
+/// (`CoopEngine::give_calls`), as upstream runs a timer's work on a runtime of its own beside its
+/// acceptor. CONTROL: the job is inside its run when the client dials. Turned red by a seat that
+/// runs the due jobs itself (`CoopEngine::make_seat_calls`), whose accept then waits for the run.
+#[cfg(all(wz_owners, feature = "ticker"))]
+#[test]
+fn a_link_comes_up_while_a_due_job_blocks() {
+    let (listener, endpoint) = listening_to_own(|config| {
+        config.lease_ms = 60_000;
+    });
+    let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let inside = Arc::new(AtomicUsize::new(0));
+    let (release, calls) = (released.clone(), inside.clone());
+    let id = listener
+        .start_ticker(
+            5,
+            Tick::shared(move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                // Past the test's own stall, so a run that stalls fails there first.
+                let cap = Instant::now() + 2 * STALL;
+                while !release.load(Ordering::SeqCst) && Instant::now() < cap {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                calls.fetch_sub(1, Ordering::SeqCst);
+                true
+            }),
+        )
+        .expect("the listener runs periodic jobs");
+    // Let go of by the guard before the session closes, so no close waits on the blocked run.
+    let _let_go = Ending(&released);
+    until("CONTROL: the job inside its run", || {
+        inside.load(Ordering::SeqCst) == 1
+    });
+    let peer = client(&endpoint, 0xc1);
+    until("the client's link up on both sides", || {
+        listener.faces_up() == 1 && peer.faces_up() == 1
+    });
+    assert_eq!(
+        inside.load(Ordering::SeqCst),
+        1,
+        "the link came up while the job's run still blocked"
+    );
+    released.store(true, Ordering::SeqCst);
+    until("the blocked run returns", || {
+        inside.load(Ordering::SeqCst) == 0
+    });
+    listener.stop_ticker(id);
+}
+
+/// Where the faces go to the pool's owners the seat makes no program call: the periodic jobs that
+/// come due while it waits on its port alone are run by an owner, none on the read task's thread
+/// (`Deliveries::seat_calls`). CONTROL: the job ran three times. Turned red by a seat that runs
+/// the due jobs itself (`CoopEngine::make_seat_calls`).
+#[cfg(all(wz_owners, feature = "ticker"))]
+#[test]
+fn the_seat_makes_no_program_call() {
+    let (listener, _endpoint) = listening_to_own(|_| {});
+    let runs = Arc::new(AtomicUsize::new(0));
+    let count = runs.clone();
+    let id = listener
+        .start_ticker(
+            5,
+            Tick::shared(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                true
+            }),
+        )
+        .expect("the listener runs periodic jobs");
+    until("CONTROL: the job ran three times", || {
+        runs.load(Ordering::SeqCst) >= 3
+    });
+    listener.stop_ticker(id);
+    assert_eq!(listener.seat_calls(), 0, "no call on the seat's thread");
+    assert!(
+        listener.takes.calls_owed.load(Ordering::SeqCst) >= 1,
+        "the seat owed the runs to an owner"
+    );
 }
 
 /// A connection that arrives while every face is owned and the seat waits on the ports alone is

@@ -5162,6 +5162,59 @@ struct SessionServed {
     router: super::router_role::RouterTurn,
 }
 
+/// The program calls the session's bookkeeping left to make once its lock is let go of
+/// (`CoopEngine::make_seat_calls`): what the seat hands an owner to make where the session's
+/// faces go to the pool's owners (`owners::Owners::owe`).
+#[cfg(any(feature = "listen", feature = "group"))]
+#[derive(Clone, Copy, Default)]
+pub(super) struct SeatCalls {
+    /// A lost link's tokens to retract (`CoopEngine::hand_lost_tokens`).
+    #[cfg(feature = "liveliness")]
+    pub(super) lost_tokens: bool,
+    /// Gets that ended (`CoopEngine::end_gets`).
+    pub(super) gets_ended: bool,
+    /// Matching verdicts that moved (`CoopEngine::tell_matching`).
+    pub(super) matching: bool,
+    /// The reading the periodic jobs are due by (`CoopEngine::run_due_tickers`).
+    pub(super) jobs_due_ms: Option<u64>,
+}
+
+#[cfg(any(feature = "listen", feature = "group"))]
+impl SeatCalls {
+    /// The calls `served` left.
+    fn of(served: &SessionServed) -> Self {
+        Self {
+            #[cfg(feature = "liveliness")]
+            lost_tokens: served.retracts,
+            gets_ended: served.gets_ended,
+            matching: served.matching,
+            jobs_due_ms: served.jobs_due_ms,
+        }
+    }
+
+    /// Whether any call is left.
+    #[cfg(wz_owners)]
+    fn any(&self) -> bool {
+        #[cfg(feature = "liveliness")]
+        if self.lost_tokens {
+            return true;
+        }
+        self.gets_ended || self.matching || self.jobs_due_ms.is_some()
+    }
+
+    /// These calls and `more`, each made once, the jobs by the later reading.
+    #[cfg(wz_owners)]
+    fn with(self, more: Self) -> Self {
+        Self {
+            #[cfg(feature = "liveliness")]
+            lost_tokens: self.lost_tokens || more.lost_tokens,
+            gets_ended: self.gets_ended || more.gets_ended,
+            matching: self.matching || more.matching,
+            jobs_due_ms: self.jobs_due_ms.max(more.jobs_due_ms),
+        }
+    }
+}
+
 impl LinkTurn {
     /// A turn no look has come to yet: where a look writes what it came to
     /// (`CoopEngine::look`), so no turn is moved out of the look that made it.
@@ -6519,15 +6572,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             };
             self.serve_session(&mut held.0, now_us)
         };
-        #[cfg(feature = "liveliness")]
-        if served.retracts {
-            self.hand_lost_tokens();
-        }
-        self.end_gets(served.gets_ended);
-        self.tell_matching(served.matching);
+        let jobs_due_ms = self.make_seat_calls(SeatCalls::of(&served));
         #[cfg(feature = "router")]
         self.carry_router(served.router);
-        if let Some(started_ms) = served.jobs_due_ms {
+        if let Some(started_ms) = jobs_due_ms {
             self.run_due_tickers(started_ms);
         }
     }
@@ -6856,6 +6904,66 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         given
     }
 
+    /// The calls `calls` a pass left that this thread makes: none where an owner of the pool takes
+    /// them (`Self::give_calls`); else these, with any the session's record notes still, left by
+    /// an owe whose entry a stop took back (`OwnerPool::reclaim`) or by a give an owner refused.
+    #[cfg(wz_owners)]
+    fn owe_calls(&self, calls: SeatCalls) -> SeatCalls {
+        if calls.any() {
+            if self.give_calls(calls) {
+                return SeatCalls::default();
+            }
+        } else if !self.owners.owes() {
+            return calls;
+        }
+        calls.with(self.owners.take_owed())
+    }
+
+    /// Note `calls` in the session's record and have an owner of the pool make them
+    /// (`OwnerPool::owe`), where the calling thread is the seat's and the read task gives its
+    /// faces to the pool (as `Self::give_owner` asks, under the read task's lock, so an owe is
+    /// made in the run a stop takes back). `false` on an owner's thread, which makes its own, and
+    /// where the pool has no owner for them: the caller makes them.
+    #[cfg(wz_owners)]
+    fn give_calls(&self, calls: SeatCalls) -> bool {
+        if !self.makes_owner_sets() || self.sole_reader || self.owner_turns_here() {
+            return false;
+        }
+        let reader = super::lock(&self.reader);
+        let run = self.reader_run.load(Ordering::Acquire);
+        if !reader.as_ref().is_some_and(|task| task.gives_faces(run))
+            || self.closed.load(Ordering::Acquire)
+        {
+            return false;
+        }
+        self.owners.owe(calls);
+        let owed = self.pool().owe(
+            self.pooled_at(),
+            &|| {
+                self.hold().map(|engine| {
+                    alloc::sync::Arc::new(engine)
+                        as alloc::sync::Arc<dyn super::owners::PooledSession>
+                })
+            },
+            &|| wz_runtime_coop::session_drive::LinkWaits::ready_set(self.rooms.waits()),
+        );
+        drop(reader);
+        #[cfg(test)]
+        if owed {
+            self.takes.calls_owed.fetch_add(1, Ordering::Relaxed);
+        }
+        owed
+    }
+
+    /// Make the calls the session's seat left to an owner (`Self::give_calls`), on the owner's
+    /// thread in a turn of the session (`OwnerPool::owe`), with no lock held.
+    #[cfg(wz_owners)]
+    pub(super) fn make_owed_calls(&self) {
+        if let Some(started_ms) = self.make_seat_calls(SeatCalls::default()) {
+            self.run_due_tickers(started_ms);
+        }
+    }
+
     /// Whether the stack makes readiness sets, so the session's faces go to the pool's owners as
     /// each link is up and its read task is the seat alone (`owners`); elsewhere a team of reads
     /// that lead and follow each other reads them (`CoopEngine::start_reader`). A test can have it
@@ -6959,6 +7067,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ))]
     pub(crate) fn owners_holding(&self) -> usize {
         self.pool().holding(self.pooled_at())
+    }
+
+    /// How many program calls the read task's thread made, which the seat's is where the faces
+    /// go to the pool's owners (`Deliveries::seat_calls`).
+    // Read by the listening host's tests of the periodic jobs alone (`tests::listen_host`).
+    #[cfg(all(
+        test,
+        wz_owners,
+        feature = "ticker",
+        feature = "listen",
+        feature = "query",
+        feature = "queryable"
+    ))]
+    pub(crate) fn seat_calls(&self) -> usize {
+        self.deliveries.seat_calls()
     }
 
     /// Row `at`, `from`'s of the run `run`, is `to`'s from here on, moved under its read slot:
@@ -7834,12 +7957,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(wait) = back {
             room.put_back(wait);
         }
-        #[cfg(feature = "liveliness")]
-        if served.retracts {
-            self.hand_lost_tokens();
-        }
-        self.end_gets(served.gets_ended);
-        self.tell_matching(served.matching);
+        let jobs_due_ms = self.make_seat_calls(SeatCalls::of(&served));
         // Taken with no face's slot held: each connection's face is made in its row's place,
         // which is taken before the session's lock as every read of a face takes them.
         #[cfg(feature = "listen")]
@@ -7866,10 +7984,28 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // writes of a face's records' legs take each face's send place.
         #[cfg(feature = "router")]
         self.carry_router(served.router);
-        if let (Some(started_ms), true) = (served.jobs_due_ms, read.is_ok()) {
+        if let (Some(started_ms), true) = (jobs_due_ms, read.is_ok()) {
             self.run_due_tickers(started_ms);
         }
         read
+    }
+
+    /// Make the calls `calls` the session's bookkeeping left, with no lock held, but the periodic
+    /// jobs, whose reading is returned for the caller to run them where it runs them. Where the
+    /// session's faces go to the pool's owners and this thread is the seat's, an owner makes them
+    /// all (`Self::owe_calls`), so a callback that blocks holds up no accept of the seat's.
+    #[cfg(any(feature = "listen", feature = "group"))]
+    #[inline(never)]
+    fn make_seat_calls(&self, calls: SeatCalls) -> Option<u64> {
+        #[cfg(wz_owners)]
+        let calls = self.owe_calls(calls);
+        #[cfg(feature = "liveliness")]
+        if calls.lost_tokens {
+            self.hand_lost_tokens();
+        }
+        self.end_gets(calls.gets_ended);
+        self.tell_matching(calls.matching);
+        calls.jobs_due_ms
     }
 
     /// The end of a pass's wait `wait` that serves no entry of the session's, `told` whether a

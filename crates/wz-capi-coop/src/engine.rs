@@ -3248,6 +3248,9 @@ pub(crate) struct Takes {
     /// The faces of [`Self::faces_owned`] given back to the seat.
     #[cfg(wz_owners)]
     pub(crate) owned_given_back: core::sync::atomic::AtomicUsize,
+    /// The passes of the seat whose program calls an owner of the pool took to make.
+    #[cfg(wz_owners)]
+    pub(crate) calls_owed: core::sync::atomic::AtomicUsize,
     /// The waits the team's owners began on their sets.
     #[cfg(wz_owners)]
     pub(crate) owner_waits: core::sync::atomic::AtomicUsize,
@@ -6841,6 +6844,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     /// Step the session until the task is told to stop or the session ends.
     pub(crate) fn run(self) {
+        // Where the faces go to the pool's owners this thread is the seat's, whose calls a test
+        // counts.
+        #[cfg(all(
+            test,
+            wz_owners,
+            feature = "ticker",
+            feature = "listen",
+            feature = "query",
+            feature = "queryable"
+        ))]
+        self.engine.deliveries.watch_seat();
         // Where the read steps each face itself, the task sits in the reader's seat for its whole
         // run, once a program's read in it stood up: a read of the program's beside it reads
         // nothing (`direct`). Where reads lead and follow each other, the task is one of them,
@@ -6892,6 +6906,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 {
     fn owners(&self) -> &owners::Owners {
         &self.owners
+    }
+
+    fn hand_owed(&self) {
+        self.make_owed_calls();
     }
 
     fn own_pass(

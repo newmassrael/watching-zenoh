@@ -464,7 +464,7 @@ move it by nothing. Entries are kernel entries a message from section 2.3, at th
 | **W10c** | the proof, on every host that makes sets: a listener whose owners are all blocked in a callback accepts a third peer and brings its link up | `crates/wz-capi-coop/src/tests/listen_host.rs` | none | none (a test) | this lane |
 | **W10a** | the move as a host call, unwired: replace a socket's port and key (`CompletionPort::replace`), and the once-a-process probe | `windows/completion.rs`, `crates/wz-runtime-posix/Cargo.toml` (`Wdk_Storage_FileSystem`, the feature `owner-ports`) | none | none (Windows only) | this lane |
 | **W10b** | the read team's sets (4.5): a port an owner, a socket moved in with nothing standing and moved back as it leaves; `WindowsWaits::ready_set` answers one | `windows/posted.rs`, `windows/mod.rs`; the presets' `owner-ports` (`crates/wz-zenoh/Cargo.toml`, `crates/wz-capi-c/Cargo.toml`, `crates/wz-capi-coop/Cargo.toml`'s dev edge) | an owned message: one dequeue, no seat in its path | none (Windows only) | this lane |
-| **W11a** | the count: `Deliveries::within` counts, in a test build, the calls made by a thread that sits in the reader's seat; the tests of W11e read it | `crates/wz-capi-coop/src/engine/deliveries.rs`, `engine/seat.rs` | none | none (test-only) | this lane |
+| **W11a** | the count: `Deliveries::within` counts, in a test build, the calls made on the read task's thread, which is the seat's where the faces go to the pool's owners; the tests of W11 read it (with W11b, its first reader) | `crates/wz-capi-coop/src/engine/deliveries.rs`, `engine/seat.rs` | none | none (test-only) | this lane |
 | **W11b** | the owners form's session entry (4.6 S2): the lost tokens, the gets that ended, the matching verdicts and the due jobs a pass of the seat leaves owed are handed out by an owner, in a turn of the session's entry in the pool; `session_turn` marks them owed and wakes an owner | `engine/direct.rs` (`session_turn`, `serve_stepped`), `engine/owners.rs` | none | none: a build without `wz_owners` keeps the calls where they are | this lane |
 | **W11c** | the leading form (4.6 S3): the read that led hands out what its pass left owed after it stood up and gave back its claims, the next read leading meanwhile | `engine/direct.rs` (`lead`, `step_lent`) | none | none | this lane |
 | **W11d** | a group's row and a face that comes up in the seat (4.6 S4, S5): a joined group's row given to an owner as an up face is, its socket held in that owner's set; a face whose handshake ends in a turn of the seat given away before anything after the handshake is read | `engine/direct.rs` (`lead`, `group_row_turn`, `ownable`, `give_owner`), `engine/owners.rs` | none | none | this lane; **told to the lane that reads `ownable` before it is written** |
@@ -579,9 +579,12 @@ move it by nothing. Entries are kernel entries a message from section 2.3, at th
   `session_turn`. `a_link_comes_up_while_a_groups_callback_blocks` (`group`): red with
   `group_row_turn` called in `lead`. `a_link_comes_up_while_a_lost_links_tokens_block`
   (`liveliness`): red with `hand_lost_tokens` called in `session_turn`.
-  `the_seat_makes_no_program_call` (W11a's count is 0 after a session that has a get end, a job
-  run, a group's sample, a token lost and a link come up): red with any one of those calls moved
-  back into the seat. In the leading form (`not(wz_owners)`):
+  `the_seat_makes_no_program_call` (W11a's count is 0 after a session whose jobs ran; each later
+  step adds its kind to the session: a get end, a group's sample, a token lost, a link come up):
+  red with any one of those calls moved back into the seat. The pool's own (`engine/owners.rs`):
+  `a_call_a_seat_owes_is_made_by_an_owner_on_its_own_thread`,
+  `a_call_owed_while_every_owner_is_in_a_turn_is_made_by_another`,
+  `an_owe_with_no_owner_to_be_had_is_refused`, `a_stop_takes_back_a_call_no_owner_took`. In the leading form (`not(wz_owners)`):
   `a_link_comes_up_while_the_leader_hands_out_a_gets_end`: red with `lead` handing out before it
   stands up.
 
