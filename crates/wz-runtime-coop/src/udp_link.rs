@@ -49,7 +49,7 @@ use wz_session_core::datagram_peer::is_init_syn;
 use wz_session_core::datagram_peer::{ForeignCounts, PeerBinding};
 use wz_session_core::link::{
     LinkDropCause, LinkEnds, LinkSendOutcome, LostCause, TxLent, TxSlot, DEFAULT_LINK_MTU,
-    SESSION_TX_SLOTS, UDP_LINK_MTU,
+    UDP_LINK_MTU,
 };
 #[cfg(feature = "session-unicast-accept")]
 use wz_session_core::link::{LinkRoom, RoomAnswer, RoomWait};
@@ -1169,24 +1169,6 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
             ),
         }
     }
-
-    /// `sent`, what the copying send answered for a frame of this link handed over as bytes,
-    /// checked in a debug build against the slots the link lends: whether the flow sent it or the
-    /// link it is a variant of (`crate::link_body::LinkBody`).
-    pub(crate) fn check_copied(&self, sent: LinkSendOutcome) -> LinkSendOutcome {
-        // A datagram link keeps no slot past its send, so every slot out is with the session,
-        // which holds one for each of its conduits at most: a link that lends the slots its
-        // session needs has one more for this frame. One that lends fewer, as its stack chose
-        // (`TxAsk::exactly`) or its session's count bounds it, refuses the frame instead, which
-        // the session counts.
-        debug_assert!(
-            sent != LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot)
-                || self.tx.slots() < SESSION_TX_SLOTS,
-            "a datagram link that lends its session the slots it needs had none for a frame: \
-             a slot is back at its send, so the session holds one per conduit at most"
-        );
-        sent
-    }
 }
 
 // The entries of the link this flow is a variant of (`crate::link_body::LinkBody`), which answers
@@ -1198,24 +1180,19 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
     // profile's link sends through its own type's slot entries instead (`LinkBody::send_blocking`).
     #[cfg(any(test, not(all(feature = "alloc", not(feature = "session-slot")))))]
     pub(crate) fn send_blocking(&self, bytes: &[u8], reliability: Reliability) -> LinkSendOutcome {
-        self.check_copied(crate::link_storage::send_copied(
-            self,
-            bytes,
-            reliability,
-            Priority::DEFAULT,
-        ))
+        crate::link_storage::send_copied(self, bytes, reliability, Priority::DEFAULT)
     }
 
-    // The session encodes a frame straight into the driver's own storage, and the socket reads it
-    // from there: the frame is written once and no buffer is allocated for it. The slot and its
-    // memory are one answer of the link's region. The socket takes a datagram whole and
-    // synchronously, so a slot is back at its send; a session that batches holds one open beside
-    // the message it encodes next, which is why there can be two. An ask with every slot out is
-    // refused, which the lend-only profile counts rather than answering from the heap.
+    // The session encodes a frame straight into the link's ring, and the socket reads it from
+    // there: the frame is written once and no buffer is allocated for it. The socket takes a
+    // datagram whole and synchronously, so a frame leaves as it is handed back, out of the ring's
+    // turn; a session that batches holds one open beside the message it encodes next, which is
+    // why the ring holds two. An ask the ring has no room for is refused, which the lend-only
+    // profile counts rather than answering from the heap.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
-    pub(crate) fn tx_lend(&self, _want: usize, priority: Priority) -> Option<TxLent> {
-        // The socket writes the datagram's own headers, so the frame starts at the slot's front.
-        self.tx.lend_for(0, priority)
+    pub(crate) fn tx_lend(&self, want: usize, _priority: Priority) -> Option<TxLent> {
+        // The socket writes the datagram's own headers, so the frame starts at the record's front.
+        self.tx.lend(want, 0)
     }
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
@@ -1227,56 +1204,37 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
         _reliability: Reliability,
         _priority: Priority,
     ) -> LinkSendOutcome {
-        match self.tx.take(slot, start, len) {
-            Some(frame) => self.send_datagram(frame),
-            None => LinkSendOutcome::Dropped(LinkDropCause::Oversize),
-        }
+        self.tx
+            .send_now(slot, start, len, |frame| self.send_datagram(frame))
+            .unwrap_or(LinkSendOutcome::Dropped(LinkDropCause::Oversize))
     }
 
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn tx_slot_abort(&self, slot: TxSlot) {
-        self.tx.release(slot);
+        self.tx.abort(slot);
     }
 
+    // The socket takes a datagram whole and at once, so the link's ring holds only the frames the
+    // session holds lent, which the session's own sends settle: the link always has room, and never
+    // waits under the session's lock.
     #[cfg(feature = "session-unicast-accept")]
-    pub(crate) fn tx_slot_spare(&self) -> bool {
-        self.tx.spare()
+    pub(crate) fn wait_for_room(&self, _priority: Priority, _wait: RoomWait) -> RoomAnswer {
+        RoomAnswer::at_once(LinkRoom::Free)
     }
 
-    #[cfg(feature = "session-unicast-accept")]
-    pub(crate) fn tx_slot_claimable(&self) -> bool {
-        self.tx.claimable()
-    }
-
-    pub(crate) fn tx_reserve(&self, on: bool) -> bool {
-        self.tx.set_reserve(on)
-    }
-
-    // The socket takes a datagram whole and at once, so the link's room is its slots': a link of
-    // a pool whose every slot another link holds is congested now, and does not wait under the
-    // session's lock for the step that frees one.
-    #[cfg(feature = "session-unicast-accept")]
-    pub(crate) fn wait_for_room(&self, priority: Priority, _wait: RoomWait) -> RoomAnswer {
-        if self.tx.claimable_for(priority) {
-            RoomAnswer::at_once(LinkRoom::Free)
-        } else {
-            RoomAnswer::at_once(LinkRoom::Congested)
-        }
-    }
-
-    // The room is the slot itself, taken where it is found free, so no other link of the pool
-    // takes it before the frame is written in it.
+    // The room is the reservation itself where the ring has one now; where the session's own lends
+    // fill it, the room is still there, and the frame is lent once the session settles them.
     #[cfg(feature = "session-unicast-accept")]
     pub(crate) fn wait_for_room_lent(
         &self,
         _class: Reliability,
-        priority: Priority,
+        _priority: Priority,
         _wait: RoomWait,
     ) -> (RoomAnswer, Option<TxLent>) {
-        match self.tx.lend_for(0, priority) {
-            Some(lent) => (RoomAnswer::at_once(LinkRoom::Free), Some(lent)),
-            None => (RoomAnswer::at_once(LinkRoom::Congested), None),
-        }
+        (
+            RoomAnswer::at_once(LinkRoom::Free),
+            self.tx.lend(usize::MAX, 0),
+        )
     }
 
     pub(crate) fn open_blocking(&self) {}
@@ -4318,12 +4276,12 @@ mod tests {
         );
         assert_eq!(link.link_rx_capacity(), 64);
 
-        let first = link.tx_lend(10, Priority::Data).expect("a first slot");
-        let second = link.tx_lend(10, Priority::Data).expect("a second slot");
+        let first = link.tx_lend(32, Priority::Data).expect("a first frame");
+        let second = link.tx_lend(32, Priority::Data).expect("a second frame");
         assert_ne!(first.grant.slot.0, second.grant.slot.0);
         assert!(
-            link.tx_lend(10, Priority::Data).is_none(),
-            "every slot out is a refusal"
+            link.tx_lend(32, Priority::Data).is_none(),
+            "a ring the frames out fill is a refusal"
         );
 
         assert_eq!(first.len, 32);
@@ -4341,8 +4299,8 @@ mod tests {
         );
         assert_eq!(link.looped().sent.borrow()[0].1, b"abc");
         assert!(
-            link.tx_lend(10, Priority::Data).is_some(),
-            "the slot is back once it is sent"
+            link.tx_lend(32, Priority::Data).is_some(),
+            "the frame's room is back once it is sent"
         );
     }
 
@@ -4369,7 +4327,7 @@ mod tests {
     fn a_datagram_of_bytes_is_sent_from_a_slot_the_link_lends() {
         let link =
             DatagramFlow::initiator_with_buffers(Loop::default(), PEER, 64, TxRegion::heap(1, 8));
-        let held = link.tx_lend(4, Priority::Data).expect("the slot");
+        let held = link.tx_lend(8, Priority::Data).expect("the whole ring");
         assert_eq!(
             link.send_blocking(b"init", Reliability::Reliable),
             LinkSendOutcome::Dropped(LinkDropCause::NoTxSlot)
@@ -4401,15 +4359,15 @@ mod tests {
     #[test]
     fn a_driver_given_no_storage_lends_its_sessions_slots_of_what_its_buffer_receives() {
         let link = DatagramFlow::acceptor_with_capacity(Loop::default(), 64);
-        let held = [(); SESSION_TX_SLOTS].map(|()| {
-            link.tx_lend(10, Priority::Data)
-                .expect("a slot its session needs")
+        let held = [(); wz_session_core::link::SESSION_TX_SLOTS].map(|()| {
+            link.tx_lend(64, Priority::Data)
+                .expect("a frame its session needs")
         });
         for lent in &held {
             assert_eq!(lent.len, 64);
         }
         assert!(
-            link.tx_lend(10, Priority::Data).is_none(),
+            link.tx_lend(1, Priority::Data).is_none(),
             "none past them while they are out"
         );
         for lent in held {
@@ -4445,7 +4403,7 @@ mod tests {
             Loop::default(),
             PEER,
             batch,
-            TxRegion::heap(SESSION_TX_SLOTS, batch),
+            TxRegion::heap(wz_session_core::link::SESSION_TX_SLOTS, batch),
         );
         assert_eq!(lent.link_mtu(), UDP_LINK_MTU);
         assert_eq!(lent.link_rx_capacity(), batch);
@@ -5011,10 +4969,10 @@ mod tests {
         fn the_fixed_driver_lends_its_one_slot_and_takes_it_back_at_the_send() {
             let mut stack = Stack::new(NODE, &LEND_RX, &LEND_TX, NoDial);
             let link = stack.bind(Locator::udp(TO_PEER)).expect("a dial");
-            let lent = link.tx_lend(10, Priority::Data).expect("the one slot");
+            let lent = link.tx_lend(32, Priority::Data).expect("the one frame");
             assert!(
-                link.tx_lend(10, Priority::Data).is_none(),
-                "a byte buffer is one slot, and it is out"
+                link.tx_lend(1, Priority::Data).is_none(),
+                "a byte buffer is one frame, and it is out"
             );
             assert_eq!(lent.len, 32);
             // SAFETY: the slot was lent to this test alone and is 32 bytes long.
@@ -5026,8 +4984,8 @@ mod tests {
             assert_eq!(datagram(&link).looped().sent.borrow()[0].1, b"abc");
 
             let again = link
-                .tx_lend(10, Priority::Data)
-                .expect("the slot is back once it is sent")
+                .tx_lend(32, Priority::Data)
+                .expect("the frame's room is back once it is sent")
                 .grant;
             assert_eq!(
                 link.tx_slot_send(again.slot, 30, 5, Reliability::Reliable, Priority::Data),

@@ -6200,8 +6200,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// Hand this link the Close of `reason` as `message` says, its S flag derived
-    /// ([`Self::close_scope_is_session`]). A lend-only build encodes its two bytes on the stack:
-    /// the link keeps them apart as its last write, and no slot is asked for them.
+    /// ([`Self::close_scope_is_session`]). A lend-only build encodes its two bytes on the stack,
+    /// and the link copies them in behind what it holds: the session lends nothing for them.
     #[cfg(feature = "codec-close")]
     // Out of line: the session machine's close and a link taken down at once both reach it, and
     // each inlined the encode and the hand-over whole.
@@ -10669,7 +10669,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     fn close_and_take_down(&self, reason: CloseReason) {
         self.stop_keepalives();
         // Every profile tells the peer, the lend-only one included: the Close is the link's last
-        // write, which asks for no slot. Upstream's close pushes a Close on every link of the
+        // write, which the session lends nothing for. Upstream's close pushes a Close on every link of the
         // transport (`io/zenoh-transport/src/unicast/universal/transport.rs:401-420`, `async fn
         // close(&self, reason: u8)`); a transport it takes down as unresponsive gets none
         // (`io/zenoh-transport/src/unicast/universal/tx.rs:106`), as its push could wait for a

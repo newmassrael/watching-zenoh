@@ -3608,7 +3608,7 @@ mod tests {
             .open_initiator(Locator::udp(ROUTER))
             .expect("a datagram link beside it, with no receive buffer to claim")
             .into_sink();
-        assert_eq!(tables.tx_in_use(), 2, "each link holds its frame buffer");
+        assert_eq!(tables.in_use(), 2, "each link holds its ring");
         assert_eq!(udp.link_rx_capacity(), LENDS_CAPACITY);
         assert_eq!(udp.link_mtu(), slot_len, "its frames are the tables' slots");
         drop((stream, udp));
@@ -3627,10 +3627,11 @@ mod tests {
         use alloc::vec::Vec;
         use wz_session_core::link::SESSION_TX_SLOTS;
 
-        /// Every slot `link` lends at once, each with its length, all given back after.
+        /// Every frame of the longest `link` lends at once, each with its length, all given back
+        /// after.
         fn lent<D: BoxedLinkDriver + ?Sized>(link: &D) -> Vec<usize> {
             let mut held: Vec<TxLent> = Vec::new();
-            while let Some(lent) = link.tx_lend(8, Priority::DEFAULT) {
+            while let Some(lent) = link.tx_lend(usize::MAX, Priority::DEFAULT) {
                 held.push(lent);
                 assert!(held.len() <= SESSION_TX_SLOTS + 1, "a bounded count");
             }
@@ -3963,8 +3964,8 @@ mod tests {
     }
 
     /// A closed link answers what it is asked of its stores as the variant it holds does, one body
-    /// for both kinds: the place and length of a slot it lent, whether the slot may stay held, and
-    /// whether its store has the memory for another. Turned red by a whole link that reads another
+    /// for both kinds: the place and length of a frame it lent, and that a frame of its ring may
+    /// stay open and the ring has the memory for another. Turned red by a whole link that reads another
     /// store than its variant's, or a stream link whose stores are not the ones its own sends lend
     /// from.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -3978,12 +3979,12 @@ mod tests {
             // SAFETY: the copy is read while the opened link, which holds its sink, lives.
             let whole = unsafe { opened.pump().reference() };
             let lent = whole
-                .tx_lend(0, Priority::DEFAULT)
-                .expect("a slot the link lends");
+                .tx_lend(1, Priority::DEFAULT)
+                .expect("a frame the link lends");
             whole.tx_slot_abort(lent.grant.slot);
             let variant = match &*whole {
-                LinkBody::Datagram(flow) => flow.tx_lend(0, Priority::DEFAULT),
-                LinkBody::Stream(flow) => flow.tx_lend(0, Priority::DEFAULT),
+                LinkBody::Datagram(flow) => flow.tx_lend(1, Priority::DEFAULT),
+                LinkBody::Stream(flow) => flow.tx_lend(1, Priority::DEFAULT),
                 LinkBody::Added(_) => panic!("a udp/ or tcp/ dial is the stack's own link"),
             };
             assert_eq!(
@@ -3993,12 +3994,10 @@ mod tests {
             );
             #[cfg(feature = "session-unicast-accept")]
             {
-                let variant = match &*whole {
-                    LinkBody::Datagram(flow) => (flow.tx_slot_spare(), flow.tx_slot_claimable()),
-                    LinkBody::Stream(flow) => (flow.tx_slot_spare(), flow.tx_slot_claimable()),
-                    LinkBody::Added(_) => unreachable!("matched above"),
-                };
-                assert_eq!((whole.tx_slot_spare(), whole.tx_slot_claimable()), variant);
+                assert!(
+                    whole.tx_slot_spare() && whole.tx_slot_claimable(),
+                    "a flow's ring is its own memory, which no frame of its own reserves"
+                );
                 assert!(
                     !SessionDatagramLink::waits_for_buffer(&*whole),
                     "a buffer of the link's own is never waited for"
@@ -4054,8 +4053,8 @@ mod tests {
                 copied_send(self, bytes, reliability, Priority::DEFAULT)
             }
 
-            fn tx_lend(&self, _want: usize, priority: Priority) -> Option<TxLent> {
-                self.tx.lend_for(0, priority)
+            fn tx_lend(&self, want: usize, _priority: Priority) -> Option<TxLent> {
+                self.tx.lend(want, 0)
             }
 
             fn tx_slot_send(
@@ -4066,16 +4065,16 @@ mod tests {
                 _reliability: Reliability,
                 _priority: Priority,
             ) -> LinkSendOutcome {
-                let frame = self
-                    .tx
-                    .take(slot, start, len)
-                    .expect("the slot holds the frame");
-                self.seen.borrow_mut().push(frame.to_vec());
+                self.tx
+                    .send_now(slot, start, len, |frame| {
+                        self.seen.borrow_mut().push(frame.to_vec());
+                    })
+                    .expect("the ring holds the frame");
                 LinkSendOutcome::Sent
             }
 
             fn tx_slot_abort(&self, slot: TxSlot) {
-                self.tx.release(slot);
+                self.tx.abort(slot);
             }
 
             fn open_blocking(&self) {}
