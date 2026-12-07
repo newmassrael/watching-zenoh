@@ -999,7 +999,9 @@ mod tests {
         };
         let channel = |tls: &CapiTlsConfig, dials: bool| {
             super::SecureChannel::from_config_at_link(
-                super::TcpDial::new(super::host::HostDial::DEFAULT),
+                super::TcpDial::new(super::host::HostDial::with_buffers(
+                    wz_runtime_posix::SocketBuffers::DEFAULT,
+                )),
                 tls,
                 1_000,
                 &super::host::clock(),

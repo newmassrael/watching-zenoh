@@ -64,7 +64,8 @@ mod posix_host {
     /// [`Made`], counted as the engine's sessions count the parts of a link.
     pub(super) type Counted = Made<wz_capi_coop::LinkCount>;
     /// The host's dial of a TCP stream, its sockets given the buffers it is made with.
-    pub(super) type HostDial = wz_runtime_posix::stream::PosixTcpDial;
+    pub(super) type HostDial =
+        wz_runtime_posix::stream::PosixTcpDial<wz_runtime_posix::SocketBuffers>;
     /// The host's `tcp/` dial, which a `tls/` link's secure channel runs over too:
     /// [`HostDial`] for every endpoint, made with the buffers each states of its own.
     pub(super) type TcpDial = wz_capi_coop::endpoint_tails::EndpointDials<HostDial>;
@@ -206,7 +207,8 @@ mod windows_host {
     /// See the POSIX host's.
     pub(super) type Counted = Made<wz_capi_coop::LinkCount>;
     /// Winsock's dial of a TCP stream, its sockets given the buffers it is made with.
-    pub(super) type HostDial = wz_runtime_posix::windows::stream::WindowsTcpDial;
+    pub(super) type HostDial =
+        wz_runtime_posix::windows::stream::WindowsTcpDial<wz_runtime_posix::SocketBuffers>;
     /// See the POSIX host's.
     pub(super) type TcpDial = wz_capi_coop::endpoint_tails::EndpointDials<HostDial>;
     /// See the POSIX host's.

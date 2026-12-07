@@ -442,6 +442,38 @@ impl SocketBuffers {
     }
 }
 
+/// What a stream socket is asked for of its kernel buffers before it connects or listens: the
+/// kernel's own, fixed when the build is made ([`KernelBuffers`]), or the sizes a document
+/// states ([`SocketBuffers`]). A dial of the kernel's own carries no sizes and its sockets ask
+/// for nothing, so an ABI whose sessions state none, as zenoh-pico's, pays for no asking.
+pub trait StreamBuffers: Copy {
+    /// Whether a socket asks for any buffer at all; `false` leaves the asking out of the build.
+    const ASKS: bool;
+
+    /// The sizes asked for.
+    fn asked(self) -> SocketBuffers;
+}
+
+/// The kernel's own buffers for every socket, chosen when the build is made.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KernelBuffers;
+
+impl StreamBuffers for KernelBuffers {
+    const ASKS: bool = false;
+
+    fn asked(self) -> SocketBuffers {
+        SocketBuffers::DEFAULT
+    }
+}
+
+impl StreamBuffers for SocketBuffers {
+    const ASKS: bool = true;
+
+    fn asked(self) -> SocketBuffers {
+        self
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

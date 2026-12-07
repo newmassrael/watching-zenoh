@@ -74,7 +74,8 @@ mod posix_host {
     use wz_capi_coop::ComposedLinks;
 
     /// The host's dial of a TCP stream, its sockets given the buffers it is made with.
-    pub(super) type HostDial = wz_runtime_posix::stream::PosixTcpDial;
+    pub(super) type HostDial =
+        wz_runtime_posix::stream::PosixTcpDial<wz_runtime_posix::SocketBuffers>;
     /// [`HostDial`] for every endpoint, made with the buffers each states of its own.
     pub(super) type TcpDial = EndpointDials<HostDial>;
     /// The host's links over [`TcpDial`], counted as `N` says.
@@ -121,7 +122,8 @@ mod windows_host {
     use wz_capi_coop::ComposedLinks;
 
     /// See the POSIX host's.
-    pub(super) type HostDial = wz_runtime_posix::windows::stream::WindowsTcpDial;
+    pub(super) type HostDial =
+        wz_runtime_posix::windows::stream::WindowsTcpDial<wz_runtime_posix::SocketBuffers>;
     /// See the POSIX host's.
     pub(super) type TcpDial = EndpointDials<HostDial>;
     #[cfg(feature = "transport_udp")]

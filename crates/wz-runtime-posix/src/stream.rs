@@ -39,7 +39,7 @@ use crate::net::{
     call_at, errno, family_of, name_of, open_socket, poll_writable, set_close_on_exec, set_flag,
     set_nonblocking, set_option, PosixNetError,
 };
-use crate::SocketBuffers;
+use crate::{KernelBuffers, SocketBuffers, StreamBuffers};
 
 /// One connected TCP socket on the host, of the family of the address it connected to.
 pub struct PosixTcpSocket {
@@ -57,7 +57,11 @@ fn stream_socket(at: &SocketAddr) -> Result<c_int, PosixNetError> {
 /// buffer first as upstream's socket is given them (`io/zenoh-link-commons/src/tcp.rs` @
 /// `socket.set_send_buffer_size(size)?;`). A size the kernel refuses refuses the socket, as it
 /// refuses upstream's link.
-fn give_buffers(fd: c_int, buffers: SocketBuffers) -> Result<(), PosixNetError> {
+fn give_buffers<B: StreamBuffers>(fd: c_int, buffers: B) -> Result<(), PosixNetError> {
+    if !B::ASKS {
+        return Ok(());
+    }
+    let buffers = buffers.asked();
     for (option, bytes) in [
         (libc::SO_SNDBUF, buffers.send),
         (libc::SO_RCVBUF, buffers.receive),
@@ -95,7 +99,7 @@ fn open_refused(error: PosixNetError) -> LinkOpenError {
 impl PosixTcpSocket {
     /// Connect to `to` over a socket given `buffers`, blocking until the connection is made or
     /// refused; the stream does not block from then on.
-    pub fn connect(to: SocketAddr, buffers: SocketBuffers) -> Result<Self, PosixNetError> {
+    pub fn connect<B: StreamBuffers>(to: SocketAddr, buffers: B) -> Result<Self, PosixNetError> {
         let fd = stream_socket(&to)?;
         // Owned from here, so an early return closes it.
         let mut this = Self {
@@ -133,7 +137,10 @@ impl PosixTcpSocket {
     /// it: the socket is non-blocking from here on, as a socket [`Self::connect`] made is once
     /// connected, and [`StreamSocket::connected`] tells when the connection is made. A refusal the
     /// kernel knows at once is the error here.
-    pub fn connect_started(to: SocketAddr, buffers: SocketBuffers) -> Result<Self, PosixNetError> {
+    pub fn connect_started<B: StreamBuffers>(
+        to: SocketAddr,
+        buffers: B,
+    ) -> Result<Self, PosixNetError> {
         let fd = stream_socket(&to)?;
         // Owned from here, so an early return closes it.
         let this = Self {
@@ -174,28 +181,35 @@ impl PosixTcpSocket {
 }
 
 /// The host's TCP connect as a stack's dial: the stream a `tcp/` link runs over is a plain
-/// connection, and every socket it dials or listens on is given its [`SocketBuffers`].
+/// connection, and every socket it dials or listens on is given its buffers `B`: the kernel's
+/// own by default, or the [`SocketBuffers`] a document states.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct PosixTcpDial {
-    buffers: SocketBuffers,
+pub struct PosixTcpDial<B = KernelBuffers> {
+    buffers: B,
 }
 
 impl PosixTcpDial {
     /// The dial whose sockets keep the kernel's own buffers.
-    pub const DEFAULT: Self = Self::with_buffers(SocketBuffers::DEFAULT);
+    pub const DEFAULT: Self = Self {
+        buffers: KernelBuffers,
+    };
+}
 
+impl PosixTcpDial<SocketBuffers> {
     /// The dial whose sockets, dialled or listening, are given `buffers`.
     pub const fn with_buffers(buffers: SocketBuffers) -> Self {
         Self { buffers }
     }
+}
 
+impl<B: StreamBuffers> PosixTcpDial<B> {
     /// The buffers its sockets are given.
-    pub const fn buffers(&self) -> SocketBuffers {
-        self.buffers
+    pub fn buffers(&self) -> SocketBuffers {
+        self.buffers.asked()
     }
 }
 
-impl StreamDial for PosixTcpDial {
+impl<B: StreamBuffers> StreamDial for PosixTcpDial<B> {
     type Stream = PosixTcpSocket;
 
     fn dial(&self, to: SocketAddr) -> Result<PosixTcpSocket, LinkOpenError> {
@@ -242,7 +256,7 @@ impl PosixTcpListener {
 
     /// Listen on `at`, over a socket of its family given `buffers`, which each connection it
     /// accepts takes (port 0: the kernel picks one, read back with [`StreamListen::local`]).
-    pub fn bind(at: SocketAddr, buffers: SocketBuffers) -> Result<Self, PosixNetError> {
+    pub fn bind<B: StreamBuffers>(at: SocketAddr, buffers: B) -> Result<Self, PosixNetError> {
         let fd = stream_socket(&at)?;
         // Owned from here, so an early return closes it.
         let mut this = Self { fd, local: at };
@@ -678,6 +692,21 @@ mod tests {
             let bytes = buffer_of(held.fd, option);
             assert!(holds_asked(bytes, 6144), "the kernel holds {bytes} bytes");
         }
+    }
+
+    /// A dial of stated sizes carries them (the CONTROL); a dial of the kernel's own carries no
+    /// sizes and asks for none, so an ABI whose sessions state none, as zenoh-pico's, pays nothing
+    /// for them. Turned red by a default dial that holds a field, or `KernelBuffers` asking.
+    #[test]
+    fn a_dial_of_the_kernels_own_buffers_carries_nothing() {
+        assert_eq!(
+            PosixTcpDial::with_buffers(SMALL).buffers(),
+            SMALL,
+            "CONTROL"
+        );
+        assert_eq!(size_of::<PosixTcpDial>(), 0);
+        assert!(!<KernelBuffers as StreamBuffers>::ASKS);
+        assert_eq!(PosixTcpDial::DEFAULT.buffers(), SocketBuffers::DEFAULT);
     }
 
     /// A size past the option's `int` asks for the largest it holds, not a negative size.

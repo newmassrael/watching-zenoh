@@ -33,12 +33,16 @@ use super::{
     close, keep_from_children, last_error, name_of, open_socket, poll_readable, poll_writable,
     set_flag, set_nonblocking, set_option, RawAddr, WindowsNetError,
 };
-use crate::SocketBuffers;
+use crate::{KernelBuffers, SocketBuffers, StreamBuffers};
 
 /// Give `socket` the buffers `buffers` asks for, before it connects or listens, as the POSIX
 /// half's socket is given them (`crate::stream`); a socket a listener accepts takes the
 /// listener's. A size Winsock refuses refuses the socket.
-fn give_buffers(socket: ws::SOCKET, buffers: SocketBuffers) -> Result<(), WindowsNetError> {
+fn give_buffers<B: StreamBuffers>(socket: ws::SOCKET, buffers: B) -> Result<(), WindowsNetError> {
+    if !B::ASKS {
+        return Ok(());
+    }
+    let buffers = buffers.asked();
     for (option, bytes) in [
         (ws::SO_SNDBUF, buffers.send),
         (ws::SO_RCVBUF, buffers.receive),
@@ -82,7 +86,7 @@ fn open_refused(error: WindowsNetError) -> LinkOpenError {
 impl WindowsTcpSocket {
     /// Connect to `to` over a socket given `buffers`, blocking until the connection is made or
     /// refused.
-    pub fn connect(to: SocketAddr, buffers: SocketBuffers) -> Result<Self, WindowsNetError> {
+    pub fn connect<B: StreamBuffers>(to: SocketAddr, buffers: B) -> Result<Self, WindowsNetError> {
         let socket = open_socket(&to, ws::SOCK_STREAM, ws::IPPROTO_TCP)?;
         // Owned from here, so an early return closes it.
         let mut this = Self {
@@ -110,9 +114,9 @@ impl WindowsTcpSocket {
     /// it: the socket is non-blocking from here on, as a socket [`Self::connect`] made is once
     /// connected, and [`StreamSocket::connected`] tells when the connection is made. A refusal
     /// Winsock knows at once is the error here.
-    pub fn connect_started(
+    pub fn connect_started<B: StreamBuffers>(
         to: SocketAddr,
-        buffers: SocketBuffers,
+        buffers: B,
     ) -> Result<Self, WindowsNetError> {
         let socket = open_socket(&to, ws::SOCK_STREAM, ws::IPPROTO_TCP)?;
         // Owned from here, so an early return closes it.
@@ -186,28 +190,35 @@ impl WindowsTcpSocket {
 }
 
 /// The host's TCP connect as a stack's dial: the stream a `tcp/` link runs over is a plain
-/// connection, and every socket it dials or listens on is given its [`SocketBuffers`].
+/// connection, and every socket it dials or listens on is given its buffers `B`: the system's
+/// own by default, or the [`SocketBuffers`] a document states.
 #[derive(Debug, Clone, Copy, Default)]
-pub struct WindowsTcpDial {
-    buffers: SocketBuffers,
+pub struct WindowsTcpDial<B = KernelBuffers> {
+    buffers: B,
 }
 
 impl WindowsTcpDial {
     /// The dial whose sockets keep the system's own buffers.
-    pub const DEFAULT: Self = Self::with_buffers(SocketBuffers::DEFAULT);
+    pub const DEFAULT: Self = Self {
+        buffers: KernelBuffers,
+    };
+}
 
+impl WindowsTcpDial<SocketBuffers> {
     /// The dial whose sockets, dialled or listening, are given `buffers`.
     pub const fn with_buffers(buffers: SocketBuffers) -> Self {
         Self { buffers }
     }
+}
 
+impl<B: StreamBuffers> WindowsTcpDial<B> {
     /// The buffers its sockets are given.
-    pub const fn buffers(&self) -> SocketBuffers {
-        self.buffers
+    pub fn buffers(&self) -> SocketBuffers {
+        self.buffers.asked()
     }
 }
 
-impl StreamDial for WindowsTcpDial {
+impl<B: StreamBuffers> StreamDial for WindowsTcpDial<B> {
     type Stream = WindowsTcpSocket;
 
     fn dial(&self, to: SocketAddr) -> Result<WindowsTcpSocket, LinkOpenError> {
@@ -257,7 +268,7 @@ impl WindowsTcpListener {
 
     /// Listen on `at`, over a socket of its family given `buffers`, which each connection it
     /// accepts takes (port 0: the system picks one, read back with [`StreamListen::local`]).
-    pub fn bind(at: SocketAddr, buffers: SocketBuffers) -> Result<Self, WindowsNetError> {
+    pub fn bind<B: StreamBuffers>(at: SocketAddr, buffers: B) -> Result<Self, WindowsNetError> {
         let socket = open_socket(&at, ws::SOCK_STREAM, ws::IPPROTO_TCP)?;
         // Owned from here, so an early return closes it.
         let mut this = Self {
