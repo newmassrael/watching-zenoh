@@ -73,10 +73,12 @@
 //! the sender's and a run of nested length prefixes would otherwise choose how
 //! deep this library's stack goes.
 
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
+
+use wz_session_core::text_out::{show, PieceOut, Pieces};
+use wz_session_core::{put_pieces, sentence};
 
 #[cfg(feature = "proto-text")]
 use crate::proto_schema::{Linker, ProtoFile};
@@ -195,12 +197,20 @@ pub struct WireError {
     pub reason: String,
 }
 
+impl Pieces for WireError {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        out.put("byte ");
+        self.offset.put_to(out);
+        if let Some(field) = &self.field {
+            put_pieces!(out, " (", field, ")");
+        }
+        put_pieces!(out, ": ", self.reason);
+    }
+}
+
 impl fmt::Display for WireError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.field {
-            Some(field) => write!(f, "byte {} ({field}): {}", self.offset, self.reason),
-            None => write!(f, "byte {}: {}", self.offset, self.reason),
-        }
+        show(self, f)
     }
 }
 
@@ -214,12 +224,18 @@ pub enum DecodeError {
     Wire(WireError),
 }
 
+impl Pieces for DecodeError {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        match self {
+            Self::Schema(d) => d.put_to(out),
+            Self::Wire(w) => w.put_to(out),
+        }
+    }
+}
+
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Schema(d) => write!(f, "{d}"),
-            Self::Wire(w) => write!(f, "{w}"),
-        }
+        show(self, f)
     }
 }
 
@@ -355,12 +371,13 @@ impl SchemaSet {
             return Ok(SchemaMessage(at));
         }
         if self.enums.iter().any(|e| e.full_name == full_name) {
-            return Err(format!("`{full_name}` is an enum, not a message"));
+            return Err(sentence!["`", full_name, "` is an enum, not a message"]);
         }
-        Err(format!(
-            "no declared schema file defines the message `{full_name}` (the name is the full \
-             name, package included)"
-        ))
+        Err(sentence![
+            "no declared schema file defines the message `",
+            full_name,
+            "` (the name is the full name, package included)"
+        ])
     }
 
     /// The full name of `message`.
@@ -468,7 +485,7 @@ fn varint(bytes: &[u8], at: &mut usize, base: usize, what: &str) -> Result<u64, 
         let Some(&byte) = bytes.get(*at) else {
             return Err(wire_error(
                 base + start,
-                format!("the bytes end inside {what}"),
+                sentence!["the bytes end inside ", what],
             ));
         };
         *at += 1;
@@ -476,7 +493,7 @@ fn varint(bytes: &[u8], at: &mut usize, base: usize, what: &str) -> Result<u64, 
         if i == 9 && byte > 1 {
             return Err(wire_error(
                 base + start,
-                format!("{what} does not fit 64 bits"),
+                sentence![what, " does not fit 64 bits"],
             ));
         }
         value |= u64::from(byte & 0x7f) << (7 * i);
@@ -486,7 +503,7 @@ fn varint(bytes: &[u8], at: &mut usize, base: usize, what: &str) -> Result<u64, 
     }
     Err(wire_error(
         base + start,
-        format!("{what} is longer than ten bytes"),
+        sentence![what, " is longer than ten bytes"],
     ))
 }
 
@@ -499,10 +516,13 @@ fn fixed(bytes: &[u8], at: &mut usize, width: usize, base: usize) -> Result<u64,
     else {
         return Err(wire_error(
             base + start,
-            format!(
-                "the bytes end inside a {width}-byte value ({} left)",
-                bytes.len() - start
-            ),
+            sentence![
+                "the bytes end inside a ",
+                width,
+                "-byte value (",
+                bytes.len() - start,
+                " left)"
+            ],
         ));
     };
     *at = start + width;
@@ -530,22 +550,28 @@ fn raw_value(bytes: &[u8], at: &mut usize, wire: u64, base: usize) -> Result<Raw
                 }
                 _ => Err(wire_error(
                     base + length_at,
-                    format!(
-                        "a length of {len} byte(s) runs past the end of the message ({left} left)"
-                    ),
+                    sentence![
+                        "a length of ",
+                        len,
+                        " byte(s) runs past the end of the message (",
+                        left,
+                        " left)"
+                    ],
                 )),
             }
         }
         3 | 4 => Err(wire_error(
             base + *at,
-            format!(
-                "wire type {wire} is a group marker: groups are written with the deprecated \
-                 group markers, which this reader does not walk"
-            ),
+            sentence![
+                "wire type ",
+                wire,
+                " is a group marker: groups are written with the deprecated group markers, \
+                 which this reader does not walk"
+            ],
         )),
         _ => Err(wire_error(
             base + *at,
-            format!("wire type {wire} is not a wire type"),
+            sentence!["wire type ", wire, " is not a wire type"],
         )),
     }
 }
@@ -651,8 +677,8 @@ impl Spec<'_> {
     /// The full name a problem inside the field is blamed on.
     fn full_name(&self) -> String {
         match self.prefix {
-            (message, None) => format!("{message}.{}", self.name),
-            (message, Some(map)) => format!("{message}.{map}.{}", self.name),
+            (message, None) => sentence![message, ".", self.name],
+            (message, Some(map)) => sentence![message, ".", map, ".", self.name],
         }
     }
 }
@@ -704,7 +730,13 @@ impl<'s> Reader<'s> {
             Holds::Enum(e) => self.enums[e].full_name.clone(),
             Holds::Message(m) => self.msgs[m].full_name.clone(),
             Holds::Map { key, value } => {
-                format!("map<{}, {}>", key.keyword(), self.type_name(value.into()))
+                sentence![
+                    "map<",
+                    key.keyword(),
+                    ", ",
+                    self.type_name(value.into()),
+                    ">"
+                ]
             }
             Holds::Group => String::from("group"),
         }
@@ -805,7 +837,7 @@ impl<'s> Reader<'s> {
             if number > MAX_FIELD_NUMBER {
                 return Err(wire_error(
                     base + start,
-                    format!("field number {number} is above the largest, 2^29 - 1"),
+                    sentence!["field number ", number, " is above the largest, 2^29 - 1"],
                 ));
             }
             let raw = raw_value(bytes, &mut at, wire, base)?;
@@ -935,7 +967,7 @@ impl<'s> Reader<'s> {
         if depth + 1 >= MAX_DECODE_DEPTH {
             return Err(wire_error(
                 base,
-                format!("messages nest deeper than {MAX_DECODE_DEPTH} levels"),
+                sentence!["messages nest deeper than ", MAX_DECODE_DEPTH, " levels"],
             ));
         }
         self.walk(owner, bytes, base, depth + 1, visit)

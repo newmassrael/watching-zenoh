@@ -448,6 +448,15 @@ where
         &self,
         at: SocketAddr,
     ) -> Result<Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
+        self.listen_for(at, "")
+    }
+
+    // The channel listens over its dial's port, sized by the endpoint as that dial sizes one.
+    fn listen_for(
+        &self,
+        at: SocketAddr,
+        endpoint: &str,
+    ) -> Result<Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
         let (listener, roots) = match self.own_listens.iter().find(|(own, _)| *own == at) {
             Some((_, own)) => {
                 let (listener, roots) = own.as_ref().ok_or(LinkOpenError::Unsupported)?;
@@ -459,7 +468,7 @@ where
             ),
         };
         state_the_time::<H>(roots);
-        let inner = listener.listen_counted(at)?;
+        let inner = listener.listen_counted_for(at, endpoint)?;
         Ok(Box::new(Timed::<D::Stream, C, H> {
             inner,
             roots,

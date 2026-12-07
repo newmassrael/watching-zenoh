@@ -89,6 +89,24 @@ engine-coop = [
     # outside it is dropped, and the program's keys stay bare, as upstream's face decorator does
     # (`zenoh/src/net/routing/namespace.rs`).
     "wz-capi-coop/routing-namespace",
+    # The user-password and the public-key authentication of each link (`transport/auth/usrpwd`,
+    # `transport/auth/pubkey`), which upstream's default build runs (its `auth_usrpwd` and
+    # `auth_pubkey`) and the tokio engine carries in its own default.
+    "wz-capi-coop/auth-usrpwd",
+    "wz-capi-coop/auth-pubkey",
+    # The lz4 compression of each batch on a link both ends offer it on
+    # (`transport/unicast/compression/enabled`), as upstream's default build and the tokio engine
+    # run it.
+    "wz-capi-coop/transport-compression",
+    # One transport to a node, as upstream's transport manager holds one for each zid: a second
+    # link to a node the session holds is refused with MAX_LINKS in its handshake, under the
+    # session's `link-admission` policy, which the zenoh original turns on
+    # (`deploy/wz-config.toml`).
+    "wz-capi-coop/link-admission",
+    # A peer's gossip (`scouting/gossip`), on by default as upstream's peer runs it: each node the
+    # session holds a link to is told the nodes it knows, and a node it is told of is dialled where
+    # its policy's autoconnect names the node's role.
+    "wz-capi-coop/gossip",
     # `zenoh::scout` (`scout-survey`, which this implies), and a peer's answer to the Scouts of
     # its group, as upstream's node answers under `scouting/multicast/listen`.
     "wz-capi-coop/scout-answer",

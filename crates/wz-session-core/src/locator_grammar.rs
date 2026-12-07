@@ -549,6 +549,16 @@ impl StreamBuffers {
         send: None,
         receive: None,
     };
+
+    /// These buffers laid over `under`, key by key: an endpoint's own over its link kind's, as
+    /// upstream's manager lays an endpoint's parameters over the kind's
+    /// (`io/zenoh-transport/src/unicast/manager.rs` @ `// Overwrite config with current endpoint parameters`).
+    pub fn over(self, under: StreamBuffers) -> StreamBuffers {
+        StreamBuffers {
+            send: self.send.or(under.send),
+            receive: self.receive.or(under.receive),
+        }
+    }
 }
 
 /// A buffer value upstream's parse refuses: its key and its text.
@@ -579,6 +589,16 @@ pub fn stream_buffers(config: &str) -> Result<StreamBuffers, BadStreamBuffer<'_>
     let receive = read(config, SO_RCVBUF_KEY)?;
     let send = read(config, SO_SNDBUF_KEY)?;
     Ok(StreamBuffers { send, receive })
+}
+
+/// Whether every pair of a `key=value;...` span names one of `keys` with its `=`: what a reader of
+/// those keys alone leaves of the span, an empty pair being none. A pair with no `=`, which names
+/// no key ([`config_value`]), is a pair left.
+pub fn names_only(config: &str, keys: &[&str]) -> bool {
+    split_byte(config, PAIR_SEPARATOR).all(|pair| {
+        pair.is_empty()
+            || split_once_byte(pair, KEY_SEPARATOR).is_some_and(|(key, _)| keys.contains(&key))
+    })
 }
 
 /// The first value a `key=value;...` span gives `key`, as upstream's `Parameters::get` reads it;
@@ -739,6 +759,38 @@ mod tests {
             stream_buffers("so_sndbuf=x;so_rcvbuf=y"),
             bad(SO_RCVBUF_KEY, "y")
         );
+    }
+
+    /// An endpoint's buffers lie over its kind's key by key, and a span names only the keys given
+    /// when each of its pairs is one of them with its `=`. Turned red by a layer that takes the
+    /// kind's value over the endpoint's, or a pair without `=` read as naming none.
+    #[test]
+    fn an_endpoints_buffers_lie_over_its_kinds_and_a_span_names_only_its_keys() {
+        use super::{names_only, StreamBuffers, SO_RCVBUF_KEY, SO_SNDBUF_KEY};
+        let own = StreamBuffers {
+            send: Some(1),
+            receive: None,
+        };
+        let kind = StreamBuffers {
+            send: Some(8),
+            receive: Some(9),
+        };
+        assert_eq!(
+            own.over(kind),
+            StreamBuffers {
+                send: Some(1),
+                receive: Some(9),
+            }
+        );
+        assert_eq!(StreamBuffers::NONE.over(kind), kind);
+        assert_eq!(own.over(StreamBuffers::NONE), own);
+        let keys = [SO_SNDBUF_KEY, SO_RCVBUF_KEY];
+        assert!(names_only("so_sndbuf=1;so_rcvbuf=2", &keys));
+        assert!(names_only("so_rcvbuf=2;", &keys));
+        assert!(names_only("", &keys));
+        assert!(!names_only("so_rcvbuf=2;iface=lo", &keys));
+        assert!(!names_only("so_rcvbuf", &keys));
+        assert!(!names_only("so_rcvbufx=2", &keys));
     }
 
     /// The address and config a locator's parts are written as, after `serial/`.
