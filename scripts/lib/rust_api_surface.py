@@ -206,10 +206,10 @@ MEMBERS: tuple[Member, ...] = (
     Member("zenoh-sync", "zenoh_sync", "zenoh-sync", DEFAULT_ARM, {"default": 0}),
     # The ecosystem crate. `internal`, its third feature, re-exports `VarInt` for the language
     # bindings (`zenoh-ext/src/lib.rs` @ `pub use crate::serialization::VarInt;`). No crate of the
-    # family turns it on, so it is an arm, read with its hidden items as `zenoh-keyexpr`'s is, and
+    # family turns it on; it is an arm, read with its hidden items as `zenoh-keyexpr`'s is, and
     # the wz crate misses none of it (`conformance/differential` turns it on for both). What the
-    # `unstable` arm misses is the group (`zenoh_ext::group`, 51 lines) and the entities upstream deprecates for
-    # the advanced ones (the publication cache, the querying and fetching subscribers and the
+    # `unstable` arm misses is the group (`zenoh_ext::group`, 51 lines) and the entities upstream
+    # deprecates for the advanced ones (the publication cache, the querying and fetching subscribers and the
     # extension traits that declare them, 62 lines), and no line besides
     # (docs/design/zenoh-ext-on-the-session-engine.md, section 5).
     Member("zenoh-ext", "zenoh_ext", "zenoh-ext",
