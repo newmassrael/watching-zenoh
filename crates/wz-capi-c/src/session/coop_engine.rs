@@ -1579,9 +1579,10 @@ mod tests {
 
     /// A session of the zenoh-c preset reads its faces from several threads at once, as zenoh reads
     /// each link of a transport on a task of its own: a document that states no policy opens with
-    /// `concurrent-reads` on in a library with the feature of that name, one that states it off
-    /// keeps one reader, and a library without the feature has only the one reader. Turned red by a
-    /// zenoh-c own value of the policy that is not on, or a feature that carries no read team.
+    /// `concurrent-reads` on, and one that states it off keeps one reader. The engine is taken with
+    /// its defaults, which carry the reads that lead and follow each other in every build of it;
+    /// the library's feature of that name adds the read team. Turned red by a zenoh-c own value of
+    /// the policy that is not on, or a document's off that does not reach the session.
     #[test]
     fn a_session_of_the_zenoh_c_preset_reads_its_faces_from_several_threads() {
         use wz_session_core::policy::{ConcurrentReads, Original};
@@ -1606,16 +1607,14 @@ mod tests {
             };
             plan_of(&cfg).expect("the document plans").session_policy
         };
-        let carried = cfg!(feature = "concurrent-reads");
         let unstated =
             !ConcurrentReads::STATED && !ConcurrentReads::own_allowance_stated(Original::ZenohC);
         if unstated {
-            assert_eq!(
+            assert!(
                 ConcurrentReads::DOMAIN.contains(ConcurrentReads::On),
-                carried,
-                "the library carries reads that lead and follow each other with its feature alone"
+                "the engine carries reads that lead and follow each other"
             );
-            assert_eq!(planned(&client).concurrent_reads(), carried);
+            assert!(planned(&client).concurrent_reads(), "zenoh-c's own value");
         }
         let mut one_reader = client.clone();
         one_reader.push((
