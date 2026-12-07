@@ -300,12 +300,14 @@ fn plain_entry<'p>(
 }
 
 /// The envelope's extensions, in the owned builder's order: the QoS unless it is the default, the
-/// target, the timeout unless it is zero. Each is a header and an integer.
+/// target where the query's dialect carries one, the timeout unless it is zero. Each is a header
+/// and an integer.
 fn envelope_extensions(query: &QueryParts<'_>) -> [Option<(u8, u64)>; 3] {
     [
         (query.qos != QosLevel::DEFAULT).then_some((QOS_EXT_HEADER, u64::from(query.qos.raw))),
         query
             .target
+            .filter(|_| query.dialect.requests_carry_target())
             .map(|target| (TARGET_HEADER, u64::from(target.wire_byte()))),
         (query.timeout_ms != 0).then_some((TIMEOUT_HEADER, u64::from(query.timeout_ms))),
     ]
@@ -441,6 +443,43 @@ mod tests {
                 Some(&[0x23, byte][..]),
                 "{parts:?}"
             );
+        }
+    }
+
+    /// A get's target is written in zenoh's dialect and left out in zenoh-pico's, whose Request
+    /// carries none. The CONTROL is a get of no target, written alike in both. Each Request is
+    /// the header, the request id, the key and its chain: with a target, `0x34` and the target's
+    /// byte follow the key. Turned red by a pico get that writes its target, or a zenoh one that
+    /// drops it.
+    #[test]
+    fn a_gets_target_is_written_in_zenohs_dialect_alone() {
+        use crate::wire_dialect::WireDialect;
+        let get = |dialect, target| GetParts {
+            rid: 7,
+            key: WireKey::literal("demo/**").expect("a literal"),
+            query: QueryParts {
+                target,
+                dialect,
+                ..QueryParts::PLAIN
+            },
+        };
+        let plain = lent_bytes(get(WireDialect::Zenoh, None)).expect("written");
+        assert_eq!(
+            lent_bytes(get(WireDialect::Pico, None)).expect("written"),
+            plain,
+            "CONTROL: no target is written alike"
+        );
+        for (target, byte) in [(QueryTarget::All, 1u8), (QueryTarget::AllComplete, 2)] {
+            for dialect in [WireDialect::Zenoh, WireDialect::Pico] {
+                let parts = get(dialect, Some(target));
+                let lent = lent_bytes(parts).expect("written");
+                assert_eq!(lent, owned_bytes(&parts).expect("built"), "{parts:?}");
+                let carried = lent.windows(2).any(|pair| pair == [TARGET_HEADER, byte]);
+                assert_eq!(carried, dialect == WireDialect::Zenoh, "{parts:?}");
+                if dialect == WireDialect::Pico {
+                    assert_eq!(lent, plain, "{parts:?}");
+                }
+            }
         }
     }
 

@@ -96,6 +96,18 @@ impl WireDialect {
         }
     }
 
+    /// Whether a Query's Request carries the target its asker states. zenoh's get writes it
+    /// (`zenoh/src/api/session.rs` @ `ext_target: target,`). zenoh-pico's get keeps its target
+    /// with the pending query and writes the default into every Request whatever its options
+    /// state (`vendor/zenoh-pico/src/protocol/definitions/network.c` @
+    /// `msg->_body._request._ext_target = Z_QUERY_TARGET_BEST_MATCHING;`), which its encoder
+    /// leaves out (`vendor/zenoh-pico/src/protocol/definitions/network.c` @
+    /// `.ext_target = msg->_ext_target != Z_QUERY_TARGET_BEST_MATCHING,`), so none of its
+    /// Requests carries a target.
+    pub const fn requests_carry_target(self) -> bool {
+        matches!(self, Self::Zenoh)
+    }
+
     /// Whether a session asks the peer of a link that comes up for what its liveliness
     /// subscribers hear, beside telling it its declarations; `client` says whether the session is
     /// a client. zenoh's node asks a new face again for every Interest it holds
@@ -219,9 +231,6 @@ mod tests {
         assert_eq!(WireDialect::default(), WireDialect::Zenoh);
     }
 
-    /// zenoh asks every new link again for what its liveliness subscribers hear, and zenoh-pico
-    /// only as a client, whose reopen sends its Interests again. Turned red by a pico peer that
-    /// asks a new link, or a pico client or a zenoh node that does not.
     /// A close tells the peers of the session's links in zenoh's dialect alone. The CONTROL is
     /// zenoh's. Turned red by the two answers swapped, or one dialect's answer given for both.
     #[test]
@@ -231,6 +240,17 @@ mod tests {
             "CONTROL: zenoh's tells"
         );
         assert!(!WireDialect::Pico.tells_peers_of_a_close());
+    }
+
+    /// A Request carries its target in zenoh's dialect alone. The CONTROL is zenoh's. Turned red
+    /// by a pico Request that carries one, or a zenoh one that does not.
+    #[test]
+    fn only_zenohs_request_carries_its_target() {
+        assert!(
+            WireDialect::Zenoh.requests_carry_target(),
+            "CONTROL: zenoh's carries"
+        );
+        assert!(!WireDialect::Pico.requests_carry_target());
     }
 
     /// zenoh's peer ends what it tells every link with the initial Final, and zenoh-pico's every
@@ -247,6 +267,9 @@ mod tests {
         assert!(WireDialect::Pico.ends_a_push_with_the_initial_final(false));
     }
 
+    /// zenoh asks every new link again for what its liveliness subscribers hear, and zenoh-pico
+    /// only as a client, whose reopen sends its Interests again. Turned red by a pico peer that
+    /// asks a new link, or a pico client or a zenoh node that does not.
     #[test]
     fn only_a_pico_peer_asks_a_new_link_nothing() {
         assert!(WireDialect::Zenoh.asks_each_new_link(false));

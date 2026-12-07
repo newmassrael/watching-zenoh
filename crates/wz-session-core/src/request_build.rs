@@ -175,7 +175,8 @@ pub fn build_request_query_with_meta(
 }
 
 /// [`build_request_query_with_meta`], its consolidation written in `dialect`'s numbering
-/// ([`QueryBuilder::written_in`]).
+/// ([`QueryBuilder::written_in`]) and its target only where `dialect` carries one
+/// ([`crate::wire_dialect::WireDialect::requests_carry_target`]).
 #[cfg(feature = "codec-request")]
 pub fn build_request_query_written_in(
     rid: crate::wire_id::RequestId,
@@ -185,7 +186,7 @@ pub fn build_request_query_written_in(
 ) -> Result<RequestOwned, CodecError> {
     let mut builder = RequestQueryBuilder::new(rid, key);
     builder.query = QueryBuilder::from_meta(meta).written_in(dialect);
-    if let Some(target) = meta.target {
+    if let Some(target) = meta.target.filter(|_| dialect.requests_carry_target()) {
         builder = builder.request_target(target);
     }
     if meta.timeout_ms != 0 {
