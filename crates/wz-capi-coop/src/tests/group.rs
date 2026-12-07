@@ -3324,8 +3324,8 @@ mod cut {
                     sizes: [1; Priority::NUM],
                     wait_before_drop_us: 20_000,
                     no_progress_us: None,
-                    // A chain cut short ends with the stop fragment, zenoh's queue's, which the
-                    // test config's pico queue leaves off (`TxQueueConf::fragment_credit`).
+                    // Zenoh's queue, whose chains draw on the session's fragment budget
+                    // (`TxQueueConf::fragment_credit`), which the test config's pico queue does not.
                     fragment_credit: true,
                     ..client_config().tx_queue
                 },

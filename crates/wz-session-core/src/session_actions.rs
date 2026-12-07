@@ -11561,6 +11561,17 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
                 }
                 Ok(Dispatched::Sent)
             }
+            // A blocking chain cut once some of it left is the message's expiry whatever the
+            // stage: a probe's chain waited as the message does past its first fragment, and what
+            // left of it is not sent again.
+            Pushed::Written(Ok(PushOutcome::ChainExpired)) => {
+                #[cfg(feature = "transport-stats")]
+                self.count_congestion_drop(wire_reliability, priority, _count.class());
+                if self.settle_blocking_expiry() == TxExpiry::Kept {
+                    return Err(SendWireError::Expired);
+                }
+                Ok(Dispatched::Sent)
+            }
             // A probe met a chain of fragments and sent nothing (see `Pushed::ChainPutDown`):
             // not counted as a message sent and not a congestion drop, the message is the caller's.
             #[cfg(all(feature = "transport-fragmentation", feature = "alloc"))]

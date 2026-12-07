@@ -578,6 +578,10 @@ pub enum Listener<
     Queries(Q),
     /// A matching listener's.
     Matching(M),
+    /// The declaration the subscribers an aggregate includes stand on: told as a subscriber on
+    /// the aggregate, it calls nothing and hears nothing.
+    #[cfg(feature = "declaration-aggregation")]
+    Aggregate,
 }
 
 /// Which kind of entity a row of the session's one table of entities is ([`Listener::kind`]).
@@ -593,6 +597,9 @@ pub enum ListenerKind {
     Queries,
     /// A matching listener.
     Matching,
+    /// The declaration an aggregate's subscribers stand on ([`Listener::Aggregate`]).
+    #[cfg(feature = "declaration-aggregation")]
+    Aggregate,
 }
 
 impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
@@ -604,6 +611,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
             Self::Token(_) => ListenerKind::Token,
             Self::Queries(_) => ListenerKind::Queries,
             Self::Matching(_) => ListenerKind::Matching,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => ListenerKind::Aggregate,
         }
     }
 
@@ -612,6 +621,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
         match self {
             Self::Samples(callback) => Some(callback),
             Self::Tokens(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -620,6 +631,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
         match self {
             Self::Tokens(callback) => Some(callback),
             Self::Samples(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -628,6 +641,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
         match self {
             Self::Queries(callback) => Some(callback),
             Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -636,6 +651,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
         match self {
             Self::Samples(callback) => Some(callback),
             Self::Tokens(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -644,6 +661,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
         match self {
             Self::Tokens(callback) => Some(callback),
             Self::Samples(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -652,6 +671,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
         match self {
             Self::Queries(callback) => Some(callback),
             Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -660,6 +681,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
         match self {
             Self::Samples(callback) => Some(callback),
             Self::Tokens(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -669,6 +692,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
         match self {
             Self::Tokens(callback) => Some(callback),
             Self::Samples(_) | Self::Token(_) | Self::Queries(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -677,6 +702,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
         match self {
             Self::Queries(callback) => Some(callback),
             Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Matching(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -685,6 +712,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
         match self {
             Self::Matching(callback) => Some(callback),
             Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Queries(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -693,6 +722,8 @@ impl<S, L, T, Q, M> Listener<S, L, T, Q, M> {
         match self {
             Self::Matching(callback) => Some(callback),
             Self::Samples(_) | Self::Tokens(_) | Self::Token(_) | Self::Queries(_) => None,
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 }
@@ -735,6 +766,8 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallb
             Self::Token(callback) => callback.begin().map(ListenerCall::Token),
             Self::Queries(callback) => callback.begin().map(ListenerCall::Queries),
             Self::Matching(callback) => callback.begin().map(ListenerCall::Matching),
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -760,6 +793,9 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallb
             Self::Token(callback) => callback.retire(),
             Self::Queries(callback) => callback.retire(),
             Self::Matching(callback) => callback.retire(),
+            // No call runs on it: its retirer lets it go.
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => true,
         }
     }
 
@@ -770,6 +806,8 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallb
             Self::Token(callback) => callback.join(),
             Self::Queries(callback) => callback.join(),
             Self::Matching(callback) => callback.join(),
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => None,
         }
     }
 
@@ -780,6 +818,8 @@ impl<S: RowCallback, L: RowCallback, T: RowCallback, Q: RowCallback, M: RowCallb
             Self::Token(callback) => callback.running(),
             Self::Queries(callback) => callback.running(),
             Self::Matching(callback) => callback.running(),
+            #[cfg(feature = "declaration-aggregation")]
+            Self::Aggregate => false,
         }
     }
 }
