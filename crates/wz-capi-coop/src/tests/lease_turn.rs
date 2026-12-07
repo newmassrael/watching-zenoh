@@ -718,8 +718,8 @@ mod thread_turns {
     fn a_get_due_before_the_next_turn_is_ended_at_its_deadline_by_the_turns() {
         use wz_session_core::reply_sink::ReplyKind;
 
-        const DEADLINE_MS: u64 = 40;
-        const DEADLINE_US: u64 = DEADLINE_MS * 1000;
+        const DEADLINE_MS: u32 = 40;
+        const DEADLINE_US: u64 = DEADLINE_MS as u64 * 1000;
         each_seed(|seed| {
             let sim = Sim::new(seed);
             let router = sim.stand_in(CatchAll::None);
