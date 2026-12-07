@@ -8187,10 +8187,7 @@ mod tests {
             ),
             (r#"{ south: "auto" }"#, false),
         ] {
-            let listen = format!(
-                "[\"tcp/127.0.0.1:{}\"]",
-                wz_runtime_tokio_test_support::free_port()
-            );
+            let listen = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
             let document = || {
                 stating(&[
                     ("mode", "\"router\""),
@@ -8200,7 +8197,7 @@ mod tests {
                     ("transport/link/tx/batch_size", &batch),
                 ])
             };
-            let plan = plan_of::<CoopBuild>(&document()).expect("the router's document plans");
+            let plan = plan_of(&document()).expect("the router's document plans");
             assert_eq!(
                 matches!(plan.gateway_south, SouthPartition::Custom(_)),
                 partitioned,
