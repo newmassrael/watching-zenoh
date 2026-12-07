@@ -7,10 +7,11 @@
 //! The span holds the chunks and nothing else. Its chunks fall into classes, each of chunks of
 //! one size and a count of them, laid one class after another in the order the plan lists them,
 //! each class's chunks one after another. What the table knows of a class (its size, its count,
-//! how many are held and its first free chunk) is a record of four words in the table's value,
-//! not in the span: a span of the classes' chunks is exactly the sum of their bytes
-//! ([`ChunkTable::span`]). Where a class starts and the index of its first chunk are the sums of
-//! the classes before it, worked out where they are read rather than kept.
+//! its first free chunk, how many are held, where it starts and the index of its first chunk) is
+//! a record in the table's value, not in the span: a span of the classes' chunks is exactly the
+//! sum of their bytes ([`ChunkTable::span`]). Where a class starts and its first index are the
+//! sums of the classes before it: kept when the table is laid, so a take reads its own class's
+//! record and no other, and summed again by a give or a find, which walks the classes anyway.
 //!
 //! # One body for every table
 //!
@@ -77,9 +78,10 @@ pub struct ChunkClass {
 }
 
 /// What a table keeps of a class of chunks laid one after another from a first byte its holder
-/// knows: four words, the last the holder's own (`W`). A [`ChunkTable`] keeps there how many of
-/// the class's chunks are held, so its free count is one subtraction ([`ChunkTable::free_in`]); a
-/// table of byte cells keeps there the hold of its free list
+/// knows: three words and the holder's own (`W`). A [`ChunkTable`] keeps there how many of the
+/// class's chunks are held, so its free count is one subtraction ([`ChunkTable::free_in`]), and
+/// where the class lies among its chunks (`Lies`); a table of byte cells keeps there the hold of
+/// its free list
 /// ([`LentByteCells`](crate::byte_cells::LentByteCells)). Every word of a class of no chunk is
 /// zero, so a table of none ([`ChunkTable::none`]) is zeroed memory.
 #[repr(C)]
@@ -92,8 +94,20 @@ pub(crate) struct ClassRecord<W> {
     pub(crate) word: W,
 }
 
-/// A class of a [`ChunkTable`]: its word is how many of its chunks are held.
-type Laid = ClassRecord<u32>;
+/// The word of a [`ChunkTable`]'s class: how many of its chunks are held, and where the class
+/// lies, which the classes before it decide.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Lies {
+    held: u32,
+    /// The index of the class's first chunk among the table's.
+    first: u32,
+    /// The bytes into the span where the class's first chunk lies.
+    start: usize,
+}
+
+/// A class of a [`ChunkTable`].
+type Laid = ClassRecord<Lies>;
 
 impl Laid {
     /// A class of no chunk.
@@ -101,7 +115,11 @@ impl Laid {
         size: 0,
         count: 0,
         free: 0,
-        word: 0,
+        word: Lies {
+            held: 0,
+            first: 0,
+            start: 0,
+        },
     };
 }
 
@@ -192,7 +210,7 @@ pub(crate) unsafe fn walk(
     (free_count, found)
 }
 
-/// A table of chunks of `N` classes over a span of memory. A value of two words and four words
+/// A table of chunks of `N` classes over a span of memory. A value of two words and a record
 /// per class: the span is the memory's owner's, which lends it for as long as the table and every
 /// chunk taken from it live.
 #[derive(Debug)]
@@ -308,7 +326,7 @@ impl<const N: usize> ChunkTable<N> {
     pub fn free_in(&self, class: usize) -> usize {
         self.classes
             .get(class)
-            .map_or(0, |laid| laid.count.wrapping_sub(laid.word) as usize)
+            .map_or(0, |laid| laid.count.wrapping_sub(laid.word.held) as usize)
     }
 
     /// The smallest class whose chunks hold `bytes` and that has any chunk, free or held; `None`
@@ -446,28 +464,43 @@ const fn add_class(class: &ChunkClass, total: usize, chunks: usize) -> Option<(u
 #[inline(never)]
 fn lay(classes: &mut [Laid], plan: &[ChunkClass], aligned: bool) -> Option<usize> {
     if !aligned || plan.len() != classes.len() {
-        classes.fill(Laid::NONE);
+        clear(classes);
         return None;
     }
     let (mut total, mut chunks) = (0usize, 0usize);
     for (laid, class) in classes.iter_mut().zip(plan) {
-        // `add_class` holds the size and the count below a `u32`'s end.
+        // `add_class` holds the size, the count and the chunks before the class below a `u32`'s
+        // end.
         *laid = match add_class(class, total, chunks) {
             Some(after) => {
+                let word = Lies {
+                    held: 0,
+                    first: chunks as u32,
+                    start: total,
+                };
                 (total, chunks) = after;
                 Laid {
                     size: class.size as u32,
                     count: class.count as u32,
-                    ..Laid::NONE
+                    free: 0,
+                    word,
                 }
             }
             None => {
-                classes.fill(Laid::NONE);
+                clear(classes);
                 return None;
             }
         };
     }
     Some(total)
+}
+
+/// Every class of `classes` made a class of no chunk, [`Laid::NONE`]: one write of zeroes, where a
+/// fill writes record by record around the gap a record of a `usize` word leaves.
+fn clear(classes: &mut [Laid]) {
+    // SAFETY: the records are the slice's, and every field of one is an integer, so a record of
+    // zeroes is [`Laid::NONE`].
+    unsafe { core::ptr::write_bytes(classes.as_mut_ptr(), 0, classes.len()) };
 }
 
 /// Write the link of every chunk of `classes` as a zeroed span holds it: one body for every
@@ -521,23 +554,6 @@ struct Found {
     start: usize,
 }
 
-/// The chunk at place `at` of class `class`, below its count; `None` past the classes.
-fn in_class(classes: &[Laid], class: usize, at: u32) -> Option<Found> {
-    let before = classes.get(..class)?;
-    let (start, first) = before.iter().fold((0usize, 0u32), |(start, first), laid| {
-        (
-            start.wrapping_add(laid.bytes()),
-            first.wrapping_add(laid.count),
-        )
-    });
-    Some(Found {
-        id: first.wrapping_add(at),
-        class,
-        at,
-        start,
-    })
-}
-
 /// Chunk `id` found among the classes; `None` for an index of no chunk.
 fn locate(classes: &[Laid], id: u32) -> Option<Found> {
     let (mut start, mut first) = (0usize, 0u32);
@@ -587,14 +603,13 @@ fn find(base: NonNull<u8>, bytes: usize, classes: &[Laid], place: NonNull<u8>) -
 /// none free, or past the classes. One body for every table.
 #[inline(never)]
 fn take(base: NonNull<u8>, classes: &mut [Laid], class: usize) -> Option<(u32, NonNull<u8>)> {
-    let found = in_class(classes, class, 0)?;
     let laid = classes.get_mut(class)?;
-    let first = chunk_at(base, found.start, laid, 0);
+    let first = chunk_at(base, laid.word.start, laid, 0);
     // SAFETY: the class's chunks lie from `first`, each at least a link (`span_of`), and the
     // table is reached through `&mut` alone.
     let (at, chunk) = unsafe { pop(first, laid.size, laid.count, &mut laid.free) }?;
-    laid.word = laid.word.wrapping_add(1);
-    Some((found.id.wrapping_add(at), chunk))
+    laid.word.held = laid.word.held.wrapping_add(1);
+    Some((laid.word.first.wrapping_add(at), chunk))
 }
 
 /// Put the chunk `found` back on the free list of its class; `false`, changing nothing, for a
@@ -603,14 +618,14 @@ fn release(base: NonNull<u8>, classes: &mut [Laid], found: &Found) -> bool {
     let Some(laid) = classes.get_mut(found.class) else {
         return false;
     };
-    if laid.word == 0 {
+    if laid.word.held == 0 {
         return false;
     }
     let chunk = chunk_at(base, found.start, laid, found.at);
     // SAFETY: the chunk was handed out and its holder gives it up, and the table is reached
     // through `&mut` alone.
     unsafe { push(chunk, found.at, &mut laid.free) };
-    laid.word = laid.word.wrapping_sub(1);
+    laid.word.held = laid.word.held.wrapping_sub(1);
     true
 }
 
@@ -652,7 +667,7 @@ fn take_chain(base: NonNull<u8>, classes: &mut [Laid], class: usize, bytes: usiz
         .checked_sub(LINK_BYTES)
         .filter(|each| *each > 0)?;
     let needed = bytes.div_ceil(each).max(1);
-    if needed > laid.count.wrapping_sub(laid.word) as usize {
+    if needed > laid.count.wrapping_sub(laid.word.held) as usize {
         return None;
     }
     let (head, mut tail) = take(base, classes, class)?;
@@ -948,6 +963,32 @@ mod tests {
             (table.bytes(), table.capacity(0), table.capacity(1)),
             (0, 0, 0)
         );
+    }
+
+    /// A table laid again over its span finds its chunks where the new plan lays them, by index
+    /// and by place alike. Turned red by a class that keeps where it lay or its first index from
+    /// the plan before.
+    #[test]
+    fn a_table_laid_again_finds_its_chunks_where_the_new_plan_lays_them() {
+        let mut span = Span::zeroed();
+        let base = span.base();
+        // SAFETY: the array is aligned, zeroed, holds the span and is used by nothing else.
+        let mut table = unsafe { ChunkTable::over(base, &[class(16, 2), class(32, 1)]) }
+            .expect("a plan of whole links");
+        assert_eq!(table.take_in(1).map(ChunkId::index), Some(2));
+        // SAFETY: as above; the chunk taken is given up with the table laid before.
+        assert!(unsafe { table.lay(base, &[class(32, 1), class(16, 3)]) });
+        let small = table.take_in(1).expect("a free chunk");
+        assert_eq!((small.index(), table.class_of(small)), (1, Some(1)));
+        let at = table.place(small).expect("a chunk's place");
+        // SAFETY: the small chunks lie past the one large one.
+        assert_eq!(at, unsafe { NonNull::new_unchecked(base.as_ptr().add(32)) });
+        assert_eq!(table.id_of(at), Some(small));
+        assert_eq!(table.chunk_size(small), Some(16));
+        assert_eq!(table.class_of(ChunkId(3)), Some(1));
+        assert_eq!(table.class_of(ChunkId(4)), None, "past the last chunk");
+        assert_eq!(table.give_place(at), Some(1));
+        assert_eq!((table.free_in(0), table.free_in(1)), (1, 3));
     }
 
     /// A chunk taken by its place is given back by its place alone, which names its class; a
