@@ -3469,6 +3469,67 @@ mod node_shared_key_ids {
         [node, b, c]
     }
 
+    /// What the node's own subscriber heard of L's puts by ids on a face the node attached to L
+    /// after its open, as its scouting and its gossip attach one to a node they find
+    /// (`CoopEngine::attach_face`, `Core::dial_named`): L listens under `shared` with the
+    /// dictionary, and the node holds the dictionary when `held`.
+    fn heard_on_a_face_attached(seed: u64, held: bool) -> Vec<Vec<u8>> {
+        let sim = Sim::new(seed);
+        let listener = sim
+            .open_ip_keyed(
+                host(3),
+                CoopConfig {
+                    whatami: WhatAmI::Peer,
+                    zid: config_zid(0xb2),
+                    listen: vec![format!("tcp/{}:0", host(3))],
+                    ..client_config()
+                },
+                policy_of(KeyWireForm::Shared),
+                key_ids(true),
+            )
+            .expect("the listener opens");
+        let listener_at = listener.listening().pop().expect("one port is bound");
+        let listener = sim.hand(listener);
+        let (node, _) = peer_node(&sim, held, Vec::new());
+        node.attach_face(&listener_at)
+            .expect("the node attaches a face to L");
+        sim.turns_until("the node to hold its face to L", || node.faces_up() == 1);
+        let at_node = hearing(&node, "lab/**");
+        sim.turns_to_rest();
+        put_by_ids(&listener);
+        sim.turns_until("the node to hear the mark", || {
+            heard(&at_node).iter().any(|got| got == b"mark")
+        });
+        sim.turns_to_rest();
+        heard(&at_node)
+    }
+
+    /// A put by ids from a peer the node attached a face to after its open, the path a node
+    /// found by scouting or named by gossip is dialled on, is read as its key: the link of a
+    /// face dialled apart from the config is given its key ids as it is made, before the router
+    /// holds the face. Turned red by a link made on that path with no key ids
+    /// (`LinkMaking::tell_made` not told a form for it, `TransportState::key_form_of`), or a
+    /// router that registers the face before its link is made (`FaceRuntime::new` reads none):
+    /// the node hears the mark alone.
+    #[test]
+    fn a_put_by_shared_ids_on_a_face_the_node_attached_is_read_as_its_key() {
+        each_seed(|seed| {
+            assert_eq!(
+                heard_on_a_face_attached(seed, true),
+                [b"alpha".to_vec(), b"gamma".to_vec(), b"mark".to_vec()],
+            );
+        });
+    }
+
+    /// The CONTROL of the test above: a node that holds no dictionary attaches the same face and
+    /// reads the literal alone.
+    #[test]
+    fn a_node_without_the_dictionary_reads_no_put_by_shared_ids_on_a_face_it_attached() {
+        each_seed(|seed| {
+            assert_eq!(heard_on_a_face_attached(seed, false), [b"mark".to_vec()]);
+        });
+    }
+
     /// What C, a client under `shared` with the dictionary, heard through a node under `form`
     /// with the dictionary: B's put on `lab/rig/alpha`, the node's own on `lab/rig/gamma` and
     /// B's on `lab/mark`, each put whole by its session and named on each link as that link's
