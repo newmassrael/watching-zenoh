@@ -441,6 +441,55 @@ The options weighed:
 - **Not claimed.** Nothing here was built or run. The upstream lines are read at the pinned
   version; the wz lines are read on main at the commit that adds this section.
 
+#### 4.6.1 A group's row with an owner (W11d)
+
+Read on main at the commit that adds this part (`crates/wz-capi-coop/src/engine/`):
+
+- **Where the row's entry comes from.** A face's own entry of a wait lies in its row's read slot
+  (`LinkRx::input_on`), written where its link is placed. A group's row writes none: its session's
+  input is read off the receive half as the join's session is built (`group.rs`,
+  `let input = receive.input_wait();`), kept in the group's face (`GroupFace::input`), and the
+  seat's wait names it beside the links (`engine.rs`,
+  `group_inputs(self.engine.groups.joins())`). W11d writes the row's `input_on` where the row's
+  session is built (`build_answered_join`, under the row's slot) and clears it where a look lets
+  the session go (`group_look` after an end). The seat's wait leaves a lent group's input out, as
+  `WaitedFaces::beside` leaves out a lent face's.
+- **When a group's row may go.** Its session runs, and its join is not under way
+  (`GroupPump::waiting` is `None`). No rest of its input is owed (`groups_rest_owed`: a read that
+  waited in the group's receive names the input again first). With the router, the row is not
+  gated: `ownable`'s gated check stays first, for a group's row as for a joined link's, so a gated
+  row never goes to an owner. A row with no entry (a stack that gives none, looked at on its tick)
+  stays with the seat.
+- **The owner's turn.** `own_pass` takes a `RowKind::Group` row (today it gives it back) and turns
+  it by `group_row_turn`, its walk at the owner's reading. `awaited_us` is `None`: an owner waits
+  on its set and never in a group's receive, so the lone-group receive (W9) stays the seat's. The
+  turn's first look runs the group's upkeep under the session's lock on the owner's thread.
+  `keeps_owned` keeps the row while its session runs, its entry is the one the set holds and it is
+  ownable. An owner's wait reads the row's due as the seat's wait reads a group's
+  (`GroupFace::due_us`), not `row_due_us`, which reads a link's word that a group's row does not
+  mark established.
+- **The way back.** The row goes back to the seat when the owner's look reads its session's end
+  (the link closed, the place kept for the next join), the session closed, the row became gated, or
+  a join again is pending. The join again stays the seat's, on the group's due. The seat gives the
+  row away again once `build_answered_join` built the new session, with the new session's entry.
+- **Tests** (W11d, `tests/group.rs` or `tests/listen_host.rs`): a joined group's row goes to an
+  owner and a sample on it is handed out on the owner's thread (the seat's count stays 0); a
+  session that ends goes back to the seat, is joined again and is given away again (two gives); a
+  gated row and a build without owners stay with the seat; the seat's wait names no input of a
+  group it lent.
+- **Windows** (asked of the pc3-win lane): W10b moves a socket into an owner's port with nothing
+  standing on it. A group's receive is posted while it waits (W5), so the move must take a posted
+  group receive back or wait for it.
+
+#### 4.6.2 The seat's turn of a face past its handshake (W11e)
+
+S5 is measured before anything is built. On the listening side the peer sends nothing past its
+OpenSyn before it reads the OpenAck, so a first read of the seat holds the handshake alone. The
+dialling side is the case to read: a test dials a peer that writes a sample right after its
+OpenAck and counts the calls the seat makes (W11a). If the count stays 0, S5 is closed as measured
+none and nothing is built; otherwise the face's pump stops at the handshake's end and the rest is
+read by the owner it is given to.
+
 ## 5. Steps
 
 Each step is one commit (W2, W4 and W5 may be two each), builds alone and keeps every test. "Ir"
@@ -467,7 +516,8 @@ move it by nothing. Entries are kernel entries a message from section 2.3, at th
 | **W11a** | the count: `Deliveries::within` counts, in a test build, the calls made on the read task's thread, which is the seat's where the faces go to the pool's owners; the tests of W11 read it (with W11b, its first reader) | `crates/wz-capi-coop/src/engine/deliveries.rs`, `engine/seat.rs` | none | none (test-only) | this lane |
 | **W11b** | the owners form's session entry (4.6 S2): the lost tokens, the gets that ended, the matching verdicts and the due jobs a pass of the seat leaves owed are handed out by an owner, in a turn of the session's entry in the pool; `session_turn` marks them owed and wakes an owner | `engine/direct.rs` (`session_turn`, `serve_stepped`), `engine/owners.rs` | none | none: a build without `wz_owners` keeps the calls where they are | this lane |
 | **W11c** | the leading form (4.6 S3): the read that led hands out what its pass left owed after it stood up and gave back its claims, the next read leading meanwhile | `engine/direct.rs` (`lead`, `step_lent`) | none | none | this lane |
-| **W11d** | a group's row and a face that comes up in the seat (4.6 S4, S5): a joined group's row given to an owner as an up face is, its socket held in that owner's set; a face whose handshake ends in a turn of the seat given away before anything after the handshake is read | `engine/direct.rs` (`lead`, `group_row_turn`, `ownable`, `give_owner`), `engine/owners.rs` | none | none | this lane; **told to the lane that reads `ownable` before it is written** |
+| **W11d** | a group's row (4.6 S4, 4.6.1): a joined group's row given to an owner as an up face is, its socket held in that owner's set, its entry written where its session is built, and given back to the seat at its session's end | `engine/direct.rs` (`lead`, `own_pass`, `keeps_owned`, `group_look`, `ownable`), `engine.rs` (the seat's wait), `engine/group.rs` | none | none | this lane; **told to the lane that reads `ownable` before it is written**; Windows asked of the pc3-win lane |
+| **W11e** | a face that comes up in the seat (4.6 S5, 4.6.2): the dialling side's first read measured first; built only where the seat's count is not 0 | `tests/listen_host.rs`; `engine/direct.rs` only if built | none | none | this lane |
 
 ### 5.1 What U1 and U3 change, so nothing is written twice
 
