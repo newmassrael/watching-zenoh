@@ -2073,8 +2073,11 @@ impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
                 return TokenLent::Nothing;
             }
         }
-        let told =
-            tokens.take_token_view(&declare.body, spaces, declare.interest_id.is_some(), news);
+        // A peer's declarations of the initial interest are news to every row, as a live one is.
+        let historical = wz_session_core::extbound::answers_current_interest(
+            declare.interest_id.as_option().copied(),
+        );
+        let told = tokens.take_token_view(&declare.body, spaces, historical, news);
         if told {
             TokenLent::News
         } else {

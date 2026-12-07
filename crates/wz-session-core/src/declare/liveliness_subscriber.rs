@@ -663,7 +663,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
 
     /// [`LivelinessSubscriberTable::dispatch_declare`], told whether the declaration is a
     /// HISTORICAL one — i.e. an answer to a CURRENT interest, which on the
-    /// wire is a `Declare` carrying an outer `interest_id`.
+    /// wire is a `Declare` carrying an outer `interest_id` other than a peer's initial
+    /// interest (`crate::extbound::answers_current_interest`).
     ///
     /// A historical token is delivered ONLY to slots that asked for history.
     /// zenoh spells the rule `(!historical || sub.history)` at
@@ -1886,7 +1887,8 @@ impl<'v, P: Storage> crate::table_view::TableViewMut<'v, RemoteTokens<P>> {
 impl<P: Storage> RemoteTokens<P> {
     /// [`LivelinessSubscriberTable::dispatch_declare`], told whether the declaration is a
     /// HISTORICAL one — i.e. an answer to a CURRENT interest, which on the
-    /// wire is a `Declare` carrying an outer `interest_id`.
+    /// wire is a `Declare` carrying an outer `interest_id` other than a peer's initial
+    /// interest (`crate::extbound::answers_current_interest`).
     ///
     /// A historical token is delivered ONLY to slots that asked for history.
     /// zenoh spells the rule `(!historical || sub.history)` at
@@ -2620,14 +2622,17 @@ impl<P: Storage> RemoteTokens<P> {
                     // `zenoh/src/api/session.rs` @ `msg.interest_id.is_some(),`.
                     // The claimed-id filter above has already removed the ids a
                     // pending GET owns, so what survives to here and carries an
-                    // id is a SUBSCRIBER's own CURRENT replay.
+                    // id other than the initial interest's is a SUBSCRIBER's own
+                    // CURRENT replay (`crate::extbound::answers_current_interest`).
                     self.dispatch_declare_historical(
                         lent,
                         subs,
                         cx,
                         &decl.body,
                         peer_keyexpr_table,
-                        decl.interest_id.is_some(),
+                        crate::extbound::answers_current_interest(
+                            decl.interest_id.as_option().copied(),
+                        ),
                     );
                     // R311xx — the responder terminates a CURRENT replay
                     // with `Declare(DeclFinal)` carrying our `interest_id`
@@ -2690,7 +2695,7 @@ impl<P: Storage> RemoteTokens<P> {
             cx,
             &decl.body,
             MappingSpaces::from_sender(peer_keyexpr_table.into(), record.sender()),
-            decl.interest_id.is_some(),
+            crate::extbound::answers_current_interest(decl.interest_id.as_option().copied()),
         );
         if let Some(interest_id) = decl.interest_id.as_option().copied() {
             if matches!(decl.body, DeclareVariant::CodecZenohDeclFinal(_)) {
@@ -3238,6 +3243,54 @@ mod tests {
             with_history.lock().unwrap().len(),
             1,
             "and the other slot too"
+        );
+    }
+
+    /// A peer that meets this session after a subscriber is declared sends the tokens it holds
+    /// as declarations of the initial interest, which no subscriber asked: each is news to a
+    /// subscriber with no history, as its later retraction is, so the subscriber is told the
+    /// token's whole life. Turned red by reading any envelope `interest_id` as an answer to a
+    /// CURRENT interest, which withholds the `Put` and still tells the `Delete`.
+    #[test]
+    fn a_peers_initial_declarations_reach_a_future_only_subscriber() {
+        let mut reg = LivelinessSubscriberRegistry::new();
+        let future_only: Arc<Mutex<Vec<_>>> = Arc::new(Mutex::new(Vec::new()));
+        reg.register(
+            1,
+            "liveliness/a",
+            false,
+            make_subscriber(future_only.clone()),
+        )
+        .unwrap();
+
+        for (body, interest_id) in [
+            (
+                DeclareOwnedVariant::CodecZenohDeclToken(decl_token(7, 0, Some("liveliness/a"))),
+                Some(crate::extbound::INITIAL_INTEREST_ID),
+            ),
+            (
+                DeclareOwnedVariant::CodecZenohUndeclToken(undecl_token(7)),
+                None,
+            ),
+        ] {
+            reg.dispatch_messages(
+                &[NetworkMessage::Declare(Box::new(
+                    declare_envelope_with_interest(body, interest_id),
+                ))],
+                &HashMap::new(),
+            );
+        }
+
+        let kinds: Vec<LivelinessSampleKind> = future_only
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(kind, ..)| *kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            [LivelinessSampleKind::Put, LivelinessSampleKind::Delete],
+            "the token's Put and its Delete both reach the subscriber"
         );
     }
 
