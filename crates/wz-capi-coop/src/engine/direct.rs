@@ -1087,6 +1087,7 @@ impl<'a, L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCa
     /// twice. A face whose place holds no link has no such writer and is answered as it is. A
     /// closed session answers nothing.
     #[cfg(all(feature = "interest-answer", wz_plans, wz_face_places))]
+    #[inline(never)]
     fn answer_link_interest(&mut self, record: &InPlaceRecord<'_, '_>) -> AfterRecord {
         let engine = self.engine;
         #[cfg(test)]
@@ -10072,7 +10073,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// FUTURE half kept where the face's peer is a client of a session that asks its faces
     /// (`EngineHalf::asks_faces`).
     #[cfg(feature = "interest-answer")]
-    #[inline(never)]
+    // Out of the record's dispatch, which a Push takes; where the answer waits for the face's place
+    // first, the body that waits is out of it already and this is its one call.
+    #[cfg_attr(not(all(wz_plans, wz_face_places)), inline(never))]
+    #[cfg_attr(all(wz_plans, wz_face_places), inline(always))]
     fn answer_link_interest<X: RecordActions>(
         &self,
         held: &mut LiveCore<'_, L, C, Abi>,
