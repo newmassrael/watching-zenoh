@@ -1234,6 +1234,30 @@ pub const EVENT_RECORD_ARGS: LimitBinding = LimitBinding {
     wire: Wire::None,
 };
 
+/// Where [`super::LOG_RECORDS_HELD`] is bound.
+pub const LOG_RECORDS_HELD: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((1, 65535)),
+    storage: Storage::Capacity,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: None,
+    wire: Wire::None,
+};
+
+/// Where [`super::LOG_MESSAGE_BYTES`] is bound.
+pub const LOG_MESSAGE_BYTES: LimitBinding = LimitBinding {
+    kind: LimitKind::Parameter,
+    driven: None,
+    range: Some((16, 4096)),
+    storage: Storage::Capacity,
+    scope: &[Scope::Runtime],
+    binding_heap: Some(Binding::Build),
+    binding_fixed: None,
+    wire: Wire::None,
+};
+
 /// Where [`super::CLOCK_SOURCES`] is bound.
 pub const CLOCK_SOURCES: LimitBinding = LimitBinding {
     kind: LimitKind::Bound,

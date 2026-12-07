@@ -1131,6 +1131,8 @@ pub unsafe extern "C" fn z_scout(
     if let Some(drop_fn) = user_drop {
         drop_fn(user_ctx);
     }
+    // What the scout told the library's log is handed on as it returns, on the caller's thread.
+    wz_session_core::diag::flush();
     scouted
 }
 
