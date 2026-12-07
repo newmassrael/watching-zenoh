@@ -322,6 +322,11 @@ struct Cell {
     /// Whether a completion of its operation, or a mark, was taken off its port and not yet read:
     /// until its next read finds its operation standing.
     ready: AtomicBool,
+    /// Whether a mark was posted for the socket ([`Port::mark`]) that no read has looked at since.
+    /// A mark asks for the socket's next read; one the port gives back after that read was made
+    /// asks for nothing, so it readies nothing, and a wait is not answered for a socket whose
+    /// receive stands.
+    marked: AtomicBool,
     /// Whether its port associated it without the skip of a completion in place: until its drop
     /// has ended what stands ([`Port::let_go`]).
     unskipped: AtomicBool,
@@ -548,7 +553,7 @@ impl Posted {
                     Ok(None) => read(),
                     other => other,
                 };
-                port.mark(cell.socket);
+                port.mark(cell);
                 got
             }
         }
@@ -567,7 +572,7 @@ impl Posted {
         if cell.standing.load(Ordering::Relaxed) == IDLE {
             if let Err(code) = cell.post_accept(accepting) {
                 // Nothing stands for a later connection to complete: the next wait looks again.
-                port.mark(cell.socket);
+                port.mark(cell);
                 return Some(Err(code));
             }
         }
@@ -579,9 +584,9 @@ impl Posted {
         let result = cell.result();
         // The next, so a connection that comes while this one is set up completes to the port.
         match cell.post_accept(accepting) {
-            Ok(()) if cell.done() => port.mark(cell.socket),
+            Ok(()) if cell.done() => port.mark(cell),
             Ok(()) => {}
-            Err(_) => port.mark(cell.socket),
+            Err(_) => port.mark(cell),
         }
         Some(match result {
             Ok(_) => Ok(Some(taken)),
@@ -683,6 +688,7 @@ impl Cell {
             kept: false,
             held: AtomicBool::new(false),
             ready: AtomicBool::new(false),
+            marked: AtomicBool::new(false),
             unskipped: AtomicBool::new(false),
             landed: AtomicBool::new(false),
         }
@@ -984,10 +990,15 @@ impl Port {
         }
     }
 
-    /// Have the next wait answer `key`, through the port, so a dequeue under way ends for it. A
-    /// packet the system refuses leaves the key to the next completion or the wait's bound.
-    fn mark(&self, key: usize) {
-        self.port.post(key);
+    /// Have the next wait answer `cell`'s socket, through the port, so a dequeue under way ends
+    /// for it, unless the socket's read looks at it first ([`Cell::marked`]). A packet the system
+    /// refuses leaves the socket to the next completion or the wait's bound.
+    fn mark(&self, cell: &Cell) {
+        {
+            let _state = self.state.lock();
+            cell.marked.store(true, Ordering::Relaxed);
+        }
+        self.port.post(cell.socket);
     }
 
     /// Whether the port holds `socket`: one of this module's it associated, whose value is not
@@ -1010,10 +1021,12 @@ impl Port {
         })
     }
 
-    /// Take `cell`'s key out of the ready ones.
+    /// Take `cell`'s key out of the ready ones, and answer the marks posted for it: its read looks
+    /// at it now.
     fn forget(&self, cell: &Cell) {
         let _state = self.state.lock();
         cell.ready.store(false, Ordering::Relaxed);
+        cell.marked.store(false, Ordering::Relaxed);
     }
 
     /// Have `cell`'s key ready with no packet: the socket's own reader, the one thread that waits
@@ -1056,7 +1069,7 @@ impl Port {
     /// read a cell, so a packet is never read against half of it.
     fn hold_with(self: &Arc<Self>, socket: usize, skip: bool) -> bool {
         let sockets = SOCKETS.lock();
-        let Some(cell) = sockets.find(socket) else {
+        let Some(cell) = sockets.find(socket).cloned() else {
             return false;
         };
         if let Some(port) = cell.port.get() {
@@ -1077,7 +1090,7 @@ impl Port {
             cell.unskipped.store(true, Ordering::Relaxed);
         }
         drop(sockets);
-        self.mark(socket);
+        self.mark(&cell);
         true
     }
 
@@ -1129,8 +1142,9 @@ impl Port {
     }
 
     /// Mark what was taken off the port, with its lock held: the wake, and each packet on the cell
-    /// of the socket its key names. A key no socket of the port's names is one whose socket went
-    /// after its operation was cancelled: nothing reads it.
+    /// of the socket its key names, a mark only while no read has looked at the socket since it was
+    /// posted. A key no socket of the port's names is one whose socket went after its operation was
+    /// cancelled: nothing reads it.
     fn mark_taken(&self, state: &mut Ready, taken: &[OVERLAPPED_ENTRY]) {
         let sockets = SOCKETS.lock();
         for entry in taken {
@@ -1143,11 +1157,13 @@ impl Port {
             let Some(cell) = sockets.find(key).filter(|cell| cell.on(self)) else {
                 continue;
             };
-            if cell.held.load(Ordering::Relaxed) {
+            // A packet that names an operation, not a mark.
+            let operation = !entry.lpOverlapped.is_null();
+            let tells = operation || cell.marked.swap(false, Ordering::Relaxed);
+            if tells && cell.held.load(Ordering::Relaxed) {
                 cell.ready.store(true, Ordering::Relaxed);
             }
-            // A packet that names an operation, not a mark.
-            if !entry.lpOverlapped.is_null() && cell.unskipped.load(Ordering::Relaxed) {
+            if operation && cell.unskipped.load(Ordering::Relaxed) {
                 cell.landed.store(true, Ordering::Relaxed);
             }
         }
@@ -1208,7 +1224,7 @@ fn move_socket(socket: usize, to: Option<&'static Port>, leaving: Option<&Port>)
     }
     if target.port.take_over(cell.socket, socket).is_err() {
         // What stood was ended: the next wait on the port it stays on looks at it again.
-        from.mark(socket);
+        from.mark(&cell);
         return false;
     }
     let away = match to {
@@ -1223,7 +1239,7 @@ fn move_socket(socket: usize, to: Option<&'static Port>, leaving: Option<&Port>)
         cell.away.store(away, Ordering::Release);
     }
     // Its first read on the new port is made at once, which posts what stands there next.
-    target.mark(socket);
+    target.mark(&cell);
     true
 }
 
@@ -1501,6 +1517,38 @@ mod tests {
         assert!(posted.end(), "the receive is ended in time");
         close(socket);
         close(sender);
+    }
+
+    /// A mark the port gives back after the socket's read found its receive standing readies
+    /// nothing, where one given back before any read readies the socket, as its first read is
+    /// asked for. CONTROL: the hold's mark, dequeued before a read, readies it. Turned red by a
+    /// dequeued mark that readies its socket whatever read came since (`Cell::marked` not asked
+    /// in `Port::mark_taken`), which answers a wait for a socket with nothing to read.
+    #[test]
+    fn a_mark_its_read_answered_first_readies_nothing() {
+        let (port, posted, socket) = held_datagram_socket();
+        port.wait_for(1_000, |state| port.ready(state, socket));
+        assert!(
+            port.with_state(|state| port.ready(state, socket)),
+            "CONTROL: the hold's mark"
+        );
+        let mut buf = [0u8; 16];
+        // SAFETY: `buf` outlives the receive, which is ended before the test ends.
+        assert_eq!(unsafe { posted.read(&mut buf) }, Some(Ok(None)));
+        port.mark(&posted.0);
+        // SAFETY: as above.
+        assert_eq!(
+            unsafe { posted.read(&mut buf) },
+            Some(Ok(None)),
+            "the receive still stands"
+        );
+        port.wait_for(50, |state| port.ready(state, socket));
+        assert!(
+            !port.with_state(|state| port.ready(state, socket)),
+            "the mark its read answered tells of nothing"
+        );
+        assert!(posted.end(), "the receive is ended in time");
+        close(socket);
     }
 
     /// A datagram socket bound to the loopback, held by a session's port: the port, the socket's
