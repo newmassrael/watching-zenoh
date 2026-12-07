@@ -1547,3 +1547,55 @@ fn a_lent_cache_keeps_and_answers_as_the_rows_of_a_ring_do() {
     assert_eq!(rows.check_room(&past), Err(PublishError::ExceedsCacheRoom));
     assert_eq!(lent.check_room(&past), Err(PublishError::ExceedsCacheRoom));
 }
+
+/// A reading chosen for each query reads and holds a range as the reader it names does, each
+/// refusing what that reader refuses, and its range is that reader's.
+#[test]
+fn a_chosen_time_filter_reads_and_holds_as_the_reader_it_names() {
+    let now = 30u64 << 32;
+    let grammar = TimeGrammar(wz_session_core::time_range::core_float);
+    let pico = PicoTimeReader(crate::pico_time_range::core_head);
+    let (as_grammar, as_pico) = (ChosenTime::Grammar(grammar), ChosenTime::Pico(pico));
+    assert!(matches!(
+        as_grammar.read("[now(-15s)..]", now),
+        Some(ChosenTimeRange::Grammar(_))
+    ));
+    assert!(matches!(
+        as_pico.read("[now(-15s)..]", now),
+        Some(ChosenTimeRange::Pico(_))
+    ));
+    let mut held = 0usize;
+    for value in [
+        "[now(-15s)..]",
+        "]now(-10s)..now()[",
+        "[2100-01-01T00:00:00Z..]",
+        "not a range",
+    ] {
+        let (chosen, alone) = (as_grammar.read(value, now), grammar.read(value, now));
+        assert_eq!(chosen.is_some(), alone.is_some(), "grammar, {value}");
+        if let (Some(chosen), Some(alone)) = (&chosen, &alone) {
+            for sample in [10u64 << 32, 20u64 << 32, 29u64 << 32, 31u64 << 32] {
+                assert_eq!(
+                    ChosenTime::contains(chosen, sample),
+                    TimeGrammar::contains(alone, sample),
+                    "grammar, {value}, {sample}"
+                );
+                held += 1;
+            }
+        }
+        let (chosen, alone) = (as_pico.read(value, now), pico.read(value, now));
+        assert_eq!(chosen.is_some(), alone.is_some(), "pico, {value}");
+        if let (Some(chosen), Some(alone)) = (&chosen, &alone) {
+            for sample in [10u64 << 32, 20u64 << 32, 29u64 << 32, 31u64 << 32] {
+                assert_eq!(
+                    ChosenTime::contains(chosen, sample),
+                    PicoTimeReader::contains(alone, sample),
+                    "pico, {value}, {sample}"
+                );
+                held += 1;
+            }
+        }
+    }
+    assert!(held >= 8, "both readers held a range");
+    assert!(as_pico.read("not a range", now).is_none());
+}
