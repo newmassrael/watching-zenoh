@@ -4026,9 +4026,11 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
     /// whether its handshake ended without coming up). A session holds one link to each node.
     /// A handshake that comes up at a node another face's link reaches is judged as
     /// `link_admission::judge_second_link_by` judges a second link, the same rule at both ends:
-    /// two links that went opposite ways are two nodes that dialled each other at once, and each
-    /// end keeps the one the lower zid dialled, in the order of the session's `link-tie-order`,
-    /// whichever came up first. With the link admission the handshakes are the admission's, which
+    /// two links that went opposite ways are two nodes that dialled each other at once, and while
+    /// the other is still in its handshake each end keeps the one the lower zid dialled, in the
+    /// order of the session's `link-tie-order`, whichever ends its handshake first. A link up is
+    /// kept beside any that comes up after it, as a node that keeps its first link keeps it. With
+    /// the link admission the handshakes are the admission's, which
     /// refuses a second link to a node the session holds and settles two that cross alike at both
     /// ends, so only a link up is judged here, whichever way it went, and of two that went the
     /// same way the one up first is kept; without it each link that went the same way is a face of
@@ -4081,8 +4083,17 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                         Some((zid, order)) => (zid.as_slice(), *order),
                         None => (&[][..], LinkTieOrder::ZidNumber),
                     };
-                    match judge_second_link_by(order, dialled, own_dialled, local, node.as_slice())
-                    {
+                    // A link the session brought up is kept beside one that comes up after it,
+                    // whichever way each went, as the admission keeps a link that has come up: the
+                    // zids settle two links only while both are in their handshakes. Ended for a
+                    // crossing link, it would be the link a node that keeps its first one holds on
+                    // to, and the pair would be left with none, each end dialling again.
+                    let judged = if Self::is_up(faces, rival_at) {
+                        SecondLink::Refuse
+                    } else {
+                        judge_second_link_by(order, dialled, own_dialled, local, node.as_slice())
+                    };
+                    match judged {
                         SecondLink::Refuse => {
                             if role == LinkRole::Dial {
                                 self.stood_by = Some(node);
@@ -4114,6 +4125,15 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
             return LinkInput::NodeFree;
         }
         input
+    }
+
+    /// Whether the face at `at` holds a link its life brought up.
+    #[cfg(feature = "listen")]
+    fn is_up<P: FacePlaces<F, N>>(faces: &P, at: usize) -> bool {
+        faces
+            .place(at)
+            .and_then(|place| place.face.life(place.row))
+            .is_some_and(|life| life.phase() == LinkPhase::Up)
     }
 
     /// The place of a face other than `id` whose link reaches the node `zid`, up or in its
@@ -8931,6 +8951,120 @@ mod tests {
             "then the dial role stands by"
         );
         assert_eq!(taken_ended.get(), 0);
+    }
+
+    /// A link up, as its life brought it up.
+    #[cfg(feature = "listen")]
+    fn up_life() -> UnicastLink {
+        life_in(&[
+            LinkInput::Open,
+            LinkInput::DialMade,
+            LinkInput::HandshakeBegun,
+            LinkInput::Established,
+        ])
+    }
+
+    /// A link that comes up at a node the session holds a link up to is refused, whichever way
+    /// each went and whichever zid is lower, and the link up is kept, its peer told no end: the
+    /// zids settle two links only while both are in their handshakes. A dial role refused so
+    /// stands by while the link up holds the node, and dials nothing. The CONTROL, without the
+    /// admission, is the taken face's link still in its handshake, which the zids settle: the session's zid the lower, the
+    /// dial role's link is kept and the taken one's peer told its end. Turned red by a rule that
+    /// ends a link up for a crossing one, which leaves a node that keeps its first link (one that
+    /// cuts a second link to a node it holds) with no link, each end dialling again.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_crossing_link_beside_one_up_is_refused_and_the_one_up_kept() {
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let node = [7u8, 1];
+        let order = SessionPolicy::defaults().link_tie_order();
+        let handshaking = LinkPhase::Handshaking {
+            row: 0,
+            deadline_us: 0,
+        };
+        // The dial role's link to `node` and a taken face's, the dial role's life up when
+        // `dial_up` and the taken face's when `taken_up`, each wire established with its life,
+        // and the counts of the Close each link's peer was told.
+        let pair = |local_zid: SessionZid, dial_up: bool, taken_up: bool| {
+            let (dial, taken) = (
+                dialled(session(dial_up, Some(&node))),
+                session(taken_up, Some(&node)),
+            );
+            let ended = (dial.ended.clone(), taken.ended.clone());
+            let life = |up: bool| if up { up_life() } else { idle_life() };
+            let mut faces: Supervised<Net> = Supervised::new(
+                Net,
+                TestFace {
+                    id: 100,
+                    link: Link::Placed(wire(&local, dial, false, true)),
+                    life: life(dial_up),
+                },
+                2,
+                2,
+            )
+            .expect("the heap holds two waits");
+            faces.links.tie_links_by(local_zid, order);
+            let taken = TestFace {
+                life: life(taken_up),
+                id: 1,
+                link: Link::Placed(wire(&local, taken, false, true)),
+            };
+            assert!(faces.place_face(1, taken).is_ok());
+            (faces, ended)
+        };
+
+        for (local_zid, lower) in [
+            (below_the_node(), "this session's"),
+            (above_the_node(), "the node's"),
+        ] {
+            // The node dialled first and its link is up: the dial role's comes up beside it.
+            let (mut faces, (dial_ended, taken_ended)) = pair(local_zid, false, true);
+            assert_eq!(
+                faces.read_dial_node(&(), 0, 100, handshaking, LinkInput::Established, false),
+                LinkInput::HeldElsewhere,
+                "the lower zid {lower}: the dial role's link is refused"
+            );
+            assert_eq!(
+                (dial_ended.get(), taken_ended.get()),
+                (0, 0),
+                "the lower zid {lower}: the link up is kept, no peer told an end"
+            );
+            assert_ne!(
+                faces.read_dial_node(&(), 0, 100, LinkPhase::Held, LinkInput::Tick, false),
+                LinkInput::NodeFree,
+                "the lower zid {lower}: the dial role stands by while the link up holds the node"
+            );
+
+            // The session dialled first and its link is up: the taken face's comes up beside it.
+            let (mut faces, (dial_ended, taken_ended)) = pair(local_zid, true, false);
+            assert_eq!(
+                faces.read_dial_node(&(), 1, 1, handshaking, LinkInput::Established, false),
+                LinkInput::HeldElsewhere,
+                "the lower zid {lower}: the taken face's link is refused"
+            );
+            assert_eq!(
+                (dial_ended.get(), taken_ended.get()),
+                (0, 0),
+                "the lower zid {lower}: the dial role's link up is kept, no peer told an end"
+            );
+        }
+
+        // With the link admission, a link in its handshake is the admission's to settle.
+        #[cfg(not(feature = "link-admission"))]
+        {
+            let (mut faces, (dial_ended, taken_ended)) = pair(below_the_node(), false, false);
+            assert_eq!(
+                faces.read_dial_node(&(), 0, 100, handshaking, LinkInput::Established, false),
+                LinkInput::Established,
+                "CONTROL: both in their handshakes, the link the lower zid dialled is kept"
+            );
+            assert_eq!(
+                (dial_ended.get(), taken_ended.get()),
+                (0, 1),
+                "CONTROL: the taken face's peer is told its link ends"
+            );
+        }
     }
 
     /// With the link admission, a crossing link still in its handshake is the admission's to
