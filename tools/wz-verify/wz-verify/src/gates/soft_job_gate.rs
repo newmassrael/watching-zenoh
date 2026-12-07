@@ -14,6 +14,13 @@
 //! starts no run of a workflow file over 500 KB, so every verdict of its jobs is lost at once. The
 //! script's docstring carries the citation and the measurement.
 //!
+//! And it fails the workflows a push to main starts when they can hold more than
+//! `PUSH_JOB_CEILING` runners at once (PUSH_JOBS: the width of the order `needs` puts on their
+//! jobs, a matrix row a job) or when the longest `needs` chain of their jobs by
+//! `timeout-minutes` passes `PUSH_MINUTES_CEILING` (PUSH_TIME): a push that asks for more
+//! runners than it gets queues for hours, and every landing behind it is replaced unjudged. The
+//! script's docstring carries the owner's decision and the run that measured it.
+//!
 //! Deliberate differences:
 //!
 //! 1. The workflows and the declaration file are read from the corpus (README, case 12); Python
@@ -54,6 +61,18 @@ const MAX_TERM_DAYS: i64 = 90;
 const WORKFLOW_SIZE_LIMIT: usize = 512_000;
 /// The largest workflow file OVERSIZE passes: about 30 KB, a few jobs, under the limit.
 const WORKFLOW_SIZE_CEILING: usize = 480_000;
+/// The most runners one push to main may hold at once (the owner's decision the script cites).
+const PUSH_JOB_CEILING: usize = 6;
+/// The most minutes the longest `needs` chain of a push's jobs may take, by the same decision.
+const PUSH_MINUTES_CEILING: i64 = 60;
+/// GitHub's `timeout-minutes` of a job that declares none.
+const DEFAULT_JOB_MINUTES: i64 = 360;
+/// How a job's `if` names its run in a workflow a push and a schedule both start, in the words
+/// `lanes_gate.py` (CADENCE) holds it to: a push job, a push-only job, a job of the scheduled run.
+const PUSH_RUN: &str = "github.event_name != 'schedule'";
+const PUSH_ONLY: &str = "github.event_name == 'push'";
+const NIGHTLY_RUN: &str =
+    "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')";
 const SOON_DAYS: i64 = 14;
 const MIN_PROSE: usize = 20;
 
@@ -480,9 +499,9 @@ fn product(axes: &[(&Y, &[Y])]) -> Vec<Vec<(Y, Y)>> {
     rows
 }
 
-/// `render_instances`: the job's run names, one per matrix row, or none when one cannot be
-/// rendered.
-pub fn render_instances(job_key: &str, job: &Y) -> Option<Vec<String>> {
+/// `matrix_rows`: the rows of the job's matrix as GitHub expands them, each its `(key, value)`
+/// pairs: one empty row for a job with no matrix, none for a matrix this reader cannot expand.
+pub fn matrix_rows(job: &Y) -> Option<Vec<Vec<(Y, Y)>>> {
     let strategy = job.get("strategy");
     let matrix = match strategy {
         Some(Y::Map(_)) => strategy.and_then(|s| s.get("matrix")),
@@ -549,6 +568,13 @@ pub fn render_instances(job_key: &str, job: &Y) -> Option<Vec<String>> {
             }
         }
     }
+    Some(combos)
+}
+
+/// `render_instances`: the job's run names, one per matrix row, or none when one cannot be
+/// rendered.
+pub fn render_instances(job_key: &str, job: &Y) -> Option<Vec<String>> {
+    let combos = matrix_rows(job)?;
     let template = job.get("name");
     let mut names = Vec::new();
     for c in &combos {
@@ -1159,6 +1185,301 @@ pub fn oversize(sizes: &BTreeMap<String, usize>) -> Vec<String> {
     problems
 }
 
+/// `_triggers`: the events that start a workflow, each with its filters. The key `on` is read as
+/// PyYAML reads it, the boolean `True`.
+fn triggers(doc: &Y) -> Vec<(String, Y)> {
+    let Y::Map(items) = doc else {
+        return Vec::new();
+    };
+    let on = lookup(items, &Y::Str("on".to_string())).or_else(|| lookup(items, &Y::Bool(true)));
+    match on {
+        Some(Y::Str(event)) => vec![(event.clone(), Y::Null)],
+        Some(Y::List(events)) => events.iter().map(|e| (e.py_str(), Y::Null)).collect(),
+        Some(Y::Map(events)) => events
+            .iter()
+            .map(|(event, filters)| (event.py_str(), filters.clone()))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `starts_on_push_to_main`: whether a push to main starts the workflow, a `push` trigger whose
+/// filters let main's branch through (one of tags alone, or of branches that are not main, does
+/// not).
+pub fn starts_on_push_to_main(doc: &Y) -> bool {
+    if !matches!(doc, Y::Map(_)) {
+        return false;
+    }
+    let events = triggers(doc);
+    let Some((_, push)) = events.iter().find(|(event, _)| event == "push") else {
+        return false;
+    };
+    if !matches!(push, Y::Map(_)) {
+        return true;
+    }
+    if let Some(Y::List(branches)) = push.get("branches") {
+        return branches
+            .iter()
+            .any(|b| matches!(b.as_str(), Some("main" | "*" | "**")));
+    }
+    if let Some(Y::List(ignored)) = push.get("branches-ignore") {
+        return !ignored.iter().any(|b| b.as_str() == Some("main"));
+    }
+    push.get("tags").is_none()
+}
+
+/// `on_push_run`: whether a push runs the job. In a workflow a schedule starts too, a job whose
+/// `if` names the scheduled run alone does not; one that names neither run, or both, is counted.
+fn on_push_run(scheduled: bool, job: &Y) -> bool {
+    if !scheduled {
+        return true;
+    }
+    let cond = match job.get("if") {
+        Some(value) if value.truthy() => value.py_str(),
+        _ => String::new(),
+    };
+    !(cond.contains(NIGHTLY_RUN) && !cond.contains(PUSH_RUN) && !cond.contains(PUSH_ONLY))
+}
+
+/// `_needs`: the jobs a job names in `needs`.
+fn needs_of(job: &Y) -> Vec<String> {
+    match job.get("needs") {
+        Some(Y::Str(one)) => vec![one.clone()],
+        Some(Y::List(many)) => many.iter().map(Y::py_str).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `_minutes`: a job's `timeout-minutes`, GitHub's default when it declares no integer.
+fn minutes_of(job: &Y) -> i64 {
+    match job.get("timeout-minutes") {
+        Some(Y::Int(text)) => text.parse().unwrap_or(DEFAULT_JOB_MINUTES),
+        _ => DEFAULT_JOB_MINUTES,
+    }
+}
+
+type Needs = BTreeMap<String, Vec<String>>;
+
+/// One step of `_earlier`'s walk: the jobs `job` waits for, or the job met twice on a path.
+fn walk_earlier(
+    job: &str,
+    needs: &Needs,
+    path: &mut BTreeSet<String>,
+    out: &mut BTreeMap<String, BTreeSet<String>>,
+) -> Result<BTreeSet<String>, String> {
+    if let Some(done) = out.get(job) {
+        return Ok(done.clone());
+    }
+    if path.contains(job) {
+        return Err(job.to_string());
+    }
+    path.insert(job.to_string());
+    let mut got = BTreeSet::new();
+    for n in &needs[job] {
+        if needs.contains_key(n) {
+            got.insert(n.clone());
+            got.extend(walk_earlier(n, needs, path, out)?);
+        }
+    }
+    path.remove(job);
+    out.insert(job.to_string(), got.clone());
+    Ok(got)
+}
+
+/// `_earlier`: each job's jobs it waits for, directly or through others, walked in the jobs'
+/// order; the error names the job a walk of `needs` met twice.
+fn earlier_of(
+    order: &[String],
+    needs: &Needs,
+) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+    let mut out = BTreeMap::new();
+    for job in order {
+        walk_earlier(job, needs, &mut BTreeSet::new(), &mut out)?;
+    }
+    Ok(out)
+}
+
+/// One augmenting search of `widest`'s matching.
+fn augment(u: usize, later: &[Vec<usize>], taken: &mut [Option<usize>], seen: &mut [bool]) -> bool {
+    for &v in &later[u] {
+        if seen[v] {
+            continue;
+        }
+        seen[v] = true;
+        let free = match taken[v] {
+            None => true,
+            Some(w) => augment(w, later, taken, seen),
+        };
+        if free {
+            taken[v] = Some(u);
+            return true;
+        }
+    }
+    false
+}
+
+/// `widest`: the most runners the jobs (`rows[job]` runners each) can hold at once, the width
+/// of the order `earlier` puts on them: the runners less a largest matching of each runner to
+/// one that waits for it (Dilworth's theorem).
+pub fn widest(
+    rows: &BTreeMap<String, usize>,
+    earlier: &BTreeMap<String, BTreeSet<String>>,
+) -> usize {
+    let nodes: Vec<&String> = rows
+        .iter()
+        .flat_map(|(job, &n)| std::iter::repeat_n(job, n))
+        .collect();
+    let later: Vec<Vec<usize>> = nodes
+        .iter()
+        .map(|u| {
+            (0..nodes.len())
+                .filter(|&v| earlier.get(nodes[v]).is_some_and(|e| e.contains(*u)))
+                .collect()
+        })
+        .collect();
+    let mut taken = vec![None; nodes.len()];
+    let mut matched = 0;
+    for u in 0..nodes.len() {
+        if augment(u, &later, &mut taken, &mut vec![false; nodes.len()]) {
+            matched += 1;
+        }
+    }
+    nodes.len() - matched
+}
+
+/// One step of `longest`'s walk: the longest chain ending at `job`.
+fn walk_longest(
+    job: &str,
+    jobs: &BTreeMap<String, &Y>,
+    needs: &Needs,
+    pushed: &BTreeSet<String>,
+    best: &mut BTreeMap<String, (i64, Vec<String>)>,
+) -> (i64, Vec<String>) {
+    if let Some(done) = best.get(job) {
+        return done.clone();
+    }
+    let mut before: (i64, Vec<String>) = (0, Vec::new());
+    let named: BTreeSet<&String> = needs[job].iter().collect();
+    for n in named {
+        if needs.contains_key(n) {
+            let got = walk_longest(n, jobs, needs, pushed, best);
+            if got.0 > before.0 {
+                before = got;
+            }
+        }
+    }
+    if pushed.contains(job) {
+        before.0 += minutes_of(jobs[job]);
+        before.1.push(job.to_string());
+    }
+    best.insert(job.to_string(), before.clone());
+    before
+}
+
+/// `longest`: (minutes, jobs) of the longest `needs` chain by `timeout-minutes`, of the jobs a
+/// push runs; a job it skips takes no time and still orders the jobs around it.
+fn longest(
+    jobs: &BTreeMap<String, &Y>,
+    needs: &Needs,
+    pushed: &BTreeSet<String>,
+) -> (i64, Vec<String>) {
+    let mut best = BTreeMap::new();
+    let mut top: (i64, Vec<String>) = (0, Vec::new());
+    for job in needs.keys() {
+        let got = walk_longest(job, jobs, needs, pushed, &mut best);
+        if got.0 > top.0 {
+            top = got;
+        }
+    }
+    top
+}
+
+/// `push_load`: the PUSH_JOBS and PUSH_TIME problems of the workflows (texts by path) a push to
+/// main starts, the most runners they can hold at once and the longest chain of their jobs in
+/// minutes.
+pub fn push_load(texts: &BTreeMap<String, String>) -> (Vec<String>, usize, i64) {
+    let mut problems = Vec::new();
+    let mut widths: Vec<(&str, usize)> = Vec::new();
+    let mut minutes = 0;
+    for (rel, text) in texts {
+        let Ok(doc) = yaml::safe_load(text) else {
+            continue;
+        };
+        if !starts_on_push_to_main(&doc) {
+            continue;
+        }
+        let mut order: Vec<String> = Vec::new();
+        let mut jobs: BTreeMap<String, &Y> = BTreeMap::new();
+        if let Some(Y::Map(raw)) = doc.get("jobs") {
+            for (key, job) in raw {
+                if matches!(job, Y::Map(_)) {
+                    let key = key.py_str();
+                    if jobs.insert(key.clone(), job).is_none() {
+                        order.push(key);
+                    }
+                }
+            }
+        }
+        let scheduled = triggers(&doc).iter().any(|(event, _)| event == "schedule");
+        let pushed: BTreeSet<String> = jobs
+            .iter()
+            .filter(|(_, job)| on_push_run(scheduled, job))
+            .map(|(key, _)| key.clone())
+            .collect();
+        let mut rows = BTreeMap::new();
+        for key in &pushed {
+            let count = match matrix_rows(jobs[key]) {
+                Some(combos) => combos.len(),
+                None => {
+                    problems.push(format!(
+                        "PUSH_JOBS {rel} [{key}]: a matrix this reader cannot expand, so the \
+                         runners a push holds cannot be counted; write its rows out"
+                    ));
+                    1
+                }
+            };
+            rows.insert(key.clone(), count);
+        }
+        let needs: Needs = jobs
+            .iter()
+            .map(|(key, job)| (key.clone(), needs_of(job)))
+            .collect();
+        let earlier = match earlier_of(&order, &needs) {
+            Ok(earlier) => earlier,
+            Err(job) => {
+                problems.push(format!(
+                    "PUSH_JOBS {rel}: job {job} is on a cycle of `needs`, so no run of it starts"
+                ));
+                continue;
+            }
+        };
+        widths.push((rel.as_str(), widest(&rows, &earlier)));
+        let (took, chain) = longest(&jobs, &needs, &pushed);
+        minutes = minutes.max(took);
+        if took > PUSH_MINUTES_CEILING {
+            problems.push(format!(
+                "PUSH_TIME {rel}: the longest chain of a push run's jobs by `timeout-minutes` is \
+                 {took} min ({}), over the ceiling of {PUSH_MINUTES_CEILING}; a job that declares \
+                 none counts GitHub's {DEFAULT_JOB_MINUTES}",
+                chain.join(" -> ")
+            ));
+        }
+    }
+    let runners: usize = widths.iter().map(|(_, width)| width).sum();
+    if runners > PUSH_JOB_CEILING {
+        let each: Vec<String> = widths
+            .iter()
+            .map(|(rel, width)| format!("{rel} {width}"))
+            .collect();
+        problems.push(format!(
+            "PUSH_JOBS a push to main can hold {runners} runners at once ({}), over the ceiling \
+             of {PUSH_JOB_CEILING}; move the jobs whose lanes can wait to the scheduled run",
+            each.join(", ")
+        ));
+    }
+    (problems, runners, minutes)
+}
+
 /// The workflows the tree holds.
 struct Tree {
     /// Each workflow's text, by its path.
@@ -1217,6 +1538,8 @@ fn run_check(cx: &Context, today: i64) -> Report {
     }
     let (mut problems, scan, decls) = check(&texts, doc.as_ref(), today);
     problems.extend(oversize(&sizes));
+    let (load, runners, minutes) = push_load(&texts);
+    problems.extend(load);
     if !problems.is_empty() {
         report.err(format!("soft-job gate FAIL: {} problem(s)", problems.len()));
         for p in &problems {
@@ -1239,6 +1562,10 @@ fn run_check(cx: &Context, today: i64) -> Report {
             }
         }
     }
+    report.out(format!(
+        "  soft-job gate: a push to main holds at most {runners} of {PUSH_JOB_CEILING} runner(s) \
+         at once, its longest chain of jobs {minutes} of {PUSH_MINUTES_CEILING} min"
+    ));
     let nearest = lapses.iter().filter_map(|(l, _)| *l).min();
     report.out(format!(
         "  soft-job gate: {} soft site(s) in {} workflow(s), each declared; nearest expiry {}",
@@ -2066,6 +2393,213 @@ fn selftest_static(arms: &mut Arms) {
         named == [format!("OVERSIZE {a}"), format!("OVERSIZE {b}")],
         &got,
     );
+
+    let px = format!("{WORKFLOWS_DIR}/push.yml");
+    let one = |text: String| -> BTreeMap<String, String> { BTreeMap::from([(px.clone(), text)]) };
+    let base = vec![
+        push_job("a", Some(20), None, None, Some("[0, 1]")),
+        push_job("b", Some(30), None, None, None),
+        push_job("c", Some(30), None, None, None),
+        push_job("d", Some(30), None, None, None),
+        push_job("g", Some(30), None, None, None),
+        push_job("e", Some(5), Some("a"), Some("${{ !cancelled() }}"), None),
+        push_job(
+            "f",
+            Some(10),
+            Some("[a, b, c, d, e, g]"),
+            Some("always()"),
+            None,
+        ),
+    ];
+    let with = |extra: String| -> Vec<String> {
+        let mut jobs = base.clone();
+        jobs.push(extra);
+        jobs
+    };
+    let got = push_load(&one(push_wf(&base, PUSH_ON)));
+    arm(
+        arms,
+        "control: a push of six runners at once and a 40-minute chain",
+        got == (Vec::new(), 6, 40),
+        &got,
+    );
+    let got = push_load(&one(push_wf(
+        &with(push_job("h", Some(30), None, None, None)),
+        PUSH_ON,
+    )));
+    arm(
+        arms,
+        "PUSH_JOBS: a seventh job a push starts beside the others",
+        got.0.len() == 1
+            && got.0[0].starts_with("PUSH_JOBS a push to main can hold 7 runners")
+            && got.0[0].contains(&format!("({px} 7)")),
+        &got,
+    );
+    let got = push_load(&one(push_wf(
+        &with(push_job("h", Some(30), Some("b"), None, None)),
+        PUSH_ON,
+    )));
+    arm(
+        arms,
+        "control: a job that waits for another holds no runner beside it, at 60 minutes exactly",
+        got == (Vec::new(), 6, 60),
+        &got,
+    );
+    let nightly_too = "  push:\n    branches: [main]\n  schedule:\n    - cron: \"13 12 * * *\"\n";
+    let got = push_load(&one(push_wf(
+        &with(push_job("h", Some(30), None, Some(NIGHTLY_RUN), None)),
+        nightly_too,
+    )));
+    arm(
+        arms,
+        "control: a job of the scheduled run alone is not counted",
+        got == (Vec::new(), 6, 40),
+        &got,
+    );
+    let got = push_load(&one(push_wf(
+        &with(push_job("h", Some(30), None, None, None)),
+        nightly_too,
+    )));
+    arm(
+        arms,
+        "PUSH_JOBS: a job that names neither run is counted",
+        got.0.len() == 1 && got.0[0].starts_with("PUSH_JOBS a push to main can hold 7"),
+        &got,
+    );
+    let mut texts = one(push_wf(&base, PUSH_ON));
+    texts.insert(
+        format!("{WORKFLOWS_DIR}/night.yml"),
+        push_wf(
+            &[
+                push_job("n1", Some(30), None, None, None),
+                push_job("n2", Some(30), None, None, None),
+            ],
+            "  schedule:\n    - cron: \"13 0 * * *\"\n",
+        ),
+    );
+    texts.insert(
+        format!("{WORKFLOWS_DIR}/tags.yml"),
+        push_wf(
+            &[push_job("t1", Some(30), None, None, None)],
+            "  push:\n    tags: ['v*']\n",
+        ),
+    );
+    texts.insert(
+        format!("{WORKFLOWS_DIR}/side.yml"),
+        push_wf(
+            &[push_job("s1", Some(30), None, None, None)],
+            "  push:\n    branches: [next]\n",
+        ),
+    );
+    let got = push_load(&texts);
+    arm(
+        arms,
+        "control: workflows a push to main does not start are not counted",
+        got == (Vec::new(), 6, 40),
+        &got,
+    );
+    let py2 = format!("{WORKFLOWS_DIR}/push2.yml");
+    let mut texts = one(push_wf(&base, PUSH_ON));
+    texts.insert(
+        py2.clone(),
+        push_wf(&[push_job("p", Some(5), None, None, None)], PUSH_ON),
+    );
+    let got = push_load(&texts);
+    arm(
+        arms,
+        "PUSH_JOBS: the workflows a push starts are summed",
+        got.0.len() == 1
+            && got.0[0].contains(&format!("can hold 7 runners at once ({px} 6, {py2} 1)")),
+        &got,
+    );
+    let slow: Vec<String> = base
+        .iter()
+        .map(|j| j.replace("timeout-minutes: 5\n", "timeout-minutes: 45\n"))
+        .collect();
+    let got = push_load(&one(push_wf(&slow, PUSH_ON)));
+    arm(
+        arms,
+        "PUSH_TIME: a chain past 60 minutes is named job by job",
+        got.0.len() == 1
+            && got.0[0].starts_with(&format!("PUSH_TIME {px}: "))
+            && got.0[0].contains("is 75 min (a -> e -> f)"),
+        &got,
+    );
+    let mut bare = vec![push_job("b", None, None, None, None)];
+    bare.extend(base.iter().filter(|j| !j.starts_with("  b:")).cloned());
+    let got = push_load(&one(push_wf(&bare, PUSH_ON)));
+    arm(
+        arms,
+        "PUSH_TIME: a job with no timeout counts GitHub's 360 minutes",
+        got.0.len() == 1
+            && got.0[0].contains("is 370 min (b -> f)")
+            && got.0[0].contains("GitHub's 360"),
+        &got,
+    );
+    let mut loose = vec![push_job(
+        "a",
+        Some(20),
+        None,
+        None,
+        Some("${{ fromJSON('[0, 1]') }}"),
+    )];
+    loose.extend(base.iter().skip(1).cloned());
+    let got = push_load(&one(push_wf(&loose, PUSH_ON)));
+    arm(
+        arms,
+        "PUSH_JOBS: a matrix this reader cannot expand is named",
+        got.0.len() == 1 && got.0[0].starts_with(&format!("PUSH_JOBS {px} [a]: a matrix")),
+        &got,
+    );
+    let got = push_load(&one(push_wf(
+        &[
+            push_job("x", Some(5), Some("y"), None, None),
+            push_job("y", Some(5), Some("x"), None, None),
+        ],
+        PUSH_ON,
+    )));
+    arm(
+        arms,
+        "PUSH_JOBS: a cycle of needs is named",
+        got.0.len() == 1
+            && got.0[0].starts_with(&format!("PUSH_JOBS {px}: job "))
+            && got.0[0].contains("is on a cycle of `needs`"),
+        &got,
+    );
+}
+
+/// `_push_wf`'s default trigger: a push to main.
+const PUSH_ON: &str = "  push:\n    branches: [main]\n";
+
+/// `_push_wf`: a workflow of the jobs' texts, started by `on`.
+fn push_wf(jobs: &[String], on: &str) -> String {
+    format!("name: Push\non:\n{on}jobs:\n{}", jobs.concat())
+}
+
+/// `_push_job`: one job's text; `needs` and `matrix` are YAML as written.
+fn push_job(
+    key: &str,
+    minutes: Option<i64>,
+    needs: Option<&str>,
+    cond: Option<&str>,
+    matrix: Option<&str>,
+) -> String {
+    let mut text = format!("  {key}:\n    runs-on: ubuntu-22.04\n");
+    if let Some(minutes) = minutes {
+        text.push_str(&format!("    timeout-minutes: {minutes}\n"));
+    }
+    if let Some(needs) = needs {
+        text.push_str(&format!("    needs: {needs}\n"));
+    }
+    if let Some(cond) = cond {
+        text.push_str(&format!("    if: {cond}\n"));
+    }
+    if let Some(matrix) = matrix {
+        text.push_str(&format!(
+            "    strategy:\n      matrix:\n        shard: {matrix}\n"
+        ));
+    }
+    text
 }
 
 /// `_api_job`.
@@ -2527,7 +3061,7 @@ mod tests {
     #[test]
     fn soft_job_gate_static_arms_hold() {
         let arms = arms_of(selftest_static);
-        assert_eq!(arms.len(), 30);
+        assert_eq!(arms.len(), 41);
         all_hold(&arms);
     }
 
@@ -2545,7 +3079,7 @@ mod tests {
         assert_eq!(report.code, 0, "{}", report.stdout);
         assert!(report
             .stdout
-            .ends_with("soft-job gate selftest: 55/55 arm(s) behaved as claimed\n"));
+            .ends_with("soft-job gate selftest: 66/66 arm(s) behaved as claimed\n"));
         assert!(report
             .stdout
             .starts_with("  ok   control: a declared tree is clean\n"));

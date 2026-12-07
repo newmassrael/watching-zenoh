@@ -50,16 +50,47 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # The scheduled run of the jobs a push does not start (PUSH TIER below). 12:13 UTC is twelve
+  # hours from nightly.yml's 00:13, whose runs took up to 11.3 h, so the two nights of a day
+  # queue for the account's runners one after the other instead of together.
+  schedule:
+    - cron: "13 12 * * *"
   workflow_dispatch:
 
-# The lanes whose `cadence` is nightly in scripts/lib/lanes.toml run in nightly.yml, a
-# workflow that only its schedule and a manual dispatch start; this file holds the push and
-# pull-request run. They are two files because GitHub starts no run of a workflow file larger
-# than 500 KB (docs.github.com, Actions limits, "Workflow file size"): the push run fails with
-# no job and no verdict. scripts/lib/soft_job_gate.py (OVERSIZE) holds every workflow file
-# under that limit with room to spare. What a push still judges of each nightly lane is written in
-# nightly.yml (NIGHTLY LANES), and a nightly red is printed on the next push run by the
-# `nightly-verdict` job below.
+# PUSH TIER. A push to main may hold at most six of the account's twenty runners, and its run
+# may take at most 60 minutes (owner decision 2026-12-06: no paid plan and no runner of this
+# tree's own; docs/verdicts-in-the-fleet.md, "One push in six slots"). Run 47711311365
+# (4c466326f4) made 42 jobs, and 70 minutes after it started 32 of them still waited for a
+# runner. So a push starts the six jobs whose red is the costliest to learn a day late, and
+# every other job of this file runs once a day, on the schedule above:
+#   ci                    the workspace build and its tests (C1 and the job's other legs),
+#                         every committed lock (L)
+#   validate-codegen      the store and the gates that read it (Layers A to A5, C0i, U, C0b
+#                         to C0g)
+#   gate-provenance       the static gates of Layer C0
+#   feature-gates-peel-2  clippy over the workspace (C2), and C4, C4b, C1i, C1bo, C1cj
+#   capability-cost       the sizes of the C ABI builds (C1cs, two shards)
+#   nightly-verdict       the newest nights' reds; it waits for capability-cost, so it takes
+#                         the runner that job frees instead of a seventh
+# evict-superseded waits for every saver, so it never holds a runner beside them. What a push
+# still judges of each job the night took is written per job in that document. Every lane of a
+# nightly job has `cadence = "nightly"` in scripts/lib/lanes.toml; a lane that is presubmit
+# there still gates, in the fleet, the landing of each branch that moves it.
+#
+# Every job says which run it belongs to, and scripts/lib/lanes_gate.py (CADENCE) holds that to
+# each lane's declared cadence: a push job's `if` holds `github.event_name != 'schedule'` (or
+# `github.event_name == 'push'`), a nightly job's
+# `(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')`. So the
+# scheduled run runs only the nightly jobs, a push only the others, and a manual dispatch
+# everything. scripts/lib/soft_job_gate.py fails a push that could hold more than six runners
+# at once (PUSH_JOBS) or whose longest chain of jobs by `timeout-minutes` passes 60 minutes
+# (PUSH_TIME).
+#
+# nightly.yml (and mutation.yml, for Layer Cmut) is the other night. It holds lanes this file
+# could not: GitHub starts no run of a workflow file larger than 500 KB (docs.github.com, Actions
+# limits, "Workflow file size"), the push run then fails with no job and no verdict, and
+# scripts/lib/soft_job_gate.py (OVERSIZE) holds every workflow file under that limit with room
+# to spare. A red of either night is printed on the next push run by the `nightly-verdict` job.
 
 # Latest-only, and a run in flight is never cancelled (owner decision,
 # 2026-10-01).
@@ -94,17 +125,27 @@ on:
 # own. That per-commit group is the behaviour this block ends.
 #
 # Grouped by ref rather than globally: a `pull_request` carries a different
-# `github.ref` from a push to main, so neither supersedes the other. The nightly run is
-# another workflow (nightly.yml) and so another group, which no push replaces while it
-# waits. A job that ended `cancelled` is read by whether it started
-# (`scripts/lib/hosted_cancelled_kind.py`).
+# `github.ref` from a push to main, so neither supersedes the other. And by event: the
+# scheduled run shares main's ref with the pushes, and in one group a push would replace it
+# while it waited, so that on a busy day no night would be judged, and a night in flight
+# would hold every push behind it for hours. nightly.yml is another workflow and so another
+# group, which no push replaces while it waits. A job that ended `cancelled` is read by
+# whether it started (`scripts/lib/hosted_cancelled_kind.py`).
+#
+# Why no push run of main was judged to its end (2026-12-06, 22:38Z to 23:43Z): the run in
+# flight, 47711311365, was never cancelled; each of the six runs created behind it waited
+# pending and was replaced by the next landing with no job run (47712664541: `total_count`
+# 0). The run in flight held the group for hours because 42 jobs queued for six free runners.
+# Cancelling in progress would cut the one run that can still give a verdict; what ends the
+# starvation is the PUSH TIER above. Its run ends within the hour and the newest landing's
+# run starts then, so a commit of main is graded at least once in every two run lengths.
 #
 # What a group per commit or a cancel in progress would cost at the measured
 # landing rate, and why neither gives more verdicts: docs/verdicts-in-the-fleet.md
 # (Hosted runs on main). `scripts/lib/workflow_cache_save_gate.py` (rule 4) holds
 # this block and `platform.yml`'s.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: false
 
 env:
@@ -161,6 +202,7 @@ env:
 jobs:
   ci:
     name: validate + verify + test
+    if: github.event_name != 'schedule'
     # Ubuntu 22.04 ships gcc 11 + libclang-14 + cmake 3.22 (sufficient
     # for zenoh-pico CMakeLists.txt) + bash 5. Pinning the runner OS
     # version keeps Layer 2 byte-golden output deterministic across
@@ -691,6 +733,7 @@ jobs:
   # minutes. The first hosted run is the measurement.
   capture-shard:
     name: workspace tests, the wz-capture shard (Layer C1cap)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -740,6 +783,7 @@ jobs:
   # says `codegen`. Earlier ledger rounds name it as it was.
   validate-codegen:
     name: validate (Layers A + C0)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -1050,6 +1094,7 @@ jobs:
   # job's cold run is measured by the first run that follows this change.
   codegen-verify:
     name: codegen verify (Layers B + B2 + Bc)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -1227,6 +1272,7 @@ jobs:
   # under a handful of feature sets, which is not what overflowed the `ci` disk.
   session-planes:
     name: session-core feature planes (Layers C1c, C1d, C1e, C1f, C1own, C1h)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -1393,6 +1439,7 @@ jobs:
   # wz-session-core, so its apt list is that job's baseline pair.
   session-observer:
     name: session-core observer plane (Layer C1g)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -1552,6 +1599,7 @@ jobs:
   # each lands near half the budget.
   defaults-off:
     name: default-off builds (Layer C1cf)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -1661,6 +1709,7 @@ jobs:
   # package here, protobuf-compiler, for the mnemosyne-cli install that arms C0.
   gate-provenance:
     name: gate provenance (Layer C0)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -1792,6 +1841,7 @@ jobs:
   # (`scripts/lib/shard_matrix_binding.py`).
   capability-cost:
     name: capability cost of the C ABI builds (Layer C1cs, shard ${{ matrix.shard }}/2)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -1881,6 +1931,7 @@ jobs:
   # measurement; `timeout-minutes` is a ceiling until then.
   pico-client-only:
     name: pico client-only build against a listener (Layer C1co)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -1945,6 +1996,7 @@ jobs:
   # cache entry, so a run compiles them from nothing.
   pico-i686:
     name: pico C ABI and its crates at 32 bits (Layer C1p32)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -2013,6 +2065,7 @@ jobs:
   # there. The nightly runs that FIND inputs are .github/workflows/fuzz.yml.
   fuzz-regress:
     name: fuzz seeds and reproducers (Layer Fz)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -2087,6 +2140,7 @@ jobs:
   # y296.
   footprint:
     name: codec-footprint Layer F (shard ${{ matrix.shard }}/4)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -2262,6 +2316,7 @@ jobs:
   # same claim: the lane is off by DEFAULT there and selected explicitly here.
   interop:
     name: cross-impl proof lanes (E2 + E5z + E6 + E6b + E6e + E6f + E6g + E6h + E6i + E6j + E7 + E8 + E8t + E9 + E10 + E11 + E12 + E13 + E14 + E15 + C1bp + Z)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -3369,7 +3424,7 @@ jobs:
     # a run artifact interop publishes mid-job, since the cache entry it used to
     # save at its end was evicted before this job, queued behind it, restored.
     needs: [interop]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     steps:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
@@ -3541,6 +3596,7 @@ jobs:
   # ~GB west-update + SDK download is a one-time cost.
   zephyr-mcu:
     name: Zephyr cooperative profile boot (Layer Qz)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -3863,7 +3919,7 @@ jobs:
     # not take down the Zephyr build with it; the download step then fails, which
     # is the truth (there is no oracle) rather than a stale restore.
     needs: [interop]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     env:
       # The same pair `zephyr-mcu` pins (see its comment); Layer U requires the
       # two literals to agree.
@@ -4055,6 +4111,7 @@ jobs:
   # is enforced at the Cargo `[target.'cfg(...)']` layer, not by a hosted lane.
   feature-gates:
     name: feature-gate NEG lanes (subsets no other job composes)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -4640,6 +4697,7 @@ jobs:
   # jobs run under, is inside both and leaves the slowest observed run at 46%.
   feature-gates-peel:
     name: feature-gate NEG lanes, the four heaviest (peeled for budget)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -4781,6 +4839,7 @@ jobs:
   # cache, as that one does, so its first run is not cold.
   feature-gates-peel-2:
     name: feature-gate NEG lanes, workspace sets and C ABI legs (peeled for budget)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -4947,6 +5006,7 @@ jobs:
   # built it.
   routing-adminspace:
     name: routing + adminspace lanes (the subsystem feature-gates could not hold)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -5104,6 +5164,7 @@ jobs:
   # runner setup and nothing else of the routing half.
   adminspace-lanes:
     name: adminspace lanes (handlers, no-default-features, config mutate)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -5176,6 +5237,7 @@ jobs:
 
   transport-modes:
     name: transport-MODE lanes (the §5.1 mode axis)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -5455,6 +5517,7 @@ jobs:
 
   isolated-crates:
     name: isolated-crate lanes (what --workspace unification cannot express)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -5680,6 +5743,7 @@ jobs:
   # (0 subsets -> both lanes red).
   tokio-matrices:
     name: wz-runtime-tokio feature matrices (Layers C4c, C4d)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -5795,6 +5859,7 @@ jobs:
   # 1.9 times the slowest shard.
   allfeat-clippy:
     name: every member at its largest feature sets, clippy (Layer C1bf, shard ${{ matrix.shard }}/6)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -5911,6 +5976,7 @@ jobs:
   # wz-tls-record, wz-replay) and run here, on a runner of their own.
   analyzer-crates:
     name: analyzer-crate lanes (capture, command line, decryptor, replay)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -6043,6 +6109,7 @@ jobs:
   # the apt census and the cache classes.
   analyzer-docs:
     name: analyzer-crate docs (Layer C1bz)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -6119,6 +6186,7 @@ jobs:
 
   capi-c-arms:
     name: §5.27 api-compat-c — the ABI arms and the second oracle (C1ce + arms gate)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -6650,6 +6718,7 @@ jobs:
   # and the 626s one at 70%, well over the 30% floor.
   e2e-demo:
     name: demo-spawning router e2e lanes (Layers E3..E6u)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -6845,6 +6914,7 @@ jobs:
   # is the one to read.
   e2e-demo-pico:
     name: demo-spawning pico e2e lane (Layer E)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -6945,6 +7015,7 @@ jobs:
   # step with a build of its own and not a change to the first.
   e2e-router-scale:
     name: router-hat data-plane scaling and the wz mesh client (Layers E7s, E7m)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -7012,6 +7083,7 @@ jobs:
 
   portability:
     name: portability (${{ matrix.os }})
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -7223,8 +7295,9 @@ jobs:
           host="$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')"
           python scripts/lib/platform_surface_matrix.py --run "$host"
 
-  # NIGHTLY VERDICT ON THE PUSH RUNS. The nightly lanes (nightly.yml) and platform.yml, which
-  # each run once a night, are judged by scheduled runs, which nobody
+  # NIGHTLY VERDICT ON THE PUSH RUNS. The nightly lanes (this file's scheduled run and
+  # nightly.yml) and platform.yml, which each run once a night, are judged by scheduled runs,
+  # which nobody
   # reading the push runs would open. This job names every job of each workflow's newest
   # finished scheduled run that failed, ran out of time or was cancelled, as `nightly red: <lane>, <workflow> run <id>`, in the run's summary and as a
   # warning annotation, on every push run after it until a night is green again. It does
@@ -7233,7 +7306,11 @@ jobs:
   # repository, `actions: read` and nothing else.
   nightly-verdict:
     name: the newest nightly run's verdict
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # After capability-cost, the push tier's shortest job: the runner it frees is the one this
+    # job takes, so the push holds six at most (PUSH TIER). `!cancelled()` so that a red
+    # there does not withhold the nights' report.
+    needs: capability-cost
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     permissions:
@@ -7244,9 +7321,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          # nightly.yml's lanes are named by their `Layer <lane>` job; platform.yml's
-          # jobs are one lane, Platform.
-          for pair in "nightly.yml:unnamed" "platform.yml:Platform"; do
+          # The lanes of ci.yml's and nightly.yml's nights are named by their `Layer <lane>`
+          # job; platform.yml's jobs are one lane, Platform.
+          for pair in "ci.yml:unnamed" "nightly.yml:unnamed" "platform.yml:Platform"; do
             wf="${pair%%:*}"
             fallback="${pair#*:}"
             newest="$(gh api "repos/$REPO/actions/workflows/$wf/runs?event=schedule&branch=main&status=completed&per_page=1" \
