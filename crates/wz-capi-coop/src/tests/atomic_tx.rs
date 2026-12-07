@@ -250,6 +250,88 @@ mod through_the_gate {
         });
     }
 
+    /// The size limits on the way out (`access-quota`), which a link's gate reads off the Push.
+    #[cfg(feature = "access-quota")]
+    mod size {
+        use super::*;
+        use wz_router_core::interceptor::InterceptorFlow;
+        use wz_router_core::interceptor_rules::low_pass::{LowPassMessage, LowPassRule};
+
+        /// A policy that refuses, on egress, a put on a key under `lab/size/` whose payload is
+        /// above four bytes.
+        fn at_most_four_bytes() -> InterceptorConfig {
+            InterceptorConfig::default().with_low_pass(vec![LowPassRule {
+                key_exprs: vec!["lab/size/**".to_owned()],
+                max_payload_size: 4,
+                messages: vec![LowPassMessage::Put],
+                flows: vec![InterceptorFlow::Egress],
+                link_protocols: Vec::new(),
+                interfaces: Vec::new(),
+            }])
+        }
+
+        /// An all-or-none put of `listener`'s of `payload` on `key`.
+        fn put_all_or_none_of(listener: &HandedSession, key: &str, payload: &[u8]) {
+            let atomic = PublishOptions::put()
+                .with_locality(Locality::Remote)
+                .with_atomic_tx();
+            listener
+                .publish_on_wire_all(key, &WireKey::literal(), payload, &atomic)
+                .expect("the session admits the form");
+        }
+
+        /// The payloads a client hears on `lab/size/a` of an all-or-none put of five bytes and
+        /// one of four there from a listener stating `policy`, once it heard the put after them.
+        fn heard_under(seed: u64, policy: Option<InterceptorConfig>) -> Vec<Vec<u8>> {
+            let sim = Sim::new(seed);
+            let (listener, endpoint) = listener(&sim, policy);
+            let first = client(&sim, &listener, &endpoint, (FIRST, 3), 1);
+            let heard = hear(&first, "lab/**");
+            sim.turns_until("the client to hear the listener", || {
+                put_all_or_none(&listener, "lab/open/ready");
+                has_heard(&heard, "lab/open/ready")
+            });
+            put_all_or_none_of(&listener, "lab/size/a", b"12345");
+            put_all_or_none_of(&listener, "lab/size/a", b"1234");
+            put_all_or_none(&listener, "lab/open/end");
+            sim.turns_until("the client to hear the put after the two", || {
+                has_heard(&heard, "lab/open/end")
+            });
+            payloads_on(&heard, "lab/size/a")
+        }
+
+        /// The payloads `heard` holds on `key`, in the order heard.
+        fn payloads_on(heard: &Heard, key: &str) -> Vec<Vec<u8>> {
+            heard
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(at, _)| at == key)
+                .map(|(_, payload)| payload.clone())
+                .collect()
+        }
+
+        /// An all-or-none put above an egress size limit leaves on no link and the one at the
+        /// limit after it is heard: the gate is handed the Push with its payload, and the face it
+        /// refuses takes no part. The CONTROL is the same puts under no policy, both heard.
+        /// Turned red by a promise asked of no gate (`CoopEngine::atomic_on_faces`), under which
+        /// the client hears the five bytes, or by a gate handed the put without its payload.
+        #[test]
+        fn an_all_or_none_put_above_the_size_limit_leaves_on_no_link() {
+            each_seed(|seed| {
+                assert_eq!(
+                    heard_under(seed, None),
+                    [b"12345".to_vec(), b"1234".to_vec()],
+                    "CONTROL: no policy"
+                );
+                assert_eq!(
+                    heard_under(seed, Some(at_most_four_bytes())),
+                    [b"1234".to_vec()]
+                );
+            });
+        }
+    }
+
     /// The QoS overwrite on the way out (`access-qos-overwrite`), which a link's gate gives the
     /// Push it admits.
     #[cfg(feature = "access-qos-overwrite")]
