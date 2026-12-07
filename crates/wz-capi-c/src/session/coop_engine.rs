@@ -4989,10 +4989,7 @@ mod tests {
     fn a_peers_admin_space_takes_a_config_write_it_permits() {
         use crate::abi::z_moved_session_t;
 
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
             let (code, mut peer) = open_stating(&[
@@ -5050,10 +5047,7 @@ mod tests {
         use crate::abi::{z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t};
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let heard: &'static Heard = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move;
         // the context is 'static.
@@ -7371,10 +7365,7 @@ mod tests {
                 true,
             ),
         ] {
-            let endpoint = format!(
-                "[\"tcp/127.0.0.1:{}\"]",
-                wz_runtime_tokio_test_support::free_port()
-            );
+            let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
             let mut entries = vec![
                 ("mode", "\"peer\"".to_owned()),
                 ("listen/endpoints", endpoint.clone()),
@@ -8243,10 +8234,7 @@ mod tests {
         use wz_session_core::link_restriction::LinkRestriction;
         use wz_session_core::session_zid::SessionZid;
 
-        let listen = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let listen = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         // The session's own policies, which the engine reads again of each call the doors
         // admitted.
         let policies =
