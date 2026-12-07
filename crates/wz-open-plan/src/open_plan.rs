@@ -69,8 +69,8 @@ use crate::startup_phase::{DialPhase, ListenPhase, PhasePolicy};
 use crate::zenoh_config::{
     admit_connect_list, config_key_in_build, default_listen_endpoint, honours_config_key,
     ConfigIngestError, ShmInitMode, ZenohConfigIngest, ZenohNodeConfig, HONOURED_CONFIG_KEYS,
-    UNHONOURED_READER_GAP, UNHONOURED_UPSTREAM_CONFIG_KEYS, UPSTREAM_INERT_CONFIG_KEYS,
-    WZ_EXTENSION_CONFIG_KEYS,
+    HONOURED_KEY_PROBES, UNHONOURED_READER_GAP, UNHONOURED_UPSTREAM_CONFIG_KEYS,
+    UPSTREAM_INERT_CONFIG_KEYS, WZ_EXTENSION_CONFIG_KEYS,
 };
 
 /// What the engine that opens a plan carries of the capabilities a document can ask for. A
@@ -124,6 +124,18 @@ pub struct EngineCarries {
     /// The shared-memory transport, whose subsystem the engine's open makes when a session asks
     /// for it (`transport/shared_memory/mode`, [`session_key_state`]).
     pub shared_memory: bool,
+    /// The socket buffers the document states for every `tcp/` and `tls/` link
+    /// (`transport/link/tcp/so_rcvbuf` and its three siblings). Without them the keys are
+    /// [`KeyState::Unmapped`] ([`engine_acts_on`]).
+    pub link_socket_buffers: bool,
+    /// The close of a `tls/` or `quic/` link when its peer's chain expires
+    /// (`transport/link/tls/close_link_on_expiration`). Without it the key is
+    /// [`KeyState::Unmapped`].
+    pub link_expiry: bool,
+    /// The mode the document states for the FIFOs of every `unixpipe/` link
+    /// (`transport/link/unixpipe/file_access_mask`, [`OpenPlan::unixpipe_file_mask`]). Without
+    /// it the key is [`KeyState::Unmapped`].
+    pub unixpipe_mode: bool,
 }
 
 impl EngineCarries {
@@ -143,6 +155,9 @@ impl EngineCarries {
         auth_pubkey: false,
         interceptors: false,
         shared_memory: false,
+        link_socket_buffers: false,
+        link_expiry: false,
+        unixpipe_mode: false,
     };
 
     /// An engine that carries every one of them.
@@ -160,6 +175,9 @@ impl EngineCarries {
         auth_pubkey: true,
         interceptors: true,
         shared_memory: true,
+        link_socket_buffers: true,
+        link_expiry: true,
+        unixpipe_mode: true,
     };
 }
 
@@ -247,6 +265,23 @@ pub struct SessionReach {
     pub promotion: PromotedMessages,
 }
 
+/// Whether the engine `E` acts on a key the reader honours: the one place a key the reader reads
+/// for every link of a kind is tied to the capability of the engine that applies it
+/// ([`EngineCarries`]). Every other key is the reader's alone to answer for. A key the engine does
+/// not act on is [`KeyState::Unmapped`] and listed among [`OpenPlan::ignored`], so it is never
+/// read and then left undone.
+pub fn engine_acts_on<E: EngineBuild>(path: &str) -> bool {
+    match path {
+        "transport/link/tcp/so_rcvbuf"
+        | "transport/link/tcp/so_sndbuf"
+        | "transport/link/tls/so_rcvbuf"
+        | "transport/link/tls/so_sndbuf" => E::CARRIES.link_socket_buffers,
+        "transport/link/tls/close_link_on_expiration" => E::CARRIES.link_expiry,
+        "transport/link/unixpipe/file_access_mask" => E::CARRIES.unixpipe_mode,
+        _ => true,
+    }
+}
+
 /// The state of the key `path` (`transport/link/tx/threads`) for a session of the engine `E` that
 /// reaches `reach`,
 /// or `None` for a key no list of the runtime's reader knows: one a bump of the pinned upstream
@@ -261,7 +296,7 @@ pub fn key_state<E: EngineBuild>(path: &str, reach: SessionReach) -> Option<KeyS
     } else if honours_config_key(path) {
         // A key whose reader is a capability this build was made without is acted on by a build
         // with it, and not by this one.
-        Some(if config_key_in_build(path) {
+        Some(if config_key_in_build(path) && engine_acts_on::<E>(path) {
             KeyState::Mapped
         } else {
             KeyState::Unmapped
@@ -277,6 +312,41 @@ pub fn key_state<E: EngineBuild>(path: &str, reach: SessionReach) -> Option<KeyS
     } else {
         None
     }
+}
+
+/// The keys of [`HONOURED_KEY_PROBES`] the engine `E` acts on ([`KeyState::Mapped`] for a session
+/// that reaches `reach`) whose probe document resolves to the plan a document that states nothing
+/// resolves to: keys read and then left undone, which each engine's own test holds at none. Each
+/// document is opened as an ABI opens it, in the role its `mode` names and dialling its
+/// `connect/endpoints`; the plans are compared as they print, so every part of a plan, a refusal
+/// among them, tells the two apart.
+pub fn mapped_keys_the_plan_does_not_read<E: EngineBuild>(
+    reach: SessionReach,
+) -> Vec<&'static str> {
+    let plan = |document: &str| {
+        let node = ZenohNodeConfig::from_json5(document)
+            .map(|ingest| ingest.config)
+            .unwrap_or_default();
+        format!(
+            "{:?}",
+            OpenPlan::resolve::<E>(
+                node.mode,
+                StatedEndpoints {
+                    connect: node.connect,
+                    listen: Vec::new(),
+                },
+                Some(document),
+                Original::Zenoh
+            )
+        )
+    };
+    let unstated = plan("{}");
+    HONOURED_KEY_PROBES
+        .iter()
+        .filter(|(key, _)| matches!(key_state::<E>(key, reach), Some(KeyState::Mapped)))
+        .filter(|(_, document)| plan(document) == unstated)
+        .map(|(key, _)| *key)
+        .collect()
 }
 
 /// Keys the runtime's reader honours for a wz NODE whose effect lives in a part of that node this
@@ -1125,6 +1195,7 @@ impl StatedTxQueue {
 }
 
 /// What a configuration document means for an open. See the module documentation.
+#[derive(Debug)]
 pub struct OpenPlan {
     /// The role the node dials as. The roles are a set at run time (a peer that lists endpoints
     /// both listens and dials); this is the one the dial phase and the defaults are read for.
@@ -1472,7 +1543,10 @@ impl OpenPlan {
                 ingest
                     .named
                     .iter()
-                    .filter(|key| NODE_KEYS_THE_ENGINE_DOES_NOT_ACT_ON.contains(key))
+                    .filter(|key| {
+                        NODE_KEYS_THE_ENGINE_DOES_NOT_ACT_ON.contains(key)
+                            || !engine_acts_on::<E>(key)
+                    })
                     .map(|key| String::from(*key)),
             );
             ignored.sort_unstable();
@@ -2374,13 +2448,65 @@ mod tests {
         }
     }
 
+    /// A key of a link kind's configuration is acted on by an engine that carries the kind's
+    /// capability and by no other: it is `Mapped` for the engine that does (the CONTROL), and for
+    /// one that does not it is `Unmapped` and among the plan's ignored keys, so an open that
+    /// refuses what it does not act on refuses it. Turned red by `engine_acts_on` answering for a
+    /// key whatever the engine, or by `resolve` leaving such a key out of `ignored`.
+    #[test]
+    fn a_link_kinds_key_is_acted_on_only_by_an_engine_that_carries_it() {
+        const BUFFER: &str = "transport/link/tcp/so_rcvbuf";
+        let reach = SessionReach::default();
+        assert!(engine_acts_on::<Everything>(BUFFER), "CONTROL");
+        assert_eq!(
+            key_state::<Everything>(BUFFER, reach),
+            Some(KeyState::Mapped)
+        );
+        for key in [
+            BUFFER,
+            "transport/link/tcp/so_sndbuf",
+            "transport/link/tls/so_rcvbuf",
+            "transport/link/tls/so_sndbuf",
+            "transport/link/tls/close_link_on_expiration",
+            "transport/link/unixpipe/file_access_mask",
+        ] {
+            assert!(engine_acts_on::<Everything>(key), "{key}");
+            assert!(!engine_acts_on::<Nothing>(key), "{key}");
+        }
+        assert_eq!(
+            key_state::<Nothing>(BUFFER, reach),
+            Some(KeyState::Unmapped)
+        );
+        assert!(engine_acts_on::<Nothing>("connect/timeout_ms"));
+        let ignored = |document: &str| {
+            plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], document)
+                .expect("a plan")
+                .ignored
+        };
+        let stated =
+            format!("{{ {OFF}, transport: {{ link: {{ tcp: {{ so_rcvbuf: 4096 }} }} }} }}");
+        assert!(ignored(&format!("{{ {OFF} }}")).is_empty(), "CONTROL");
+        assert_eq!(ignored(&stated), vec![BUFFER.to_owned()]);
+        let everything = OpenPlan::resolve::<Everything>(
+            WhatAmI::Client,
+            StatedEndpoints {
+                connect: vec![DIAL.to_owned()],
+                listen: Vec::new(),
+            },
+            Some(stated.as_str()),
+            Original::ZenohC,
+        )
+        .expect("a plan");
+        assert!(everything.ignored.is_empty(), "{:?}", everything.ignored);
+    }
+
     /// The FIFO mode the document states for the `unixpipe/` links is the plan's, and none is when
     /// it states none (the CONTROL). Turned red by `resolve` leaving the document's mode out.
     #[cfg(all(feature = "transport-link-unixpipe", unix))]
     #[test]
     fn the_unixpipe_file_mask_is_the_documents() {
         let mask = |document: &str| {
-            plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], document)
+            plan_of::<Everything>(WhatAmI::Client, &[DIAL], &[], document)
                 .expect("a plan")
                 .unixpipe_file_mask
         };

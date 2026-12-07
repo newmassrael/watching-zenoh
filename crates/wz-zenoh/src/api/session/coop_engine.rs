@@ -227,7 +227,7 @@ impl CoopSession {
             .map_err(open_document::refusal_error)?;
         plan.refuse_uncarried_south(role, CoopBuild::CARRIES.router_node)
             .map_err(open_document::refusal_error)?;
-        open_document::refuse_unmapped::<CoopBuild>(&plan.ignored, &document, SESSION_REACH)?;
+        open_document::refuse_unmapped::<ZenohCoop>(&plan.ignored, &document, SESSION_REACH)?;
         plan.admit_process_limits()
             .map_err(open_document::refusal_error)?;
         // The engine says which endpoint did not answer by its row, and upstream names the list
@@ -1152,6 +1152,43 @@ mod tests {
             Some(Origin::Profile("standard"))
         );
         assert_eq!(resolved.policy, *session.0.engine.session_policy());
+    }
+
+    /// Every key this engine acts on (`engine_acts_on` of what `ZenohCoop` carries), driven alone
+    /// off its default, moves the plan of its open: none is read and then left undone. Turned red by
+    /// a capability stated carried whose key the plan does not hold.
+    #[test]
+    fn every_key_this_engine_acts_on_reaches_its_plan() {
+        use wz_open_plan::open_plan::mapped_keys_the_plan_does_not_read;
+
+        assert_eq!(
+            mapped_keys_the_plan_does_not_read::<super::ZenohCoop>(super::SESSION_REACH),
+            Vec::<&str>::new()
+        );
+    }
+
+    /// A document that states a link kind's key this engine does not act on is refused by the key,
+    /// where the same peer without it opens (the CONTROL). Turned red by an open that reads the key
+    /// and leaves it undone (`refuse_unmapped` handed another engine's carriage, or `resolve`
+    /// leaving the key out of `ignored`).
+    #[test]
+    fn a_link_kinds_key_the_engine_does_not_act_on_refuses_the_open() {
+        let opened = crate::open(peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), ""))
+            .wait()
+            .expect("CONTROL: the peer opens");
+        drop(opened);
+        let mut config = peer(&format!(r#""tcp/127.0.0.1:{}""#, free_port()), "");
+        config
+            .insert_json5("transport/link/tcp/so_rcvbuf", "4096")
+            .expect("a key zenoh reads");
+        let refused = crate::open(config)
+            .wait()
+            .err()
+            .expect("a key the engine does not act on refuses the open");
+        assert!(
+            refused.to_string().contains("transport/link/tcp/so_rcvbuf"),
+            "{refused}"
+        );
     }
 
     /// The ids `session` sees as peers, once it sees one or after five seconds.

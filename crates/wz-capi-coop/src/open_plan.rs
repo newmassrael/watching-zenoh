@@ -69,9 +69,14 @@ impl EngineBuild for CoopBuild {
         // The shared memory `transport/shared_memory/enabled` asks for becomes the session's
         // (`PlannedOpen::of`), whose open makes its auth segment, as the tokio engine's does.
         shared_memory: cfg!(feature = "transport-shm"),
+        // The mode of the FIFOs of the `unixpipe/` links an ABI lays over its sockets
+        // (`host_unixpipe::with_unixpipe`, `with_file_mask`).
+        unixpipe_mode: cfg!(feature = "unixpipe-host"),
         // What follows is the zenoh-c ABI's default the engine does not take from a document yet
         // (docs/design/tokio-engine-exit.md, T4): each is refused by the key that asks for it.
         multicast_compression: false,
+        link_socket_buffers: false,
+        link_expiry: false,
     };
 }
 
@@ -601,6 +606,19 @@ mod tests {
             Some(document),
             Original::ZenohC,
         )
+    }
+
+    /// Every key this engine acts on (`engine_acts_on` of what `CoopBuild` carries), driven alone
+    /// off its default, moves the plan of its open: none is read and then left undone. Turned red by
+    /// a capability stated carried whose key the plan does not hold.
+    #[test]
+    fn every_key_this_engine_acts_on_reaches_its_plan() {
+        use wz_open_plan::open_plan::{mapped_keys_the_plan_does_not_read, SessionReach};
+
+        assert_eq!(
+            mapped_keys_the_plan_does_not_read::<CoopBuild>(SessionReach::default()),
+            Vec::<&str>::new()
+        );
     }
 
     fn opened(document: &str, mode: Option<&str>, connect: &[&str]) -> PlannedOpen {
