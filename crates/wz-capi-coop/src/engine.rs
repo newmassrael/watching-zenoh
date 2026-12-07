@@ -8937,7 +8937,7 @@ fn a_gets_message_notes_only_the_faces_whose_link_took_it() {
         shm: InShm::default(),
     };
     let told = |at, took| {
-        <GetSend<'_> as SendTo<wz_runtime_posix::PosixClock, SinkOf<crate::tests::PosixLinks>>>::told(
+        <GetSend<'_> as SendTo<wz_runtime_posix::host::Clock, SinkOf<crate::tests::HostLinks>>>::told(
             &send, at, took,
         )
     };
@@ -8962,8 +8962,8 @@ fn a_gets_message_notes_only_the_faces_whose_link_took_it() {
 #[cfg(all(test, feature = "query", feature = "std", wz_plans))]
 #[test]
 fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
-    use crate::tests::PosixLinks;
-    use wz_runtime_posix::PosixClock;
+    use crate::tests::HostLinks;
+    use wz_runtime_posix::host;
     use wz_session_core::get_legs::LegColumn;
     for passes_ended in [true, false] {
         let send = GetSend {
@@ -8983,7 +8983,7 @@ fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
             #[cfg(feature = "transport-shm")]
             shm: InShm::default(),
         };
-        <GetSend<'_> as SendTo<PosixClock, SinkOf<PosixLinks>>>::told_no_link(&send, 2);
+        <GetSend<'_> as SendTo<host::Clock, SinkOf<HostLinks>>>::told_no_link(&send, 2);
         assert_eq!(
             send.ended.get().owes(2),
             passes_ended,
@@ -9001,8 +9001,8 @@ fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
 #[cfg(all(test, feature = "query", feature = "std", feature = "interceptors"))]
 #[test]
 fn a_gets_answered_column_keeps_each_note_until_it_is_taken() {
-    use crate::tests::PosixLinks;
-    use wz_runtime_posix::PosixClock;
+    use crate::tests::HostLinks;
+    use wz_runtime_posix::host;
     use wz_session_core::get_legs::LegColumn;
     let send = GetSend {
         keyexpr: "demo/a",
@@ -9020,7 +9020,7 @@ fn a_gets_answered_column_keeps_each_note_until_it_is_taken() {
         shm: InShm::default(),
     };
     let told =
-        |at, took| <GetSend<'_> as SendTo<PosixClock, SinkOf<PosixLinks>>>::told(&send, at, took);
+        |at, took| <GetSend<'_> as SendTo<host::Clock, SinkOf<HostLinks>>>::told(&send, at, took);
     for at in [1, 2] {
         send.answered_now.set(true);
         told(at, true);
@@ -23273,7 +23273,7 @@ mod clock_moves_tests {
     use core::task::Waker;
     use std::sync::Mutex as StdMutex;
     use std::time::{Duration, Instant};
-    use wz_runtime_posix::net::PosixWaits;
+    use wz_runtime_posix::host;
 
     /// A program's word as a test tells it: the waker the open watched with, woken by `tell`.
     #[derive(Default)]
@@ -23300,7 +23300,7 @@ mod clock_moves_tests {
     #[test]
     fn a_wait_for_the_next_dial_ends_at_the_word_that_the_clock_moved() {
         // Made before the word, so the word's clone of its waker goes first.
-        let wake = PosixWaits.wake().expect("the host makes a wake");
+        let wake = host::Waits.wake().expect("the host makes a wake");
         let word = Arc::new(Word::default());
         let moves: ClockMovesWord = word.clone();
         // SAFETY: `moves` and `word` are declared after `wake`, so they let go of the clone
@@ -23313,7 +23313,7 @@ mod clock_moves_tests {
             word.tell();
         });
         let started = Instant::now();
-        wait.wait(&PosixWaits, |_| panic!("the word made the sleep a wait"));
+        wait.wait(&host::Waits, |_| panic!("the word made the sleep a wait"));
         let took = started.elapsed();
         telling.join().expect("the thread that tells the word");
         assert!(
@@ -23328,7 +23328,7 @@ mod clock_moves_tests {
     /// left out of the wait, or a moved clock with no wake that waits on.
     #[test]
     fn the_sessions_wake_joins_a_wait_or_a_moved_clock_bounds_it_at_a_look() {
-        let wake = PosixWaits.wake().expect("the host makes a wake");
+        let wake = host::Waits.wake().expect("the host makes a wake");
         assert_eq!(
             wake_beside(9, true, Some(wake.on())),
             (9, Some(LinkWait::input(wake.on())))

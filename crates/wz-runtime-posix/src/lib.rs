@@ -224,6 +224,8 @@ pub mod sock_stream;
 pub mod vsock;
 #[cfg(windows)]
 pub mod windows;
+// The seams above by one name on either host, for code written once over the host.
+pub mod host;
 // The host's TCP connections, clock and entropy as what the cooperative engine's WebSocket links
 // open with.
 #[cfg(all(unix, feature = "ws"))]
