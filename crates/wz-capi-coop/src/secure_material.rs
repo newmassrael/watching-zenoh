@@ -221,7 +221,7 @@ pub fn listen_half_refused(tls: &CapiTlsConfig, unread: &TlsUnread) -> Option<St
         }
         (Some(TlsFileUnread::Empty), _) => return Some(String::from("Empty TLS key.")),
         (None, None) => return Some(String::from("Missing TLS private key.")),
-        (None, Some(key)) if key.is_empty() => return Some(String::from("Empty TLS key.")),
+        (None, Some([])) => return Some(String::from("Empty TLS key.")),
         (None, Some(_)) => {}
     }
     match (&unread.listen_certificate, &tls.listen_cert_pem) {
