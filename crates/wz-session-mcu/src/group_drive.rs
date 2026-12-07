@@ -68,7 +68,7 @@
 //! [`MulticastReplySink<Q>`](wz_session_core::multicast_reply_sink::MulticastReplySink)
 //! (the wz-session-core SSOT, R311md — the TX-staging twin of `multicast_rx` /
 //! `multicast_tx`). The application wraps the backing in that sink
-//! (`MulticastReplySink::new(queue.clone())`) and its observer writes into the
+//! (`MulticastReplySink::new(queue.clone(), form)`) and its observer writes into the
 //! sink — the answers to a member's Interests where the dispatch reads them
 //! (`dispatch_event(event, &sink)`, R311ma), and each queryable `Response` as the
 //! queryable makes it, its `ResponseFinal` after them
@@ -334,7 +334,7 @@ pub use lent_tx::{AtOnce, GroupTransmit, LentCore, LentDriver, LentRuntime};
 /// [`MulticastReplyEnqueue`] provider for the shared generic
 /// [`MulticastReplySink`](wz_session_core::multicast_reply_sink::MulticastReplySink).
 /// An application's observer writes its interest / query responses through
-/// `MulticastReplySink::new(queue.clone())` — the `on_event` closure hands that sink to
+/// `MulticastReplySink::new(queue.clone(), form)` — the `on_event` closure hands that sink to
 /// `ApplicationLayerObserver::dispatch_event` (the answers to a member's Interests, where the
 /// session core's `interest-answer` is on; the group transport does not bring it), or to
 /// [`dispatch_event_replying`](wz_session_core::observer::ApplicationLayerObserver::dispatch_event_replying)
@@ -543,7 +543,7 @@ impl MulticastReplyEnqueue for MulticastReplyQueue {
 /// ```text
 /// let entries = arena.lend(MulticastReplyQueue::ENTRIES)?;
 /// let replies: &'static MulticastReplyQueue = place(MulticastReplyQueue::over(entries));
-/// let sink = MulticastReplySink::new(replies);
+/// let sink = MulticastReplySink::new(replies, policy.declare_qos_ext());
 /// // next_tx: || replies.pop()
 /// ```
 ///
@@ -1264,7 +1264,9 @@ fn pull<'g, C: ClockSource, G: FnMut() -> Option<MulticastTxOffer<'g>>>(
         let Some(offer) = next_tx() else {
             break;
         };
-        let _ = multicast_tx_offer_encoded(&offer, |message| state.admit_reply(message));
+        let _ = multicast_tx_offer_encoded(&offer, state.declare_form(), |message| {
+            state.admit_reply(message)
+        });
     }
 }
 

@@ -139,7 +139,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("multicast-beside-unicast", &["core", "pico"]),
     ("group-shared-port", &["core", "pico"]),
     ("udp-listen", &["core", "pico"]),
-    ("link-admission", &["core", "pico"]),
+    ("link-admission", &["core", "pico", "c"]),
     ("accept-cookie", &["core", "pico"]),
     ("face-send-places", &["core", "pico"]),
     ("concurrent-reads", &["core", "pico"]),
@@ -346,6 +346,8 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
     ),
     ("MAX_GROUP_MEMBERS", "WZ_LIMIT_MAX_GROUP_MEMBERS", 32),
     ("MAX_MEMBER_KEYEXPRS", "WZ_LIMIT_MAX_MEMBER_KEYEXPRS", 16),
+    ("MAX_GOSSIP_NODES", "WZ_LIMIT_MAX_GOSSIP_NODES", 16),
+    ("MAX_GOSSIP_LOCATORS", "WZ_LIMIT_MAX_GOSSIP_LOCATORS", 4),
     ("MAX_SCOUT_INTERFACES", "WZ_LIMIT_MAX_SCOUT_INTERFACES", 10),
     ("MAX_STATIC_CONNECT", "WZ_LIMIT_MAX_STATIC_CONNECT", 8),
     ("MAX_PEER_NODES", "WZ_LIMIT_MAX_PEER_NODES", 0),
@@ -511,6 +513,18 @@ pub const LIMITS: &[(&str, &str, u64)] = &[
         "PICO_KEEPALIVES_PER_LEASE",
         "WZ_LIMIT_PICO_KEEPALIVES_PER_LEASE",
         3,
+    ),
+    ("QUIC_SENT_ROWS", "WZ_LIMIT_QUIC_SENT_ROWS", 16),
+    ("QUIC_RANGE_ROWS", "WZ_LIMIT_QUIC_RANGE_ROWS", 4),
+    (
+        "QUIC_SEND_RING_BYTES",
+        "WZ_LIMIT_QUIC_SEND_RING_BYTES",
+        2920,
+    ),
+    (
+        "QUIC_RECEIVE_RING_BYTES",
+        "WZ_LIMIT_QUIC_RECEIVE_RING_BYTES",
+        3072,
     ),
 ];
 
@@ -893,6 +907,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         &["off", "on"],
         "off",
     ),
+    (
+        "declare-qos-ext",
+        "WZ_POLICY_DECLARE_QOS_EXT",
+        &["stamped", "implied"],
+        "stamped",
+    ),
 ];
 
 /// Each policy that turns on what a capability's code carries: its environment name and the
@@ -960,11 +980,11 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_LISTEN_IN_BACKGROUND", "zenoh", "on"),
     ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh-c", "on"),
     ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh", "on"),
+    ("WZ_POLICY_LINK_ADMISSION", "zenoh-c", "on"),
+    ("WZ_POLICY_LINK_ADMISSION", "zenoh", "on"),
+    ("WZ_POLICY_DECLARE_QOS_EXT", "zenoh-pico", "implied"),
 ];
 
-/// The features through which a pico build selects a policy after it; a build of the
-/// other ABIs always does.
-pub const POLICY_SELECTION_FEATURES: &[&str] = &["config-policy"];
 /// The variable that forces the rule an allowance the build does not state follows.
 pub const POLICY_DOMAINS_ENV: &str = "WZ_POLICY_DOMAINS";
 /// The feature that puts a zenoh-c build on the cooperative engine; a build without it

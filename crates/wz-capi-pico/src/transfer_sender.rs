@@ -15,8 +15,6 @@
 //! Nothing is allocated per message: the area a segment and its frame are written into is
 //! allocated once, when the sender is made, and kept with it under its lock.
 
-use alloc::format;
-use alloc::string::ToString;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::ffi::{c_char, c_void};
@@ -24,6 +22,7 @@ use core::ffi::{c_char, c_void};
 use wz_app_frame::e2e_stream_sender::describe;
 use wz_app_frame::segment_sender::{Rollover, SegmentSender, Split};
 use wz_app_frame::transfer_sender::{Handout, TransferError, TransferSender};
+use wz_session_core::sentence;
 
 use crate::abi::{z_owned_bytes_t, z_owned_string_t};
 use crate::bytes::{z_bytes_copy_from_buf, z_bytes_move};
@@ -220,7 +219,7 @@ unsafe fn send_reporting(
             },
         ),
         Err(TransferError::Refused(why)) => {
-            write_refusal(refusal, &why.to_string());
+            write_refusal(refusal, &sentence![why]);
             return Z_EINVAL;
         }
         Err(TransferError::Stopped {
@@ -230,18 +229,24 @@ unsafe fn send_reporting(
             pieces,
         }) => {
             let (code, why) = match error {
-                Handout::Emit(code) => (code, format!("code {code}")),
+                Handout::Emit(code) => (code, sentence!["code ", code]),
                 // The counter was asked for every frame before the first went out, so a
                 // protection that refuses part way is one whose values no longer build a frame.
                 Handout::Protect(why) => (Z_EINVAL, describe(&why)),
             };
             write_refusal(
                 refusal,
-                &format!(
-                    "frame {} of {pieces} of transfer {transfer} was not sent ({why}); the \
-                     transfer number is used",
-                    sent.saturating_add(1)
-                ),
+                &sentence![
+                    "frame ",
+                    sent.saturating_add(1),
+                    " of ",
+                    pieces,
+                    " of transfer ",
+                    transfer,
+                    " was not sent (",
+                    why,
+                    "); the transfer number is used"
+                ],
             );
             (
                 code,
@@ -356,7 +361,7 @@ pub unsafe extern "C" fn zext_transfer_sender_new(
         let segments = match SegmentSender::new(profile, values, options.first_transfer, rollover) {
             Ok(segments) => segments,
             Err(why) => {
-                write_refusal(refusal, &format!("segment {why}"));
+                write_refusal(refusal, &sentence!["segment ", why]);
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
         };
@@ -364,7 +369,7 @@ pub unsafe extern "C" fn zext_transfer_sender_new(
         {
             Ok(sender) => sender,
             Err(why) => {
-                write_refusal(refusal, &format!("transfer: {why}"));
+                write_refusal(refusal, &sentence!["transfer: ", why]);
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
         };
@@ -885,7 +890,10 @@ mod tests {
                 zext_transfer_result_t::default(),
                 "zeroed when refused"
             );
-            assert!(!why.is_empty());
+            assert_eq!(
+                why,
+                "segment the message is 65 bytes, past the profile's total_max of 64"
+            );
             assert_eq!(next_of(&sender), Some(0));
             let mut result = zext_transfer_result_t::default();
             let code = zext_transfer_sender_split(
@@ -912,7 +920,10 @@ mod tests {
             assert_eq!(code, -7, "the visitor's code");
             assert_eq!(frames.len(), 1);
             assert_eq!((result.transfer, result.segments, result.sent), (0, 3, 1));
-            assert!(why.contains("frame 2 of 3 of transfer 0"), "{why}");
+            assert_eq!(
+                why,
+                "frame 2 of 3 of transfer 0 was not sent (code -7); the transfer number is used"
+            );
             assert_eq!(next_of(&sender), Some(1));
             dropped(sender);
         }
@@ -957,25 +968,37 @@ mod tests {
         unsafe {
             let (code, why) = made("{}", 4, None).err().expect("refused");
             assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
-            assert!(why.starts_with("segment profile"), "{why}");
+            let profile = wz_app_frame::segment_profile::SegmentProfile::parse("{}")
+                .err()
+                .expect("refused");
+            assert_eq!(why, alloc::format!("segment profile {profile}"));
             let (code, why) = made(SEGMENTS, 0, None).err().expect("refused");
             assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
-            assert!(why.starts_with("transfer: "), "{why}");
-            let (code, _) = made(SEGMENTS, 8, None).err().expect("refused");
+            assert_eq!(why, "transfer: a segment of 0 bytes carries nothing");
+            let (code, why) = made(SEGMENTS, 8, None).err().expect("refused");
             assert_eq!(
                 code, Z_ERR_CONFIG_INVALID_VALUE,
                 "a segment of another size"
+            );
+            assert_eq!(
+                why,
+                "transfer: segments of 8 bytes, and the segment profile's offsets count segments \
+                 of 4"
             );
             let other_stream = zext_transfer_sender_options_t {
                 stream: 1,
                 ..zext_transfer_sender_options_t::default()
             };
-            let (code, _) = made(SEGMENTS, 4, Some(&other_stream))
+            let (code, why) = made(SEGMENTS, 4, Some(&other_stream))
                 .err()
                 .expect("refused");
             assert_eq!(
                 code, Z_ERR_CONFIG_INVALID_VALUE,
                 "a stream the protection lacks"
+            );
+            assert_eq!(
+                why,
+                "transfer: the protection keeps 1 stream(s), and stream 1 is not one"
             );
         }
     }

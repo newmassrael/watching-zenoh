@@ -44,6 +44,10 @@ use wz_session_core::transport_profile::owned::{LinkstateListOwned, OamOwned};
 pub use wz_codecs::whatami::WhatAmIMatcher;
 pub use wz_routing_graph::{AutoConnectStrategies, AutoConnectStrategy};
 
+// The same rules over rows a store holds, with nothing of the heap taken as a face comes up or a
+// list is read (`docs/design/gossip-fixed-rows.md`).
+pub mod rows;
+
 /// The roles a node of role `whatami` gossips to: `scouting/gossip/target`'s shipped default
 /// (`commons/zenoh-config/src/defaults.rs` @ `pub mod gossip {`), a router or a peer for a
 /// router or a peer and nobody for a client.

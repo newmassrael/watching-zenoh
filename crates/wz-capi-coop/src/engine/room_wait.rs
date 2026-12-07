@@ -146,6 +146,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Stand behind the sends that wait for their room on the session's faces now, before an
+    /// operation of the one-lock form takes the session's lock: such an operation makes its sends
+    /// at once under that lock (`Self::live_on_link`), so one made while a blocking send waits
+    /// with nothing held would take the room that send is owed. It waits in the line of each face
+    /// a send waits on, as a pass of a blocking send does (`Self::until_room`), until the sends
+    /// ahead of it there have left or its own wait is spent, as zenoh's later message queues
+    /// behind the waiting one on its transport's pipeline
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @ `let mut queue = zlock!(self.stage_in[idx]);`).
+    /// It stands behind a wait on a face it may send nothing to, as it decides its faces only
+    /// under the lock. The session's reader stands behind no one (`Self::passes_over`).
+    #[cfg(all(wz_one_lock, wz_behind_waiters))]
+    pub(super) fn behind_waiting_sends(&self) {
+        let waited = self.rooms.waited();
+        if waited.is_empty() {
+            return;
+        }
+        self.until_room(
+            waited.as_of(),
+            |spent, again, no_room| {
+                if spent {
+                    return;
+                }
+                let faces = again.map_or(&waited, |again| &again.faces);
+                for at in (0..crate::arena::MAX_FACE_SETS).filter(|&at| faces.contains(at)) {
+                    if self.passes_over(at, again, || false) {
+                        no_room.insert(at);
+                    }
+                }
+            },
+            |out| out,
+        );
+    }
+
     /// The line of the face at place `at`, as a test reads it (`LinkRooms::line_of`).
     #[cfg(all(test, wz_behind_waiters))]
     pub(crate) fn line_of(&self, at: usize) -> (LineCount, LineCount, bool) {
@@ -166,13 +199,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`LinkRooms::behind`): the face is then one it found no room on. Where no other thread
     /// sends, no send waits beside it. The session's reader is passed over on no face: it waits
     /// for nothing and stands in no line (`Self::until_room`), and the room its links lack is
-    /// made by reads of peers that may wait for its own.
+    /// made by reads of peers that may wait for its own. Nor is a send the face's link keeps a
+    /// chain for, as `keeps_chain` answers (`SessionLinkActions::keeps_chain_for`): the link
+    /// writes nothing else until that send comes back, so a send ahead of it in the line waits on
+    /// its chain, and it would wait on that send in turn until one of the two spent its wait.
     #[inline(always)]
-    pub(super) fn passes_over(&self, at: usize, again: Option<&Again>) -> bool {
+    pub(super) fn passes_over(
+        &self,
+        at: usize,
+        again: Option<&Again>,
+        keeps_chain: impl FnOnce() -> bool,
+    ) -> bool {
         #[cfg(wz_behind_waiters)]
         {
-            let behind =
-                self.rooms.behind(at, again.map(|again| &again.line)) && !self.reads_here();
+            let behind = self.rooms.behind(at, again.map(|again| &again.line))
+                && !self.reads_here()
+                && !keeps_chain();
             #[cfg(test)]
             if behind {
                 self.takes
@@ -183,9 +225,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         #[cfg(not(wz_behind_waiters))]
         {
-            let _ = (at, again);
+            let _ = (at, again, keeps_chain);
             false
         }
+    }
+
+    /// [`Self::passes_over`] of a send standing in the faces' lines as `again` says, the face's
+    /// link keeping a chain for it where `keeps_chain`, as a test asks it.
+    #[cfg(all(test, wz_behind_waiters))]
+    pub(crate) fn passes_over_as(&self, at: usize, again: &Again, keeps_chain: bool) -> bool {
+        self.passes_over(at, Some(again), || keeps_chain)
     }
 
     /// The name a send that waits for room with nothing held (`Self::until_room`) gives each of

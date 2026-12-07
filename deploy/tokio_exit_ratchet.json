@@ -15,8 +15,7 @@
         "normal"
       ],
       "wz-capi-c": [
-        "normal",
-        "dev"
+        "normal"
       ],
       "wz-capi-core": [
         "normal"
@@ -66,6 +65,7 @@
         "interest-future",
         "lease-expiry-close",
         "lifecycle-doors",
+        "link-admission",
         "link-udp",
         "listen-in-background",
         "liveliness",
@@ -107,6 +107,7 @@
         "engine-tokio"
       ],
       "forward": [
+        "advanced-host",
         "shared-key-ids",
         "shared-memory",
         "tracing-instrument",

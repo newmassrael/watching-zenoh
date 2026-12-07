@@ -1,5 +1,22 @@
-// SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+//
+// Copyright (c) 2023 ZettaScale Technology
+//
+// This program and the accompanying materials are made available under the
+// terms of the Eclipse Public License 2.0 which is available at
+// http://www.eclipse.org/legal/epl-2.0, or the Apache License, Version 2.0
+// which is available at https://www.apache.org/licenses/LICENSE-2.0.
+//
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// Contributors:
+//   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
+//
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+// Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh 1.10.2, file
+// src/api/session.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). This is a partial
+// derivative and a modified one, a module of this crate's `session.rs`: the session's opening,
+// close and peers over the cooperative engine, where upstream's session opens over a runtime of
+// its own.
 
 //! The cooperative engine's session (`engine-coop`, docs/design/tokio-engine-exit.md, T7): opened
 //! from the configuration through the engine's factory of the open plan, as the tokio engine's is
@@ -13,6 +30,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
+use wz_capi_coop::scout::scouted::{Scouted, ScoutedPlan};
 #[cfg(not(unix))]
 use wz_capi_coop::LeaseTask;
 use wz_capi_coop::{
@@ -77,7 +95,7 @@ mod posix_host {
     pub(super) type Counted = wz_runtime_posix::links::PosixStreamLinks<wz_capi_coop::LinkCount>;
     pub(super) type Links = <super::group::Joined as ComposedLinks>::Closed;
     pub(super) type Clock = wz_runtime_posix::PosixClock;
-    /// The host's datagram socket a scout asks and listens on.
+    /// The host's datagram socket a scout asks and listens on, and a group is joined on.
     pub(super) type Multicast = wz_runtime_posix::net::PosixUdpSocket;
 
     /// Links bound on every IPv4 interface of the host, joining the session's groups under
@@ -121,7 +139,7 @@ mod windows_host {
         wz_runtime_posix::windows::links::WindowsStreamLinks<wz_capi_coop::LinkCount>;
     pub(super) type Links = <super::group::Joined as ComposedLinks>::Closed;
     pub(super) type Clock = wz_runtime_posix::windows::WindowsClock;
-    /// The host's datagram socket a scout asks and listens on.
+    /// The host's datagram socket a scout asks and listens on, and a group is joined on.
     pub(super) type Multicast = wz_runtime_posix::windows::net::WindowsUdpSocket;
 
     /// See the POSIX host's.
@@ -151,7 +169,7 @@ mod links;
 /// The longest the read waits for a link to have something to read before it steps the session,
 /// in milliseconds: it returns as soon as something is there, so the bound paces only the steps of
 /// a session with nothing to read, as the zenoh-c ABI's session over this engine does.
-const READ_WAIT_MS: u32 = 100;
+pub(super) const READ_WAIT_MS: u32 = 100;
 
 /// The keep-alives' turns of a session on a POSIX host: a task of the transmit runtime, ended
 /// when the session closes or this is dropped, so the task lets go of the engine it holds then
@@ -179,16 +197,39 @@ impl Drop for LeaseTurns {
 #[cfg(not(unix))]
 type LeaseTurns = LeaseTask;
 
+/// Turn the process's owners of faces (`read-team`) on the receive runtime, once, on a POSIX host:
+/// each owner a task of that runtime, turned on its set's readiness
+/// (`wz_driver_tokio::owner_turns`), and each face an owner of its own, as upstream runs the
+/// receive task of each link on that runtime (`io/zenoh-transport/src/unicast/universal/link.rs` @
+/// `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`). So as many callbacks run at once as the
+/// runtime has workers, whatever the host's CPUs (`commons/zenoh-runtime/src/lib.rs` @
+/// `#[param(worker_threads = 2)]`, which `ZENOH_RUNTIME` names otherwise), each on one of them,
+/// and any two links' callbacks may be the two. On Windows, where the reactor cannot wait on the
+/// stack's handles, the owners are the pool's threads, as many as its default width.
+#[cfg(unix)]
+fn team_on_the_receive_runtime() {
+    static DRIVEN: std::sync::Once = std::sync::Once::new();
+    DRIVEN.call_once(|| {
+        let _ = wz_capi_coop::drive_read_team(|owner| {
+            drop(zenoh_runtime::ZRuntime::RX.spawn(wz_driver_tokio::owner_turns(owner)));
+        });
+    });
+}
+
 /// Read the session `drive` holds by a task of the receive runtime and send its keep-alives by a
 /// task of the transmit runtime, as upstream's receive and transmit tasks run on those runtimes:
 /// the engine arms its read for the driver, which turns it on the reactor's readiness of the
 /// handles each turn names. The tasks run in the span of the caller, as upstream's spawns do,
 /// where `tracing-instrument` is on (`ZRuntime::spawn`).
+/// The session's faces go to the process's owners as each link is up (`read-team`), which turn
+/// them on tasks of the receive runtime (`team_on_the_receive_runtime`), so the callbacks of two
+/// links run at once on two of its workers as upstream's receive tasks do.
 #[cfg(unix)]
 fn start_turns(drive: &CoopDrive<links::Links, host::Clock>) -> ZResult<LeaseTurns> {
+    team_on_the_receive_runtime();
     let run = drive
         .engine_ref()
-        .arm_driven_reader()
+        .arm_driven_team()
         .map_err(|refused| zerror!("the session's read did not start: {refused:?}"))?;
     // The run ends when the driver's task does, so the read's handle is not kept: a close waits
     // for that end itself.
@@ -236,12 +277,65 @@ const SESSION_REACH: SessionReach = SessionReach {
     },
 };
 
+/// The session's engine as a driver of the program's turns it (`program-driver`), and the run the
+/// open armed for that driver: it keeps the engine's memory standing while the program holds it,
+/// and nothing else of the session, and ends the run when it goes, so a close that waits for the
+/// run returns.
+#[cfg(feature = "program-driver")]
+pub(super) struct Driver {
+    engine: wz_capi_coop::EngineHold<CoopEngine<links::Links, host::Clock>>,
+    run: wz_capi_port::DrivenRun,
+}
+
+#[cfg(feature = "program-driver")]
+impl Driver {
+    pub(super) fn run(&self) -> wz_capi_port::DrivenRun {
+        self.run
+    }
+
+    /// A turn of the session: what it reads is handed to each callback in place, on this
+    /// thread, whatever runtime the thread drives (`InDriverTurn`).
+    pub(super) fn turn(
+        &self,
+        run: wz_capi_port::DrivenRun,
+        most_ms: u32,
+        waits: &mut Vec<wz_capi_port::DriveHandle>,
+    ) -> wz_capi_port::DrivenTurn {
+        let _turn = crate::api::handlers::InDriverTurn::enter();
+        wz_capi_port::DrivenSession::turn(&self.engine, run, most_ms, waits)
+    }
+
+    pub(super) fn lease_turn(&self) -> Option<u64> {
+        wz_capi_port::DrivenSession::lease_turn(&self.engine)
+    }
+
+    pub(super) fn end(&self, run: wz_capi_port::DrivenRun) {
+        wz_capi_port::DrivenSession::end(&self.engine, run);
+    }
+}
+
+#[cfg(feature = "program-driver")]
+impl Drop for Driver {
+    fn drop(&mut self) {
+        wz_capi_port::DrivenSession::end(&self.engine, self.run);
+    }
+}
+
+/// What holds this engine, as a host of zenoh-ext's entities keeps it (`advanced_host`).
+#[cfg(feature = "advanced-host")]
+pub(super) type Hold = EngineHold<CoopEngine<links::Links, host::Clock>>;
+
 /// A session on the cooperative engine: the drive that closes it when it is dropped, and the
 /// turns that send its keep-alives beside its read.
 pub(super) struct CoopSession {
-    /// Declared first, so it is dropped first: the keep-alives stop before the drive closes the
+    /// What the session finds over the host's sockets for its life: declared first, so its
+    /// thread, which holds the engine, ends before the keep-alives stop and the drive closes the
     /// session.
-    lease: LeaseTurns,
+    _scouted: Scouted,
+    /// Dropped before the drive: the keep-alives stop before the drive closes the session. `None`
+    /// for a session opened for a driver of the program's, whose driver makes the keep-alives'
+    /// turns.
+    lease: Option<LeaseTurns>,
     drive: CoopDrive<links::Links, host::Clock>,
     /// The policies the session runs under, as its open resolved them and the engine holds them.
     policy: SessionPolicy,
@@ -269,6 +363,7 @@ impl CoopSession {
         #[cfg(feature = "shared-memory")] shm_clients: Option<
             std::sync::Arc<zenoh_shm::api::client_storage::ShmClientStorage>,
         >,
+        #[cfg(feature = "program-driver")] turned_by: super::TurnedBy,
     ) -> ZResult<(Self, ZenohId)> {
         let expanded = config.0.clone().expanded();
         let mode = expanded.mode();
@@ -285,13 +380,10 @@ impl CoopSession {
                 snapshot
             })
             .map_err(open_document::refusal_error)?;
-        // The router node is the tokio engine's alone: announcing the role over a session that
-        // does not forward between its faces would be the silent fallback this refuses. Refused
-        // after the document is read, so a router's document that no engine opens is refused in
-        // upstream's words first, as upstream's runtime refuses it before it runs any role.
-        if mode == WhatAmI::Router {
-            bail!("`mode` = \"router\": the cooperative engine does not run a router");
-        }
+        // Refused after the document is read, so a router's document that no engine opens is
+        // refused in upstream's words first, as upstream's runtime refuses it before it runs any
+        // role.
+        refuse_unrouted_router(mode, CoopBuild::CARRIES.router_node)?;
         plan.refuse_uncarried_south(role, CoopBuild::CARRIES.router_node)
             .map_err(open_document::refusal_error)?;
         open_document::refuse_unmapped::<CoopBuild>(&plan.ignored, &document, SESSION_REACH)?;
@@ -302,6 +394,10 @@ impl CoopSession {
         let dialled =
             (!plan.connect.is_empty() && plan.listen.is_empty() && plan.groups.is_empty())
                 .then(|| open_document::peers_text(&expanded, mode));
+        // What the session's scouting reads of the plan once the session is open: the nodes it
+        // autoconnects to and the window its open waits for them, as upstream's runtime starts
+        // its scouting beside the open.
+        let scouting = ScoutedPlan::of(&plan);
         let choices = CoopChoices {
             tx_queue: TxQueueConf::of_snapshot(&plan.session_policy, &plan.session_limits),
             idle_wait_ms: READ_WAIT_MS,
@@ -336,6 +432,9 @@ impl CoopSession {
             admin_space,
         } = PlannedOpen::of(plan, choices).map_err(|refused| match refused {
             PlanNotOpened::Refused(refusal) => open_document::refusal_error(refusal),
+            // A router, or a peer or a client that keeps its south apart, routes between its
+            // faces, and what its router does not carry is not left to the session beside it.
+            PlanNotOpened::NotOnNode(ask) => node_refusal(ask),
             other => zerror!("this configuration cannot be opened: {other:?}").into(),
         })?;
         // The space is the session's under the role its config opens it as.
@@ -384,7 +483,22 @@ impl CoopSession {
         {
             return Err(zerror!("the session closed before it took its aggregates").into());
         }
-        let lease = start_turns(&drive)?;
+        // A session the program's driver turns is armed for it as it is handed over
+        // (`Self::hand_to_driver`): no task of the library's reads it.
+        #[cfg(feature = "program-driver")]
+        let lease = match turned_by {
+            super::TurnedBy::Library => Some(start_turns(&drive)?),
+            super::TurnedBy::Driver => None,
+        };
+        #[cfg(not(feature = "program-driver"))]
+        let lease = Some(start_turns(&drive)?);
+        let scouted = wz_capi_coop::scout::scouted::start::<host::Multicast, _, _, _, _>(
+            host::clock(),
+            scouting,
+            &policy,
+            drive.engine_hold(),
+        )
+        .map_err(|error| zerror!("the session's scouting did not start: {error}"))?;
         let zid = ZenohId::try_from(drive.engine_ref().session_zid().as_slice())
             .map_err(|error| zerror!("the engine's zid is not one zenoh holds: {error}"))?;
         let admin_space = admin_space.map(|statement| {
@@ -399,6 +513,7 @@ impl CoopSession {
         });
         Ok((
             Self {
+                _scouted: scouted,
                 lease,
                 drive,
                 policy,
@@ -425,8 +540,26 @@ impl CoopSession {
     /// Stop the keep-alives and the read and close the links: the close returns once the read's
     /// driver, a task or the read task, has ended its run. Closing a closed session is no error.
     pub(super) fn close(&self) {
-        self.lease.stop();
+        if let Some(lease) = &self.lease {
+            lease.stop();
+        }
         self.drive.close();
+    }
+
+    /// Hand the session to the driver its open was for: its read armed for that driver, as
+    /// `start_turns` arms it for the library's tasks. From here nothing of the library reads the
+    /// session.
+    #[cfg(feature = "program-driver")]
+    pub(super) fn hand_to_driver(&self) -> ZResult<Driver> {
+        let run = self
+            .drive
+            .engine_ref()
+            .arm_driven_reader()
+            .map_err(|refused| zerror!("the session was not armed for its driver: {refused:?}"))?;
+        Ok(Driver {
+            engine: self.drive.engine_hold().clone(),
+            run,
+        })
     }
 
     pub(super) fn policy(&self) -> &SessionPolicy {
@@ -528,6 +661,28 @@ impl CoopSession {
                 Err(zerror!("the engine refused a key expression declaration: {refused}").into())
             }
         }
+    }
+
+    /// The key expression declarations the session holds, `(id, key)` in declaration order.
+    #[cfg(test)]
+    pub(super) fn keyexpr_declarations(&self) -> Vec<(zenoh_protocol::core::ExprId, String)> {
+        self.drive.engine_ref().keyexpr_declarations()
+    }
+
+    /// Whether the engine holds the write filter `id`, through the port.
+    #[cfg(test)]
+    pub(super) fn write_filter_active(&self, id: Id) -> bool {
+        SessionApi::write_filter_active(self.drive.engine_ref(), id)
+    }
+
+    /// Ask `ask` of the engine through the port, with `callback` for its replies.
+    #[cfg(test)]
+    pub(super) fn port_get(
+        &self,
+        ask: wz_capi_port::GetAsk<'_, '_>,
+        callback: wz_capi_port::ReplyCallback,
+    ) -> Result<usize, wz_capi_port::Refusal> {
+        SessionApi::get(self.drive.engine_ref(), ask, None, callback)
     }
 
     /// Let go of `hold` by its row, which the engine counts a declaration's holders in.
@@ -954,6 +1109,13 @@ impl CoopSession {
             .and_then(port_glue::timestamp_from)
     }
 
+    /// What holds the engine, which a host of zenoh-ext's entities declares them on
+    /// (`advanced_host`).
+    #[cfg(feature = "advanced-host")]
+    pub(super) fn engine_hold(&self) -> &Hold {
+        self.drive.engine_hold()
+    }
+
     /// The node's clock, reached without keeping the engine standing ([`CoopClock`]).
     #[cfg(any(feature = "internal", feature = "unstable"))]
     pub(super) fn clock(&self) -> CoopClock {
@@ -1142,6 +1304,23 @@ impl Drop for ScoutThread {
     }
 }
 
+/// Refuse `mode: "router"` to an engine whose build carries no node (`carries_node`, the
+/// `router_node` of [`EngineBuild::CARRIES`]): its session would announce the role and forward
+/// nothing between its faces, the silent fallback the refusals of the open exist against.
+fn refuse_unrouted_router(mode: WhatAmI, carries_node: bool) -> ZResult<()> {
+    if mode == WhatAmI::Router && !carries_node {
+        bail!("`mode` = \"router\": this build of the cooperative engine carries no router");
+    }
+    Ok(())
+}
+
+/// The refusal of a configuration that opens a node (a router, or a peer or a client that keeps
+/// its south apart) and asks its router for `ask`, which the router does not carry: the session
+/// beside the router is not left to do it instead.
+fn node_refusal(ask: &str) -> zenoh_result::Error {
+    zerror!("this configuration opens a node, whose router does not carry {ask} yet").into()
+}
+
 /// An open that was carried out and failed: in upstream's words where the session was only to
 /// dial and reached none of its endpoints, and where the network opened no listener for an
 /// endpoint it was to listen on, which `listened` holds in the rows the refusal names, as the
@@ -1168,6 +1347,9 @@ fn open_error(
         (OpenError::Unreachable(_), Some(peers)) => {
             zerror!("Unable to connect to any of {}! ", peers).into()
         }
+        // The clock's own reason names the variable and the value it was told, as the tokio
+        // engine's open says it.
+        (OpenError::ClockRefused(refused), _) => zerror!("{refused}").into(),
         (error, _) => zerror!("the session could not be opened: {:?}", error).into(),
     }
 }
@@ -1179,6 +1361,13 @@ mod tests {
     use zenoh_core::Wait;
 
     use crate::api::config::Config;
+
+    mod auth;
+    mod compression;
+    mod gossip;
+    mod interceptors;
+    #[cfg(feature = "unstable")]
+    mod links;
 
     /// A loopback port nothing holds, below every platform's ephemeral range, so a session that
     /// listens on port 0 is never handed it between the choice and the use; each number is handed
@@ -1208,6 +1397,27 @@ mod tests {
     /// What a call made inside a callback answered, and how long it took.
     type Called = (Result<String, String>, Duration);
 
+    /// The process's receive runtime for one test of two callbacks at once, until the guard
+    /// drops. Its workers turn the faces of every session of the process, so a callback of another
+    /// such test that waits holds one of them, as on upstream's runtime of the same two workers:
+    /// these tests take the runtime in turn. CONTROL: the runtime has upstream's two workers
+    /// whatever the host's CPUs, so two callbacks run at once on a host of one CPU too, each face
+    /// an owner of its own on the runtime (`team_on_the_receive_runtime`). Turned red by a
+    /// `ZENOH_RUNTIME` that names the receive runtime otherwise, which these tests do not read.
+    fn the_receive_runtime_alone() -> std::sync::MutexGuard<'static, ()> {
+        static RUNTIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        // A test that failed holding it leaves nothing the next must not read.
+        let alone = RUNTIME
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(
+            zenoh_runtime::ZRuntime::RX.metrics().num_workers(),
+            2,
+            "CONTROL: the receive runtime's workers, upstream's default"
+        );
+        alone
+    }
+
     /// Run `act` inside the callbacks of two peers' puts that a listener reads at once, on the
     /// threads of its read team, each callback waiting until both are inside or 3 s pass; `act`
     /// is handed the listener and its subscriber, which a callback may take. Answers what each call
@@ -1227,6 +1437,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{mpsc, Arc, Mutex};
 
+        let _alone = the_receive_runtime_alone();
         let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
         let listener = crate::open(peer(&endpoint, ""))
             .wait()
@@ -1439,6 +1650,7 @@ mod tests {
             }
         }
 
+        let _alone = the_receive_runtime_alone();
         let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
         let listener = crate::open(peer(&endpoint, ""))
             .wait()
@@ -1648,21 +1860,215 @@ mod tests {
         assert!(dialler.is_closed() && listener.is_closed());
     }
 
-    /// What the engine does not run is refused by name and opens nothing: the router role.
+    /// A router that looks for nobody, listening on `listen`, whose open is held for `delay_ms`.
+    fn router(listen: &str, delay_ms: u32) -> Config {
+        Config::from_json5(&format!(
+            r#"{{ mode: "router",
+                  listen: {{ endpoints: [{listen}] }},
+                  scouting: {{ delay: {delay_ms}, multicast: {{ enabled: false }} }} }}"#
+        ))
+        .expect("a configuration zenoh reads")
+    }
+
+    /// A client of the node that listens on `connect`.
+    fn client(connect: &str) -> Config {
+        Config::from_json5(&format!(
+            r#"{{ mode: "client",
+                  connect: {{ endpoints: [{connect}] }},
+                  scouting: {{ multicast: {{ enabled: false }} }} }}"#
+        ))
+        .expect("a configuration zenoh reads")
+    }
+
+    /// What `told` hears of `put`, called again until something is heard or five seconds pass: a
+    /// node is told of a subscriber a little after it is declared, and a put before then is
+    /// routed to nobody.
+    fn heard_of(told: &std::sync::mpsc::Receiver<String>, put: &dyn Fn()) -> Option<String> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            put();
+            if let Ok(sample) = told.recv_timeout(Duration::from_millis(100)) {
+                return Some(sample);
+            }
+            if Instant::now() > deadline {
+                return None;
+            }
+        }
+    }
+
+    /// A router opens, each client of it sees it as a router, and a put and a get of one client
+    /// reach the subscriber and the queryable of the other through it. Turned red by an open that
+    /// refuses the role, or one that leaves the session's node unset (`CoopConfig::node`), which
+    /// forwards nothing between the two clients.
     #[test]
-    fn a_role_the_engine_does_not_carry_is_refused_by_name() {
-        let router = Config::from_json5(
-            r#"{ mode: "router", listen: { endpoints: ["tcp/127.0.0.1:0"] },
-                 scouting: { multicast: { enabled: false } } }"#,
-        )
-        .expect("a configuration zenoh reads");
-        let Err(refused) = crate::open(router).wait() else {
-            panic!("a router is refused");
-        };
+    fn a_router_routes_a_put_and_a_get_between_two_clients() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let router = crate::open(router(&endpoint, 0))
+            .wait()
+            .expect("the router opens");
+        let asker = crate::open(client(&endpoint))
+            .wait()
+            .expect("a client of the router opens");
+        let other = crate::open(client(&endpoint))
+            .wait()
+            .expect("another client of the router opens");
+        for session in [&asker, &other] {
+            let routers: Vec<String> = session
+                .info()
+                .routers_zid()
+                .wait()
+                .map(|zid| zid.to_string())
+                .collect();
+            assert_eq!(routers, [router.zid().to_string()]);
+        }
+        let (hears, told) = heard();
+        let _subscriber = other
+            .declare_subscriber("lab/routed/**")
+            .callback(hears)
+            .wait()
+            .expect("declares");
+        let put = || asker.put("lab/routed/a", "through").wait().expect("puts");
+        assert_eq!(
+            heard_of(&told, &put).as_deref(),
+            Some("lab/routed/a Put through")
+        );
+        let _queryable = answering(&other, "lab/routed/ask", "answer");
+        assert_eq!(answers_once(&asker, "lab/routed/ask", 1), ["answer"]);
+    }
+
+    /// The router's own subscriber hears a client's put, its own queryable answers a client's
+    /// get, and its own put reaches a client's subscriber. Turned red by a router whose session
+    /// is not its local face: the router then routes between the clients and the session's own
+    /// entities meet nobody.
+    #[test]
+    fn a_routers_own_entities_meet_its_clients() {
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let router = crate::open(router(&endpoint, 0))
+            .wait()
+            .expect("the router opens");
+        let (hears, told) = heard();
+        let _subscriber = router
+            .declare_subscriber("lab/hub/in/**")
+            .callback(hears)
+            .wait()
+            .expect("declares");
+        let _queryable = answering(&router, "lab/hub/ask", "hub");
+        let dialler = crate::open(client(&endpoint))
+            .wait()
+            .expect("a client of the router opens");
+        let put = || dialler.put("lab/hub/in/a", "up").wait().expect("puts");
+        assert_eq!(
+            heard_of(&told, &put).as_deref(),
+            Some("lab/hub/in/a Put up")
+        );
+        assert_eq!(answers_once(&dialler, "lab/hub/ask", 1), ["hub"]);
+
+        let (hears, told) = heard();
+        let _subscriber = dialler
+            .declare_subscriber("lab/hub/out/**")
+            .callback(hears)
+            .wait()
+            .expect("declares");
+        let put = || router.put("lab/hub/out/a", "down").wait().expect("puts");
+        assert_eq!(
+            heard_of(&told, &put).as_deref(),
+            Some("lab/hub/out/a Put down")
+        );
+    }
+
+    /// CONTROL: the refusal of the role stands where the engine's build carries no node, by its
+    /// name, and falls on no other role. Turned red by an open that takes `mode: "router"`
+    /// whatever the build carries.
+    #[test]
+    fn a_router_is_refused_by_name_where_the_build_carries_no_node() {
+        use super::{refuse_unrouted_router, WhatAmI};
+
+        let refused = refuse_unrouted_router(WhatAmI::Router, false)
+            .expect_err("a router on a build that carries no node");
         assert!(
             refused.to_string().contains("`mode` = \"router\""),
             "{refused}"
         );
+        assert!(refuse_unrouted_router(WhatAmI::Router, true).is_ok());
+        for mode in [WhatAmI::Peer, WhatAmI::Client] {
+            assert!(refuse_unrouted_router(mode, false).is_ok(), "{mode:?}");
+        }
+    }
+
+    /// A router told to join a multicast group is refused by what its router does not carry and
+    /// opens nothing. Turned red by a node opened with a group its router routes nothing into.
+    #[cfg(feature = "transport_udp")]
+    #[test]
+    fn a_router_that_joins_a_multicast_group_is_refused_by_name() {
+        let group = format!(r#""udp/224.0.0.225:{}""#, free_port());
+        let Err(refused) = crate::open(router(&group, 0)).wait() else {
+            panic!("a router that joins a group opened");
+        };
+        assert!(
+            refused.to_string().contains("a multicast group"),
+            "{refused}"
+        );
+    }
+
+    /// A router and two clients of it, each handed the member's key ids under `shared`, route a
+    /// put on the key the dictionary names: the asker names it by its id, the router reads that id
+    /// by the dictionary its face's link holds and names the key by it again on the other face.
+    /// Turned red by an open that refuses a node the form or the dictionary, or one that does not
+    /// hand the router's session the member's key ids. The CONTROL is
+    /// `a_router_routes_a_put_and_a_get_between_two_clients`, the same world under `declared`.
+    #[cfg(feature = "shared-key-ids")]
+    #[test]
+    fn a_router_routes_a_key_named_by_its_id_between_two_clients() {
+        const KEY_IDS: &str = r#"zext: {
+            policies: { "key-wire-form": "shared" },
+            "key-ids": { dictionary: [ { id: 40, key: "lab/rig" } ] } }"#;
+        let endpoint = format!("tcp/127.0.0.1:{}", free_port());
+        let open = |document: String| {
+            crate::open(Config::from_json5(&document).expect("a configuration zenoh reads")).wait()
+        };
+        let _router = open(format!(
+            r#"{{ mode: "router", listen: {{ endpoints: ["{endpoint}"] }},
+                  scouting: {{ multicast: {{ enabled: false }} }}, {KEY_IDS} }}"#
+        ))
+        .expect("a router opens with the member's key ids");
+        let client = || {
+            open(format!(
+                r#"{{ mode: "client", connect: {{ endpoints: ["{endpoint}"] }},
+                      scouting: {{ multicast: {{ enabled: false }} }}, {KEY_IDS} }}"#
+            ))
+            .expect("a client of the router opens with the member's key ids")
+        };
+        let asker = client();
+        let other = client();
+        let (hears, told) = heard();
+        let _subscriber = other
+            .declare_subscriber("lab/**")
+            .callback(hears)
+            .wait()
+            .expect("declares");
+        let put = || asker.put("lab/rig", "by id").wait().expect("puts");
+        assert_eq!(heard_of(&told, &put).as_deref(), Some("lab/rig Put by id"));
+    }
+
+    /// A router's open is held for its `scouting/delay` in full though it looks for nobody, and
+    /// one whose delay is zero is not. Turned red by a router's open that returns before its
+    /// delay; the second half is the control, an open that is slow for another reason.
+    #[test]
+    fn a_routers_open_is_held_for_its_scouting_delay() {
+        const DELAY: Duration = Duration::from_millis(1_000);
+        let opened_in = |delay_ms: u32| {
+            let began = Instant::now();
+            let session = crate::open(router(r#""tcp/127.0.0.1:0""#, delay_ms))
+                .wait()
+                .expect("the router opens");
+            let took = began.elapsed();
+            session.close().wait().expect("closes");
+            took
+        };
+        let held = opened_in(1_000);
+        assert!(held >= DELAY, "held {held:?}");
+        let unheld = opened_in(0);
+        assert!(unheld < DELAY, "an open with no delay took {unheld:?}");
     }
 
     /// A document no engine opens is refused in upstream's words before the role this engine
@@ -3859,5 +4265,224 @@ mod tests {
             None,
             "CONTROL: a peer whose role does not stamp"
         );
+    }
+
+    /// Sessions opened for a driver of the program's (`program-driver`), each turned by
+    /// `SessionDriver::drive` on the single-threaded runtime of a thread the test makes: a
+    /// program that wants no thread beside its own.
+    #[cfg(all(feature = "program-driver", unix))]
+    mod driven {
+        use std::sync::mpsc;
+
+        use super::*;
+
+        /// The name of the thread whose runtime runs a driver.
+        const DRIVER_THREAD: &str = "the-programs-runtime";
+
+        /// Run `driver` on the single-threaded runtime of a thread of its own: the receiver is
+        /// told once the drive returned.
+        fn drive_on_a_thread(driver: crate::session::SessionDriver) -> mpsc::Receiver<()> {
+            let (ended, end) = mpsc::channel();
+            std::thread::Builder::new()
+                .name(DRIVER_THREAD.to_owned())
+                .spawn(move || {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .expect("a runtime");
+                    runtime.block_on(driver.drive());
+                    let _ = ended.send(());
+                })
+                .expect("a thread");
+            end
+        }
+
+        /// Close `session` and wait for its drive to end because the session did.
+        fn close_and_end(session: &crate::Session, ended: &mpsc::Receiver<()>) {
+            session.close().wait().expect("closes");
+            assert_eq!(
+                ended.recv_timeout(Duration::from_secs(5)),
+                Ok(()),
+                "the drive of a closed session ended"
+            );
+        }
+
+        /// A peer that dials `connect`, looks for nobody and states a lease of one second.
+        fn of_a_short_lease(connect: &str) -> Config {
+            Config::from_json5(&format!(
+                r#"{{ mode: "peer",
+                      connect: {{ endpoints: [{connect}] }},
+                      scouting: {{ multicast: {{ enabled: false }} }},
+                      transport: {{ link: {{ tx: {{ lease: 1000 }} }} }} }}"#
+            ))
+            .expect("a configuration zenoh reads")
+        }
+
+        /// What a peer puts to a session opened for a driver is heard by no callback while no
+        /// turn is made, and once the driver runs it is heard on the driver's thread; closing the
+        /// session ends the drive. Turned red by an open for a driver that leaves a task of the
+        /// library reading the session (the put is heard before the driver runs), by a turn whose
+        /// delivery is queued to the receive runtime (heard on another thread), or by a close that
+        /// does not end the run.
+        #[test]
+        fn a_session_opened_for_a_driver_is_read_by_its_driver_alone() {
+            let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+            let other = crate::open(peer(&endpoint, ""))
+                .wait()
+                .expect("the listening peer opens");
+            let (driven, driver) = crate::open(peer("", &endpoint))
+                .for_driver()
+                .wait()
+                .expect("the dialling peer opens for a driver");
+            let (told, heard) = mpsc::channel();
+            let told = std::sync::Mutex::new(told);
+            let subscriber = driven
+                .declare_subscriber("lab/driven/put")
+                .callback(move |_| {
+                    let on = std::thread::current().name().map(str::to_owned);
+                    let _ = told.lock().unwrap().send(on);
+                })
+                .wait()
+                .expect("declares");
+            let quiet = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < quiet {
+                other.put("lab/driven/put", "early").wait().expect("puts");
+                assert_eq!(
+                    heard.recv_timeout(Duration::from_millis(50)).ok(),
+                    None,
+                    "a put was heard before the driver made a turn"
+                );
+            }
+            let ended = drive_on_a_thread(driver);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut on = None;
+            while on.is_none() && Instant::now() < deadline {
+                other.put("lab/driven/put", "late").wait().expect("puts");
+                on = heard.recv_timeout(Duration::from_millis(100)).ok();
+            }
+            assert_eq!(
+                on,
+                Some(Some(DRIVER_THREAD.to_owned())),
+                "the thread the callback of a driven session ran on"
+            );
+            subscriber.undeclare().wait().expect("undeclares");
+            close_and_end(&driven, &ended);
+        }
+
+        /// D4 for a driven session: a wait for a get's replies inside a callback, which runs
+        /// inside the turn that alone could bring them, is refused by name in each of its three
+        /// forms, on a single-threaded runtime as well; the same get waited for on a thread that
+        /// is not the driver's is answered through the driver's turns. Turned red by a turn whose
+        /// delivery is queued to the receive runtime, where the wait is not refused and the
+        /// callback is on another thread, or by a driver that does not read the replies.
+        #[test]
+        fn a_blocking_wait_inside_a_callback_of_a_driven_session_is_refused_by_name() {
+            let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+            let other = crate::open(peer(&endpoint, ""))
+                .wait()
+                .expect("the listening peer opens");
+            let (driven, driver) = crate::open(peer("", &endpoint))
+                .for_driver()
+                .wait()
+                .expect("the dialling peer opens for a driver");
+            let ended = drive_on_a_thread(driver);
+            let _queryable = answering(&other, "lab/driven/ask", "answer");
+            assert_eq!(
+                answers_once(&driven, "lab/driven/ask", 1),
+                ["answer"],
+                "the get outside a callback"
+            );
+            let (told, heard) = mpsc::channel();
+            let told = std::sync::Mutex::new(told);
+            let asking = driven.clone();
+            let subscriber = driven
+                .declare_subscriber("lab/driven/d4")
+                .callback(move |_| {
+                    let ask = || asking.get("lab/driven/ask").wait().expect("asks");
+                    let received = ask().recv().err().map(|error| error.to_string());
+                    let replies = ask();
+                    let iterated = panicked(|| replies.iter().count());
+                    let owned = panicked(|| ask().into_iter().count());
+                    let on = std::thread::current().name().map(str::to_owned);
+                    let _ = told.lock().unwrap().send(([received, iterated, owned], on));
+                })
+                .wait()
+                .expect("declares");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut verdict = None;
+            while verdict.is_none() && Instant::now() < deadline {
+                other.put("lab/driven/d4", "go").wait().expect("puts");
+                verdict = heard.recv_timeout(Duration::from_millis(100)).ok();
+            }
+            let Some((refusals, on)) = verdict else {
+                panic!("the callback that waits returned no verdict before the deadline");
+            };
+            assert_eq!(on.as_deref(), Some(DRIVER_THREAD), "the callback's thread");
+            for (wait, refused) in ["a receive", "an iteration", "an owned iteration"]
+                .into_iter()
+                .zip(refusals)
+            {
+                let Some(refused) = refused else {
+                    panic!("{wait} inside the callback was not refused");
+                };
+                assert!(
+                    refused.contains("inside a callback of the cooperative engine"),
+                    "{wait}: {refused}"
+                );
+            }
+            subscriber.undeclare().wait().expect("undeclares");
+            close_and_end(&driven, &ended);
+        }
+
+        /// The keep-alives of a driven session are its driver's: of two sessions opened for a
+        /// driver under a lease of one second, the one whose driver runs is still a peer of the
+        /// node it dialled three leases later, and the one whose driver was let go without a turn
+        /// is not. CONTROL: both are peers as their opens return. Turned red by a driver that
+        /// leaves the keep-alives to a task the open did not start (the first is lost too), or
+        /// by an open for a driver that starts such a task (the second is kept).
+        #[test]
+        fn a_driven_session_keeps_its_lease_by_its_driver_and_one_nobody_turns_loses_it() {
+            let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+            let other = crate::open(peer(&endpoint, ""))
+                .wait()
+                .expect("the listening peer opens");
+            let seen = || -> Vec<String> {
+                other
+                    .info()
+                    .peers_zid()
+                    .wait()
+                    .map(|zid| zid.to_string())
+                    .collect()
+            };
+            let (turned, driver) = crate::open(of_a_short_lease(&endpoint))
+                .for_driver()
+                .wait()
+                .expect("the session to turn opens for a driver");
+            let ended = drive_on_a_thread(driver);
+            let (idle, never_run) = crate::open(of_a_short_lease(&endpoint))
+                .for_driver()
+                .wait()
+                .expect("the session nobody turns opens for a driver");
+            // Let go without a turn: the run ends, so the close below waits for nothing.
+            drop(never_run);
+            let (turned_id, idle_id) = (turned.zid().to_string(), idle.zid().to_string());
+            let at_first = seen();
+            assert!(
+                at_first.contains(&turned_id) && at_first.contains(&idle_id),
+                "CONTROL: both sessions are peers as their opens return: {at_first:?}"
+            );
+            std::thread::sleep(Duration::from_secs(3));
+            let later = seen();
+            assert!(
+                later.contains(&turned_id),
+                "the session its driver turns was lost: {later:?}"
+            );
+            assert!(
+                !later.contains(&idle_id),
+                "the session nobody turns was kept: {later:?}"
+            );
+            idle.close().wait().expect("closes");
+            close_and_end(&turned, &ended);
+        }
     }
 }

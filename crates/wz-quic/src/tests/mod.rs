@@ -8,6 +8,7 @@ mod other_ends;
 mod refusals;
 mod rfc9001;
 mod ring_crypto;
+mod table;
 
 use std::vec;
 use std::vec::Vec;

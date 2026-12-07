@@ -52,7 +52,7 @@ use wz_capi_pico::{
     z_undeclare_publisher, z_undeclare_subscriber, z_view_keyexpr_from_str, z_view_keyexpr_loan,
     z_view_keyexpr_t, zp_config_insert, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_OK,
 };
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// pico's `Z_PRIORITY_REAL_TIME`, the declared publisher's priority: the one
 /// value that is neither the default (5, Data) nor pico's control (0).

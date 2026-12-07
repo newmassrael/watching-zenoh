@@ -162,6 +162,19 @@
     },
     {
       "workflow": ".github/workflows/platform.yml",
+      "job": "capi-examples",
+      "step": "example, a session configured from one file (observed)",
+      "kind": "continue-on-error",
+      "why_soft": "a new example of the package's program set: a session whose mode, endpoints and zext layer come from one JSON5 file read by zext_config_apply_file, the file handed to the program as an argument; neither host's hosted run of it has been read yet",
+      "gate_when": "the step reads green on two consecutive main runs on the Linux and the Windows row; then it drops continue-on-error like the other example steps of the job",
+      "promote_after_green": 2,
+      "allowed_consecutive_red": 1,
+      "declared": "2026-12-07",
+      "expires": "2027-02-05",
+      "note": "added before any hosted run of it"
+    },
+    {
+      "workflow": ".github/workflows/platform.yml",
       "job": "pico-upstream-windows-single-thread",
       "step": null,
       "kind": "continue-on-error",
@@ -172,19 +185,6 @@
       "declared": "2026-12-03",
       "expires": "2027-02-01",
       "note": "added before any hosted run of it; the scenarios were never run on either host when it was declared"
-    },
-    {
-      "workflow": ".github/workflows/platform.yml",
-      "job": "package-windows-single-thread",
-      "step": null,
-      "kind": "continue-on-error",
-      "why_soft": "a new package: the release's single-threaded library, built and tested per width from its own zip, whose arm of zenoh-pico's headers has not been compiled with MSVC by a hosted run yet",
-      "gate_when": "both rows read green on two consecutive main runs; then the job loses continue-on-error like package-windows",
-      "promote_after_green": 2,
-      "allowed_consecutive_red": 1,
-      "declared": "2026-12-03",
-      "expires": "2027-02-01",
-      "note": "added before any hosted run of it; the release workflow's windows-packages rows of the same arm fail a release on a red"
     },
     {
       "workflow": ".github/workflows/platform.yml",

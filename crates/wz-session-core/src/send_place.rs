@@ -1138,6 +1138,13 @@ impl<L: BatchBytes, N: TxNumbers> SendPlace<L, N> {
         self.state.len
     }
 
+    /// Whether the place keeps a chain for `sender` (`KeptChain`): nothing else is written on
+    /// it until that sender comes back.
+    #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
+    pub fn keeps_chain_for(&self, sender: u64) -> bool {
+        self.state.kept.is_some_and(|kept| kept.sender == sender)
+    }
+
     /// Let go of what the batch holds, unsent, and of the lender's bytes with it: a transport
     /// that starts again.
     pub fn discard<W: PlaceWire + ?Sized>(&mut self, wire: &W)

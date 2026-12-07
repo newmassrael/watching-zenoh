@@ -103,34 +103,50 @@ table takes the growth as a type, as `MulticastDispatcher` does.
 In `wz-router-core`, beside `GossipCore`, with no I/O and no lock, as the core is.
 
 - Node rows, the first the session's own: zid, role, sequence number, the sequence number that
-  last set its links, the gateway bit, a count of locators and that many locator rows of
-  `LocatorText` (`MAX_LOCATOR_LEN` bytes each), and its links as a set of node rows (a bit a
-  row).
-- Face rows: the face's id, the node row of its far end, the south bit, and the far end's
-  numbers for the nodes it named, each beside the node row it stands for.
-- The dial under way to a node is a column of its node row (the face it was dialled as), in
-  place of the engine's list of zids.
+  last set its links, the gateway bit, its locators in locator rows of `LocatorText`
+  (`MAX_LOCATOR_LEN` bytes each), and its links as a list of node rows. A list, not a bit a
+  row: the list is what the entry's parts lend the encode (`LinkstateLinkParts`), and a link
+  points only at a row the table holds.
+- Face rows: the face's id, the zid of its far end, whether it is linked, the far end's role,
+  the south bit, and the far end's numbers, each beside the zid it stands for. A number keeps
+  the zid, not the node row: an entry stating its zid is taken only under the number it
+  registered, and a node row may be let go of between two lists.
+- The rows are a store's (`GossipStore`): the fixed store of step 2 holds arrays of the sizes of
+  4.4, and the growing store of step 5 holds the same rows in vectors. Each store gives the
+  scratch the encode borrows (the parts of a node's locators and links) from its own rows.
+- The dials under way are a list of the engine's gossip, each the zid dialled and the face it
+  was dialled as, as many as the face rows, since a dial is a face. Not a column of the node row:
+  a node is named to dial by zid and locators, its row possibly let go of in the same turn
+  (4.3), and the dial is of the node that was named.
 - The session's listeners are written into its own node's locator rows as each face comes up,
   from the links' listening endpoints, with no text of the heap between.
 
 ### 4.3 Lists are read where they lie and written where they leave
 
 - Read: the record's own view (`InPlaceRecord::oam`), and the generated walk of the list
-  (`LinkstateListView` and `LinkstateView` of `out/wz-codecs`), entry by entry, twice: the
-  first pass registers the far end's numbers, the second takes the entries, as
-  `convert_to_local_link_states` passes twice so that a link naming a later entry resolves.
-  Nothing is decoded into an owned list.
-- Written: from the rows through the generated parts (`LinkstateListParts`, `LinkstateParts`),
-  as a push is written from its parts into the sink of its frame
-  (`crates/wz-session-core/src/session_actions.rs`), by a send of an OAM whose body is an
-  encoder. No codec is written by hand.
+  (`LinkstateListView` and `LinkstateView` of `out/wz-codecs`), entry by entry, three times:
+  the first pass registers the far end's numbers, the second takes the entries, as
+  `convert_to_local_link_states` passes twice so that a link naming a later entry resolves, and
+  the third sets each node's links from the entry that last set it, so a link names a node an
+  entry after it introduced. Nothing is decoded into an owned list.
+- Written: from the rows through the generated parts (`LinkstateParts`, one entry at a time,
+  after the list's count as `wz_codecs::vle` writes it), as a push is written from its parts
+  into the sink of its frame (`crates/wz-session-core/src/session_actions.rs`), by a send of an
+  OAM whose body is an encoder. No codec is written by hand: an entry's bytes are the codec's,
+  and a list is its count and its entries, which is the list's own encode.
 - Owed: a list is decided under the session's lock and sent once it is let go of
   (`carry_gossip`). What is owed is kept as its encoded bytes, each with the face it is for, in
   a span of the session's arena reserved at the open, as the advanced caches' ring is
   (`cache_bytes` of `crates/wz-capi-coop/src/arena.rs`). The bytes are those the pin would have
-  sent at that moment, so nothing changes in what a peer reads or in which order.
-- Named to dial: a set of node rows. The dial reads the node's locator rows and dials the first
-  the session begins a dial to (`dial_named`), as now.
+  sent at that moment, so nothing changes in what a peer reads or in which order. The session's
+  turn reads the records owed so far past the lock while the table writes after them, one
+  reader at a time; once it is done, what was owed meanwhile moves to the span's start
+  (`begin_carry`, `end_carry` of `crates/wz-capi-coop/src/engine/gossip/held.rs`).
+- Named to dial: a record of the same owed span, the node's zid and the locators it had when
+  it was named, in the order the core names them. Not a node row: a later list of the same
+  turn may let the row go, and the dial is of the node that was named.
+  The dial reads those locators and dials the first the session begins a dial to
+  (`dial_named`), as now.
 
 ### 4.4 Bounds
 
@@ -160,6 +176,7 @@ nothing is cut short.
 | a locator longer than a locator row | skipped whole, the rest kept | locators refused | `MAX_LOCATOR_LEN`'s own rule: skipped, never cut short |
 | a number of the far end past the face's rows | the entry is dropped | entries refused | as an entry with an unresolvable number is |
 | a list longer than the owed span, or the span full | not sent | lists unsent | the core's rule already: a node that cannot be told rather than one that is lied to (`GossipCore::built`) |
+| a node named to dial, the span full | not dialled | dials unsent | the node is named again by the next list that changes it, and a dial cut short would be to nowhere |
 
 The counts are read as the answers to Scouts are (`ScoutAnswerCounts`,
 `CoopEngine::scout_answers`), one value of all of them for a session. A door of the C ABI for
@@ -167,12 +184,29 @@ them is not part of this change.
 
 ### 4.6 Multihop
 
-The same rows carry it: links are already a set of node rows, the nodes an update detaches are
-found by a walk of those sets from the session's row, and a destination a link names is
+The same rows carry it: links are already a list of node rows, the nodes an update detaches are
+found by a walk of those lists from the session's row, and a destination a link names is
 introduced as a row. A session whose document states multihop opens at every tip of main, as it
 does now: the engine moves to the table for both in one landing (section 6, steps 3 and 4), so
 no tip refuses the key and none runs one of the two on the graph of the heap beside the other
 on the rows.
+
+What multihop changes in the table is the graph's link-state ingest and flood, each read off
+`LinkstateNetwork`:
+
+- An entry is taken only when its sequence number is newer; it restates the role and the
+  gateway bit, and its links are taken with it, so a node they name that the table does not hold
+  is introduced then, with no role and sequence number 0, and counts among the nodes the list
+  made new. The nodes no chain of links reaches are let go of once the list is read.
+- A new face is told every node with its links; the faces already linked are told the new node
+  and the session's links, or only the session's links when the far end was already held.
+- What a list changed is passed on to every face but the far end's own entry: a new node whole,
+  an updated one by its links, and to the face the list came on only the new.
+- Every node's locators ride its entries.
+
+The nodes one entry introduces take rows in the order the entry lists its links; the graph
+takes them in the order of its hash map, so the two number them differently and agree on the
+nodes. The multihop half of the test of 4.7 reads each number as the node it stands for.
 
 ### 4.7 The growing form moves last
 
@@ -183,6 +217,21 @@ that drives both with the same events (faces up and down, lists read, in the ord
 existing meshes of `crates/wz-router-core/src/gossip.rs` and
 `crates/wz-capi-coop/src/engine/gossip.rs` use, and seeded ones) and compares what each
 answers, list bytes and nodes named. Step 5 ends the second body and is part of this change.
+
+Where the two bodies differ on purpose, the test does not drive them:
+
+- A node let go of forgets the sequence number that last set its links; the graph keeps it by
+  zid, so a node that comes back is held to a number of a node that left.
+- A number a list restates resolves, in that whole list, to what it last states; the graph
+  resolves an entry before the restatement to the earlier one.
+- A node a list changes twice is passed on and named to dial once for each of new and updated;
+  the graph lists it as often as it changed.
+- None of the three is driven by the test: a list the core writes names each node once, and a
+  node of the test never starts again, so its sequence number never goes back. Each needs a
+  list the core does not write or a node that restarts.
+
+The test compares each entry field by field, the links as a set: the graph writes a node's
+links in the order of its hash map, the table in the order of its rows.
 
 ## 5. Sizing
 
@@ -197,7 +246,12 @@ Estimates from the row shapes, about 17 KiB a session that gossips. The landing 
   values.
 
 The reservation is made only by a session that gossips (a peer or a router of a build with
-`gossip`, whose document does not turn it off). The three images the size lanes read
+`gossip`, whose document does not turn it off). The plan names it in three rows, `gossip nodes`,
+`gossip faces` and `gossip owed`; where the tables take their memory on use they are counted
+and taken as the open fills them. A build whose regions are laid out when it is compiled (the
+pico preset's) reserves the rows in each region whose shape may gossip (`PlanShape::gossiping`),
+and such a region admits a session that does not gossip as well; a region without them refuses
+one that does. The three images the size lanes read
 (`nostd`, `pdef`, `api`) are built without `gossip`, and every line of this change is behind
 that feature or one it turns on, so their target is no byte.
 
@@ -218,7 +272,7 @@ that feature or one it turns on, so their target is no byte.
    other holder of `GossipCore` while it stands (`docs/design/tokio-engine-exit.md`) and moves
    with it.
 
-Each step is a tip of its own, in that order.
+Each step is a tip of its own, in that order. Steps 1 to 4 are written; step 5 is open.
 
 ## 7. What this leaves
 
