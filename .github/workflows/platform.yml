@@ -898,7 +898,8 @@ jobs:
   capi-coop:
     name: C ABI cooperative engine (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
+    # The sum of its steps' bounds, since each step runs after a red one before it.
+    timeout-minutes: 210
     continue-on-error: true
     strategy:
       fail-fast: false
@@ -1118,6 +1119,38 @@ jobs:
             verdict "PASS (ran=$ran in $targets targets)"
           else
             verdict "FAIL (rc=$rc, ran=$ran in $targets targets, it ran: $merged)"
+            exit 1
+          fi
+
+      # zenoh-c's shared-memory arm (`zenoh-c-shared-memory`) on the cooperative engine, on Windows
+      # alone, beside the `capi` job's arm on the tokio engine: the library moves onto this engine,
+      # and its segments must map on Windows before it does (docs/design/tokio-engine-exit.md, 5.2
+      # and A7). The segment is the named file mapping `wz-shm-host` makes through `zenoh-shm`, as
+      # on the tokio engine; on Linux the row table runs the sessions' shared-memory tests
+      # (scripts/lib/nondefault_test_legs.toml). `peer`: its sessions listen. A pass needs the
+      # library's tests to have run and among them its shared-memory ones (`shm::` and the
+      # sessions' `shared_memory` tests), so a feature set that compiled them out is no pass.
+      - name: the zenoh-c library's shared memory on the cooperative engine (observed)
+        if: ${{ !cancelled() && env.WZ_HOST_SELECTED == 'true' && runner.os == 'Windows' }}
+        timeout-minutes: 30
+        continue-on-error: true
+        shell: bash
+        run: |
+          verdict() {
+            echo "capi-coop on ${RUNNER_OS}: zenoh-c's shared memory on the cooperative engine: $1"
+            echo "capi-coop on ${RUNNER_OS}: zenoh-c's shared memory on the cooperative engine: $1" >> "$GITHUB_STEP_SUMMARY"
+          }
+          log="$(mktemp)"
+          rc=0
+          (cd crates && cargo test -p wz-capi-c --no-default-features \
+            --features os-host,peer,zenoh-c-shared-memory --lib) > "$log" 2>&1 || rc=$?
+          cat "$log"
+          ran="$(sed -n 's/^test result: [a-zA-Z]*\. \([0-9][0-9]*\) passed.*/\1/p' "$log" | awk '{ s += $1 } END { print s + 0 }')"
+          shm_ran="$(grep -Ec '^test (shm::[^ ]*|[^ ]*shared_memory[^ ]*) \.\.\. ok$' "$log" || true)"
+          if [ "$rc" = 0 ] && [ "$ran" -gt 0 ] && [ "$shm_ran" -gt 0 ]; then
+            verdict "PASS (ran=$ran, shared memory ran=$shm_ran)"
+          else
+            verdict "FAIL (rc=$rc, ran=$ran, shared memory ran=$shm_ran)"
             exit 1
           fi
 
