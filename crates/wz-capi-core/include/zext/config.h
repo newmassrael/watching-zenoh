@@ -34,6 +34,13 @@ extern "C" {
  * open; a program that holds more names them here before it opens, e.g.
  * "MAX_SUBSCRIPTIONS=4,MAX_PUBLISHERS=2": NAME=count items separated by
  * commas, each NAME a session limit's id, a later item over an earlier one.
+ * PICO_MULTICAST_BATCH_BYTES is no table: it is the batch size a session
+ * states in a multicast group's Join, which every member of the group states
+ * alike. A session states 2048, zenoh-pico's CMake default (the build's value
+ * where that is less), so it joins a group of such programs; a zenohd's group
+ * and one of zenoh-pico built by its make state 8192, and a session joins one
+ * only where its config states "PICO_MULTICAST_BATCH_BYTES=8192" here, up to
+ * the build's value.
  * The build's value of each limit is its bound. An item that is not
  * NAME=count, a name that is no session limit, a count the build's domain
  * leaves out and a count past the bound answer ZEXT_ERR_CONFIG_INVALID_VALUE,

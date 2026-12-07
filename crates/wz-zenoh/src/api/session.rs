@@ -377,6 +377,141 @@ pub(crate) struct QuerierDeclaration<'a> {
     pub(crate) peer: TargetPeer,
 }
 
+/// Who reads a session once its open returns.
+#[cfg(feature = "program-driver")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TurnedBy {
+    /// The library: the tasks the cooperative engine's open starts, the tokio engine's faces.
+    Library,
+    /// A driver of the program's, which the open hands the session to as it returns.
+    Driver,
+}
+
+/// The driver's end of a session opened for a driver of the program's
+/// ([`OpenBuilder::for_driver`](crate::session::OpenBuilder::for_driver)): the session as a
+/// [`DrivenSession`](wz_capi_port::DrivenSession) armed for that driver, which makes the turns the
+/// library's own tasks would make (docs/design/tokio-engine-exit.md section 2.3). A clone is the
+/// same driver's end.
+///
+/// One thing turns the session, and it is this: while no turn is made nothing is read, no
+/// callback is called, no timeout is judged and no keep-alive is sent. A callback is called
+/// inside the turn that read what it is handed, so a wait that blocks inside one is refused by
+/// name. A close of the session waits for the run to end, which it does when a turn finds the
+/// session closed and the driver ends it, or when the last clone of this goes.
+#[cfg(feature = "program-driver")]
+#[derive(Clone)]
+pub struct SessionDriver(
+    #[cfg(wz_engine_coop)] Arc<coop_engine::Driver>,
+    #[cfg(not(wz_engine_coop))] std::convert::Infallible,
+);
+
+#[cfg(feature = "program-driver")]
+impl std::fmt::Debug for SessionDriver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionDriver").finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "program-driver")]
+impl SessionDriver {
+    /// The run the driver's turns name ([`DrivenSession::turn`](wz_capi_port::DrivenSession::turn)).
+    pub fn run(&self) -> wz_capi_port::DrivenRun {
+        #[cfg(wz_engine_coop)]
+        {
+            self.0.run()
+        }
+        // No open of a build that runs the tokio engine makes one.
+        #[cfg(not(wz_engine_coop))]
+        {
+            match self.0 {}
+        }
+    }
+
+    /// Turn the session on the tokio runtime that polls the future: its read's turns, each waiting
+    /// by the reactor's readiness on the handles the turn named, and its keep-alives' turns beside
+    /// them, until the session is closed (`wz_driver_tokio`). The run ends when the future
+    /// completes or is dropped.
+    #[cfg(unix)]
+    pub fn drive(self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        #[cfg(wz_engine_coop)]
+        {
+            let run = self.0.run();
+            let lease = wz_driver_tokio::lease_turns(self.clone());
+            let read = wz_driver_tokio::read_turns(self, run, coop_engine::READ_WAIT_MS);
+            async move {
+                let ((), ()) = tokio::join!(read, lease);
+            }
+        }
+        #[cfg(not(wz_engine_coop))]
+        {
+            async move { match self.0 {} }
+        }
+    }
+}
+
+#[cfg(feature = "program-driver")]
+impl wz_capi_port::DrivenSession for SessionDriver {
+    fn turn(
+        &self,
+        run: wz_capi_port::DrivenRun,
+        most_ms: u32,
+        waits: &mut Vec<wz_capi_port::DriveHandle>,
+    ) -> wz_capi_port::DrivenTurn {
+        #[cfg(wz_engine_coop)]
+        {
+            self.0.turn(run, most_ms, waits)
+        }
+        #[cfg(not(wz_engine_coop))]
+        {
+            let _ = (run, most_ms, waits);
+            match self.0 {}
+        }
+    }
+
+    fn lease_turn(&self) -> Option<u64> {
+        #[cfg(wz_engine_coop)]
+        {
+            self.0.lease_turn()
+        }
+        #[cfg(not(wz_engine_coop))]
+        {
+            match self.0 {}
+        }
+    }
+
+    fn end(&self, run: wz_capi_port::DrivenRun) {
+        #[cfg(wz_engine_coop)]
+        {
+            self.0.end(run);
+        }
+        #[cfg(not(wz_engine_coop))]
+        {
+            let _ = run;
+            match self.0 {}
+        }
+    }
+}
+
+/// The refusal of a session for a driver of the program's in a build that runs the tokio engine,
+/// whose faces are read by tasks of its own and which hands out no run.
+#[cfg(all(feature = "program-driver", feature = "engine-tokio"))]
+fn no_driver_on_the_tokio_engine() -> zenoh_result::Error {
+    zerror!(
+        "a session for a driver of the program's is the cooperative engine's, and this build \
+         runs the tokio engine, whose own tasks read its faces: build with `program-driver` \
+         and without `engine-tokio`"
+    )
+    .into()
+}
+
+#[cfg(all(feature = "program-driver", feature = "engine-tokio"))]
+impl Engine {
+    /// No session of this engine is opened for a driver (`no_driver_on_the_tokio_engine`).
+    fn hand_to_driver(&self) -> ZResult<SessionDriver> {
+        Err(no_driver_on_the_tokio_engine())
+    }
+}
+
 /// What a session is run by: the engine that holds its faces, its declarations and its clock.
 ///
 /// One engine is selected by a feature of the build (decision D5): the tokio engine, or the
@@ -669,10 +804,18 @@ impl Engine {
         #[cfg(feature = "shared-memory")] shm_clients: Option<
             Arc<zenoh_shm::api::client_storage::ShmClientStorage>,
         >,
+        #[cfg(feature = "program-driver")] turned_by: TurnedBy,
     ) -> ZResult<(Engine, ZenohId)> {
         use wz_capi_core::open_plan::{
             AbiChoices, IntoArguments, OpenPlan, StatedEndpoints, TokioEngine,
         };
+
+        // Refused before anything is opened: a session of this engine that nobody was to read
+        // would be one whose tasks read it all the same.
+        #[cfg(feature = "program-driver")]
+        if turned_by == TurnedBy::Driver {
+            return Err(no_driver_on_the_tokio_engine());
+        }
 
         let expanded = config.0.clone().expanded();
         let zid = expanded.id();
@@ -2076,14 +2219,25 @@ impl Engine {
         #[cfg(feature = "shared-memory")] shm_clients: Option<
             Arc<zenoh_shm::api::client_storage::ShmClientStorage>,
         >,
+        #[cfg(feature = "program-driver")] turned_by: TurnedBy,
     ) -> ZResult<(Engine, ZenohId)> {
         let (session, zid) = coop_engine::CoopSession::open(
             config,
             snapshot,
             #[cfg(feature = "shared-memory")]
             shm_clients,
+            #[cfg(feature = "program-driver")]
+            turned_by,
         )?;
         Ok((Engine::Coop(Box::new(session)), zid))
+    }
+
+    /// Hand the session to the driver its open was for (`coop_engine::CoopSession::hand_to_driver`).
+    #[cfg(feature = "program-driver")]
+    fn hand_to_driver(&self) -> ZResult<SessionDriver> {
+        self.coop()
+            .hand_to_driver()
+            .map(|driver| SessionDriver(Arc::new(driver)))
     }
 
     /// Which large payloads the session copies into its provider, as the open compiled it.
@@ -4103,13 +4257,15 @@ impl Session {
         self.0.clone()
     }
 
-    /// Open a session on the selected engine, from `config`.
+    /// Open a session on the selected engine, from `config`, read once its open returns by
+    /// what `turned_by` names.
     pub(crate) fn open(
         config: Config,
         #[cfg(feature = "unstable")] timestamp_callback: Option<GetTimestampCallback>,
         #[cfg(feature = "shared-memory")] shm_clients: Option<
             Arc<zenoh_shm::api::client_storage::ShmClientStorage>,
         >,
+        #[cfg(feature = "program-driver")] turned_by: TurnedBy,
     ) -> ZResult<Session> {
         let core = RuntimeCore::open(
             &config,
@@ -4117,6 +4273,8 @@ impl Session {
             timestamp_callback,
             #[cfg(feature = "shared-memory")]
             shm_clients,
+            #[cfg(feature = "program-driver")]
+            turned_by,
         )?;
         let session = Session::on(core, true)?;
         // The session owns the node it made, so it stands for the node: the node's own space first,
@@ -4124,6 +4282,29 @@ impl Session {
         session.start_node();
         session.start_own_admin();
         Ok(session)
+    }
+
+    /// Open a session for a driver of the program's, from `config`: the session and the driver's
+    /// end of it. The open makes the session as [`Self::open`] does and hands it over last, armed
+    /// for the driver where that open would start the library's tasks.
+    #[cfg(feature = "program-driver")]
+    pub(crate) fn open_for_driver(
+        config: Config,
+        #[cfg(feature = "unstable")] timestamp_callback: Option<GetTimestampCallback>,
+        #[cfg(feature = "shared-memory")] shm_clients: Option<
+            Arc<zenoh_shm::api::client_storage::ShmClientStorage>,
+        >,
+    ) -> ZResult<(Session, SessionDriver)> {
+        let session = Session::open(
+            config,
+            #[cfg(feature = "unstable")]
+            timestamp_callback,
+            #[cfg(feature = "shared-memory")]
+            shm_clients,
+            TurnedBy::Driver,
+        )?;
+        let driver = session.0.engine.hand_to_driver()?;
+        Ok((session, driver))
     }
 
     /// Start what a node runs for itself once it is open, on `self`, a session that stands for the
@@ -4264,6 +4445,7 @@ impl RuntimeCore {
         #[cfg(feature = "shared-memory")] shm_clients: Option<
             Arc<zenoh_shm::api::client_storage::ShmClientStorage>,
         >,
+        #[cfg(feature = "program-driver")] turned_by: TurnedBy,
     ) -> ZResult<RuntimeCore> {
         // The one place an open of this crate decides its policies; a refusal opens nothing.
         #[cfg(wz_engine)]
@@ -4274,6 +4456,8 @@ impl RuntimeCore {
             policies,
             #[cfg(feature = "shared-memory")]
             shm_clients.clone(),
+            #[cfg(feature = "program-driver")]
+            turned_by,
         )?;
         #[cfg(feature = "shared-memory")]
         let expanded = config.0.clone().expanded();
@@ -6042,6 +6226,27 @@ mod tests {
             "{error}"
         );
         drop(held);
+    }
+
+    /// A session for a driver of the program's is the cooperative engine's: an open for one in a
+    /// build that runs the tokio engine is refused by name. CONTROL: the same document opens on
+    /// this engine for the library. Turned red by an open on this engine that takes the
+    /// statement and hands back a session its own tasks read.
+    #[cfg(all(feature = "program-driver", not(wz_engine_coop)))]
+    #[test]
+    fn a_session_for_a_driver_is_refused_by_name_on_the_tokio_engine() {
+        let control = open(peer("d1"))
+            .wait()
+            .expect("CONTROL: the library's open");
+        control.close().wait().expect("closes");
+        let refused = match open(peer("d1")).for_driver().wait() {
+            Ok(_) => panic!("the tokio engine opened a session for a driver"),
+            Err(refused) => refused.to_string(),
+        };
+        assert!(
+            refused.contains("a session for a driver of the program's is the cooperative engine's"),
+            "{refused}"
+        );
     }
 
     /// Set on a child process of this test binary that the clock-bound test starts: the child

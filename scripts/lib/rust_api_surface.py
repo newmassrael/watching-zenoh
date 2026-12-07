@@ -208,13 +208,13 @@ MEMBERS: tuple[Member, ...] = (
     # bindings (`zenoh-ext/src/lib.rs` @ `pub use crate::serialization::VarInt;`). No crate of the
     # family turns it on; it is an arm, read with its hidden items as `zenoh-keyexpr`'s is, and
     # the wz crate misses none of it (`conformance/differential` turns it on for both). What the
-    # `unstable` arm misses is the group (`zenoh_ext::group`, 51 lines) and the entities upstream
-    # deprecates for the advanced ones (the publication cache, the querying and fetching
-    # subscribers and the extension traits that declare them, 62 lines), and no line besides
-    # (docs/design/zenoh-ext-on-the-session-engine.md, section 5).
+    # `unstable` arm still misses is the group (`zenoh_ext::group`, 51 lines) and no line besides
+    # (docs/design/zenoh-ext-on-the-session-engine.md, section 5). The number is what is left to
+    # carry, not where the crate rests: a line upstream's surface has is the preset's contract,
+    # the lines of the items upstream deprecates among them, which are carried.
     Member("zenoh-ext", "zenoh_ext", "zenoh-ext",
            (("default", ""), ("unstable", "unstable"), ("internal", "internal")),
-           {"default": 0, "unstable": 113, "internal": 0}, split_wz=True),
+           {"default": 0, "unstable": 51, "internal": 0}, split_wz=True),
 )
 
 
