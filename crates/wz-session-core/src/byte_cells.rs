@@ -39,6 +39,7 @@
 //! [`CellFlag`]: crate::byte_cells::CellFlag
 
 use core::cell::{Cell, UnsafeCell};
+use core::marker::PhantomData;
 use core::ptr::{addr_of, addr_of_mut, NonNull};
 use core::sync::atomic::Ordering;
 #[cfg(target_has_atomic = "8")]
@@ -86,7 +87,7 @@ impl CellFlag for AtomicBool {
     }
 }
 
-// A table's hold is a flag of one byte in its record (`CellHold`), whichever form it takes.
+// A table's hold is a flag of one byte in its record (`CellHold`).
 #[cfg(target_has_atomic = "8")]
 const _: () = assert!(
     core::mem::size_of::<AtomicBool>() == core::mem::size_of::<Cell<bool>>()
@@ -474,31 +475,36 @@ impl<F: CellFlag> Drop for CountedBuf<F> {
     }
 }
 
+/// The flag of a table's hold: atomic wherever the target has an atomic byte, whichever form the
+/// table names, so one body takes and gives back the cells of a table of either form; a cell where
+/// it has none, where no table is shared between threads. Uncontended, the atomic is one swap.
+#[cfg(target_has_atomic = "8")]
+type HoldFlag = AtomicBool;
+#[cfg(not(target_has_atomic = "8"))]
+type HoldFlag = Cell<bool>;
+
 /// The hold of a table's free list, the last word of its record ([`ClassRecord`]): its flag, taken
 /// for the few loads and stores of a take or a give-back and never across a call, so a holder on
 /// another thread waits only for those (the form of a link's transmit ring, `crate::tx_ring`).
 #[repr(C)]
 #[derive(Debug)]
-struct CellHold<F: CellFlag> {
-    flag: F,
+struct CellHold {
+    flag: HoldFlag,
     pad: [u8; 3],
 }
 
 /// What a table of byte cells keeps of its cells: its size, its count, its first free cell and the
 /// hold of its free list, sixteen bytes in front of the cells, as the class of a chunk table keeps
 /// its chunks ([`crate::chunks`]): a free cell links the next free one through its first bytes, so
-/// zeroed cells are every cell free in order.
-type CellRecord<F> = ClassRecord<CellHold<F>>;
+/// zeroed cells are every cell free in order. The same for every form of the table.
+type CellRecord = ClassRecord<CellHold>;
 
 const _: () = assert!(
-    core::mem::size_of::<CellRecord<Cell<bool>>>() == LentByteCells::RECORD_BYTES
-        && core::mem::align_of::<CellRecord<Cell<bool>>>() <= LentByteCells::RECORD_BYTES
+    core::mem::size_of::<CellRecord>() == LentByteCells::RECORD_BYTES
+        && core::mem::align_of::<CellRecord>() <= LentByteCells::RECORD_BYTES
 );
-#[cfg(target_has_atomic = "8")]
-const _: () =
-    assert!(core::mem::size_of::<CellRecord<AtomicBool>>() == LentByteCells::RECORD_BYTES);
 
-impl<F: CellFlag> CellHold<F> {
+impl CellHold {
     /// `f`, with the hold taken: a holder that finds it taken waits for the few steps it covers.
     fn with<R>(&self, f: impl FnOnce() -> R) -> R {
         while !self.flag.take() {
@@ -510,16 +516,26 @@ impl<F: CellFlag> CellHold<F> {
     }
 }
 
+/// A cell a table lent, as its claim holds it: the table's record, the cell's first byte, its
+/// length and its place among the table's cells. The same for every form of the table, so the
+/// claim and the give-back are one body each.
+#[derive(Debug)]
+struct LentCell {
+    record: NonNull<CellRecord>,
+    base: *mut u8,
+    len: u32,
+    at: u32,
+}
+
 /// A free cell of the table whose record is `record` and whose `count` cells of `size` bytes lie
-/// from `first`: its place among them and its first byte; `None`, taking nothing, when every one
-/// is lent. One body for each form of the hold, every table of the form taking its cells by it.
+/// from `first`, taken off its free list; `None`, taking nothing, when every one is lent.
 #[inline(never)]
-fn take_cell<F: CellFlag>(
-    record: NonNull<CellRecord<F>>,
+fn take_cell(
+    record: NonNull<CellRecord>,
     first: NonNull<u8>,
     size: u32,
     count: u32,
-) -> Option<(u32, NonNull<u8>)> {
+) -> Option<LentCell> {
     if count == 0 {
         return None;
     }
@@ -527,36 +543,69 @@ fn take_cell<F: CellFlag>(
     // SAFETY: a table of cells has a record that lives as long as the table and every claim of it,
     // and its free list is reached under its hold alone, taken here; the record of a table of no
     // cell is never written, and a table of cells has some.
-    unsafe {
+    let (place, base) = unsafe {
         (*at)
             .word
             .with(|| chunks::pop(first, size, count, &mut *addr_of_mut!((*at).free)))
+    }?;
+    Some(LentCell {
+        record,
+        base: base.as_ptr(),
+        len: size,
+        at: place,
+    })
+}
+
+/// A free cell of the lent table whose record is `record`, its cells after it.
+#[inline(never)]
+fn claim_lent(record: NonNull<CellRecord>) -> Option<LentCell> {
+    let (size, count) = shape_of(record);
+    take_cell(record, first_of(record), size, count)
+}
+
+/// Give back the cell `cell` names, to the table it was lent by.
+///
+/// # Safety
+/// The cell is lent, and its holder gives it up here.
+#[inline(never)]
+unsafe fn give_lent(cell: &LentCell) {
+    let record = cell.record.as_ptr();
+    // SAFETY: as in `take_cell`, of a table with the cell; the free list is written under the hold
+    // alone, and the cell is given up (the caller's).
+    unsafe {
+        (*record).word.with(|| {
+            chunks::push(
+                NonNull::new_unchecked(cell.base),
+                cell.at,
+                &mut *addr_of_mut!((*record).free),
+            );
+        });
     }
 }
 
-/// Give back cell `at` of the table whose record is `record`, its first byte `cell`: `false`,
-/// changing nothing, where `lent` names the table's `(first, size, count)` and the cell is not
-/// lent. One body for each form of the hold.
+/// Give back cell `at` of the table whose record is `record` and whose `count` cells of `size`
+/// bytes lie from `first`, its first byte `cell`, where it is lent: `false`, changing nothing,
+/// where the cell is on the free list. Apart from [`give_lent`], which a claim's drop takes and
+/// which asks nothing: only a holder that kept a claim past its life names a cell by its place.
 ///
 /// # Safety
-/// `cell` is the table's cell `at`, and its holder gives it up here; without `lent`, it is lent.
+/// `cell` is the table's cell `at`, and its holder gives it up here.
 #[inline(never)]
-unsafe fn give_cell<F: CellFlag>(
-    record: NonNull<CellRecord<F>>,
+unsafe fn release_cell(
+    record: NonNull<CellRecord>,
+    first: NonNull<u8>,
+    size: u32,
+    count: u32,
     cell: NonNull<u8>,
     at: u32,
-    lent: Option<(NonNull<u8>, u32, u32)>,
 ) -> bool {
     let record = record.as_ptr();
-    // SAFETY: as in `take_cell`, of a table with the cell `at`; the free list is read and written
-    // under the hold alone, and the cell is given up (the caller's).
+    // SAFETY: as in `give_lent`; the free list is walked under the hold.
     unsafe {
         (*record).word.with(|| {
             let free = &mut *addr_of_mut!((*record).free);
-            if let Some((first, size, count)) = lent {
-                if chunks::walk(first, size, count, *free, at).1 {
-                    return false;
-                }
+            if chunks::walk(first, size, count, *free, at).1 {
+                return false;
             }
             chunks::push(cell, at, free);
             true
@@ -565,14 +614,9 @@ unsafe fn give_cell<F: CellFlag>(
 }
 
 /// How many cells of the table whose record is `record` are free, its `count` cells of `size`
-/// bytes lying from `first`: the walk of its free list, under its hold. One body for each form.
+/// bytes lying from `first`: the walk of its free list, under its hold.
 #[inline(never)]
-fn free_cells<F: CellFlag>(
-    record: NonNull<CellRecord<F>>,
-    first: NonNull<u8>,
-    size: u32,
-    count: u32,
-) -> u32 {
+fn free_cells(record: NonNull<CellRecord>, first: NonNull<u8>, size: u32, count: u32) -> u32 {
     if count == 0 {
         return 0;
     }
@@ -582,6 +626,28 @@ fn free_cells<F: CellFlag>(
         (*record)
             .word
             .with(|| chunks::walk(first, size, count, *addr_of!((*record).free), u32::MAX).0)
+    }
+}
+
+/// The size and count of the lent table whose record is `record`.
+const fn shape_of(record: NonNull<CellRecord>) -> (u32, u32) {
+    let record = record.as_ptr();
+    // SAFETY: the record lives as long as the table (`LentByteCells::over`, or the one of no cell),
+    // and its size and count are written only when it is laid.
+    unsafe { (*addr_of!((*record).size), *addr_of!((*record).count)) }
+}
+
+/// The first byte of the first cell of the lent table whose record is `record`.
+fn first_of(record: NonNull<CellRecord>) -> NonNull<u8> {
+    // SAFETY: the cells follow the record (`LentByteCells::over`); for a table of no cell the place
+    // is one past the record of no cell, never read.
+    unsafe {
+        NonNull::new_unchecked(
+            record
+                .as_ptr()
+                .cast::<u8>()
+                .wrapping_add(LentByteCells::RECORD_BYTES),
+        )
     }
 }
 
@@ -595,7 +661,7 @@ fn free_cells<F: CellFlag>(
 /// Its record names no size and no count, which the type does, so every byte of a table of free
 /// cells is zero and the table is placed in `.bss`.
 pub struct ByteCells<const SIZE: usize, const N: usize> {
-    record: UnsafeCell<CellRecord<Cell<bool>>>,
+    record: UnsafeCell<CellRecord>,
     cells: UnsafeCell<[[u8; SIZE]; N]>,
 }
 
@@ -619,7 +685,7 @@ impl<const SIZE: usize, const N: usize> ByteCells<SIZE, N> {
                 count: 0,
                 free: 0,
                 word: CellHold {
-                    flag: Cell::new(false),
+                    flag: HoldFlag::new(false),
                     pad: [0; 3],
                 },
             }),
@@ -637,7 +703,7 @@ impl<const SIZE: usize, const N: usize> ByteCells<SIZE, N> {
         N.wrapping_sub(free_cells(self.record(), self.first(), SIZE as u32, N as u32) as usize)
     }
 
-    fn record(&self) -> NonNull<CellRecord<Cell<bool>>> {
+    fn record(&self) -> NonNull<CellRecord> {
         // SAFETY: a field's place is not null.
         unsafe { NonNull::new_unchecked(self.record.get()) }
     }
@@ -663,13 +729,9 @@ pub trait ByteSource {
 
 impl<const SIZE: usize, const N: usize> ByteSource for ByteCells<SIZE, N> {
     fn claim(&'static self) -> Option<ByteBuf> {
-        let record = self.record();
-        let (at, base) = take_cell(record, self.first(), SIZE as u32, N as u32)?;
         Some(ByteBuf {
-            record,
-            base: base.as_ptr(),
-            len: SIZE as u32,
-            at,
+            cell: take_cell(self.record(), self.first(), SIZE as u32, N as u32)?,
+            form: PhantomData,
         })
     }
 }
@@ -687,7 +749,8 @@ impl<const SIZE: usize, const N: usize> ByteSource for ByteCells<SIZE, N> {
 /// may be given back on any thread, the hold keeping the free list one holder's at a time.
 #[derive(Debug)]
 pub struct LentByteCells<F: CellFlag = Cell<bool>> {
-    record: NonNull<CellRecord<F>>,
+    record: NonNull<CellRecord>,
+    form: PhantomData<F>,
 }
 
 impl<F: CellFlag> Clone for LentByteCells<F> {
@@ -783,43 +846,27 @@ impl<F: CellFlag> LentByteCells<F> {
     /// The record lives for as long as any copy of the table or any buffer it lends.
     pub(crate) const unsafe fn at_record(record: NonNull<u8>) -> Self {
         Self {
-            record: record.cast::<CellRecord<F>>(),
+            record: record.cast::<CellRecord>(),
+            form: PhantomData,
         }
     }
 
     /// The table's cells' size and count, as its record holds them.
     const fn shape(&self) -> (u32, u32) {
-        let record = self.record.as_ptr();
-        // SAFETY: the record lives as long as the table (`Self::over`, or the one of no cell), and
-        // its size and count are written only when it is laid.
-        unsafe { (*addr_of!((*record).size), *addr_of!((*record).count)) }
+        shape_of(self.record)
     }
 
     /// The first byte of the table's first cell, after its record.
     fn first(&self) -> NonNull<u8> {
-        // SAFETY: the cells follow the record (`Self::over`); for a table of no cell the place is
-        // one past the record of no cell, never read.
-        unsafe {
-            NonNull::new_unchecked(
-                self.record
-                    .as_ptr()
-                    .cast::<u8>()
-                    .wrapping_add(LentByteCells::RECORD_BYTES),
-            )
-        }
+        first_of(self.record)
     }
 
-    /// Lend a free buffer, or `None` when every one is out: the head of the free list, one step.
-    /// Out of line, one body for each form of the hold, as every claim of every table is.
-    #[inline(never)]
+    /// Lend a free buffer, or `None` when every one is out: the head of the free list, one step,
+    /// one body for every table of every form.
     pub fn claim(&self) -> Option<ByteBuf<F>> {
-        let (size, count) = self.shape();
-        let (at, base) = take_cell(self.record, self.first(), size, count)?;
         Some(ByteBuf {
-            record: self.record,
-            base: base.as_ptr(),
-            len: size,
-            at,
+            cell: claim_lent(self.record)?,
+            form: PhantomData,
         })
     }
 
@@ -870,7 +917,7 @@ impl<F: CellFlag> LentByteCells<F> {
         }
         // SAFETY: `base` is the table's cell `at`, given up by its holder (the caller's); a cell
         // not lent is found on the free list and refused.
-        unsafe { give_cell(self.record, base, at as u32, Some((first, size, count))) }
+        unsafe { release_cell(self.record, first, size, count, base, at as u32) }
     }
 }
 
@@ -1153,13 +1200,9 @@ impl Drop for OwnBuf {
 /// table of a cell's hold it is not `Send`: it belongs to the task that claimed it. Of a table of
 /// an atomic hold it may be given back on another thread.
 pub struct ByteBuf<F: CellFlag = Cell<bool>> {
-    /// The record of the table it was lent by, which the table's memory holds for longer than the
-    /// claim.
-    record: NonNull<CellRecord<F>>,
-    base: *mut u8,
-    len: u32,
-    /// Its cell's place among the table's cells.
-    at: u32,
+    /// The cell, of a table whose memory holds it for longer than the claim.
+    cell: LentCell,
+    form: PhantomData<F>,
 }
 
 // SAFETY: the bytes are reached only through this claim, which moves with them, and the cell is
@@ -1174,19 +1217,19 @@ impl<F: CellFlag> ByteBuf<F> {
     pub fn as_mut_slice(&mut self) -> &mut [u8] {
         // SAFETY: `base` and `len` are a cell of a table whose memory outlives the claim, lent to
         // this claim alone until it drops, and `&mut self` makes this the only borrow of them.
-        unsafe { core::slice::from_raw_parts_mut(self.base, self.len as usize) }
+        unsafe { core::slice::from_raw_parts_mut(self.cell.base, self.cell.len as usize) }
     }
 
     /// The buffer's bytes.
     pub fn as_slice(&self) -> &[u8] {
         // SAFETY: as `as_mut_slice`; `&self` lets the caller hold only shared borrows of them.
-        unsafe { core::slice::from_raw_parts(self.base, self.len as usize) }
+        unsafe { core::slice::from_raw_parts(self.cell.base, self.cell.len as usize) }
     }
 
     /// The buffer's first byte and its length, for a user that hands the memory on (a frame
     /// encoded in place). Valid for as long as the claim is.
     pub fn raw(&self) -> (*mut u8, usize) {
-        (self.base, self.len as usize)
+        (self.cell.base, self.cell.len as usize)
     }
 }
 
@@ -1197,21 +1240,11 @@ impl<F: CellFlag> AsMut<[u8]> for ByteBuf<F> {
 }
 
 impl<F: CellFlag> Drop for ByteBuf<F> {
-    // Out of line, one body for each form of the hold: a buffer is dropped at many sites, each of
-    // which would carry the call's arguments.
-    #[inline(never)]
     fn drop(&mut self) {
         // SAFETY: the cell is the claimed one, of a table whose memory outlives every claim (a
         // `'static` table, or a lent one by the contract of `LentByteCells::over`), lent to this
         // claim, which gives it up here.
-        unsafe {
-            give_cell(
-                self.record,
-                NonNull::new_unchecked(self.base),
-                self.at,
-                None,
-            );
-        }
+        unsafe { give_lent(&self.cell) }
     }
 }
 
@@ -1238,7 +1271,7 @@ enum Held {
 impl KeptBytes {
     /// The first `len` bytes of `buf`, at most the whole buffer.
     pub fn of(buf: ByteBuf, len: usize) -> Self {
-        let len = len.min(buf.len as usize);
+        let len = len.min(buf.cell.len as usize);
         Self {
             held: Held::Cell { buf, len },
         }
