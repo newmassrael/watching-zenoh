@@ -386,23 +386,26 @@ The matrix's own (`docs/pico-perf-matrix.md` section 5, decision D10 and D1): ea
 over P is the ratio of the medians of each arm's repetitions, with the bootstrap 95% interval of
 `scripts/lib/kit_compare.py`; **WIN** when the whole interval is below 1, **LOSS** when it is above,
 **TIE** otherwise. A disturbed repetition is none; a repetition wz lost fails the row; fewer than three
-of either arm give no verdict. Rows move only by what `perf_matrix.py --gate` prints for a run.
+of either arm give no verdict. Rows move only by what `perf_matrix.py --gate` prints for a run. W over
+the package before (arm B, section 6.4) is read by the same rule and printed, and is a row of no table.
 
 ### 6.3 Runs
 
 | run | what | repetitions | decides |
 |---|---|---|---|
 | B0 | the int DLL's full matrix (`-Mode all`, tcp, udp, multicast, both batchings, both workloads, 8, 64, 1024) | 5 an arm | the baseline, and the cells never read on an int DLL: multicast thr 64 and 1024, tcp rtt and thr |
-| B1 | the event wait's effect (a8229949c5 and f6aca7eedf, never measured): the package of the commit before 8d8e6b8f30 against the int DLL and P, interleaved rep by rep (as `win-p99.md`'s `mrun`), on tcp/off/rtt/8, tcp/off/thr/8, multicast/off/thr/8 and 1024 | 5 a package | whether the event model moved the pong's CPU and the group's |
+| B1 | the event wait's effect (a8229949c5 and f6aca7eedf, never measured): the package of the commit before 8d8e6b8f30 against the int DLL and P, interleaved rep by rep as arm B of the int DLL's run (section 6.4), on tcp/off/rtt/8, tcp/off/thr/8, multicast/off/thr/8 and 1024 | 6 an arm | whether the event model moved the pong's CPU and the group's |
 | M1 | the counts (W0a): one cell an arm, a few seconds, traced, on tcp/off/rtt/8, tcp/off/thr/8, multicast/off/thr/8, multicast/off/thr/1024, multicast/off/rtt/8, udp/off/rtt/8 | 1 | the entries a message of section 2.3, line by line; the trace slows the cell: it counts, it does not time |
 | M2 | where the time goes: a CPU profile with stacks and the context switches with the readying thread (`wpr -start CPU -start GeneralProfile`, or `xperf -on PROC_THREAD+LOADER+PROFILE+CSWITCH+DISPATCHER -stackwalk Profile+CSwitch+ReadyThread`), one cell each of tcp/off/rtt/8 (the pong) and multicast/off/thr/1024 (the publisher), the package's PDB for wz's frames | 1 | the pong's user time by function (the +26%), the read task's lock waits a message (`RawLock::lock_contended` under `WaitOnAddress`), who readied whom |
 | M3 | untraced counters beside B0 and each step's A/B: `typeperf` of `\Thread(perf_probe_*)\Context Switches/sec`, `\Process(perf_probe_*)\% Privileged Time` and `% User Time` at 1 s over the cell's window | as the run | context switches a message without a trace's slowing; the kernel and user split (the run's `cpu_sys_s_*`, `cpu_user_s_*` lines give the same from `GetProcessTimes`) |
-| S-n | each step that moves Windows (W1, W5, W6, W7, W8): its package against the package before it and P, interleaved rep by rep, on the cells its row names, then M1 on one of them | 5 a package | the step lands only when its rows fall and the Linux receive's Ir does not grow |
+| S-n | each step that moves Windows (W1, W5, W6, W7, W8): its package against the package before it and P, interleaved rep by rep as arm B of the step's run (section 6.4), on the cells its row names, then M1 on one of them | 6 an arm | the step lands only when its rows fall and the Linux receive's Ir does not grow |
 | F | the integration's full matrix after a set of steps lands | 5 an arm | the table's rows (the gate prints them) |
 
 Five repetitions, not the matrix's least of three: with three, a cell is WIN only where every
 repetition of wz beats every repetition of P (`pico-perf-matrix.md` section 4), and the tcp rows'
-two host modes of `win-p99.md` section 1 spanned whole intervals.
+two host modes of `win-p99.md` section 1 spanned whole intervals. A run of three arms (B1, S-n) takes
+six: each repetition starts one arm later than the one before, so six put each arm in each place twice
+and five leave the places uneven.
 
 ### 6.4 The commands
 
@@ -413,9 +416,28 @@ python3 scripts/host-bench/perf_matrix.py --gate <run>/perf.json --without-exter
 python3 scripts/host-bench/perf_matrix.py windows-counts <run>/counts.jsonl
 ```
 
-Until W0a lands, M1 is made by hand as `win-perf.md` section 7 makes it: `logman` with the
-`Microsoft-Windows-Winsock-AFD` provider, or `xperf -on PROC_THREAD+LOADER+SYSCALL` around one
-`-Mode run` cell, the events counted by process and divided by the cell's lines.
+The first line is B0 and F, the second M1 (`-Mode count`, W0a, from an elevated shell), a cell a call;
+the gate and `windows-counts` read what each left.
+
+B1 and S-n read a package against the one before it in one run: the plan is made with the package
+before and its udp build after the plan's name, and the runner is given the two as `-BasePackage` and
+`-BaseUdpPackage`, which it measures as arm B with arm P and arm W in every repetition
+(`docs/pico-perf-matrix.md` section 6, the package before). `<step-args>` is `<run-args>` with that
+plan and `-BasePackage <dir>\<zip before> -BaseUdpPackage <dir>\<udp zip before>`.
+
+```sh
+python3 scripts/host-bench/perf_matrix.py windows-plan <zip> <udp zip> <out>/plan.json <zip before> <udp zip before>
+ssh pc3-win "powershell -NoProfile -ExecutionPolicy Bypass -File <dir>\perf_matrix.ps1 -Mode all -PicoSource <dir>\zenoh-pico.zip <step-args> -Reps 6 -Transports tcp -Batching off -Workloads rtt -Sizes 8 > <dir>\s.log 2>&1"
+python3 scripts/host-bench/perf_matrix.py --gate <run>/perf.json --without-external
+```
+
+The gate judges the run's W over P rows against the table as it does any run, and prints each row of W
+over B with its interval and verdict under a line that counts them. No table holds those rows and the
+exit status is not theirs: a step's rows fall when its W over B lines read WIN on the cells its row
+names. `windows-plan` refuses a package before that is not arm W's build of another commit (its target,
+standard library, preset, features, engine or statement digest differ), since the two arms would then
+differ by more than the step. The same package given as its own package before is the control, whose
+lines read the host's spread; it is run once before a set of steps is read.
 
 ### 6.5 What each cell's line reads
 
@@ -436,7 +458,8 @@ under the 64-bit system's 32-bit layer. B0 x86 with 5 repetitions an arm against
 `deploy/pico_perf_ceiling_windows_x86.json`; M1 x86 once on tcp/off/rtt/8 and multicast/off/thr/8,
 which with the same cell on x64 gives the price of an entry on each width (the time a message over
 the entries a message, both arms). The steps are not designed apart for x86: the key of a completion
-is the row's place, a 32-bit word on x86, and the generation lies in the `OVERLAPPED`.
+is the row's place, a 32-bit word on x86, and the generation lies in the `OVERLAPPED`. A step's run
+takes the x86 package before as arm B the same way, and `windows-plan` refuses one of the other width.
 
 ## 7. What this note does not claim
 
