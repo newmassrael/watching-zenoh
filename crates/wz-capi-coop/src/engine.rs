@@ -6225,6 +6225,18 @@ struct RowMade<'k> {
     entity: EntityId,
 }
 
+/// The key an entity is named by, as its declaration's key step named it (`Core::name_key`):
+/// on the wire and in its retraction, the declaration of its own key the step made or found
+/// (`None` for a key the caller declared), the id a write filter's entity took after it (`0`
+/// where none was taken), and whether the step declared the key anew.
+struct Named<'k> {
+    wire: LinkKey<'k>,
+    retraction: Retraction,
+    own: Option<wz_capi_port::OwnDeclaration<'k>>,
+    entity: EntityId,
+    made: bool,
+}
+
 /// A refusal of a declaration made through the port's forms that declare no key
 /// ([`SessionApi::declare_entity_on_wire`], [`SessionApi::declare_write_filter`]): every refusal
 /// is the entity's there.
@@ -10884,7 +10896,100 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// The key the entity a request declares is named by, under the take that declares it: the
+    /// caller's naming as given, or the request's own key step. A set this session honours none
+    /// of refuses the step by name, and a closed key gate the entity, both with nothing declared;
+    /// then the step's declaration is made or found, and a write filter's entity (`takes_id`)
+    /// takes its id after it, a refusal there giving back the hold the step took.
+    // Out of line: the one body of every request's key step, apart from the body that makes the
+    // entity's row.
+    #[inline(never)]
+    fn name_key<'k>(
+        &mut self,
+        keyexpr: &'k str,
+        naming: Naming<'k>,
+        retract: RetractAs,
+        links: LinkRestriction,
+        takes_id: bool,
+        legs: &mut Legs<'_, C, L, Abi>,
+    ) -> Result<Named<'k>, DeclareRefusal> {
+        let (step, announced_on, retracts, gate) = match naming {
+            Naming::Given { wire, retraction } => {
+                return Ok(Named {
+                    wire,
+                    retraction: retract.of(retraction),
+                    own: None,
+                    entity: 0,
+                    made: false,
+                });
+            }
+            Naming::Own {
+                step,
+                announced_on,
+                retracts,
+                gate,
+            } => (step, announced_on, retracts, gate),
+        };
+        // A set this session honours none of refuses the declaration by name, with nothing
+        // declared: a build without `link-sets`, a session with its `entity-link-restriction` off.
+        #[cfg(feature = "link-sets")]
+        let honours = self.engine.policy.entity_link_restriction();
+        #[cfg(not(feature = "link-sets"))]
+        let honours = false;
+        if links.is_restricted() && !honours {
+            let why = Declined::NotHonoured(wz_capi_port::StatementNotHonoured::Links);
+            return Err(if step.named.is_none() {
+                DeclareRefusal::Key(why)
+            } else {
+                DeclareRefusal::Entity(why)
+            });
+        }
+        // Only a build with the closed key set compiled in has a gate that may refuse: elsewhere
+        // the branch is compiled to nothing.
+        if let (true, Some(kind)) = (CLOSED_BUILT, gate) {
+            tables_mut(&mut self.session.app)
+                .admit_declared(keyexpr, kind)
+                .map_err(|why| DeclareRefusal::Entity(Declined::from(why)))?;
+        }
+        let mut made = false;
+        let own = step
+            .resolve(|prefix| -> Result<KeyexprRef, Declined> {
+                let declared = self.declare_own_key(prefix, links, legs)?;
+                made = declared.new;
+                Ok(KeyexprRef {
+                    id: declared.id,
+                    row: Some(declared.handle),
+                })
+            })
+            .map_err(DeclareRefusal::Key)?;
+        // zenoh-pico takes a writer's id once its key is declared and before its filter is made,
+        // whose Interest takes the next (`vendor/zenoh-pico/src/net/primitives.c` @
+        // `publisher->_id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).
+        let mut entity = 0;
+        if takes_id {
+            match self.session.take_entity_id() {
+                Some(id) => entity = id,
+                None => {
+                    self.give_back_own(&own, legs);
+                    return Err(DeclareRefusal::Id);
+                }
+            }
+        }
+        let wire = own.owning_in(announced_on.unwrap_or_else(|| own.wire()));
+        let named = retracts.then(|| own.retraction());
+        Ok(Named {
+            wire: LinkKey::Made(wire),
+            retraction: retract.of(named),
+            own: Some(own),
+            entity,
+            made,
+        })
+    }
+
     /// Whether some peer of the session is a router, as its face's facts name it.
+    // Out of line: the session's answer and a write filter's rule under a declaration's take share
+    // this one body.
+    #[inline(never)]
     fn has_router_peer(&self) -> bool {
         self.session
             .faces
@@ -17964,63 +18069,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // The key's naming, the request's key step made first. What refuses it, the key's
             // declaration or the session's gate, refuses before the order is taken, so what the
             // program handed goes back after the lock.
-            let mut entity = 0;
-            let (wire, retraction, own) = match naming {
-                Naming::Given { wire, retraction } => (wire, retract.of(retraction), None),
-                Naming::Own {
-                    step,
-                    announced_on,
-                    retracts,
-                    gate,
-                } => {
-                    // A set this session honours none of refuses the declaration by name, with
-                    // nothing declared: a build without `link-sets`, a session with its
-                    // `entity-link-restriction` off.
-                    #[cfg(feature = "link-sets")]
-                    let honours = core.engine.policy.entity_link_restriction();
-                    #[cfg(not(feature = "link-sets"))]
-                    let honours = false;
-                    if links.is_restricted() && !honours {
-                        let why = Declined::NotHonoured(wz_capi_port::StatementNotHonoured::Links);
-                        return Err(if step.named.is_none() {
-                            DeclareRefusal::Key(why)
-                        } else {
-                            DeclareRefusal::Entity(why)
-                        });
-                    }
-                    if let Some(kind) = gate {
-                        tables_mut(&mut core.session.app)
-                            .admit_declared(keyexpr, kind)
-                            .map_err(|why| DeclareRefusal::Entity(Declined::from(why)))?;
-                    }
-                    let own = step
-                        .resolve(|prefix| -> Result<KeyexprRef, Declined> {
-                            let declared = core.declare_own_key(prefix, links, legs)?;
-                            key_made = declared.new;
-                            Ok(KeyexprRef {
-                                id: declared.id,
-                                row: Some(declared.handle),
-                            })
-                        })
-                        .map_err(DeclareRefusal::Key)?;
-                    // zenoh-pico takes a writer's id once its key is declared and before its
-                    // filter is made, whose Interest takes the next
-                    // (`vendor/zenoh-pico/src/net/primitives.c` @
-                    // `publisher->_id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).
-                    if let Some(RowOrder::WriteFilter { .. }) = unmade {
-                        match core.session.take_entity_id() {
-                            Some(id) => entity = id,
-                            None => {
-                                core.give_back_own(&own, legs);
-                                return Err(DeclareRefusal::Id);
-                            }
-                        }
-                    }
-                    let wire = own.owning_in(announced_on.unwrap_or_else(|| own.wire()));
-                    let named = retracts.then(|| own.retraction());
-                    (LinkKey::Made(wire), retract.of(named), Some(own))
-                }
-            };
+            let Named {
+                wire,
+                retraction,
+                own,
+                entity,
+                made: key_new,
+            } = core.name_key(
+                keyexpr,
+                naming,
+                retract,
+                links,
+                matches!(unmade, Some(RowOrder::WriteFilter { .. })),
+                legs,
+            )?;
+            key_made = key_new;
             // Taken once: the declaration runs once.
             let Some(order) = unmade.take() else {
                 return Err(DeclareRefusal::Entity(Declined::NoEntityId));
