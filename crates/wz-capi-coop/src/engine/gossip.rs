@@ -1,28 +1,72 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A peer's gossip on the cooperative engine (`gossip`): `wz-router-core`'s sans-I/O
-//! [`GossipCore`], one for each session, held with the session's state under its one lock.
+//! A peer's gossip on the cooperative engine (`gossip`), one for each session, held with the
+//! session's state under its one lock: where what the peers add is held to the build's rows
+//! (`wz_gossip_rows`), `wz-router-core`'s table over rows the session's plan lent ([`held`]);
+//! where the build grows with its peers, its sans-I/O [`GossipCore`] over the graph of the heap.
 //!
 //! The rules (what a new face is told, what a received list changes and passes on, which nodes
-//! are worth dialling) are the core's, which the tokio engine runs too. What is this engine's is
-//! where the core is told and where its answers are carried out: a face is told up as its
-//! handshake completes (`Core::bring_up_with`), with the identity that handshake gave it, and
-//! down as its link is lost (`Core::lose_face_link`); an OAM a face reads is handed to the core
-//! as its records are dispatched. What the core answers is kept here and carried out by the
+//! are worth dialling) are `wz-router-core`'s, which the tokio engine runs too. What is this
+//! engine's is where the gossip is told and where its answers are carried out: a face is told up
+//! as its handshake completes (`Core::bring_up_with`), with the identity that handshake gave it,
+//! and down as its link is lost (`Core::lose_face_link`); an OAM a face reads is handed to the
+//! gossip as its records are dispatched. What the gossip answered is kept and carried out by the
 //! session's own turn once its lock is let go of (`CoopEngine::session_turn`): each list sent on
 //! its face as a reliable OAM, each node it names dialled as a face of its own beside the dial
 //! role's, as `CoopEngine::attach_face` dials one.
 
 use super::*;
-use wz_router_core::gossip::{
-    Effects, FaceIdentity, GossipCore, GossipDial, GossipPolicy, Outbound,
-};
+#[cfg(not(wz_gossip_rows))]
+use alloc::string::ToString;
+#[cfg(wz_gossip_rows)]
+use wz_router_core::gossip::rows::FaceSeen;
+#[cfg(any(feature = "router", not(wz_gossip_rows)))]
+use wz_router_core::gossip::GossipDial;
+#[cfg(not(wz_gossip_rows))]
+use wz_router_core::gossip::{Effects, FaceIdentity, GossipCore, GossipPolicy, Outbound};
 use wz_session_core::driver_loop::InPlaceRecord;
+use wz_session_core::extbound::Bound;
 use wz_session_core::locator_directory::LocatorText;
 
-/// The gossip of one session: its core, what the core answered that is not carried out yet, and
-/// the nodes a dial of the session's gossip is under way to.
+// The gossip held in the rows the session's plan lent, where what the peers add is held to the
+// build's rows.
+#[cfg(wz_gossip_rows)]
+pub(crate) mod held;
+#[cfg(wz_gossip_rows)]
+pub(super) use held::SessionGossip;
+
+/// What the handshake of a face said of its far end, as the session's gossip reads a face: its
+/// zid, its role in the 2-bit wire form and the region bound it announced, a value of its own
+/// that takes nothing of the heap.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct GossipFace {
+    zid: Option<SessionZid>,
+    whatami_wire: Option<u8>,
+    remote_bound: Option<Bound>,
+}
+
+impl GossipFace {
+    /// The face as the gossip's table reads it, the zid borrowed.
+    #[cfg(wz_gossip_rows)]
+    pub(super) fn seen(&self) -> FaceSeen<'_> {
+        FaceSeen {
+            zid: self.zid.as_ref().map(SessionZid::as_slice),
+            whatami_wire: self.whatami_wire,
+            remote_bound: self.remote_bound,
+        }
+    }
+
+    /// The zid of the far end, where the handshake gave one.
+    pub(super) fn zid(&self) -> Option<&SessionZid> {
+        self.zid.as_ref()
+    }
+}
+
+/// The gossip of one session where the build grows with its peers: its core, what the core
+/// answered that is not carried out yet, and the nodes a dial of the session's gossip is under way
+/// to.
+#[cfg(not(wz_gossip_rows))]
 pub(super) struct SessionGossip {
     core: GossipCore,
     /// The lists to send, each on its face, in the order the core answered them.
@@ -34,6 +78,7 @@ pub(super) struct SessionGossip {
     dialling: Vec<(Vec<u8>, FaceId)>,
 }
 
+#[cfg(not(wz_gossip_rows))]
 impl SessionGossip {
     /// The gossip of a session with zid `zid` and role `whatami` under `policy`, as the ABI
     /// resolved it from its configuration: `None` for a session that does not gossip (no
@@ -55,19 +100,25 @@ impl SessionGossip {
     /// The face `face` came up to the node `who` names, this session reachable at
     /// `locators`, its listeners as bound: whether the core answered anything to carry out.
     /// The locators are set at each face, so a port bound after the open rides the next list.
-    pub(super) fn face_up(
+    pub(super) fn face_up<D: core::fmt::Display>(
         &mut self,
         face: FaceId,
-        who: &FaceIdentity,
-        locators: Vec<String>,
+        who: &GossipFace,
+        locators: impl IntoIterator<Item = D>,
     ) -> bool {
-        self.core.set_self_locators(locators);
+        self.core
+            .set_self_locators(locators.into_iter().map(|at| at.to_string()).collect());
         // The node the face reached is held now: a dial still under way to it is not waited on.
-        if let Some(zid) = who.zid.as_deref() {
+        if let Some(zid) = who.zid() {
             self.dialling
-                .retain(|(dialled, _)| dialled.as_slice() != zid);
+                .retain(|(dialled, _)| dialled.as_slice() != zid.as_slice());
         }
-        let effects = self.core.face_up(face, who);
+        let identity = FaceIdentity {
+            zid: who.zid().map(|zid| zid.as_slice().to_vec()),
+            whatami_wire: who.whatami_wire,
+            remote_bound: who.remote_bound,
+        };
+        let effects = self.core.face_up(face, &identity);
         self.keep(effects)
     }
 
@@ -77,10 +128,18 @@ impl SessionGossip {
         self.dialling.retain(|(_, dialled)| *dialled != face);
     }
 
+    /// `record`, a record the face `face` read, handed to the core in its owned form: whether
+    /// the core answered anything to carry out.
+    pub(super) fn heard(&mut self, face: FaceId, record: &InPlaceRecord<'_, '_>) -> bool {
+        record
+            .to_message()
+            .is_some_and(|message| self.heard_message(face, &message))
+    }
+
     /// `message` arrived on the face `face`: whether the core answered anything to carry out. A
     /// message that is not a topology list, and one from a face the core holds no link for, is
     /// none of gossip's.
-    pub(super) fn heard(&mut self, face: FaceId, message: &NetworkMessage) -> bool {
+    fn heard_message(&mut self, face: FaceId, message: &NetworkMessage) -> bool {
         let effects = self.core.inbound(face, message);
         self.keep(effects)
     }
@@ -110,8 +169,8 @@ impl SessionGossip {
     }
 
     /// A dial to the node `zid` was begun as the face `face`.
-    pub(super) fn dialled(&mut self, zid: Vec<u8>, face: FaceId) {
-        self.dialling.push((zid, face));
+    pub(super) fn dialled(&mut self, zid: &[u8], face: FaceId) {
+        self.dialling.push((zid.to_vec(), face));
     }
 
     /// The graph this session holds, as the text an admin space answers a `linkstate` query with.
@@ -130,12 +189,11 @@ impl SessionGossip {
 }
 
 impl UpFacts {
-    /// The identity the face's handshake gave it, as the gossip core reads a face: `None` for a
-    /// face the core does not take (a client's, `GossipCore::takes_face_of`), of which nothing is
-    /// built, so a client that comes up takes no memory of the heap for gossip.
-    pub(super) fn gossip_identity(&self) -> Option<FaceIdentity> {
-        GossipCore::takes_face_of(self.whatami).then(|| FaceIdentity {
-            zid: self.peer.map(|zid| zid.to_vec()),
+    /// What the face's handshake said of its far end, as the session's gossip reads a face:
+    /// `None` for a face the gossip does not take (a client's, `GossipCore::takes_face_of`).
+    pub(super) fn gossip_identity(&self) -> Option<GossipFace> {
+        wz_router_core::gossip::GossipCore::takes_face_of(self.whatami).then_some(GossipFace {
+            zid: self.peer,
             whatami_wire: self.whatami,
             remote_bound: self.remote_bound,
         })
@@ -143,19 +201,13 @@ impl UpFacts {
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> EngineHalf<L, C, Abi> {
-    /// The face `face` came up to the node `who` names: the session's gossip is told, and what
-    /// it answered owes the session's turn.
-    pub(super) fn gossip_face_up(&mut self, face: FaceId, who: &FaceIdentity) {
+    /// The face `face` came up to the node `who` names: the session's gossip is told, with the
+    /// locators the session's ports are bound to, and what it answered owes the session's turn.
+    pub(super) fn gossip_face_up(&mut self, face: FaceId, who: &GossipFace) {
         let Some(gossip) = self.gossip.as_mut() else {
             return;
         };
-        let locators = self
-            .transport
-            .links
-            .listening()
-            .map(|at| at.to_string())
-            .collect();
-        if gossip.face_up(face, who, locators) {
+        if gossip.face_up(face, who, self.transport.links.listening()) {
             self.ledger.owe();
         }
     }
@@ -167,16 +219,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Eng
         }
     }
 
-    /// `record`, an OAM the face `face` read, handed to the session's gossip in its owned form:
-    /// what the gossip answered owes the session's turn.
+    /// `record`, a record the face `face` read, handed to the session's gossip: what the gossip
+    /// answered owes the session's turn.
     pub(super) fn hear_gossip(&mut self, face: FaceId, record: &InPlaceRecord<'_, '_>) {
         let Some(gossip) = self.gossip.as_mut() else {
             return;
         };
-        let Some(message) = record.to_message() else {
-            return;
-        };
-        if gossip.heard(face, &message) {
+        if gossip.heard(face, record) {
             self.ledger.owe();
         }
     }
@@ -195,7 +244,78 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// each node it names that no face holds and no dial is under way to dialled at the first of
     /// its locators the session begins a dial to. A face that went down before its list was sent
     /// is sent nothing; a node whose every locator is refused (too long, or the session holds as
-    /// many faces as it admits) is not dialled, and is dialled when the core names it again.
+    /// many faces as it admits) is not dialled, and is dialled when the gossip names it again.
+    ///
+    /// The records owed so far are read where the gossip wrote them, which it writes past while
+    /// they are carried (`held::SessionGossip::begin_carry`); one carrier at a time, and what was
+    /// owed meanwhile owes the next turn.
+    #[cfg(wz_gossip_rows)]
+    pub(super) fn carry_gossip(&self) {
+        use wz_router_core::gossip::rows::OwedRecord;
+        let carried = {
+            let Some(mut live) = self.live() else {
+                return;
+            };
+            match live.0.engine.gossip.as_mut() {
+                Some(gossip) => gossip.begin_carry(),
+                None => return,
+            }
+        };
+        let Some(carried) = carried else {
+            return;
+        };
+        // SAFETY: the records are the carrier's alone until `end_carry` below, the gossip writing
+        // only past them, and lie in the session's state, which stands as long as the engine.
+        let records = unsafe { carried.records() };
+        let mut dials = false;
+        for record in records.clone() {
+            match record {
+                OwedRecord::List { face, list } => self.send_gossip_list(face, list),
+                OwedRecord::Dial(_) => dials = true,
+            }
+        }
+        if dials {
+            if let Some(mut live) = self.live() {
+                for record in records {
+                    if let OwedRecord::Dial(dial) = record {
+                        self.dial_gossip_node(&mut live.0, dial.zid(), dial.locators());
+                    }
+                }
+            }
+        }
+        let Some(mut live) = self.live() else {
+            return;
+        };
+        let core = &mut live.0;
+        if core
+            .engine
+            .gossip
+            .as_mut()
+            .is_some_and(SessionGossip::end_carry)
+        {
+            core.engine.ledger.owe();
+        }
+    }
+
+    /// Send `list`, the bytes of a link-state list, on the face `face` as the reliable OAM that
+    /// carries it, written into the frame from the list's bytes (`send_linkstate_list`): nothing
+    /// to a face that is not up.
+    #[cfg(wz_gossip_rows)]
+    fn send_gossip_list(&self, face: FaceId, list: &[u8]) {
+        // The router speaks for the session on its faces (`EngineHalf::speaks_on_faces`), its own
+        // gossip among it: the session's lists are not sent.
+        #[cfg(feature = "router")]
+        if self.router().is_some() {
+            return;
+        }
+        let send =
+            |actions: &LinkActions<C, SinkOf<L>>| actions.send_linkstate_list(list, true).is_ok();
+        self.send_gossip_on(face, &send);
+    }
+
+    /// Carry out what the session's gossip core answered, with the session's lock let go of and no
+    /// face's slot held (`Self::session_turn`): see the form over rows.
+    #[cfg(not(wz_gossip_rows))]
     pub(super) fn carry_gossip(&self) {
         let (sends, dials) = {
             let Some(mut live) = self.live() else {
@@ -219,73 +339,92 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     .send_network_message(message.clone(), true, false)
                     .is_ok()
             };
-            let _ = self.planned_with(Some(&send), |core, legs| {
-                let up = core.session.faces.placed().find_map(|(at, place)| {
-                    place
-                        .face
-                        .up_wire(place.row)
-                        .filter(|_| place.row.id == face)
-                        .map(|wire| (at, wire))
-                });
-                if let Some((at, wire)) = up {
-                    let mut entry = None;
-                    let _ = legs.own(at, &wire, &mut entry);
-                }
-            });
+            self.send_gossip_on(face, &send);
         }
         if !dials.is_empty() {
             self.dial_gossip_named(dials);
         }
     }
 
+    /// Send what `send` writes on the face `face`, the one leg of a plan of its own: nothing to a
+    /// face that is not up.
+    fn send_gossip_on(&self, face: FaceId, send: &dyn SendTo<C, SinkOf<L>>) {
+        let _ = self.planned_with(Some(send), |core, legs| {
+            let up = core.session.faces.placed().find_map(|(at, place)| {
+                place
+                    .face
+                    .up_wire(place.row)
+                    .filter(|_| place.row.id == face)
+                    .map(|wire| (at, wire))
+            });
+            if let Some((at, wire)) = up {
+                let mut entry = None;
+                let _ = legs.own(at, &wire, &mut entry);
+            }
+        });
+    }
+
     /// Dial each node `dials` names that no face holds and no dial of the session's gossip is
     /// under way to, at the first of its locators the session begins a dial to, as a face of its
-    /// own beside the dial role's: what the session's gossip names, and on a node what its
+    /// own beside the dial role's: what the session's gossip core names, and on a node what its
     /// router's link-state names. Called with the session's lock let go of.
+    #[cfg(any(feature = "router", not(wz_gossip_rows)))]
     pub(super) fn dial_gossip_named(&self, dials: Vec<GossipDial>) {
         let Some(mut live) = self.live() else {
             return;
         };
-        let core = &mut live.0;
         for GossipDial { zid, locators } in dials {
-            let faces = &core.session.faces;
-            let held = faces.placed().any(|(_, place)| {
-                place
-                    .face
-                    .facts(place.row)
-                    .and_then(|facts| facts.peer.as_ref())
-                    .is_some_and(|peer| peer.as_slice() == zid.as_slice())
+            self.dial_gossip_node(&mut live.0, &zid, locators.iter().map(String::as_str));
+        }
+    }
+
+    /// Dial the node `zid` at the first of `locators` the session begins a dial to, unless a face
+    /// holds it or a dial of the session's gossip is under way to it, under the session's lock
+    /// `core`.
+    fn dial_gossip_node<'l>(
+        &self,
+        core: &mut Core<L, C, Abi>,
+        zid: &[u8],
+        locators: impl IntoIterator<Item = &'l str>,
+    ) {
+        let faces = &core.session.faces;
+        let held = faces.placed().any(|(_, place)| {
+            place
+                .face
+                .facts(place.row)
+                .and_then(|facts| facts.peer.as_ref())
+                .is_some_and(|peer| peer.as_slice() == zid)
+        });
+        let wanted = !held
+            && core.engine.gossip.as_mut().is_some_and(|gossip| {
+                gossip.wants_dial(zid, |id| {
+                    faces.placed().any(|(_, place)| place.row.id == id)
+                })
             });
-            let wanted = !held
-                && core.engine.gossip.as_mut().is_some_and(|gossip| {
-                    gossip.wants_dial(&zid, |id| {
-                        faces.placed().any(|(_, place)| place.row.id == id)
-                    })
-                });
-            if !wanted {
-                continue;
-            }
-            let begun = locators.iter().find_map(|locator| {
-                let named = LocatorText::try_from(locator.as_str()).ok()?;
-                self.dial_named(core, named).ok()
-            });
-            if let (Some(face), Some(gossip)) = (begun, core.engine.gossip.as_mut()) {
-                gossip.dialled(zid, face);
-            }
+        if !wanted {
+            return;
+        }
+        let begun = locators.into_iter().find_map(|locator| {
+            let named = LocatorText::try_from(locator).ok()?;
+            self.dial_named(core, named).ok()
+        });
+        if let (Some(face), Some(gossip)) = (begun, core.engine.gossip.as_mut()) {
+            gossip.dialled(zid, face);
         }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(wz_gossip_rows)))]
 mod tests {
-    use super::SessionGossip;
+    use super::{GossipFace, SessionGossip};
     use alloc::collections::BTreeMap;
     use alloc::string::String;
     use alloc::vec;
     use alloc::vec::Vec;
     use wz_codecs::whatami::WhatAmIMatcher;
-    use wz_router_core::gossip::{FaceIdentity, GossipDial, GossipPolicy, Outbound};
+    use wz_router_core::gossip::{GossipDial, GossipPolicy, Outbound};
     use wz_session_core::network_message::NetworkMessage;
+    use wz_session_core::session_zid::SessionZid;
     use wz_session_core::WhatAmI;
 
     const WIRE_PEER: u8 = 1;
@@ -294,9 +433,9 @@ mod tests {
         vec![n; 16]
     }
 
-    fn peer(n: u8) -> FaceIdentity {
-        FaceIdentity {
-            zid: Some(zid(n)),
+    fn peer(n: u8) -> GossipFace {
+        GossipFace {
+            zid: Some(SessionZid::new(&zid(n)).expect("a zid")),
             whatami_wire: Some(WIRE_PEER),
             remote_bound: None,
         }
@@ -367,7 +506,9 @@ mod tests {
                         let Some(&(to, face)) = self.wires.get(&(from, out.face)) else {
                             continue;
                         };
-                        let _ = self.nodes[to].1.heard(face, &Outbound::into_message(out));
+                        let _ = self.nodes[to]
+                            .1
+                            .heard_message(face, &Outbound::into_message(out));
                     }
                 }
             }
@@ -416,7 +557,7 @@ mod tests {
             !hub.owes(),
             "CONTROL: nothing is owed before a face comes up"
         );
-        let anonymous = FaceIdentity {
+        let anonymous = GossipFace {
             zid: None,
             whatami_wire: Some(WIRE_PEER),
             remote_bound: None,
@@ -497,16 +638,16 @@ mod tests {
             g.wants_dial(&zid(5), |_| true),
             "CONTROL: nothing under way"
         );
-        g.dialled(zid(5), 40);
+        g.dialled(&zid(5), 40);
         assert!(!g.wants_dial(&zid(5), |face| face == 40), "the dial stands");
         assert!(g.wants_dial(&zid(6), |face| face == 40), "another node");
         assert!(g.wants_dial(&zid(5), |_| false), "the dial's face is gone");
 
-        g.dialled(zid(5), 41);
+        g.dialled(&zid(5), 41);
         g.face_down(41);
         assert!(g.wants_dial(&zid(5), |_| true), "the dial's face went down");
 
-        g.dialled(zid(5), 42);
+        g.dialled(&zid(5), 42);
         let _ = g.face_up(43, &peer(5), locators(1));
         assert!(
             g.wants_dial(&zid(5), |_| true),

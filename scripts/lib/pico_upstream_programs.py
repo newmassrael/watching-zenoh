@@ -2125,10 +2125,8 @@ def host_library(profile: str, scratch: pathlib.Path) -> tuple[Library, list[str
     libdir = scratch / "lib-W"
     libdir.mkdir(parents=True)
     shutil.copy2(built, libdir / built.name)
-    include = pwp.pico_include(pwp.run(["cargo", "build", "-p", "zenoh-pico-sys",
-                                        "--message-format=json-render-diagnostics"], CRATES, env))
     arm = scratch / "include-W"
-    shutil.copytree(include, arm)
+    pwp.stage_pico_headers(pwp.PICO_TREE, arm)
     try:
         platform = wz_config.platform_of_triple(decl, target)
     except ValueError as err:

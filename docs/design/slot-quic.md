@@ -107,7 +107,7 @@ read in quinn-proto 0.11.19, the release the pinned zenoh locks:
 | loss recovery | RFC 9002 whole: packet and time thresholds, PTO with backoff, one RTT estimate | | ECN marking (counts in an ACK are read past) |
 | congestion | NewReno of RFC 9002 appendix B, no pacing; a turn sends a bounded burst | | Cubic, BBR |
 | flow control | MAX_DATA and MAX_STREAM_DATA both ways, raised as the link reads | the BLOCKED frames, read and ignored | |
-| connection ids | the listener's own, of one fixed length; a dialer's is empty | NEW_CONNECTION_ID stored to the stated limit of 2 and retired as told; a stateless reset recognised by its token | migration: the parameter that disables it is sent, PATH_CHALLENGE is echoed, a new path is never probed |
+| connection ids | the listener's own, of 8 bytes; a dialer's is empty | NEW_CONNECTION_ID stored to the stated limit of 2 and retired as told; a stateless reset recognised by its token | migration: the parameter that disables it is sent, PATH_CHALLENGE is echoed, a new path is never probed |
 | path MTU | 1200 bytes, fixed; the maximum UDP payload stated is 1200, so a peer sends nothing longer | | discovery |
 | keys | AES-128-GCM with AES header protection; key update followed and begun | | AES-256-GCM, ChaCha20-Poly1305 |
 | close | CONNECTION_CLOSE sent once and the row freed; a peer's close or the idle timeout is the link lost, with its cause | | a closing period that answers late packets |
@@ -201,7 +201,7 @@ from a stock listener.
 
 ## 3. The state machines, as charts
 
-The logic is SCE's: each machine is a chart under `sources/`, compiled, and hosted by a value
+The logic is SCE's: each machine is a chart under `sources/quic/`, compiled, and hosted by a value
 with no I/O, as the link life is (`sources/session/unicast_link.scxml`, hosted by
 `wz_session_core::link_life::UnicastLink`): the host is handed an input and the time, raises
 the one event that input comes to, and returns the duties the machine asked for. Rust written
@@ -219,7 +219,7 @@ by hand is the seam: the bytes of a table row, a call into the crypto library, a
 
 Beside the charts, the other kinds of `sources/` carry the data:
 
-- **Codecs** (`sources/codecs/`): the variable-length integer, the long and short headers, every
+- **Codecs** (`sources/quic/`): the variable-length integer, the long and short headers, every
   frame of RFC 9000 and the DATAGRAM frames, the transport parameters, and the TLS handshake
   header, messages and extensions. The same codecs are what a reader of a captured QUIC flow
   needs past packet protection, the step `crates/wz-tls-record/src/quic.rs` names as its
@@ -227,9 +227,10 @@ Beside the charts, the other kinds of `sources/` carry the data:
 - **Bounded collections**: the sent-packet rows, the acknowledged-range rows and the handshake
   rows are tables of a stated capacity (section 4).
 
-A shape the codec kind cannot say (a vector behind a variable-length count, a field whose
-length another field's bits give) is asked of the SCE lane when stage q0 meets it. It is not a
-reason to write that reader by hand.
+The variable-length integer is the codec kind's `quic-varint` width (SCE ADR 0198): every length
+of it is read, an encoding wider than its type is refused, a truncated one asks for more bytes,
+and one is written in its shortest form. Another shape the codec kind cannot say is asked of the
+SCE lane when a stage meets it. It is not a reason to write that reader by hand.
 
 Each chart is explored before its host is written, as the transport charts are
 (`sources/session/proposed/transport_properties.scxml`): no state without a way out, every
@@ -238,19 +239,22 @@ the duty that discards them.
 
 ## 4. The bytes, fixed for each connection
 
-Nothing here is measured. A row's bytes are reckoned from the fields listed; a stage that makes
-the structure asserts its size where it is compiled, and this table is corrected to what the
-build says in the commit that makes it.
+Nothing here is measured. The two rows the tables are made of are `wz_quic::table`'s, a sent row
+of 20 bytes and a range row of 8, each holding a packet number or a stream offset by its low 32
+bits against a base the connection moves forward, and their sizes are asserted where they are
+compiled. The rest is reckoned from the fields listed until stage q1, which replaces this table
+with `size_of` assertions of the structure it makes.
 
-Capacities, each a constant of the image:
+Capacities, each a constant of the image and a limit of `deploy/wz-config.toml`, which an
+image's Kconfig states (`WZ_LIMIT_<name>`) and `wz-quic` reads:
 
-| capacity | what it bounds | example |
-|---|---|---|
-| S, sent rows | ack-eliciting packets in flight; with 1200-byte packets the most the window can be | 16 |
-| G, range rows | gaps kept in what was received, for each of: packet numbers, stream 0, a CRYPTO stream | 4 |
-| T, the send ring | bytes of stream 0 written and not yet acknowledged | one batch and a packet |
-| R, the receive ring | bytes of stream 0 received and not yet read by the link; the window stated to the peer | two packets |
-| H, handshake rows | handshakes in flight at once in a stack | 1 for a dialer |
+| capacity | limit | what it bounds | default |
+|---|---|---|---|
+| S, sent rows | `QUIC_SENT_ROWS` | ack-eliciting packets in flight; with 1200-byte packets the most the window can be | 16 |
+| G, range rows | `QUIC_RANGE_ROWS` | gaps kept in what was received, for each of: packet numbers, stream 0, a CRYPTO stream | 4 |
+| T, the send ring | `QUIC_SEND_RING_BYTES` | bytes of stream 0 written and not yet acknowledged | 2,920, the slot `tcp/` link's send buffer (`TCP_SND_BUF`), one batch and a packet |
+| R, the receive ring | `QUIC_RECEIVE_RING_BYTES` | bytes of stream 0 received and not yet read by the link; the window stated to the peer | 3,072, the slot `tcp/` link's receive ring, more than two packets |
+| H, handshake rows | | handshakes in flight at once in a stack | 1 for a dialer |
 
 The rows of a connection once it is established:
 
@@ -306,8 +310,8 @@ Why two rings, and not the link's own buffers:
 
 ## 5. Where it goes in the tree
 
-- **The protocol**, a new crate with no `std`, no allocator and no I/O: the generated codecs
-  and charts, their hosts, the tables, and the handshake's messages. It asks for its
+- **The protocol**, `wz-quic`, with no `std`, no allocator and no I/O: the generated codecs
+  and charts, their hosts, the tables, and the handshake's messages, TLS 1.3 in its `tls13`. It asks for its
   cryptography through one trait (hash, HKDF, AEAD, the header block, key agreement, signing,
   chain and signature verification, random bytes).
 - **The cryptography**: `wz-tls-mbedtls` implements that trait over PSA behind a feature, with
@@ -355,21 +359,32 @@ until then the endpoint is refused by its key.
 Tests that hold a refusal run their control first: the same script with a stock dialer must
 pass before the refusal means anything about the subject.
 
-## 7. Decisions asked of the coordinator
+## 7. Decisions
 
-1. **The crate and its name**, and whether the handshake's messages live in it or beside the
-   cryptography.
-2. **Where the charts lie**: under `sources/session/` beside the link life, or a directory of
-   their own; and who reviews the TLS charts.
-3. **NewReno**, as written here, or a fixed window. NewReno is what RFC 9002 gives in full and
-   costs four words of state.
-4. **The capacities' defaults** (S, G, T, R), which decide the table of section 4 for an image.
+Decided by the coordinator on 2026-12-07:
 
-The listener's key share (section 2.4) is not asked here: q4's measurement decides it.
+1. **The crate** is `wz-quic`, one crate: the protocol, its tables and the handshake's messages,
+   with TLS 1.3 in a module of it (`tls13`) and no cipher. `wz-tls-mbedtls` fills its crypto
+   trait over PSA behind its `quic` feature. No TLS crate is split out ahead of a second user.
+2. **The charts** lie under `sources/quic/`, with the codec documents of section 3. The TLS
+   charts are reviewed by another session before they land.
+3. **NewReno**, as written here.
+4. **The capacities' defaults**: S = 16 and G = 4; T and R the send buffer and the receive ring
+   of the slot profile's `tcp/` link over lwIP (2,920 and 3,072 bytes). The four are limits of
+   `deploy/wz-config.toml` (section 4), stated by an image's Kconfig.
+5. **The connection ids** a connection issues are of one fixed length, 8 bytes.
+6. **The variable-length integer** is the codec kind's own width, `quic-varint` (SCE ADR 0198),
+   usable wherever its `vle` is: no reader of it is written by hand.
+7. **Stage q0 is split**: q0a, the crate, the crypto trait, the keys, packet protection and its
+   vectors, the PSA implementation and the table rows with their sizes and capacities; q0b, the
+   codec documents, the differential against quinn-proto's coder and the refusals at every offset,
+   once the SCE pin carries the width above.
+
+The listener's key share (section 2.4) is not decided here: q4's measurement decides it.
 
 ## 8. What this note does not know
 
-- No size of code or of state is measured: the table is arithmetic.
+- No size of code or of state is measured: the table is arithmetic but for its two rows.
 - That a quinn peer sends nothing above the 1200 bytes stated is read from its path discovery,
   which holds itself to the size its peer stated, and is a test of q2, not an observation.
 - That a rustls dialer's first hello holds no P-256 share is read from its order of groups; q4

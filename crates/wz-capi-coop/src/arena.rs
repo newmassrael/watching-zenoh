@@ -177,6 +177,8 @@ use wz_session_core::row_pool::MAX_POOL_ROWS;
 use wz_session_core::session_tables::TableRows;
 use wz_session_core::slot_observer::RequesterRows;
 
+#[cfg(wz_gossip_rows)]
+use crate::engine::gossip::held as gossip_rows;
 #[cfg(wz_face_spans)]
 use crate::engine::set_peer_bytes;
 use crate::engine::ChainSource;
@@ -280,6 +282,9 @@ pub enum ArenaPart {
     PeerRowDirectory,
     CacheRingFlag,
     CacheRing,
+    GossipNodes,
+    GossipFaces,
+    GossipOwed,
     LinkCellFlags,
     LinkCells,
     SessionHandleFlag,
@@ -343,6 +348,9 @@ impl ArenaPart {
             Self::PeerRowDirectory => ("peer row directory", ""),
             Self::CacheRingFlag => ("cache ring flag", "ADVANCED_CACHE_BYTES"),
             Self::CacheRing => ("cache ring", "ADVANCED_CACHE_BYTES"),
+            Self::GossipNodes => ("gossip nodes", "MAX_GOSSIP_NODES + 1"),
+            Self::GossipFaces => ("gossip faces", "MAX_FACES + 1"),
+            Self::GossipOwed => ("gossip owed", "MAX_GOSSIP_NODES + 1, MAX_GOSSIP_LOCATORS"),
             Self::LinkCellFlags => ("link cell flags", LINK_BASIS),
             Self::LinkCells => ("link cells", LINK_BASIS),
             Self::SessionHandleFlag => ("session handle flag", ""),
@@ -525,6 +533,7 @@ pub const ARENA_ROWS: usize = ENDPOINT_ROWS
     + ENTITY_PLACE_ROWS
     + ABI_VALUE_ROWS
     + CACHE_RING_ROWS
+    + GOSSIP_ROWS
     + RUNTIME_ROWS
     + ADMISSION_ROWS;
 
@@ -536,6 +545,10 @@ const ABI_VALUE_ROWS: usize = 2 * !cfg!(wz_on_use) as usize;
 /// (`advanced-cache`): none where the tables take their memory on use, whose ring takes its own
 /// bytes at the caches' first use.
 const CACHE_RING_ROWS: usize = 2 * cfg!(all(feature = "advanced-cache", not(wz_on_use))) as usize;
+/// The rows of a session's gossip where it is held in rows (`wz_gossip_rows`): its nodes, its
+/// faces and the span it owes in. None where the tables take their memory on use, whose gossip
+/// takes its rows of the allocator at the open.
+const GOSSIP_ROWS: usize = 3 * cfg!(all(wz_gossip_rows, not(wz_on_use))) as usize;
 /// The span the session's runtime is placed in (`ArenaPlan::holding_runtime`): none where the
 /// tables take their memory on use, which reserves no arena. The count the arena is kept by lies
 /// in the session's image, and so does the engine (`crate::image`).
@@ -711,9 +724,19 @@ fn admit_shape(laid: &PlanShape, shape: PlanShape) -> Result<(), ArenaRefused> {
     } else {
         shape.accept_pending
     };
+    // A region laid out for a session that may gossip holds its rows for one that does not.
+    #[cfg(wz_gossip_rows)]
+    if shape.gossips && !laid.gossips {
+        return Err(ArenaRefused::Limit {
+            limit: ArenaLimit::ShapeDiffersFromBuild,
+            why: UnlentRows::NoCeiling,
+        });
+    }
     let undialled = PlanShape {
         dials: laid.dials,
         accept_pending,
+        #[cfg(wz_gossip_rows)]
+        gossips: laid.gossips,
         ..shape
     };
     if undialled != *laid {
@@ -1723,6 +1746,10 @@ pub struct SessionRows {
     /// (`ADVANCED_CACHE_BYTES`), none for no ring.
     #[cfg(feature = "advanced-cache")]
     cache_bytes: usize,
+    /// The rows of the session's gossip (`wz_gossip_rows`), none for a session that does not
+    /// gossip.
+    #[cfg(wz_gossip_rows)]
+    gossip: GossipRowCounts,
     /// The replies the gets that consolidate hold to their Finals, a row each, shared by every get
     /// of the session (`MAX_PENDING_REPLIES`).
     #[cfg(feature = "query")]
@@ -1750,6 +1777,8 @@ impl SessionRows {
         key_bytes: 0,
         #[cfg(feature = "advanced-cache")]
         cache_bytes: 0,
+        #[cfg(wz_gossip_rows)]
+        gossip: GossipRowCounts::NONE,
         #[cfg(feature = "query")]
         held_replies: 0,
     };
@@ -1783,6 +1812,14 @@ impl SessionRows {
     #[cfg(feature = "advanced-cache")]
     pub fn cache_bytes(&self) -> usize {
         self.cache_bytes
+    }
+
+    /// The rows of the session's gossip, lent in the order the plan lays them out after the
+    /// ring of the caches, or, where the tables take their memory on use, taken of the allocator
+    /// at the open: none for a session that does not gossip.
+    #[cfg(wz_gossip_rows)]
+    pub fn gossip(&self) -> GossipRowCounts {
+        self.gossip
     }
 
     /// How many replies the gets that consolidate hold to their Finals at once, of every get of the
@@ -2460,6 +2497,35 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
                     1,
                     self.session.cache_bytes,
                 );
+            }
+        }
+        // The rows of the gossip of a session that may gossip, where it is held in rows: its
+        // nodes, a row for each face that is a link's (the dial role's and each one beside it),
+        // and the span it owes in.
+        #[cfg(wz_gossip_rows)]
+        if shape.gossips {
+            let faces = self.sized(
+                (shape.dial_role() as usize)
+                    .checked_add(faces_beside(shape.max_faces, shape.groups)),
+            );
+            self.session.gossip = GossipRowCounts {
+                nodes: gossip_rows::NODE_ROWS,
+                faces,
+                owed_bytes: gossip_rows::OWED_BYTES,
+            };
+            #[cfg(not(wz_on_use))]
+            {
+                self.put(
+                    ArenaPart::GossipNodes,
+                    gossip_rows::NODE_ROWS,
+                    core::mem::size_of::<gossip_rows::NodeRowOf>(),
+                );
+                self.put(
+                    ArenaPart::GossipFaces,
+                    faces,
+                    core::mem::size_of::<gossip_rows::FaceRowOf>(),
+                );
+                self.put(ArenaPart::GossipOwed, gossip_rows::OWED_BYTES, 1);
             }
         }
         self.settled()
@@ -3542,6 +3608,35 @@ const fn links_for(
     }
 }
 
+/// The rows a session's gossip is lent where it is held in rows (`wz_gossip_rows`): its node rows,
+/// its face rows and the bytes of the span it owes in. All zero for a session that does not
+/// gossip.
+#[cfg(wz_gossip_rows)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GossipRowCounts {
+    /// The node rows, the session's own among them.
+    pub nodes: usize,
+    /// The face rows.
+    pub faces: usize,
+    /// The bytes of the span it owes in.
+    pub owed_bytes: usize,
+}
+
+#[cfg(wz_gossip_rows)]
+impl GossipRowCounts {
+    /// The rows of a session that does not gossip.
+    pub const NONE: Self = Self {
+        nodes: 0,
+        faces: 0,
+        owed_bytes: 0,
+    };
+
+    /// Whether the session gossips.
+    pub const fn gossips(&self) -> bool {
+        self.nodes != 0
+    }
+}
+
 /// The numbers of a session's config its arena is laid out by ([`ArenaPlan::lay_out`]): read
 /// from the config at an open ([`Self::of`]), or stated as constants by a build that knows them
 /// ([`Self::dial_only`]), whose plan is then laid out when the build is compiled
@@ -3573,6 +3668,11 @@ pub struct PlanShape {
     /// dropped on (`held-faces`), which a place of the arena then holds.
     #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
     pub keeps_handed: bool,
+    /// Whether the session may gossip (a peer's or a router's whose config states a policy), whose
+    /// gossip then takes rows of the arena (`wz_gossip_rows`). A region laid out for a session
+    /// that may admits one that does not ([`Self::gossiping`]).
+    #[cfg(wz_gossip_rows)]
+    pub gossips: bool,
 }
 
 impl PlanShape {
@@ -3596,6 +3696,8 @@ impl PlanShape {
                 .unwrap_or(0),
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             keeps_handed: keeps_handed(crate::engine::resolve_policy(config).held_publish_drop()),
+            #[cfg(wz_gossip_rows)]
+            gossips: config.gossips(),
         }
     }
 
@@ -3623,7 +3725,23 @@ impl PlanShape {
             group_batch: 0,
             #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
             keeps_handed: keeps_handed(policy.held_publish_drop()),
+            #[cfg(wz_gossip_rows)]
+            gossips: false,
         }
+    }
+
+    /// This session, one that may gossip: what a build lays out a region by for a peer's session,
+    /// whose config may state a policy, where the gossip is held in rows of the arena
+    /// (`wz_gossip_rows`); elsewhere the gossip takes no row, and the shape is this one. A region of
+    /// it admits a session that does not gossip, whose rows stand unused.
+    pub const fn gossiping(self) -> Self {
+        #[cfg(wz_gossip_rows)]
+        return Self {
+            gossips: true,
+            ..self
+        };
+        #[cfg(not(wz_gossip_rows))]
+        self
     }
 
     /// This shape under a policy whose `held-publish-drop` is `value`, the one policy a session's
