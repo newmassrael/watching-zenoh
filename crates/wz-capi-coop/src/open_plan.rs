@@ -71,6 +71,10 @@ impl EngineBuild for CoopBuild {
         // profile say so (`GroupProfile::compression`), and the session wraps each of its batches
         // in the lz4 batch codec the unicast links use, the JOIN and the Close among them.
         multicast_compression: cfg!(feature = "transport-compression"),
+        // The host dials an ABI lays its links over are made of no kind's layer yet, so a
+        // document's per-kind socket buffers are keys this engine does not act on, reported among
+        // the plan's ignored ones (`OpenPlan::link_socket_buffers`).
+        link_socket_buffers: false,
     };
 }
 

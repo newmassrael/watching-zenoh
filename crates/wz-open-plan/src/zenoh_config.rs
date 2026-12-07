@@ -946,6 +946,24 @@ pub struct LinkSocketBuffers {
     pub tls_so_sndbuf: Option<u32>,
 }
 
+impl LinkSocketBuffers {
+    /// The tcp kind's pair, which lies under every `tcp/` endpoint's own.
+    pub fn tcp(&self) -> wz_session_core::locator_grammar::StreamBuffers {
+        wz_session_core::locator_grammar::StreamBuffers {
+            send: self.tcp_so_sndbuf,
+            receive: self.tcp_so_rcvbuf,
+        }
+    }
+
+    /// The tls kind's pair, which lies under every `tls/` endpoint's own.
+    pub fn tls(&self) -> wz_session_core::locator_grammar::StreamBuffers {
+        wz_session_core::locator_grammar::StreamBuffers {
+            send: self.tls_so_sndbuf,
+            receive: self.tls_so_rcvbuf,
+        }
+    }
+}
+
 /// Admin-space exposure of the emitted node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AdminspaceConfig {
