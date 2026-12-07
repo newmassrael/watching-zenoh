@@ -155,7 +155,10 @@ const CELLS: [&str; 10] = [
 /// anonymous mapping that follows its last one with no gap, its `.bss`; the heap is `[heap]` and
 /// every anonymous mapping a reserved tail (`---p`) follows with no gap, as the allocator lays out
 /// a thread's arena; a thread stack is an anonymous mapping a guard (`---p`) precedes with no
-/// gap; every other anonymous mapping is a block of its own (a session's arena among them).
+/// gap; every other anonymous mapping is a block of its own (a session's arena among them). The
+/// system merges anonymous mappings that touch and share their permissions, so a block laid
+/// beside a stack reads as one mapping of the stack's cell: the largest mappings printed beside
+/// the cells tell such a mapping by its size.
 fn cells(maps: &[Mapping]) -> Vec<&'static str> {
     let exe = std::fs::read_link("/proc/self/exe")
         .ok()
@@ -181,13 +184,15 @@ fn cells(maps: &[Mapping]) -> Vec<&'static str> {
                 None if before.is_some_and(|before| is_exe(before) && before.end == map.start) => {
                     "exe bss"
                 }
+                // An arena's tail is checked first: the arena laid after another's tail would read
+                // as a stack by its guard.
+                None if after.is_some_and(|after| reserved(after) && map.end == after.start) => {
+                    "heap"
+                }
                 None if before
                     .is_some_and(|before| reserved(before) && before.end == map.start) =>
                 {
                     "thread stacks"
-                }
-                None if after.is_some_and(|after| reserved(after) && map.end == after.start) => {
-                    "heap"
                 }
                 None => "anonymous blocks",
             }
