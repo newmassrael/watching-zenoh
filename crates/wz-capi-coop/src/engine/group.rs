@@ -1867,8 +1867,8 @@ impl<
     }
 
     /// Whether no join of the group was joined yet and the stack refused this one, a refusal the
-    /// session has not judged yet: refused after the call that asked for it returned, its session
-    /// not built yet, or refused at once when asked for a join again (`Self::refused_again`).
+    /// session has not judged yet: refused after the call that asked for it returned, before its
+    /// session was built, or refused at once when asked for a join again (`Self::refused_again`).
     pub(super) fn first_join_refused(&self) -> bool {
         self.opening.first && (self.opening.refused || self.seat_opening() == GroupOpen::Refused)
     }
@@ -2683,7 +2683,7 @@ where
     // The beacon is the JOIN the stage sends ahead of an answer, offered by the same body: a batch
     // window's open frames are handed to the driver first, so it advertises their numbers as well.
     // It leaves through the stage's driver, the send half the row's place owns, not the step's
-    // link; one the socket has no room for now waits for the next beacon.
+    // link; one the socket has no room for at this beacon waits for the next.
     fn write_join<R: MulticastStatsRecorder + ?Sized>(
         &mut self,
         _link: &mut L,

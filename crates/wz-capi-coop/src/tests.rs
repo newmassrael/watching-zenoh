@@ -443,9 +443,15 @@ struct Seen {
     queryable_answers: Vec<(u64, bool)>,
     pushes: usize,
     /// The key each subscriber declaration names whole on the wire, in the order they arrived
-    /// (`tests::namespace` reads what a namespace put the keys under).
-    #[cfg(feature = "routing-namespace")]
+    /// (`tests::namespace` reads what a namespace put the keys under, `tests::aggregation` what
+    /// an aggregate declared).
+    #[cfg(any(feature = "routing-namespace", feature = "open-plan"))]
     subscriber_keys: Vec<String>,
+    /// What each Interest the router was sent asks about, in the order they arrived: the key it
+    /// names whole, or `None` for a Final; one naming its key otherwise is not recorded
+    /// (`tests::aggregation` reads it).
+    #[cfg(feature = "open-plan")]
+    interest_asks: Vec<Option<String>>,
     /// The key each query the session asked names whole on the wire, in the order they arrived.
     #[cfg(all(feature = "routing-namespace", feature = "query"))]
     request_keys: Vec<String>,
@@ -870,7 +876,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             ) => {
                                 seen.subscribers.push(subscriber.id);
                                 seen.declared_kinds.push("subscriber");
-                                #[cfg(feature = "routing-namespace")]
+                                #[cfg(any(feature = "routing-namespace", feature = "open-plan"))]
                                 if let (0, Some(whole), _) =
                                     wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
                                         &subscriber.keyexpr.body,
@@ -950,6 +956,21 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     }
                     if let Some(_interest) = record.interest() {
                         seen.interests += 1;
+                        #[cfg(feature = "open-plan")]
+                        match wz_session_core::interest_build::interest_body(
+                            &_interest.header_c_or_f,
+                        ) {
+                            None => seen.interest_asks.push(None),
+                            Some(body) => {
+                                if let Some((0, Some(whole), _)) = body.keyexpr.as_option().map(|keyexpr| {
+                                    wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
+                                        &keyexpr.body,
+                                    )
+                                }) {
+                                    seen.interest_asks.push(Some(whole.to_owned()));
+                                }
+                            }
+                        }
                         #[cfg(all(
                             feature = "shared-key-ids",
                             feature = "listen",
@@ -5521,6 +5542,9 @@ mod app_listen;
 mod arena;
 #[cfg(feature = "routing-namespace")]
 mod namespace;
+// A session's declaration aggregation on its links, in the simulated world.
+#[cfg(feature = "open-plan")]
+mod aggregation;
 // What an open over the host's links on the host's clock reserves.
 mod arena_host;
 // What a peer of zenoh's configuration document reserves and makes resident on a host.
@@ -5712,7 +5736,7 @@ mod listen;
 // A session's ports end at its close, not with its engine.
 #[cfg(all(feature = "listen", feature = "std"))]
 mod close_ports;
-// The locators a listening session's ports are reached at, over the host's loopback.
+// The locators a listening session's ports are reached at.
 #[cfg(feature = "host-locators")]
 mod listen_locators;
 // What a listener's read task does on a thread of its own, timed by the wall clock: the quiet read

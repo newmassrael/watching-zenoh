@@ -561,7 +561,10 @@ struct RouterOwed {
 /// never taken under the session's lock; a key it holds no answer for reads as declared by none
 /// until that answer is in.
 pub(super) struct RoutedMatches {
-    answers: Mutex<Vec<(Plane, String, bool)>>,
+    /// Each answer by the plane, the key and the one node a filter is addressed to (`None` for
+    /// the other nodes together, `FaceRouter::matching`; a node's for that node alone,
+    /// `FaceRouter::matching_to`).
+    answers: Mutex<Vec<RoutedAnswerOf>>,
     /// Whether the answers are owed again: the router wrote its tables since they were taken
     /// (`LocalFaceEvent::Changed`), or a filter asked a key they hold no answer for.
     owed: AtomicBool,
@@ -572,13 +575,27 @@ impl RoutedMatches {
     /// Whether the router answered that a node other than this one declared what `plane` counts
     /// on `key`: `false`, and the answer owed, for a key the router was not asked yet.
     pub(super) fn declares(&self, plane: Plane, key: &str) -> bool {
+        self.answered(plane, key, None)
+    }
+
+    /// Whether the router answered that the one node `node` names declared what `plane` counts
+    /// on `key` (`FaceRouter::matching_to`), as [`Self::declares`] reads the other nodes: `false`,
+    /// and the answer owed, for a key and a node the router was not asked yet.
+    #[cfg(feature = "publish-target")]
+    pub(super) fn declares_at(&self, plane: Plane, key: &str, node: &[u8]) -> bool {
+        self.answered(plane, key, Some(node))
+    }
+
+    fn answered(&self, plane: Plane, key: &str, node: Option<&[u8]>) -> bool {
         let answered = self
             .answers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .find(|(of, at, _)| *of == plane && at == key)
-            .map(|(_, _, declared)| *declared);
+            .find(|(of, at, to, _)| {
+                *of == plane && at == key && to.as_ref().map(SessionZid::as_slice) == node
+            })
+            .map(|(_, _, _, declared)| *declared);
         answered.unwrap_or_else(|| {
             self.owe();
             false
@@ -591,13 +608,17 @@ impl RoutedMatches {
     }
 
     /// Keep `answers` in place of the last: whether any answer moved.
-    fn answer(&self, answers: Vec<(Plane, String, bool)>) -> bool {
+    fn answer(&self, answers: Vec<RoutedAnswerOf>) -> bool {
         let mut held = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
         let moved = *held != answers;
         *held = answers;
         moved
     }
 }
+
+/// One answer of the router's that [`RoutedMatches`] keeps: the plane, the key, the one node it
+/// was asked of (`None` for the other nodes together) and whether it declared a match.
+type RoutedAnswerOf = (Plane, String, Option<SessionZid>, bool);
 
 /// What the router counts for a write filter of `plane`.
 fn match_plane(plane: Plane) -> MatchPlane {
@@ -1099,6 +1120,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
         .with_limits(&engine.config.limits)
         .with_south_partition(node.south.clone());
+        // A node's namespace is its session's face's, which its router decorates; its links
+        // carry none (`CoopConfig::link_namespace`), so the keys the router forwards for the
+        // other nodes are not moved into it.
+        #[cfg(feature = "routing-namespace")]
+        let router = match engine.config.namespace.clone() {
+            Some(prefix) => router.with_local_namespace(prefix),
+            None => router,
+        };
         // Whether the graphs the router floods carry the nodes past the next hop
         // (`scouting/gossip/multihop`).
         #[cfg(feature = "gossip")]
@@ -1163,7 +1192,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .filter_map(|(handle, row)| {
                     // Named by the table its declaration answered, as its undeclaration names it.
                     let (kind, table) = match row.callback().kind() {
+                        // A subscriber on an aggregate is heard through the aggregate's row.
+                        #[cfg(feature = "open-plan")]
+                        ListenerKind::Samples if row.untold() => return None,
                         ListenerKind::Samples => (HostAs::Subscriber, DeclaredTable::Subscribers),
+                        #[cfg(feature = "open-plan")]
+                        ListenerKind::Aggregate => (HostAs::Subscriber, DeclaredTable::Aggregates),
                         #[cfg(feature = "queryable")]
                         ListenerKind::Queries => (
                             HostAs::Queryable {
@@ -1352,18 +1386,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session's own subscribers are handed it by the session (`Self::publish_to_subscribers`),
     /// so the router is asked for the faces alone. Nothing while no router is made. Refused when
     /// the router cannot build the put or it is past what a face may be sent whole, a bound every
-    /// face shares.
+    /// face shares. A put addressed to one node, by its options or by its publisher's row (`node`),
+    /// is sent to that node's face alone, where that node declared its key.
     pub(super) fn route_own_put(
         &self,
         keyexpr: &str,
         payload: &[u8],
         shm: InShm<'_>,
         opts: &PublishOptions,
+        #[cfg(feature = "publish-target")] node: Option<SessionZid>,
     ) -> Result<(), FanoutError> {
         let Some(router) = self.router() else {
             return Ok(());
         };
         let remote = opts.clone().with_locality(Locality::Remote);
+        // A put addressed to one node goes to that node's face alone, and only where that node
+        // declared its key (`FaceRouter::publish_to`).
+        #[cfg(feature = "publish-target")]
+        if let Some(node) = node {
+            #[cfg(feature = "transport-shm")]
+            if let Some(buffer) = shm {
+                return router
+                    .publish_shm_to(keyexpr, buffer.clone(), &remote, node.as_slice())
+                    .map_err(|_| FanoutError::ExceedsCapacity);
+            }
+            return router
+                .publish_to(keyexpr, payload, &remote, node.as_slice())
+                .map_err(|_| FanoutError::ExceedsCapacity);
+        }
         #[cfg(feature = "transport-shm")]
         if let Some(buffer) = shm {
             return router
@@ -1447,18 +1497,25 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(keys) = self.live().map(|held| {
             tables(&held.0.session.app)
                 .kept_write_filter_rows()
-                .map(|(_, row)| (row.plane(), row.key().to_owned()))
+                .map(|(_, row)| (row.plane(), row.key().to_owned(), row.node()))
                 .collect::<Vec<_>>()
         }) else {
             return;
         };
+        // A filter addressed to one node counts that node's declarations alone.
         let answers = keys
             .into_iter()
-            .map(|(plane, key)| {
-                let declared = role
-                    .router
-                    .matching(match_plane(plane), &key, Locality::Remote);
-                (plane, key, declared)
+            .map(|(plane, key, node)| {
+                let declared = match &node {
+                    Some(node) => {
+                        role.router
+                            .matching_to(match_plane(plane), &key, node.as_slice())
+                    }
+                    None => role
+                        .router
+                        .matching(match_plane(plane), &key, Locality::Remote),
+                };
+                (plane, key, node, declared)
             })
             .collect();
         if !role.matches.answer(answers) {
@@ -1886,18 +1943,50 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             );
         }
         let mut calls = PinnedSubscribers::<CoopRows<Abi>>::new();
+        let record = sample.record();
         {
             let Some(held) = self.live() else {
                 return;
             };
-            let Some(call) = tables(&held.0.session.app).begin_entity(row) else {
-                return;
-            };
-            // The room is empty, and holds a call at least.
-            let kept = calls.put(call).is_ok();
-            debug_assert!(kept, "an empty room holds a call");
+            let tables = tables(&held.0.session.app);
+            // An aggregate's row hears for the subscribers on it: each whose key the sample's
+            // reaches is handed it, as upstream's session hands a sample to its subscribers
+            // (`zenoh/src/api/session.rs` @ `&& key_expr.intersects(&sub.key_expr)`). They are
+            // rows of the one table of entities, so the room holds a call on each.
+            #[cfg(feature = "open-plan")]
+            let holders = (row.table == DeclaredTable::Aggregates)
+                .then(|| held.0.engine.aggregation.holders(row));
+            #[cfg(not(feature = "open-plan"))]
+            let holders: Option<&[DeclaredRow]> = None;
+            match holders {
+                Some(holders) => {
+                    for holder in holders {
+                        let reached = holder
+                            .handle()
+                            .and_then(|handle| tables.subscribers().get(handle))
+                            .is_some_and(|sub| {
+                                wz_session_core::keyexpr_match::keyexpr_intersects(
+                                    sub.key().as_str(),
+                                    record.keyexpr,
+                                )
+                            });
+                        if let Some(call) = reached.then(|| tables.begin_entity(*holder)).flatten()
+                        {
+                            let kept = calls.put(call).is_ok();
+                            debug_assert!(kept, "the room holds a call on every subscriber");
+                        }
+                    }
+                }
+                None => {
+                    let Some(call) = tables.begin_entity(row) else {
+                        return;
+                    };
+                    // The room is empty, and holds a call at least.
+                    let kept = calls.put(call).is_ok();
+                    debug_assert!(kept, "an empty room holds a call");
+                }
+            }
         }
-        let record = sample.record();
         let mut fan = PinnedFanOut::local(record.keyexpr);
         self.call_pinned(&mut calls, true, Walk::Sample(&record, &mut fan), false);
     }
