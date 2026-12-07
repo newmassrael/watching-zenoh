@@ -298,9 +298,19 @@ def audit() -> tuple[list[str], dict[str, int]]:
     # every session's unpushed branch and stash, and a file one of them added (a
     # vendored copy, a crate's first slice) turned a correct upstream citation red
     # on every other session's push, by what that machine happened to hold.
+    #
+    # `--no-renames`: a rename is the deletion of one name and the addition of the
+    # other, so both names are in the set, as the path's first addition put the old
+    # one there already. Telling a rename from a pair reads the contents of the two
+    # blobs, and the hosted job's clone carries no blob of the past (`gate-provenance`
+    # checks out with `filter: blob:none`): with renames found, this one read would
+    # fetch blobs of the whole history, one batch per commit.
     ever = suffix_index(
         wz_paths(
-            git_paths(["log", "HEAD", "--pretty=format:", "--name-only", "--diff-filter=ADR"])
+            git_paths([
+                "log", "HEAD", "--pretty=format:", "--name-only", "--no-renames",
+                "--diff-filter=AD",
+            ])
         ),
         derived,
     )
@@ -465,6 +475,15 @@ SELFTEST: tuple[tuple[str, list[dict], int, str | None], ...] = (
     (
         "a citation into a path wz DELETED is a finding",
         [{"id": "dead", "reason": "see wz-ap-demo/src/link_driver.rs:40"}],
+        1,
+        "no longer has",
+    ),
+    # A name the history moved a file away from is one wz HAD as well, read with rename detection
+    # off (the move is a deletion and an addition). `wz-capi-core/src/caller_span.rs` moved to
+    # `wz-platform` in this history.
+    (
+        "a citation into a path wz RENAMED away is a finding",
+        [{"id": "moved", "reason": "see wz-capi-core/src/caller_span.rs:1"}],
         1,
         "no longer has",
     ),
