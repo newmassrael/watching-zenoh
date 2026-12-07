@@ -857,14 +857,15 @@ impl Leg {
 /// face without waiting and says how it ended; `wait(ms)` waits between passes. The total of
 /// the deliveries `offer` reported is the answer.
 ///
-/// The first pass offers the frame to every face. A pass in which some face took it ends the
-/// publish there: the faces that had no room are skipped, exactly as a congestion drop skips
-/// them, because offering the frame again would send it twice to the face that took it. When no
-/// face took it and some had no room, `wait` is asked for the delay and the next pass offers the
-/// frame to the faces that had no room and to no other: a face that was skipped is not asked
-/// again, and none of the faces asked took the frame, so none gets it twice. After the last pass
-/// the publish ends having delivered to no face, which is `Ok(0)`; `wait` has then been asked
-/// for the delay exactly as many times as passes followed the first.
+/// The first pass offers the frame to every face. When some face had no room, `wait` is asked
+/// for the delay and the next pass offers the frame to the faces that had no room and to no
+/// other: each face apart, as upstream's router sends each face its own push and judges a face's
+/// congestion on its own queue (`zenoh/src/net/routing/dispatcher/pubsub.rs` @
+/// `if dst_face.primitives.send_push(msg, reliability) {`), so a face that took the frame or was
+/// skipped is not asked again, none gets it twice, and a face that took it does not end the
+/// retry of one that had no room. A face that still had no room on the last pass is not
+/// delivered to; `wait` has then been asked for the delay exactly as many times as passes
+/// followed the first.
 ///
 /// A face that refuses for a reason every face would meet ends the publish at once, as it does
 /// without a retry.
@@ -12248,8 +12249,12 @@ mod face_up_order_tests {
         }
     }
 
+    /// A face that took the frame on the first pass is not offered it again, and the faces that
+    /// had no room are each offered it on every further pass. Turned red by a face that took the
+    /// frame ending the retry of the others (`RetryPasses::after_pass`), or by a further pass
+    /// that offers the frame to that face again.
     #[test]
-    fn a_face_that_took_the_frame_in_the_first_pass_ends_the_publish_without_a_retry() {
+    fn a_face_that_took_the_frame_is_not_offered_it_again_while_the_others_are_retried() {
         let retry = AdmissionRetry::new(3, 40).expect("both set");
         let run = run_passes(retry, 3, |face, _| match face {
             1 => Leg::Delivered(2),
@@ -12258,17 +12263,22 @@ mod face_up_order_tests {
         assert_eq!(run.answer, Ok(2));
         assert_eq!(
             run.offers,
-            vec![0, 1, 2],
-            "every face is offered the frame once, and the ones with no room are not asked again"
+            vec![0, 1, 2, 0, 2, 0, 2, 0, 2],
+            "the face that took the frame is offered it once, the others on every pass"
         );
-        assert!(
-            run.waits.is_empty(),
-            "no pass follows, so nothing is waited"
+        assert_eq!(
+            run.waits,
+            vec![40, 40, 40],
+            "a delay before each further pass"
         );
     }
 
+    /// Each face that had no room is offered the frame again until it takes it, and no other is:
+    /// a face that took it on a later pass leaves the passes, and a face that never has room is
+    /// offered it on each. Turned red by a face that took the frame ending the retry of another
+    /// (`RetryPasses::after_pass`), or by a skipped face asked again.
     #[test]
-    fn only_the_faces_with_no_room_are_offered_the_frame_again_and_a_taker_ends_it() {
+    fn each_face_with_no_room_is_offered_the_frame_again_until_it_takes_it() {
         let retry = AdmissionRetry::new(3, 40).expect("both set");
         // Face 0 is down, face 1 has room from its second offer, face 2 never has.
         let run = run_passes(retry, 3, |face, nth| match (face, nth) {
@@ -12280,13 +12290,13 @@ mod face_up_order_tests {
         assert_eq!(run.answer, Ok(1));
         assert_eq!(
             run.offers,
-            vec![0, 1, 2, 1, 2],
-            "the second pass asks the two that had no room, and the skipped face is not asked"
+            vec![0, 1, 2, 1, 2, 2, 2],
+            "the second pass asks the two that had no room, the later ones the one still without"
         );
         assert_eq!(
             run.waits,
-            vec![40],
-            "one delay, before the one further pass"
+            vec![40, 40, 40],
+            "a delay before each further pass"
         );
     }
 
