@@ -184,6 +184,14 @@ pub enum DriveHandle {
         /// The stack's number for it.
         handle: usize,
     },
+    /// The readiness set of an owner of faces ([`DrivenOwner`]; a POSIX stack's `epoll` or
+    /// `kqueue` descriptor): ready while a link it holds is ready or the set's wake was made, and
+    /// waited on for its input. The turn after the wait takes what the set found; the driver reads
+    /// nothing of it.
+    Set {
+        /// The stack's number for it.
+        handle: usize,
+    },
     /// A handle no readiness of the host's names (a link of the program's own transport, a Windows
     /// event): the driver looks again after a millisecond, as the engine's own wait bounds a wait
     /// beside one.
@@ -250,6 +258,20 @@ pub trait DrivenSession: Send + Sync + 'static {
     /// The driver ends `run`: a stop or a close waiting for it returns. Ending a run that is not
     /// the session's (one a stop already replaced) is nothing.
     fn end(&self, run: DrivenRun);
+}
+
+/// One owner of faces of the engine's read team, turned by a driver of the program's executor in
+/// place of a thread of the library's: the faces of every session the owner was given, stepped
+/// where its set found them ready, as upstream's receive task of each link runs on a worker of
+/// the receive runtime (`io/zenoh-transport/src/unicast/universal/link.rs` @
+/// `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`). The driver turns it, waits on what the
+/// turn named, and turns it again, until a turn says it ended; the callbacks of its faces run in
+/// its turns. Dropped before then, it gives its faces back to their sessions' reads and ends.
+pub trait DrivenOwner: Send + 'static {
+    /// Step the owner's faces once with no wait, then write into `waits`, emptied first, what
+    /// its next wait is on, and answer its bound (`0`: turn again at once).
+    /// [`DrivenTurn::Stopped`] once the owner ended: it held no face for its linger.
+    fn turn(&mut self, waits: &mut Vec<DriveHandle>) -> DrivenTurn;
 }
 
 #[cfg(test)]

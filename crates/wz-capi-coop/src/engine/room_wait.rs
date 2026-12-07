@@ -142,6 +142,39 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Stand behind the sends that wait for their room on the session's faces now, before an
+    /// operation of the one-lock form takes the session's lock: such an operation makes its sends
+    /// at once under that lock (`Self::live_on_link`), so one made while a blocking send waits
+    /// with nothing held would take the room that send is owed. It waits in the line of each face
+    /// a send waits on, as a pass of a blocking send does (`Self::until_room`), until the sends
+    /// ahead of it there have left or its own wait is spent, as zenoh's later message queues
+    /// behind the waiting one on its transport's pipeline
+    /// (`io/zenoh-transport/src/common/pipeline.rs` @ `let mut queue = zlock!(self.stage_in[idx]);`).
+    /// It stands behind a wait on a face it may send nothing to, as it decides its faces only
+    /// under the lock. The session's reader stands behind no one (`Self::passes_over`).
+    #[cfg(all(wz_one_lock, wz_behind_waiters))]
+    pub(super) fn behind_waiting_sends(&self) {
+        let waited = self.rooms.waited();
+        if waited.is_empty() {
+            return;
+        }
+        self.until_room(
+            waited.as_of(),
+            |spent, again, no_room| {
+                if spent {
+                    return;
+                }
+                let faces = again.map_or(&waited, |again| &again.faces);
+                for at in (0..crate::arena::MAX_FACE_SETS).filter(|&at| faces.contains(at)) {
+                    if self.passes_over(at, again, || false) {
+                        no_room.insert(at);
+                    }
+                }
+            },
+            |out| out,
+        );
+    }
+
     /// The line of the face at place `at`, as a test reads it (`LinkRooms::line_of`).
     #[cfg(all(test, wz_behind_waiters))]
     pub(crate) fn line_of(&self, at: usize) -> (LineCount, LineCount, bool) {

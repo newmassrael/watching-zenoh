@@ -195,16 +195,39 @@ impl Drop for LeaseTurns {
 #[cfg(not(unix))]
 type LeaseTurns = LeaseTask;
 
+/// Turn the process's owners of faces (`read-team`) on the receive runtime, once, on a POSIX host:
+/// each owner a task of that runtime, turned on its set's readiness
+/// (`wz_driver_tokio::owner_turns`), and each face an owner of its own, as upstream runs the
+/// receive task of each link on that runtime (`io/zenoh-transport/src/unicast/universal/link.rs` @
+/// `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`). So as many callbacks run at once as the
+/// runtime has workers, whatever the host's CPUs (`commons/zenoh-runtime/src/lib.rs` @
+/// `#[param(worker_threads = 2)]`, which `ZENOH_RUNTIME` names otherwise), each on one of them,
+/// and any two links' callbacks may be the two. On Windows, where the reactor cannot wait on the
+/// stack's handles, the owners are the pool's threads, as many as its default width.
+#[cfg(unix)]
+fn team_on_the_receive_runtime() {
+    static DRIVEN: std::sync::Once = std::sync::Once::new();
+    DRIVEN.call_once(|| {
+        let _ = wz_capi_coop::drive_read_team(|owner| {
+            drop(zenoh_runtime::ZRuntime::RX.spawn(wz_driver_tokio::owner_turns(owner)));
+        });
+    });
+}
+
 /// Read the session `drive` holds by a task of the receive runtime and send its keep-alives by a
 /// task of the transmit runtime, as upstream's receive and transmit tasks run on those runtimes:
 /// the engine arms its read for the driver, which turns it on the reactor's readiness of the
 /// handles each turn names. The tasks run in the span of the caller, as upstream's spawns do,
 /// where `tracing-instrument` is on (`ZRuntime::spawn`).
+/// The session's faces go to the process's owners as each link is up (`read-team`), which turn
+/// them on tasks of the receive runtime (`team_on_the_receive_runtime`), so the callbacks of two
+/// links run at once on two of its workers as upstream's receive tasks do.
 #[cfg(unix)]
 fn start_turns(drive: &CoopDrive<links::Links, host::Clock>) -> ZResult<LeaseTurns> {
+    team_on_the_receive_runtime();
     let run = drive
         .engine_ref()
-        .arm_driven_reader()
+        .arm_driven_team()
         .map_err(|refused| zerror!("the session's read did not start: {refused:?}"))?;
     // The run ends when the driver's task does, so the read's handle is not kept: a close waits
     // for that end itself.
@@ -1352,6 +1375,7 @@ mod tests {
     mod auth;
     mod compression;
     mod gossip;
+    mod interceptors;
     #[cfg(feature = "unstable")]
     mod links;
 
@@ -1383,6 +1407,27 @@ mod tests {
     /// What a call made inside a callback answered, and how long it took.
     type Called = (Result<String, String>, Duration);
 
+    /// The process's receive runtime for one test of two callbacks at once, until the guard
+    /// drops. Its workers turn the faces of every session of the process, so a callback of another
+    /// such test that waits holds one of them, as on upstream's runtime of the same two workers:
+    /// these tests take the runtime in turn. CONTROL: the runtime has upstream's two workers
+    /// whatever the host's CPUs, so two callbacks run at once on a host of one CPU too, each face
+    /// an owner of its own on the runtime (`team_on_the_receive_runtime`). Turned red by a
+    /// `ZENOH_RUNTIME` that names the receive runtime otherwise, which these tests do not read.
+    fn the_receive_runtime_alone() -> std::sync::MutexGuard<'static, ()> {
+        static RUNTIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        // A test that failed holding it leaves nothing the next must not read.
+        let alone = RUNTIME
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(
+            zenoh_runtime::ZRuntime::RX.metrics().num_workers(),
+            2,
+            "CONTROL: the receive runtime's workers, upstream's default"
+        );
+        alone
+    }
+
     /// Run `act` inside the callbacks of two peers' puts that a listener reads at once, on the
     /// threads of its read team, each callback waiting until both are inside or 3 s pass; `act`
     /// is handed the listener and its subscriber, which a callback may take. Answers what each call
@@ -1402,6 +1447,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{mpsc, Arc, Mutex};
 
+        let _alone = the_receive_runtime_alone();
         let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
         let listener = crate::open(peer(&endpoint, ""))
             .wait()
@@ -1614,6 +1660,7 @@ mod tests {
             }
         }
 
+        let _alone = the_receive_runtime_alone();
         let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
         let listener = crate::open(peer(&endpoint, ""))
             .wait()

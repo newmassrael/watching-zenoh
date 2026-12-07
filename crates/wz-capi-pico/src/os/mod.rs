@@ -78,6 +78,25 @@ mod windows;
 #[cfg(all(feature = "os-host", windows))]
 pub(crate) use windows::*;
 
+/// Why a host layer did not hand back the whole of a file.
+#[cfg(all(
+    feature = "os-host",
+    any(unix, windows),
+    any(
+        feature = "transport-link-tls",
+        feature = "transport-link-quic",
+        feature = "tls-mbedtls",
+        feature = "config-document"
+    )
+))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReadRefused {
+    /// The file could not be opened, or not read to its end.
+    Unreadable,
+    /// The file holds more bytes than the read's bound.
+    PastBound,
+}
+
 // Zephyr is no target of the compiler's own (an image's Rust is built for the bare core), so the
 // image names it: `os-zephyr`. A build that names a host as well is refused (`src/lib.rs`), and an
 // `--all-features` build, which names the tokio engine too, keeps its host's layer.
