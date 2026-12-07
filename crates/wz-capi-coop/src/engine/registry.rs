@@ -93,6 +93,7 @@ use wz_session_core::session_tables::{Answering, PendingGetHandle};
 use wz_session_core::declare::matching::MatchingSink;
 use wz_session_core::link_life::{LinkRole, LinkTimes};
 use wz_session_core::policy::AggregateFilterMatch;
+use wz_session_core::policy_binding::{Bound, PolicyValue};
 use wz_session_core::session_tables::{PeerDeclarations, Plane};
 
 #[allow(unused_imports)]
@@ -1271,9 +1272,10 @@ pub(super) struct Peers<'a> {
     /// listener's ([`Self::including`]); an entity's write filter never reads it.
     #[cfg(feature = "key-matching-listener")]
     includes: bool,
-    /// Whether a write filter that asked for an aggregated answer counts a peer's declaration only
-    /// where it lies on the filter's own key ([`Self::aggregating`]).
-    aggregate_on_key: bool,
+    /// How a write filter that asked for an aggregated answer counts a peer's declaration
+    /// ([`Self::aggregating`]): held in no byte where the build fixes the policy, whose one value
+    /// then decides [`PeerDeclarations::declares_aggregated`] when the build is compiled.
+    aggregate: Bound<AggregateFilterMatch, { <AggregateFilterMatch as PolicyValue>::HELD }>,
     /// Where the tests count each search.
     #[cfg(test)]
     looks: &'a core::cell::Cell<usize>,
@@ -1294,7 +1296,7 @@ impl<'a> Peers<'a> {
             routed: None,
             #[cfg(feature = "key-matching-listener")]
             includes: false,
-            aggregate_on_key: false,
+            aggregate: Bound::default(),
             #[cfg(test)]
             looks: &state.delivery.counts.peer_looks,
         }
@@ -1308,9 +1310,10 @@ impl<'a> Peers<'a> {
     /// `? _z_keyexpr_equals(&_Z_RC_IN_VAL(intr)->_key, key)`); with `Intersects` every one whose
     /// key meets the filter's, as every other filter counts them.
     pub(super) fn aggregating(self, rule: AggregateFilterMatch) -> Self {
-        Self {
-            aggregate_on_key: rule == AggregateFilterMatch::Equals,
-            ..self
+        // The session's value is inside the build's domain, which its policy was selected in.
+        match Bound::select(rule) {
+            Ok(aggregate) => Self { aggregate, ..self },
+            Err(_) => self,
         }
     }
 
@@ -1388,7 +1391,7 @@ impl PeerDeclarations for Peers<'_> {
         if self.routed.is_some() {
             return self.declares(plane, key);
         }
-        if !self.aggregate_on_key {
+        if self.aggregate.get() != AggregateFilterMatch::Equals {
             return self.declares(plane, key);
         }
         #[cfg(test)]
