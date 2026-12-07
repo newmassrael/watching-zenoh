@@ -3123,8 +3123,9 @@ impl OwnedWork {
 }
 
 /// A steady round trip where the team's threads own the faces costs each side one wait of the
-/// owner of its face on its set, two takes of the session's lock (the sample's dispatch and the
-/// put's decision, as zenoh-pico's two takes of its session's mutexes), and one read, one write
+/// owner of its face on its set, one take of the session's lock (the put's decision: the owner
+/// hands the sample with nothing of the session held, where zenoh-pico takes its session's mutexes
+/// for the dispatch as well), and one read, one write
 /// and one try of the face's read slot, with no walk of the rows and no reading of the faces' dues
 /// for a gathered wait, and neither owner takes the lock after its callback returned, as
 /// upstream's receive task of a link reads it with one wait and one read
@@ -3144,7 +3145,7 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
     const SETTLING: usize = 16;
     const TRIPS: usize = 8;
     const ONE_OWNED_TRIP: OwnedWork = OwnedWork {
-        takes: 2,
+        takes: 1,
         waits: 1,
         seat_waits: 0,
         reads: 1,
