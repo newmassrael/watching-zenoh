@@ -60,7 +60,9 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::e2e_crc::Digest;
-use crate::e2e_frame::{build, crc_over, feed, read_be, write_be, BuildError, Values};
+use crate::e2e_frame::{
+    build_template, crc_over, feed, frame_size, read_be, write_be, BuildError, Values,
+};
 use crate::e2e_profile::{Cover, Profile};
 
 /// What a stream does after the frame that carried the largest counter value.
@@ -316,7 +318,7 @@ impl StreamSender {
                 max,
             });
         }
-        let header = build(&profile, &values.whole(&field.name, 0), &[])
+        let header = build_template(&profile, &values.whole(&field.name, 0))
             .map_err(SendError::Build)?
             .bytes;
         let prefix = profile
@@ -457,6 +459,7 @@ impl StreamSender {
         let Some(out) = out.get_mut(..len) else {
             return Err(SendError::Capacity { need: len, have });
         };
+        frame_size(&self.profile, len).map_err(SendError::Build)?;
         let header = self.header.len();
         // A kept frame serves only a frame of the same payload and the same cell: the cell may be
         // covered before the counter, where the kept register holds it.
@@ -485,7 +488,8 @@ impl StreamSender {
 
     /// The frame for `payload` with `counter` by the full computation, written into `out` (the
     /// frame's length) and kept in the stream's cache when the cache is on. The same frame
-    /// [`build`] makes: every field but the counter, the length and the CRC is the header's.
+    /// [`crate::e2e_frame::build`] makes: every field but the counter, the length and the CRC is the
+    /// header's.
     fn full(
         &mut self,
         stream: usize,

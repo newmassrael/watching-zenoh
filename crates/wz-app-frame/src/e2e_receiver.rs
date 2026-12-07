@@ -20,8 +20,9 @@
 //! 2. **Integrity.** The CRC, then the rules of the profile's `judge` object:
 //!    the identifier field must equal the expected one in the bits it owns
 //!    ([`FAILED_IDENT`]), each field or part `judge.expect` lists must equal
-//!    the expected one ([`FAILED_FIELD`]) and, when the profile says so, the
-//!    length field must agree with the frame ([`FAILED_LENGTH`]). A frame that fails any of them
+//!    the expected one ([`FAILED_FIELD`]), the frame's size must lie in the
+//!    profile's `frame` bounds ([`FAILED_SIZE`]) and, when the profile says so,
+//!    the length field must agree with the frame ([`FAILED_LENGTH`]). A frame that fails any of them
 //!    is [`Status::Integrity`] and moves no state of the stream it is judged in.
 //! 3. **The stream.** Under [`Keying::Indexed`] it is the caller's index. Under
 //!    [`Keying::Senders`] it is the slot of the sender identity the frame's
@@ -68,6 +69,8 @@ pub const FAILED_LENGTH: u8 = 4;
 pub const FAILED_SHORT: u8 = 8;
 /// A field or part the profile's `judge.expect` lists is not the expected one.
 pub const FAILED_FIELD: u8 = 16;
+/// The frame's size lies outside the profile's `frame` bounds.
+pub const FAILED_SIZE: u8 = 32;
 
 /// What a frame was judged to be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -599,9 +602,15 @@ impl Receiver {
     /// is judged in its stream as a frame that is not intact, which moves
     /// nothing; under sender keying it names no sender and so no stream.
     fn short(&mut self, stream: usize, len: usize, now_ms: u64) -> Result<Verdict, ReceiveError> {
+        // Every bound is at least the header, so a frame short of it is below any floor.
+        let size = if self.profile.frame().admits(len) {
+            0
+        } else {
+            FAILED_SIZE
+        };
         let mut verdict = Verdict {
             status: Status::Integrity,
-            failed: FAILED_SHORT,
+            failed: FAILED_SHORT | size,
             unslotted: None,
             stream: None,
             counter: None,
@@ -646,6 +655,9 @@ impl Receiver {
             .any(|judged| opened.value(&self.profile, judged.field) & judged.mask != judged.value)
         {
             failed |= FAILED_FIELD;
+        }
+        if !self.profile.frame().admits(opened.frame_bytes()) {
+            failed |= FAILED_SIZE;
         }
         if rules.length && !opened.length_matches_frame {
             failed |= FAILED_LENGTH;

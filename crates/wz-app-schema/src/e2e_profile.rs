@@ -127,6 +127,10 @@
 //!   baseline to the frame) or `keeps_baseline`. Each default is the judge's
 //!   behaviour with no `judge` object: CRC only, apart, moves. The first intact
 //!   frame of a stream is the baseline unless `counter.baseline` gives one.
+//! * `frame` (optional) bounds a frame's whole size: `min_bytes` and
+//!   `max_bytes`, each optional, at least the header and the first at most the
+//!   second. A sender refuses to build a frame outside them, and a receiver
+//!   judges one an integrity failure.
 //! * `cell` (optional) names the parts of one split field that carry the
 //!   frame's kind, its result and its sender identity, at least one of them. A
 //!   receiver reads the sender for demultiplexing and reports the other two.
@@ -427,6 +431,25 @@ impl Default for SlotSpec {
     }
 }
 
+/// The bounds a profile puts on a frame's whole size. [`Default`] bounds
+/// nothing but what the header and the length field already do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FrameSpec {
+    /// The fewest bytes a frame has; `None` when the header is the only floor.
+    pub min_bytes: Option<usize>,
+    /// The most bytes a frame has; `None` when only the length field bounds it.
+    pub max_bytes: Option<usize>,
+}
+
+impl FrameSpec {
+    /// Whether a frame of `frame_bytes` lies within the bounds.
+    #[inline]
+    pub fn admits(&self, frame_bytes: usize) -> bool {
+        self.min_bytes.is_none_or(|min| frame_bytes >= min)
+            && self.max_bytes.is_none_or(|max| frame_bytes <= max)
+    }
+}
+
 /// A validated profile.
 #[derive(Debug, Clone)]
 pub struct Profile {
@@ -440,6 +463,7 @@ pub struct Profile {
     rules: JudgeRules,
     expect: Vec<ExpectedField>,
     cell: Option<CellSpec>,
+    frame: FrameSpec,
 }
 
 impl Profile {
@@ -457,7 +481,7 @@ impl Profile {
         doc.check_keys(
             entries,
             &[
-                "name", "fields", "crc", "length", "counter", "slot", "judge", "cell",
+                "name", "fields", "crc", "length", "counter", "slot", "judge", "cell", "frame",
             ],
         )?;
 
@@ -496,6 +520,10 @@ impl Profile {
             Some(value) => Some(read_cell(value, &fields)?),
             None => None,
         };
+        let frame = match optional(entries, "frame") {
+            Some(value) => read_frame(value, header_bytes)?,
+            None => FrameSpec::default(),
+        };
 
         Ok(Self {
             name,
@@ -508,6 +536,7 @@ impl Profile {
             rules,
             expect,
             cell,
+            frame,
         })
     }
 
@@ -574,6 +603,12 @@ impl Profile {
     #[inline]
     pub fn cell(&self) -> Option<&CellSpec> {
         self.cell.as_ref()
+    }
+
+    /// The bounds on a frame's whole size.
+    #[inline]
+    pub fn frame(&self) -> &FrameSpec {
+        &self.frame
     }
 
     /// The largest `max_gap` a receiver may be given: the profile's ceiling, or
@@ -1304,6 +1339,39 @@ fn read_expect(
         });
     }
     Ok(expect)
+}
+
+/// The `frame` object: the bounds on a frame's whole size, each at least the
+/// header, the least at most the most.
+fn read_frame(value: &Json5Value, header_bytes: usize) -> Result<FrameSpec, DocError> {
+    let path = Pointer::text("/frame");
+    let entries = path.object(value)?;
+    path.check_keys(entries, &["min_bytes", "max_bytes"])?;
+    let bound = |key: &str| -> Result<Option<usize>, DocError> {
+        let Some(v) = optional(entries, key) else {
+            return Ok(None);
+        };
+        let here = path.key(key);
+        let bytes = here.read_uint(v)?;
+        match usize::try_from(bytes) {
+            Ok(bytes) if bytes >= header_bytes => Ok(Some(bytes)),
+            _ => Err(here.refuse(format!(
+                "{key} is at least the header's {header_bytes} bytes, this one is {bytes}"
+            ))),
+        }
+    };
+    let spec = FrameSpec {
+        min_bytes: bound("min_bytes")?,
+        max_bytes: bound("max_bytes")?,
+    };
+    if let (Some(min), Some(max)) = (spec.min_bytes, spec.max_bytes) {
+        if min > max {
+            return Err(path.key("min_bytes").refuse(format!(
+                "min_bytes {min} is above max_bytes {max}: no frame would fit"
+            )));
+        }
+    }
+    Ok(spec)
 }
 
 /// The `cell` object: a split field and which of its parts are the kind, the

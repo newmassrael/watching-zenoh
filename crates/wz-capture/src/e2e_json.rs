@@ -452,7 +452,7 @@ fn wrap_frame(
     let built = match e2e_frame::build(profile, values, payload) {
         Ok(b) => b,
         Err(BuildError::Values(e)) => return Err(refuse_text(head, Source::Values, &e)),
-        Err(e @ BuildError::PayloadTooLong { .. }) => {
+        Err(e @ (BuildError::PayloadTooLong { .. } | BuildError::FrameSize { .. })) => {
             return Err(refuse_plain(head, &alloc::format!("{e}")))
         }
     };

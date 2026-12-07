@@ -593,6 +593,47 @@ fn a_listed_part_of_another_value_fails_integrity_with_its_own_bit() {
     }
 }
 
+/// A profile's frame size bounds hold at both doors: the sender refuses a frame outside them with
+/// a reason and consumes nothing, and the receiver fails one with its own bit. Turned red by a
+/// door that builds or passes a frame the bounds exclude.
+#[test]
+fn a_frame_outside_the_size_bounds_is_refused_and_failed_through_the_doors() {
+    let _program = crate::programs::admit();
+    unsafe {
+        // The header is 13 bytes: a payload of 2 or 3 bytes makes a frame of 15 or 16.
+        let stated = PROFILE.replacen(
+            r#""judge": {"ident": "ident", "length": true},"#,
+            r#""judge": {"ident": "ident", "length": true}, "frame": {"min_bytes": 15, "max_bytes": 16},"#,
+            1,
+        );
+        assert_ne!(stated, PROFILE);
+        let mut tx = sender(&stated, &values_text(ADDRESS_A), None).expect("made");
+        let mut free = sender(PROFILE, &values_text(ADDRESS_A), None).expect("made");
+        let mut rx =
+            receiver_of(&stated, Some(&values_text(ADDRESS_A)), &indexed(1)).expect("made");
+        let (rc, _, _, text) = protect(&tx, 0, b"p", 64);
+        assert_eq!(rc, Z_EINVAL);
+        assert!(text.contains("frame of 14 bytes"), "{text}");
+        let (rc, _, _, _) = protect(&tx, 0, b"pqrs", 64);
+        assert_eq!(rc, Z_EINVAL);
+        let (rc, inside, counter, text) = protect(&tx, 0, b"pq", 64);
+        assert_eq!((rc, counter), (Z_OK, 0), "{text}");
+        assert_eq!(judge(&rx, 0, &inside, 0).1.status, ZEXT_E2E_FIRST);
+
+        for payload in [&b"p"[..], &b"pqrs"[..]] {
+            let (_, outside, _, _) = protect(&free, 0, payload, 64);
+            let (_, v) = judge(&rx, 0, &outside, 1);
+            assert_eq!(
+                (v.status, v.failed),
+                (ZEXT_E2E_INTEGRITY, ZEXT_E2E_FAILED_SIZE)
+            );
+        }
+        zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
+        zext_e2e_sender_drop(zext_e2e_sender_move(&mut free));
+        zext_e2e_receiver_drop(zext_e2e_receiver_move(&mut rx));
+    }
+}
+
 #[test]
 fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
     let _program = crate::programs::admit();

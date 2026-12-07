@@ -369,7 +369,8 @@ pub unsafe extern "C" fn zext_e2e_sender_get_frame_size(
 /// Returns `Z_OK`; `Z_ERR_OVERFLOW` when `capacity` is less than the frame
 /// (`zext_e2e_sender_get_frame_size`); `Z_EINVAL` when the frame is refused (a stream the sender does
 /// not have, a stream that sent its largest value and does not wrap, a payload longer than the
-/// length field describes), `refusal` saying why; `Z_ERR_NULL` for a null sender, `out` or
+/// length field describes, a frame outside the profile's `frame` size bounds), `refusal` saying
+/// why; `Z_ERR_NULL` for a null sender, `out` or
 /// `written`, the gravestone, or a null payload with a length. A call that does not return `Z_OK`
 /// writes nothing to `out` and consumes no counter value.
 ///

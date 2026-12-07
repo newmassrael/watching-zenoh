@@ -91,6 +91,9 @@ typedef uint8_t zext_e2e_failed_t;
 /* a field or part the profile's judge.expect lists is not the expected one.
  * Since revision @abi-revision. */
 #define ZEXT_E2E_FAILED_FIELD ((zext_e2e_failed_t)16)
+/* the frame's size lies outside the profile's frame bounds. Since revision
+ * @abi-revision. */
+#define ZEXT_E2E_FAILED_SIZE ((zext_e2e_failed_t)32)
 
 /* The values of a verdict's unslotted. */
 typedef uint8_t zext_e2e_unslotted_t;
@@ -415,7 +418,8 @@ zext_e2e_sender_get_frame_size(const zext_loaned_e2e_sender_t *this_,
  * NULL). Z_OK; ZEXT_ERR_OVERFLOW (-74) when capacity is less than the frame;
  * Z_EINVAL (-75) when the frame is refused (no such stream, the stream sent its
  * largest value and does not wrap, a payload longer than the length field
- * describes), refusal saying why; ZEXT_ERR_NULL for a NULL sender, out or
+ * describes, a frame outside the profile's frame size bounds), refusal saying
+ * why; ZEXT_ERR_NULL for a NULL sender, out or
  * written, or a NULL payload with a length. Anything but Z_OK writes nothing
  * to out and consumes no counter value. The frame is written into out where
  * it lies, so out must not overlap payload. */

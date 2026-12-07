@@ -8,7 +8,8 @@ counter a stream holds as accepted before its first frame, so that frame is judg
 it, as a profile's `counter.baseline` does for every stream; `zext_e2e_receiver_judge_no_data` and
 `ZEXT_E2E_NO_NEW_DATA`, the verdict on a cycle with no frame, which moves nothing;
 `ZEXT_E2E_FAILED_FIELD`, the integrity bit of a header field or part a profile's `judge.expect`
-lists that is not the receiver's expected value. No door or type a program built against the
+lists that is not the receiver's expected value; `ZEXT_E2E_FAILED_SIZE`, the integrity bit of a
+frame outside a profile's `frame` size bounds, which a sender refuses to build. No door or type a program built against the
 revision before calls changes.
 '''
 change = "addition"

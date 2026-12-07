@@ -3,8 +3,8 @@
 
 //! Model tests of the rules a profile or a caller turns on, each off by default: a message cell a
 //! frame states for itself on its stream's one counter, a counter baseline a stream starts from,
-//! a cycle with no frame, and header fields judged against expected values, on a synthetic
-//! profile.
+//! a cycle with no frame, header fields judged against expected values, and bounds on a frame's
+//! size, on a synthetic profile.
 //!
 //! The profile's widths, orders, masks and names are made up, deliberately unlike any deployed
 //! one; its CRC is the published CRC-16 with the CCITT polynomial and an all-ones start.
@@ -12,10 +12,12 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::e2e_frame::{build, Values};
+use crate::e2e_frame::{build, BuildError, Values};
 use crate::e2e_judge::{CounterWidthError, Judge};
-use crate::e2e_profile::{DocError, Profile};
-use crate::e2e_receiver::{Keying, NewError, ReceiveError, Receiver, Status, FAILED_FIELD};
+use crate::e2e_profile::{DocError, FrameSpec, Profile};
+use crate::e2e_receiver::{
+    Keying, NewError, ReceiveError, Receiver, Status, FAILED_FIELD, FAILED_SHORT, FAILED_SIZE,
+};
 use crate::e2e_stream_sender::{CellValues, SendError, SenderOptions, StreamSender};
 
 /// A split tag XORed with a constant, a 16-bit CRC second on the wire, a message cell whose three
@@ -645,4 +647,115 @@ fn an_expect_list_names_each_judgeable_field_or_part_once() {
         "not split",
     );
     assert!(opt().expected_fields().is_empty(), "none by default");
+}
+
+// ---------------------------------------------------------------- frame size bounds
+
+/// The profile with `frame` bounds of `frame` (the object's text).
+fn bounded(frame: &str) -> String {
+    swap(
+        OPT,
+        r#""judge": {"ident": "tag", "length": true},"#,
+        &alloc::format!(r#""judge": {{"ident": "tag", "length": true}}, "frame": {frame},"#),
+    )
+}
+
+/// A frame outside the profile's size bounds is refused by the reference builder and by the
+/// sender, consuming nothing, and judged an integrity failure by the receiver; the sender is made
+/// whatever the bounds, as its header alone is never a frame. Turned red by a bound one side does
+/// not apply, an off-by-one at either end, or a refusal that consumes a counter value.
+#[test]
+fn a_frame_outside_the_size_bounds_is_refused_by_the_sender_and_failed_by_the_judge() {
+    // The header is 13 bytes: a payload of 3 to 7 bytes makes a frame of 16 to 20.
+    let p = Profile::parse(&bounded(r#"{"min_bytes": 16, "max_bytes": 20}"#)).expect("valid");
+    assert_eq!(p.header_bytes(), 13);
+    assert_eq!(
+        *p.frame(),
+        FrameSpec {
+            min_bytes: Some(16),
+            max_bytes: Some(20)
+        }
+    );
+    let values = cell_values(1, 1, 0).whole("seq", 0);
+    let refused = |bytes| BuildError::FrameSize {
+        frame_bytes: bytes,
+        min_bytes: Some(16),
+        max_bytes: Some(20),
+    };
+    assert_eq!(build(&p, &values, b"ab").err(), Some(refused(15)));
+    assert_eq!(build(&p, &values, b"abcdefgh").err(), Some(refused(21)));
+    assert!(build(&p, &values, b"abc").is_ok());
+    assert!(build(&p, &values, b"abcdefg").is_ok());
+
+    let mut tx =
+        StreamSender::new(p.clone(), cell_values(1, 1, 0), SenderOptions::default()).expect("made");
+    assert_eq!(
+        tx.protect(0, b"ab").err(),
+        Some(SendError::Build(refused(15)))
+    );
+    assert_eq!(
+        tx.protect(0, b"abcdefgh").err(),
+        Some(SendError::Build(refused(21)))
+    );
+    assert_eq!(tx.next(0), Ok(Some(0)), "a refusal consumes nothing");
+    // A buffer too small is the buffer's refusal, whatever the bounds say.
+    let mut small = [0u8; 4];
+    assert_eq!(
+        tx.protect_into(0, b"ab", &mut small).err(),
+        Some(SendError::Capacity { need: 15, have: 4 })
+    );
+    let sent = tx.protect(0, b"abc").expect("sent");
+    assert_eq!(sent.bytes, reference(&p, &cell_values(1, 1, 0), 0, b"abc"));
+
+    // The receiver judges the size of frames the bounds would refuse to build.
+    let free = opt();
+    let mut rx = indexed(p.clone(), 1);
+    let v = rx.receive(0, &sent.bytes, 0).expect("judged");
+    assert_eq!((v.status, v.failed), (Status::First, 0));
+    for (payload, counter) in [(&b"ab"[..], 1), (&b"abcdefgh"[..], 1)] {
+        let frame = reference(&free, &cell_values(1, 1, 0), counter, payload);
+        let v = rx.receive(0, &frame, 1).expect("judged");
+        assert_eq!((v.status, v.failed), (Status::Integrity, FAILED_SIZE));
+    }
+    let v = rx.receive(0, &sent.bytes[..12], 2).expect("judged");
+    assert_eq!(
+        v.failed,
+        FAILED_SHORT | FAILED_SIZE,
+        "short of the header and the floor"
+    );
+    let next = reference(&p, &cell_values(1, 1, 0), 1, b"abcdefg");
+    let v = rx.receive(0, &next, 3).expect("judged");
+    assert_eq!(
+        (v.status, v.step),
+        (Status::Ok, Some(1)),
+        "a failure moved nothing"
+    );
+
+    // One bound alone, and none: a short frame is only short.
+    let floor = Profile::parse(&bounded(r#"{"min_bytes": 16}"#)).expect("valid");
+    assert!(!floor.frame().admits(15) && floor.frame().admits(1_000));
+    let ceiling = Profile::parse(&bounded(r#"{"max_bytes": 13}"#)).expect("valid");
+    assert!(ceiling.frame().admits(13) && !ceiling.frame().admits(14));
+    assert_eq!(*free.frame(), FrameSpec::default());
+    let mut rx = indexed(free.clone(), 1);
+    let v = rx.receive(0, &sent.bytes[..12], 0).expect("judged");
+    assert_eq!(v.failed, FAILED_SHORT);
+
+    // Bounds no frame can meet, or below the header, are refused at their place.
+    assert_refused(
+        &bounded(r#"{"min_bytes": 12}"#),
+        "/frame/min_bytes",
+        "at least the header's 13 bytes",
+    );
+    assert_refused(
+        &bounded(r#"{"max_bytes": 12}"#),
+        "/frame/max_bytes",
+        "at least the header's 13 bytes",
+    );
+    assert_refused(
+        &bounded(r#"{"min_bytes": 20, "max_bytes": 16}"#),
+        "/frame/min_bytes",
+        "above max_bytes 16",
+    );
+    assert_refused(&bounded(r#"{"min": 16}"#), "/frame/min", "unknown key");
 }

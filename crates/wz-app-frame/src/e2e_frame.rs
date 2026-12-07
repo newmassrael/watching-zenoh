@@ -190,6 +190,15 @@ pub enum BuildError {
         /// The largest value the field holds.
         max: u64,
     },
+    /// The frame's whole size lies outside the profile's `frame` bounds.
+    FrameSize {
+        /// The frame's size.
+        frame_bytes: usize,
+        /// The fewest bytes the profile allows, when it bounds them.
+        min_bytes: Option<usize>,
+        /// The most bytes the profile allows, when it bounds them.
+        max_bytes: Option<usize>,
+    },
 }
 
 impl core::fmt::Display for BuildError {
@@ -207,6 +216,22 @@ impl core::fmt::Display for BuildError {
                 "a body of {payload_bytes} bytes makes the length {length}, which does not \
                  fit the {field_bytes}-byte length field `{field}` (largest {max})"
             ),
+            Self::FrameSize {
+                frame_bytes,
+                min_bytes,
+                max_bytes,
+            } => {
+                write!(
+                    f,
+                    "a frame of {frame_bytes} bytes is outside the profile's frame"
+                )?;
+                match (min_bytes, max_bytes) {
+                    (Some(min), Some(max)) => write!(f, " of {min} to {max} bytes"),
+                    (Some(min), None) => write!(f, " of at least {min} bytes"),
+                    (None, Some(max)) => write!(f, " of at most {max} bytes"),
+                    (None, None) => Ok(()),
+                }
+            }
         }
     }
 }
@@ -572,8 +597,38 @@ pub(crate) fn part_value(
     Ok(*value)
 }
 
-/// Build the frame for `values` and `payload` under `profile`.
+/// Refused when a frame of `frame_bytes` lies outside `profile`'s `frame` bounds.
+pub(crate) fn frame_size(profile: &Profile, frame_bytes: usize) -> Result<(), BuildError> {
+    let bounds = profile.frame();
+    if bounds.admits(frame_bytes) {
+        return Ok(());
+    }
+    Err(BuildError::FrameSize {
+        frame_bytes,
+        min_bytes: bounds.min_bytes,
+        max_bytes: bounds.max_bytes,
+    })
+}
+
+/// Build the frame for `values` and `payload` under `profile`. A frame outside
+/// the profile's `frame` bounds is refused.
 pub fn build(profile: &Profile, values: &Values, payload: &[u8]) -> Result<BuiltFrame, BuildError> {
+    build_sized(profile, values, payload, true)
+}
+
+/// The header a sender stamps every frame from: [`build`] of no payload, which
+/// the profile's `frame` bounds do not judge, as no frame is ever that header
+/// alone unless a payload makes it one.
+pub(crate) fn build_template(profile: &Profile, values: &Values) -> Result<BuiltFrame, BuildError> {
+    build_sized(profile, values, &[], false)
+}
+
+fn build_sized(
+    profile: &Profile,
+    values: &Values,
+    payload: &[u8],
+    bounded: bool,
+) -> Result<BuiltFrame, BuildError> {
     let fields = profile.fields();
     let (crc_at, length_at) = (profile.crc().field, profile.length().field);
 
@@ -614,6 +669,9 @@ pub fn build(profile: &Profile, values: &Values, payload: &[u8]) -> Result<Built
     }
 
     let header = profile.header_bytes();
+    if bounded {
+        frame_size(profile, header + payload.len())?;
+    }
     let mut bytes = vec![0u8; header + payload.len()];
     bytes[header..].copy_from_slice(payload);
 
@@ -820,6 +878,11 @@ pub struct OpenedView<'f> {
 }
 
 impl OpenedView<'_> {
+    /// The frame's whole size.
+    pub fn frame_bytes(&self) -> usize {
+        self.frame.len()
+    }
+
     /// The integer the field at `index` holds on the wire.
     pub fn raw(&self, profile: &Profile, index: usize) -> u64 {
         let field = &profile.fields()[index];
