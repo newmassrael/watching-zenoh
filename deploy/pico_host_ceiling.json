@@ -2007,7 +2007,14 @@
     },
     "pico-api-windows-x86-with-accept-cookie": {
       "target": "ratchet",
-      "ratio_at_most": null
+      "ratio_at_most": 2.1187,
+      "reading": {
+        "date": "2026-12-07",
+        "wz_text": 707304,
+        "pico_text": 333844,
+        "pico_pin": "6a881c21dad1",
+        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35216 for x86; cmake version 4.2.1; generator Visual Studio 17 2022 Win32; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)"
+      }
     },
     "pico-api-windows-x86-with-accept-pending-close": {
       "target": "ratchet",
@@ -2022,7 +2029,14 @@
     },
     "pico-api-windows-x86-with-advanced-miss-self-retract": {
       "target": "ratchet",
-      "ratio_at_most": null
+      "ratio_at_most": 2.114,
+      "reading": {
+        "date": "2026-12-07",
+        "wz_text": 705744,
+        "pico_text": 333844,
+        "pico_pin": "6a881c21dad1",
+        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35216 for x86; cmake version 4.2.1; generator Visual Studio 17 2022 Win32; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)"
+      }
     },
     "pico-api-windows-x86-with-advanced-node-clock": {
       "target": "ratchet",
@@ -2048,7 +2062,14 @@
     },
     "pico-api-windows-x86-with-advanced-time-grammar": {
       "target": "ratchet",
-      "ratio_at_most": null
+      "ratio_at_most": 2.1432,
+      "reading": {
+        "date": "2026-12-07",
+        "wz_text": 715480,
+        "pico_text": 333844,
+        "pico_pin": "6a881c21dad1",
+        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35216 for x86; cmake version 4.2.1; generator Visual Studio 17 2022 Win32; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)"
+      }
     },
     "pico-api-windows-x86-with-concurrent-reads": {
       "target": "ratchet",
@@ -2107,11 +2128,25 @@
     },
     "pico-api-windows-x86-with-interest-answer": {
       "target": "ratchet",
-      "ratio_at_most": null
+      "ratio_at_most": 2.1285,
+      "reading": {
+        "date": "2026-12-07",
+        "wz_text": 710584,
+        "pico_text": 333844,
+        "pico_pin": "6a881c21dad1",
+        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35216 for x86; cmake version 4.2.1; generator Visual Studio 17 2022 Win32; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)"
+      }
     },
     "pico-api-windows-x86-with-interest-future": {
       "target": "ratchet",
-      "ratio_at_most": null
+      "ratio_at_most": 2.1141,
+      "reading": {
+        "date": "2026-12-07",
+        "wz_text": 705752,
+        "pico_text": 333844,
+        "pico_pin": "6a881c21dad1",
+        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35216 for x86; cmake version 4.2.1; generator Visual Studio 17 2022 Win32; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)"
+      }
     },
     "pico-api-windows-x86-with-link-admission": {
       "target": "ratchet",
@@ -2181,11 +2216,25 @@
     },
     "pico-api-windows-x86-with-scout-group-socket": {
       "target": "ratchet",
-      "ratio_at_most": null
+      "ratio_at_most": 2.1186,
+      "reading": {
+        "date": "2026-12-07",
+        "wz_text": 707264,
+        "pico_text": 333844,
+        "pico_pin": "6a881c21dad1",
+        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35216 for x86; cmake version 4.2.1; generator Visual Studio 17 2022 Win32; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)"
+      }
     },
     "pico-api-windows-x86-with-scout-rx-verdicts": {
       "target": "ratchet",
-      "ratio_at_most": null
+      "ratio_at_most": 2.1358,
+      "reading": {
+        "date": "2026-12-07",
+        "wz_text": 712992,
+        "pico_text": 333844,
+        "pico_pin": "6a881c21dad1",
+        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35216 for x86; cmake version 4.2.1; generator Visual Studio 17 2022 Win32; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)"
+      }
     },
     "pico-api-windows-x86-with-scouting-ext-read-past": {
       "target": "ratchet",
@@ -2211,7 +2260,14 @@
     },
     "pico-api-windows-x86-with-tx-held-wait": {
       "target": "ratchet",
-      "ratio_at_most": null
+      "ratio_at_most": 2.1211,
+      "reading": {
+        "date": "2026-12-07",
+        "wz_text": 708096,
+        "pico_text": 333844,
+        "pico_pin": "6a881c21dad1",
+        "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.44.35216 for x86; cmake version 4.2.1; generator Visual Studio 17 2022 Win32; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)"
+      }
     }
   }
 }
