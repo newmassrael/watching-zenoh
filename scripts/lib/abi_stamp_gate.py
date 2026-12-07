@@ -29,7 +29,8 @@ The pico C library's revision is declared in one place already, the register of 
 second copy written here could only fall behind it, as it did (9 here while the register stood at
 19). So that family's pinned revision is read from the register: still a number the artifact did
 not supply, so a library built from another tree, or a stamp that stopped carrying the constant,
-fails as before.
+fails as before. The capi-c library's revision is its register's too (`docs/abi/capi-c/register.toml`),
+read here through `capi_c_abi_pin.EXPECTED_REVISION`.
 
 ## What must agree
 
@@ -58,21 +59,21 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import abi_register  # noqa: E402  the register of the pico C ABI's numbers
+import abi_register  # noqa: E402  the registers of the C ABIs' numbers
 import capi_c_abi_pin  # noqa: E402
 import elf_facts  # noqa: E402
 
 
 def register_revision() -> int:
-    """The pico C ABI's revision as its register states it: the last revision row's."""
-    text = (abi_register.ROOT / abi_register.REGISTER).read_text(encoding="utf-8")
-    return abi_register.read_register(text)["revisions"][-1]["revision"]
+    """The pico C ABI's revision as its register states it: the last revision row's, with the
+    checkout's pending records numbered when `abi_register.py generate` has numbered them."""
+    return abi_register.stated_register(abi_register.ROOT, "capi-pico")["revisions"][-1]["revision"]
 
 
 # The pinned stamp of each family's DEFAULT build. Edit with the family's revision constant, in the
-# same commit, but for capi-pico, whose revision a landing writes into its register:
+# same commit, but for capi-pico and capi-c, whose revisions a landing writes into their registers:
 #   capi-pico        docs/abi/capi-pico/register.toml         (read by register_revision)
-#   capi-c           crates/wz-capi-c/src/abi.rs              WZ_CAPI_C_ABI_REVISION
+#   capi-c           docs/abi/capi-c/register.toml            (read by capi_c_abi_pin)
 #   ap-demo-surface  crates/wz-ap-demo/src/surface.rs         SURFACE_REVISION
 #   declared-node    deploy/host-slot-node/src/bin/declared_node.rs   SURFACE_REVISION
 EXPECTED = {
@@ -87,9 +88,9 @@ EXPECTED = {
         },
     },
     "capi-c": {
-        # Read from capi_c_abi_pin.EXPECTED_REVISION, the pin of the header and the export list. The
-        # revision was written by hand in both files and a round moved only one of them (hosted run
-        # 43360452070, C1st: 14 in the artifact, 13 here); one pin cannot fall behind itself.
+        # Read from capi_c_abi_pin.EXPECTED_REVISION, the pin of the header and the export list,
+        # which reads the register of the library's ABI; a second copy here fell behind it once (14
+        # in the artifact, 13 here), and one pin cannot fall behind itself.
         "revision": capi_c_abi_pin.EXPECTED_REVISION,
         "layout": {"unstable_api": True, "shared_memory": False},
     },
