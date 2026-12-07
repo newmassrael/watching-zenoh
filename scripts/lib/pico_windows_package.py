@@ -462,19 +462,25 @@ THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # The features the release DLL has over `LIKE_PROFILE`, as both profiles resolve, in two lists, each
 # feature held apart by a row of the twin and that feature alone, as capability_cost_gate.py pairs
 # a capability with the build without it: wz's own doors, each to a size budget the owner
-# approves, and the behaviours of wz's own the release turns on that a session runs unasked, each
-# to a ratchet only (owner, 2026-12-03; docs/release-proof-pico-windows.md section 9.1 gives the
-# reason each behaviour is on or off). `--size-features` holds the release's features to the two
+# approves, and the behaviours of wz's own the release carries, each off until a session's policy
+# turns it on, each to a ratchet only (owner, 2026-12-03; docs/release-proof-pico-windows.md
+# section 9.1 gives the reason each behaviour is on, carried or off). `--size-features` holds the release's features to the two
 # lists, so a feature the release gains without its rows is a finding where they are read.
 #
-# A behaviour whose code acts only where a config, an endpoint or a policy the program states asks
-# for it is a door of the release beside the `zext_*` ones: it changes nothing a session of
-# zenoh-pico's default does until asked, as a door changes nothing until called
-# (docs/design/behaviour-capabilities-as-policies.md section 4.4). `config-limits` (a config's
-# limits key), `multicast-locator-keys` (an endpoint's keys), `tx-expiry-run` (the
-# `tx-expiry-keeps-session` policy) and `udp-listen` (a `udp/` listen endpoint) are such, and
-# their rows state no budget until the owner approves one. The release turns on no behaviour a
-# session runs unasked, so `RELEASE_BEHAVIOURS` is empty and its machinery waits for the first.
+# A capability whose code acts only where a config or an endpoint the program writes asks for it is
+# a door of the release beside the `zext_*` ones: it changes nothing a session of zenoh-pico's
+# default does until asked, as a door changes nothing until called. `config-limits` (a config's
+# limits key), `multicast-locator-keys` (an endpoint's keys) and `udp-listen` (a `udp/` listen
+# endpoint) are such, and so is `tx-expiry-run`, held as a door since before the release carried
+# a behaviour, whose run only the `tx-expiry-keeps-session` policy asks for; their rows state no
+# budget until the owner approves one. A behaviour is wz's own behaviour of
+# every session, carried in the release and off, as zenoh-pico's session behaves, until a session's
+# policy of the same name turns it on at run time (owner, 2026-12-03: the release DLL carries every
+# capability and the session's document or policies turn each behaviour on;
+# docs/design/behaviour-capabilities-as-policies.md section 4.4). `accept-cookie` is the one whose
+# policy has another name, `handshake-cookie`, at `fixed` in the release as zenoh-pico's acceptor;
+# `concurrent-reads` is of the multi-threaded arm alone, which its capability implies. Section 9.1
+# names each behaviour the release leaves out, and why.
 RELEASE_DOORS = (
     "app-transport", "callbacks-refused", "capability-query", "clock-source", "config-document",
     "config-drive", "config-limits", "config-policy", "conformance-digest",
@@ -491,7 +497,14 @@ RELEASE_DOORS = (
     "tls-mbedtls", "token-state", "transfer-receiver", "transfer-sender", "tx-expiry-run",
     "udp-listen",
 )
-RELEASE_BEHAVIOURS: tuple[str, ...] = ()
+RELEASE_BEHAVIOURS = (
+    "accept-cookie", "accept-pending-close", "advanced-miss-self-retract", "advanced-node-clock",
+    "advanced-source-retention", "advanced-time-grammar", "concurrent-reads",
+    "dial-address-reader", "dial-in-flight", "ext-body-rules", "handshake-regions",
+    "interest-answer", "interest-future", "link-admission", "listen-in-background",
+    "multicast-send-hold", "outbound-key-canon", "query-replies-with-final", "scout-group-socket",
+    "scout-rx-verdicts", "scouting-ext-read-past", "tx-fragment-credit", "tx-held-wait",
+)
 # Every feature held apart over the twin, the doors first.
 HELD_APART = RELEASE_DOORS + RELEASE_BEHAVIOURS
 # The like-for-like library of each width and each feature held apart over it, each held under the
@@ -5834,13 +5847,13 @@ def selftest() -> int:
            "provider is not held apart is a finding",
            door_findings(release + ["link-x"], like, {"link-x": [RELEASE_DOORS[0]]}) == []
            and len(door_findings(release + ["link-x"], like, {"link-x": ["gossip"]})) == 1)
-    # A behaviour of a test's own, held apart beside the doors, whose rows the release lacks.
-    behaviours = ("behaviour-x",)
-    for features, base, word, held in ((release + ["gossip"], like, "gossip", ()),
+    # A behaviour of a test's own, held apart beside the release's, whose rows the release lacks.
+    behaviours = RELEASE_BEHAVIOURS + ("behaviour-x",)
+    for features, base, word, held in ((release + ["gossip"], like, "gossip", RELEASE_BEHAVIOURS),
                                        (release, like, behaviours[-1], behaviours),
-                                       (without_door, like, RELEASE_DOORS[0], ()),
+                                       (without_door, like, RELEASE_DOORS[0], RELEASE_BEHAVIOURS),
                                        (release, like + ["raweth-transport"], "raweth-transport",
-                                        ())):
+                                        RELEASE_BEHAVIOURS)):
         found = door_findings(features, base, {}, held)
         expect(f"a feature with no rows, rows of no feature and a like-for-like feature the release "
                f"has not are each one finding naming it ({word}: {found})",

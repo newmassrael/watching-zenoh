@@ -1729,6 +1729,190 @@
         "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x86; cmake version 4.5.0; generator Visual Studio 18 2026 Win32; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)",
         "door_bytes": 23568
       }
+    },
+    "pico-api-windows-x64-with-accept-cookie": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-accept-pending-close": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-advanced-miss-self-retract": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-advanced-node-clock": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-advanced-source-retention": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-advanced-time-grammar": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-concurrent-reads": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-dial-address-reader": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-dial-in-flight": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-ext-body-rules": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-handshake-regions": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-interest-answer": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-interest-future": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-link-admission": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-listen-in-background": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-multicast-send-hold": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-outbound-key-canon": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-query-replies-with-final": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-scout-group-socket": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-scout-rx-verdicts": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-scouting-ext-read-past": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-tx-fragment-credit": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x64-with-tx-held-wait": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-accept-cookie": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-accept-pending-close": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-advanced-miss-self-retract": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-advanced-node-clock": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-advanced-source-retention": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-advanced-time-grammar": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-concurrent-reads": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-dial-address-reader": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-dial-in-flight": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-ext-body-rules": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-handshake-regions": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-interest-answer": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-interest-future": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-link-admission": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-listen-in-background": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-multicast-send-hold": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-outbound-key-canon": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-query-replies-with-final": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-scout-group-socket": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-scout-rx-verdicts": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-scouting-ext-read-past": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-tx-fragment-credit": {
+      "target": "ratchet",
+      "ratio_at_most": null
+    },
+    "pico-api-windows-x86-with-tx-held-wait": {
+      "target": "ratchet",
+      "ratio_at_most": null
     }
   }
 }
