@@ -1061,6 +1061,9 @@ pub struct NodeClockAsk {
     /// `limits`' (upstream's 500 ms by default), which `UHLC_MAX_DELTA_MS` may move
     /// (`PlacedNodeHlc::for_node_configured_by`).
     pub max_delta_ms: Option<usize>,
+    /// Whether a Put whose timestamp the clock refuses as too far ahead is dropped rather than
+    /// stamped again (`timestamping/drop_future_timestamp`, upstream's `false` when unstated).
+    pub drop_future_timestamp: bool,
 }
 
 /// What [`CoopConfig::node_clock`] holds in a build without `node-clock`: the session has no node
@@ -1082,6 +1085,9 @@ pub struct NodeAsk {
     pub timestamping: wz_node_time::node_clock::TimestampingEnabled,
     /// The runtime limits the router's machines run under.
     pub runtime_limits: wz_session_core::limits::RuntimeLimits,
+    /// Whether the router drops a Put it relays whose timestamp its clock refuses as too far ahead,
+    /// rather than stamping it again (`timestamping/drop_future_timestamp`).
+    pub drop_future_timestamp: bool,
 }
 
 /// What [`CoopConfig::node`] holds in a build without `router`: the session routes between none
@@ -2506,7 +2512,8 @@ fn node_clock_of(
         policy,
         ask.limits,
         ask.max_delta_ms,
-    );
+    )
+    .with_drop_future_timestamp(ask.drop_future_timestamp);
     match clock.clock_refused() {
         Some(refused) => Err(OpenError::ClockRefused(refused.clone())),
         None => Ok(clock),

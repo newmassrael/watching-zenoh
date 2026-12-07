@@ -462,6 +462,9 @@ pub(crate) unsafe fn declare_querier_stated(
             // SAFETY: the caller's contract.
             querier_base(unsafe { &*options })
         };
+        // A querier that states no timeout asks with the session's, as upstream's
+        // (`zenoh-c/src/querier.rs` @ `if options.timeout_ms != 0 {`).
+        let base = crate::get::with_session_timeout(base, held.queries_default_timeout_ms());
 
         // A node asks as its own face: the querier keeps the node and the options its gets start
         // from.

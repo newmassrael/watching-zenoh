@@ -593,6 +593,12 @@ impl SessionHandle {
         &self.defaults
     }
 
+    /// How long a query whose call states no timeout waits, in milliseconds: the
+    /// `queries_default_timeout` the open compiled from the configuration.
+    pub(crate) fn queries_default_timeout_ms(&self) -> u32 {
+        self.defaults.query_timeout_ms()
+    }
+
     /// The limits the session runs under, as its open resolved them, as the tokio engine's session
     /// answers them: an offloaded subscriber's lane is held to them.
     #[cfg(feature = "rx-callback-offload")]
@@ -1516,6 +1522,37 @@ mod tests {
             cfg.insert_value(key, value);
         }
         Box::new(cfg)
+    }
+
+    /// A session holds the `queries_default_timeout` its configuration states, which a query
+    /// whose call states none waits, and upstream's ten seconds where it states none (the
+    /// CONTROL). Turned red by an open that leaves the key out of the session's defaults.
+    #[cfg(feature = "peer")]
+    #[test]
+    fn a_session_holds_the_query_timeout_its_configuration_states() {
+        let alone = |extra: &[(&str, &str)]| {
+            let mut entries = vec![
+                ("mode", "\"peer\""),
+                ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
+                ("scouting/multicast/enabled", "false"),
+            ];
+            entries.extend_from_slice(extra);
+            open_config(stating(&entries), NO_SHM_CLIENTS).expect("a listening peer opens")
+        };
+        let unstated = alone(&[]);
+        assert_eq!(unstated.queries_default_timeout_ms(), 10_000, "CONTROL");
+        let stated = alone(&[("queries_default_timeout", "1234")]);
+        assert_eq!(stated.queries_default_timeout_ms(), 1234);
+        let opts = crate::get::with_session_timeout(
+            wz_session_core::query_options::QueryOptions::default(),
+            stated.queries_default_timeout_ms(),
+        );
+        assert_eq!(
+            opts.timeout_ms,
+            wz_session_core::query_options::QueryOptions::default()
+                .with_timeout_ms(1234)
+                .timeout_ms
+        );
     }
 
     /// A port of the loopback nobody listens on: bound, read and let go.

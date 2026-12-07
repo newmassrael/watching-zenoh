@@ -176,7 +176,8 @@ fn refusal_code(refusal: OpenRefusal) -> ZResult {
         | OpenRefusal::ProcessLimitOverBuild { .. }
         | OpenRefusal::ProcessLimitsTaken
         | OpenRefusal::GossipNotInBuild
-        | OpenRefusal::EndpointTailsDiffer => Z_EINVAL,
+        | OpenRefusal::EndpointTailsDiffer
+        | OpenRefusal::SessionsPastBuild => Z_EINVAL,
         OpenRefusal::QosWithLowlatency
         | OpenRefusal::GossipTarget
         | OpenRefusal::NothingToDial
@@ -750,6 +751,7 @@ mod tests {
         assert_eq!(refusal_code(OpenRefusal::TimestampingNotInBuild), Z_EINVAL);
         assert_eq!(refusal_code(OpenRefusal::GossipNotInBuild), Z_EINVAL);
         assert_eq!(refusal_code(OpenRefusal::EndpointTailsDiffer), Z_EINVAL);
+        assert_eq!(refusal_code(OpenRefusal::SessionsPastBuild), Z_EINVAL);
     }
 }
 

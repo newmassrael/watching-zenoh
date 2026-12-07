@@ -77,6 +77,12 @@ impl EngineBuild for CoopBuild {
         multicast_compression: false,
         link_socket_buffers: false,
         link_expiry: false,
+        // What the engine has no part for: it waits on no interest's answers, its router keeps no
+        // weights of its links and routes a peer peer-to-peer, and it hosts no plugin.
+        interest_timeout: false,
+        link_weights: false,
+        peer_linkstate: false,
+        plugin_host: false,
     };
 }
 
@@ -157,7 +163,7 @@ impl PlannedOpen {
     /// the calling ABI's `choices`.
     pub fn of(plan: OpenPlan, choices: CoopChoices) -> Result<Self, PlanNotOpened> {
         let dial_set = dial_set(plan.role);
-        let max_faces = faces_beside_dial_role(&plan, dial_set).map_err(PlanNotOpened::Arena)?;
+        let max_faces = faces_beside_dial_role(&plan, dial_set)?;
         let accept_pending = accept_pending_of(&plan)?;
         #[cfg(feature = "routing-namespace")]
         let namespace = match plan.namespace.as_deref() {
@@ -205,6 +211,7 @@ impl PlannedOpen {
                 Some(crate::NodeAsk {
                     south: plan.gateway_south,
                     timestamping: plan.timestamping,
+                    drop_future_timestamp: plan.drop_future_timestamp,
                     runtime_limits: plan.runtime_limits,
                 })
             }
@@ -279,6 +286,7 @@ impl PlannedOpen {
                 enabled: plan.timestamping,
                 limits: wz_node_time::node_clock::NodeClockLimits::of(&plan.runtime_limits),
                 max_delta_ms: None,
+                drop_future_timestamp: plan.drop_future_timestamp,
             }),
             // A plan read for a build without it that enabled timestamping was refused by its key.
             #[cfg(not(feature = "timestamping"))]
@@ -470,10 +478,15 @@ fn dial_set(role: WhatAmI) -> DialSet {
 /// the one its dial holds when it dials; for one that listens on nothing and holds each endpoint
 /// it dials as a peer of its own, one for each endpoint besides the first, within those its limits
 /// admit; none for any other.
-fn faces_beside_dial_role(plan: &OpenPlan, dial_set: DialSet) -> Result<usize, ArenaRefused> {
+fn faces_beside_dial_role(plan: &OpenPlan, dial_set: DialSet) -> Result<usize, PlanNotOpened> {
+    // A bound the document states is judged against the build's whatever the session holds, so
+    // a document is refused or opened the same way in every role.
+    if plan.max_sessions.is_some() {
+        admitted_sessions(plan)?;
+    }
     let dials = !plan.connect.is_empty();
     if !plan.listen.is_empty() || autoconnects(plan) {
-        let admitted = admitted_faces(&plan.session_limits)?;
+        let admitted = admitted_sessions(plan)?;
         return Ok(if dials {
             admitted.saturating_sub(1)
         } else {
@@ -482,12 +495,29 @@ fn faces_beside_dial_role(plan: &OpenPlan, dial_set: DialSet) -> Result<usize, A
     }
     #[cfg(feature = "listen")]
     if dial_set == DialSet::Every {
-        let admitted = admitted_faces(&plan.session_limits)?;
+        let admitted = admitted_sessions(plan)?;
         return Ok(plan.connect.len().saturating_sub(1).min(admitted));
     }
     #[cfg(not(feature = "listen"))]
     let _ = dial_set;
     Ok(0)
+}
+
+/// The faces a session of `plan` holds at once, its dial role's among them: those its limits
+/// admit, held to the sessions `transport/unicast/max_sessions` states, which upstream's
+/// transport manager admits a new session against
+/// (`io/zenoh-transport/src/unicast/manager.rs` @ `if guard.len() >= self.config.unicast.max_sessions {`).
+/// A count past those the limits admit is refused by the key, not held to them: the session would
+/// turn away peers the document admits.
+fn admitted_sessions(plan: &OpenPlan) -> Result<usize, PlanNotOpened> {
+    let admitted = admitted_faces(&plan.session_limits).map_err(PlanNotOpened::Arena)?;
+    match plan.max_sessions {
+        Some(stated) if stated > admitted => {
+            Err(PlanNotOpened::Refused(OpenRefusal::SessionsPastBuild))
+        }
+        Some(stated) => Ok(stated),
+        None => Ok(admitted),
+    }
 }
 
 /// Whether a session of `plan` connects to nodes it was not told to dial: a peer or a router whose
@@ -608,7 +638,7 @@ mod tests {
         )
     }
 
-    /// Every key this engine acts on (`engine_acts_on` of what `CoopBuild` carries), driven alone
+    /// Every key this engine acts on (`key_state` of what `CoopBuild` carries), driven alone
     /// off its default, moves the plan of its open: none is read and then left undone. Turned red by
     /// a capability stated carried whose key the plan does not hold.
     #[test]
@@ -618,6 +648,50 @@ mod tests {
         assert_eq!(
             mapped_keys_the_plan_does_not_read::<CoopBuild>(SessionReach::default()),
             Vec::<&str>::new()
+        );
+    }
+
+    /// The faces a session holds are held to the `transport/unicast/max_sessions` its document
+    /// states, its dial role's among them, and a count past those the build admits is refused by
+    /// the key in every role; a document that states none holds every face the limits admit (the
+    /// CONTROL). Turned red by a bound held to the build's rather than refused, or one the open
+    /// leaves unread.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_documents_session_bound_holds_its_faces_and_one_past_the_build_is_refused() {
+        let admitted = admitted_faces(&wz_session_core::limits::SessionLimits::defaults())
+            .expect("the build's limits");
+        let faces = |document: String, mode: &str| {
+            let plan = plan(&document, Some(mode), ROUTER).expect("a document this engine reads");
+            PlannedOpen::of(plan, choices()).map(|open| open.config.max_faces)
+        };
+        let listening = |extra: &str| {
+            format!(r#"{{ mode: "peer", listen: {{ endpoints: ["tcp/127.0.0.1:0"] }}{extra} }}"#)
+        };
+        let bound =
+            |count: usize| format!(", transport: {{ unicast: {{ max_sessions: {count} }} }}");
+        assert_eq!(
+            faces(listening(""), "peer"),
+            Ok(admitted.saturating_sub(1)),
+            "CONTROL: a document that states none"
+        );
+        assert_eq!(
+            faces(listening(&bound(admitted)), "peer"),
+            Ok(admitted.saturating_sub(1)),
+            "the build's own count"
+        );
+        if admitted >= 2 {
+            assert_eq!(faces(listening(&bound(2)), "peer"), Ok(1), "a lower count");
+        }
+        let past = Err(PlanNotOpened::Refused(OpenRefusal::SessionsPastBuild));
+        assert_eq!(faces(listening(&bound(admitted + 1)), "peer"), past);
+        assert_eq!(
+            faces(
+                format!(r#"{{ mode: "client"{} }}"#, bound(admitted + 1)),
+                "client"
+            ),
+            past,
+            "whatever the session holds"
         );
     }
 
@@ -1631,5 +1705,37 @@ mod tests {
             .expect("the ask of zenoh's default map");
         assert!(!unstated.enabled.get(WhatAmI::Client));
         assert!(unstated.enabled.get(WhatAmI::Router));
+    }
+
+    /// A document's `timestamping/drop_future_timestamp` is the clock ask's, and a router's node
+    /// ask's, whose clock the router stamps the Puts it relays with; a document that states none
+    /// asks for upstream's default, which stamps such a Put again (the CONTROL). Turned red by an
+    /// ask that leaves the key out.
+    #[cfg(feature = "timestamping")]
+    #[test]
+    fn a_documents_future_timestamp_drop_is_the_clock_ask() {
+        let drops = |document: &str| {
+            opened(document, Some("client"), ROUTER)
+                .config
+                .node_clock
+                .expect("the ask the document makes")
+                .drop_future_timestamp
+        };
+        assert!(!drops(r#"{ mode: "client" }"#), "CONTROL");
+        assert!(drops(
+            r#"{ mode: "client", timestamping: { drop_future_timestamp: true } }"#
+        ));
+        #[cfg(feature = "router")]
+        {
+            let node = |extra: &str| {
+                opened(&alone("router", extra), Some("router"), &[])
+                    .config
+                    .node
+                    .expect("a router is a node")
+                    .drop_future_timestamp
+            };
+            assert!(!node(""), "CONTROL");
+            assert!(node("timestamping: { drop_future_timestamp: true }"));
+        }
     }
 }

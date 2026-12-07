@@ -4176,6 +4176,8 @@ fn coop_node_clock_ask(policy: &SessionPolicy) -> Option<wz_capi_coop::NodeClock
         limits: wz_node_time::node_clock::NodeClockLimits::BUILD,
         // pico's config states no bound: the build's, which `UHLC_MAX_DELTA_MS` may move.
         max_delta_ms: None,
+        // pico's config has no such key: upstream's default, which stamps such a Put again.
+        drop_future_timestamp: false,
     })
 }
 

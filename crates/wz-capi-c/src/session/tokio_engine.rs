@@ -176,6 +176,12 @@ impl SessionHandle {
         }
     }
 
+    /// How long a query whose call states no timeout waits, in milliseconds: the
+    /// `queries_default_timeout` the open compiled from the configuration.
+    pub(crate) fn queries_default_timeout_ms(&self) -> u32 {
+        self.session_defaults().query_timeout_ms()
+    }
+
     /// `options` of a publication on `keyexpr`, with the QoS `qos/publication` gives that key
     /// written over them: what `z_put`, `z_delete` and `z_declare_publisher` publish with, as
     /// upstream's session overwrites the QoS of each of the three.

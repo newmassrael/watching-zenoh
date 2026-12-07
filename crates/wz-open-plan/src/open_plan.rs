@@ -126,7 +126,7 @@ pub struct EngineCarries {
     pub shared_memory: bool,
     /// The socket buffers the document states for every `tcp/` and `tls/` link
     /// (`transport/link/tcp/so_rcvbuf` and its three siblings). Without them the keys are
-    /// [`KeyState::Unmapped`] ([`engine_acts_on`]).
+    /// [`KeyState::Unmapped`] ([`engine_key_state`]).
     pub link_socket_buffers: bool,
     /// The close of a `tls/` or `quic/` link when its peer's chain expires
     /// (`transport/link/tls/close_link_on_expiration`). Without it the key is
@@ -136,6 +136,18 @@ pub struct EngineCarries {
     /// (`transport/link/unixpipe/file_access_mask`, [`OpenPlan::unixpipe_file_mask`]). Without
     /// it the key is [`KeyState::Unmapped`].
     pub unixpipe_mode: bool,
+    /// How long a node waits for the answers to an interest it propagates
+    /// (`routing/interests/timeout`). Without it the key is [`KeyState::Unmapped`].
+    pub interest_timeout: bool,
+    /// The weights a linkstate router gives its links (`routing/router/linkstate/transport_weights`).
+    /// Without them the key is [`KeyState::Unmapped`].
+    pub link_weights: bool,
+    /// A peer that routes by the linkstate graph (`routing/peer/mode` `linkstate`). Without it the
+    /// key is [`KeyState::Unmapped`], so only upstream's default, peer-to-peer, opens.
+    pub peer_linkstate: bool,
+    /// A host of the plugins the `plugins` section configures. Without it the section is
+    /// [`KeyState::Unmapped`].
+    pub plugin_host: bool,
 }
 
 impl EngineCarries {
@@ -158,6 +170,10 @@ impl EngineCarries {
         link_socket_buffers: false,
         link_expiry: false,
         unixpipe_mode: false,
+        interest_timeout: false,
+        link_weights: false,
+        peer_linkstate: false,
+        plugin_host: false,
     };
 
     /// An engine that carries every one of them.
@@ -178,6 +194,10 @@ impl EngineCarries {
         link_socket_buffers: true,
         link_expiry: true,
         unixpipe_mode: true,
+        interest_timeout: true,
+        link_weights: true,
+        peer_linkstate: true,
+        plugin_host: true,
     };
 }
 
@@ -265,21 +285,35 @@ pub struct SessionReach {
     pub promotion: PromotedMessages,
 }
 
-/// Whether the engine `E` acts on a key the reader honours: the one place a key the reader reads
-/// for every link of a kind is tied to the capability of the engine that applies it
-/// ([`EngineCarries`]). Every other key is the reader's alone to answer for. A key the engine does
-/// not act on is [`KeyState::Unmapped`] and listed among [`OpenPlan::ignored`], so it is never
-/// read and then left undone.
-pub fn engine_acts_on<E: EngineBuild>(path: &str) -> bool {
-    match path {
+/// The state the engine `E` gives a key the reader honours where the engine, and not the reader,
+/// decides it: the one place such a key is tied to the capability of the engine that applies it
+/// ([`EngineCarries`]). `None` for a key the engine acts on whenever the reader reads it, which is
+/// every key not named here.
+///
+/// A key whose capability the engine does not carry is [`KeyState::Unmapped`], and listed among
+/// [`OpenPlan::ignored`], so it is never read and then left undone. The keys that shape a multicast
+/// scout are [`KeyState::Inert`] for an engine that never scouts: there is no scout for them to
+/// shape, as there is none upstream when scouting is off.
+pub fn engine_key_state<E: EngineBuild>(path: &str) -> Option<KeyState> {
+    let carried = match path {
         "transport/link/tcp/so_rcvbuf"
         | "transport/link/tcp/so_sndbuf"
         | "transport/link/tls/so_rcvbuf"
         | "transport/link/tls/so_sndbuf" => E::CARRIES.link_socket_buffers,
         "transport/link/tls/close_link_on_expiration" => E::CARRIES.link_expiry,
         "transport/link/unixpipe/file_access_mask" => E::CARRIES.unixpipe_mode,
+        "routing/interests/timeout" => E::CARRIES.interest_timeout,
+        "routing/router/linkstate/transport_weights" => E::CARRIES.link_weights,
+        "routing/peer/mode" => E::CARRIES.peer_linkstate,
+        "plugins" => E::CARRIES.plugin_host,
+        _ if path.starts_with("plugins/") => E::CARRIES.plugin_host,
+        "scouting/timeout" => return (!E::CARRIES.scout).then_some(KeyState::Inert),
+        _ if path.starts_with("scouting/multicast/") => {
+            return (!E::CARRIES.scout).then_some(KeyState::Inert)
+        }
         _ => true,
-    }
+    };
+    (!carried).then_some(KeyState::Unmapped)
 }
 
 /// The state of the key `path` (`transport/link/tx/threads`) for a session of the engine `E` that
@@ -296,8 +330,8 @@ pub fn key_state<E: EngineBuild>(path: &str, reach: SessionReach) -> Option<KeyS
     } else if honours_config_key(path) {
         // A key whose reader is a capability this build was made without is acted on by a build
         // with it, and not by this one.
-        Some(if config_key_in_build(path) && engine_acts_on::<E>(path) {
-            KeyState::Mapped
+        Some(if config_key_in_build(path) {
+            engine_key_state::<E>(path).unwrap_or(KeyState::Mapped)
         } else {
             KeyState::Unmapped
         })
@@ -314,12 +348,83 @@ pub fn key_state<E: EngineBuild>(path: &str, reach: SessionReach) -> Option<KeyS
     }
 }
 
+/// The keys of [`HONOURED_KEY_PROBES`] whose effect needs a setting the document states as well,
+/// each with that setting alone and the setting with the key stated: a group the node joins for
+/// the multicast transport's keys, an enabled policy for `access_control`'s, an enabled admin
+/// space for `metadata`, which upstream reports nowhere else. Upstream does nothing with any of
+/// them outside its setting either.
+const PROBES_IN_THEIR_SETTING: &[(&str, &str, &str)] = &[
+    (
+        "transport/multicast/qos/enabled",
+        r#"{ listen: { endpoints: ["udp/224.0.0.224:7446"] } }"#,
+        r#"{ listen: { endpoints: ["udp/224.0.0.224:7446"] },
+             transport: { multicast: { qos: { enabled: true } } } }"#,
+    ),
+    (
+        "transport/multicast/max_sessions",
+        r#"{ listen: { endpoints: ["udp/224.0.0.224:7446"] } }"#,
+        r#"{ listen: { endpoints: ["udp/224.0.0.224:7446"] },
+             transport: { multicast: { max_sessions: 9 } } }"#,
+    ),
+    (
+        "access_control/default_permission",
+        r#"{ access_control: { enabled: true } }"#,
+        r#"{ access_control: { enabled: true, default_permission: "allow" } }"#,
+    ),
+    (
+        "access_control/policies",
+        r#"{ access_control: { enabled: true,
+             rules: [ { id: "r1", key_exprs: ["demo/**"], messages: ["put"], flows: ["egress"],
+                        permission: "allow" } ],
+             subjects: [ { id: "s1", interfaces: ["lo"] } ] } }"#,
+        r#"{ access_control: { enabled: true,
+             rules: [ { id: "r1", key_exprs: ["demo/**"], messages: ["put"], flows: ["egress"],
+                        permission: "allow" } ],
+             subjects: [ { id: "s1", interfaces: ["lo"] } ],
+             policies: [ { rules: ["r1"], subjects: ["s1"] } ] } }"#,
+    ),
+    (
+        "access_control/rules",
+        r#"{ access_control: { enabled: true,
+             rules: [ { id: "r1", key_exprs: ["demo/**"], messages: ["put"], flows: ["egress"],
+                        permission: "allow" } ],
+             subjects: [ { id: "s1", interfaces: ["lo"] } ],
+             policies: [ { rules: ["r1"], subjects: ["s1"] } ] } }"#,
+        r#"{ access_control: { enabled: true,
+             rules: [ { id: "r1", key_exprs: ["demo/**"], messages: ["put"], flows: ["egress"],
+                        permission: "deny" } ],
+             subjects: [ { id: "s1", interfaces: ["lo"] } ],
+             policies: [ { rules: ["r1"], subjects: ["s1"] } ] } }"#,
+    ),
+    (
+        "access_control/subjects",
+        r#"{ access_control: { enabled: true,
+             rules: [ { id: "r1", key_exprs: ["demo/**"], messages: ["put"], flows: ["egress"],
+                        permission: "allow" } ],
+             subjects: [ { id: "s1", interfaces: ["lo"] } ],
+             policies: [ { rules: ["r1"], subjects: ["s1"] } ] } }"#,
+        r#"{ access_control: { enabled: true,
+             rules: [ { id: "r1", key_exprs: ["demo/**"], messages: ["put"], flows: ["egress"],
+                        permission: "allow" } ],
+             subjects: [ { id: "s1", interfaces: ["eth0"] } ],
+             policies: [ { rules: ["r1"], subjects: ["s1"] } ] } }"#,
+    ),
+    (
+        "metadata",
+        r#"{ adminspace: { enabled: true, permissions: { read: true } } }"#,
+        r#"{ adminspace: { enabled: true, permissions: { read: true } },
+             metadata: { name: "strawberry", floor: 3 } }"#,
+    ),
+];
+
 /// The keys of [`HONOURED_KEY_PROBES`] the engine `E` acts on ([`KeyState::Mapped`] for a session
-/// that reaches `reach`) whose probe document resolves to the plan a document that states nothing
-/// resolves to: keys read and then left undone, which each engine's own test holds at none. Each
-/// document is opened as an ABI opens it, in the role its `mode` names and dialling its
-/// `connect/endpoints`; the plans are compared as they print, so every part of a plan, a refusal
-/// among them, tells the two apart.
+/// that reaches `reach`) whose probe document resolves to the plan the same document without the
+/// key resolves to: keys read and then left undone, which each engine's own test holds at none.
+/// A key is stated alone against a document that states nothing, or within its setting
+/// ([`PROBES_IN_THEIR_SETTING`]) against the setting alone; a setting the engine refuses gives the
+/// key nothing to act in, and the key is not judged there. Each document is opened as an ABI opens
+/// it, in the role its `mode` names and dialling its `connect/endpoints`; the plans are compared as
+/// they print, so every part of a plan, a refusal among them, tells the two apart.
 pub fn mapped_keys_the_plan_does_not_read<E: EngineBuild>(
     reach: SessionReach,
 ) -> Vec<&'static str> {
@@ -327,24 +432,32 @@ pub fn mapped_keys_the_plan_does_not_read<E: EngineBuild>(
         let node = ZenohNodeConfig::from_json5(document)
             .map(|ingest| ingest.config)
             .unwrap_or_default();
-        format!(
-            "{:?}",
-            OpenPlan::resolve::<E>(
-                node.mode,
-                StatedEndpoints {
-                    connect: node.connect,
-                    listen: Vec::new(),
-                },
-                Some(document),
-                Original::Zenoh
-            )
+        OpenPlan::resolve::<E>(
+            node.mode,
+            StatedEndpoints {
+                connect: node.connect,
+                listen: Vec::new(),
+            },
+            Some(document),
+            Original::Zenoh,
         )
     };
-    let unstated = plan("{}");
+    let unstated = format!("{:?}", plan("{}"));
     HONOURED_KEY_PROBES
         .iter()
         .filter(|(key, _)| matches!(key_state::<E>(key, reach), Some(KeyState::Mapped)))
-        .filter(|(_, document)| plan(document) == unstated)
+        .filter(|(key, probe)| {
+            match PROBES_IN_THEIR_SETTING
+                .iter()
+                .find(|(set, _, _)| set == key)
+            {
+                Some((_, setting, stated)) => {
+                    let alone = plan(setting);
+                    alone.is_ok() && format!("{:?}", plan(stated)) == format!("{alone:?}")
+                }
+                None => format!("{:?}", plan(probe)) == unstated,
+            }
+        })
         .map(|(key, _)| *key)
         .collect()
 }
@@ -451,6 +564,7 @@ pub fn session_defaults_of(node: &ZenohNodeConfig) -> Result<SessionDefaults, Op
         // The node's own address the document's `zext/owned-address` states, read with its
         // policies.
         owned_address: node.owned_address,
+        queries_default_timeout_ms: node.queries_default_timeout_ms,
     })
 }
 
@@ -616,6 +730,10 @@ pub enum OpenRefusal {
     /// an engine that runs one of each for every endpoint of a phase. An open that ran them all
     /// under the phase's own would drop what the tails asked for, and nothing would say so.
     EndpointTailsDiffer,
+    /// `transport/unicast/max_sessions` states more sessions than the engine's build holds at
+    /// once. Held to the build's bound, the node would turn away sessions the document admits,
+    /// and nothing would say so.
+    SessionsPastBuild,
 }
 
 impl OpenRefusal {
@@ -636,6 +754,7 @@ impl OpenRefusal {
             Self::GossipTarget => "scouting/gossip/target",
             Self::GossipNotInBuild => "scouting/gossip",
             Self::EndpointTailsDiffer => "connect/endpoints, listen/endpoints",
+            Self::SessionsPastBuild => "transport/unicast/max_sessions",
             Self::UnsupportedProtocol => "transport/link/protocols",
             Self::NothingToDial => "connect/endpoints, scouting/multicast/enabled",
             Self::GroupInConnect | Self::NoDialableEndpoint => "connect/endpoints",
@@ -1254,6 +1373,11 @@ pub struct OpenPlan {
     /// multilink extension, as upstream's open and accept do when the count is above one; an
     /// engine that holds one link to a peer and makes nothing of the count reads only that.
     pub max_links: usize,
+    /// The most unicast sessions the node holds at once, `transport/unicast/max_sessions`, when
+    /// the document states a count other than upstream's default; `None` leaves the engine its
+    /// own bound. A document rendered from a whole configuration states every key at its
+    /// default, so upstream's own count there is no instruction.
+    pub max_sessions: Option<usize>,
     /// The `transport/shared_memory` keys. Facts about the document; whether they reach the
     /// handshake offer and the groups' transports is the build's, stated by the ABI that opens
     /// it, and the session's own provider is built from them by the ABI that has one.
@@ -1264,6 +1388,12 @@ pub struct OpenPlan {
     /// because only the ingest knows whether the key was NAMED: the field reads `false` for a
     /// document that never mentioned it, and a router's own default is on.
     pub timestamping: TimestampingEnabled,
+    /// Whether the node drops a Put whose timestamp its clock refuses as too far ahead, rather
+    /// than stamping it again: `timestamping/drop_future_timestamp`, a single node-scoped value
+    /// upstream reads once (`zenoh/src/net/routing/dispatcher/tables.rs` @
+    /// `unwrap_or_default!(config.timestamping().drop_future_timestamp());`), `false` when the
+    /// document states none.
+    pub drop_future_timestamp: bool,
     /// What the session does with multicast scouting, or `None` when it does not scout, which a
     /// session of an engine without scouting ([`EngineCarries::scout`]) never does.
     pub scouting: Option<ScoutingPlan>,
@@ -1545,7 +1675,7 @@ impl OpenPlan {
                     .iter()
                     .filter(|key| {
                         NODE_KEYS_THE_ENGINE_DOES_NOT_ACT_ON.contains(key)
-                            || !engine_acts_on::<E>(key)
+                            || engine_key_state::<E>(key) == Some(KeyState::Unmapped)
                     })
                     .map(|key| String::from(*key)),
             );
@@ -1653,6 +1783,12 @@ impl OpenPlan {
             None => SessionOffer::universal(),
         };
         let max_links = node.as_ref().map_or(1, |node| node.max_links);
+        let upstream_sessions = ZenohNodeConfig::default().max_sessions;
+        let max_sessions = node
+            .as_ref()
+            .map(|node| node.max_sessions)
+            .filter(|stated| *stated != upstream_sessions);
+        let drop_future_timestamp = node.as_ref().is_some_and(|node| node.drop_future_timestamp);
 
         // What the session does with multicast scouting: look for the nodes it should connect to
         // when its config says to. A group the config names that this host cannot scout on is
@@ -1859,9 +1995,11 @@ impl OpenPlan {
             tx_queue,
             offer,
             max_links,
+            max_sessions,
             shm,
             zid,
             timestamping,
+            drop_future_timestamp,
             scouting,
             gossip,
             auth,
@@ -2451,13 +2589,13 @@ mod tests {
     /// A key of a link kind's configuration is acted on by an engine that carries the kind's
     /// capability and by no other: it is `Mapped` for the engine that does (the CONTROL), and for
     /// one that does not it is `Unmapped` and among the plan's ignored keys, so an open that
-    /// refuses what it does not act on refuses it. Turned red by `engine_acts_on` answering for a
+    /// refuses what it does not act on refuses it. Turned red by `engine_key_state` answering for a
     /// key whatever the engine, or by `resolve` leaving such a key out of `ignored`.
     #[test]
     fn a_link_kinds_key_is_acted_on_only_by_an_engine_that_carries_it() {
         const BUFFER: &str = "transport/link/tcp/so_rcvbuf";
         let reach = SessionReach::default();
-        assert!(engine_acts_on::<Everything>(BUFFER), "CONTROL");
+        assert_eq!(engine_key_state::<Everything>(BUFFER), None, "CONTROL");
         assert_eq!(
             key_state::<Everything>(BUFFER, reach),
             Some(KeyState::Mapped)
@@ -2470,14 +2608,18 @@ mod tests {
             "transport/link/tls/close_link_on_expiration",
             "transport/link/unixpipe/file_access_mask",
         ] {
-            assert!(engine_acts_on::<Everything>(key), "{key}");
-            assert!(!engine_acts_on::<Nothing>(key), "{key}");
+            assert_eq!(engine_key_state::<Everything>(key), None, "{key}");
+            assert_eq!(
+                engine_key_state::<Nothing>(key),
+                Some(KeyState::Unmapped),
+                "{key}"
+            );
         }
         assert_eq!(
             key_state::<Nothing>(BUFFER, reach),
             Some(KeyState::Unmapped)
         );
-        assert!(engine_acts_on::<Nothing>("connect/timeout_ms"));
+        assert_eq!(engine_key_state::<Nothing>("connect/timeout_ms"), None);
         let ignored = |document: &str| {
             plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], document)
                 .expect("a plan")
@@ -2498,6 +2640,136 @@ mod tests {
         )
         .expect("a plan");
         assert!(everything.ignored.is_empty(), "{:?}", everything.ignored);
+    }
+
+    /// A routing key whose capability the engine does not carry is `Unmapped` for it and among
+    /// the plan's ignored keys, and acted on by an engine that carries it (the CONTROL): the wait
+    /// for an interest's answers, a linkstate router's link weights, a linkstate peer, and a host
+    /// of plugins. Turned red by `engine_key_state` leaving one of them to the reader.
+    #[test]
+    fn a_routing_key_is_acted_on_only_by_an_engine_that_carries_its_capability() {
+        let reach = SessionReach::default();
+        for key in [
+            "routing/interests/timeout",
+            "routing/router/linkstate/transport_weights",
+            "routing/peer/mode",
+            "plugins",
+            "plugins/storage_manager/storages",
+        ] {
+            assert_eq!(engine_key_state::<Everything>(key), None, "CONTROL: {key}");
+            assert_eq!(
+                engine_key_state::<Nothing>(key),
+                Some(KeyState::Unmapped),
+                "{key}"
+            );
+        }
+        assert_eq!(
+            key_state::<Everything>("routing/interests/timeout", reach),
+            Some(KeyState::Mapped),
+            "CONTROL"
+        );
+        assert_eq!(
+            key_state::<Nothing>("routing/interests/timeout", reach),
+            Some(KeyState::Unmapped)
+        );
+        let ignored = |document: &str| {
+            plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], document)
+                .expect("a plan")
+                .ignored
+        };
+        assert!(ignored(&format!("{{ {OFF} }}")).is_empty(), "CONTROL");
+        assert_eq!(
+            ignored(&format!(
+                "{{ {OFF}, routing: {{ interests: {{ timeout: 9000 }} }} }}"
+            )),
+            vec!["routing/interests/timeout".to_owned()]
+        );
+    }
+
+    /// The keys that shape a multicast scout are `Inert` for an engine that never scouts, and left
+    /// to the reader for one that does (the CONTROL); being inert, they are not among the plan's
+    /// ignored keys, as a shared-memory key is not in a build without shared memory. Turned red by
+    /// `engine_key_state` leaving a scout key `Mapped` for an engine without a scout, which no plan
+    /// of it reads.
+    #[test]
+    fn a_scout_key_is_inert_for_an_engine_that_never_scouts() {
+        let reach = SessionReach::default();
+        for key in [
+            "scouting/multicast/enabled",
+            "scouting/multicast/address",
+            "scouting/multicast/autoconnect",
+            "scouting/timeout",
+        ] {
+            assert_eq!(engine_key_state::<Everything>(key), None, "CONTROL: {key}");
+            assert_eq!(
+                engine_key_state::<Nothing>(key),
+                Some(KeyState::Inert),
+                "{key}"
+            );
+        }
+        assert_eq!(
+            key_state::<Nothing>("scouting/multicast/address", reach),
+            Some(KeyState::Inert)
+        );
+        assert_eq!(engine_key_state::<Nothing>("scouting/delay"), None);
+        let plan = plan_of::<Nothing>(
+            WhatAmI::Client,
+            &[DIAL],
+            &[],
+            "{ scouting: { timeout: 2500, multicast: { enabled: false, ttl: 4 } } }",
+        )
+        .expect("a plan");
+        assert!(plan.ignored.is_empty(), "{:?}", plan.ignored);
+    }
+
+    /// The plan carries the node's `timestamping/drop_future_timestamp` and the
+    /// `transport/unicast/max_sessions` a document states away from upstream's default, and
+    /// neither when the document states none (the CONTROL) or states the default. Turned red by
+    /// `resolve` leaving either out, or taking upstream's own count for an instruction.
+    #[test]
+    fn the_plan_carries_the_documents_future_timestamps_and_session_bound() {
+        let plan = |document: &str| {
+            plan_of::<Everything>(WhatAmI::Client, &[DIAL], &[], document).expect("a plan")
+        };
+        let unstated = plan(&format!("{{ {OFF} }}"));
+        assert!(!unstated.drop_future_timestamp, "CONTROL");
+        assert_eq!(unstated.max_sessions, None, "CONTROL");
+        let stated = plan(&format!(
+            "{{ {OFF}, timestamping: {{ drop_future_timestamp: true }}, \
+               transport: {{ unicast: {{ max_sessions: 9 }} }} }}"
+        ));
+        assert!(stated.drop_future_timestamp);
+        assert_eq!(stated.max_sessions, Some(9));
+        let at_default = plan(&format!(
+            "{{ {OFF}, transport: {{ unicast: {{ max_sessions: {} }} }} }}",
+            crate::node_defaults::DEFAULT_MAX_SESSIONS
+        ));
+        assert_eq!(at_default.max_sessions, None);
+        assert_eq!(
+            OpenRefusal::SessionsPastBuild.key(),
+            "transport/unicast/max_sessions"
+        );
+    }
+
+    /// The session's defaults carry the document's `queries_default_timeout`, which a query that
+    /// states no timeout waits; one that states none waits upstream's ten seconds (the CONTROL),
+    /// and one past the 32 bits of a deadline waits as long as a deadline can. Turned red by
+    /// `session_defaults_of` leaving the key out, or by a default other than upstream's.
+    #[test]
+    fn the_session_defaults_carry_the_documents_query_timeout() {
+        let session = |document: &str| {
+            plan_of::<Everything>(WhatAmI::Client, &[DIAL], &[], document)
+                .expect("a plan")
+                .session
+        };
+        let unstated = session(&format!("{{ {OFF} }}"));
+        assert_eq!(unstated.queries_default_timeout_ms, None, "CONTROL");
+        assert_eq!(unstated.query_timeout_ms(), 10_000, "CONTROL");
+        let stated = session(&format!("{{ {OFF}, queries_default_timeout: 12000 }}"));
+        assert_eq!(stated.queries_default_timeout_ms, Some(12_000));
+        assert_eq!(stated.query_timeout_ms(), 12_000);
+        let past = session(&format!("{{ {OFF}, queries_default_timeout: 5000000000 }}"));
+        assert_eq!(past.query_timeout_ms(), u32::MAX);
     }
 
     /// The FIFO mode the document states for the `unixpipe/` links is the plan's, and none is when

@@ -51,6 +51,13 @@ impl EngineBuild for TokioEngine {
         link_socket_buffers: false,
         link_expiry: false,
         unixpipe_mode: false,
+        // Stated as this engine was read before they were named, and not checked against its
+        // open: no plan check runs for this engine, which is leaving
+        // (docs/design/tokio-engine-exit.md).
+        interest_timeout: true,
+        link_weights: true,
+        peer_linkstate: true,
+        plugin_host: true,
     };
 }
 

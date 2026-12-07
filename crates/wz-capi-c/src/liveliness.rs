@@ -626,9 +626,11 @@ pub(crate) unsafe fn liveliness_get_on(
         if wz_session_core::keyexpr_canon::check_outbound_keyexpr_pico_safe(&ke).is_err() {
             return crate::result::Z_EINVAL;
         }
-        // A NULL options pointer is upstream's "defaults", not an error.
+        // A NULL options pointer is upstream's "defaults", not an error: the session's
+        // `queries_default_timeout`, which upstream's liveliness get starts from
+        // (`zenoh/src/api/liveliness.rs` @ `timeout: self.session.queries_default_timeout(),`).
         let timeout_ms = if options.is_null() {
-            0
+            u64::from(held.queries_default_timeout_ms())
         } else {
             // SAFETY: the caller's contract.
             unsafe { (*options).timeout_ms }

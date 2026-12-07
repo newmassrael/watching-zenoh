@@ -2046,6 +2046,7 @@ fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
             enabled: wz_node_time::node_clock::TimestampingEnabled::all(true),
             limits: wz_node_time::node_clock::NodeClockLimits::BUILD,
             max_delta_ms: None,
+            drop_future_timestamp: false,
         }),
         ..config(&router)
     });
@@ -2066,6 +2067,35 @@ fn the_open_builds_the_node_clock_its_config_asks_for_over_the_sessions_zid() {
     assert!(none.stamp().is_none());
 }
 
+/// The open builds the session's node clock with the drop its config's ask states: a received Put
+/// whose timestamp is past the clock's bound is dropped under it, and handed on, stamped again,
+/// under upstream's default (the CONTROL). Turned red by `node_clock_of` leaving the ask's drop
+/// out of the clock it builds.
+#[cfg(all(feature = "timestamping", feature = "stamp-received"))]
+#[test]
+fn the_open_builds_the_node_clock_with_the_future_timestamp_drop_its_config_asks_for() {
+    let received = |drop_future_timestamp| {
+        let router = Router::start(CatchAll::None);
+        let engine = open_with(CoopConfig {
+            node_clock: Some(crate::NodeClockAsk {
+                enabled: wz_node_time::node_clock::TimestampingEnabled::all(true),
+                limits: wz_node_time::node_clock::NodeClockLimits::BUILD,
+                max_delta_ms: None,
+                drop_future_timestamp,
+            }),
+            ..config(&router)
+        });
+        let future = wz_node_time::timestamp_source::wall_clock_ntp64() + (10u64 << 32);
+        let far = wz_session_core::sample::TimestampHint::new(future, &[0x0B]).expect("a short id");
+        engine.node_clock().view().treat_received(true, Some(far))
+    };
+    assert!(
+        received(false).is_some(),
+        "CONTROL: a Put past the bound is handed on"
+    );
+    assert!(received(true).is_none(), "and dropped under the drop");
+}
+
 /// An open whose node clock's configured bound the build does not allow opens nothing and says
 /// why, as the tokio engine refuses its open; the build's own bound opens the session with the
 /// clock held to it. Turned red by an open that goes on without the clock it was asked for.
@@ -2081,6 +2111,7 @@ fn an_open_whose_clock_bound_is_refused_opens_nothing() {
             enabled: TimestampingEnabled::all(true),
             limits: NodeClockLimits::of(&LIMITS),
             max_delta_ms: Some(max_delta_ms),
+            drop_future_timestamp: false,
         })
     };
     let build_ms = LIMITS.clock_max_forward_step_ms();

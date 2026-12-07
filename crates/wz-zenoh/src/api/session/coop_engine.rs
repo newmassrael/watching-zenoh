@@ -1154,7 +1154,7 @@ mod tests {
         assert_eq!(resolved.policy, *session.0.engine.session_policy());
     }
 
-    /// Every key this engine acts on (`engine_acts_on` of what `ZenohCoop` carries), driven alone
+    /// Every key this engine acts on (`key_state` of what `ZenohCoop` carries), driven alone
     /// off its default, moves the plan of its open: none is read and then left undone. Turned red by
     /// a capability stated carried whose key the plan does not hold.
     #[test]

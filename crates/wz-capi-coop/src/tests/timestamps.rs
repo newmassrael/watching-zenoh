@@ -171,6 +171,7 @@ fn a_bare_put_received_is_stamped_where_the_sessions_role_stamps() {
                     enabled,
                     limits: NodeClockLimits::BUILD,
                     max_delta_ms: None,
+                    drop_future_timestamp: false,
                 }),
                 ..config(&router)
             },
