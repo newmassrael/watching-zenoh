@@ -98,6 +98,16 @@ compile_error!(
      named FIFOs, which `wz-runtime-posix` opens on Linux and Android only: drop the feature from \
      this library, or build the tokio engine's"
 );
+// The policies over a TLS link's certificate material are read only where a tls/ or quic/ link
+// is: a build that names them with neither would let a document select a value nothing reads.
+#[cfg(all(
+    any(feature = "tls-material-at-link", feature = "tls-empty-roots-refused"),
+    not(any(feature = "transport_tls", feature = "transport_quic"))
+))]
+compile_error!(
+    "wz-capi-c: `tls-material-at-link` and `tls-empty-roots-refused` are what a TLS link \
+     provides, and this build names none: add `transport_tls` or `transport_quic`, or drop them"
+);
 
 pub mod abi;
 // WHERE each footprint in `abi` comes from, as data rather than as a comment.

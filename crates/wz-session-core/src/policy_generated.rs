@@ -8257,13 +8257,14 @@ impl PolicyValue for TlsMaterialAtLink {
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
     const NAMES: &'static str = "tls-material-at-link\0off\0on";
-    const DOMAIN: Domain<Self> = Domain::from_stated(
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_OFF"),
             option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+        cfg!(feature = "carries-tls-material-at-link"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -8278,6 +8279,20 @@ impl PolicyValue for TlsMaterialAtLink {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+impl TlsMaterialAtLink {
+    /// The domain the build states of `tls-material-at-link`, read as though it carried
+    /// `carries-tls-material-at-link`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
 }
 
 impl TlsMaterialAtLink {
@@ -8386,13 +8401,14 @@ impl PolicyValue for TlsEmptyRootsRefused {
     const ALL: &'static [Self] = &[Self::Off, Self::On];
     const IDS: &'static [&'static str] = &["off", "on"];
     const NAMES: &'static str = "tls-empty-roots-refused\0off\0on";
-    const DOMAIN: Domain<Self> = Domain::from_stated(
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
         &[
             option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_OFF"),
             option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_ON"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+        cfg!(feature = "carries-tls-empty-roots-refused"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -8407,6 +8423,20 @@ impl PolicyValue for TlsEmptyRootsRefused {
     fn index(self) -> usize {
         self as usize
     }
+}
+
+impl TlsEmptyRootsRefused {
+    /// The domain the build states of `tls-empty-roots-refused`, read as though it carried
+    /// `carries-tls-empty-roots-refused`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
 }
 
 impl TlsEmptyRootsRefused {
@@ -8452,7 +8482,7 @@ impl PolicyField for TlsEmptyRootsRefused {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 25] = [
+const CARRIED: [bool; 27] = [
     cfg!(feature = "carries-multicast-declarations"),
     cfg!(feature = "carries-local-subscriber"),
     cfg!(feature = "carries-local-queryable"),
@@ -8478,6 +8508,8 @@ const CARRIED: [bool; 25] = [
     cfg!(feature = "carries-handshake-regions"),
     cfg!(feature = "carries-ext-body-rules"),
     cfg!(feature = "carries-outbound-key-canon"),
+    cfg!(feature = "carries-tls-material-at-link"),
+    cfg!(feature = "carries-tls-empty-roots-refused"),
 ];
 
 /// How many of `flags` are set.
@@ -8496,7 +8528,7 @@ const fn count_set(flags: &[bool]) -> usize {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 37 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 35 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -8586,7 +8618,9 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<ExtBodyRules>(),
     #[cfg(feature = "carries-outbound-key-canon")]
     PolicyEntry::of::<OutboundKeyCanon>(),
+    #[cfg(feature = "carries-tls-material-at-link")]
     PolicyEntry::of::<TlsMaterialAtLink>(),
+    #[cfg(feature = "carries-tls-empty-roots-refused")]
     PolicyEntry::of::<TlsEmptyRootsRefused>(),
 ];
 
@@ -8682,13 +8716,15 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("ext-body-rules", "off"),
         #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "off"),
+        #[cfg(feature = "carries-tls-material-at-link")]
         Statement::new("tls-material-at-link", "off"),
+        #[cfg(feature = "carries-tls-empty-roots-refused")]
         Statement::new("tls-empty-roots-refused", "off"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 37 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 35 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -8785,13 +8821,15 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("ext-body-rules", "off"),
         #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "off"),
+        #[cfg(feature = "carries-tls-material-at-link")]
         Statement::new("tls-material-at-link", "off"),
+        #[cfg(feature = "carries-tls-empty-roots-refused")]
         Statement::new("tls-empty-roots-refused", "off"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 37 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 35 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -8884,13 +8922,15 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("ext-body-rules", "on"),
         #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "on"),
+        #[cfg(feature = "carries-tls-material-at-link")]
         Statement::new("tls-material-at-link", "off"),
+        #[cfg(feature = "carries-tls-empty-roots-refused")]
         Statement::new("tls-empty-roots-refused", "off"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 37 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 35 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];

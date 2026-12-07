@@ -580,6 +580,8 @@ mod tests {
         carried!(HandshakeRegions, "carries-handshake-regions");
         carried!(ExtBodyRules, "carries-ext-body-rules");
         carried!(OutboundKeyCanon, "carries-outbound-key-canon");
+        carried!(TlsMaterialAtLink, "carries-tls-material-at-link");
+        carried!(TlsEmptyRootsRefused, "carries-tls-empty-roots-refused");
     }
 
     /// An ABI that stands in for an original opens its sessions at that original's own value of a

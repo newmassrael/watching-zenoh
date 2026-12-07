@@ -269,6 +269,12 @@ accept-pending-close = [
     "wz-capi-coop?/accept-pending-close",
     "wz-session-core/carries-accept-pending-close",
 ]
+# The session's policies of the same names over the certificate material of the `tls/` and
+# `quic/` links, which `transport_tls` and `transport_quic` provide (`deploy/wz-config.toml`):
+# each puts `on` in its policy's domain, and the plan reads both on the cooperative engine. The
+# tokio engine reads neither, so they forward to no engine.
+tls-material-at-link = ["wz-session-core/carries-tls-material-at-link"]
+tls-empty-roots-refused = ["wz-session-core/carries-tls-empty-roots-refused"]
 # The answering end of a peer's Interest on a unicast face, the session's declarations it reaches
 # and its `DeclareFinal`, and the row a peer's subscriber Interest keeps, through which a later
 # subscription is announced to it, as zenoh-c's session answers and keeps them: the session's
@@ -424,6 +430,8 @@ transport_tls = [
     # The reader of the `transport/link/tls` keys, which the plan reads the material by on
     # either engine; without it a document that states them is refused by those keys.
     "wz-open-plan/transport-link-tls",
+    "tls-material-at-link",
+    "tls-empty-roots-refused",
     "wz-capi-core?/transport_tls",
     "wz-runtime-tokio?/transport-link-tls",
     "wz-capi-coop?/tls-rustls",
@@ -499,6 +507,8 @@ transport_quic = [
     # either engine; without it or `transport_tls` a document that states them is refused by
     # those keys.
     "wz-open-plan/transport-link-quic",
+    "tls-material-at-link",
+    "tls-empty-roots-refused",
     "wz-capi-core?/transport_quic",
     "wz-runtime-tokio?/transport-link-quic",
     "wz-capi-coop?/quic",

@@ -1,0 +1,10 @@
+summary = '''
+Two capabilities of the pico ABI, each off in its default build and in the zenoh-pico preset and
+on wherever a tls/ or quic/ link is built (`tls-mbedtls`, `transport-link-tls`,
+`transport-link-quic`): `tls-material-at-link` and `tls-empty-roots-refused`, each carrying the
+session policy of its name over the certificate material of those links. A build with no TLS link
+carries neither policy, as before it carried them and could select only off. Nothing a program
+built against the revision before calls changes.
+'''
+change = "addition"
+adds = ["tls-material-at-link", "tls-empty-roots-refused"]

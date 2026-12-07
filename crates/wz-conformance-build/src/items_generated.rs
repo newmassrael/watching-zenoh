@@ -79,6 +79,8 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("tls-mbedtls", &["core", "pico"]),
     ("transport_tls", &["core", "c"]),
     ("transport_quic", &["core", "c"]),
+    ("tls-material-at-link", &["core", "pico", "c"]),
+    ("tls-empty-roots-refused", &["core", "pico", "c"]),
     ("transport_quic_datagram", &["core", "c"]),
     ("transport_ws", &["core", "c"]),
     ("transport_unixsock-stream", &["core", "c"]),
@@ -938,6 +940,11 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_HANDSHAKE_REGIONS", "handshake-regions"),
     ("WZ_POLICY_EXT_BODY_RULES", "ext-body-rules"),
     ("WZ_POLICY_OUTBOUND_KEY_CANON", "outbound-key-canon"),
+    ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "tls-material-at-link"),
+    (
+        "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED",
+        "tls-empty-roots-refused",
+    ),
 ];
 
 /// Each ABI and the original it stands in for, whose own value of a policy its sessions

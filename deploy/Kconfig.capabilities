@@ -455,6 +455,8 @@ config WZ_CAP_LINK_TLS
 	bool "link-tls"
 	default n
 	depends on WZ_CAP_TLS_MBEDTLS
+	select WZ_CAP_TLS_MATERIAL_AT_LINK
+	select WZ_CAP_TLS_EMPTY_ROOTS_REFUSED
 	help
 	  The tls/ link, dial and accept, as zenoh-pico's Z_FEATURE_LINK_TLS names it; a secure channel provides it (tls-mbedtls).
 	  zenoh-pico's switch for it: Z_FEATURE_LINK_TLS.
@@ -471,6 +473,8 @@ config WZ_CAP_TLS_MBEDTLS
 config WZ_CAP_TRANSPORT_TLS
 	bool "transport_tls"
 	default y
+	select WZ_CAP_TLS_MATERIAL_AT_LINK
+	select WZ_CAP_TLS_EMPTY_ROOTS_REFUSED
 	help
 	  The tls/ link, dial and accept, with the certificate material of transport/link/tls.
 	  Exported by: c.
@@ -478,9 +482,27 @@ config WZ_CAP_TRANSPORT_TLS
 config WZ_CAP_TRANSPORT_QUIC
 	bool "transport_quic"
 	default y
+	select WZ_CAP_TLS_MATERIAL_AT_LINK
+	select WZ_CAP_TLS_EMPTY_ROOTS_REFUSED
 	help
 	  The quic/ link, dial and accept, with the certificate material of transport/link/tls.
 	  Exported by: c.
+
+config WZ_CAP_TLS_MATERIAL_AT_LINK
+	bool "tls-material-at-link"
+	default n
+	depends on WZ_CAP_LINK_TLS || WZ_CAP_TRANSPORT_TLS || WZ_CAP_TRANSPORT_QUIC
+	help
+	  A TLS link's certificate files read where the link is made, as the session's tls-material-at-link policy decides; no code of its own, a TLS link provides it (link-tls, transport_tls, transport_quic).
+	  Exported by: pico, c.
+
+config WZ_CAP_TLS_EMPTY_ROOTS_REFUSED
+	bool "tls-empty-roots-refused"
+	default n
+	depends on WZ_CAP_LINK_TLS || WZ_CAP_TRANSPORT_TLS || WZ_CAP_TRANSPORT_QUIC
+	help
+	  A dial's roots that hold no certificate refused, as the session's tls-empty-roots-refused policy decides; no code of its own, a TLS link provides it (link-tls, transport_tls, transport_quic).
+	  Exported by: pico, c.
 
 config WZ_CAP_TRANSPORT_QUIC_DATAGRAM
 	bool "transport_quic_datagram"

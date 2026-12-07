@@ -210,6 +210,21 @@ compile_error!(
     "wz-capi-pico: `link-tls` is the tls/ link a secure channel provides, and this build names \
      none: add `tls-mbedtls` (Mbed TLS) or `transport-link-tls` (rustls), or drop `link-tls`"
 );
+// The policies over a TLS link's certificate material are read only where a tls/ or quic/ link
+// is: a build that names them with neither would let a document select a value nothing reads.
+#[cfg(all(
+    any(feature = "tls-material-at-link", feature = "tls-empty-roots-refused"),
+    not(any(
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "transport-link-quic"
+    ))
+))]
+compile_error!(
+    "wz-capi-pico: `tls-material-at-link` and `tls-empty-roots-refused` are what a TLS link \
+     provides, and this build names none: add `tls-mbedtls`, `transport-link-tls` or \
+     `transport-link-quic`, or drop them"
+);
 // A library has one tls/ link: two secure channels would each claim the scheme.
 #[cfg(all(feature = "transport-link-tls", feature = "tls-mbedtls"))]
 compile_error!(

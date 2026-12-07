@@ -20,4 +20,4 @@ where its connect exit_on_failure holds, the client's default
 commons/zenoh-config/src/defaults.rs:43); a listener's fails it under listen exit_on_failure,
 true by default (orchestrator.rs:561, defaults.rs:57). No signature, value or layout changes.
 '''
-approved_by = "owner 2026-12-07"
+approved_by = "coordinator under owner delegation 2026-12-05 (preset parity: zenoh-c reads TLS files at the link, file:line in reason)"

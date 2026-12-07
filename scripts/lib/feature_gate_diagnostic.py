@@ -454,6 +454,8 @@ NO_PUBLIC_PATH: dict[str, dict[str, str]] = {
             "carries-outbound-key-canon",
             "carries-listen-in-background",
             "carries-accept-pending-close",
+            "carries-tls-material-at-link",
+            "carries-tls-empty-roots-refused",
         )
     },
     "wz-runtime-tokio": {

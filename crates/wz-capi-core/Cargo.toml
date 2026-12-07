@@ -300,8 +300,8 @@ access-extauth-pubkey = [
 ]
 # The zenoh-c switches that are capabilities (`deploy/wz-config.toml`), under zenoh-c's own
 # names, each the link kind or the handshake method above.
-transport_tls = ["transport-link-tls"]
-transport_quic = ["transport-link-quic"]
+transport_tls = ["transport-link-tls", "tls-material-at-link", "tls-empty-roots-refused"]
+transport_quic = ["transport-link-quic", "tls-material-at-link", "tls-empty-roots-refused"]
 transport_quic_datagram = ["transport_quic", "transport-link-quic-datagram"]
 transport_ws = ["transport-link-ws"]
 transport_unixsock-stream = ["transport-link-unixsock"]
@@ -774,7 +774,12 @@ publisher-settings = ["unstable-api", "encoding-parts"]
 tls-mbedtls = ["link-tls"]
 # The tls/ link, which a secure channel provides (`deploy/wz-config.toml`): every capability is one
 # of the core's, and this one turns nothing on here.
-link-tls = []
+link-tls = ["tls-material-at-link", "tls-empty-roots-refused"]
+# The policies of the same names over the certificate material of the tls/ and quic/ links, which
+# a TLS link provides: the plan and the pico ABI read them, not this engine, so each carries the
+# name alone.
+tls-material-at-link = []
+tls-empty-roots-refused = []
 # wz's test hooks, the doors of `zext_testing.h`, never on in a release; a hold of every link's
 # transmit admission behind one of them, and a session opened with its declarations: doors the
 # cooperative engine of the pico ABI keeps and the model answers unsupported, features here because

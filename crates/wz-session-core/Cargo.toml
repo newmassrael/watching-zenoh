@@ -168,6 +168,8 @@ carries-link-admission = []
 carries-handshake-regions = []
 carries-ext-body-rules = []
 carries-outbound-key-canon = []
+carries-tls-material-at-link = []
+carries-tls-empty-roots-refused = []
 
 # `south-subregions`: a node whose south is a list of subregions a remote is placed in by rule (the
 # pin's `gateway/south` given as a list): `region_partition::SouthPartition::Custom`, its filters,
