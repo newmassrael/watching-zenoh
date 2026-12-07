@@ -71,7 +71,7 @@ use alloc::vec::Vec;
 use wz_session_core::text_out::{PieceOut, Pieces};
 use wz_session_core::{put_pieces, sentence};
 
-use crate::proto_lex::{Lexer, Pos, SyntaxError, Tok, Token};
+use crate::proto_lex::{span, Lexer, Pos, Punct, SyntaxError, Tok, Token};
 pub use crate::proto_types::{
     Docs, FieldOption, Label, OptionValue, ScalarKind, Syntax, MAX_FIELD_NUMBER,
 };
@@ -261,19 +261,9 @@ impl Pieces for Found<'_, '_> {
             Tok::Int(n) => put_pieces!(out, "the number ", *n),
             Tok::Float => out.put("a floating-point number"),
             Tok::Str(_) => out.put("a string"),
-            Tok::Sym(c) => put_pieces!(out, "`", Character(*c), "`"),
+            Tok::Sym(c) => put_pieces!(out, "`", *c, "`"),
             Tok::Eof => out.put("the end of the file"),
         }
-    }
-}
-
-/// A character as `{c}` prints it.
-struct Character(char);
-
-impl Pieces for Character {
-    fn put_to(&self, out: &mut dyn PieceOut) {
-        let mut utf8 = [0u8; 4];
-        out.put(self.0.encode_utf8(&mut utf8));
     }
 }
 
@@ -353,8 +343,8 @@ impl<'a> Parser<'a> {
     }
 
     /// The text of a token as it was written.
-    fn text_of(&self, t: &Token<'a>) -> &'a str {
-        &self.src[t.start..t.end]
+    fn text_of(&self, t: &Token<'a>) -> Result<&'a str, SyntaxError> {
+        span(self.src, t.start, t.end, t.pos)
     }
 
     /// A declaration has just ended: the `;` that ends a statement, the `{` that
@@ -386,7 +376,7 @@ impl<'a> Parser<'a> {
         Ok(Docs::default())
     }
 
-    fn is_sym(&mut self, c: char) -> bool {
+    fn is_sym(&mut self, c: Punct) -> bool {
         matches!(self.peek(), Ok(t) if t.tok == Tok::Sym(c))
     }
 
@@ -394,21 +384,14 @@ impl<'a> Parser<'a> {
         matches!(self.peek(), Ok(t) if t.tok == Tok::Ident(word))
     }
 
-    fn expect_sym(&mut self, c: char, context: &str) -> Result<Pos, SyntaxError> {
+    fn expect_sym(&mut self, c: Punct, context: &str) -> Result<Pos, SyntaxError> {
         let t = self.bump()?;
         if t.tok == Tok::Sym(c) {
             Ok(t.pos)
         } else {
             Err(SyntaxError::new(
                 t.pos,
-                sentence![
-                    "expected `",
-                    Character(c),
-                    "` ",
-                    context,
-                    ", found ",
-                    Found(&t.tok)
-                ],
+                sentence!["expected `", c, "` ", context, ", found ", Found(&t.tok)],
             ))
         }
     }
@@ -431,7 +414,7 @@ impl<'a> Parser<'a> {
     fn dotted_name(&mut self, what: &str) -> Result<Named, SyntaxError> {
         let first = self.expect_ident(what)?;
         let mut name = first.name;
-        while self.is_sym('.') {
+        while self.is_sym(Punct::DOT) {
             self.bump()?;
             let part = self.expect_ident(what)?;
             name.push('.');
@@ -491,7 +474,7 @@ impl<'a> Parser<'a> {
             let t = self.peek()?.clone();
             match t.tok {
                 Tok::Eof => return Ok(ast),
-                Tok::Sym(';') => {
+                Tok::Sym(Punct::SEMICOLON) => {
                     self.bump()?;
                     self.end_decl()?;
                 }
@@ -505,7 +488,7 @@ impl<'a> Parser<'a> {
                         return Err(SyntaxError::new(t.pos, "a file has one package statement"));
                     }
                     let name = self.dotted_name("a package name")?;
-                    self.expect_sym(';', "after the package name")?;
+                    self.expect_sym(Punct::SEMICOLON, "after the package name")?;
                     self.end_decl()?;
                     ast.package = Some(name);
                 }
@@ -557,9 +540,9 @@ impl<'a> Parser<'a> {
 
     fn syntax_statement(&mut self) -> Result<Syntax, SyntaxError> {
         self.bump()?;
-        self.expect_sym('=', "after `syntax`")?;
+        self.expect_sym(Punct::EQUALS, "after `syntax`")?;
         let (value, pos) = self.string_value()?;
-        self.expect_sym(';', "after the syntax string")?;
+        self.expect_sym(Punct::SEMICOLON, "after the syntax string")?;
         self.end_decl()?;
         match value.as_str() {
             "proto2" => Ok(Syntax::Proto2),
@@ -590,7 +573,7 @@ impl<'a> Parser<'a> {
             ));
         }
         let (path, _) = self.string_value()?;
-        self.expect_sym(';', "after the imported path")?;
+        self.expect_sym(Punct::SEMICOLON, "after the imported path")?;
         self.end_decl()?;
         Ok(Import {
             path,
@@ -604,7 +587,7 @@ impl<'a> Parser<'a> {
     /// Consume a `{ ... }` block, whatever is inside it, and report where it
     /// ended. The brace under the cursor opens it.
     fn skip_braces(&mut self, what: &str) -> Result<(), SyntaxError> {
-        self.expect_sym('{', &sentence!["to open ", what])?;
+        self.expect_sym(Punct::OPEN_BRACE, &sentence!["to open ", what])?;
         let mut depth = 1usize;
         loop {
             let t = self.bump()?;
@@ -615,8 +598,8 @@ impl<'a> Parser<'a> {
                         sentence!["end of file inside ", what, " (missing `}`)"],
                     ))
                 }
-                Tok::Sym('{') => depth += 1,
-                Tok::Sym('}') => {
+                Tok::Sym(Punct::OPEN_BRACE) => depth += 1,
+                Tok::Sym(Punct::CLOSE_BRACE) => {
                     depth -= 1;
                     if depth == 0 {
                         return Ok(());
@@ -631,7 +614,7 @@ impl<'a> Parser<'a> {
     fn option_statement(&mut self) -> Result<FieldOption, SyntaxError> {
         self.bump()?;
         let option = self.option_assignment()?;
-        self.expect_sym(';', "after the option")?;
+        self.expect_sym(Punct::SEMICOLON, "after the option")?;
         self.end_decl()?;
         Ok(option)
     }
@@ -653,14 +636,14 @@ impl<'a> Parser<'a> {
             let t = self.bump()?;
             match t.tok {
                 Tok::Ident(word) => name.push_str(word),
-                Tok::Sym('(') => {
+                Tok::Sym(Punct::OPEN_PAREN) => {
                     name.push('(');
                     loop {
                         let inner = self.bump()?;
                         match inner.tok {
                             Tok::Ident(word) => name.push_str(word),
-                            Tok::Sym('.') => name.push('.'),
-                            Tok::Sym(')') => break,
+                            Tok::Sym(Punct::DOT) => name.push('.'),
+                            Tok::Sym(Punct::CLOSE_PAREN) => break,
                             other => {
                                 return Err(SyntaxError::new(
                                     inner.pos,
@@ -682,23 +665,23 @@ impl<'a> Parser<'a> {
                     ))
                 }
             }
-            if self.is_sym('.') {
+            if self.is_sym(Punct::DOT) {
                 self.bump()?;
             } else {
                 break;
             }
         }
-        self.expect_sym('=', "after the option name")?;
+        self.expect_sym(Punct::EQUALS, "after the option name")?;
         // The value: a signed identifier or number, strings, or an aggregate.
         let v = self.peek()?.clone();
         let value = match v.tok {
-            Tok::Sym('-') => {
+            Tok::Sym(Punct::MINUS) => {
                 self.bump()?;
                 let n = self.bump()?;
                 match n.tok {
                     Tok::Int(magnitude) => OptionValue::Int(-i128::from(magnitude)),
                     Tok::Ident(word) => OptionValue::Ident(sentence!["-", word]),
-                    Tok::Float => OptionValue::Float(sentence!["-", self.text_of(&n)]),
+                    Tok::Float => OptionValue::Float(sentence!["-", self.text_of(&n)?]),
                     other => {
                         return Err(SyntaxError::new(
                             n.pos,
@@ -717,10 +700,12 @@ impl<'a> Parser<'a> {
             }
             Tok::Float => {
                 self.bump()?;
-                OptionValue::Float(String::from(self.text_of(&v)))
+                OptionValue::Float(String::from(self.text_of(&v)?))
             }
             Tok::Str(_) => OptionValue::Str(self.string_value()?.0),
-            Tok::Sym('{') => OptionValue::Aggregate(self.aggregate_text("an option value")?),
+            Tok::Sym(Punct::OPEN_BRACE) => {
+                OptionValue::Aggregate(self.aggregate_text("an option value")?)
+            }
             other => {
                 return Err(SyntaxError::new(
                     v.pos,
@@ -740,7 +725,7 @@ impl<'a> Parser<'a> {
     /// of a value do not end a declaration.
     fn aggregate_text(&mut self, what: &str) -> Result<String, SyntaxError> {
         let open = self.bump()?;
-        if open.tok != Tok::Sym('{') {
+        if open.tok != Tok::Sym(Punct::OPEN_BRACE) {
             return Err(SyntaxError::new(
                 open.pos,
                 sentence!["expected `{` to open ", what, ", found ", Found(&open.tok)],
@@ -756,11 +741,13 @@ impl<'a> Parser<'a> {
                         sentence!["end of file inside ", what, " (missing `}`)"],
                     ))
                 }
-                Tok::Sym('{') => depth += 1,
-                Tok::Sym('}') => {
+                Tok::Sym(Punct::OPEN_BRACE) => depth += 1,
+                Tok::Sym(Punct::CLOSE_BRACE) => {
                     depth -= 1;
                     if depth == 0 {
-                        return Ok(String::from(self.src[open.end..t.start].trim()));
+                        return Ok(String::from(
+                            span(self.src, open.end, t.start, open.pos)?.trim(),
+                        ));
                     }
                 }
                 _ => {}
@@ -771,14 +758,14 @@ impl<'a> Parser<'a> {
     /// `[name = value, ...]` after a field or an enum value, every entry in the
     /// order written.
     fn bracketed_options(&mut self) -> Result<Vec<FieldOption>, SyntaxError> {
-        self.expect_sym('[', "to open the options")?;
+        self.expect_sym(Punct::OPEN_BRACKET, "to open the options")?;
         let mut kept = Vec::new();
         loop {
             kept.push(self.option_assignment()?);
             let t = self.bump()?;
             match t.tok {
-                Tok::Sym(',') => {}
-                Tok::Sym(']') => return Ok(kept),
+                Tok::Sym(Punct::COMMA) => {}
+                Tok::Sym(Punct::CLOSE_BRACKET) => return Ok(kept),
                 other => {
                     return Err(SyntaxError::new(
                         t.pos,
@@ -794,13 +781,13 @@ impl<'a> Parser<'a> {
     fn enum_decl(&mut self) -> Result<EnumDecl, SyntaxError> {
         self.bump()?;
         let name = self.expect_ident("an enum name")?;
-        self.expect_sym('{', "to open the enum")?;
+        self.expect_sym(Punct::OPEN_BRACE, "to open the enum")?;
         self.end_decl()?;
         let mut values = Vec::new();
         loop {
             let t = self.peek()?.clone();
             match t.tok {
-                Tok::Sym('}') => {
+                Tok::Sym(Punct::CLOSE_BRACE) => {
                     self.bump()?;
                     self.end_decl()?;
                     return Ok(EnumDecl { name, values });
@@ -811,7 +798,7 @@ impl<'a> Parser<'a> {
                         "end of file inside an enum (missing `}`)",
                     ))
                 }
-                Tok::Sym(';') => {
+                Tok::Sym(Punct::SEMICOLON) => {
                     self.bump()?;
                     self.end_decl()?;
                 }
@@ -825,7 +812,7 @@ impl<'a> Parser<'a> {
                     loop {
                         let r = self.bump()?;
                         match r.tok {
-                            Tok::Sym(';') => break,
+                            Tok::Sym(Punct::SEMICOLON) => break,
                             Tok::Eof => {
                                 return Err(SyntaxError::new(
                                     r.pos,
@@ -839,8 +826,8 @@ impl<'a> Parser<'a> {
                 }
                 Tok::Ident(_) => {
                     let value = self.expect_ident("an enum value name")?;
-                    self.expect_sym('=', "after the enum value name")?;
-                    let negative = self.is_sym('-');
+                    self.expect_sym(Punct::EQUALS, "after the enum value name")?;
+                    let negative = self.is_sym(Punct::MINUS);
                     if negative {
                         self.bump()?;
                     }
@@ -851,10 +838,10 @@ impl<'a> Parser<'a> {
                             sentence!["expected the enum value's number, found ", Found(&n.tok)],
                         ));
                     };
-                    if self.is_sym('[') {
+                    if self.is_sym(Punct::OPEN_BRACKET) {
                         self.bracketed_options()?;
                     }
-                    self.expect_sym(';', "after the enum value")?;
+                    self.expect_sym(Punct::SEMICOLON, "after the enum value")?;
                     self.end_decl()?;
                     let number = i128::from(magnitude);
                     values.push(EnumValue {
@@ -895,7 +882,7 @@ impl<'a> Parser<'a> {
     /// `depth` is how deeply the message itself is nested, as in
     /// [`Self::message`].
     fn message_body(&mut self, name: Named, depth: usize) -> Result<MessageDecl, SyntaxError> {
-        self.expect_sym('{', "to open the message")?;
+        self.expect_sym(Punct::OPEN_BRACE, "to open the message")?;
         // A message's comments are the ones around its `{`: the comment before
         // its keyword, and the one after the brace.
         let docs = self.end_decl()?;
@@ -914,7 +901,7 @@ impl<'a> Parser<'a> {
         loop {
             let t = self.peek()?.clone();
             match t.tok {
-                Tok::Sym('}') => {
+                Tok::Sym(Punct::CLOSE_BRACE) => {
                     self.bump()?;
                     self.end_decl()?;
                     return Ok(msg);
@@ -925,7 +912,7 @@ impl<'a> Parser<'a> {
                         "end of file inside a message (missing `}`)",
                     ))
                 }
-                Tok::Sym(';') => {
+                Tok::Sym(Punct::SEMICOLON) => {
                     self.bump()?;
                     self.end_decl()?;
                 }
@@ -959,14 +946,14 @@ impl<'a> Parser<'a> {
     fn oneof(&mut self, msg: &mut MessageDecl, depth: usize) -> Result<(), SyntaxError> {
         self.bump()?;
         let name = self.expect_ident("a oneof name")?;
-        self.expect_sym('{', "to open the oneof")?;
+        self.expect_sym(Punct::OPEN_BRACE, "to open the oneof")?;
         self.end_decl()?;
         msg.oneofs.push(name);
         let index = msg.oneofs.len() - 1;
         loop {
             let t = self.peek()?.clone();
             match t.tok {
-                Tok::Sym('}') => {
+                Tok::Sym(Punct::CLOSE_BRACE) => {
                     self.bump()?;
                     self.end_decl()?;
                     return Ok(());
@@ -977,7 +964,7 @@ impl<'a> Parser<'a> {
                         "end of file inside a oneof (missing `}`)",
                     ))
                 }
-                Tok::Sym(';') => {
+                Tok::Sym(Punct::SEMICOLON) => {
                     self.bump()?;
                     self.end_decl()?;
                 }
@@ -1013,10 +1000,10 @@ impl<'a> Parser<'a> {
                 "`extensions` needs at least one range",
             ));
         }
-        if self.is_sym('[') {
+        if self.is_sym(Punct::OPEN_BRACKET) {
             self.bracketed_options()?;
         }
-        self.expect_sym(';', "after the extension ranges")?;
+        self.expect_sym(Punct::SEMICOLON, "after the extension ranges")?;
         self.end_decl()?;
         Ok(())
     }
@@ -1029,7 +1016,7 @@ impl<'a> Parser<'a> {
             Tok::Str(_) => loop {
                 let (name, _) = self.string_value()?;
                 msg.reserved_names.push(name);
-                if self.is_sym(',') {
+                if self.is_sym(Punct::COMMA) {
                     self.bump()?;
                 } else {
                     break;
@@ -1051,7 +1038,7 @@ impl<'a> Parser<'a> {
                 ))
             }
         }
-        self.expect_sym(';', "after the reservation")?;
+        self.expect_sym(Punct::SEMICOLON, "after the reservation")?;
         self.end_decl()?;
         Ok(())
     }
@@ -1085,7 +1072,7 @@ impl<'a> Parser<'a> {
                 };
             }
             out.push((first, last));
-            if self.is_sym(',') {
+            if self.is_sym(Punct::COMMA) {
                 self.bump()?;
             } else {
                 return Ok(());
@@ -1137,8 +1124,10 @@ impl<'a> Parser<'a> {
         } else if scope != Scope::Oneof && self.syntax == Syntax::Proto2 {
             // A map field has no label even in proto2, and `protoc` accepts it
             // (in an `extend` block it refuses it for being a map instead).
-            let is_map =
-                self.is_ident("map") && self.peek_second().is_some_and(|t| t.tok == Tok::Sym('<'));
+            let is_map = self.is_ident("map")
+                && self
+                    .peek_second()
+                    .is_some_and(|t| t.tok == Tok::Sym(Punct::LESS));
             if !is_map {
                 return Err(SyntaxError::new(
                     first.pos,
@@ -1149,46 +1138,49 @@ impl<'a> Parser<'a> {
         }
 
         let ty_pos = self.peek()?.pos;
-        let ty =
-            if self.is_ident("map") && self.peek_second().is_some_and(|t| t.tok == Tok::Sym('<')) {
-                if label.is_some() {
-                    return Err(SyntaxError::new(
-                        ty_pos,
-                        "labels (required / optional / repeated) are not allowed on map fields",
-                    ));
-                }
-                if scope == Scope::Oneof {
-                    return Err(SyntaxError::new(
-                        ty_pos,
-                        "map fields are not allowed in a oneof",
-                    ));
-                }
-                if scope == Scope::Extend {
-                    // Blamed at the `<`, the token `protoc` points at.
-                    let at = self.peek_second().map_or(ty_pos, |t| t.pos);
-                    return Err(SyntaxError::new(
-                        at,
-                        "map fields are not allowed to be extensions",
-                    ));
-                }
-                FieldType::Map(self.map_type()?)
-            } else if self.is_ident("group") {
-                let mut group = self.group_field(body_depth, groups)?;
-                group.label = field_label;
-                return Ok(group);
-            } else {
-                self.type_name("a field type")?
-            };
+        let ty = if self.is_ident("map")
+            && self
+                .peek_second()
+                .is_some_and(|t| t.tok == Tok::Sym(Punct::LESS))
+        {
+            if label.is_some() {
+                return Err(SyntaxError::new(
+                    ty_pos,
+                    "labels (required / optional / repeated) are not allowed on map fields",
+                ));
+            }
+            if scope == Scope::Oneof {
+                return Err(SyntaxError::new(
+                    ty_pos,
+                    "map fields are not allowed in a oneof",
+                ));
+            }
+            if scope == Scope::Extend {
+                // Blamed at the `<`, the token `protoc` points at.
+                let at = self.peek_second().map_or(ty_pos, |t| t.pos);
+                return Err(SyntaxError::new(
+                    at,
+                    "map fields are not allowed to be extensions",
+                ));
+            }
+            FieldType::Map(self.map_type()?)
+        } else if self.is_ident("group") {
+            let mut group = self.group_field(body_depth, groups)?;
+            group.label = field_label;
+            return Ok(group);
+        } else {
+            self.type_name("a field type")?
+        };
 
         let name = self.expect_ident("a field name")?;
-        self.expect_sym('=', "after the field name")?;
+        self.expect_sym(Punct::EQUALS, "after the field name")?;
         let (number, number_pos) = self.field_number()?;
-        let options = if self.is_sym('[') {
+        let options = if self.is_sym(Punct::OPEN_BRACKET) {
             self.bracketed_options()?
         } else {
             Vec::new()
         };
-        self.expect_sym(';', "after the field")?;
+        self.expect_sym(Punct::SEMICOLON, "after the field")?;
         let docs = self.end_decl()?;
         Ok(FieldDecl {
             name,
@@ -1243,15 +1235,15 @@ impl<'a> Parser<'a> {
                 "group names must start with a capital letter",
             ));
         }
-        self.expect_sym('=', "after the group name")?;
+        self.expect_sym(Punct::EQUALS, "after the group name")?;
         let (number, number_pos) = self.field_number()?;
-        let options = if self.is_sym('[') {
+        let options = if self.is_sym(Punct::OPEN_BRACKET) {
             self.bracketed_options()?
         } else {
             Vec::new()
         };
         let open = self.peek()?.clone();
-        if open.tok != Tok::Sym('{') {
+        if open.tok != Tok::Sym(Punct::OPEN_BRACE) {
             return Err(SyntaxError::new(
                 open.pos,
                 sentence![
@@ -1317,7 +1309,7 @@ impl<'a> Parser<'a> {
                 ],
             ));
         }
-        self.expect_sym('{', "to open the extend block")?;
+        self.expect_sym(Punct::OPEN_BRACE, "to open the extend block")?;
         self.end_decl()?;
         let mut fields = Vec::new();
         loop {
@@ -1330,7 +1322,7 @@ impl<'a> Parser<'a> {
             }
             let field = self.field(Scope::Extend, body_depth, groups)?;
             fields.push(field.name.name);
-            if self.is_sym('}') {
+            if self.is_sym(Punct::CLOSE_BRACE) {
                 self.bump()?;
                 self.end_decl()?;
                 return Ok(ExtendDecl {
@@ -1347,13 +1339,13 @@ impl<'a> Parser<'a> {
     fn raw_type(&mut self, what: &str) -> Result<TypeName, SyntaxError> {
         let first = self.peek()?.clone();
         let mut text = String::new();
-        if first.tok == Tok::Sym('.') {
+        if first.tok == Tok::Sym(Punct::DOT) {
             self.bump()?;
             text.push('.');
         }
         let head = self.expect_ident(what)?;
         text.push_str(&head.name);
-        while self.is_sym('.') {
+        while self.is_sym(Punct::DOT) {
             self.bump()?;
             let part = self.expect_ident("a name after `.`")?;
             text.push('.');
@@ -1378,7 +1370,7 @@ impl<'a> Parser<'a> {
     /// `map<K, V>` with the cursor on `map`.
     fn map_type(&mut self) -> Result<MapType, SyntaxError> {
         self.bump()?;
-        self.expect_sym('<', "after `map`")?;
+        self.expect_sym(Punct::LESS, "after `map`")?;
         let key_text = self.raw_type("the map's key type")?;
         let key = ScalarKind::from_keyword(&key_text.text).filter(|k| k.may_key_a_map());
         let key_error = key.is_none().then(|| {
@@ -1388,7 +1380,7 @@ impl<'a> Parser<'a> {
                 "` cannot be a map key: a key must be an integral type or `string`"
             ]
         });
-        self.expect_sym(',', "between the map's key and value types")?;
+        self.expect_sym(Punct::COMMA, "between the map's key and value types")?;
         let value = match self.type_name("the map's value type")? {
             FieldType::Scalar(kind) => MapValue::Scalar(kind),
             FieldType::Named(t) => MapValue::Named(t),
@@ -1400,7 +1392,7 @@ impl<'a> Parser<'a> {
                 ))
             }
         };
-        self.expect_sym('>', "to close the map type")?;
+        self.expect_sym(Punct::GREATER, "to close the map type")?;
         Ok(MapType {
             key_error,
             key,
