@@ -22,7 +22,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::e2e_crc::{Crc, CrcParams};
-use crate::e2e_frame::{build, expect, logical_value, open, BuildError, Values, ADDRESS};
+use crate::e2e_frame::{
+    build, expect, logical_value, open, part_value, BuildError, OpenError, Values, ADDRESS,
+};
 use crate::e2e_judge::CounterWidthError;
 use crate::e2e_profile::{CounterErrors, DocError, JudgeRules, Profile};
 use crate::e2e_receiver::{
@@ -1692,11 +1694,83 @@ fn a_profile_is_refused_in_these_words() {
             r#""cell": {"field": "cell", "kind": "kind", "result": "kind"}"#,
             "/cell/result: the part `kind` is named twice in the cell",
         ),
+        // The rules a profile may state beside these.
+        (
+            cover,
+            r#""cover": ["ident", "@lead"]"#,
+            "/crc/cover/1: `@lead` is the body before the header, and this profile's header starts \
+             the frame: frame.header_offset is 0",
+        ),
+        (
+            r#""max_gap_ceiling": 12"#,
+            r#""max_gap_ceiling": 12, "baseline": 256"#,
+            "/counter/baseline: baseline is 0 to 255 for the 1-byte counter `counter`, this one is \
+             256",
+        ),
+        (
+            r#""out_of_range": "keeps_baseline""#,
+            r#""out_of_range": "keeps_baseline", "expect": [{"field": "counter"}]"#,
+            "/judge/expect/0/field: `counter` is the crc, length or counter field, each judged by a \
+             rule of its own",
+        ),
+        (
+            r#""out_of_range": "keeps_baseline""#,
+            r#""out_of_range": "keeps_baseline", "expect": [{"field": "ident"}]"#,
+            "/judge/expect/0/field: `ident` is the identifier, which `ident` judges",
+        ),
+        (
+            r#""out_of_range": "keeps_baseline""#,
+            r#""out_of_range": "keeps_baseline", "expect": [{"field": "cell"}, {"field": "cell"}]"#,
+            "/judge/expect/1/field: the field `cell` is listed twice",
+        ),
+        (
+            r#""out_of_range": "keeps_baseline""#,
+            r#""out_of_range": "keeps_baseline", "expect": [{"field": "cell", "parts": ["zzz"]}]"#,
+            "/judge/expect/0/parts/0: the field `cell` has no part called `zzz`",
+        ),
+        (
+            r#""out_of_range": "keeps_baseline""#,
+            r#""out_of_range": "keeps_baseline", "expect": [{"field": "cell", "parts": ["kind", "kind"]}]"#,
+            "/judge/expect/0/parts/1: the part `kind` is listed twice",
+        ),
+        (
+            r#""name": "syn-left","#,
+            r#""name": "syn-left", "frame": {"header_offset": "0xFFFFFFFFFFFFFFFF"},"#,
+            "/frame/header_offset: the header offset 18446744073709551615 is too large",
+        ),
+        (
+            r#""name": "syn-left","#,
+            r#""name": "syn-left", "frame": {"min_bytes": 3},"#,
+            "/frame/min_bytes: min_bytes is at least the header's 15 bytes, this one is 3",
+        ),
+        (
+            r#""name": "syn-left","#,
+            r#""name": "syn-left", "frame": {"header_offset": 2, "max_bytes": 3},"#,
+            "/frame/max_bytes: max_bytes is at least the 17 bytes up to the header's end, this one \
+             is 3",
+        ),
+        (
+            r#""name": "syn-left","#,
+            r#""name": "syn-left", "frame": {"min_bytes": 40, "max_bytes": 20},"#,
+            "/frame/min_bytes: min_bytes 40 is above max_bytes 20: no frame would fit",
+        ),
     ];
     let mut texts: Vec<(&str, String, &str)> = rows
         .iter()
         .map(|&(from, to, held)| (to, said(Profile::parse(&swap(LEFT, from, to))), held))
         .collect();
+    let counter = r#""counter": {"field": "counter", "max_gap": 2, "timeout_ms": 100}"#;
+    let parts_of_a_plain_field = swap(
+        DERIVED_FIELD,
+        counter,
+        r#""counter": {"field": "counter", "max_gap": 2, "timeout_ms": 100},
+           "judge": {"expect": [{"field": "tag", "parts": ["a"]}]}"#,
+    );
+    texts.push((
+        "parts of a field that is not split",
+        said(Profile::parse(&parts_of_a_plain_field)),
+        "/judge/expect/0/parts: the field `tag` is not split: leave `parts` out to judge it whole",
+    ));
     let no_fields = r#"{"name": "p", "fields": [], "crc": {}, "length": {}, "counter": {}}"#;
     texts.push((
         no_fields,
@@ -1864,6 +1938,57 @@ fn the_values_of_a_frame_are_refused_in_these_words() {
         said(build(&derived, &Values::new().whole("counter", 1), b"x")),
         "no `@address` is stated, and the field `tag` is derived from it",
     ));
+
+    // The value one part is expected to carry, read without the rest of its field.
+    let (ident, cell_field) = (2, 4);
+    let part_rows = [
+        (
+            "a number for a split field",
+            (ident, 0, Values::new().whole("ident", 5)),
+            "/ident: the field `ident` is split into parts: supply an object",
+        ),
+        (
+            "a part the field has not",
+            (ident, 0, Values::new().parts("ident", &[("zzz", 1)])),
+            "/ident/zzz: the field `ident` has no part called `zzz`",
+        ),
+        (
+            "a part twice",
+            (
+                ident,
+                0,
+                Values::new().parts("ident", &[("sys", 1), ("sys", 2)]),
+            ),
+            "/ident/sys: the part `sys` is supplied twice",
+        ),
+        (
+            "a derived part stated",
+            (cell_field, 0, Values::new().parts("cell", &[("sender", 5)])),
+            "/cell/sender: the part `sender` of `cell` is derived from `@address`: leave it out",
+        ),
+        (
+            "a derived part and no address",
+            (cell_field, 2, Values::new()),
+            "no `@address` is stated, and the part `sender` of `cell` is derived from it",
+        ),
+        (
+            "the part left out",
+            (ident, 1, Values::new().parts("ident", &[("sys", 1)])),
+            "/ident: no value for the part `mid` of `ident`",
+        ),
+        (
+            "a value wider than the part",
+            (ident, 0, Values::new().parts("ident", &[("sys", 0x1000)])),
+            "/ident/sys: 4096 does not fit the 12-bit part `sys` of `ident`",
+        ),
+    ];
+    for (what, (field, part, values), held) in &part_rows {
+        texts.push((
+            *what,
+            said(part_value(&profile, *field, *part, values)),
+            *held,
+        ));
+    }
     assert_texts(&texts);
 }
 
@@ -1948,6 +2073,11 @@ fn a_receiver_and_a_sender_refuse_in_these_words() {
         counter: 256,
         counter_bytes: 1,
     };
+    let frame_size = |min_bytes, max_bytes| BuildError::FrameSize {
+        frame_bytes: 30,
+        min_bytes,
+        max_bytes,
+    };
     let texts = [
         (
             "a counter wider than the judge's",
@@ -2030,6 +2160,71 @@ fn a_receiver_and_a_sender_refuse_in_these_words() {
             String::from(
                 "stream 0 has sent its largest counter value, 255, and this sender does not wrap: \
                  no frame is built",
+            ),
+        ),
+        (
+            "a sender's cell part the profile does not name",
+            shown(SendError::NoCellPart { part: "kind" }),
+            String::from(
+                "the profile's message cell names no kind part, so a frame cannot state one",
+            ),
+        ),
+        (
+            "a sender's cell part that is derived",
+            shown(SendError::CellPartDerived { part: "sender" }),
+            String::from(
+                "the sender part of the message cell is derived from the node's address, so a \
+                 frame cannot state it",
+            ),
+        ),
+        (
+            "a sender's cell value",
+            shown(SendError::CellValueDoesNotFit {
+                part: "kind",
+                value: 9,
+                max: 3,
+            }),
+            String::from("the kind value 9 does not fit its part of the message cell (largest 3)"),
+        ),
+        (
+            "a body shorter than what the header follows",
+            shown(BuildError::PayloadShorterThanOffset {
+                payload_bytes: 1,
+                header_offset: 2,
+            }),
+            String::from(
+                "a body of 1 bytes is shorter than the 2 bytes the profile places before the header",
+            ),
+        ),
+        (
+            "a frame outside both bounds",
+            shown(frame_size(Some(40), Some(50))),
+            String::from("a frame of 30 bytes is outside the profile's frame of 40 to 50 bytes"),
+        ),
+        (
+            "a frame under the least",
+            shown(frame_size(Some(40), None)),
+            String::from("a frame of 30 bytes is outside the profile's frame of at least 40 bytes"),
+        ),
+        (
+            "a frame over the most",
+            shown(frame_size(None, Some(20))),
+            String::from("a frame of 30 bytes is outside the profile's frame of at most 20 bytes"),
+        ),
+        (
+            "a frame outside bounds the profile does not state",
+            shown(frame_size(None, None)),
+            String::from("a frame of 30 bytes is outside the profile's frame"),
+        ),
+        (
+            "a frame that ends before its header does",
+            shown(OpenError::ShortOfHeaderEnd {
+                have: 5,
+                header_offset: 2,
+                need: 17,
+            }),
+            String::from(
+                "the frame is 5 bytes and its header, after 2 bytes of the body, ends at byte 17",
             ),
         ),
         (
