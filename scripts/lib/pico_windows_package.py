@@ -2418,12 +2418,21 @@ def door_findings(release: list[str], like: list[str], providers: dict[str, list
     (`RELEASE_BEHAVIOURS` unless a test names others): a feature of the like-for-like library the
     release has not, a feature the release has over it with no rows, and a feature with rows it
     has not. A feature a provider brings (`providers`, from `provided`) has no build without
-    one, so it is no finding over the twin while a provider of it is held apart: its bytes are
-    that provider's row's."""
+    one, so it is no finding over the twin while a provider of it is held apart or is itself so
+    carried: its bytes are that provider's row's. A door's link may bring what the link provides
+    (`tls-mbedtls` brings `link-tls`, which brings the TLS policies' code), so the carrying is
+    followed down the chain."""
     held_apart = RELEASE_DOORS + tuple(behaviours)
     over = [feature for feature in release if feature not in like]
-    carried = {feature for feature in over if feature not in held_apart
-               and set(providers.get(feature, [])) & set(over) & set(held_apart)}
+    carried: set[str] = set()
+    bearers = set(held_apart)
+    while True:
+        more = {feature for feature in over if feature not in bearers
+                and set(providers.get(feature, [])) & set(over) & bearers}
+        if not more:
+            break
+        carried |= more
+        bearers |= more
     findings = [f"{LIKE_PROFILE} has {feature}, which the release DLL has not: it is no twin of "
                 f"the release DLL" for feature in like if feature not in release]
     findings += [f"the release DLL has {feature} over {LIKE_PROFILE}, a feature with no rows: add "
@@ -6304,6 +6313,12 @@ def selftest() -> int:
            "provider is not held apart is a finding",
            door_findings(release + ["link-x"], like, {"link-x": [RELEASE_DOORS[0]]}) == []
            and len(door_findings(release + ["link-x"], like, {"link-x": ["gossip"]})) == 1)
+    expect("what a carried feature provides is carried down the chain, and a chain that reaches no "
+           "held-apart provider is a finding for each of its features",
+           door_findings(release + ["link-x", "code-x"], like,
+                         {"link-x": [RELEASE_DOORS[0]], "code-x": ["link-x"]}) == []
+           and len(door_findings(release + ["link-x", "code-x"], like,
+                                 {"link-x": ["gossip"], "code-x": ["link-x"]})) == 2)
     # A behaviour of a test's own, held apart beside the release's, whose rows the release lacks.
     behaviours = RELEASE_BEHAVIOURS + ("behaviour-x",)
     for features, base, word, held in ((release + ["gossip"], like, "gossip", RELEASE_BEHAVIOURS),
