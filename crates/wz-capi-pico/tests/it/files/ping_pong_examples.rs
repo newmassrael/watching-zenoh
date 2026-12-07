@@ -30,6 +30,7 @@ use std::ffi::{c_void, CStr, CString};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use wz_capi_pico::config_limits::ZEXT_CONFIG_LIMITS_KEY;
 use wz_capi_pico::platform::z_bytes_from_buf;
 use wz_capi_pico::{
     z_bytes_clone, z_bytes_drop, z_bytes_loan, z_bytes_move, z_close, z_closure_sample,
@@ -73,9 +74,19 @@ struct Pong {
 // are atomic; the read task's callback is the only thread that puts through it.
 unsafe impl Sync for Pong {}
 
+/// The outbound slots and receive buffers a session's links share in the library built at
+/// zenoh-pico's own bounds, which a session of a build of larger pools states to open as that
+/// library's does.
+const POOLS_OF_TWO: &CStr = c"TX_POOL_SLOTS=2,RX_POOL_BUFFERS=2";
+
 /// A session of `mode`, or of the mode a config that names none opens in (a client), with
-/// `endpoint` under `key`.
-unsafe fn open(mode: Option<&CStr>, key: u8, endpoint: &str) -> z_owned_session_t {
+/// `endpoint` under `key` and the `limits` it states, if any.
+unsafe fn open(
+    mode: Option<&CStr>,
+    limits: Option<&CStr>,
+    key: u8,
+    endpoint: &str,
+) -> z_owned_session_t {
     let mut cfg: z_owned_config_t = std::mem::zeroed();
     assert_eq!(z_config_default(&mut cfg), Z_OK);
     if let Some(mode) = mode {
@@ -84,6 +95,16 @@ unsafe fn open(mode: Option<&CStr>, key: u8, endpoint: &str) -> z_owned_session_
                 z_config_loan_mut(&mut cfg),
                 Z_CONFIG_MODE_KEY,
                 mode.as_ptr()
+            ),
+            Z_OK
+        );
+    }
+    if let Some(limits) = limits {
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut cfg),
+                ZEXT_CONFIG_LIMITS_KEY,
+                limits.as_ptr()
             ),
             Z_OK
         );
@@ -170,16 +191,16 @@ unsafe extern "C" fn count(_sample: *const z_loaned_sample_t, context: *mut c_vo
 }
 
 /// The two programs' run, the pong a peer that listens and the ping a session of `ping_mode` that
-/// dials it: every round of the ping is answered once, the pong hearing each ping once and
+/// dials it and states `ping_limits`: every round of the ping is answered once, the pong hearing each ping once and
 /// answering it and the ping hearing each answer once, with no round sent again.
-fn every_round_is_answered_once(ping_mode: Option<&CStr>) {
+fn every_round_is_answered_once(ping_mode: Option<&CStr>, ping_limits: Option<&CStr>) {
     // SAFETY: the calls a pico program makes, on handles this test owns; what the callbacks read
     // is leaked, so a callback that runs after a failed assertion reads live memory.
     unsafe {
         let port = free_port();
         let endpoint = format!("tcp/127.0.0.1:{port}");
 
-        let mut pong_session = open(Some(c"peer"), Z_CONFIG_LISTEN_KEY, &endpoint);
+        let mut pong_session = open(Some(c"peer"), None, Z_CONFIG_LISTEN_KEY, &endpoint);
         let pong: &'static mut Pong = Box::leak(Box::new(Pong {
             publisher: publisher(&pong_session, c"test/pong"),
             heard: AtomicU64::new(0),
@@ -194,7 +215,7 @@ fn every_round_is_answered_once(ping_mode: Option<&CStr>) {
             core::ptr::from_ref(pong).cast_mut().cast::<c_void>(),
         );
 
-        let mut ping_session = open(ping_mode, Z_CONFIG_CONNECT_KEY, &endpoint);
+        let mut ping_session = open(ping_mode, ping_limits, Z_CONFIG_CONNECT_KEY, &endpoint);
         let mut ping = publisher(&ping_session, c"test/ping");
         let heard: &'static AtomicU64 = Box::leak(Box::new(AtomicU64::new(0)));
         background(
@@ -281,7 +302,7 @@ fn every_round_is_answered_once(ping_mode: Option<&CStr>) {
 #[test]
 fn every_round_of_a_peer_ping_is_answered_once() {
     let _program = crate::programs::admit();
-    every_round_is_answered_once(Some(c"peer"));
+    every_round_is_answered_once(Some(c"peer"), None);
 }
 
 /// The ping in the mode the example program opens in when it is told an endpoint and no mode, a
@@ -289,5 +310,15 @@ fn every_round_of_a_peer_ping_is_answered_once() {
 #[test]
 fn every_round_of_a_client_ping_is_answered_once() {
     let _program = crate::programs::admit();
-    every_round_is_answered_once(None);
+    every_round_is_answered_once(None, None);
+}
+
+/// The client ping with the pools of the library built at zenoh-pico's own bounds: turned red by
+/// a round trip that stops where the session's one link shares two outbound slots and two
+/// receive buffers (a put that waits for a slot the answer's delivery holds, or an answer left
+/// unread for want of a buffer).
+#[test]
+fn every_round_of_a_client_ping_with_pools_of_two_is_answered_once() {
+    let _program = crate::programs::admit();
+    every_round_is_answered_once(None, Some(POOLS_OF_TWO));
 }
