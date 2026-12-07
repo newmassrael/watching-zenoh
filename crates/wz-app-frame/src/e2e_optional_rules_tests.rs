@@ -13,7 +13,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::e2e_crc::Digest;
-use crate::e2e_frame::{body, build, open, BuildError, OpenError, Values};
+use crate::e2e_frame::{body, build, expect, open, BuildError, OpenError, Values};
 use crate::e2e_judge::{CounterWidthError, Judge};
 use crate::e2e_profile::{DocError, FrameSpec, Profile};
 use crate::e2e_receiver::{
@@ -979,5 +979,209 @@ fn a_header_offset_and_its_cover_are_refused_where_they_cannot_hold() {
             min_bytes: Some(17),
             max_bytes: None
         }
+    );
+}
+
+// ---------------------------------------------------------------- a value bound below the bits
+
+/// The profile with the tag bounded to `TAG`, the cell's `what` part to 1, and `what` judged
+/// against the expected values.
+fn bounded_values() -> Profile {
+    let text = swap(
+        OPT,
+        r#"{"name": "tag", "bytes": 3, "xor": "0x5A5A5A"}"#,
+        r#"{"name": "tag", "bytes": 3, "xor": "0x5A5A5A", "max": "0x0C0FFE"}"#,
+    );
+    let text = swap(
+        &text,
+        r#"{"name": "what", "lsb": 24, "width": 3}"#,
+        r#"{"name": "what", "lsb": 24, "width": 3, "max": 1}"#,
+    );
+    let text = swap(
+        &text,
+        r#""judge": {"ident": "tag", "length": true}"#,
+        r#""judge": {"ident": "tag", "length": true,
+                    "expect": [{"field": "cell", "parts": ["what"]}]}"#,
+    );
+    Profile::parse(&text).expect("the bounded profile is valid")
+}
+
+fn assert_values_refused<T: core::fmt::Debug>(got: Result<T, BuildError>, path: &str, words: &str) {
+    match got {
+        Err(BuildError::Values(DocError::Invalid { path: p, reason })) => {
+            assert_eq!(p, path, "the place of: {reason}");
+            assert!(reason.contains(words), "`{reason}` says `{words}`");
+        }
+        other => panic!("expected a refusal at {path}, got {other:?}"),
+    }
+}
+
+/// A `max` bounds the values a node states, below what the bits hold: a frame's values, a
+/// frame's stated cell and a receiver's expected values above it are refused by place, while a
+/// received frame is judged by `judge.expect` and not by `max`. Turned red by a `max` the reader
+/// drops, a check that still reads the bits' largest value (`max_value` for `largest`), or a
+/// receiver that refuses a received frame for a part above it.
+#[test]
+fn a_value_above_a_max_is_refused_where_a_node_states_it() {
+    let p = bounded_values();
+    let cell = p.field_index("cell").expect("cell");
+    let tag = &p.fields()[p.field_index("tag").expect("tag")];
+    let what = &p.fields()[cell].parts[1];
+    assert_eq!(
+        (what.max, what.largest(), what.max_value()),
+        (Some(1), 1, 7)
+    );
+    assert_eq!((tag.max, tag.largest()), (Some(TAG), TAG));
+    assert_eq!(
+        p.fields()[cell].parts[0].largest(),
+        0xF_FFFF,
+        "no max: the bits' own"
+    );
+
+    // A frame's values.
+    let at = |what| cell_values(1, what, 0).whole("seq", 0);
+    assert_values_refused(
+        build(&p, &at(2), b"x"),
+        "/cell/what",
+        "2 is above the max 1 of the part `what` of `cell`",
+    );
+    assert_values_refused(
+        build(&p, &at(8), b"x"),
+        "/cell/what",
+        "does not fit the 3-bit part",
+    );
+    let over_tag = Values::new()
+        .whole("tag", TAG + 1)
+        .parts("cell", &[("who", 1), ("what", 1), ("how", 0)])
+        .whole("seq", 0);
+    assert_values_refused(
+        build(&p, &over_tag, b"x"),
+        "/tag",
+        "is above the max 790526 of the field `tag`",
+    );
+    assert!(build(&p, &at(1), b"x").is_ok());
+    assert!(matches!(
+        StreamSender::new(p.clone(), cell_values(1, 2, 0), SenderOptions::default()),
+        Err(SendError::Build(BuildError::Values(_)))
+    ));
+
+    // A frame's stated cell, which consumes no counter value when refused.
+    let mut tx =
+        StreamSender::new(p.clone(), cell_values(1, 1, 0), SenderOptions::default()).expect("made");
+    let kind = |value| CellValues {
+        kind: Some(value),
+        ..CellValues::default()
+    };
+    assert_eq!(
+        tx.protect_cell(0, &kind(2), b"x"),
+        Err(SendError::CellValueDoesNotFit {
+            part: "kind",
+            value: 2,
+            max: 1
+        })
+    );
+    assert_eq!(tx.next(0), Ok(Some(0)), "a refusal consumes nothing");
+    assert_eq!(tx.protect_cell(0, &kind(1), b"x").map(|f| f.counter), Ok(0));
+
+    // A receiver's expected values.
+    let expected = |what| {
+        Values::new()
+            .whole("tag", TAG)
+            .parts("cell", &[("what", what)])
+    };
+    match Receiver::new(
+        p.clone(),
+        &expected(2),
+        Keying::Indexed { streams: 1 },
+        None,
+        8,
+    )
+    .err()
+    {
+        Some(NewError::Expected(BuildError::Values(DocError::Invalid { path, reason }))) => {
+            assert_eq!(path, "/cell/what");
+            assert!(reason.contains("is above the max 1"), "{reason}");
+        }
+        other => panic!("expected a refusal of the expected values, got {other:?}"),
+    }
+    let frame = |what| reference(&opt(), &cell_values(1, what, 0), 0, b"x");
+    let opened = open(&p, &frame(1)).expect("opened");
+    match expect(&p, &expected(2), &opened) {
+        Err(DocError::Invalid { path, reason }) => {
+            assert_eq!(path, "/cell/what");
+            assert!(reason.contains("is above the max 1"), "{reason}");
+        }
+        other => panic!("expected a refusal of the expected text, got {other:?}"),
+    }
+
+    // A received frame above the max is judged, by the expected value.
+    let mut rx = Receiver::new(
+        p.clone(),
+        &expected(1),
+        Keying::Indexed { streams: 1 },
+        None,
+        8,
+    )
+    .expect("made");
+    let v = rx.receive(0, &frame(5), 0).expect("judged");
+    assert_eq!((v.status, v.failed), (Status::Integrity, FAILED_FIELD));
+    let v = rx.receive(0, &frame(1), 1).expect("judged");
+    assert_eq!(v.status, Status::First);
+}
+
+/// A `max` where no node states the value, or that the bits cannot hold, is refused at its place.
+/// Turned red by a reader that takes a `max` on a split field, beside a `derive`, on the crc,
+/// length or counter field, or above the bits.
+#[test]
+fn a_max_is_refused_where_no_node_states_the_value() {
+    let what = r#"{"name": "what", "lsb": 24, "width": 3}"#;
+    assert_refused(
+        &swap(
+            OPT,
+            what,
+            r#"{"name": "what", "lsb": 24, "width": 3, "max": 8}"#,
+        ),
+        "/fields/2/split/1/max",
+        "the max 8 does not fit the 3 bits it bounds (largest 7)",
+    );
+    assert_refused(
+        &swap(
+            OPT,
+            r#"{"name": "who", "lsb": 0, "width": 20}"#,
+            r#"{"name": "who", "lsb": 0, "width": 20, "max": 9,
+                "derive": {"from": "address", "mask": "0xFFFFF"}}"#,
+        ),
+        "/fields/2/split/0/max",
+        "a derived value is the node's address",
+    );
+    assert_refused(
+        &swap(
+            OPT,
+            r#"{"name": "cell", "bytes": 4,"#,
+            r#"{"name": "cell", "bytes": 4, "max": 9,"#,
+        ),
+        "/fields/2/max",
+        "a split field bounds its values part by part",
+    );
+    for (field, at) in [("crc", 1), ("seq", 3), ("size", 4)] {
+        let plain = alloc::format!(r#"{{"name": "{field}", "bytes": 2}}"#);
+        let bounded = alloc::format!(r#"{{"name": "{field}", "bytes": 2, "max": 9}}"#);
+        assert_refused(
+            &swap(OPT, &plain, &bounded),
+            &alloc::format!("/fields/{at}/max"),
+            "the crc, length or counter field",
+        );
+    }
+    assert_eq!(
+        Profile::parse(&swap(
+            OPT,
+            what,
+            r#"{"name": "what", "lsb": 24, "width": 3, "max": 7}"#
+        ))
+        .expect("a max of every value the bits hold is valid")
+        .fields()[2]
+            .parts[1]
+            .max,
+        Some(7)
     );
 }
