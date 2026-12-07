@@ -312,6 +312,12 @@
 # default for the size of the certificate writer it links.
 "off_axis wz-capi-c identity-make" = ""
 "off_axis wz-capi-c lifecycle-doors" = ""
+
+# `os-host` selects the cooperative engine in place of `engine-tokio` (a library has one,
+# `lib.rs`). The one Rust path it gates is `session::info_locators`, the engine's list of
+# where its listeners bound, a Rust function and not a C door: zenoh-c has none, and its
+# callers are the tests that link this library as a Rust crate (`tests/it/listening.rs`).
+"off_axis wz-capi-c os-host" = ""
 "off_axis wz-capi-c resource-snapshot" = ""
 
 # `rx-callback-offload` the same: it gates `pub mod offload`, whose public items are the
