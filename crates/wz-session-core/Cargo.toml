@@ -245,6 +245,14 @@ outbound-key-canon = []
 # own `key-matching-listener`, which the pico C ABI leaves off.
 key-matching-listener = []
 
+# `declaration-aggregation`: a row of the one table of entities that stands for the subscribers an
+# aggregate of the session's `aggregation/subscribers` includes (`ListenerKind::Aggregate`): told
+# to the peers as a subscriber on the aggregate, it calls nothing and hears nothing, while each
+# subscriber under it keeps its row, hears by its own key and is told to no peer
+# (`EntityAsk::untold`). Off by default; the cooperative engine names it through its
+# `open-plan`, the one way a plan's `aggregation/*` reaches it, which the pico C ABI leaves off.
+declaration-aggregation = []
+
 # `shared-application-half`: an application half that several faces share, each face with its own
 # peer (docs/c-abi-l3-tables.md, section 7). A matching watch keeps the vote of each peer whose
 # declarations match it and judges by their union (`declare::matching::MatchingVoter`), and a
@@ -294,6 +302,15 @@ publish-statements = []
 # for it: the crates whose builds tell faces to watchers name it (the cooperative engine's and the
 # coop runtime's `connectivity`).
 face-departures = []
+
+# `transport-closed-whole`: a session keeps whether its transport was closed whole (by this side,
+# by the peer's Close of the session, by a sender that found no room) rather than lost with its
+# link (`SessionLinkActions::note_closed_whole`), which a face's departure then tells
+# (`FaceSnapshot::closed_whole`). Upstream zenoh deletes no link of a transport it closes, so the
+# zenoh-c ABI tells no link's going for it; zenoh-pico's ABI does not tell the two apart. Off by
+# default, so a build whose ABI does not read it keeps no flag and notes nothing: every departure
+# there is told as a lost link's.
+transport-closed-whole = ["face-departures"]
 
 # The Put and Del bodies of a Request, which zenoh-pico's decoder takes and zenoh 1.10.1's does not
 # (its `RequestBody` has the Query alone): the arms of `wz-codecs/request-put-del` and the code that
@@ -1584,12 +1601,13 @@ tx-lend-only = ["transport-tx-lend"]
 # decides; a statement of the count is refused by name and a build that states one does not
 # compile.
 tx-expiry-run = []
-# `tx-fragment-credit`: the session's budget of fragments (`set_fragment_tx_budget`) and the stop
-# fragment that tells the peer a chain was abandoned once some of it left, for a queue that credits
-# its fragments (`TxQueueConf::fragment_credit`: zenoh's always, pico's under the policy of the
-# same name, whose `on` the `carries-` feature admits). Without it, or off, a chain is
-# never cut for want of credit, and one cut by its link (no room, no slot) ends where it was cut,
-# as zenoh-pico's does, with the sequence number of the fragment that did not leave given back.
+# `tx-fragment-credit`: the session's budget of fragments (`set_fragment_tx_budget`), for a queue
+# that credits its fragments (`TxQueueConf::fragment_credit`: zenoh's always, pico's under the
+# policy of the same name, whose `on` the `carries-` feature admits), and the stop fragment that
+# tells the peer a chain was abandoned once some of it left, which ends every chain cut short,
+# whatever the queue. Without it a chain is never cut for want of credit, and one cut by its link
+# (no room, no slot) ends where it was cut, as zenoh-pico's does, with the sequence number of the
+# fragment that did not leave given back.
 tx-fragment-credit = []
 # `tx-held-wait`: a droppable message that finds its conduit held by another sender waits for room
 # out of its own `wait_before_drop` (`HeldDrop::WaitForRoom`: zenoh's queue, and pico's under the

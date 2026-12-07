@@ -432,12 +432,14 @@ outside them. The read's step writes controls (a keep-alive, a handshake's answe
 | `block_first_handoff` | `schedule_block_first` (`install_block_first_handoff` has no caller in the build) | a send | the face's send place |
 | `fragment_credit` | `take_fragment_credit` in a chain (the host's budget calls have no caller in the build) | a send | the face's send place |
 | `deferred_sends` (`deferral`, `queue`, `order`) | taken only once a deferral is installed (`engaged`, an atomic), which no build of `wz-capi-coop` does | none | none taken |
-| `shm_auth`, `shm_rx`, `shm_tx` | the shm extension | none: no build of `wz-capi-coop` has `shm` | none taken |
+| `shm_auth` (`session_actions.rs` @ `pub shm_auth:`), `shm_tx` (`transport_tx.rs` @ `pub(crate) shm_tx:`) | the handshake's `shm_*` steps; `shm_admits` and `shm_tx_over` of a send of a buffer of shared memory (a put's or a get's leg, a reply) | the read's step, a leg alone, an operation (`transport-shm`) | a lock of its own |
+| `shm_rx` | the handshake's `shm_*` steps, `acknowledge_shm_slice` | the read's step | the read slot |
 | `LinkBook` (`link_admission.rs` @ `book:`) | the node's admission | every face's handshake | not a session's value: `LinkRegistry<CoopRuntime<C>>`, the `Shared` kind's lock |
 | `deferred_fire`'s `jobs`, `batches`, `state` | the tokio runtime's fire queue | none in `wz-capi-coop` | none taken |
 
 A value whose takers hold no lock in common keeps a lock of its own, listed in `OwnLocked`: the
-conduit, `SessionFacts`, the queue shape and `TransportMetrics`. Each other value's takers share
+conduit, `SessionFacts`, the queue shape, `TransportMetrics`, and the shared-memory handoff and
+authenticator of a build with `transport-shm`. Each other value's takers share
 the lock in its last column. Where a build gains a taker (a host that installs a block-first
 hand-off, a deferral or a fragment budget, a `wz-capi-coop` with `shm` or
 `transport-multilink`), its row is read again before the build lands. a7 makes the last column
@@ -548,7 +550,7 @@ Accepted when (read before the code):
 
 | axis | holds when |
 |---|---|
-| no round | `rg 'wz_round' crates` finds nothing; `crates/wz-capi-coop/src/round.rs` and `admission_gate.rs` are gone |
+| no round | `rg 'wz_round' crates` finds nothing; `crates/wz-capi-coop/src/round.rs` and `admission_gate.rs` are gone; `crates/wz-session-core/src/round.rs` keeps the query plane's calls (`RoundCalls`, `PlaneCalls`), the declaration watch's event and `RowReleases` alone, and `rg -w 'RoundCall|SampleCall|TokenCall|ReplyCall' crates`, `rg release_drained crates` and `rg 'fn drained\(&self\) -> bool' crates` find nothing: `rg -w 'struct Round' crates/wz-session-core/src`, `rg 'struct RoundRows' crates/wz-session-core/src` and `rg 'unsafe fn arrive' crates/wz-session-core/src/query_plane.rs` find nothing |
 | forms | `cargo check` of `wz-capi-coop` in each form: the defaults; `threads`; `threads` with `WZ_COOP_VALUE_LOCKS=off`; `threads,listen,group` with `WZ_COOP_VALUE_LOCKS=off`; and `wz-capi-pico` with the Zephyr image's features, `multi-thread` on and off, on `thumbv7em-none-eabi` |
 | one lock | `each_form_lends_a_links_values_under_its_own_lock_kind` restated: the threads form with `WZ_COOP_VALUE_LOCKS=off` is `Confined<UnderCoreLock>`, its place the flag, its `LinkCount` one task's (red, at build, when the one-lock form names the face locks); `a_links_step_in_the_one_lock_form_waits_for_the_session`: with the session's lock held by the test, the read task takes no unit of the link's input that arrived (`Takes::pump_reads` unchanged), and takes it once the lock is let go of (red when the step is made without the session's lock); `a_callback_in_the_one_lock_form_finds_the_session_free`: a subscriber's callback, called on the read task, puts on its own session and the put is sent (red when the callback is called with the lock held: the put never returns) |
 | behaviour | every suite of `wz-capi-coop` in the defaults, `threads` and the one-lock form, with the legs above; in the one-lock form under the lockset check of a debug build with `std`, with no value found with no lock in common |

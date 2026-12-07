@@ -1,6 +1,6 @@
 {
-  "about": "The performance rule of an engine swap (docs/design/tokio-engine-exit.md, A5 and section 6, decision 5): the cells each swap is read on, on both engines, before its builds' default moves to the cooperative engine. Held by scripts/lib/engine_swap_perf_gate.py.",
-  "schema": "wz-engine-swap-perf/1",
+  "about": "The performance rule of an engine swap (docs/design/tokio-engine-exit.md, A5 and section 6, decision 5): the cells each swap is read on, on both engines, before its builds' default moves to the cooperative engine, which it does only when the cooperative engine wins every cell: the whole interval of its ratio to the tokio engine on its side of 1. Held by scripts/lib/engine_swap_perf_gate.py.",
+  "schema": "wz-engine-swap-perf/2",
   "swaps": {
     "zenoh-c-client-peer": {
       "step": "T6",
@@ -20,49 +20,125 @@
         },
         {
           "case": "capic-default-lean"
+        },
+        {
+          "case": "capic-client-coop",
+          "beside": "capic-client"
+        },
+        {
+          "case": "capic-client-small-coop",
+          "beside": "capic-client-small"
+        },
+        {
+          "case": "capic-scout-coop",
+          "beside": "capic-scout"
+        },
+        {
+          "case": "capic-peer-coop",
+          "beside": "capic-peer"
+        },
+        {
+          "case": "capic-default-lean-coop",
+          "beside": "capic-default-lean"
         }
       ],
       "cells": {
         "sub-mt-4-publishers-8B-no-callback-work": {
           "unit": "messages/s",
           "better": "higher",
-          "source": "scripts/pico-compare.sh parity c-engines (arm P engine-tokio, arm W os-host): parity.py step fanin_4p_0us_8B (--fan-in 4:0), metric throughput_fanin_4p_0us_8B, the median of the boots",
-          "tokio": null,
-          "coop": null,
-          "run": null
+          "source": "scripts/pico-compare.sh parity c-engines (arm P engine-tokio, arm W os-host): parity.py step fanin_4p_0us_8B (--fan-in 4:0), metric throughput_fanin_4p_0us_8B, the medians of the boots, and the ratio and its interval as kit_compare.py judged them",
+          "row": {
+            "family": "c-engines",
+            "metric": "throughput_fanin_4p_0us_8B"
+          },
+          "tokio": 744664,
+          "coop": 146374,
+          "ratio": 0.1966,
+          "interval": [
+            0.196,
+            0.198
+          ],
+          "boots": {
+            "tokio": 24,
+            "coop": 24
+          },
+          "run": "host-c-engines-20261206T130358-26 (pc4, tree 97896ce297, 24 boots each, alternating)"
         },
         "sub-mt-4-publishers-8B-1us-callback-work": {
           "unit": "messages/s",
           "better": "higher",
-          "source": "scripts/pico-compare.sh parity c-engines (arm P engine-tokio, arm W os-host): parity.py step fanin_4p_1us_8B (--fan-in 4:1), metric throughput_fanin_4p_1us_8B, the median of the boots",
-          "tokio": null,
-          "coop": null,
-          "run": null
+          "source": "scripts/pico-compare.sh parity c-engines (arm P engine-tokio, arm W os-host): parity.py step fanin_4p_1us_8B (--fan-in 4:1), metric throughput_fanin_4p_1us_8B, the medians of the boots, and the ratio and its interval as kit_compare.py judged them",
+          "row": {
+            "family": "c-engines",
+            "metric": "throughput_fanin_4p_1us_8B"
+          },
+          "tokio": 229408,
+          "coop": 186718,
+          "ratio": 0.8139,
+          "interval": [
+            0.807,
+            0.818
+          ],
+          "boots": {
+            "tokio": 24,
+            "coop": 24
+          },
+          "run": "host-c-engines-20261206T130358-26 (pc4, tree 97896ce297, 24 boots each, alternating)"
         },
         "sub-mt-1-publisher-8B": {
           "unit": "messages/s",
           "better": "higher",
-          "source": "scripts/pico-compare.sh parity c-engines (arm P engine-tokio, arm W os-host): parity.py step fanin_1p_0us_8B (--fan-in 1:0), metric throughput_fanin_1p_0us_8B, the median of the boots",
-          "tokio": null,
-          "coop": null,
-          "run": null
+          "source": "scripts/pico-compare.sh parity c-engines (arm P engine-tokio, arm W os-host): parity.py step fanin_1p_0us_8B (--fan-in 1:0), metric throughput_fanin_1p_0us_8B, the medians of the boots, and the ratio and its interval as kit_compare.py judged them",
+          "row": {
+            "family": "c-engines",
+            "metric": "throughput_fanin_1p_0us_8B"
+          },
+          "tokio": 740125,
+          "coop": 141316,
+          "ratio": 0.1909,
+          "interval": [
+            0.191,
+            0.192
+          ],
+          "boots": {
+            "tokio": 24,
+            "coop": 24
+          },
+          "run": "host-c-engines-20261206T130358-26 (pc4, tree 97896ce297, 24 boots each, alternating)"
         },
         "ping-pong-8B-median": {
           "unit": "us",
           "better": "lower",
-          "source": "scripts/pico-compare.sh parity c-engines (arm P engine-tokio, arm W os-host): parity.py step rtt, metric rtt_us (the median round trip of a boot), the median of the boots",
-          "tokio": null,
-          "coop": null,
-          "run": null
+          "source": "scripts/pico-compare.sh parity c-engines (arm P engine-tokio, arm W os-host): parity.py step rtt, metric rtt_us (the median round trip of a boot), the medians of the boots, and the ratio and its interval as kit_compare.py judged them",
+          "row": {
+            "family": "c-engines",
+            "metric": "rtt_us"
+          },
+          "tokio": 72.5,
+          "coop": 64,
+          "ratio": 0.8828,
+          "interval": [
+            0.826,
+            0.955
+          ],
+          "boots": {
+            "tokio": 24,
+            "coop": 24
+          },
+          "run": "host-c-engines-20261206T130358-26 (pc4, tree 97896ce297, 24 boots each, alternating)"
         }
       }
     },
     "router": {
-      "step": "T5, or T8 if a cell loses",
+      "step": "T5, or T8 if a cell is not won",
       "router": true,
       "builds": [
         {
           "case": "capic-router-node"
+        },
+        {
+          "case": "capic-router-node-coop",
+          "beside": "capic-router-node"
         },
         {
           "case": "capic-default"
@@ -76,80 +152,120 @@
           "unit": "messages/s",
           "better": "higher",
           "source": "docs/router-fanout-cost.md:16-24, the D13 cells: fan-out to 16 subscribers",
+          "row": null,
           "tokio": null,
           "coop": null,
+          "ratio": null,
+          "interval": null,
+          "boots": null,
           "run": null
         },
         "fan-out-16-subscribers-cpu-per-message": {
           "unit": "ns",
           "better": "lower",
           "source": "docs/router-fanout-cost.md:16-24, the D13 cells: fan-out to 16 subscribers, CPU per message",
+          "row": null,
           "tokio": null,
           "coop": null,
+          "ratio": null,
+          "interval": null,
+          "boots": null,
           "run": null
         },
         "fan-out-1-subscriber-throughput": {
           "unit": "messages/s",
           "better": "higher",
           "source": "docs/router-fanout-cost.md:16-24, the D13 cells: fan-out to 1 subscriber",
+          "row": null,
           "tokio": null,
           "coop": null,
+          "ratio": null,
+          "interval": null,
+          "boots": null,
           "run": null
         },
         "router-8B-throughput": {
           "unit": "messages/s",
           "better": "higher",
           "source": "docs/router-fanout-cost.md:16-24, the D13 cells: router, 8 B",
+          "row": null,
           "tokio": null,
           "coop": null,
+          "ratio": null,
+          "interval": null,
+          "boots": null,
           "run": null
         },
         "multi-hop-throughput": {
           "unit": "messages/s",
           "better": "higher",
           "source": "docs/router-fanout-cost.md:16-24, the D13 cells: multi-hop",
+          "row": null,
           "tokio": null,
           "coop": null,
+          "ratio": null,
+          "interval": null,
+          "boots": null,
           "run": null
         },
         "core-scaling-1-core": {
           "unit": "messages/s",
           "better": "higher",
           "source": "docs/router-fanout-cost.md:16-24, the D13 cells: core scaling, 1 core",
+          "row": null,
           "tokio": null,
           "coop": null,
+          "ratio": null,
+          "interval": null,
+          "boots": null,
           "run": null
         },
         "core-scaling-2-cores": {
           "unit": "messages/s",
           "better": "higher",
           "source": "docs/router-fanout-cost.md:16-24, the D13 cells: core scaling, 2 cores",
+          "row": null,
           "tokio": null,
           "coop": null,
+          "ratio": null,
+          "interval": null,
+          "boots": null,
           "run": null
         },
         "core-scaling-4-cores": {
           "unit": "messages/s",
           "better": "higher",
           "source": "docs/router-fanout-cost.md:16-24, the D13 cells: core scaling, 4 cores",
+          "row": null,
           "tokio": null,
           "coop": null,
+          "ratio": null,
+          "interval": null,
+          "boots": null,
           "run": null
         },
         "core-scaling-8-cores": {
           "unit": "messages/s",
           "better": "higher",
           "source": "docs/router-fanout-cost.md:16-24, the D13 cells: core scaling, 8 cores",
+          "row": null,
           "tokio": null,
           "coop": null,
+          "ratio": null,
+          "interval": null,
+          "boots": null,
           "run": null
         },
         "heap-peak": {
           "unit": "KiB",
           "better": "lower",
           "source": "docs/router-fanout-cost.md:16-24, the D13 cells: heap peak",
+          "row": null,
           "tokio": null,
           "coop": null,
+          "ratio": null,
+          "interval": null,
+          "boots": null,
           "run": null
         }
       }
@@ -167,32 +283,48 @@
           "unit": "share",
           "better": "higher",
           "source": "scripts/host-bench/fanin.py, the median of its rounds of arm W: delivered fraction",
+          "row": null,
           "tokio": null,
           "coop": null,
+          "ratio": null,
+          "interval": null,
+          "boots": null,
           "run": null
         },
         "fan-in-one-way-latency": {
           "unit": "ms",
           "better": "lower",
           "source": "scripts/host-bench/fanin.py, the median of its rounds of arm W: one-way latency",
+          "row": null,
           "tokio": null,
           "coop": null,
+          "ratio": null,
+          "interval": null,
+          "boots": null,
           "run": null
         },
         "fan-in-put-time": {
           "unit": "ms",
           "better": "lower",
           "source": "scripts/host-bench/fanin.py, the median of its rounds of arm W: the time a put took",
+          "row": null,
           "tokio": null,
           "coop": null,
+          "ratio": null,
+          "interval": null,
+          "boots": null,
           "run": null
         },
         "fan-in-subscriber-peak-rss": {
           "unit": "KiB",
           "better": "lower",
           "source": "scripts/host-bench/fanin.py, the median of its rounds of arm W: the subscriber's peak RSS",
+          "row": null,
           "tokio": null,
           "coop": null,
+          "ratio": null,
+          "interval": null,
+          "boots": null,
           "run": null
         }
       }

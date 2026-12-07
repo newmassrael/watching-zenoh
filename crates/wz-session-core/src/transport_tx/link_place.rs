@@ -12,10 +12,11 @@
 //! make. No shipped form is that build (the tokio, cooperative and no-heap images all lend), so
 //! the copy is accepted there rather than given a writer of its own.
 
-#[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
+#[cfg(any(
+    all(feature = "alloc", feature = "transport-fragmentation"),
+    feature = "transport-tx-lend"
+))]
 use core::cell::Cell;
-#[cfg(feature = "transport-tx-lend")]
-use core::cell::RefCell;
 
 use crate::link::{BoxedLinkDriver, LinkRoom, RoomAnswer, RoomWait, SessionRuntime};
 use crate::qos::Priority;
@@ -46,9 +47,10 @@ fn channel(reliable: bool) -> Reliability {
 /// takes it or the send ends.
 pub struct LinkWire<'r, 'a, R: SessionRuntime> {
     route: &'r TxRoute<'a, R>,
-    /// Given back with the send where no frame took it (`RoomLent`'s drop).
+    /// Given back with the send where no frame took it (`RoomLent`'s drop). Replaced whole by
+    /// each frame's room and taken whole by its claim, so no borrow of it is ever held.
     #[cfg(feature = "transport-tx-lend")]
-    room: RefCell<RoomLent<'r, R>>,
+    room: Cell<RoomLent<'r, R>>,
     /// Whether the send put a chain down for its sender, which may not wait between two of its
     /// fragments and asked for a chain its lane cannot hold whole.
     #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
@@ -61,7 +63,7 @@ impl<'r, 'a, R: SessionRuntime> LinkWire<'r, 'a, R> {
         Self {
             route,
             #[cfg(feature = "transport-tx-lend")]
-            room: RefCell::new(RoomLent::none()),
+            room: Cell::new(RoomLent::none()),
             #[cfg(all(feature = "alloc", feature = "transport-fragmentation"))]
             put_down: Cell::new(false),
         }
@@ -125,7 +127,7 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
                 None => (RoomAnswer::at_once(LinkRoom::Gone), None),
             };
             // The slot an earlier frame was lent and did not take goes back as this one replaces it.
-            *self.room.borrow_mut() = RoomLent { on: Some(on), lent };
+            self.room.set(RoomLent { on: Some(on), lent });
             answer
         };
         #[cfg(not(feature = "transport-tx-lend"))]
@@ -147,8 +149,9 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
     /// later. So a sender that may not wait (a probe) sends one only where its lane holds every
     /// fragment but the last with the ones before it queued, and puts it down for its sender to
     /// send with a wait otherwise; begun, it would be cut at the same fragment and begun again
-    /// for ever. Where the queue credits fragments the first is paid for here, and a chain the
-    /// budget has none left for leaves nothing.
+    /// for ever. A sender that comes back for its chain has it kept where its lane fills instead
+    /// (`PushDeadline::keeps_chain`), so it sends any. Where the queue credits fragments the
+    /// first is paid for here, and a chain the budget has none left for leaves nothing.
     #[cfg(feature = "transport-fragmentation")]
     fn admit_chain(
         &self,
@@ -157,7 +160,10 @@ impl<R: SessionRuntime> PlaceWire for LinkWire<'_, '_, R> {
         deadline: &PushDeadline,
     ) -> Option<Result<PushOutcome, SendWireError>> {
         #[cfg(feature = "alloc")]
-        if deadline.is_probe() && before_last >= self.route.tx.lane_bytes(priority) {
+        if deadline.is_probe()
+            && !deadline.keeps_chain()
+            && before_last >= self.route.tx.lane_bytes(priority)
+        {
             self.put_down.set(true);
             return Some(Ok(PushOutcome::Congested));
         }
@@ -723,7 +729,9 @@ impl<'r, R: SessionRuntime> LinkWire<'r, '_, R> {
         let Some(driver) = link.hold() else {
             return SlotAnswer::None;
         };
-        let lent = self.room.borrow_mut().take_on(link);
+        // The room is taken whole: once its slot is the frame's, or went back, it holds nothing a
+        // later frame or the wire's end could give back.
+        let lent = self.room.replace(RoomLent::none()).take_on(link);
         let Some(mut lease) = self
             .route
             .lease_with_room(link, &*driver, lent, want, what.priority)

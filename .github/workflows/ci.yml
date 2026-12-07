@@ -50,7 +50,49 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # The scheduled run of the jobs a push does not start (PUSH TIER below). 12:13 UTC is twelve
+  # hours from nightly.yml's 00:13, whose runs took up to 11.3 h, so the two nights of a day
+  # queue for the account's runners one after the other instead of together.
+  schedule:
+    - cron: "13 12 * * *"
   workflow_dispatch:
+
+# PUSH TIER. A push to main may hold at most six of the account's twenty runners, and its run
+# may take at most 60 minutes (owner decision 2026-12-06: no paid plan and no runner of this
+# tree's own; docs/verdicts-in-the-fleet.md, "One push in six slots"). Run 47711311365
+# (4c466326f4) made 42 jobs, and 70 minutes after it started 32 of them still waited for a
+# runner. So a push starts the six jobs whose red is the costliest to learn a day late, and
+# every other job of this file runs once a day, on the schedule above:
+#   ci                    the workspace build and its tests (C1 and the job's other legs),
+#                         every committed lock (L)
+#   validate-codegen      the store and the gates that read it (Layers A to A5, C0i, U, C0b
+#                         to C0g)
+#   gate-provenance       the static gates of Layer C0
+#   feature-gates-peel-2  clippy over the workspace (C2), and C4, C4b, C1i, C1bo, C1cj
+#   pico-dll-windows      the x64 DLL packages of host-peer-all, every pico extension on, in
+#                         both threading arms, built and tested on Windows, and zenoh-pico's
+#                         programs on them (owner, 2026-12-07: the Windows DLL is kept ready
+#                         ahead of size and speed, so it took capability-cost's place); observed
+#   nightly-verdict       the newest nights' reds
+# evict-superseded waits for every saver, so it never holds a runner beside them. What a push
+# still judges of each job the night took is written per job in that document. Every lane of a
+# nightly job has `cadence = "nightly"` in scripts/lib/lanes.toml; a lane that is presubmit
+# there still gates, in the fleet, the landing of each branch that moves it.
+#
+# Every job says which run it belongs to, and scripts/lib/lanes_gate.py (CADENCE) holds that to
+# each lane's declared cadence: a push job's `if` holds `github.event_name != 'schedule'` (or
+# `github.event_name == 'push'`), a nightly job's
+# `(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')`. So the
+# scheduled run runs only the nightly jobs, a push only the others, and a manual dispatch
+# everything. scripts/lib/soft_job_gate.py fails a push that could hold more than six runners
+# at once (PUSH_JOBS) or whose longest chain of jobs by `timeout-minutes` passes 60 minutes
+# (PUSH_TIME).
+#
+# nightly.yml (and mutation.yml, for Layer Cmut) is the other night. It holds lanes this file
+# could not: GitHub starts no run of a workflow file larger than 500 KB (docs.github.com, Actions
+# limits, "Workflow file size"), the push run then fails with no job and no verdict, and
+# scripts/lib/soft_job_gate.py (OVERSIZE) holds every workflow file under that limit with room
+# to spare. A red of either night is printed on the next push run by the `nightly-verdict` job.
 
 # Latest-only, and a run in flight is never cancelled (owner decision,
 # 2026-10-01).
@@ -85,16 +127,27 @@ on:
 # own. That per-commit group is the behaviour this block ends.
 #
 # Grouped by ref rather than globally: a `pull_request` carries a different
-# `github.ref` from a push to main, so neither supersedes the other. A job
-# that ended `cancelled` is read by whether it started
-# (`scripts/lib/hosted_cancelled_kind.py`).
+# `github.ref` from a push to main, so neither supersedes the other. And by event: the
+# scheduled run shares main's ref with the pushes, and in one group a push would replace it
+# while it waited, so that on a busy day no night would be judged, and a night in flight
+# would hold every push behind it for hours. nightly.yml is another workflow and so another
+# group, which no push replaces while it waits. A job that ended `cancelled` is read by
+# whether it started (`scripts/lib/hosted_cancelled_kind.py`).
+#
+# Why no push run of main was judged to its end (2026-12-06, 22:38Z to 23:43Z): the run in
+# flight, 47711311365, was never cancelled; each of the six runs created behind it waited
+# pending and was replaced by the next landing with no job run (47712664541: `total_count`
+# 0). The run in flight held the group for hours because 42 jobs queued for six free runners.
+# Cancelling in progress would cut the one run that can still give a verdict; what ends the
+# starvation is the PUSH TIER above. Its run ends within the hour and the newest landing's
+# run starts then, so a commit of main is graded at least once in every two run lengths.
 #
 # What a group per commit or a cancel in progress would cost at the measured
 # landing rate, and why neither gives more verdicts: docs/verdicts-in-the-fleet.md
 # (Hosted runs on main). `scripts/lib/workflow_cache_save_gate.py` (rule 4) holds
 # this block and `platform.yml`'s.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: false
 
 env:
@@ -151,6 +204,7 @@ env:
 jobs:
   ci:
     name: validate + verify + test
+    if: github.event_name != 'schedule'
     # Ubuntu 22.04 ships gcc 11 + libclang-14 + cmake 3.22 (sufficient
     # for zenoh-pico CMakeLists.txt) + bash 5. Pinning the runner OS
     # version keeps Layer 2 byte-golden output deterministic across
@@ -408,10 +462,11 @@ jobs:
         uses: ./.github/actions/rocksdb-engine
 
       # R3416 — Layer 0 (fmt, actionlint, shellcheck) and its two pinned
-      # installs MOVED to `validate-codegen`, the static-lint job: 177s of the
-      # 1750s cold run that took this job to 97%, and a lane that compiles
-      # nothing has no use for the cargo cache this job exists to build. See
-      # this job's `Budget margin` step for the measurement.
+      # installs MOVED out of this job: 177s of the 1750s cold run that took
+      # this job to 97%, and a lane that compiles nothing has no use for the
+      # cargo cache this job exists to build. It runs once a night now
+      # (`preflight-lints`). See this job's `Budget margin` step for the
+      # measurement.
 
       # R2525 — Layer C0 MOVED OUT of this job, to `defaults-off` below. It was
       # 336s of the 1811s that took `job-budget-margin.sh` from warning at 90%
@@ -680,6 +735,7 @@ jobs:
   # minutes. The first hosted run is the measurement.
   capture-shard:
     name: workspace tests, the wz-capture shard (Layer C1cap)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -729,6 +785,7 @@ jobs:
   # says `codegen`. Earlier ledger rounds name it as it was.
   validate-codegen:
     name: validate (Layers A + C0)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -832,121 +889,6 @@ jobs:
         with:
           path: ~/.cache/wz-apt
           key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
-
-      # R3416 — Layer 0 and its two pinned linters moved here from the `ci` job,
-      # unchanged: this is the job of the lints that compile nothing, and Layer 0
-      # took 177s of the cold run that took the `ci` job to 97% of its clock (see
-      # that job's `Budget margin` step). Its checkout is recursive, as fmt needs.
-      - name: Install shellcheck (pinned + checksum-verified)
-        # Same contract as the actionlint step below, and for the same reason:
-        # an unpinned linter turns an upstream release — or here, a runner
-        # IMAGE bump — into a spontaneous red on an unrelated push.
-        #
-        # WHY IT MATTERS MORE NOW than when R311y417 disclosed it as "latent,
-        # not live". That assessment measured 0.8.0 / 0.9.0 / 0.10.0 agreeing
-        # on this tree, but Layer 0 then linted only the `run:` blocks inside
-        # .github/workflows/ via actionlint. R311y419 put scripts/*.sh,
-        # scripts/lib/*.sh and .githooks/* in scope, and on THAT surface the
-        # versions do not agree at all: 0.11.0 finds 5 SC2086 that 0.8.0 misses
-        # (unquoted `return $fail`, all fixed in the same commit) plus SC2329,
-        # a check 0.8.0 does not have. The exposure went live the moment the
-        # lint surface grew, which is why the pin lands with it.
-        #
-        # 0.11.0 rather than the 0.8.0-2 the ubuntu-22.04 image ships: pinning
-        # forward gets the newer checks, and pinning to the floating value
-        # would have frozen a 2021 release to avoid triaging its successors'
-        # findings. Bumping this pin is a deliberate commit — expect new
-        # findings, and expect them in BOTH the Layer 0.2 script lane and
-        # actionlint's SC* integration, which shares this binary.
-        env:
-          SHELLCHECK_VERSION: "0.11.0"
-          SHELLCHECK_SHA256: "b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6"
-        run: |
-          set -euo pipefail
-          tgz="shellcheck-v${SHELLCHECK_VERSION}.linux.x86_64.tar.gz"
-          trap 'rm -rf "$tgz" "shellcheck-v${SHELLCHECK_VERSION}"' EXIT
-          curl -sSLf --retry 3 --retry-all-errors --retry-delay 2 \
-            --connect-timeout 10 --max-time 120 -o "$tgz" \
-            "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/${tgz}"
-          echo "${SHELLCHECK_SHA256}  ${tgz}" | sha256sum -c -
-          tar xzf "$tgz" "shellcheck-v${SHELLCHECK_VERSION}/shellcheck"
-          sudo install -m 0755 "shellcheck-v${SHELLCHECK_VERSION}/shellcheck" \
-            /usr/local/bin/shellcheck
-          shellcheck --version
-
-      - name: Install actionlint (pinned + checksum-verified)
-        # R311y416 — Layer 0's actionlint half had never once executed:
-        # nothing installed the binary, and the ONE hosted run the lane ever
-        # had before this (30233462393) logged `actionlint SKIP`. R311y414
-        # and R311y415 both DISCLOSED that rather than closing it; this is
-        # the close. (R311y417 narrowed "SKIPping on every runner", which
-        # implied a history of runners; there was exactly one.)
-        #
-        # A pinned release tarball, not `go install ...@latest`: an unpinned
-        # linter turns an upstream release into a spontaneous red on an
-        # unrelated push, which is the same reproducibility trade
-        # rust-toolchain.toml and scripts/install-mnemosyne-cli.sh's
-        # MNEMOSYNE_REV already make in this repo. The sha256 is the one
-        # published in the release's own checksums.txt.
-        # Bumping the pin is a deliberate commit — expect new findings.
-        env:
-          ACTIONLINT_VERSION: "1.7.12"
-          ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
-        run: |
-          set -euo pipefail
-          tgz="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          # R311y417 — `trap` so a checksum mismatch or a truncated fetch does
-          # not leave a partial tarball in $GITHUB_WORKSPACE for later steps.
-          trap 'rm -f "$tgz" actionlint' EXIT
-          # R311y417 — retries. A single transient network blip on an
-          # unrelated push would otherwise red the build, which the repo's
-          # no-flaky-ever rule does not accept for a provisioning step.
-          # Still LOUD on a real failure: -f keeps HTTP errors non-zero and
-          # the sha256 check below is unconditional.
-          curl -sSLf --retry 3 --retry-all-errors --retry-delay 2 \
-            --connect-timeout 10 --max-time 120 -o "$tgz" \
-            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${tgz}"
-          echo "${ACTIONLINT_SHA256}  ${tgz}" | sha256sum -c -
-          tar xzf "$tgz" actionlint
-          sudo install -m 0755 actionlint /usr/local/bin/actionlint
-          actionlint --version
-
-      - name: Layer 0 — preflight lints (cargo fmt --check + actionlint)
-        # R311y415 — Layer 0 existed in run-ci.sh but appeared in NO hosted
-        # `--layer` set, and .githooks/pre-push stopped running it at
-        # R311y386 (the fast-gate reversal, whose own header lists fmt among
-        # what it deliberately no longer covers).
-        #
-        # `.githooks/pre-commit` Check 2 grades the staged bytes of every
-        # workspace's `.rs` at commit time, the population this step grades
-        # too (scripts/lib/rust-fmt-scope.sh). This step grades the whole
-        # tree, and it is the backstop for the hook path, which
-        # `--no-verify` or an uninstalled core.hooksPath skips.
-        #
-        # It ran first in the `ci` job so a fmt-dirty push was rejected before
-        # the expensive lanes; in a job of its own beside them it reports at
-        # least as early. `cargo fmt --check` compiles nothing and rustfmt is
-        # materialised by rust-toolchain.toml's `components`. MEASURED HOSTED:
-        # 23s on run 30233462393 (fmt only — actionlint was still SKIPping
-        # there), 29s on run 30235292100 once R311y416 armed the actionlint
-        # half, and 177s on run 39758930599, the fmt sweep having grown to
-        # every auto-discovered workspace. What the measurements settle is the
-        # ORDER, not a ratio; measure the lane.
-        #
-        # It DOES need the recursive checkout above: `cargo fmt --all`
-        # resolves the whole workspace manifest, so a tree without
-        # vendor/sce fails in `cargo metadata` before rustfmt ever runs.
-        # R311y416 — Layer 0's actionlint half is REAL here now. The step
-        # above installs a pinned, checksum-verified binary, and
-        # WZ_LINT_REQUIRE=1 makes an absent actionlint OR an absent
-        # shellcheck FATAL instead of a SKIP, so a broken download reds the
-        # lane rather than quietly restoring the state y414/y415 disclosed.
-        # R311y419 — WZ_LINT_REQUIRE also arms lane 0.2: shellcheck over the
-        # repo's own scripts/*.sh + .githooks/*, a surface disjoint from the
-        # workflow `run:` blocks actionlint covers.
-        env:
-          WZ_LINT_REQUIRE: "1"
-        run: bash scripts/run-ci.sh --layer 0
 
       - name: Install mnemosyne-cli (pinned)
         # R311y417 — the `|| { ::warning; MNEMOSYNE_SKIP=1 }` fallback that used
@@ -1154,6 +1096,7 @@ jobs:
   # job's cold run is measured by the first run that follows this change.
   codegen-verify:
     name: codegen verify (Layers B + B2 + Bc)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -1258,199 +1201,6 @@ jobs:
         run: bash scripts/run-ci.sh --layer Bc
 
   # ─────────────────────────────────────────────────────────────────
-  # R311y791 — the VERDICT-LEG MUTATION job. Layer C0mut ran as step 11 of the
-  # `ci` job and was its single largest step: 509s of a 1634s job on run
-  # 31732246052, i.e. 31% of a job sitting at 91% of its 30-minute budget.
-  #
-  # WHAT FORCED THE SPLIT. Run 31711867852 (Round 1819, a LEDGER-ONLY commit)
-  # did not fail — the `ci` job hit `timeout-minutes: 30` at 30m20s and was
-  # CANCELLED, on step 34, with every other job in the run green. A cancel
-  # grades nothing, so that commit has no hosted verdict at all, and the local
-  # push gate cannot produce one: the whole point of the R311y386 fast-push
-  # policy is that the hosted run is the full gate.
-  #
-  # It was not a flake. Measured across the 12 completed `ci` jobs ending at
-  # that run, the successful ones span 23m39s-28m50s with a ~27m20s median —
-  # 91% of budget at the median, 96% at the observed max. At that margin runner
-  # variance alone decides the run, which is the same sentence the footprint
-  # job's rationale had to write in y351 and the same one ci.yml:145-147 wrote
-  # in y296 about this job's DISK ceiling. Only the disk half was ever acted on.
-  #
-  # WHY SPLIT RATHER THAN RAISE, and this is this file's own settled doctrine
-  # (footprint, ~line 900): a bigger number buys one atom's worth of time and
-  # re-arms the same failure, because the cost grows monotonically in atom
-  # count. Splitting changes the SLOPE. The y385 `validate-codegen` split
-  # recorded the `ci` job at 14m49s; it is 27m12s now, so the slope is measured,
-  # not predicted. Moving this lane returns the job to ~18m45s, ~62% of budget.
-  #
-  # WHAT IT NEEDS, and it is much less than `ci`: python3 (in the runner image),
-  # cargo, and a tree that builds. `verdict_leg_mutation.py` rewrites
-  # `crates/wz-capture/src/report.rs` in place and runs `cargo test -p <pkg>`
-  # for the packages that bind a leg — DERIVED from the bindings, not a fixed
-  # list. So no mnemosyne-cli, no sce-codegen, no zenoh-pico CLI, no zenohd.
-  # The prep below is otherwise kept identical to `ci`'s rather than trimmed
-  # further, on the footprint job's stated reason: an over-provisioned job costs
-  # ~2min in parallel, an under-provisioned one costs the fix-and-repush series.
-  #
-  # WHAT THE SPLIT COSTS, stated rather than hidden: the lane sat BEFORE the
-  # workspace test run deliberately, as the cheaper of the two ways to learn the
-  # suite is broken. In its own job that ordering is gone — a tree with a red
-  # baseline now pays for both jobs instead of failing early in one. That is
-  # runner minutes on an already-broken tree, not a lost gate, and the lane
-  # still fails by design on such a tree rather than measuring nothing.
-  #
-  # R4245 -- TWO SHARDS. The job itself then grew to its limit: 26 to 28 minutes when it
-  # finished, cancelled at 30 in hosted runs 41732702195, 41858067005 and 41884918361, each
-  # mutant a build and a run of the leg's crates (3.4 s and 12.8 s in wz-capture). Each shard
-  # asks the legs and predicate thresholds whose position is congruent to it
-  # (`verdict_leg_mutation.py`, `WZ_MUTANTS_SHARD`); the population checks run in both.
-  #
-  # R4354 -- FOUR SHARDS, and 60 minutes. Two shards were cancelled at 30 minutes in every
-  # run read since (hosted run 42182407682: shard 0 one mutant short of its 42, shard 1 at 17
-  # of about 39). The cost is not spread by the legs: a leg that a `wz-replay` test kills is
-  # a mutant that runs that crate's whole suite, 189 s on one runner and 393 s on a slower
-  # one (PacketsSkipped, SnMissing and GapsForced, three operators each), against 8 to 12 s
-  # for the rest, and a baseline of 3.6 to 7.4 minutes besides. The legs are taken in
-  # sorted order and shard k asks those whose position is congruent to k, so at four the
-  # three heavy ones known (13 GapsForced, 14 PacketsSkipped, 20 SnMissing) fall in shards
-  # 1, 2 and 0, where at two they were 1, 0 and 0. The timeout follows the slow runner: a
-  # shard that holds one heavy leg and a quarter of the rest reads about 7 + 20 + 5
-  # minutes there, and a shard that happens to hold two reads about 50, so 60; a cancel
-  # grades nothing, which is why the number is not tight. The next run that ends reads each
-  # shard's length.
-  #
-  # THE PRIOR KILLER FIRST (hosted runs 46568505412 to 46700106111). The four shards cost 98 to
-  # 149 job-minutes a run, a shard up to 52 minutes. Run 46700106111 read 202 to 263 s of building
-  # and 953 to 2293 s of running tests per shard: a mutant shares its build with the baseline
-  # already (one target, incremental), so building once more could save little. What costs is
-  # running every test of the leg's crates for each mutant: ten mutants took 313 to 455 s each,
-  # and a `wz-capture` library test was among the failures of every one of the ten. A
-  # mutant now asks the test that killed it last (`scripts/lib/verdict_leg_killers.tsv`) alone
-  # first: one failing test is a kill whichever it is, so the verdict is unchanged, and a mutant
-  # that test does not kill, or that has no row, runs its suite as before, so a survivor has always
-  # run the whole suite. PREDICTION: under 98 job-minutes, judged from the next run's jobs API;
-  # that run's kill lines refresh the table (`verdict_leg_mutation.py --killers-from`).
-  #
-  # DROP-PROOF INVARIANT: `shard` MUST list exactly [0 .. WZ_MUTANTS_SHARDS-1];
-  # `scripts/lib/shard_matrix_binding.py` holds the list to the count.
-  verdict-legs:
-    name: verdict-leg mutation gate (Layer C0mut, shard ${{ matrix.shard }}/4)
-    runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3]
-    env:
-      WZ_MUTANTS_SHARDS: "4"
-      WZ_MUTANTS_SHARD: ${{ matrix.shard }}
-    steps:
-      - name: Checkout (with submodules)
-        # `submodules: recursive` is load-bearing: the packages this lane
-        # compiles resolve through vendor/sce path deps. No `fetch-depth: 0` —
-        # that is the `ci` job's, for its git-log-based ledger drift check;
-        # this lane reads no history.
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Restore apt archives (R311y882 — keep the mirror off the path)
-        # R311y881 MEASURED azure.archive.ubuntu.com at ~27 kB/s sustained on
-        # run 32266212482, at which this repo's 25-142 MB per job cannot be made
-        # to fit by any ceiling — the 142 MB job needs ~88 minutes, past its own
-        # `timeout-minutes`. The throughput is not ours to fix. Paying it once
-        # instead of every run is.
-        #
-        # `apt-install.sh` points apt's `Dir::Cache::archives` here, so a cold
-        # run downloads the .debs and every run after it finds them already
-        # present. The path is decided in ONE place (that script) and named here;
-        # Layer C0g asserts the two agree, because a disagreement would save an
-        # empty directory every run and nothing would say so.
-        #
-        # Keyed on the job's PACKAGE LIST (`.github/apt-packages/ci/<job>.list`,
-        # which also names the runner image), not on the job: jobs whose lists
-        # are equal share one entry, and only a change to a list moves its key.
-        # Keyed on the whole ci.yml, every edit to this file wrote 29 new
-        # entries of mostly the same .debs (1.4 GB on 2026-11-14, open-debt item
-        # 945). The install step below reads the same file, so the key and what
-        # is installed cannot disagree. The restore-keys prefix stops at the
-        # list hash: another list's archive would carry its .debs into this one.
-        # RESTORE and SAVE are split on purpose. The combined `actions/cache`
-        # saves in a post step, and R311y882 shipped it while admitting nobody
-        # knew whether that runs after a FAILED job. That unknown is load-bearing
-        # here: the job this fixes is the one a slow mirror reds, so if a red job
-        # cannot save its partial archive, the cache never warms and the fix
-        # never engages. The save below is `if: always()` precisely so a cold red
-        # run still leaves the next one better off.
-        id: apt-archives
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/wz-apt
-          key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
-          restore-keys: |
-            apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
-
-      - name: Install system dependencies
-        # NOT `ci`'s list: R311y881 measured the difference. The resolved tree
-        # does pull bindgen (libclang) and the vendor/sce crates, which is why
-        # a direct-dependency read is wrong here — but `cmake` is pulled by
-        # exactly one crate in this workspace (`zenoh-pico-sys`, reachable
-        # directly or through `wz-integration-tests`' dev-dependency) and this
-        # job's lanes reach neither. `scripts/lib/apt_package_census.py` is
-        # what keeps that answer honest; it derives the cmake rows rather than
-        # reading this comment. Nor `libxml2-dev` (R3009): that library is
-        # needed only by the jobs that run `xtask`, which this one does not.
-        run: |
-          bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
-
-      - name: Save apt archives
-        # See the `feature-gates` copy for why `always()` and why the dirty gate.
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.cache/wz-apt
-          key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
-
-      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
-        run: bash scripts/lib/rust-toolchain-pinned.sh
-
-      - name: Cache Cargo registry + build artifacts
-        # Its OWN key: this lane's build set differs from every other job's, so
-        # nothing can read its entry and it reads nobody's. Its tree is the
-        # ordinary `crates/target`, so the build half is a real saving here
-        # (unlike footprint's, which builds into per-lane target dirs).
-        # Class `rust-verdict-legs`: a cold run takes 23 of its 30 minutes and
-        # the entry is 121 MB, so it stays a private saver.
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: crates -> target
-          key: verdict-legs
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-          # Saved on failure, as every saver here is (see the `ci` job's).
-          cache-on-failure: true
-
-      - name: Layer C0mut — every verdict leg is load-bearing
-        # R311y726 (N14) — severs each `VerdictReason` leg in turn and requires
-        # a test to redden, plus the y727 `widen` operator for the opposite
-        # defect. The sufficient condition Layer C0's static
-        # `verdict_reason_lint` cannot express: that gate proves a leg is NAMED
-        # by a test, this proves one DEPENDS on it.
-        #
-        # It mutates `report.rs` in place and restores it byte for byte on
-        # every exit path; a hosted runner's checkout is discarded either way.
-        run: bash scripts/run-ci.sh --layer C0mut
-
-  # ─────────────────────────────────────────────────────────────────
   # The SESSION-PLANES job. Layers C1c, C1d, C1e, C1f, C1g, C1own and C1h peeled
   # off `ci`.
   #
@@ -1524,6 +1274,7 @@ jobs:
   # under a handful of feature sets, which is not what overflowed the `ci` disk.
   session-planes:
     name: session-core feature planes (Layers C1c, C1d, C1e, C1f, C1own, C1h)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -1690,6 +1441,7 @@ jobs:
   # wz-session-core, so its apt list is that job's baseline pair.
   session-observer:
     name: session-core observer plane (Layer C1g)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -1779,306 +1531,6 @@ jobs:
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1200 90 20 '${{ job.status }}'
 
   # ─────────────────────────────────────────────────────────────────
-  # R2163 — the NON-DEFAULT job. Layer C1cn peeled off `ci`.
-  #
-  # WHAT FIRED. Runs 33059064203 and 33059199683 both ended
-  # `job-budget-margin: elapsed 1790s of 1800s budget (99%)` on `validate +
-  # verify + test`, with EVERY lane above it green. The margin was the failure,
-  # which is exactly what that guard exists to say while there is still room to
-  # act on it.
-  #
-  # WHERE THE TIME WENT, measured off run 33059064203's own job log rather than
-  # estimated — the per-layer durations, largest first:
-  #
-  #     Layer C1cn    562s      <- this job
-  #     Layer C1cf    254s
-  #     Layer C1      229s
-  #     Layer C1bv    105s
-  #     Layer C4       80s
-  #     Layer C1h      79s
-  #     ...every other lane <60s each
-  #
-  # C1cn is the largest single entry and by a factor of two. It is also the
-  # NEWEST: R2135 added it to this workflow (it had been in `run-ci.sh` and in
-  # no job, so hosted had never run it), and R2156 then put a second half on it
-  # — `nondefault-tests-gate.sh --census`, which builds every crate twice to
-  # list its tests. So the lane roughly doubled in the two rounds before the
-  # ceiling was hit, which is the shape the y865 note predicts: cost grows
-  # monotonically in atom count, and the growth lands on whichever job holds the
-  # lane.
-  #
-  # WHY SPLIT RATHER THAN RAISE `timeout-minutes`. The guard's own prescription,
-  # and this file's precedent three times over (`interop`, `footprint`,
-  # `verdict-legs`): a bigger number buys one atom's worth of time and re-arms
-  # the same failure, because the growth is monotonic. Splitting changes the
-  # SLOPE — C1cn's growth is now charged to its own budget instead of to the
-  # gate every other layer shares. Predicted landing for `ci`: ~1228s, 68% of
-  # 1800s, back inside the band the y865 note measured.
-  #
-  # WHAT THIS JOB NEEDS. `cmake` is NOT in its list, and that is derived rather
-  # than trimmed by taste: `apt_package_census.py` decides cmake from
-  # `cargo tree -i cmake`, whose one consumer is `zenoh-pico-sys` — a crate
-  # reached only by a `--workspace` command or by being named, and this lane's
-  # two gates iterate members individually. No `fetch-depth: 0` either: this
-  # lane reads no history.
-  #
-  # SHARDED (run 39295676896). One job read `elapsed 1783s of 1800s budget (99%)`
-  # and failed its margin step with every gate in it green, 21 of its 26 minutes
-  # being the census (`-- --list` of every crate twice; wz-runtime-tokio alone is
-  # nine). The census is a matrix, and every crate is examined by exactly one
-  # shard; the builds are the `nondefault-builds` job's.
-  #
-  # SIX SHARDS, DEALT BY COST. `census_shard_plan.py` deals the members by
-  # measured cost (`c1cn_census_weights.tsv`). The count is the least that keeps
-  # the heaviest shard inside the budget on a runner a third slower than the one
-  # measured, once the job's own setup is added (about 270 s, run 47129797247:
-  # 1,659 s elapsed for 1,387 s of census in shard 0). Run 47129797247 and the
-  # runs before it read the census at about 5,770 s, three members alone at
-  # 1,098 s (wz-capi-coop), 1,045 s or more (wz-session-core) and 963 s
-  # (wz-capi-pico); three shards of it were cancelled at 100 percent. Five
-  # balanced shards hold about 1,159 s each, 1,815 s on that slower runner; six
-  # hold at most 1,098 s, wz-capi-coop alone, 1,734 s. A member is never split,
-  # so once one member alone passes about 1,150 s no shard count helps: that is
-  # its legs' cost to cut, not a budget to raise.
-  #
-  # DROP-PROOF INVARIANT (the footprint job's, co-located on purpose): `shard`
-  # MUST list exactly [0 .. WZ_CENSUS_SHARDS-1]. The census asserts SHARD <
-  # SHARDS but cannot see a missing shard, and a missing shard is a set of
-  # crates no longer examined while everything stays green. Change the list and
-  # the count together.
-  nondefault:
-    name: non-default feature compile + census (Layer C1cn, shard ${{ matrix.shard }}/6)
-    runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3, 4, 5]
-    env:
-      WZ_CENSUS_SHARDS: "6"
-      WZ_CENSUS_SHARD: ${{ matrix.shard }}
-      # The census slice only: the builds of this layer are the next job's
-      # (`nondefault-builds`), and `scripts/lib/c1cn_part_binding.py` holds the
-      # two together.
-      WZ_C1CN_PART: census
-    steps:
-      - name: Budget stamp — start this job's own clock
-        # Same reason the `ci` job stamps: `timeout-minutes` measures from when
-        # the job is CREATED, and the margin gate needs elapsed RUN time.
-        run: date +%s > "$RUNNER_TEMP/wz_job_start"
-
-      # The `ci` job's prune, for the same overflow on this job's own disk.
-      # MEASURED on run 39243303345 (job 118029057605): the runner warned "Free
-      # space left: 9 MB" during the wz-session-core legs, and the census then
-      # counted 1834 of that crate's 1904 feature-only tests as run and lost two
-      # crates from its total (13 where the run before read 15). Nothing about the
-      # tests had changed; the listing of a leg that could not be written was
-      # simply short. This job uses only `actions/checkout`, `Swatinem/rust-cache`
-      # and rustup, so nothing it runs lives in the paths removed here.
-      - name: Free runner disk space (headroom for the feature-matrix census)
-        run: |
-          echo "=== free space BEFORE prune ==="
-          df -h /
-          prune() {
-            local started=$SECONDS
-            "$@" || true
-            echo "prune: $* took $((SECONDS - started))s"
-          }
-          prune sudo rm -rf /usr/share/dotnet &
-          prune sudo rm -rf /usr/local/lib/android &
-          prune sudo rm -rf /opt/ghc &
-          prune sudo rm -rf /usr/local/share/boost &
-          prune sudo rm -rf /opt/hostedtoolcache/CodeQL &
-          prune sudo docker image prune --all --force &
-          wait
-          echo "=== free space AFTER prune ==="
-          df -h /
-
-      - name: Checkout (with submodules)
-        # `submodules: recursive` is load-bearing: the members this lane
-        # compiles resolve through vendor/sce path deps.
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Restore apt archives (R311y882 — keep the mirror off the path)
-        # See the `verdict-legs` copy for the measurement and for why RESTORE
-        # and SAVE are split.
-        id: apt-archives
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/wz-apt
-          key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
-          restore-keys: |
-            apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
-
-      - name: Install system dependencies
-        # No `libxml2-dev` (R3009): only the jobs that run `xtask` need it.
-        run: |
-          bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
-
-      - name: Save apt archives
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.cache/wz-apt
-          key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
-
-      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
-        run: bash scripts/lib/rust-toolchain-pinned.sh
-
-      - name: Cache Cargo registry + build artifacts
-        # A READER of the `ci` job's entry (class `rust-ci`): it restores and
-        # never saves. A private entry saved about 1.5 of 18 minutes for 400+ MB
-        # and was rewritten on every manifest change.
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ci
-          add-job-id-key: "false"
-          save-if: "false"
-          workspaces: |
-            crates -> target
-            vendor/sce -> target
-
-      - name: Reuse the RocksDB native engine across feature sets
-        uses: ./.github/actions/rocksdb-engine
-
-      - name: Layer C1cn — every crate compiles its non-default code
-        # R2133 — C1cf's mirror. That lane asks whether a crate survives its
-        # defaults being OFF; nothing asked whether the code behind a feature
-        # that is off BY DEFAULT reaches rustc at all. It does not: pre-push
-        # builds default features, so non-default modules are never compiled.
-        # Its first sweep found a live break R2112 had left in wz-ap-demo.
-        # Measured cost: 19 of 20 crates with a non-default feature, ~126s;
-        # `wz` is tier 3 because a vendored dep refuses an all-features build.
-        #
-        # R2156 added its second half — `nondefault-tests-gate.sh --census`,
-        # which asks whether anything RUNS the code the half above compiles.
-        run: bash scripts/run-ci.sh --layer C1cn
-
-      - name: Budget margin — this job's own clock
-        # The floor is 20, not `ci`'s 30: a job holding ONE lane is exactly the
-        # case the floor exists to catch, and if C1cn ever shrinks back under a
-        # fifth of the budget it should hand the budget back rather than sit on
-        # it. The alarm stays 90 for the reason the `ci` copy gives.
-        if: always()
-        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 20 '${{ job.status }}'
-
-  # ─────────────────────────────────────────────────────────────────
-  # The BUILDS of Layer C1cn, peeled off its last census shard. On run 40429162789
-  # that shard read `elapsed 1689s of 1800s budget (93%)` against 880s for the
-  # first, which held wz-runtime-tokio's census; the compile gate, the domain
-  # bundles and the lifecycle guard are the larger part of it (about 1400s of
-  # the 1689s by the arithmetic of the two shards), so no choice of census
-  # positions balances the pair, and the 90% alarm was the thing that said so.
-  # Last green run (40057753860): 685s and 1061s.
-  #
-  # WHAT STAYS TRUE, and `scripts/lib/c1cn_part_binding.py` holds it: the census
-  # shards run `WZ_C1CN_PART=census`, this job runs `WZ_C1CN_PART=builds`, and
-  # the builds run in exactly one job. A layer whose builds move out of the shard
-  # that ran them and into nothing is a set of crates no longer compiled with
-  # their features while everything stays green.
-  nondefault-builds:
-    name: non-default feature builds (Layer C1cn, the compile gate and the bundles)
-    runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
-    timeout-minutes: 30
-    env:
-      WZ_C1CN_PART: builds
-    steps:
-      - name: Budget stamp — start this job's own clock
-        run: date +%s > "$RUNNER_TEMP/wz_job_start"
-
-      - name: Free runner disk space (headroom for the feature builds)
-        run: |
-          echo "=== free space BEFORE prune ==="
-          df -h /
-          prune() {
-            local started=$SECONDS
-            "$@" || true
-            echo "prune: $* took $((SECONDS - started))s"
-          }
-          prune sudo rm -rf /usr/share/dotnet &
-          prune sudo rm -rf /usr/local/lib/android &
-          prune sudo rm -rf /opt/ghc &
-          prune sudo rm -rf /usr/local/share/boost &
-          prune sudo rm -rf /opt/hostedtoolcache/CodeQL &
-          prune sudo docker image prune --all --force &
-          wait
-          echo "=== free space AFTER prune ==="
-          df -h /
-
-      - name: Checkout (with submodules)
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Restore apt archives (R311y882 — keep the mirror off the path)
-        id: apt-archives
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/wz-apt
-          key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
-          restore-keys: |
-            apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
-
-      - name: Install system dependencies
-        run: |
-          bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
-
-      - name: Save apt archives
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.cache/wz-apt
-          key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
-
-      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
-        run: bash scripts/lib/rust-toolchain-pinned.sh
-
-      - name: Cache Cargo registry + build artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ci
-          add-job-id-key: "false"
-          save-if: "false"
-          workspaces: |
-            crates -> target
-            vendor/sce -> target
-
-      - name: Reuse the RocksDB native engine across feature sets
-        uses: ./.github/actions/rocksdb-engine
-
-      - name: Layer C1cn — every crate compiles its non-default code
-        run: bash scripts/run-ci.sh --layer C1cn
-
-      - name: Budget margin — this job's own clock
-        # 1800 is `timeout-minutes: 30` in seconds, held by
-        # `scripts/lib/job_budget_binding.py`; 90 / 20 are the alarm and floor
-        # the census shards use, for the same reason.
-        if: always()
-        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 20 '${{ job.status }}'
-
-  # ─────────────────────────────────────────────────────────────────
   # R2525 (open-debt item 590) — the DEFAULTS-OFF + GATE-PROVENANCE job, peeled
   # off `ci` when that job's margin step stopped warning and started failing.
   #
@@ -2149,6 +1601,7 @@ jobs:
   # each lands near half the budget.
   defaults-off:
     name: default-off builds (Layer C1cf)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -2258,6 +1711,7 @@ jobs:
   # package here, protobuf-compiler, for the mnemosyne-cli install that arms C0.
   gate-provenance:
     name: gate provenance (Layer C0)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -2389,6 +1843,8 @@ jobs:
   # (`scripts/lib/shard_matrix_binding.py`).
   capability-cost:
     name: capability cost of the C ABI builds (Layer C1cs, shard ${{ matrix.shard }}/2)
+    # Nightly since 2026-12-07: the push's runner went to the release DLL (PUSH TIER).
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -2463,49 +1919,116 @@ jobs:
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1200 90 20 '${{ job.status }}'
 
-  # Layer C1pl, in a job of its own: a repository that pins wz builds the pico C library under its
-  # own name by reference to wz's build (examples/pinned-library, docs/design/capi-library-shipping.md
-  # section 5.6). Three release builds of the library (wz's own, the fixture's from a path pin and from
-  # a git source), which the capability-cost shards, each near its budget, have no room for. The
-  # fixture's text is read by Layer 0 (`pinned_library_gate.py --lint`).
+  # The pico DLL, on every push (owner, 2026-12-07: the Windows DLL is kept ready at all times, ahead
+  # of its size and speed). Until 2026-12-07 it was built only by the Platform workflow, once a night,
+  # and a link without the C runtime that stopped resolving a symbol left every package row red for a
+  # week while nothing a push ran asked. The build is `host-peer-all`, every extension of the pico ABI
+  # on (configs/profiles/host-peer-all.conf), in both of zenoh-pico's threading arms (`host-peer-all`
+  # and `host-peer-all-st`), x64: the superset whatever subset a shipping repository turns on
+  # (pico_windows_package.py --profile-file) is built from, so a push that breaks any extension's
+  # DLL is read on that push. The release profiles stay the Platform workflow's `package-windows`
+  # and the release workflow's `windows-packages`. Each package is built and given its regression
+  # test by the action those two run, so none of them builds a package differently, and uploaded
+  # with its symbols, so a push's DLL can be fetched from its run; zenoh-pico's own programs then run
+  # on each by the action the Platform workflow's `pico-upstream-windows` runs, in the arm the
+  # package is.
   #
-  # NO apt step: the builds compile no C, and the comparison reads the libraries with binutils' `nm`
-  # and `size`, which the runner image carries.
-  #
-  # NO BUDGET GATE YET, on the precedent of `pico-client-only`: the first hosted run is the
-  # measurement, and `timeout-minutes` is a ceiling until then. MEASURED on the build fleet
-  # (2026-12-01, tip b0567d353c, before the git-source leg ran the pinned checkout's own script):
-  # the lane took 90 minutes, three cold fat-LTO release builds of the whole library graph (wz's
-  # own, the fixture's from a path pin, the fixture's from a git source, each with a ship rule of its
-  # own and so nothing shared) and the git source's checkout of this repository with its
-  # submodules. A hosted runner has fewer cores than the fleet's grant, so the ceiling is 150 minutes,
-  # to be set from the first hosted reading.
-  pinned-library:
-    name: a pinning repository's C library, built by reference (Layer C1pl)
-    runs-on: ubuntu-22.04
-    timeout-minutes: 150
+  # OBSERVED, the whole job, as each new package has started (deploy/soft_jobs.json): neither build
+  # had run on a hosted Windows runner when this job took them, and a red one would cover every other
+  # red of every push run. Every step after the first package runs whatever an earlier one found, so
+  # one red does not hide the other build's verdict. The programs run without the control, which
+  # plays each scenario first with zenoh-pico in the library's place to tell a host that cannot carry
+  # a scenario from a red of the library: that is a fact of the runner image, not of the commit, and
+  # the Platform workflow reads it every night on the same scenarios. MEASURED on Platform run
+  # 46359901659 (2026-11-30, the last green one), x64, multi-threaded: the checkout 1.0 min, the
+  # package and its test 6.2, the toolchains 0.7, the router's build 7.1, zenoh-pico's build 2.1,
+  # the scenarios on the library 13.1 and the control 30.0. The single-threaded arm's package job
+  # took 7 to 9 minutes on the Platform runs of 2026-12-06 before its link failed, and its programs
+  # have no green run to read. Expected near 41 minutes; the two programs steps' own 28 and 8 keep
+  # the job inside the push's 60 (PUSH TIME) whatever a scenario does. No size is read here: those
+  # are `package-windows`' own steps, every night.
+  pico-dll-windows:
+    name: pico DLL packages x64 of host-peer-all, both arms, and zenoh-pico's programs on them (windows-latest)
+    if: github.event_name != 'schedule'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    continue-on-error: true
     steps:
+      # Git for Windows keeps the 260-character path limit unless told otherwise, and the SCE
+      # submodule holds file names past it (docs/adr/0170-... is 214 characters), so the
+      # checkout below could not write them. NTFS holds such paths; only git's setting refused.
+      - name: Let git write paths longer than 260 characters
+        shell: bash
+        run: git config --system core.longpaths true
+
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
-        run: bash scripts/lib/rust-toolchain-pinned.sh
-
-      - name: Cache Cargo registry + build artifacts
-        # A READER of the `ci` job's entry (class `rust-ci`); see there.
-        uses: Swatinem/rust-cache@v2
+      - name: build the multi-threaded package and run its regression test
+        id: package-mt
+        uses: ./.github/actions/pico-windows-package
         with:
-          shared-key: ci
-          add-job-id-key: "false"
-          save-if: "false"
-          workspaces: |
-            crates -> target
-            vendor/sce -> target
+          arch: x64
+          form: single
+          profile: host-peer-all
 
-      - name: Layer C1pl — a pinning repository's C library, built by reference
-        run: bash scripts/run-ci.sh --layer C1pl
+      - name: build the single-threaded package and run its regression test
+        id: package-st
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/pico-windows-package
+        with:
+          arch: x64
+          form: single
+          profile: host-peer-all-st
+
+      # The package's zip and its `.zip.sha256`, and its symbols kept apart (`symbols/`), one
+      # artifact per package.
+      - name: Upload the multi-threaded package and its symbols
+        if: ${{ !cancelled() && steps.package-mt.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-windows-package-x64-host-peer-all
+          path: |
+            ${{ steps.package-mt.outputs.directory }}/*.zip
+            ${{ steps.package-mt.outputs.directory }}/*.zip.sha256
+            ${{ steps.package-mt.outputs.symbols }}/*.zip
+            ${{ steps.package-mt.outputs.symbols }}/*.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload the single-threaded package and its symbols
+        if: ${{ !cancelled() && steps.package-st.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pico-windows-package-x64-host-peer-all-st
+          path: |
+            ${{ steps.package-st.outputs.directory }}/*.zip
+            ${{ steps.package-st.outputs.directory }}/*.zip.sha256
+            ${{ steps.package-st.outputs.symbols }}/*.zip
+            ${{ steps.package-st.outputs.symbols }}/*.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+      # The router is built by the first of the two; the second finds it installed.
+      - name: zenoh-pico's programs on the multi-threaded DLL, without the control
+        if: ${{ !cancelled() && steps.package-mt.outcome == 'success' }}
+        timeout-minutes: 28
+        uses: ./.github/actions/pico-upstream-programs
+        with:
+          arch: x64
+          package: ${{ steps.package-mt.outputs.directory }}
+          control: "false"
+
+      - name: zenoh-pico's single-threaded programs on the single-threaded DLL, without the control
+        if: ${{ !cancelled() && steps.package-st.outcome == 'success' }}
+        timeout-minutes: 8
+        uses: ./.github/actions/pico-upstream-programs
+        with:
+          arch: x64
+          package: ${{ steps.package-st.outputs.directory }}
+          control: "false"
 
   # Layer C1co, in a job of its own: the pico build without `peer`, on each engine, dials the
   # full build's listener (`hold_a_listener`) and publishes, answers and asks through it. It is
@@ -2522,6 +2045,7 @@ jobs:
   # measurement; `timeout-minutes` is a ceiling until then.
   pico-client-only:
     name: pico client-only build against a listener (Layer C1co)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -2586,6 +2110,7 @@ jobs:
   # cache entry, so a run compiles them from nothing.
   pico-i686:
     name: pico C ABI and its crates at 32 bits (Layer C1p32)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -2646,262 +2171,6 @@ jobs:
           WZ_C1P32_REQUIRE: "1"
         run: bash scripts/run-ci.sh --layer C1p32
 
-  # Layer Z8, in a job of its own: upstream's integration tests (`zenoh/tests`, at the pin) run
-  # against the patched family, a file at a time, and the report is held to `docs/z8-expected.tsv`
-  # (what each file must still do). A repair that breaks a file passes every gate that does not
-  # run the file; this is the lane that does. The files whose failing tests each wait out a
-  # minute are not in it (`lane` = `no` in the table).
-  #
-  # It builds a package of its own under `target/z8-suite` (the family by path, upstream's tests
-  # and its helper crate from a shallow clone of the tag), so it WRITES no rust-cache entry and
-  # reads the `ci` job's for the registry and the family's own dependencies. Measured locally,
-  # warm: about 40 minutes for 31 files (liveliness 220 s, routing 120 s, the rest under a
-  # minute each, plus the compile of each file); cold on a hosted runner it is longer, and the
-  # first run is the measurement.
-  #
-  # THE BUDGET, from measured runs (2026-11-08). Four hosted runs finished with a verdict, three
-  # green and one red on a test of `regions` (the job ran to the end either way), and the job
-  # took 2,091 s, 2,187 s, 2,130 s and about 2,060 s of wall-clock: 34 to 36.5 minutes, whole
-  # file of `regions` included (the cold first run is among them). The ceiling was 150 minutes,
-  # a number nobody had measured, and a ceiling that far off cancels nothing before a person
-  # would have noticed a run that doubled. It is 60 minutes now: the slowest run uses 61% of it,
-  # between the floor and the 90% alarm of `job-budget-margin.sh`, and a run that doubles trips
-  # the alarm. The two numbers are one fact (`job_budget_binding.py`), so move that and move this.
-  z8-upstream:
-    name: upstream's tests against the patched graph (Layer Z8)
-    runs-on: ubuntu-22.04
-    timeout-minutes: 60
-    steps:
-      - name: Budget stamp — start this job's own clock
-        run: date +%s > "$RUNNER_TEMP/wz_job_start"
-
-      - name: Checkout (with submodules)
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
-        run: bash scripts/lib/rust-toolchain-pinned.sh
-
-      - name: Cache Cargo registry + build artifacts
-        # A READER of the `ci` job's entry (class `rust-ci`); see there.
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ci
-          add-job-id-key: "false"
-          save-if: "false"
-          workspaces: |
-            crates -> target
-            vendor/sce -> target
-
-      # The `shm` file creates POSIX shared-memory segments, and on a hosted run the creation
-      # answered `OS error 12` seven times in a row where the build host answers none (the
-      # report's `shm.run.log`, run 41095349469). What the runner allows is read here, before
-      # and after, so the next red names the limit and not a guess: the tmpfs and its size, the
-      # overcommit policy, the memory the cgroup allows and the segments left behind.
-      - name: Machine facts for the shm file (before)
-        run: |
-          df -h /dev/shm
-          cat /proc/sys/vm/overcommit_memory
-          free -m
-          cat /sys/fs/cgroup/memory.max 2>/dev/null || true
-          ulimit -a
-
-      # THE CAUSE, read from the facts above (run 41140796607): a hosted runner's soft and hard
-      # `RLIMIT_MEMLOCK` is 8192 KB, and a POSIX shm segment is `mlock`ed whole
-      # (`wz-zenoh-shm/src/shm/unix.rs`, upstream's own call), so a pool of a session's size
-      # answers ENOMEM (`OS error 12`) on the runner and not on the build host, where the limit
-      # is the machine's memory. The runner lets root raise it, so the suite is run by a shell
-      # whose limit has been.
-      - name: Layer Z8 — upstream's own tests against the patched graph
-        run: |
-          sudo prlimit --pid $$ --memlock=unlimited:unlimited
-          ulimit -l
-          bash scripts/run-ci.sh --layer Z8
-
-      - name: Machine facts for the shm file (after)
-        if: always()
-        run: |
-          df -h /dev/shm
-          find /dev/shm -mindepth 1 -maxdepth 1 | wc -l
-          free -m
-
-      # The report names a file's outcome and, at most, its first failing line: a `timeout` or
-      # an `Elapsed` says nothing of which test waited on what. The per-file logs are what
-      # tell a hosted-only red from a defect, so a red run keeps them.
-      - name: Keep the per-file logs of the suite
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: z8-suite-report
-          path: target/z8-suite/report
-          retention-days: 7
-          if-no-files-found: ignore
-
-      - name: Budget margin — this job's own clock
-        if: always()
-        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 3600 90 20 '${{ job.status }}'
-
-  # ─────────────────────────────────────────────────────────────────
-  # R2165 — the PASSIVE-DISSECTION job, peeled off `feature-gates` when that
-  # job's margin step fired at 97% of 2700s on run 33087340444.
-  #
-  # WHY THIS LANE AND NOT ANOTHER, in the numbers the red job's own log gives.
-  # Its 37 lanes (derived from that job's `--layer` steps, not from what the
-  # log printed -- both sets are 37 and neither has a member the other lacks)
-  # cost 2547s of a 2634s job. C1bn is 688s of that: 26.1% of the job, and
-  # 3.28x the next lane, C1j at 210s. Peeling it lands `feature-gates` at
-  # 1946s = 72.1% of its 2700s budget. The next four together (C1j 210 + C1z
-  # 194 + C1bl 188 + C1bi 153 = 745s) would land it at 70.0% -- 2.1 points
-  # better for four times the lanes moved.
-  #
-  # AND C1bn IS THE ONE THAT CARRIES PROVISIONING. The other 36 lanes there
-  # are plain cargo. C1bn arms three adjudicators on the presence of external
-  # data -- WZ_TCPDUMP_REQUIRE, WZ_DLT_HEADER_REQUIRE, WZ_PROTO_REGISTRY_
-  # REQUIRE -- and each of the three test binaries behind them is invoked
-  # exactly once in scripts/run-ci.sh, all three inside C1bn. So moving this
-  # lane lets its three packages move WITH it, which is what their rows in
-  # apt_package_census.py already asked for in words: "ONE job only, and the
-  # smallest one that owns wz-capture's default-feature tests". Peeling any
-  # other lane would have left them behind on a job that no longer runs the
-  # gate that justifies them.
-  #
-  # NOT `timeout-minutes`, for the reason job-budget-margin.sh states about
-  # itself: a bigger number buys one atom's worth of time and re-arms the same
-  # failure, because the cost grows monotonically in atom count. The precedent
-  # is this file's `verdict-legs` (y791), `footprint` (y351) and `nondefault`
-  # (R2163); this job is shaped after the last of those.
-  #
-  # PREDICTED LANDING, recorded so the next run can judge it: 84s of setup
-  # (this job's prep is `nondefault`'s, and that is what `feature-gates`
-  # measured from its budget stamp to its first lane) + 688s = 772s, or 42.9%
-  # of the 1800s budget below. Above the 20% floor, so the job is not sitting
-  # on a budget it does not use. The FIRST run will exceed that: its
-  # rust-cache key is new and therefore cold.
-  dissect:
-    name: passive-dissection feature set (Layer C1bn)
-    runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
-    timeout-minutes: 30
-    steps:
-      - name: Budget stamp — start this job's own clock
-        # Same reason the `ci` and `nondefault` jobs stamp: `timeout-minutes`
-        # measures from when the job is CREATED, and the margin gate needs
-        # elapsed RUN time.
-        run: date +%s > "$RUNNER_TEMP/wz_job_start"
-
-      - name: Checkout (with submodules)
-        # `recursive` for the reason `feature-gates` gave when it held this
-        # lane: wz-integration-tests reaches sce_forge_runtime from vendor/sce
-        # through wz-session-core, and does not build without it.
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Restore apt archives (R311y882 — keep the mirror off the path)
-        # See the `verdict-legs` copy for the measurement and for why RESTORE
-        # and SAVE are split. Keyed per job, and this job's package list is
-        # deliberately not `feature-gates`' any more.
-        id: apt-archives
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/wz-apt
-          key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
-          restore-keys: |
-            apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
-
-      - name: Install system dependencies
-        run: |
-          # The three below arrived here WITH Layer C1bn in R2165; the reasons
-          # are the ones the rounds that added them wrote, carried over intact
-          # rather than re-summarised.
-          #
-          # R2054 (open-debt item 384) — `tcpdump` is the ADJUDICATOR for
-          # `wz_capture::link`'s BSD address-family table, which was decided once
-          # by hand in a session with no reproducer. Layer C1bn runs that
-          # adjudicator with `WZ_TCPDUMP_REQUIRE=1`, so the tool has to be here:
-          # the test SKIPS where it is absent, and a skip prints `ok`. Installed
-          # explicitly rather than relied on from the runner image, because
-          # "the image happens to carry it" is not a thing this file states.
-          # R2055 (open-debt item 391) — `libpcap-dev` puts `pcap/dlt.h` on the
-          # runner, and that header is the ADJUDICATOR for
-          # `LINK_TYPE_SWEEP_CEILING`: it is where libpcap states
-          # `DLT_MATCHING_MAX`, the highest link type a capture file can name.
-          # Layer C1bn runs that adjudicator with `WZ_DLT_HEADER_REQUIRE=1`, so
-          # the header has to be here for the same reason `tcpdump` does.
-          # R2058 (open-debt item 250) — `netbase` ships `/etc/protocols`, one of
-          # the two sources the IP-protocol furniture split reads. It is
-          # Priority: important and so already on the image; named anyway,
-          # because "the image happens to carry it" is not a thing this file
-          # states and the leg arms on its absence.
-          # `protobuf-compiler` and `libprotobuf-dev` — `protoc` is the ADJUDICATOR
-          # for the `.proto` door (`wz_dissect_declarations_from_proto`): it
-          # compiles a corpus of schemas and the door must declare what its
-          # descriptor implies and blame the line it blames. Layer C1bn runs that
-          # test with `WZ_PROTOC_REQUIRE=1`, so both have to be here: Debian ships
-          # the compiler in one package and the `descriptor.proto` it needs to
-          # print a descriptor (/usr/include/google/protobuf/descriptor.proto) in
-          # the other, and a runner with only the first would skip.
-          # `python3-venv` — nanopb's own generator is the ADJUDICATOR for the nanopb
-          # size (`max_encoded_size`): `scripts/nanopb-reference-sizes.sh --generate`
-          # installs it into a virtual environment and Layer C1bn runs the test with
-          # `WZ_NANOPB_REFERENCE_REQUIRE=1`. Debian ships `python3` without the
-          # module `python3 -m venv` needs (`ensurepip`) until this package is
-          # installed, and a runner without it would fail the lane for a reason
-          # that is not the arithmetic's.
-          bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
-
-      - name: Save apt archives
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.cache/wz-apt
-          key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
-
-      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
-        run: bash scripts/lib/rust-toolchain-pinned.sh
-
-      - name: Cache Cargo registry + build artifacts
-        # A READER of the `ci` job's entry (class `rust-ci`); see there. Warm
-        # saved about 5 of 18 minutes for a 700 MB private entry; cold plus a
-        # cold engine is about 23 of 30 minutes, inside the 90 percent alarm.
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ci
-          add-job-id-key: "false"
-          save-if: "false"
-          workspaces: |
-            crates -> target
-            vendor/sce -> target
-
-      - name: Reuse the RocksDB native engine across feature sets
-        uses: ./.github/actions/rocksdb-engine
-
-      - name: Layer C1bn — passive-dissection feature set, RUN (R311y579)
-        # Created by R311y579, the round that closed the "no lane at all" debt
-        # for this feature set; wired into CI by R311y581; moved here by R2165
-        # for the budget reason above. The lane itself was unchanged until R3464,
-        # which moved its `--all-legs` call to Layer C1bnl and the `nondefault-legs`
-        # job below it, for the same reason a second time.
-        run: bash scripts/run-ci.sh --layer C1bn
-
-      - name: Budget margin — this job's own clock
-        # Floor 20, alarm 90 — the `nondefault` settings, and for its stated
-        # reason: a job holding ONE lane is exactly the case the floor exists
-        # to catch, so if C1bn ever shrinks under a fifth of this budget it
-        # should hand the budget back rather than sit on it.
-        if: always()
-        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 20 '${{ job.status }}'
-
   # The fuzz targets of the C ABI doors a consumer hands outside bytes to
   # (crates/wz-fuzz), each run once over its seeds and its committed
   # reproducers. A job of its own because the targets are built by their own
@@ -2910,6 +2179,7 @@ jobs:
   # there. The nightly runs that FIND inputs are .github/workflows/fuzz.yml.
   fuzz-regress:
     name: fuzz seeds and reproducers (Layer Fz)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -2937,368 +2207,6 @@ jobs:
         # target's seconds and slowest inputs. The floor at 20% holds the
         # budget to the job: a job that fell under 360 s no longer needs 30
         # minutes.
-        if: always()
-        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 20 '${{ job.status }}'
-
-  # The measured verification of the cooperative engine's crates (docs/verification.md), a lane a
-  # job: line and branch coverage held to deploy/coverage_floor.json, ThreadSanitizer,
-  # AddressSanitizer and the Miri interpreter, each over the tests of the crates in the feature sets
-  # the C library and the MCU kit images build them in (scripts/lib/verify_plan.py). A job each
-  # because each builds every crate again under its own flags, on the nightly crates/wz-fuzz pins:
-  # nothing another job compiles is reusable here, and one red does not hide another. No cargo
-  # cache, for the fuzz job's reason above; scripts/verify.sh installs the nightly and the
-  # components it needs. The workspace's own toolchain resolves the feature sets (`cargo tree`).
-  #
-  # NO BUDGET GATE YET, on the precedent of `pico-client-only`: a margin gate's floor and alarm are
-  # derived from measured runs and these jobs have none. The first hosted run is the measurement;
-  # `timeout-minutes` is a ceiling until then.
-  verify-coverage:
-    name: line and branch coverage (Layer Vcov)
-    runs-on: ubuntu-22.04
-    timeout-minutes: 90
-    steps:
-      - name: Checkout (with submodules)
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
-        run: bash scripts/lib/rust-toolchain-pinned.sh
-
-      - name: Layer Vcov — each crate's coverage held to its floor
-        run: bash scripts/run-ci.sh --layer Vcov
-
-      # Every run and not only a red one: each function no test reached is a test to write.
-      - name: Upload the coverage summary and the functions no test reached
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage
-          path: |
-            target/verify/coverage/summary.json
-            target/verify/coverage/uncovered.txt
-          if-no-files-found: ignore
-
-  verify-tsan:
-    name: ThreadSanitizer over the tests and the C programs (Layer Vtsan)
-    runs-on: ubuntu-22.04
-    timeout-minutes: 90
-    steps:
-      - name: Checkout (with submodules)
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
-        run: bash scripts/lib/rust-toolchain-pinned.sh
-
-      # ThreadSanitizer maps its shadow at fixed addresses, which the runner kernel's
-      # high-entropy mmap randomisation can collide with; 28 bits is the value its runtime
-      # documents as compatible.
-      - name: Address space randomisation the race detector's layout fits
-        run: sudo sysctl -w vm.mmap_rnd_bits=28
-
-      # Soft until it reads green on two consecutive main runs, though the race its first runs found
-      # (a key's reference count released by an undeclare outside the session lock while the read
-      # task takes a declaration; see docs/verification.md) is repaired: a repair is promoted by
-      # its green runs, not by its commit. deploy/soft_jobs.json holds the promise.
-      - name: Layer Vtsan — the units' tests and the C programs under ThreadSanitizer
-        continue-on-error: true
-        run: bash scripts/run-ci.sh --layer Vtsan
-
-  verify-asan:
-    name: AddressSanitizer over the tests and the C programs (Layer Vasan)
-    runs-on: ubuntu-22.04
-    timeout-minutes: 90
-    steps:
-      - name: Checkout (with submodules)
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
-        run: bash scripts/lib/rust-toolchain-pinned.sh
-
-      - name: Layer Vasan — the units' tests and the C programs under AddressSanitizer
-        run: bash scripts/run-ci.sh --layer Vasan
-
-  verify-miri:
-    name: the arena and lock units under Miri (Layer Vmiri)
-    runs-on: ubuntu-22.04
-    timeout-minutes: 90
-    steps:
-      - name: Checkout (with submodules)
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
-        run: bash scripts/lib/rust-toolchain-pinned.sh
-
-      - name: Layer Vmiri — the units under the interpreter
-        run: bash scripts/run-ci.sh --layer Vmiri
-
-  # The consumer bundles' offline build entry (deploy/offline-build.json),
-  # measured: every bundle is built in a bwrap sandbox with no network, no .git
-  # and only the declared inputs (scripts/lib/offline_build.py --build). A job
-  # of its own because the build is of a staged copy of the tree into its own
-  # target directory, from crates vendored for it: nothing another job compiles
-  # is reusable here, and the shared engine of the rocksdb-engine action is
-  # exactly what the sandbox must not see.
-  offline-build:
-    name: consumer bundles built offline (Layer C1ob)
-    runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
-    timeout-minutes: 45
-    steps:
-      - name: Budget stamp — start this job's own clock
-        run: date +%s > "$RUNNER_TEMP/wz_job_start"
-
-      - name: Checkout (with submodules)
-        # The entry declares vendor/sce, which the bundles reach through
-        # wz-session-core's path dependencies; the lane stages it from here.
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Restore apt archives (R311y882 — keep the mirror off the path)
-        # See the `verdict-legs` copy for the measurement and for why RESTORE
-        # and SAVE are split. Keyed per job.
-        id: apt-archives
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/wz-apt
-          key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
-          restore-keys: |
-            apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
-
-      - name: Install system dependencies
-        run: |
-          # `bubblewrap` is the sandbox the lane builds in: a user and network
-          # namespace of its own, so a fetch fails instead of succeeding.
-          # `clang` and `libclang-dev` are the entry's `libclang` tool, which
-          # bindgen loads while librocksdb-sys's build script runs (ap-demo).
-          # The C and C++ compilers and `ar` are the runner image's
-          # build-essential, which the entry declares as `cc`, `c++` and `ar`.
-          # `pkg-config` is on every job (apt_package_census.py, R311y865); the
-          # sandbox does not put it on PATH.
-          bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
-
-      - name: Save apt archives
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.cache/wz-apt
-          key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
-
-      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
-        run: bash scripts/lib/rust-toolchain-pinned.sh
-
-      # No cargo cache: the lane builds a staged copy into its own target
-      # directory from its own vendored crates, and the cache budget
-      # (.github/cache-classes.json) has no room for another rust-cache class.
-      - name: Layer C1ob — the consumer bundles built offline from the declared inputs
-        run: bash scripts/run-ci.sh --layer C1ob
-
-      - name: Budget margin — this job's own clock
-        # No floor yet: the job has not been timed on a hosted runner, and a
-        # floor guessed before the first run would fail a job for being fast.
-        if: always()
-        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 2700 90
-
-  # ─────────────────────────────────────────────────────────────────
-  # R3464 — the NON-DEFAULT TEST LEGS job, peeled off the `dissect` job above.
-  #
-  # THE TRIGGER, from the hosted runs rather than a guess: that job's own step read
-  # 1619 s (`2bdca595c`), 1616 s (`bcb1b50a4`) and 1598 s (`fed150b13`) of its
-  # 1800 s budget, with its margin step failing at 92 to 94 percent against an
-  # alarm at 90 every time; the one warm run between them read 1175 s. Every
-  # gate in the job was green. Its run history also holds the sentence the
-  # earlier peel wrote: "predicted landing 772 s, 42.9 percent", from a job that
-  # held 688 s of lane C1bn; the lane is now more than twice that.
-  #
-  # WHAT MOVED: only `nondefault-tests-gate.sh --all-legs`, the 43 legs of that
-  # table, each a `cargo test` at its own feature set. It is the part of the
-  # lane that grows with the table (a row per feature that has non-default
-  # tests), and it measured 614 s on a 21-core build machine with a warm cache,
-  # on a hosted 4-core runner more. The three adjudicators and everything else
-  # stay in `dissect`. Nothing in the legs needs an adjudicator tool: their
-  # tests live in `wz-integration-tests`, which the legs do not select, so this
-  # job takes `nondefault`'s package list and not `dissect`'s.
-  #
-  # WHY SPLIT AND NOT RAISE `timeout-minutes`: the rule the jobs above state, and
-  # the reason is the same, a bigger number buys one atom's worth of time and
-  # re-arms the failure because the cost grows monotonically.
-  #
-  # PREDICTION, so the next run can judge it, and honestly an estimate: the legs
-  # were not timed on a hosted runner before this split, so the two halves are
-  # not known; the 1600 s that was one job is expected to divide into two jobs
-  # each under 1100 s, inside the 90 percent alarm. If either reads under 360 s
-  # (the 20 percent floor) the budget below should be handed back.
-  #
-  # The prune is `nondefault`'s, for its stated reason: a job that compiles the
-  # feature matrix filled the runner's disk there ("Free space left: 9 MB").
-  #
-  # SHARDED (hosted run 40482567212). The one job read `elapsed 1727s of 1800s budget (95%)`
-  # with every leg green, and the table only grows. It is now a matrix over the legs'
-  # positions in the table, each shard running those congruent to it, so the two land near half
-  # the clock each. The table's order is the partition: a leg inserted mid-table moves the legs
-  # after it to the other shard, which costs nothing but the cache of that run.
-  #
-  # THREE SHARDS (hosted run 41884918361). Shard 1 of two read 25 min at round 4232 and was
-  # cancelled at `elapsed 1812s of 1800s` once round 4233 added the lwIP tcp legs on both
-  # storage profiles, its last finished leg `wz-session-core` (2943 tests); shard 0 read 25 min.
-  # A third shard puts each near two thirds of that.
-  #
-  # FOUR SHARDS (hosted runs 41974391826 and 42011089802). Shard 0 of three was cancelled at
-  # `elapsed 1812s` and `1813s` of 1800 in both, while shards 1 and 2 read 15 and 12.5 min. Its
-  # `wz-capture` leg alone read 11 and 14 min: the selector-term soundness property (round
-  # 4234) judged every seed capture on one thread, 282 s on a build machine. That test now
-  # spreads the captures over the runner's cores (86.6 s on four cores of the same machine),
-  # and a fourth shard gives back the margin the table's growth took. The partition is still
-  # position modulo the count, so the heavy leg shares its shard with a quarter of the rest.
-  #
-  # BY COST (hosted run 45051019628). Shard 1 read 99 percent of 1800 s with every leg green,
-  # its legs 1,647 s against 869, 810 and 995 for the other three: it held the 543 s
-  # `wz-capture` leg and the 227 s `wz-runtime-tokio` one. The legs are now dealt by measured
-  # cost, heaviest first to the least loaded shard (`census_shard_plan.py` over
-  # `c1bnl_leg_weights.tsv`, keyed by each leg's package, filter and feature CRC), which puts
-  # about 1,110 s of that run's legs in each shard. PREDICTION, for the next run to judge: each
-  # shard near 1,260 s with its own setup, 70 percent of the budget. The weights decide the
-  # balance only; a leg added later is planned at the median and named in the log.
-  # MEASURED, and the prediction above was wrong: dealt by cost the four shards read 940 to 1,717 s
-  # (runs 45595433755 to 45728104381), and three of those runs had a shard cancelled at the 1800 s
-  # limit. The legs grew to some 5,800 s, so balance alone leaves each of four shards near 80
-  # percent of the budget. Six shards, the weights refreshed from run 45654176488: 995 s of legs
-  # each as the plan deals them (1,492 s with four), with its own setup near 60 percent. PREDICTION, for the next run to judge.
-  # MEASURED, and the table outgrew six: runs 46169609955 to 46228081925 read shards at 1,601 to
-  # 1,753 s with every leg green, 93 to 97 percent, and one shard was cancelled at the limit. The
-  # legs had grown to some 7,800 s over 334 keys, 142 of them without a weight and planned at the
-  # median, so the shards read 1,006 to 1,550 s of legs. Eight shards, the weights refreshed from
-  # run 46228081925: 979 s of legs each as the plan deals them, near 1,130 s, 63 percent, with the
-  # setup each shard read there. PREDICTION, for the next run to judge.
-  #
-  # DROP-PROOF INVARIANT (the census's, co-located on purpose): `shard` MUST list exactly
-  # [0 .. WZ_LEGS_SHARDS-1]. A missing shard is legs no job runs while everything stays green;
-  # `scripts/lib/shard_matrix_binding.py` holds the list to the count.
-  nondefault-legs:
-    name: non-default test legs (Layer C1bnl, shard ${{ matrix.shard }}/8)
-    runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7]
-    env:
-      WZ_LEGS_SHARDS: "8"
-      WZ_LEGS_SHARD: ${{ matrix.shard }}
-    steps:
-      - name: Budget stamp — start this job's own clock
-        # Same reason the `ci` and `nondefault` jobs stamp: `timeout-minutes`
-        # measures from when the job is CREATED, and the margin gate needs
-        # elapsed RUN time.
-        run: date +%s > "$RUNNER_TEMP/wz_job_start"
-
-      - name: Free runner disk space (headroom for the feature-matrix legs)
-        run: |
-          echo "=== free space BEFORE prune ==="
-          df -h /
-          prune() {
-            local started=$SECONDS
-            "$@" || true
-            echo "prune: $* took $((SECONDS - started))s"
-          }
-          prune sudo rm -rf /usr/share/dotnet &
-          prune sudo rm -rf /usr/local/lib/android &
-          prune sudo rm -rf /opt/ghc &
-          prune sudo rm -rf /usr/local/share/boost &
-          prune sudo rm -rf /opt/hostedtoolcache/CodeQL &
-          prune sudo docker image prune --all --force &
-          wait
-          echo "=== free space AFTER prune ==="
-          df -h /
-
-      - name: Checkout (with submodules)
-        # `submodules: recursive` is load-bearing: the members these legs
-        # compile resolve through vendor/sce path deps.
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Restore apt archives (R311y882 — keep the mirror off the path)
-        # See the `verdict-legs` copy for the measurement and for why RESTORE
-        # and SAVE are split.
-        id: apt-archives
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/wz-apt
-          key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
-          restore-keys: |
-            apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
-
-      - name: Install system dependencies
-        # No `libxml2-dev` (R3009): only the jobs that run `xtask` need it.
-        run: |
-          bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
-
-      - name: Save apt archives
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.cache/wz-apt
-          key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
-
-      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
-        run: bash scripts/lib/rust-toolchain-pinned.sh
-
-      - name: Cache Cargo registry + build artifacts
-        # A READER of the `ci` job's entry (class `rust-ci`): it restores and
-        # never saves. See there.
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ci
-          add-job-id-key: "false"
-          save-if: "false"
-          workspaces: |
-            crates -> target
-            vendor/sce -> target
-
-      - name: Reuse the RocksDB native engine across feature sets
-        uses: ./.github/actions/rocksdb-engine
-
-      # A leg that turns `shared-memory` on makes a session's provider, whose pool is a POSIX
-      # segment `mlock`ed whole (`wz-zenoh-shm/src/shm/unix.rs`, upstream's own call). The
-      # runner's `RLIMIT_MEMLOCK` is 8192 KB and the default pool 16 MiB, so the provider fails
-      # here and not on a build host (run 42061671165, shard 1): the limit is raised as the Z8
-      # job raises it, for the same reason.
-      - name: Layer C1bnl — every leg of the non-default test table
-        run: |
-          sudo prlimit --pid $$ --memlock=unlimited:unlimited
-          ulimit -l
-          bash scripts/run-ci.sh --layer C1bnl
-
-      - name: Budget margin — this job's own clock
-        # Floor 20, alarm 90, the `nondefault` and `dissect` settings: a job
-        # holding ONE lane is the case the floor exists to catch.
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 20 '${{ job.status }}'
 
@@ -3346,6 +2254,7 @@ jobs:
   # y296.
   footprint:
     name: codec-footprint Layer F (shard ${{ matrix.shard }}/4)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -3521,6 +2430,7 @@ jobs:
   # same claim: the lane is off by DEFAULT there and selected explicitly here.
   interop:
     name: cross-impl proof lanes (E2 + E5z + E6 + E6b + E6e + E6f + E6g + E6h + E6i + E6j + E7 + E8 + E8t + E9 + E10 + E11 + E12 + E13 + E14 + E15 + C1bp + Z)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -4628,7 +3538,7 @@ jobs:
     # a run artifact interop publishes mid-job, since the cache entry it used to
     # save at its end was evicted before this job, queued behind it, restored.
     needs: [interop]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     steps:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
@@ -4800,6 +3710,7 @@ jobs:
   # ~GB west-update + SDK download is a one-time cost.
   zephyr-mcu:
     name: Zephyr cooperative profile boot (Layer Qz)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -5122,7 +4033,7 @@ jobs:
     # not take down the Zephyr build with it; the download step then fails, which
     # is the truth (there is no oracle) rather than a stale restore.
     needs: [interop]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     env:
       # The same pair `zephyr-mcu` pins (see its comment); Layer U requires the
       # two literals to agree.
@@ -5314,6 +4225,7 @@ jobs:
   # is enforced at the Cargo `[target.'cfg(...)']` layer, not by a hosted lane.
   feature-gates:
     name: feature-gate NEG lanes (subsets no other job composes)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -5899,6 +4811,7 @@ jobs:
   # jobs run under, is inside both and leaves the slowest observed run at 46%.
   feature-gates-peel:
     name: feature-gate NEG lanes, the four heaviest (peeled for budget)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -6040,6 +4953,7 @@ jobs:
   # cache, as that one does, so its first run is not cold.
   feature-gates-peel-2:
     name: feature-gate NEG lanes, workspace sets and C ABI legs (peeled for budget)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -6206,6 +5120,7 @@ jobs:
   # built it.
   routing-adminspace:
     name: routing + adminspace lanes (the subsystem feature-gates could not hold)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -6363,6 +5278,7 @@ jobs:
   # runner setup and nothing else of the routing half.
   adminspace-lanes:
     name: adminspace lanes (handlers, no-default-features, config mutate)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -6435,6 +5351,7 @@ jobs:
 
   transport-modes:
     name: transport-MODE lanes (the §5.1 mode axis)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -6714,6 +5631,7 @@ jobs:
 
   isolated-crates:
     name: isolated-crate lanes (what --workspace unification cannot express)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -6939,6 +5857,7 @@ jobs:
   # (0 subsets -> both lanes red).
   tokio-matrices:
     name: wz-runtime-tokio feature matrices (Layers C4c, C4d)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -7054,6 +5973,7 @@ jobs:
   # 1.9 times the slowest shard.
   allfeat-clippy:
     name: every member at its largest feature sets, clippy (Layer C1bf, shard ${{ matrix.shard }}/6)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -7170,6 +6090,7 @@ jobs:
   # wz-tls-record, wz-replay) and run here, on a runner of their own.
   analyzer-crates:
     name: analyzer-crate lanes (capture, command line, decryptor, replay)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -7302,6 +6223,7 @@ jobs:
   # the apt census and the cache classes.
   analyzer-docs:
     name: analyzer-crate docs (Layer C1bz)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -7376,182 +6298,9 @@ jobs:
       - name: Layer C1bz — the analyzer crates' docs resolve (R311y710)
         run: bash scripts/run-ci.sh --layer C1bz
 
-  # ─────────────────────────────────────────────────────────────────
-  # Layer C1bzr — the docs resolve in the REDUCED configurations, C1bz's other direction.
-  #
-  # C1bz documents each crate in its largest configurations, where a link to an item behind a
-  # feature always resolves. Rounds 3751 and 3756 fixed three links in wz-session-mcu that broke
-  # only without one feature, found by hand. This lane documents every largest set without one
-  # feature (`doc_feature_sets.py --reduced`), several hundred `cargo doc` runs, and holds the
-  # findings to `scripts/lib/reduced_docs_ledger.txt` in both directions.
-  #
-  # WHY A MATRIX AND A SETTLE JOB. Measured on pc2 (one unsharded sweep of the whole workspace):
-  # 531 configurations, 3552 s wall at 3050 s of CPU, so the runs are close to serial and a runner's
-  # clock is their sum. Split six ways each shard carries about a sixth. A shard can only say "nothing above the
-  # ledger"; whether a ledger line went stale needs every shard's findings, so each shard uploads
-  # its file and `reduced-docs-settle` reads every shard's, refusing a set that is not one complete
-  # partition. The shard count is `WZ_DOCS_SHARDS` here and the `shard` list; change both.
-  #
-  # TEN SHARDS (hosted runs 46169609955 to 46228081925). The configurations grew to 1,225 when
-  # `wz-session-core` and `wz-admin` declared a set without the heap, and six shards no longer
-  # finish: the two that did read 1,519 and 1,597 s of docs for 204 configurations each, 93 and 96
-  # percent of the budget with the setup, and every other shard of those runs was cancelled at the
-  # 1800 s limit, so it judged nothing. Ten shards carry some 123 configurations each, near 1,000 s
-  # of docs at the rate the finished shards read. PREDICTION, for the next run to judge.
-  #
-  # DEALT BY CRATE (hosted runs 46568505412 to 46700106111). Dealt one configuration in turn to
-  # each shard, the ten read 1,078 to 1,604 s of docs where they finished, one or two of every
-  # run's ten were cancelled at the 1800 s limit, so settle never had a complete partition, and
-  # the lane cost 261 to 278 job-minutes a run. Every shard documented nearly every crate and so
-  # checked nearly every crate's dependencies again: in shard 0 of 46700106111, `wz` spent 91 s on
-  # 2 configurations. The gate now deals a crate's configurations to one shard together (a crate
-  # heavier than a shard's share in contiguous runs), heaviest first to the least loaded shard, by
-  # the seconds per configuration in `scripts/lib/c1bzr_crate_weights.tsv`. PREDICTION: under 261
-  # job-minutes and no shard cancelled, judged from the next run's jobs API; that run's shard
-  # logs refresh the weights (`reduced_docs_gate.py weights`).
-  reduced-docs:
-    name: reduced-configuration docs (Layer C1bzr, shard ${{ matrix.shard }}/10)
-    runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
-    env:
-      WZ_DOCS_SHARDS: "10"
-      WZ_DOCS_SHARD: ${{ matrix.shard }}
-    steps:
-      - name: Budget stamp — start this job's own clock
-        # Same reason the `ci` job stamps: `timeout-minutes` measures from when
-        # the job is CREATED, and the margin gate needs elapsed RUN time.
-        run: date +%s > "$RUNNER_TEMP/wz_job_start"
-
-      - name: Free runner disk space (headroom for the reduced feature sets)
-        # Every configuration is a distinct feature set, so a distinct set of checked
-        # dependencies in `crates/target`: the reason the `nondefault` job prunes.
-        run: |
-          echo "=== free space BEFORE prune ==="
-          df -h /
-          prune() {
-            local started=$SECONDS
-            "$@" || true
-            echo "prune: $* took $((SECONDS - started))s"
-          }
-          prune sudo rm -rf /usr/share/dotnet &
-          prune sudo rm -rf /usr/local/lib/android &
-          prune sudo rm -rf /opt/ghc &
-          prune sudo rm -rf /usr/local/share/boost &
-          prune sudo rm -rf /opt/hostedtoolcache/CodeQL &
-          prune sudo docker image prune --all --force &
-          wait
-          echo "=== free space AFTER prune ==="
-          df -h /
-
-      - name: Checkout (with submodules)
-        # `recursive` is load-bearing: `cargo doc` runs every build script of the
-        # documented crates, and those resolve vendor/sce and cc-build vendor/lwip.
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Restore apt archives (R311y882 — keep the mirror off the path)
-        # See the `verdict-legs` copy for the measurement and for why RESTORE
-        # and SAVE are split.
-        id: apt-archives
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/wz-apt
-          key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}
-          restore-keys: |
-            apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/ci/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "ci.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
-
-      - name: Install system dependencies
-        # The `nondefault` job's set: this lane documents every member, as that one
-        # compiles every member, so the same build scripts run (bindgen for lwip-sys
-        # and librocksdb-sys, cmake for zenoh-pico-sys). No `libxml2-dev`: no `xtask`.
-        run: |
-          bash scripts/lib/apt-install.sh --list ".github/apt-packages/ci/${GITHUB_JOB}.list"
-
-      - name: Save apt archives
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.cache/wz-apt
-          key: ${{ steps.apt-archives.outputs.cache-primary-key }}-${{ github.run_id }}
-
-      - name: Install Rust toolchain (pinned by rust-toolchain.toml)
-        run: bash scripts/lib/rust-toolchain-pinned.sh
-
-      - name: Cache Cargo registry + build artifacts
-        # A READER of the `ci` job's entry (class `rust-ci`), as `nondefault` is: the
-        # configurations differ per run of the lane and per shard, so a private entry
-        # would hold little the next run asks for.
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: ci
-          add-job-id-key: "false"
-          save-if: "false"
-          workspaces: |
-            crates -> target
-            vendor/sce -> target
-
-      - name: Reuse the RocksDB native engine across feature sets
-        uses: ./.github/actions/rocksdb-engine
-
-      - name: Layer C1bzr — the docs resolve without each feature (this shard)
-        run: bash scripts/run-ci.sh --layer C1bzr
-
-      - name: Hand this shard's findings to the settle job
-        # `always()`: a shard that found something above the ledger still measured,
-        # and the settle job needs every shard's file to judge the other direction.
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: c1bzr-shard-${{ matrix.shard }}
-          path: crates/target/c1bzr/shard-${{ matrix.shard }}.json
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Budget margin — this job's own clock
-        # The floor is 20, as `nondefault`'s: a job holding one lane that falls under a
-        # fifth of its budget should hand the budget back (fewer shards).
-        if: always()
-        run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 1800 90 20 '${{ job.status }}'
-
-  reduced-docs-settle:
-    name: reduced-configuration docs, every shard together (Layer C1bzr settle)
-    needs: reduced-docs
-    # `always()`: a shard that went red above the ledger still wrote its file, and a
-    # shard that wrote none must fail HERE, by name, rather than skip this job.
-    if: always()
-    runs-on: ubuntu-22.04
-    timeout-minutes: 10
-    steps:
-      - name: Checkout (the gate and its ledger)
-        uses: actions/checkout@v4
-
-      - name: Collect every shard's findings
-        uses: actions/download-artifact@v4
-        with:
-          pattern: c1bzr-shard-*
-          merge-multiple: true
-          path: c1bzr
-
-      - name: Settle the shards against the ledger, both directions
-        run: python3 scripts/lib/reduced_docs_gate.py settle c1bzr/shard-*.json
-
   capi-c-arms:
     name: §5.27 api-compat-c — the ABI arms and the second oracle (C1ce + arms gate)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -8083,6 +6832,7 @@ jobs:
   # and the 626s one at 70%, well over the 30% floor.
   e2e-demo:
     name: demo-spawning router e2e lanes (Layers E3..E6u)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -8278,6 +7028,7 @@ jobs:
   # is the one to read.
   e2e-demo-pico:
     name: demo-spawning pico e2e lane (Layer E)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -8378,6 +7129,7 @@ jobs:
   # step with a build of its own and not a change to the first.
   e2e-router-scale:
     name: router-hat data-plane scaling and the wz mesh client (Layers E7s, E7m)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
       cache_spec: ${{ steps.cache-series.outputs.spec }}
@@ -8445,6 +7197,7 @@ jobs:
 
   portability:
     name: portability (${{ matrix.os }})
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -8656,6 +7409,60 @@ jobs:
           host="$(echo "$RUNNER_OS" | tr '[:upper:]' '[:lower:]')"
           python scripts/lib/platform_surface_matrix.py --run "$host"
 
+  # NIGHTLY VERDICT ON THE PUSH RUNS. The nightly lanes (this file's scheduled run and
+  # nightly.yml) and platform.yml, which each run once a night, are judged by scheduled runs,
+  # which nobody
+  # reading the push runs would open. This job names every job of each workflow's newest
+  # finished scheduled run that failed, ran out of time or was cancelled, as `nightly red: <lane>, <workflow> run <id>`, in the run's summary and as a
+  # warning annotation, on every push run after it until a night is green again. It does
+  # not fail the push run: the red belongs to the commit the night judged, and its repair
+  # is a round of its own. It reads the Actions API alone: no checkout, no code of the
+  # repository, `actions: read` and nothing else.
+  nightly-verdict:
+    name: the newest nightly run's verdict
+    # The sixth of the push's six runners (PUSH TIER), for the few seconds it reads the API.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Name every red job of the newest finished scheduled run of each workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          # The lanes of ci.yml's and nightly.yml's nights are named by their `Layer <lane>`
+          # job; platform.yml's jobs are one lane, Platform.
+          for pair in "ci.yml:unnamed" "nightly.yml:unnamed" "platform.yml:Platform"; do
+            wf="${pair%%:*}"
+            fallback="${pair#*:}"
+            newest="$(gh api "repos/$REPO/actions/workflows/$wf/runs?event=schedule&branch=main&status=completed&per_page=1" \
+              --jq '.workflow_runs[0] | select(. != null) | "\(.id) \(.head_sha)"')"
+            if [ -z "$newest" ]; then
+              echo "nightly-verdict: no scheduled run of $wf has finished on main yet" | tee -a "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            read -r id sha <<<"$newest"
+            gh api --paginate "repos/$REPO/actions/runs/$id/jobs?per_page=100" \
+              --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "cancelled") | .name' \
+              > "$RUNNER_TEMP/nightly-red.txt"
+            if [ ! -s "$RUNNER_TEMP/nightly-red.txt" ]; then
+              echo "nightly-verdict: $wf run $id (${sha:0:10}) is green" | tee -a "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            while IFS= read -r job; do
+              lane="$fallback"
+              if [[ "$job" =~ Layer\ ([A-Za-z0-9]+) ]]; then
+                lane="${BASH_REMATCH[1]}"
+              fi
+              line="nightly red: $lane, $wf run $id (${sha:0:10}): $job"
+              echo "$line" | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "::warning title=nightly red::$line"
+            done < "$RUNNER_TEMP/nightly-red.txt"
+          done
+
+
   # Open-debt item 945: a manifest change makes every rust-cache saver write a new
   # generation while the previous one stays until `cache-prune.yml` runs, which is
   # after the WHOLE run (workflow_run `completed`) or on its six-hour schedule. On
@@ -8678,25 +7485,19 @@ jobs:
   # names and to a series whose newest entry was created after this run attempt
   # started: a save that did not happen deletes nothing. `cache-prune.yml` stays
   # as the net under it, and `workflow_cache_budget_gate.py` holds this job's
-  # shape (needs, permissions, condition, no `uses`, one script for both
-  # workflows).
+  # shape (needs, permissions, condition, no `uses`, one script for every
+  # workflow that carries it).
   evict-superseded:
     name: evict superseded cache generations
     needs:
       - ci
       - validate-codegen
       - codegen-verify
-      - verdict-legs
       - session-planes
       - session-observer
-      - nondefault
-      - nondefault-builds
       - defaults-off
       - gate-provenance
       - capability-cost
-      - dissect
-      - offline-build
-      - nondefault-legs
       - footprint
       - interop
       - cross-mcu
@@ -8713,7 +7514,6 @@ jobs:
       - allfeat-clippy
       - analyzer-crates
       - analyzer-docs
-      - reduced-docs
       - capi-c-arms
       - e2e-demo
       - e2e-demo-pico

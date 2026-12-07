@@ -6,8 +6,8 @@
 //! callback that row's record ([`ReplyRow`]), whose life is the row's latch (P11), as a
 //! subscriber's is. A reply let through to the get, what the get held back and its timeout are
 //! each handed to the callback by a call begun on the latch under the session's lock and made
-//! after it ([`GetCall`]); the call that ends last of a get retired while it ran leaves the row
-//! for the session's walk (`SessionTables::release_drained_get`).
+//! after it ([`GetCall`]); the call that ends last of a get retired while it ran lets its row go
+//! where it lies (`SessionTables::release_get_over`).
 //!
 //! A get ends in one of two ways, and its calls tell them apart. Ended by its answer or its
 //! deadline, it still hands what it held back and its timeout, by calls the deliveries begin before

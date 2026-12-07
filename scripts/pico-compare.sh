@@ -69,7 +69,9 @@
 #                                             PICO_CMP_STEPS and PICO_CMP_FAN_IN say otherwise its boots run the round
 #                                             trip and three fan-ins (1:0,4:0,4:1: publishers and microseconds of work
 #                                             in the subscriber's callback), the cells of an engine swap
-#                                             (deploy/engine_swap_perf.json)
+#                                             (deploy/engine_swap_perf.json), which the run writes as the
+#                                             table holds them (swap-cells.json, printed;
+#                                             engine_swap_perf_gate.py --fill puts them in)
 #   scripts/pico-compare.sh fanin [rounds] [publishers] [size] [hz] [seconds] [block|drop] [pairs]
 #                                             several publishers of large samples to one subscriber (defaults 4
 #                                             rounds of each arm, 3 publishers of 4,000,000 bytes at 20 Hz for 10 s,
@@ -2636,8 +2638,8 @@ parity_build_c_engines() {
     local engine variant words example notes=""
     parity_zenoh_c_original "$dir" "$prefix" "$ref"
     for variant in P W; do
-        engine=engine-tokio
-        [ "$variant" = W ] && engine=os-host
+        engine="engine-tokio"
+        [ "$variant" = W ] && engine="os-host"
         words="$(parity_engine_words "$engine" "$prefix/include/zenoh_configure.h")" || parity_fail "$words"
         # shellcheck disable=SC2086 # the cargo arguments are words on purpose
         (cd crates && cargo build --profile "$wz_profile" -p wz-capi-c $words) >"$dir/build-wz-$engine.log" 2>&1 \
@@ -2779,7 +2781,18 @@ parity() {
     python3 -I "$root/scripts/lib/kit_compare.py" --run "$run" --ref "$PARITY_REFERENCE" --format rows >"$run/rows.json" \
         || parity_fail "the rows of $run could not be written"
     cat "$run/record.txt" "$run/verdict.txt"
-    echo "pico-compare: parity run $run (verdict.txt, rows.json, record.txt)"
+    local outputs="verdict.txt, rows.json, record.txt"
+    # The engine pair's run writes the swap cells it reads as the swap table holds them, printed here
+    # so that the log carries them: `engine_swap_perf_gate.py --fill` of that file puts them in the
+    # table, with no figure copied by hand.
+    if [ "$family" = c-engines ]; then
+        python3 -I "$root/scripts/lib/engine_swap_perf_gate.py" --cells-of-run "$run" >"$run/swap-cells.json" \
+            || parity_fail "the swap cells of $run could not be written"
+        echo "pico-compare: the swap cells of $run (engine_swap_perf_gate.py --fill <this>):"
+        cat "$run/swap-cells.json"
+        outputs+=", swap-cells.json"
+    fi
+    echo "pico-compare: parity run $run ($outputs)"
     return "$rc"
 }
 
