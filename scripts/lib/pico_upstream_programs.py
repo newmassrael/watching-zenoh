@@ -3664,6 +3664,20 @@ def selftest() -> int:
                found)
         found = host_limit_findings(profile, text)
         expect(f"{profile} states each count zenoh-pico's own tests hold a host session to", found == [], found)
+    # A program built against a header that states zenoh-pico's local switches compiles in the
+    # cases that reach its own session (z_api_matching_test's locality cases, the local cases of
+    # z_api_advanced_pubsub_test and z_api_callback_drop_on_undeclare_test, z_api_queryable_test's
+    # local gets), which wait on a delivery the session must make with nothing stated.
+    policies = [pol for pol in decl["policies"] if pol.get("brought_by")]
+    for profile in PROGRAM_PROFILES:
+        kconf = wz_config.resolve([wz_config.PROFILES / f"{profile}.conf"])
+        feats = set(wz_config.resolved_features(decl, "pico", kconf))
+        off = [pol["id"] for pol in policies
+               if feats & set(pol["brought_by"]) and wz_config.resolved_policy(kconf, pol) != "on"]
+        expect(f"{profile} opens its sessions with each delivery its header's local switches state on",
+               off == [], off)
+    expect("the deliveries zenoh-pico's local switches bring are declared as brought by them",
+           {pol["id"] for pol in policies} >= {"local-subscriber", "local-queryable"})
     pushed = push_program_profiles(CI_WORKFLOW.read_text(encoding="utf-8"))
     expect(f"every profile ci.yml's {PUSH_PROGRAMS_JOB} runs zenoh-pico's programs on is held as one they run on",
            pushed != [] and set(pushed) <= set(PROGRAM_PROFILES), pushed)
