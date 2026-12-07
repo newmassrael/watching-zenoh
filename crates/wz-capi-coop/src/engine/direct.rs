@@ -6472,6 +6472,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     #[cfg(wz_owners)]
     pub(super) fn owner_sets(&self) -> super::OwnerSets {
         let mut sets: super::OwnerSets = [const { None }; super::owners::MOST_OWNERS];
+        #[cfg(test)]
+        if self.takes.no_owner_sets.load(Ordering::Relaxed) {
+            return sets;
+        }
         for place in sets.iter_mut().take(super::READ_TEAM) {
             let Some(set) =
                 wz_runtime_coop::session_drive::LinkWaits::ready_set(self.rooms.waits())
@@ -10345,6 +10349,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 endpoint.as_ref(),
             );
             if placed.is_ok() {
+                #[cfg(all(test, wz_owners))]
+                self.takes.links_taken.fetch_add(1, Ordering::Relaxed);
                 self.direct.hold_face(at, true);
                 let now_us = core.now_us();
                 if let Some(place) = core.session.faces.get_mut(at) {

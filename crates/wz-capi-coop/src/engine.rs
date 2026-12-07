@@ -3149,6 +3149,14 @@ pub(crate) struct Takes {
     /// The waits of [`Self::owner_waits`] come back.
     #[cfg(wz_owners)]
     pub(crate) owner_waits_ended: core::sync::atomic::AtomicUsize,
+    /// Set by a test for the stack to make the read team no readiness set
+    /// (`CoopEngine::owner_sets`), as a host whose waits make none: the team's threads then own
+    /// no face and lead and follow each other.
+    #[cfg(wz_owners)]
+    pub(crate) no_owner_sets: core::sync::atomic::AtomicBool,
+    /// The links taken on a port and placed in a face (`direct`'s `take_link`).
+    #[cfg(all(wz_owners, feature = "listen"))]
+    pub(crate) links_taken: core::sync::atomic::AtomicUsize,
     /// The faces stepped now, on every thread.
     #[cfg(wz_leaders)]
     pub(crate) steps_inside: core::sync::atomic::AtomicUsize,
