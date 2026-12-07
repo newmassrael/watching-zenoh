@@ -56,7 +56,7 @@ extern "C" {
 #define ZEXT_CONFIG_LIMITS_KEY ((uint8_t)0xC0)
 
 /* The most bytes a file zext_config_apply_file reads holds, 1 MiB; zenoh's own
- * reference document is about 51 KB. Since revision @abi-revision. */
+ * reference document is about 51 KB. Since revision 29. */
 #define ZEXT_CONFIG_FILE_MOST_BYTES 1048576
 
 /* ================================================ doors */
@@ -107,7 +107,7 @@ zext_config_get_device_requires(const z_loaned_config_t *config,
  * place of the one the document names. zext_config_apply_document hands the
  * config a zenoh JSON5 document, so the document a zenoh-c program opens with
  * configures these sessions alike; a second call replaces what the first's
- * zext member stated. Since revision @abi-revision its other members are read
+ * zext member stated. Since revision 29 its other members are read
  * too, where before every one was stepped over: its mode, the endpoints and
  * timeouts of connect and listen, its scouting and its timestamping are
  * written to the zenoh-pico keys that spell them, as zp_config_insert writes
@@ -173,7 +173,7 @@ zext_config_apply_document(z_loaned_config_t *config, const char *json5);
  * before it returns, so a program that applies it before z_open takes no
  * memory after the open. Requires: the config-document capability, in a
  * library built for a host (Windows, Linux, macOS); an image without a file
- * system hands its document as text. Since revision @abi-revision.
+ * system hands its document as text. Since revision 29.
  *
  * A NULL argument answers ZEXT_ERR_NULL; a path that is not UTF-8 or names no
  * .json5 or .json file Z_EINVAL; a file that cannot be opened or read to its
@@ -228,7 +228,7 @@ typedef z_result_t (ZEXT_CALL *zext_pfn_config_set_profile_t)(
     z_loaned_config_t *config, const char *profile);
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_apply_document_t)(
     z_loaned_config_t *config, const char *json5);
-/* Since revision @abi-revision. */
+/* Since revision 29. */
 typedef z_result_t (ZEXT_CALL *zext_pfn_config_apply_file_t)(
     z_loaned_config_t *config, const char *path);
 typedef z_result_t (ZEXT_CALL *zext_pfn_runtime_limits_apply_document_t)(
