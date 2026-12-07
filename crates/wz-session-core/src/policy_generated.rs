@@ -1151,6 +1151,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("listen-in-background", Original::Zenoh, "on"),
     ("accept-pending-close", Original::ZenohC, "on"),
     ("accept-pending-close", Original::Zenoh, "on"),
+    ("tls-material-at-link", Original::ZenohC, "on"),
     ("tls-material-at-link", Original::Zenoh, "on"),
     ("tls-empty-roots-refused", Original::ZenohPico, "on"),
 ];
@@ -8289,6 +8290,7 @@ impl TlsMaterialAtLink {
     /// holds it, else the build default.
     pub const fn of_original(original: Original) -> Self {
         let own = match original {
+            Original::ZenohC => Self::On,
             Original::Zenoh => Self::On,
             _ => Self::DEFAULT,
         };

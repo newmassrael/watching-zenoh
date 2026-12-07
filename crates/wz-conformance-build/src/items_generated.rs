@@ -964,6 +964,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_LISTEN_IN_BACKGROUND", "zenoh", "on"),
     ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh-c", "on"),
     ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh", "on"),
+    ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh-c", "on"),
     ("WZ_POLICY_TLS_MATERIAL_AT_LINK", "zenoh", "on"),
     ("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED", "zenoh-pico", "on"),
 ];

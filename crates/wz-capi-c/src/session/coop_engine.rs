@@ -5,7 +5,7 @@
 //! the host's sockets, and its open.
 //!
 //! The config is read into the plan by the door the engines share (`super::plan_of`), for what
-//! this engine carries (`wz_capi_coop::open_plan::CoopBuild`), and made into the engine's config
+//! this engine carries (`Build`), and made into the engine's config
 //! by its factory (`PlannedOpen`) with the choices that are zenoh-c's. The session is opened on
 //! the host's sockets and clock, and its read task starts with the open, as zenoh-c's runtime
 //! drives a session from its open.
@@ -14,7 +14,7 @@ use wz_capi_coop::arena::{ArenaRefused, HostPages};
 use wz_capi_coop::endpoint_tails::SocketSizes;
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::{ComposedLinks, CoopDrive, CoopEngine, LeaseBesideRead, LeaseTask, OpenError};
-use wz_open_plan::open_plan::{OpenPlan, OpenRefusal};
+use wz_open_plan::open_plan::{EngineBuild, EngineCarries, OpenPlan, OpenRefusal};
 #[cfg(feature = "scout")]
 use wz_open_plan::scouting_plan::ScoutingPlan;
 use wz_open_plan::session_defaults::SessionDefaults;
@@ -289,8 +289,32 @@ mod windows_host {
     }
 }
 
-/// This engine, as a plan is read for it.
-pub(crate) type Build = CoopBuild;
+/// This engine, as a plan is read for it: [`CoopBuild`]'s carriage, with links that read the
+/// certificate material where each is made, from what the plan kept unread (`open_planned`),
+/// where the build has a `tls/` or a `quic/` link, as zenoh-c's links read it.
+pub(crate) enum Build {}
+
+impl EngineBuild for Build {
+    const CARRIES: EngineCarries = EngineCarries {
+        tls_at_link: cfg!(any(feature = "transport_tls", feature = "transport_quic")),
+        ..CoopBuild::CARRIES
+    };
+}
+
+/// The secure listeners this build's links carry, which the material read at the link
+/// (`wz_capi_coop::secure_material::material_of`) reads a listener's half for.
+#[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+const CARRIED_SECURE: &[wz_capi_coop::secure_material::Secure] =
+    if cfg!(all(feature = "transport_tls", feature = "transport_quic")) {
+        &[
+            wz_capi_coop::secure_material::Secure::Tls,
+            wz_capi_coop::secure_material::Secure::Quic,
+        ]
+    } else if cfg!(feature = "transport_tls") {
+        &[wz_capi_coop::secure_material::Secure::Tls]
+    } else {
+        &[wz_capi_coop::secure_material::Secure::Quic]
+    };
 
 /// What this ABI's session applies itself of the keys only a session applies, for
 /// [`wz_open_plan::open_plan::session_key_state`]: the QoS `qos/publication` gives its
@@ -741,7 +765,7 @@ mod lookup {
     use wz_session_core::scouting_host::ScoutedHello;
 
     use super::{
-        open_planned, plan_of, CoopBuild, LeaseBesideRead, NotOpened, SessionHandle, ShmClients,
+        open_planned, plan_of, Build, LeaseBesideRead, NotOpened, SessionHandle, ShmClients,
     };
     use crate::config::ConfigState;
 
@@ -787,7 +811,7 @@ mod lookup {
         if hello.locators.is_empty() {
             return None;
         }
-        let mut plan = plan_of::<CoopBuild>(cfg).ok()?;
+        let mut plan = plan_of::<Build>(cfg).ok()?;
         plan.connect = hello.locators.clone();
         let session = open_planned(plan, super::ConfigKeeps::of(cfg), shm_clients, lease).ok()?;
         // zenoh opens to a scouted node expecting its zid, and closes a link another node
@@ -879,6 +903,10 @@ enum NotOpened {
     Planned(PlanNotOpened),
     /// The engine refused the open.
     Engine(OpenError),
+    /// A secure listener whose half of the material read at the link cannot be made, which
+    /// zenoh-c's listener is not added for.
+    #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+    SecureListener(wz_capi_coop::secure_material::MaterialRefused),
     /// The session's read task did not start.
     ReadTask,
     /// A client's lookup found no node it could open a session to within `scouting/timeout`.
@@ -941,6 +969,10 @@ impl NotOpened {
             | Self::ReadTask
             | Self::LeaseTask
             | Self::Aggregation => Z_ENETWORK,
+            // A listener that could not be added is a port not opened, as zenoh-c's open answers
+            // a listener its link refused (`src/session.rs` @ `result::Z_ENETWORK`).
+            #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+            Self::SecureListener(_) => Z_ENETWORK,
             // A session with no room for the admin space's queryable is one the host did not
             // give what it runs on.
             #[cfg(feature = "queryable")]
@@ -1088,7 +1120,7 @@ fn open_keeping(
     shm_clients: ShmClients,
     lease: Option<LeaseBesideRead>,
 ) -> Result<SessionHandle, NotOpened> {
-    let plan = plan_of::<CoopBuild>(&cfg).map_err(NotOpened::Read)?;
+    let plan = plan_of::<Build>(&cfg).map_err(NotOpened::Read)?;
     plan.admit_process_limits().map_err(NotOpened::Read)?;
     #[cfg(feature = "scout")]
     if let Some(scouting) = lookup_of(&plan) {
@@ -1303,11 +1335,15 @@ fn open_planned(
 ) -> Result<SessionHandle, NotOpened> {
     // The certificate material the plan read, which makes the `tls/` links' channel once the
     // session's clock is made, and the `quic/` links' TLS; the engine's factory has no use for it.
+    // Under the `tls-material-at-link` policy the files the open could not read are kept unread,
+    // for the link made of each to fail as zenoh-c's does where it reads the file.
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-    let (plan, tls) = {
+    let (plan, tls, unread, at_link) = {
         let mut plan = plan;
         let tls = core::mem::take(&mut plan.tls);
-        (plan, tls)
+        let unread = core::mem::take(&mut plan.tls_unread);
+        let at_link = plan.session_policy.tls_material_at_link();
+        (plan, tls, unread, at_link)
     };
     let ConfigKeeps {
         #[cfg(feature = "time-base")]
@@ -1373,6 +1409,21 @@ fn open_planned(
             receive: buffers.tls_so_rcvbuf,
         },
     );
+    // Read at the link, the material is what the links take of it: a dial whose files could not
+    // be read is left unmade and refused as it is made, as zenoh-c's dial fails alone
+    // (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
+    // `let client_config = TlsClientConfig::new(&epconf)`), and a listener's half that cannot
+    // be made refuses the open before anything is bound, as zenoh-c's listener is not added and
+    // its open fails (`let tls_server_config = TlsServerConfig::new(&epconf)`).
+    #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
+    let material = if at_link {
+        Some(
+            wz_capi_coop::secure_material::material_of(&tls, &unread, &plan.listen, CARRIED_SECURE)
+                .map_err(NotOpened::SecureListener)?,
+        )
+    } else {
+        None
+    };
     let PlannedOpen {
         config,
         policy,
@@ -1435,12 +1486,21 @@ fn open_planned(
     // timeout, on its clock.
     #[cfg(feature = "transport_tls")]
     let links = links.with_tls(
-        wz_capi_coop::tls::HostTls::from_config(
-            tls_dial,
-            &tls,
-            config.timeouts.accepting_inactivity_ms,
-            &clock,
-        )
+        match &material {
+            Some(material) => wz_capi_coop::tls::HostTls::from_config_at_link(
+                tls_dial,
+                &material.tls,
+                config.timeouts.accepting_inactivity_ms,
+                &clock,
+                material.dials,
+            ),
+            None => wz_capi_coop::tls::HostTls::from_config(
+                tls_dial,
+                &tls,
+                config.timeouts.accepting_inactivity_ms,
+                &clock,
+            ),
+        }
         .map_err(|_| NotOpened::Read(OpenRefusal::TlsMaterial))?,
     );
     // Every link the session reads is the one type the host's links are, a line, a FIFO pair or a
@@ -1494,8 +1554,11 @@ fn open_planned(
     #[cfg(feature = "transport_quic")]
     let links: Links = host::with_quic(
         links,
-        wz_capi_coop::quic::quic_tls(&tls)
-            .map_err(|_| NotOpened::Read(OpenRefusal::TlsMaterial))?,
+        match &material {
+            Some(material) => wz_capi_coop::quic::quic_tls_at_link(&material.tls, material.dials),
+            None => wz_capi_coop::quic::quic_tls(&tls),
+        }
+        .map_err(|_| NotOpened::Read(OpenRefusal::TlsMaterial))?,
     )
     .waited_by_owner();
     // The arena in the system's fresh pages: reserved whole here, its bounds and its address space,
@@ -1681,8 +1744,8 @@ mod tests {
                 ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
             ])
         };
-        if CoopBuild::CARRIES.peer {
-            let read = plan_of::<CoopBuild>(&peer()).err();
+        if Build::CARRIES.peer {
+            let read = plan_of::<Build>(&peer()).err();
             assert_eq!(read, None, "a peer of a build that listens is read");
         } else {
             let refused = open_config(peer(), NO_SHM_CLIENTS).err();
@@ -1714,7 +1777,7 @@ mod tests {
     #[test]
     fn only_a_client_with_nothing_to_dial_looks_for_a_node() {
         let planned = |entries: &[(&str, &str)]| {
-            plan_of::<CoopBuild>(&stating(entries)).expect("the document plans")
+            plan_of::<Build>(&stating(entries)).expect("the document plans")
         };
         assert!(lookup_of(&planned(&[("mode", "\"client\"")])).is_some());
         assert!(lookup_of(&planned(&[
@@ -1727,7 +1790,7 @@ mod tests {
             ("listen/endpoints", "[\"tcp/127.0.0.1:0\"]"),
         ]))
         .is_none());
-        assert!(plan_of::<CoopBuild>(&stating(&[
+        assert!(plan_of::<Build>(&stating(&[
             ("mode", "\"client\""),
             ("scouting/multicast/enabled", "false"),
         ]))
@@ -9125,6 +9188,115 @@ mod tests {
             "{refused:?}"
         );
         assert_eq!(refused.map(|refused| refused.code()), Some(Z_EINVAL));
+    }
+
+    /// Read at the link, as zenoh-c's open reads it, a dial whose roots file is not there is
+    /// refused as it is made and nothing else: a client of it is refused as one that reached no
+    /// node, as zenoh-c's client is when its only endpoint fails, and a peer of it opens, as
+    /// zenoh-c's peer does; a client of the listener's own roots opens first (the CONTROL).
+    /// Turned red by the roots file read at the open (`Build::CARRIES.tls_at_link` off, or the
+    /// zenoh-c original's `tls-material-at-link` off), which refuses both as unreadable material.
+    #[cfg(feature = "transport_tls")]
+    #[test]
+    fn a_dial_whose_roots_file_is_not_there_is_refused_alone() {
+        use crate::abi::z_moved_session_t;
+
+        let (cert, key) = wz_runtime_tokio_test_support::localhost_cert_key_pem();
+        let (cert, key) = (file_of(&cert), file_of(&key));
+        let gone = tempfile::tempdir().expect("a temp dir");
+        let no_roots = format!(
+            "{:?}",
+            gone.path()
+                .join("no-such-roots.pem")
+                .to_str()
+                .expect("a UTF-8 path")
+        );
+        let port = wz_runtime_tokio_test_support::free_port();
+        // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
+        unsafe {
+            let (code, mut peer) = tls_listener(port, &cert, &key);
+            assert_eq!(code, Z_OK, "the peer listens on tls/");
+            let (code, mut trusting) = tls_client(port, &cert);
+            assert_eq!(
+                code, Z_OK,
+                "CONTROL: a client of the listener's roots opens"
+            );
+            z_session_drop((&mut trusting as *mut z_owned_session_t).cast::<z_moved_session_t>());
+
+            let endpoint = format!("[\"tls/localhost:{port}\"]");
+            let (code, refused) = open_stating(&[
+                ("mode", "\"client\"".to_owned()),
+                ("connect/endpoints", endpoint.clone()),
+                ("transport/link/tls/root_ca_certificate", no_roots.clone()),
+            ]);
+            assert_eq!(code, Z_ENETWORK, "the client's one dial is refused");
+            assert!(!crate::session::z_internal_session_check(&refused));
+
+            let (code, mut unrooted) = open_stating(&[
+                ("mode", "\"peer\"".to_owned()),
+                ("scouting/multicast/enabled", "false".to_owned()),
+                ("connect/endpoints", endpoint),
+                ("transport/link/tls/root_ca_certificate", no_roots),
+            ]);
+            assert_eq!(code, Z_OK, "a peer whose roots file is not there opens");
+            z_session_drop((&mut unrooted as *mut z_owned_session_t).cast::<z_moved_session_t>());
+            z_session_drop((&mut peer as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+    }
+
+    /// Read at the link, a `tls/` listener whose key file is not there refuses the open before
+    /// anything is bound, in zenoh-c's words for a listener its link would not add and with its
+    /// code for a port not opened; the same listener of the whole material opens (the CONTROL).
+    /// Turned red by the key file read at the open, which refuses it as unreadable material
+    /// (`OpenRefusal::TlsMaterial`, `Z_EINVAL`).
+    #[cfg(feature = "transport_tls")]
+    #[test]
+    fn a_tls_listener_whose_key_file_is_not_there_refuses_the_open_as_a_port() {
+        use crate::abi::z_moved_session_t;
+
+        let (cert, key) = wz_runtime_tokio_test_support::localhost_cert_key_pem();
+        let (cert, key) = (file_of(&cert), file_of(&key));
+        let port = wz_runtime_tokio_test_support::free_port();
+        // SAFETY: the handle is a local of the test's, dropped by move.
+        unsafe {
+            let (code, mut whole) = tls_listener(port, &cert, &key);
+            assert_eq!(
+                code, Z_OK,
+                "CONTROL: the listener of the whole material opens"
+            );
+            z_session_drop((&mut whole as *mut z_owned_session_t).cast::<z_moved_session_t>());
+        }
+        let gone = tempfile::tempdir().expect("a temp dir");
+        let no_key = format!(
+            "{:?}",
+            gone.path()
+                .join("no-such-key.pem")
+                .to_str()
+                .expect("a UTF-8 path")
+        );
+        let listen = format!("[\"tls/127.0.0.1:{port}\"]");
+        let cert_path = path_value(&cert);
+        let refused = open_config(
+            stating(&[
+                ("mode", "\"peer\""),
+                ("listen/endpoints", listen.as_str()),
+                ("transport/link/tls/listen_certificate", cert_path.as_str()),
+                ("transport/link/tls/listen_private_key", no_key.as_str()),
+            ]),
+            NO_SHM_CLIENTS,
+        )
+        .err();
+        let Some(NotOpened::SecureListener(why)) = &refused else {
+            panic!("{refused:?}");
+        };
+        let said = why.to_string();
+        assert!(
+            said.starts_with(&format!(
+                "Cannot create a new TLS listener on 127.0.0.1:{port}. Invalid TLS private key file: "
+            )),
+            "{said}"
+        );
+        assert_eq!(refused.map(|refused| refused.code()), Some(Z_ENETWORK));
     }
 
     /// A build without `transport_tls` and `transport_quic` has no reader of the

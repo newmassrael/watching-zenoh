@@ -1,0 +1,23 @@
+summary = '''
+On the cooperative engine, z_open reads the certificate files of the tls/ and quic/ links where
+each link is made, as zenoh-c does. A dial whose files cannot be read is refused alone: a peer
+opens, and a client whose only endpoint is that dial answers Z_ENETWORK. A listener whose files
+cannot be read refuses the open with Z_ENETWORK. Before, any unreadable file the configuration
+named refused the open with Z_EINVAL, whichever link would have used it. Material that is read
+and makes no channel still refuses the open with Z_EINVAL.
+'''
+change = "meaning"
+family = "capi-c"
+reason = '''
+Preset parity with zenoh-c, whose z_open is zenoh's open (src/session.rs:100 @
+"match zenoh::open(config).wait() {") and answers Z_ENETWORK for any failure (src/session.rs:108).
+zenoh reads a dial's files as it dials (io/zenoh-links/zenoh-link-tls/src/unicast.rs:354 @
+"let client_config = TlsClientConfig::new(&epconf)") and a listener's as it is added
+(unicast.rs:424 @ "let tls_server_config = TlsServerConfig::new(&epconf)"), reading each file
+there (utils.rs:521 @ "return Ok(tokio::fs::read(value)"). A dial's failure fails the open only
+where its connect exit_on_failure holds, the client's default
+(zenoh/src/net/runtime/orchestrator.rs:468 @ "if retry_config.exit_on_failure {",
+commons/zenoh-config/src/defaults.rs:43); a listener's fails it under listen exit_on_failure,
+true by default (orchestrator.rs:561, defaults.rs:57). No signature, value or layout changes.
+'''
+approved_by = "owner 2026-12-07"

@@ -8096,9 +8096,9 @@ is declared. A build without the outbound-key-canon capability has only off.
 id = "tls-material-at-link"
 kind = "bool"
 kconfig = "WZ_POLICY_TLS_MATERIAL_AT_LINK"
-# Off is the behaviour the zenoh-c and zenoh-pico ABIs were made with, which no original has: each
-# reads a link's certificate files as it makes the link. Turning it on for those ABIs changes what
-# their open answers, which waits on the owner's approval; the zenoh preset turns it on below.
+# Off is the behaviour the zenoh-pico ABI was made with, which no original has: each reads a link's
+# certificate files as it makes the link. Turning it on for that ABI changes what its open answers,
+# which waits on the owner's approval; the zenoh and zenoh-c presets turn it on below.
 default = "off"
 upstream = "zenoh reads a TLS link's files as it makes the link: a listener's as it is added, failing the open where the listener must be added (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @ `let tls_server_config = TlsServerConfig::new(&epconf)`), a dial's as it dials, failing that dial alone (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @ `let client_config = TlsClientConfig::new(&epconf)`)."
 scope = "session"
@@ -8121,6 +8121,8 @@ read and holds what no channel can be made of fails the open either way.
 # zenoh reads a TLS link's files as it makes the link
 # (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `.map_err(|e| zerror!("Invalid TLS private key file: {}", e))?)`).
 zenoh = "on"
+# zenoh-c's open is zenoh's (zenoh-c `src/session.rs` @ `match zenoh::open(config).wait() {`).
+zenoh-c = "on"
 
 [[policy]]
 id = "tls-empty-roots-refused"

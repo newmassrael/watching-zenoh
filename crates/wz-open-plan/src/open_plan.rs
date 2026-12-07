@@ -3168,8 +3168,9 @@ mod tests {
 
     /// Where a session reads its certificate files is its policy's: a session of an original whose
     /// snapshot holds `tls-material-at-link` on opens past a file it cannot read and keeps it
-    /// unread, one whose snapshot holds off is refused. The zenoh preset holds on and the zenoh-c
-    /// ABI off where the build states neither and its domain holds the value. Turned red by
+    /// unread, one whose snapshot holds off is refused. The zenoh and zenoh-c presets hold on and
+    /// the zenoh-pico ABI off where the build states neither and its domain holds the value. Turned
+    /// red by
     /// `resolve_under` reading the files at the open whatever the snapshot holds, or by an
     /// original's own value moving.
     #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
@@ -3181,12 +3182,13 @@ mod tests {
         let missing = std::path::Path::new("/nonexistent/wz-tls-ca.pem");
         let document = tls_document("root_ca_certificate", missing);
         if !TlsMaterialAtLink::STATED {
-            assert!(!SessionPolicy::of_original(Original::ZenohC).tls_material_at_link());
+            assert!(!SessionPolicy::of_original(Original::ZenohPico).tls_material_at_link());
             if TlsMaterialAtLink::DOMAIN.contains(TlsMaterialAtLink::On) {
                 assert!(SessionPolicy::of_original(Original::Zenoh).tls_material_at_link());
+                assert!(SessionPolicy::of_original(Original::ZenohC).tls_material_at_link());
             }
         }
-        for original in [Original::ZenohC, Original::Zenoh] {
+        for original in [Original::ZenohPico, Original::ZenohC, Original::Zenoh] {
             let at_link = SessionPolicy::of_original(original).tls_material_at_link();
             let opened = OpenPlan::resolve::<Everything>(
                 WhatAmI::Client,
