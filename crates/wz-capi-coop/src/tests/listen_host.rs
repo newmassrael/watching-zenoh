@@ -2331,8 +2331,16 @@ struct Flood {
     /// The Pushes a record's dispatch handed to their subscribers, each under a take through
     /// `CoopEngine::live` of its own (`Takes::pushes_handed`).
     pushes: usize,
+    /// The Pushes the read handed, under a take of the session's lock or apart from it
+    /// (`Takes::record_hands`).
+    handed: usize,
+    /// The faces turned whole (`Takes::face_turns`).
+    face_turns: usize,
     /// The takes through `CoopEngine::live` by the file and line of the call (`Takes::live_sites`).
     live: Vec<((&'static str, u32), usize)>,
+    /// The sites the session's lock was taken from, the most taken first
+    /// (`CoopEngine::lock_sites`).
+    lock: Vec<(&'static str, u32, usize)>,
     /// The takes of the first four sites above from the listener's open to the first put.
     #[cfg(wz_owners)]
     opened: [usize; 4],
