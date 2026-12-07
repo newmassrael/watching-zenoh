@@ -11,12 +11,12 @@
 //! (`ZEXT_ERR_UNSUPPORTED`). The judge is [`wz_app_frame::e2e_receiver`]; ownership and threads
 //! are as `crate::e2e` describes.
 
-use alloc::format;
 use core::ffi::{c_char, c_void};
 
 use wz_app_frame::e2e_frame::Values;
 use wz_app_frame::e2e_profile::Profile;
 use wz_app_frame::e2e_receiver::{Keying, Receiver, Status, Unslotted, Verdict};
+use wz_session_core::sentence;
 
 use crate::abi::z_owned_string_t;
 use crate::e2e::{
@@ -460,14 +460,14 @@ pub unsafe extern "C" fn zext_e2e_receiver_new(
         let profile = match Profile::parse(profile) {
             Ok(p) => p,
             Err(e) => {
-                write_refusal(refusal, &format!("profile: {e}"));
+                write_refusal(refusal, &sentence!["profile: ", e]);
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
         };
         let expected = match expected.map(Values::parse).transpose() {
             Ok(v) => v.unwrap_or_default(),
             Err(e) => {
-                write_refusal(refusal, &format!("expected: {e}"));
+                write_refusal(refusal, &sentence!["expected: ", e]);
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
         };
@@ -478,7 +478,7 @@ pub unsafe extern "C" fn zext_e2e_receiver_new(
                 Z_OK
             }
             Err(why) => {
-                write_refusal(refusal, &format!("{why}"));
+                write_refusal(refusal, &sentence![why]);
                 Z_ERR_CONFIG_INVALID_VALUE
             }
         }

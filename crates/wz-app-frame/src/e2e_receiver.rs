@@ -55,6 +55,9 @@
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
+use wz_session_core::put_pieces;
+use wz_session_core::text_out::{show, PieceOut, Pieces};
+
 use crate::e2e_frame::{logical_value, open_view, part_value, BuildError, OpenedView, Values};
 use crate::e2e_judge::{CounterReason, CounterWidthError, Judge, JudgeConfig, Judgment};
 use crate::e2e_profile::{CounterErrors, ExpectedField, Profile};
@@ -191,27 +194,38 @@ pub enum NewError {
     BadBoundList,
 }
 
-impl core::fmt::Display for NewError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Pieces for NewError {
+    fn put_to(&self, out: &mut dyn PieceOut) {
         match self {
-            Self::Expected(e) => write!(f, "expected: {e}"),
-            Self::NoStreams => f.write_str("a receiver keeps at least one stream"),
-            Self::MaxGap { given, limit } => write!(
-                f,
-                "max_gap is 1 to {limit} under this profile, this one is {given}"
+            Self::Expected(e) => put_pieces!(out, "expected: ", e),
+            Self::NoStreams => out.put("a receiver keeps at least one stream"),
+            Self::MaxGap { given, limit } => put_pieces!(
+                out,
+                "max_gap is 1 to ",
+                limit,
+                " under this profile, this one is ",
+                given
             ),
             Self::NoSenderInCell => {
-                f.write_str("keying by sender needs the profile's `cell` to name a `sender` part")
+                out.put("keying by sender needs the profile's `cell` to name a `sender` part")
             }
-            Self::TooManySlots { slots, limit } => write!(
-                f,
-                "{slots} sender slots asked for, and the build allows at most {limit}"
+            Self::TooManySlots { slots, limit } => put_pieces!(
+                out,
+                slots,
+                " sender slots asked for, and the build allows at most ",
+                limit
             ),
-            Self::BadBoundList => f.write_str(
+            Self::BadBoundList => out.put(
                 "the bound list must name at most one sender per slot, each once, each a value \
                  the cell's sender part holds",
             ),
         }
+    }
+}
+
+impl core::fmt::Display for NewError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        show(self, f)
     }
 }
 
@@ -230,15 +244,25 @@ pub enum ReceiveError {
     Counter(CounterWidthError),
 }
 
+impl Pieces for ReceiveError {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        match self {
+            Self::NoSuchStream { stream, streams } => put_pieces!(
+                out,
+                "stream ",
+                stream,
+                " is not one of the receiver's ",
+                streams,
+                " streams"
+            ),
+            Self::Counter(e) => put_pieces!(out, e),
+        }
+    }
+}
+
 impl core::fmt::Display for ReceiveError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::NoSuchStream { stream, streams } => write!(
-                f,
-                "stream {stream} is not one of the receiver's {streams} streams"
-            ),
-            Self::Counter(e) => write!(f, "{e}"),
-        }
+        show(self, f)
     }
 }
 

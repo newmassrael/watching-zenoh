@@ -6818,6 +6818,18 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         before
     }
 
+    /// Whether a send place of this session keeps a chain for `sender`
+    /// ([`Self::set_chain_sender`]): its sender's message is then the next written there, and
+    /// every other sender is refused room behind it until the sender comes back. Zero, the name of
+    /// no sender, is kept none.
+    #[cfg(feature = "alloc")]
+    pub fn keeps_chain_for(&self, sender: u64) -> bool {
+        if sender == 0 {
+            return false;
+        }
+        self.tx.conduits.keeps_chain_for(sender)
+    }
+
     /// The sender named for the caller's own sends ([`Self::set_chain_sender`]). Read only by
     /// the network dispatch, so compiled where it is.
     #[cfg(all(
