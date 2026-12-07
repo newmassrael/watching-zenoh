@@ -166,18 +166,16 @@ fn listening_on(ready: &str) -> String {
 /// for three samples of history, and prints exactly the three the cache kept.
 #[test]
 fn a_late_subscriber_is_given_the_cached_history() {
-    late_subscriber_case("history", &[], ["ad01", "ad02"], "client");
+    late_subscriber_case("history", &[], ["ad01", "ad02"]);
 }
 
 /// The same two documents on the cooperative engine (`--coop-engine`), where zenoh-ext declares
 /// the publisher and the subscriber: each says the lines the tokio run says, and the subscriber
-/// is handed the same three. The subscriber's session dials as a peer: a listening peer on that
-/// engine plays its roles once a router or a peer reaches it (`DriverSession::is_established`),
-/// and a client is neither.
+/// is handed the same three.
 #[cfg(feature = "engine-coop")]
 #[test]
 fn a_late_subscriber_on_the_cooperative_engine_is_given_the_cached_history() {
-    late_subscriber_case("history-coop", &["--coop-engine"], ["ad11", "ad12"], "peer");
+    late_subscriber_case("history-coop", &["--coop-engine"], ["ad11", "ad12"]);
 }
 
 /// `--sessions` and its file, and the engine word when `engine` names one.
@@ -188,8 +186,8 @@ fn document_args<'a>(doc: &'a str, engine: &[&'a str]) -> Vec<&'a str> {
 }
 
 /// The late subscriber's case, its two processes run with `engine` beside their document and
-/// with the zids `zids`, the subscriber's session dialling in `sink_mode`.
-fn late_subscriber_case(case: &str, engine: &[&str], zids: [&str; 2], sink_mode: &str) {
+/// with the zids `zids`.
+fn late_subscriber_case(case: &str, engine: &[&str], zids: [&str; 2]) {
     let dir = Dir::new(case);
     let [source_zid, sink_zid] = zids;
     let listener_doc = dir.write(
@@ -215,7 +213,7 @@ fn late_subscriber_case(case: &str, engine: &[&str], zids: [&str; 2], sink_mode:
         "client.json5",
         &format!(
             r#"{{ sessions: [
-                {{ name: "sink", mode: "{sink_mode}", transport: "unicast", zid: "{sink_zid}",
+                {{ name: "sink", mode: "client", transport: "unicast", zid: "{sink_zid}",
                   connect: {{ endpoints: ["{addr}"] }},
                   driver: [
                     {{ role: "advanced_subscribe", key: "demo/adv/tick", history: 3,

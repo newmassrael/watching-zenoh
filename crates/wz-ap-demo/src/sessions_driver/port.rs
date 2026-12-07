@@ -95,8 +95,9 @@ pub(crate) struct AdvancedHeld {
 
 /// What a role written for both engines asks of its session.
 pub(crate) trait DriverSession: Clone + 'static {
-    /// Whether the session has a peer to play to: the tokio session is Established, the zenoh
-    /// session reaches a router or a peer.
+    /// Whether the session has a node to play to: the tokio session is Established once its
+    /// handshake is done, whatever the node it reached, and the zenoh session once it holds a
+    /// transport to some node, a client that dialled a listening peer as much as a router.
     fn is_established(&self) -> bool;
 
     /// One reliable put or delete on `key`.
@@ -605,8 +606,9 @@ fn coop_seen_kind(kind: wz::zenoh_family::zenoh::sample::SampleKind) -> SeenKind
 impl DriverSession for CoopSession {
     fn is_established(&self) -> bool {
         use wz::zenoh_family::zenoh::Wait;
-        self.info().routers_zid().wait().next().is_some()
-            || self.info().peers_zid().wait().next().is_some()
+        // The routers and the peers alone leave a client out, so a listening peer that only
+        // clients reach would never play its roles.
+        self.info().transports().wait().next().is_some()
     }
 
     fn emit(&self, key: &str, kind: SampleKind, payload: &[u8]) -> Result<(), String> {

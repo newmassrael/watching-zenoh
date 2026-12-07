@@ -138,13 +138,14 @@ fn listening_on(locators: &[String], endpoint: &str) -> String {
     }
 }
 
-/// The nodes `session` reaches, routers and peers, by their printed id.
+/// The nodes `session` holds a transport to, whatever each is, by their printed id: a client
+/// that dialled a listening peer is one, as each link the tokio run accepts is.
 fn nodes(session: &Session) -> BTreeSet<String> {
-    let info = session.info();
-    info.routers_zid()
+    session
+        .info()
+        .transports()
         .wait()
-        .chain(info.peers_zid().wait())
-        .map(|zid| zid.to_string())
+        .map(|transport| transport.zid().to_string())
         .collect()
 }
 
@@ -419,6 +420,56 @@ mod tests {
             "tcp/192.0.2.7:41234"
         );
         assert_eq!(listening_on(&[], "tcp/0.0.0.0:7447"), "tcp/0.0.0.0:7447");
+    }
+
+    /// A listening peer that a client alone reached is Established and says the client among the
+    /// nodes it accepted, as the tokio engine's session is Established once its handshake is
+    /// done whatever the node; a session alone is neither, and one whose client closed is not
+    /// Established again. Turned red by either read off the routers and the peers alone, which
+    /// leave a client out.
+    #[test]
+    fn a_listening_peer_reached_by_a_client_alone_is_established() {
+        use crate::sessions_driver::port::DriverSession;
+        use std::time::Instant;
+        fn within(what: &str, holds: impl Fn() -> bool) {
+            // Past a lease, so a face let go by its lease rather than by the close still counts.
+            let until = Instant::now() + Duration::from_secs(20);
+            while !holds() {
+                assert!(Instant::now() < until, "{what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let open = |config: Config| zenoh::open(config).wait().expect("opens");
+        let listens = Link::Listens {
+            endpoint: "tcp/127.0.0.1:0",
+            max_sessions: 1,
+        };
+        let listener = open(config_of(listens, Mode::Peer, "e5a1", None).expect("configures"));
+        assert!(!listener.is_established(), "a session alone has no node");
+        assert!(nodes(&listener).is_empty());
+        let endpoints: Vec<String> = listener
+            .info()
+            .locators()
+            .wait()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert!(!endpoints.is_empty(), "the listener names the port it got");
+        let client = open(
+            config_of(Link::Dials(&endpoints), Mode::Client, "e5a2", None).expect("configures"),
+        );
+        within(
+            "the listener reached by a client alone is Established",
+            || listener.is_established(),
+        );
+        assert_eq!(nodes(&listener), BTreeSet::from(["e5a2".to_owned()]));
+        assert!(client.is_established(), "the client reached the listener");
+        client.close().wait().expect("closes");
+        within(
+            "the listener whose client closed is not Established",
+            || !listener.is_established(),
+        );
+        listener.close().wait().expect("closes");
     }
 
     /// A group is no link this run holds. Turned red by a group session reaching the open.
