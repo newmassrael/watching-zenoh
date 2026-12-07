@@ -10426,11 +10426,7 @@ mod linkstate_list_send {
 
 /// A session's own senders pacing their link's window (`SessionLinkActions::pace_link_window`), on a
 /// clock the test moves.
-#[cfg(all(
-    feature = "transport-batching",
-    feature = "session-unicast",
-    target_has_atomic = "ptr"
-))]
+#[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
 mod paced_window {
     use super::*;
 

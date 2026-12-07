@@ -10293,12 +10293,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// of a conversation (`Self::pace_link_window`). Nothing in a build with no such window.
     #[inline]
     fn paced_heard(&self) {
-        #[cfg(all(
-            feature = "transport-batching",
-            feature = "session-unicast",
-            feature = "alloc",
-            target_has_atomic = "ptr"
-        ))]
+        #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
         self.tx.conduits.paced_heard();
     }
 
@@ -11926,28 +11921,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// received something since, or the batching time limit has passed since. Otherwise it
     /// leaves it there and, where nothing was owed before, calls `wake`, for the thread it wakes to
     /// write it by [`Self::flush_paced`] within the batching time limit. A lone message and the
-    /// turn of a conversation so leave at once, and a burst or a one-way stream in few frames, as upstream's pipeline batches what its producers stage
-    /// while its writer is busy (`io/zenoh-transport/src/common/pipeline.rs` @
+    /// turn of a conversation so leave at once, and a burst or a one-way stream in few frames, as
+    /// upstream's pipeline batches what its producers stage while its writer is busy (`io/zenoh-transport/src/common/pipeline.rs` @
     /// `if let Ok(mut g) = self.current.try_lock() {`).
     ///
     /// The first wake given is kept for the session's life, as a sender reads it under no lock.
     /// [`Self::end_paced_window`] closes the window.
-    #[cfg(all(
-        feature = "transport-batching",
-        feature = "alloc",
-        target_has_atomic = "ptr"
-    ))]
+    #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
     pub fn pace_link_window(&self, wake: alloc::sync::Arc<dyn Fn() + Send + Sync>) {
         self.tx.conduits.pace(wake);
     }
 
     /// Close the window [`Self::pace_link_window`] opened and write what it holds: each message
     /// is written as it is sent from then on. Nothing where the window is not paced.
-    #[cfg(all(
-        feature = "transport-batching",
-        feature = "alloc",
-        target_has_atomic = "ptr"
-    ))]
+    #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
     pub fn end_paced_window(&self) {
         if self.tx.conduits.paced() {
             self.tx.conduits.end_pace(|| self.flush_open_batch());
@@ -11957,11 +11944,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Write what the senders of the paced window ([`Self::pace_link_window`]) left in it: the
     /// turn of the thread its wake woke. Whether anything was owed. A conduit a sender holds now
     /// is left as it is and owed again, which wakes the thread once more.
-    #[cfg(all(
-        feature = "transport-batching",
-        feature = "alloc",
-        target_has_atomic = "ptr"
-    ))]
+    #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
     pub fn flush_paced(&self) -> bool {
         if !self.tx.conduits.paced_owed() {
             return false;
@@ -11994,12 +11977,12 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         )
     ))]
     fn tell_staged(&self, held: bool) {
-        #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
+        #[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
         if self.tx.conduits.paced() {
             self.pace_staged(held);
             return;
         }
-        #[cfg(not(all(feature = "alloc", target_has_atomic = "ptr")))]
+        #[cfg(not(all(feature = "paced-window", target_has_atomic = "ptr")))]
         let _ = held;
         if let Some(link) = self.link.tx.hold() {
             link.tx_staged();
@@ -12012,8 +11995,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// thread the window's wake wakes. A conduit another sender holds is that
     /// sender's to come back to, so what it leaves is owed.
     #[cfg(all(
-        feature = "transport-batching",
-        feature = "alloc",
+        feature = "paced-window",
         target_has_atomic = "ptr",
         any(
             feature = "codec-push",

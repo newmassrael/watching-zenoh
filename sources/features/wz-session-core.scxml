@@ -108,6 +108,7 @@
   <sce:feature name="multicast-ingress-gate" requires="alloc session-multicast"/>
   <sce:feature name="multicast-locator-keys"/>
   <sce:feature name="outbound-key-canon"/>
+  <sce:feature name="paced-window" requires="alloc session-unicast transport-batching"/>
   <sce:feature name="peer-row-pools" requires="storage-profile"/>
   <sce:feature name="policy-selection"/>
   <sce:feature name="pool-monitor"/>

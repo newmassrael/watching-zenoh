@@ -8096,7 +8096,7 @@ mod tests {
     #[cfg(all(
         feature = "switchboard",
         feature = "held-sessions",
-        feature = "transport-batching",
+        feature = "paced-window",
         target_has_atomic = "ptr",
         not(feature = "session-slot")
     ))]
