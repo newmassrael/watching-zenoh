@@ -838,7 +838,9 @@ impl<T: Clone, S: Clone + Eq + Hash, L: RwLockFamily> RouteCache<T, S, L> {
 #[cfg(any(test, feature = "route-instruments"))]
 pub const TEST_KEYS: RemoteKeyHasher = RemoteKeyHasher::new(0x7e57_0001, 0x7e57_0002);
 
-#[cfg(test)]
+// Over the host's locks (`host_router`), which a build without `std` has none of; that build's
+// memo is the same code over the engine's family, and only compiles here.
+#[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
     use crate::host_router::HostRouter;
