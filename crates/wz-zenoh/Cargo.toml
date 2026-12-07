@@ -181,6 +181,13 @@ atomic-publish = ["wz-capi-coop?/atomic-tx"]
 # by default for the reason `link-restriction` is; `wz::ext::policies` turns it on. Either engine
 # opens under the layer, and a build with no engine refuses it (`build.rs`).
 open-policies = []
+# A wz-only door, not upstream's: `for_driver` on the open's builder, which resolves to the
+# session and the `SessionDriver` a task of the program's turns it by, in place of the tasks the
+# library's open starts (form C, docs/design/tokio-engine-exit.md 2.3). It is off by default for
+# the reason `link-restriction` is. The door is the cooperative engine's, so the feature names that
+# engine; a build that names the tokio engine too runs that one (`build.rs`) and refuses the open
+# by name.
+program-driver = ["engine-coop"]
 # The key ids every node of a deployment shares, stated in the configuration's `zext/key-ids` member:
 # the dictionary and the key-wire form of one endpoint apart from the session's, which the open
 # hands its session. No item of the surface; off by default because a stock peer cannot read a key

@@ -742,6 +742,35 @@ driver = "python3 scripts/lib/tokio_exit_ratchet.py --merge %O %A %B"
 paths  = ["scripts/lib/nondefault_test_legs.toml", "scripts/lib/feature_surface_rows.toml"]
 driver = "python3 scripts/lib/row_table.py --merge %O %A %B %P"
 
+# THE ROW TABLES OF THE LOGIC CENSUS AND OF THE TOKIO EXIT'S NOTE ARE MERGED BY THEIR ROWS. Lanes
+# that each add a row to a slice of docs/zenoh-logic-as-sce-kinds or to a table of
+# docs/design/tokio-engine-exit.md met at the end of the table as a text conflict, and took one
+# number for two rows. scripts/lib/doc_rows.py --merge makes git's text merge and merges each
+# conflict of table rows alone by the rows' first cells; a conflict that holds prose, a row both
+# sides changed or added differently, or a table's rule stays, which returns the item as a
+# conflict. A row added now takes a name, so two items' rows never share an id; --check judges the
+# ids on the merged tree. .gitattributes names the same driver as `wz-doc-rows` for a session's own
+# clone.
+[land.merge.doc-rows]
+paths  = [
+    "docs/design/tokio-engine-exit.md",
+    "docs/zenoh-logic-as-sce-kinds/S1.md",
+    "docs/zenoh-logic-as-sce-kinds/S2.md",
+    "docs/zenoh-logic-as-sce-kinds/S3.md",
+    "docs/zenoh-logic-as-sce-kinds/S4.md",
+    "docs/zenoh-logic-as-sce-kinds/S5.md",
+    "docs/zenoh-logic-as-sce-kinds/S6.md",
+    "docs/zenoh-logic-as-sce-kinds/S7.md",
+    "docs/zenoh-logic-as-sce-kinds/S8.md",
+    "docs/zenoh-logic-as-sce-kinds/S9.md",
+    "docs/zenoh-logic-as-sce-kinds/S10.md",
+    "docs/zenoh-logic-as-sce-kinds/S11.md",
+    "docs/zenoh-logic-as-sce-kinds/S12.md",
+    "docs/zenoh-logic-as-sce-kinds/crates.md",
+    "docs/zenoh-logic-as-sce-kinds/files.md",
+]
+driver = "python3 scripts/lib/doc_rows.py --merge %O %A %B %P"
+
 # THE DERIVED FILES ARE DERIVED AGAIN (scripts/lib/derived_merge.py). Every Cargo.lock and every file
 # scripts/lib/wz_config.py generates is a function of other files, and two items that each add a
 # dependency or a capability meet in it as a text conflict though their inputs merge. --merge merges

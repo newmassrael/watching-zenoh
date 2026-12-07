@@ -738,6 +738,11 @@ pub mod session {
         info::SessionInfo,
         session::{open, Session, SessionClosedError, Undeclarable},
     };
+    // A wz-only door, so it is outside the surface the build holds to upstream's unless the
+    // feature is asked for: the open for a driver of the program's, the driver's end of the
+    // session, and what a driver the program writes itself names a turn and its wait by.
+    #[cfg(feature = "program-driver")]
+    pub use crate::api::{builders::session::DrivenOpenBuilder, session::SessionDriver};
     #[zenoh_macros::unstable]
     pub use crate::api::{
         builders::{
@@ -752,6 +757,8 @@ pub mod session {
         },
         info::{Link, LinkEvent, Transport, TransportEvent},
     };
+    #[cfg(feature = "program-driver")]
+    pub use wz_capi_port::{DriveHandle, DrivenRun, DrivenSession, DrivenTurn};
 }
 
 /// # Callback handler trait.

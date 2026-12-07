@@ -198,7 +198,7 @@ mod links;
 /// The longest the read waits for a link to have something to read before it steps the session,
 /// in milliseconds: it returns as soon as something is there, so the bound paces only the steps of
 /// a session with nothing to read, as the zenoh-c ABI's session over this engine does.
-const READ_WAIT_MS: u32 = 100;
+pub(super) const READ_WAIT_MS: u32 = 100;
 
 /// The keep-alives' turns of a session on a POSIX host: a task of the transmit runtime, ended
 /// when the session closes or this is dropped, so the task lets go of the engine it holds then
@@ -283,6 +283,50 @@ const SESSION_REACH: SessionReach = SessionReach {
     },
 };
 
+/// The session's engine as a driver of the program's turns it (`program-driver`), and the run the
+/// open armed for that driver: it keeps the engine's memory standing while the program holds it,
+/// and nothing else of the session, and ends the run when it goes, so a close that waits for the
+/// run returns.
+#[cfg(feature = "program-driver")]
+pub(super) struct Driver {
+    engine: wz_capi_coop::EngineHold<CoopEngine<links::Links, host::Clock>>,
+    run: wz_capi_port::DrivenRun,
+}
+
+#[cfg(feature = "program-driver")]
+impl Driver {
+    pub(super) fn run(&self) -> wz_capi_port::DrivenRun {
+        self.run
+    }
+
+    /// A turn of the session: what it reads is handed to each callback in place, on this
+    /// thread, whatever runtime the thread drives (`InDriverTurn`).
+    pub(super) fn turn(
+        &self,
+        run: wz_capi_port::DrivenRun,
+        most_ms: u32,
+        waits: &mut Vec<wz_capi_port::DriveHandle>,
+    ) -> wz_capi_port::DrivenTurn {
+        let _turn = crate::api::handlers::InDriverTurn::enter();
+        wz_capi_port::DrivenSession::turn(&self.engine, run, most_ms, waits)
+    }
+
+    pub(super) fn lease_turn(&self) -> Option<u64> {
+        wz_capi_port::DrivenSession::lease_turn(&self.engine)
+    }
+
+    pub(super) fn end(&self, run: wz_capi_port::DrivenRun) {
+        wz_capi_port::DrivenSession::end(&self.engine, run);
+    }
+}
+
+#[cfg(feature = "program-driver")]
+impl Drop for Driver {
+    fn drop(&mut self) {
+        wz_capi_port::DrivenSession::end(&self.engine, self.run);
+    }
+}
+
 /// What holds this engine, as a host of zenoh-ext's entities keeps it (`advanced_host`).
 #[cfg(feature = "advanced-host")]
 pub(super) type Hold = EngineHold<CoopEngine<links::Links, host::Clock>>;
@@ -294,8 +338,10 @@ pub(super) struct CoopSession {
     /// thread, which holds the engine, ends before the keep-alives stop and the drive closes the
     /// session.
     _scouted: Scouted,
-    /// Dropped before the drive: the keep-alives stop before the drive closes the session.
-    lease: LeaseTurns,
+    /// Dropped before the drive: the keep-alives stop before the drive closes the session. `None`
+    /// for a session opened for a driver of the program's, whose driver makes the keep-alives'
+    /// turns.
+    lease: Option<LeaseTurns>,
     drive: CoopDrive<links::Links, host::Clock>,
     /// The policies the session runs under, as its open resolved them and the engine holds them.
     policy: SessionPolicy,
@@ -323,6 +369,7 @@ impl CoopSession {
         #[cfg(feature = "shared-memory")] shm_clients: Option<
             std::sync::Arc<zenoh_shm::api::client_storage::ShmClientStorage>,
         >,
+        #[cfg(feature = "program-driver")] turned_by: super::TurnedBy,
     ) -> ZResult<(Self, ZenohId)> {
         let expanded = config.0.clone().expanded();
         let mode = expanded.mode();
@@ -442,7 +489,15 @@ impl CoopSession {
         {
             return Err(zerror!("the session closed before it took its aggregates").into());
         }
-        let lease = start_turns(&drive)?;
+        // A session the program's driver turns is armed for it as it is handed over
+        // (`Self::hand_to_driver`): no task of the library's reads it.
+        #[cfg(feature = "program-driver")]
+        let lease = match turned_by {
+            super::TurnedBy::Library => Some(start_turns(&drive)?),
+            super::TurnedBy::Driver => None,
+        };
+        #[cfg(not(feature = "program-driver"))]
+        let lease = Some(start_turns(&drive)?);
         let scouted = wz_capi_coop::scout::scouted::start::<host::Multicast, _, _, _, _>(
             host::clock(),
             scouting,
@@ -491,8 +546,26 @@ impl CoopSession {
     /// Stop the keep-alives and the read and close the links: the close returns once the read's
     /// driver, a task or the read task, has ended its run. Closing a closed session is no error.
     pub(super) fn close(&self) {
-        self.lease.stop();
+        if let Some(lease) = &self.lease {
+            lease.stop();
+        }
         self.drive.close();
+    }
+
+    /// Hand the session to the driver its open was for: its read armed for that driver, as
+    /// `start_turns` arms it for the library's tasks. From here nothing of the library reads the
+    /// session.
+    #[cfg(feature = "program-driver")]
+    pub(super) fn hand_to_driver(&self) -> ZResult<Driver> {
+        let run = self
+            .drive
+            .engine_ref()
+            .arm_driven_reader()
+            .map_err(|refused| zerror!("the session was not armed for its driver: {refused:?}"))?;
+        Ok(Driver {
+            engine: self.drive.engine_hold().clone(),
+            run,
+        })
     }
 
     pub(super) fn policy(&self) -> &SessionPolicy {
@@ -4247,5 +4320,224 @@ mod tests {
             None,
             "CONTROL: a peer whose role does not stamp"
         );
+    }
+
+    /// Sessions opened for a driver of the program's (`program-driver`), each turned by
+    /// `SessionDriver::drive` on the single-threaded runtime of a thread the test makes: a
+    /// program that wants no thread beside its own.
+    #[cfg(all(feature = "program-driver", unix))]
+    mod driven {
+        use std::sync::mpsc;
+
+        use super::*;
+
+        /// The name of the thread whose runtime runs a driver.
+        const DRIVER_THREAD: &str = "the-programs-runtime";
+
+        /// Run `driver` on the single-threaded runtime of a thread of its own: the receiver is
+        /// told once the drive returned.
+        fn drive_on_a_thread(driver: crate::session::SessionDriver) -> mpsc::Receiver<()> {
+            let (ended, end) = mpsc::channel();
+            std::thread::Builder::new()
+                .name(DRIVER_THREAD.to_owned())
+                .spawn(move || {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .expect("a runtime");
+                    runtime.block_on(driver.drive());
+                    let _ = ended.send(());
+                })
+                .expect("a thread");
+            end
+        }
+
+        /// Close `session` and wait for its drive to end because the session did.
+        fn close_and_end(session: &crate::Session, ended: &mpsc::Receiver<()>) {
+            session.close().wait().expect("closes");
+            assert_eq!(
+                ended.recv_timeout(Duration::from_secs(5)),
+                Ok(()),
+                "the drive of a closed session ended"
+            );
+        }
+
+        /// A peer that dials `connect`, looks for nobody and states a lease of one second.
+        fn of_a_short_lease(connect: &str) -> Config {
+            Config::from_json5(&format!(
+                r#"{{ mode: "peer",
+                      connect: {{ endpoints: [{connect}] }},
+                      scouting: {{ multicast: {{ enabled: false }} }},
+                      transport: {{ link: {{ tx: {{ lease: 1000 }} }} }} }}"#
+            ))
+            .expect("a configuration zenoh reads")
+        }
+
+        /// What a peer puts to a session opened for a driver is heard by no callback while no
+        /// turn is made, and once the driver runs it is heard on the driver's thread; closing the
+        /// session ends the drive. Turned red by an open for a driver that leaves a task of the
+        /// library reading the session (the put is heard before the driver runs), by a turn whose
+        /// delivery is queued to the receive runtime (heard on another thread), or by a close that
+        /// does not end the run.
+        #[test]
+        fn a_session_opened_for_a_driver_is_read_by_its_driver_alone() {
+            let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+            let other = crate::open(peer(&endpoint, ""))
+                .wait()
+                .expect("the listening peer opens");
+            let (driven, driver) = crate::open(peer("", &endpoint))
+                .for_driver()
+                .wait()
+                .expect("the dialling peer opens for a driver");
+            let (told, heard) = mpsc::channel();
+            let told = std::sync::Mutex::new(told);
+            let subscriber = driven
+                .declare_subscriber("lab/driven/put")
+                .callback(move |_| {
+                    let on = std::thread::current().name().map(str::to_owned);
+                    let _ = told.lock().unwrap().send(on);
+                })
+                .wait()
+                .expect("declares");
+            let quiet = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < quiet {
+                other.put("lab/driven/put", "early").wait().expect("puts");
+                assert_eq!(
+                    heard.recv_timeout(Duration::from_millis(50)).ok(),
+                    None,
+                    "a put was heard before the driver made a turn"
+                );
+            }
+            let ended = drive_on_a_thread(driver);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut on = None;
+            while on.is_none() && Instant::now() < deadline {
+                other.put("lab/driven/put", "late").wait().expect("puts");
+                on = heard.recv_timeout(Duration::from_millis(100)).ok();
+            }
+            assert_eq!(
+                on,
+                Some(Some(DRIVER_THREAD.to_owned())),
+                "the thread the callback of a driven session ran on"
+            );
+            subscriber.undeclare().wait().expect("undeclares");
+            close_and_end(&driven, &ended);
+        }
+
+        /// D4 for a driven session: a wait for a get's replies inside a callback, which runs
+        /// inside the turn that alone could bring them, is refused by name in each of its three
+        /// forms, on a single-threaded runtime as well; the same get waited for on a thread that
+        /// is not the driver's is answered through the driver's turns. Turned red by a turn whose
+        /// delivery is queued to the receive runtime, where the wait is not refused and the
+        /// callback is on another thread, or by a driver that does not read the replies.
+        #[test]
+        fn a_blocking_wait_inside_a_callback_of_a_driven_session_is_refused_by_name() {
+            let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+            let other = crate::open(peer(&endpoint, ""))
+                .wait()
+                .expect("the listening peer opens");
+            let (driven, driver) = crate::open(peer("", &endpoint))
+                .for_driver()
+                .wait()
+                .expect("the dialling peer opens for a driver");
+            let ended = drive_on_a_thread(driver);
+            let _queryable = answering(&other, "lab/driven/ask", "answer");
+            assert_eq!(
+                answers_once(&driven, "lab/driven/ask", 1),
+                ["answer"],
+                "the get outside a callback"
+            );
+            let (told, heard) = mpsc::channel();
+            let told = std::sync::Mutex::new(told);
+            let asking = driven.clone();
+            let subscriber = driven
+                .declare_subscriber("lab/driven/d4")
+                .callback(move |_| {
+                    let ask = || asking.get("lab/driven/ask").wait().expect("asks");
+                    let received = ask().recv().err().map(|error| error.to_string());
+                    let replies = ask();
+                    let iterated = panicked(|| replies.iter().count());
+                    let owned = panicked(|| ask().into_iter().count());
+                    let on = std::thread::current().name().map(str::to_owned);
+                    let _ = told.lock().unwrap().send(([received, iterated, owned], on));
+                })
+                .wait()
+                .expect("declares");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut verdict = None;
+            while verdict.is_none() && Instant::now() < deadline {
+                other.put("lab/driven/d4", "go").wait().expect("puts");
+                verdict = heard.recv_timeout(Duration::from_millis(100)).ok();
+            }
+            let Some((refusals, on)) = verdict else {
+                panic!("the callback that waits returned no verdict before the deadline");
+            };
+            assert_eq!(on.as_deref(), Some(DRIVER_THREAD), "the callback's thread");
+            for (wait, refused) in ["a receive", "an iteration", "an owned iteration"]
+                .into_iter()
+                .zip(refusals)
+            {
+                let Some(refused) = refused else {
+                    panic!("{wait} inside the callback was not refused");
+                };
+                assert!(
+                    refused.contains("inside a callback of the cooperative engine"),
+                    "{wait}: {refused}"
+                );
+            }
+            subscriber.undeclare().wait().expect("undeclares");
+            close_and_end(&driven, &ended);
+        }
+
+        /// The keep-alives of a driven session are its driver's: of two sessions opened for a
+        /// driver under a lease of one second, the one whose driver runs is still a peer of the
+        /// node it dialled three leases later, and the one whose driver was let go without a turn
+        /// is not. CONTROL: both are peers as their opens return. Turned red by a driver that
+        /// leaves the keep-alives to a task the open did not start (the first is lost too), or
+        /// by an open for a driver that starts such a task (the second is kept).
+        #[test]
+        fn a_driven_session_keeps_its_lease_by_its_driver_and_one_nobody_turns_loses_it() {
+            let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+            let other = crate::open(peer(&endpoint, ""))
+                .wait()
+                .expect("the listening peer opens");
+            let seen = || -> Vec<String> {
+                other
+                    .info()
+                    .peers_zid()
+                    .wait()
+                    .map(|zid| zid.to_string())
+                    .collect()
+            };
+            let (turned, driver) = crate::open(of_a_short_lease(&endpoint))
+                .for_driver()
+                .wait()
+                .expect("the session to turn opens for a driver");
+            let ended = drive_on_a_thread(driver);
+            let (idle, never_run) = crate::open(of_a_short_lease(&endpoint))
+                .for_driver()
+                .wait()
+                .expect("the session nobody turns opens for a driver");
+            // Let go without a turn: the run ends, so the close below waits for nothing.
+            drop(never_run);
+            let (turned_id, idle_id) = (turned.zid().to_string(), idle.zid().to_string());
+            let at_first = seen();
+            assert!(
+                at_first.contains(&turned_id) && at_first.contains(&idle_id),
+                "CONTROL: both sessions are peers as their opens return: {at_first:?}"
+            );
+            std::thread::sleep(Duration::from_secs(3));
+            let later = seen();
+            assert!(
+                later.contains(&turned_id),
+                "the session its driver turns was lost: {later:?}"
+            );
+            assert!(
+                !later.contains(&idle_id),
+                "the session nobody turns was kept: {later:?}"
+            );
+            idle.close().wait().expect("closes");
+            close_and_end(&turned, &ended);
+        }
     }
 }
