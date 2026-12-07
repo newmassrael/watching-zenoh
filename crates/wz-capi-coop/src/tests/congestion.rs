@@ -1313,6 +1313,66 @@ mod stalled_link {
             });
         }
 
+        /// The puts [`a_retried_publish_offers_again_only_the_face_that_had_no_room`] makes, one
+        /// payload each.
+        static FILLS: [&[u8]; FILL_AT_MOST] = [b"fill-0", b"fill-1", b"fill-2", b"fill-3"];
+
+        /// A retried publish on two faces, the link of one taking nothing more, is carried out on
+        /// each face apart, as upstream's router sends each face its own push and judges a face's
+        /// congestion on that face's queue alone (`zenoh/src/net/routing/dispatcher/pubsub.rs` @
+        /// `if dst_face.primitives.send_push(msg, reliability) {`): the face with room takes the
+        /// put on the first pass and is offered it no more, and the full face is offered it again on
+        /// each further pass the retry states. The full link takes the first frame or owes it, so
+        /// the puts are made until one pauses ([`FILL_AT_MOST`]). Turned red by a face that took
+        /// the put ending the other face's retry (`RetryPasses::after_pass`), which pauses for
+        /// none, or by a further pass offered to the face that took it, which hears it twice.
+        #[test]
+        fn a_retried_publish_offers_again_only_the_face_that_had_no_room() {
+            use super::SECOND_AT;
+            each_seed(|seed| {
+                let sim = Sim::new(seed);
+                let _full = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
+                let free = sim.tcp_stand_in(SECOND_AT, 0xc8, CatchAll::Held);
+                let publisher = publisher(&sim, PublisherAdmissionRetry::On);
+                publisher
+                    .attach_face(&format!("tcp/{SECOND_AT}"))
+                    .expect("the second stand-in is dialled");
+                sim.steps_until(&publisher, 0, "both faces to be up", || {
+                    publisher.faces_up() == 2
+                });
+                sim.rest(&publisher);
+                sim.withhold_room(STAND_IN_AT);
+                let mut paused = Vec::new();
+                for payload in FILLS {
+                    let (answer, pauses) = put(&publisher, payload);
+                    assert!(answer.is_ok(), "a retried publish failed: {answer:?}");
+                    paused.push(pauses);
+                    if pauses > 0 {
+                        break;
+                    }
+                }
+                assert_eq!(
+                    paused.last(),
+                    Some(&usize::from(RETRY.attempts)),
+                    "the full face is offered the put on each further pass: {paused:?}"
+                );
+                sim.turn();
+                for payload in &FILLS[..paused.len()] {
+                    let heard = free.seen(|seen| {
+                        seen.samples
+                            .iter()
+                            .filter(|(_, heard)| heard.as_slice() == *payload)
+                            .count()
+                    });
+                    assert_eq!(heard, 1, "the face with room heard {payload:?} once");
+                }
+                assert!(
+                    !SessionDrive::is_closed(&*publisher),
+                    "a retried publish closed the session"
+                );
+            });
+        }
+
         /// A retried publish its link's egress rules limit to one message an hour is asked of
         /// them whether it leaves once: on a link that takes nothing more it pauses for each
         /// further pass, as one under no rule does, where a pass that asked the rule again would
