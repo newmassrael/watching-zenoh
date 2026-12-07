@@ -146,6 +146,11 @@
 "axis_reachable wz-runtime-coop group" = ""
 "axis_reachable wz-runtime-coop growing-chains" = ""
 "axis_reachable wz-runtime-coop held-sessions" = ""
+
+# `link-interfaces` joins with its OFF_AXIS row: its sites are behind
+# `all(link-interfaces, session-unicast)` in `pub mod group_transport`, a compound the second
+# clause reads off the site.
+"axis_reachable wz-runtime-coop link-interfaces" = ""
 "axis_reachable wz-runtime-coop link-loss-count" = ""
 
 # `link-settings` joins with its OFF_AXIS row: its module-level sites (`BothStacks`,
