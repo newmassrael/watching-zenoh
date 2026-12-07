@@ -47,6 +47,10 @@ use wz_runtime_tokio_test_support::free_port;
 /// The rounds the ping measures, after its warm-up's: the count the example programs are run with.
 const ROUNDS: u64 = 20;
 
+/// The rounds of a long run: the example ping makes thousands in its warm-up before the rounds
+/// it measures, each of them the meeting of its thread with the read tasks again.
+const LONG: u64 = 20_000;
+
 /// The bytes of the ping's payload (`DEFAULT_PKT_SIZE`).
 const PACKET: usize = 8;
 
@@ -191,9 +195,12 @@ unsafe extern "C" fn count(_sample: *const z_loaned_sample_t, context: *mut c_vo
 }
 
 /// The two programs' run, the pong a peer that listens and the ping a session of `ping_mode` that
-/// dials it and states `ping_limits`: every round of the ping is answered once, the pong hearing each ping once and
-/// answering it and the ping hearing each answer once, with no round sent again.
-fn every_round_is_answered_once(ping_mode: Option<&CStr>, ping_limits: Option<&CStr>) {
+/// dials it and states `ping_limits`: every one of `rounds` rounds of the ping is answered once,
+/// the pong hearing each ping once and answering it and the ping hearing each answer once. A put
+/// of the ping's that fails is put again, as the program puts it again; the pong's put is made
+/// once, as the program's is, so a ping it does not answer ends the rounds. No put of either is
+/// refused: the only other thread of each session is its read task, which sends nothing here.
+fn every_round_is_answered_once(ping_mode: Option<&CStr>, ping_limits: Option<&CStr>, rounds: u64) {
     // SAFETY: the calls a pico program makes, on handles this test owns; what the callbacks read
     // is leaked, so a callback that runs after a failed assertion reads live memory.
     unsafe {
@@ -239,23 +246,30 @@ fn every_round_is_answered_once(ping_mode: Option<&CStr>, ping_limits: Option<&C
             Z_OK
         );
 
-        for round in 1..=ROUNDS {
-            let mut current: z_owned_bytes_t = std::mem::zeroed();
-            assert_eq!(
-                z_bytes_clone(&mut current, z_bytes_loan(&payload)),
-                Z_OK,
-                "round {round}: the payload is cloned"
-            );
-            assert_eq!(
-                z_publisher_put(
+        let mut ping_refused = 0_u64;
+        for round in 1..=rounds {
+            let deadline = Instant::now() + ANSWER_WITHIN;
+            loop {
+                let mut current: z_owned_bytes_t = std::mem::zeroed();
+                assert_eq!(
+                    z_bytes_clone(&mut current, z_bytes_loan(&payload)),
+                    Z_OK,
+                    "round {round}: the payload is cloned"
+                );
+                let put = z_publisher_put(
                     z_publisher_loan(&ping),
                     z_bytes_move(&mut current),
                     std::ptr::null(),
-                ),
-                Z_OK,
-                "round {round}: the ping is put"
-            );
-            let deadline = Instant::now() + ANSWER_WITHIN;
+                );
+                if put == Z_OK {
+                    break;
+                }
+                ping_refused += 1;
+                assert!(
+                    Instant::now() < deadline,
+                    "round {round}: the ping's put keeps failing, last with {put}"
+                );
+            }
             // The program's wait: a spin on the count, with no call into the library.
             while heard.load(Ordering::SeqCst) != round && Instant::now() < deadline {
                 std::hint::spin_loop();
@@ -263,8 +277,9 @@ fn every_round_is_answered_once(ping_mode: Option<&CStr>, ping_limits: Option<&C
             assert_eq!(
                 heard.load(Ordering::SeqCst),
                 round,
-                "round {round}: the ping heard this many answers; the pong heard {} pings, \
-                 answered {} and was refused {}",
+                "round {round}: the ping heard this many answers after {ping_refused} of its \
+                 puts failed and were put again; the pong heard {} pings, answered {} and was \
+                 refused {}",
                 pong.heard.load(Ordering::SeqCst),
                 pong.answered.load(Ordering::SeqCst),
                 pong.refused.load(Ordering::SeqCst),
@@ -273,7 +288,7 @@ fn every_round_is_answered_once(ping_mode: Option<&CStr>, ping_limits: Option<&C
         // The ping hears the last answer while the pong's callback is still in the put that
         // sent it: the pong's count of that put is waited for.
         let deadline = Instant::now() + ANSWER_WITHIN;
-        while pong.answered.load(Ordering::SeqCst) + pong.refused.load(Ordering::SeqCst) != ROUNDS
+        while pong.answered.load(Ordering::SeqCst) + pong.refused.load(Ordering::SeqCst) != rounds
             && Instant::now() < deadline
         {
             std::hint::spin_loop();
@@ -283,9 +298,10 @@ fn every_round_is_answered_once(ping_mode: Option<&CStr>, ping_limits: Option<&C
                 pong.heard.load(Ordering::SeqCst),
                 pong.answered.load(Ordering::SeqCst),
                 pong.refused.load(Ordering::SeqCst),
+                ping_refused,
             ),
-            (ROUNDS, ROUNDS, 0),
-            "the pong heard each ping once and answered it"
+            (rounds, rounds, 0, 0),
+            "the pong heard each ping once and answered it, and no put of the ping's failed"
         );
 
         z_bytes_drop(z_bytes_move(&mut payload));
@@ -310,7 +326,7 @@ fn every_round_is_answered_once(ping_mode: Option<&CStr>, ping_limits: Option<&C
 #[test]
 fn every_round_of_a_peer_ping_is_answered_once() {
     let _program = crate::programs::admit();
-    every_round_is_answered_once(Some(c"peer"), None);
+    every_round_is_answered_once(Some(c"peer"), None, ROUNDS);
 }
 
 /// The ping in the mode the example program opens in when it is told an endpoint and no mode, a
@@ -318,7 +334,7 @@ fn every_round_of_a_peer_ping_is_answered_once() {
 #[test]
 fn every_round_of_a_client_ping_is_answered_once() {
     let _program = crate::programs::admit();
-    every_round_is_answered_once(None, None);
+    every_round_is_answered_once(None, None, ROUNDS);
 }
 
 /// The client ping with the pools of the library built at zenoh-pico's own bounds: turned red by
@@ -328,5 +344,23 @@ fn every_round_of_a_client_ping_is_answered_once() {
 #[test]
 fn every_round_of_a_client_ping_with_pools_of_two_is_answered_once() {
     let _program = crate::programs::admit();
-    every_round_is_answered_once(None, Some(POOLS_OF_TWO));
+    every_round_is_answered_once(None, Some(POOLS_OF_TWO), ROUNDS);
+}
+
+/// The client ping's long run, as the example's warm-up makes it: turned red by a round in
+/// thousands that stops (a pong whose put from its callback is refused or written nowhere, which
+/// the program does not put again; a put of the ping's answered as sent that does not go out; an
+/// answer read and not handed to the ping's callback), and by a put that fails where no other
+/// thread of its session sends.
+#[test]
+fn every_round_of_a_long_client_ping_is_answered_once() {
+    let _program = crate::programs::admit();
+    every_round_is_answered_once(None, None, LONG);
+}
+
+/// The long run with the pools of the library built at zenoh-pico's own bounds.
+#[test]
+fn every_round_of_a_long_client_ping_with_pools_of_two_is_answered_once() {
+    let _program = crate::programs::admit();
+    every_round_is_answered_once(None, Some(POOLS_OF_TWO), LONG);
 }
