@@ -5763,6 +5763,9 @@ mod listen_locators;
     feature = "threads"
 ))]
 mod listen_host;
+// A listening session read by a driver of the program's executor, turn by turn, on the wall clock.
+#[cfg(all(feature = "driven-reader", feature = "listen"))]
+mod driven_host;
 #[cfg(feature = "liveliness")]
 mod liveliness;
 #[cfg(feature = "local-subscriber")]
