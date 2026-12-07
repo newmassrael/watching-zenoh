@@ -756,7 +756,8 @@ S8 31 makes no decision to move (its reply QoS and an error's encoding are one
 statement each in session-core already); S8 61's delivery order is a derived
 order on its keys, and its parking time stamp now takes the session's NTP64
 layout instead of a copy of it; S11 15's admission is the algorithm
-`last_value_admission` and S11 35's the algorithm `held_sample_cell`. U4, U16,
+`instance_value_admission`, which S11 29's rings ask too, and S11 35's the
+algorithm `held_sample_cell`. U4, U16,
 U3's rest and the walk in key order are requests to SCE: ADR 0205, ADR 0206, a
 revision of ADR 0108 and ADR 0207, none in the pin. A row moves when its ADR
 lands and the pin moves to it.
