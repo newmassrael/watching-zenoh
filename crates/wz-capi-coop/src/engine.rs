@@ -6675,9 +6675,10 @@ pub fn drive_read_team(
 
 /// How many threads step the faces of the process's sessions at once, so how many faces'
 /// callbacks run at once (`read-team`): where the faces go to owners, the pool's width (the
-/// count `name_read_team` named, else the count the `ZENOH_RUNTIME` variable names for the
-/// workers of upstream's receive runtime, read at the process's first open, else the CPUs the
-/// process may run on); where the team's reads lead and follow each other on the seat, its two
+/// count `name_read_team` named, else the most where a driver turns the owners
+/// (`drive_read_team`), else the count the `ZENOH_RUNTIME` variable names for the workers of
+/// upstream's receive runtime, read at the process's first open, else the CPUs the process may run
+/// on and never fewer than two); where the team's reads lead and follow each other on the seat, its two
 /// threads; one where the read task is one thread, a build without `read-team` among them, or
 /// every read is made under the session's one lock. Asked of every build, so a program reads the
 /// width without knowing the features it was built with.
