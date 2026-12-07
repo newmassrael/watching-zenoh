@@ -99,6 +99,10 @@ wz-conformance-build = { path = "../wz-conformance-build" }
 # E1 and P1): every capability of zenoh-pico's own default build and nothing beyond it, over
 # `os-host`, its tables taken at their first row as zenoh-pico's are (`tables-on-use`). Each
 # extension of wz's is on only where a build names it (owner, 2026-12-07; deploy/wz-config.toml).
+# Its limits are the build environment's (`WZ_LIMIT_*`), not a feature's: the build of this ABI
+# that names no preset (`wz_config.py`'s, the library's) states zenoh-pico's own bounds there, and a
+# cargo build that states none holds the declared values. A feature that lowered them here would
+# reach the session core of every graph holding this crate, the zenoh-c ABI's sessions among them.
 # `gossip` is off in the preset (decision Q7): an opt-in the cooperative engine runs.
 default = [
     "os-host",
