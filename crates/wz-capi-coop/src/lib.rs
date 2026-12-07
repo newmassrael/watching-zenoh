@@ -351,6 +351,9 @@ pub mod admin_space;
 // What an open reads its session's config from, and how the endpoints' texts reach its rows.
 #[cfg(feature = "open-plan")]
 pub mod open_plan;
+// What an IP endpoint's `#` config states for the links of a session opened from a plan.
+#[cfg(feature = "open-plan")]
+pub mod endpoint_tails;
 pub mod open_source;
 #[cfg(feature = "quic")]
 pub mod quic;

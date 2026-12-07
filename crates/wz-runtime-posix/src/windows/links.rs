@@ -18,15 +18,16 @@ use super::net::WindowsUdpSocket;
 use super::stream::WindowsTcpDial;
 
 /// The host's sockets as the session shell's links, on the heap profile, made with
-/// `WindowsLinks::new(local, WindowsTcpDial)`.
-pub type WindowsLinks<N = OneTask> =
-    wz_runtime_coop::ip_stack::IpLinks<WindowsUdpSocket, WindowsTcpDial, NoDial, NoGroups, N>;
+/// `WindowsLinks::new(local, WindowsTcpDial)`; `D` is the dial of its `tcp/` streams, the
+/// host's own or one that wraps it.
+pub type WindowsLinks<N = OneTask, D = WindowsTcpDial> =
+    wz_runtime_coop::ip_stack::IpLinks<WindowsUdpSocket, D, NoDial, NoGroups, N>;
 
 /// [`WindowsLinks`] in a build that links no datagram link: `tcp/` as there, every `udp/` dial
 /// and listener refused as unsupported, and no link over a [`WindowsUdpSocket`] made.
-pub type WindowsStreamLinks<N = OneTask> = wz_runtime_coop::ip_stack::IpLinks<
+pub type WindowsStreamLinks<N = OneTask, D = WindowsTcpDial> = wz_runtime_coop::ip_stack::IpLinks<
     wz_runtime_coop::udp_link::NoDatagramOf<WindowsUdpSocket>,
-    WindowsTcpDial,
+    D,
     NoDial,
     NoGroups,
     N,

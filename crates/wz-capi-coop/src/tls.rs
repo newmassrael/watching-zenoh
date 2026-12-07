@@ -263,7 +263,7 @@ fn state_the_time<H: HostChannel>(roots: Option<&'static H::Roots>) {
     }
 }
 
-impl<D: StreamDial + Copy, C: ClockSource + Clone, H: HostChannel> HostTls<D, C, H>
+impl<D: StreamDial + Clone, C: ClockSource + Clone, H: HostChannel> HostTls<D, C, H>
 where
     D::Stream: 'static,
 {
@@ -280,7 +280,7 @@ where
         if has_material(config) {
             ensure_started::<H>()?;
         }
-        let (dialer, dial_roots) = Self::dial_of(inner, config)?;
+        let (dialer, dial_roots) = Self::dial_of(inner.clone(), config)?;
         let (listener, listen_roots) = Self::listen_of(inner, config, accept_timeout_ms, clock)?
             .map_or((None, None), |(l, r)| (Some(l), r));
         Ok(Self {
@@ -311,7 +311,7 @@ where
             ensure_started::<H>()?;
         }
         let (dialer, dial_roots) = if dials {
-            Self::dial_of(inner, config).unwrap_or_default()
+            Self::dial_of(inner.clone(), config).unwrap_or_default()
         } else {
             (None, None)
         };
@@ -338,7 +338,7 @@ where
         accept_timeout_ms: u64,
         clock: &C,
     ) -> Result<Self, HostTlsError<H::Error, H::Material>> {
-        let mut made = Self::from_config(inner, &tls.session, accept_timeout_ms, clock)?;
+        let mut made = Self::from_config(inner.clone(), &tls.session, accept_timeout_ms, clock)?;
         for own in &tls.endpoints {
             if has_material(&own.tls) {
                 ensure_started::<H>()?;
@@ -347,7 +347,7 @@ where
                 TlsRole::Dial => {
                     // An endpoint with no roots has no dial, as a session without them has none:
                     // its dial is refused, never made with another endpoint's roots.
-                    let dial = match Self::dial_of(inner, &own.tls)? {
+                    let dial = match Self::dial_of(inner.clone(), &own.tls)? {
                         (Some(dial), Some(roots)) => Some((dial, roots)),
                         _ => None,
                     };
@@ -361,7 +361,8 @@ where
                     let Ok(Locator::Ip(at)) = parse_listen_locator(&own.endpoint) else {
                         continue;
                     };
-                    let listen = Self::listen_of(inner, &own.tls, accept_timeout_ms, clock)?;
+                    let listen =
+                        Self::listen_of(inner.clone(), &own.tls, accept_timeout_ms, clock)?;
                     made.own_listens.push((at.at, listen));
                 }
             }
@@ -475,7 +476,7 @@ where
     }
 }
 
-impl<D: StreamDial + Copy, C: ClockSource + Clone + 'static, H: HostChannel> StreamDial
+impl<D: StreamDial + Clone, C: ClockSource + Clone + 'static, H: HostChannel> StreamDial
     for HostTls<D, C, H>
 where
     D::Stream: 'static,

@@ -26,11 +26,11 @@ use zenoh_result::ZResult;
 
 use super::host;
 
+use wz_capi_coop::endpoint_tails::{EndpointDials, SocketSizes};
+
 // How the host opens the connections a secure channel runs over.
-#[cfg(all(feature = "transport_tls", not(windows)))]
-use wz_runtime_posix::stream::PosixTcpDial as TcpDial;
-#[cfg(all(feature = "transport_tls", windows))]
-use wz_runtime_posix::windows::stream::WindowsTcpDial as TcpDial;
+#[cfg(feature = "transport_tls")]
+use super::host::TcpDial;
 
 // The datagram sockets the host's QUIC connections run over.
 #[cfg(all(feature = "transport_quic", not(windows)))]
@@ -169,10 +169,14 @@ pub(super) type Links = Pipe;
 /// (`transport/unicast/accept_pending`), read as the open's config reads it.
 pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {
     let buffers = plan.link_socket_buffers;
-    let links = host::links(wz_runtime_posix::SocketBuffers {
-        send: buffers.tcp_so_sndbuf,
-        receive: buffers.tcp_so_rcvbuf,
-    });
+    let links = host::links(stream_dial(
+        plan,
+        "tcp",
+        SocketSizes {
+            send: buffers.tcp_so_sndbuf,
+            receive: buffers.tcp_so_rcvbuf,
+        },
+    ));
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
     let material = material(plan)?;
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
@@ -181,10 +185,14 @@ pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {
     let links = {
         let timeout_ms = plan.accept.timeout_ms;
         // The sockets under the channel are given the buffers the document states for `tls/`.
-        let dial = TcpDial::with_buffers(wz_runtime_posix::SocketBuffers {
-            send: buffers.tls_so_sndbuf,
-            receive: buffers.tls_so_rcvbuf,
-        });
+        let dial = stream_dial(
+            plan,
+            "tls",
+            SocketSizes {
+                send: buffers.tls_so_sndbuf,
+                receive: buffers.tls_so_rcvbuf,
+            },
+        );
         let made = if at_link {
             SecureChannel::from_config_at_link(
                 dial,
@@ -252,6 +260,21 @@ pub(super) fn made(plan: &OpenPlan, clock: &host::Clock) -> ZResult<Links> {
     )))]
     let _ = plan;
     Ok(links)
+}
+
+/// The host's dial of the streams of `scheme`'s links, its sockets given the sizes `kind` states
+/// for the scheme, and for each endpoint of the scheme `plan` dials or listens on that states
+/// sizes of its own, those laid over them, as upstream's link lays an endpoint's keys over its
+/// kind's (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @ `ps.push((TCP_SO_RCV_BUF, &rx_buffer_size));`).
+fn stream_dial(plan: &OpenPlan, scheme: &str, kind: SocketSizes) -> host::TcpDial {
+    EndpointDials::of(
+        host::tcp_dial(kind),
+        scheme,
+        kind,
+        &plan.connect,
+        &plan.listen,
+        host::tcp_dial,
+    )
 }
 
 /// The opening requests a `ws/` listener of a session of `plan` answers at once: the pending
@@ -1275,7 +1298,7 @@ mod tests {
         {
             let channel = |tls: &CapiTlsConfig, dials: bool| {
                 super::SecureChannel::from_config_at_link(
-                    super::TcpDial::DEFAULT,
+                    super::TcpDial::new(super::host::HostDial::DEFAULT),
                     tls,
                     1_000,
                     &super::host::clock(),

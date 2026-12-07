@@ -726,8 +726,10 @@ where
             .policy
             .open(Role::Client, Some(DialName::of(to, peer)))
             .map_err(Refused::link_open)?;
+        // The stream under the channel is a dial of the same endpoint, so the dial it wraps finds
+        // what that endpoint states of its own.
         let mut stream = TlsStream::over(
-            self.inner.dial(to)?,
+            self.inner.dial_for(to, peer)?,
             channel,
             self.policy.pinned(),
             Opening::Handshaking,
@@ -782,7 +784,7 @@ where
             .open(Role::Client, Some(DialName::of(to, peer)))
             .map_err(Refused::link_open)?;
         Ok(TlsStream::over(
-            self.inner.dial_started(to)?,
+            self.inner.dial_started_for(to, peer)?,
             channel,
             self.policy.pinned(),
             Opening::Connecting,
@@ -1169,6 +1171,80 @@ mod tests {
         }
 
         fn shutdown(&self) {}
+    }
+
+    /// A policy that opens an [`Overlong`] channel for every session.
+    #[derive(Clone)]
+    struct Opens;
+
+    impl ChannelPolicy for Opens {
+        type Channel = Overlong;
+
+        fn open(
+            &self,
+            _role: Role,
+            _name: Option<DialName<'_>>,
+        ) -> Result<Overlong, Refused<Fault>> {
+            Ok(Overlong(0))
+        }
+
+        fn pinned(&self) -> bool {
+            false
+        }
+    }
+
+    /// A dial below the channel that keeps the row of the endpoint it was last asked to dial for,
+    /// and refuses every dial.
+    struct Below(Cell<Option<usize>>);
+
+    impl StreamDial for Below {
+        type Stream = OverlongBelow;
+
+        fn dial(&self, _to: SocketAddr) -> Result<OverlongBelow, LinkOpenError> {
+            Err(LinkOpenError::Exhausted)
+        }
+
+        fn dial_for(
+            &self,
+            to: SocketAddr,
+            peer: DialPeer<'_>,
+        ) -> Result<OverlongBelow, LinkOpenError> {
+            self.0.set(peer.row());
+            self.dial(to)
+        }
+
+        fn dial_started_for(
+            &self,
+            to: SocketAddr,
+            peer: DialPeer<'_>,
+        ) -> Result<OverlongBelow, LinkOpenError> {
+            self.0.set(peer.row());
+            self.dial(to)
+        }
+    }
+
+    /// The stream under a channel is dialled as an address of the endpoint the channel's dial is
+    /// of, waited for or begun, so the dial below finds what that endpoint states of its own; the
+    /// CONTROL is a dial of no endpoint. Turned red by the stream below dialled by its address
+    /// alone.
+    #[test]
+    fn the_stream_under_a_channel_is_dialled_for_its_endpoint() {
+        let to = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 7447);
+        let dial = TlsDial::new(Below(Cell::new(Some(9))), Opens);
+        assert_eq!(dial.dial(to).err(), Some(LinkOpenError::Exhausted));
+        assert_eq!(dial.inner.0.get(), None, "CONTROL: a dial of no endpoint");
+        assert_eq!(
+            dial.dial_for(to, DialPeer::in_row("tls/127.0.0.1:7447", 3))
+                .err(),
+            Some(LinkOpenError::Exhausted)
+        );
+        assert_eq!(dial.inner.0.get(), Some(3));
+        assert_eq!(
+            dial.dial_started_for(to, DialPeer::in_row("tls/127.0.0.1:7447", 5))
+                .err(),
+            Some(LinkOpenError::Exhausted)
+        );
+        assert_eq!(dial.inner.0.get(), Some(5));
     }
 
     /// A length the channel or the stream below answers past the buffer it was handed is the

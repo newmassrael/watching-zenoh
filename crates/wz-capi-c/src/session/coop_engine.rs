@@ -11,6 +11,7 @@
 //! drives a session from its open.
 
 use wz_capi_coop::arena::{ArenaRefused, HostPages};
+use wz_capi_coop::endpoint_tails::SocketSizes;
 use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen};
 use wz_capi_coop::{ComposedLinks, CoopDrive, CoopEngine, LeaseBesideRead, LeaseTask, OpenError};
 use wz_open_plan::open_plan::{OpenPlan, OpenRefusal};
@@ -52,21 +53,21 @@ mod posix_host {
     /// The host's sockets as the engine makes its links of them: without its datagram links in a
     /// build that dials no `udp/`, which refuses such an endpoint by its scheme.
     #[cfg(feature = "link-udp")]
-    type Made = wz_runtime_posix::links::PosixLinks;
+    type Made<N> = wz_runtime_posix::links::PosixLinks<N, TcpDial>;
     #[cfg(not(feature = "link-udp"))]
-    type Made = wz_runtime_posix::links::PosixStreamLinks;
+    type Made<N> = wz_runtime_posix::links::PosixStreamLinks<N, TcpDial>;
     pub(super) type Clock = wz_runtime_posix::PosixClock;
     pub(super) type Entropy = wz_runtime_posix::PosixEntropy;
     /// The host's datagram socket a scout asks and listens on.
     #[cfg(any(feature = "scout", feature = "multicast-transport"))]
     pub(super) type Multicast = wz_runtime_posix::net::PosixUdpSocket;
     /// [`Made`], counted as the engine's sessions count the parts of a link.
-    #[cfg(feature = "link-udp")]
-    pub(super) type Counted = wz_runtime_posix::links::PosixLinks<wz_capi_coop::LinkCount>;
-    #[cfg(not(feature = "link-udp"))]
-    pub(super) type Counted = wz_runtime_posix::links::PosixStreamLinks<wz_capi_coop::LinkCount>;
-    /// The host's `tcp/` dial, which a `tls/` link's secure channel runs over too.
-    pub(super) type TcpDial = wz_runtime_posix::stream::PosixTcpDial;
+    pub(super) type Counted = Made<wz_capi_coop::LinkCount>;
+    /// The host's dial of a TCP stream, its sockets given the buffers it is made with.
+    pub(super) type HostDial = wz_runtime_posix::stream::PosixTcpDial;
+    /// The host's `tcp/` dial, which a `tls/` link's secure channel runs over too:
+    /// [`HostDial`] for every endpoint, made with the buffers each states of its own.
+    pub(super) type TcpDial = wz_capi_coop::endpoint_tails::EndpointDials<HostDial>;
     /// [`Counted`], joining the UDP multicast groups a session listens on where the build joins
     /// them (`multicast-transport`), under the session's two link policies, as the tokio engine's
     /// group sockets are; without it a listened group is refused at the open.
@@ -96,14 +97,11 @@ mod posix_host {
     pub(super) type SockStream = wz_runtime_posix::sock_stream::PosixSockStream;
 
     /// Links bound on every IPv4 interface of the host, counted as the engine's sessions count the
-    /// parts of a link, its `tcp/` sockets given `buffers`, and joining the session's groups
+    /// parts of a link, their `tcp/` streams dialled by `dial`, and joining the session's groups
     /// under `policy` where the build joins them; a dial to an IPv6 locator binds the
     /// unspecified IPv6 address, so both families are reached.
-    pub(super) fn links(
-        policy: &wz_session_core::policy::SessionPolicy,
-        buffers: wz_runtime_posix::SocketBuffers,
-    ) -> Joined {
-        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial(buffers))
+    pub(super) fn links(policy: &wz_session_core::policy::SessionPolicy, dial: TcpDial) -> Joined {
+        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, dial)
             .counted_by::<wz_capi_coop::LinkCount>();
         #[cfg(feature = "multicast-transport")]
         let counted = counted
@@ -113,9 +111,12 @@ mod posix_host {
         counted
     }
 
-    /// The host's `tcp/` dial, whose sockets are given `buffers`.
-    pub(super) fn tcp_dial(buffers: wz_runtime_posix::SocketBuffers) -> TcpDial {
-        wz_runtime_posix::stream::PosixTcpDial::with_buffers(buffers)
+    /// The host's dial of a TCP stream, its sockets given `sizes`.
+    pub(super) fn tcp_dial(sizes: wz_capi_coop::endpoint_tails::SocketSizes) -> HostDial {
+        HostDial::with_buffers(wz_runtime_posix::SocketBuffers {
+            send: sizes.send,
+            receive: sizes.receive,
+        })
     }
 
     /// `links`, and links over the host's Unix-domain stream sockets beside them, each listener
@@ -194,23 +195,20 @@ mod posix_host {
 mod windows_host {
     /// See the POSIX host's.
     #[cfg(feature = "link-udp")]
-    type Made = wz_runtime_posix::windows::links::WindowsLinks;
+    type Made<N> = wz_runtime_posix::windows::links::WindowsLinks<N, TcpDial>;
     #[cfg(not(feature = "link-udp"))]
-    type Made = wz_runtime_posix::windows::links::WindowsStreamLinks;
+    type Made<N> = wz_runtime_posix::windows::links::WindowsStreamLinks<N, TcpDial>;
     pub(super) type Clock = wz_runtime_posix::windows::WindowsClock;
     pub(super) type Entropy = wz_runtime_posix::windows::WindowsEntropy;
     /// See the POSIX host's.
     #[cfg(any(feature = "scout", feature = "multicast-transport"))]
     pub(super) type Multicast = wz_runtime_posix::windows::net::WindowsUdpSocket;
     /// See the POSIX host's.
-    #[cfg(feature = "link-udp")]
-    pub(super) type Counted =
-        wz_runtime_posix::windows::links::WindowsLinks<wz_capi_coop::LinkCount>;
-    #[cfg(not(feature = "link-udp"))]
-    pub(super) type Counted =
-        wz_runtime_posix::windows::links::WindowsStreamLinks<wz_capi_coop::LinkCount>;
-    /// Winsock's `tcp/` dial, which a `tls/` link's secure channel runs over too.
-    pub(super) type TcpDial = wz_runtime_posix::windows::stream::WindowsTcpDial;
+    pub(super) type Counted = Made<wz_capi_coop::LinkCount>;
+    /// Winsock's dial of a TCP stream, its sockets given the buffers it is made with.
+    pub(super) type HostDial = wz_runtime_posix::windows::stream::WindowsTcpDial;
+    /// See the POSIX host's.
+    pub(super) type TcpDial = wz_capi_coop::endpoint_tails::EndpointDials<HostDial>;
     /// See the POSIX host's.
     #[cfg(feature = "multicast-transport")]
     pub(super) type Joined = <Counted as wz_capi_coop::ComposedLinks>::WithGroups<
@@ -220,14 +218,11 @@ mod windows_host {
     pub(super) type Joined = Counted;
 
     /// Links bound on every IPv4 interface of the host, counted as the engine's sessions count the
-    /// parts of a link, its `tcp/` sockets given `buffers`, and joining the session's groups
+    /// parts of a link, their `tcp/` streams dialled by `dial`, and joining the session's groups
     /// under `policy` where the build joins them; a dial to an IPv6 locator binds the
     /// unspecified IPv6 address, so both families are reached.
-    pub(super) fn links(
-        policy: &wz_session_core::policy::SessionPolicy,
-        buffers: wz_runtime_posix::SocketBuffers,
-    ) -> Joined {
-        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, tcp_dial(buffers))
+    pub(super) fn links(policy: &wz_session_core::policy::SessionPolicy, dial: TcpDial) -> Joined {
+        let counted = Made::new(core::net::Ipv4Addr::UNSPECIFIED, dial)
             .counted_by::<wz_capi_coop::LinkCount>();
         #[cfg(feature = "multicast-transport")]
         let counted = counted
@@ -237,9 +232,12 @@ mod windows_host {
         counted
     }
 
-    /// The host's `tcp/` dial, whose sockets are given `buffers`.
-    pub(super) fn tcp_dial(buffers: wz_runtime_posix::SocketBuffers) -> TcpDial {
-        wz_runtime_posix::windows::stream::WindowsTcpDial::with_buffers(buffers)
+    /// See the POSIX host's.
+    pub(super) fn tcp_dial(sizes: wz_capi_coop::endpoint_tails::SocketSizes) -> HostDial {
+        HostDial::with_buffers(wz_runtime_posix::SocketBuffers {
+            send: sizes.send,
+            receive: sizes.receive,
+        })
     }
 
     /// The links `S` with WebSocket links over Winsock's TCP beside them, which `ws/` locators
@@ -920,11 +918,13 @@ impl NotOpened {
             }
             // A capability the document asks of the links and this build does not carry is a
             // setting the open cannot honour, refused before anything is dialled, as is one the
-            // node asks of the router that it does not carry yet, as the tokio node refuses it.
+            // node asks of the router that it does not carry yet, as the tokio node refuses it,
+            // and a key of an endpoint's config its links would drop.
             Self::Planned(
                 PlanNotOpened::Arena(_)
                 | PlanNotOpened::NotInBuild(_)
-                | PlanNotOpened::NotOnNode(_),
+                | PlanNotOpened::NotOnNode(_)
+                | PlanNotOpened::EndpointKey(_),
             ) => Z_EINVAL,
             Self::Engine(
                 OpenError::NoEndpoint
@@ -1277,6 +1277,21 @@ impl ConfigKeeps {
     }
 }
 
+/// The host's dial of the streams of `scheme`'s links, its sockets given the sizes `kind` states
+/// for the scheme, and for each endpoint of the scheme `plan` dials or listens on that states
+/// sizes of its own, those laid over them, as upstream's link lays an endpoint's keys over its
+/// kind's (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @ `ps.push((TCP_SO_RCV_BUF, &rx_buffer_size));`).
+fn stream_dial(plan: &OpenPlan, scheme: &str, kind: SocketSizes) -> host::TcpDial {
+    wz_capi_coop::endpoint_tails::EndpointDials::of(
+        host::tcp_dial(kind),
+        scheme,
+        kind,
+        &plan.connect,
+        &plan.listen,
+        host::tcp_dial,
+    )
+}
+
 /// Open the session `plan` states over the host, with what `keeps` kept of its config, reading
 /// shared memory through `shm_clients` and its keep-alives sent where `lease` says.
 fn open_planned(
@@ -1336,9 +1351,27 @@ fn open_planned(
     // made with below once the plan is the open's.
     #[cfg(all(feature = "transport_unixpipe", unix))]
     let unixpipe_file_mask = plan.unixpipe_file_mask;
-    // The kernel buffers the document states for the sockets of each kind of IP stream link,
-    // which the `tcp/` dial and the dial under the `tls/` channel are made with below.
+    // The kernel buffers the document states for the sockets of each kind of IP stream link, and
+    // those an endpoint states of its own, which the `tcp/` dial and the dial under the `tls/`
+    // channel are made with below.
     let buffers = plan.link_socket_buffers;
+    let tcp_dial = stream_dial(
+        &plan,
+        "tcp",
+        SocketSizes {
+            send: buffers.tcp_so_sndbuf,
+            receive: buffers.tcp_so_rcvbuf,
+        },
+    );
+    #[cfg(feature = "transport_tls")]
+    let tls_dial = stream_dial(
+        &plan,
+        "tls",
+        SocketSizes {
+            send: buffers.tls_so_sndbuf,
+            receive: buffers.tls_so_rcvbuf,
+        },
+    );
     let PlannedOpen {
         config,
         policy,
@@ -1393,13 +1426,7 @@ fn open_planned(
     let opened_policy = policy;
     #[cfg(feature = "peer")]
     let scouting_policy = policy;
-    let links = host::links(
-        &policy,
-        wz_runtime_posix::SocketBuffers {
-            send: buffers.tcp_so_sndbuf,
-            receive: buffers.tcp_so_rcvbuf,
-        },
-    );
+    let links = host::links(&policy, tcp_dial);
     // The `tls/` links' secure channel over the host's streams, for the dial and the listen. A
     // material that cannot make one (a key that is not a key, roots that hold no certificate)
     // refuses the open as material that cannot be read does, and never degrades to a session
@@ -1408,10 +1435,7 @@ fn open_planned(
     #[cfg(feature = "transport_tls")]
     let links = links.with_tls(
         wz_capi_coop::tls::HostTls::from_config(
-            host::tcp_dial(wz_runtime_posix::SocketBuffers {
-                send: buffers.tls_so_sndbuf,
-                receive: buffers.tls_so_rcvbuf,
-            }),
+            tls_dial,
             &tls,
             config.timeouts.accepting_inactivity_ms,
             &clock,
@@ -2124,6 +2148,10 @@ mod tests {
                 }
             ))
             .code(),
+            Z_EINVAL
+        );
+        assert_eq!(
+            NotOpened::Planned(PlanNotOpened::EndpointKey("iface")).code(),
             Z_EINVAL
         );
     }

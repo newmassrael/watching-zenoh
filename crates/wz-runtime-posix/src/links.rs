@@ -19,15 +19,16 @@ use crate::net::PosixUdpSocket;
 use crate::stream::PosixTcpDial;
 
 /// The host's sockets as the session shell's links, on the heap profile, made with
-/// `PosixLinks::new(local, PosixTcpDial)`.
-pub type PosixLinks<N = OneTask> =
-    wz_runtime_coop::ip_stack::IpLinks<PosixUdpSocket, PosixTcpDial, NoDial, NoGroups, N>;
+/// `PosixLinks::new(local, PosixTcpDial)`; `D` is the dial of its `tcp/` streams, the host's
+/// own or one that wraps it.
+pub type PosixLinks<N = OneTask, D = PosixTcpDial> =
+    wz_runtime_coop::ip_stack::IpLinks<PosixUdpSocket, D, NoDial, NoGroups, N>;
 
 /// [`PosixLinks`] in a build that links no datagram link: `tcp/` as there, every `udp/` dial and
 /// listener refused as unsupported, and no link over a [`PosixUdpSocket`] made.
-pub type PosixStreamLinks<N = OneTask> = wz_runtime_coop::ip_stack::IpLinks<
+pub type PosixStreamLinks<N = OneTask, D = PosixTcpDial> = wz_runtime_coop::ip_stack::IpLinks<
     wz_runtime_coop::udp_link::NoDatagramOf<PosixUdpSocket>,
-    PosixTcpDial,
+    D,
     NoDial,
     NoGroups,
     N,

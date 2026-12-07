@@ -149,6 +149,11 @@ pub enum PlanNotOpened {
     /// `OpenPlan::node_role`) and asks it for what this engine's router does not carry yet,
     /// named. Kept in every build, as [`Self::NotInBuild`] is.
     NotOnNode(&'static str),
+    /// An endpoint to dial or to listen on states a key in its `#` config that upstream's link of
+    /// its scheme acts on and this engine's links do not, named as upstream names it
+    /// (`crate::endpoint_tails::uncarried_key`). A link made without what its endpoint asked for
+    /// would drop it, and nothing would say so.
+    EndpointKey(&'static str),
 }
 
 /// The pending handshakes a session of `plan` admits: those the document states
@@ -165,6 +170,14 @@ impl PlannedOpen {
     /// Make `plan`, read for this engine (`OpenPlan::resolve::<CoopBuild>`), into its open, with
     /// the calling ABI's `choices`.
     pub fn of(plan: OpenPlan, choices: CoopChoices) -> Result<Self, PlanNotOpened> {
+        if let Some(key) = plan
+            .connect
+            .iter()
+            .chain(&plan.listen)
+            .find_map(|endpoint| crate::endpoint_tails::uncarried_key(endpoint))
+        {
+            return Err(PlanNotOpened::EndpointKey(key));
+        }
         let dial_set = dial_set(plan.role);
         let max_faces = faces_beside_dial_role(&plan, dial_set)?;
         let accept_pending = accept_pending_of(&plan)?;
@@ -248,7 +261,7 @@ impl PlannedOpen {
         )
         .map_err(PlanNotOpened::Refused)?;
         let config = CoopConfig {
-            endpoints: plan.connect,
+            endpoints: engine_texts(plan.connect),
             dial_set,
             persistence: OpenPersistence {
                 connect: retry_of(connect.policy.budget),
@@ -277,7 +290,7 @@ impl PlannedOpen {
             // re-dials a lost peer by.
             redial_ms: connect.redial.map(|schedule| schedule.period_init_ms),
             idle_wait_ms: choices.idle_wait_ms,
-            listen: plan.listen,
+            listen: engine_texts(plan.listen),
             accept_pending,
             max_faces,
             groups: plan.groups,
@@ -598,6 +611,16 @@ impl EndpointsPhase {
     }
 }
 
+/// The texts of `endpoints` the engine is handed, each as [`crate::endpoint_tails::engine_text`]
+/// cuts it: the open read the rest.
+fn engine_texts(mut endpoints: Vec<String>) -> Vec<String> {
+    for endpoint in &mut endpoints {
+        let kept = crate::endpoint_tails::engine_text(endpoint).len();
+        endpoint.truncate(kept);
+    }
+    endpoints
+}
+
 /// `duration` in whole milliseconds, held to `u64::MAX`.
 fn millis(duration: std::time::Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
@@ -883,6 +906,67 @@ mod tests {
             &["tcp/127.0.0.1:7447#exit_on_failure=false"],
         );
         assert!(open.config.persistence.connect_required);
+    }
+
+    /// An IP endpoint's `#` config is read by the open and the engine is handed the text before
+    /// it, the keys the engine acts on taken; the CONTROL is the same endpoint without a config.
+    /// A key upstream's link acts on and this engine's links do not refuses the open by its name,
+    /// whichever endpoint states it. Turned red by the config handed to the engine, whose reader
+    /// refuses it, or a key the links would drop let through.
+    #[test]
+    fn an_endpoints_config_is_read_by_the_open_and_a_key_its_links_drop_refuses_it() {
+        let client = r#"{ mode: "client" }"#;
+        let plain = opened(client, Some("client"), ROUTER);
+        assert_eq!(plain.config.endpoints, ["tcp/127.0.0.1:7447"], "CONTROL");
+        let tailed = opened(
+            client,
+            Some("client"),
+            &["tcp/127.0.0.1:7447#so_rcvbuf=65536;retry_period_init_ms=250"],
+        );
+        assert_eq!(tailed.config.endpoints, ["tcp/127.0.0.1:7447"]);
+        let refused = |connect: &[&str]| {
+            let plan = plan(client, Some("client"), connect).expect("a document this engine reads");
+            PlannedOpen::of(plan, choices()).err()
+        };
+        assert_eq!(
+            refused(&["tcp/127.0.0.1:7447#iface=lo"]),
+            Some(PlanNotOpened::EndpointKey("iface"))
+        );
+        assert_eq!(
+            refused(&["tcp/127.0.0.1:7447", "tcp/127.0.0.1:7448#dscp=4"]),
+            Some(PlanNotOpened::EndpointKey("dscp"))
+        );
+    }
+
+    /// A listen endpoint's `#` config is read as a dialled one's: the engine listens on the text
+    /// before it (the CONTROL is a config of keys the engine acts on), and a key its links drop
+    /// refuses the open. Turned red by the config handed to the engine, or a listen endpoint's
+    /// keys left unread.
+    #[cfg(feature = "listen")]
+    #[test]
+    fn a_listen_endpoints_config_is_read_as_a_dialled_ones() {
+        let listened = |listen: &str| {
+            let plan = OpenPlan::resolve::<CoopBuild>(
+                dial_role::<CoopBuild>(Some("peer")),
+                StatedEndpoints {
+                    connect: Vec::new(),
+                    listen: vec![String::from(listen)],
+                },
+                Some(r#"{ mode: "peer" }"#),
+                Original::ZenohC,
+            )
+            .expect("a document this engine reads");
+            PlannedOpen::of(plan, choices()).map(|open| open.config.listen)
+        };
+        assert_eq!(
+            listened("tcp/127.0.0.1:0#so_sndbuf=4096"),
+            Ok(vec![String::from("tcp/127.0.0.1:0")]),
+            "CONTROL"
+        );
+        assert_eq!(
+            listened("tcp/127.0.0.1:0#bind=127.0.0.1:0"),
+            Err(PlanNotOpened::EndpointKey("bind"))
+        );
     }
 
     #[test]
