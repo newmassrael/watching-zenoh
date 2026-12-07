@@ -15,8 +15,12 @@ use wz_capi_port::{SessionDrive, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 
+#[cfg(feature = "query")]
+use super::get::{ask, remote_get, settle};
 use super::sim::{each_seed, Sim, SimEngine, StandIn, STAND_IN_AT};
 use super::CatchAll;
+#[cfg(feature = "query")]
+use super::Command;
 use crate::{CoopConfig, LeaseBesideRead, LeaseTurnRefused};
 
 /// The lease the session advertises, short so the ticks pass in a few moves of the clock.
@@ -62,6 +66,66 @@ fn a_lease_turn_sends_the_keep_alive_of_each_silent_tick_with_no_read() {
         );
         SessionDrive::close(&*engine);
         assert_eq!(engine.lease_turn(), Err(LeaseTurnRefused::Closed));
+    });
+}
+
+/// A get nobody answers ends at its deadline with zenoh's timeout reply by the turns of the
+/// keep-alives alone, with no read at all: what ends it while every read is inside a callback that
+/// waits, as upstream times a query out apart from its receive. The turn after the get owes the
+/// next by the deadline, within the keep-alives' tick, and the get is open until a turn at it. The
+/// CONTROL is the same get of a session whose keep-alives are the read's: with no read it is still
+/// open past its deadline, so nothing but the turn ends it. Turned red by a turn that leaves the
+/// gets to the read, or one that owes its next turn by the tick alone.
+#[cfg(feature = "query")]
+#[test]
+fn a_lease_turn_ends_a_get_at_its_deadline_with_no_read() {
+    use wz_session_core::reply_sink::ReplyKind;
+
+    const DEADLINE_MS: u64 = 40;
+    each_seed(|seed| {
+        for beside in [true, false] {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open(CoopConfig {
+                lease_ms: LEASE_MS,
+                lease_beside_read: beside.then_some(LeaseBesideRead),
+                ..sim.config()
+            });
+            settle(&sim, &router, &engine, Command::Silence);
+            let mut opts = remote_get();
+            opts.timeout_ms = 40;
+            let (issued, leg) = ask(&engine, "demo/lease/get", &opts, None);
+            assert_eq!(issued, Ok(1));
+            if !beside {
+                sim.advance_ms(2 * DEADLINE_MS);
+                assert_eq!(engine.lease_turn(), Err(LeaseTurnRefused::InRead));
+                assert!(
+                    !leg.lock().unwrap().ended,
+                    "CONTROL: with no read and no turn, the get is open past its deadline"
+                );
+                continue;
+            }
+            let mut turn = engine
+                .lease_turn()
+                .expect("a session that sends them beside its read");
+            let mut waited = 0;
+            while !leg.lock().unwrap().ended {
+                assert!(
+                    (1..=DEADLINE_MS).contains(&turn.next_in_ms),
+                    "the next turn is owed by the deadline: {}",
+                    turn.next_in_ms
+                );
+                assert!(waited <= DEADLINE_MS, "open {waited} ms past the ask");
+                sim.advance_ms(turn.next_in_ms);
+                waited += turn.next_in_ms;
+                turn = engine.lease_turn().expect("the session is open");
+            }
+            assert!(waited >= DEADLINE_MS, "ended {waited} ms after the ask");
+            let replies = leg.lock().unwrap().replies.clone();
+            assert_eq!(replies.len(), 1, "{replies:?}");
+            assert_eq!(replies[0].0, ReplyKind::Err);
+            assert_eq!(replies[0].2, b"Timeout");
+        }
     });
 }
 
@@ -284,6 +348,7 @@ mod thread_turns {
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::sync::atomic::AtomicBool;
+    use std::task::{Wake, Waker};
 
     use super::*;
     use crate::engine::{run_turns, TurnsHost};
@@ -304,12 +369,32 @@ mod thread_turns {
     type Step<'a> = Box<dyn FnOnce(Asked) -> bool + 'a>;
 
     /// The turns' host on the simulated world: its clock, the flag the paced windows' wake raises,
-    /// how often the wake rang, and the script of the waits.
+    /// how often the wake rang, the waker the session's ledger is given, and the script of the
+    /// waits.
     struct Scripted<'a> {
         clock: SetClock,
         owed: Arc<AtomicBool>,
         rung: Arc<AtomicUsize>,
+        lease: Arc<LeaseRung>,
         steps: RefCell<VecDeque<Step<'a>>>,
+    }
+
+    /// The waker a script gives the session's ledger: the flag it raises, and how often it rang.
+    #[derive(Default)]
+    struct LeaseRung {
+        raised: AtomicBool,
+        rung: AtomicUsize,
+    }
+
+    impl Wake for LeaseRung {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.raised.store(true, Ordering::SeqCst);
+            self.rung.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     impl<'a> Scripted<'a> {
@@ -323,7 +408,16 @@ mod thread_turns {
                 clock: sim.clock(),
                 owed: Arc::clone(owed),
                 rung: Arc::clone(rung),
+                lease: Arc::default(),
                 steps: RefCell::new(steps.into()),
+            }
+        }
+
+        /// This host, its ledger's waker `lease`, which the script reads.
+        fn with_lease(self, lease: &Arc<LeaseRung>) -> Self {
+            Self {
+                lease: Arc::clone(lease),
+                ..self
             }
         }
     }
@@ -360,6 +454,14 @@ mod thread_turns {
 
         fn lower_batch(&self) {
             self.owed.store(false, Ordering::SeqCst);
+        }
+
+        fn lease_waker(&self) -> Waker {
+            Waker::from(Arc::clone(&self.lease))
+        }
+
+        fn lower_lease(&self) -> bool {
+            self.lease.raised.swap(false, Ordering::SeqCst)
         }
     }
 
@@ -602,6 +704,84 @@ mod thread_turns {
                 host.steps.borrow().is_empty(),
                 "every planned wait was asked"
             );
+        });
+    }
+
+    /// A get asked during a wait that falls due before the next keep-alive turn rings the waker
+    /// the session's ledger was given, which ends the wait, and the turn owed at once owes the
+    /// next by the get's deadline: the get ends at its deadline with no read at all, where the
+    /// keep-alives alone would wait a tick past it. The CONTROL is the first wait, which ends past
+    /// the deadline. Turned red by turns that give the ledger no waker (`run_turns`'s
+    /// `watch_lease`), a ring that owes no turn (`Turns::owe_lease`), or a wait for the tick.
+    #[cfg(feature = "query")]
+    #[test]
+    fn a_get_due_before_the_next_turn_is_ended_at_its_deadline_by_the_turns() {
+        use wz_session_core::reply_sink::ReplyKind;
+
+        const DEADLINE_MS: u32 = 40;
+        const DEADLINE_US: u64 = DEADLINE_MS as u64 * 1000;
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::None);
+            let engine = sim.open(CoopConfig {
+                lease_ms: LEASE_MS,
+                lease_beside_read: Some(LeaseBesideRead),
+                ..sim.config()
+            });
+            settle(&sim, &router, &engine, Command::Silence);
+            let (owed, rung) = (
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicUsize::new(0)),
+            );
+            let lease = Arc::new(LeaseRung::default());
+            let leg = RefCell::new(None);
+            let asked_at = Cell::new(0);
+            let ended = Cell::new(false);
+            let mut steps: Vec<Step<'_>> = vec![Box::new(|asked| {
+                assert!(
+                    asked.at_us - asked.now_us > DEADLINE_US,
+                    "CONTROL: the next keep-alive turn is past the deadline: {asked:?}"
+                );
+                let mut opts = remote_get();
+                opts.timeout_ms = DEADLINE_MS;
+                let (issued, asked_leg) = ask(&engine, "demo/lease/thread", &opts, None);
+                assert_eq!(issued, Ok(1));
+                leg.replace(Some(asked_leg));
+                asked_at.set(asked.now_us);
+                assert_eq!(
+                    lease.rung.load(Ordering::SeqCst),
+                    1,
+                    "the get rang the ledger's waker"
+                );
+                false
+            })];
+            let follow = |asked: Asked| {
+                let held = leg.borrow();
+                let held = held.as_ref().expect("the get was asked");
+                let waited = asked.now_us - asked_at.get();
+                if held.lock().unwrap().ended {
+                    assert!(waited >= DEADLINE_US, "ended {waited} us after the ask");
+                    ended.set(true);
+                    return true;
+                }
+                assert!(
+                    asked.at_us > asked.now_us && asked.at_us - asked_at.get() <= DEADLINE_US,
+                    "the next turn is owed by the deadline: {asked:?}"
+                );
+                sim.advance_us(asked.at_us - asked.now_us);
+                false
+            };
+            for _ in 0..8 {
+                steps.push(Box::new(follow));
+            }
+            let host = Scripted::new(&sim, &owed, &rung, steps).with_lease(&lease);
+            run_turns(&engine, &host);
+            assert!(ended.get(), "the get ended within the planned waits");
+            let held = leg.borrow();
+            let replies = held.as_ref().unwrap().lock().unwrap().replies.clone();
+            assert_eq!(replies.len(), 1, "{replies:?}");
+            assert_eq!(replies[0].0, ReplyKind::Err);
+            assert_eq!(replies[0].2, b"Timeout");
         });
     }
 }

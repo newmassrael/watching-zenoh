@@ -59,6 +59,9 @@ impl EngineBuild for CoopBuild {
         // The certificate material the plan reads makes the secure channel an ABI lays its
         // `tls/` links over (`tls::HostTls`), with either channel the build has.
         tls: cfg!(any(feature = "tls-mbedtls", feature = "tls-rustls")),
+        // An ABI's links take the material whole from the plan (`tls::HostTls::from_config`): an
+        // ABI whose links read it where each is made states so of its own reading.
+        tls_at_link: false,
         // The traffic policy the document states becomes the config's (`PlannedOpen::of`), whose
         // rules the session's faces judge in both directions: the access control, and the rate and
         // size limits and the QoS overwrite where the build runs them; a kind it does not run is
@@ -144,17 +147,23 @@ pub enum PlanNotOpened {
     NotOnNode(&'static str),
 }
 
+/// The pending handshakes a session of `plan` admits: those the document states
+/// (`transport/unicast/accept_pending`), held to those the session's places admit, so one past them
+/// waits on its port, as one past upstream's count is closed. The one reading of it, which the open's
+/// config holds and a host's links that answer opening requests of their own (`ws/`) are made with.
+pub fn accept_pending_of(plan: &OpenPlan) -> Result<usize, PlanNotOpened> {
+    Ok(admitted_handshakes(&plan.session_limits)
+        .map_err(PlanNotOpened::Arena)?
+        .min(plan.accept.pending))
+}
+
 impl PlannedOpen {
     /// Make `plan`, read for this engine (`OpenPlan::resolve::<CoopBuild>`), into its open, with
     /// the calling ABI's `choices`.
     pub fn of(plan: OpenPlan, choices: CoopChoices) -> Result<Self, PlanNotOpened> {
         let dial_set = dial_set(plan.role);
         let max_faces = faces_beside_dial_role(&plan, dial_set).map_err(PlanNotOpened::Arena)?;
-        // The pending handshakes the document states, held to those the session's places admit:
-        // one past them waits on its port, as one past upstream's count is closed.
-        let accept_pending = admitted_handshakes(&plan.session_limits)
-            .map_err(PlanNotOpened::Arena)?
-            .min(plan.accept.pending);
+        let accept_pending = accept_pending_of(&plan)?;
         #[cfg(feature = "routing-namespace")]
         let namespace = match plan.namespace.as_deref() {
             Some(text) => Some(
@@ -351,6 +360,8 @@ impl PlannedOpen {
             // A build without it answers no Scout, as zenoh-pico's peer answers none.
             #[cfg(not(feature = "scout-answer"))]
             scout_answer: None,
+            // A document states no judge of received samples: the ABI that judges names one.
+            sample_judge: None,
         };
         Ok(Self {
             config,
@@ -365,6 +376,11 @@ impl PlannedOpen {
 /// named; `None` for a plan that asks nothing of the kind.
 #[cfg(feature = "router")]
 fn uncarried_on_node(plan: &OpenPlan) -> Option<&'static str> {
+    // Named before the group itself, so the refusal says which statement the node could not keep:
+    // its router holds no group face whose chains would read the policy.
+    if plan.session_policy.govern_multicast() && !plan.groups.is_empty() {
+        return Some("the govern-multicast policy");
+    }
     // The router holds no group as a face yet, so a node would route nothing into one.
     if !plan.groups.is_empty() {
         return Some("a multicast group");
@@ -673,6 +689,41 @@ mod tests {
         let router = opened(&alone("router", extra), Some("router"), &[]);
         assert!(router.config.node.is_some(), "a router is a node");
         assert_eq!(namespace(&router).as_deref(), Some("ns/a"));
+    }
+
+    /// A node that states the `govern-multicast` policy on and joins a group is refused by the
+    /// policy's name: its router holds no group face, so nothing would judge the group it was
+    /// told to govern. The CONTROLS are the same node with the policy off, refused by the group
+    /// alone, and a peer stating it on, which opens. Turned red by `uncarried_on_node` checking the
+    /// group before the policy, or not at all.
+    #[cfg(all(
+        feature = "router",
+        feature = "listen",
+        feature = "access-acl-multicast"
+    ))]
+    #[test]
+    fn a_node_that_governs_its_groups_is_refused_until_its_router_holds_them() {
+        let made = |mode: &str, governs: &str| {
+            let document = format!(
+                r#"{{ mode: "{mode}", listen: {{ endpoints: ["udp/224.0.0.224:7446#iface=lo"] }}, scouting: {{ multicast: {{ enabled: false }}, gossip: {{ enabled: false }} }}, zext: {{ policies: {{ "govern-multicast": "{governs}" }} }} }}"#
+            );
+            PlannedOpen::of(
+                plan(&document, Some(mode), &[]).expect("a document the reader reads"),
+                choices(),
+            )
+        };
+        assert_eq!(
+            made("router", "on").err(),
+            Some(PlanNotOpened::NotOnNode("the govern-multicast policy"))
+        );
+        assert_eq!(
+            made("router", "off").err(),
+            Some(PlanNotOpened::NotOnNode("a multicast group")),
+            "CONTROL: a node with the policy off is refused by its group"
+        );
+        let peer = made("peer", "on").expect("CONTROL: a peer governs its own group");
+        assert!(peer.policy.govern_multicast());
+        assert_eq!(peer.config.groups.len(), 1);
     }
 
     /// A peer's endpoints that all state the same `#exit_on_failure` tail run under it: one
@@ -1271,6 +1322,29 @@ mod tests {
         assert_eq!(config.timeouts.opening_ms, 3000);
         assert_eq!(config.timeouts.accepting_inactivity_ms, 4000);
         assert_eq!(config.accept_pending, 1);
+        let stated = |pending: usize| {
+            plan(
+                &format!(
+                    r#"{{ mode: "client", transport: {{ unicast: {{ accept_pending: {pending} }} }} }}"#
+                ),
+                Some("client"),
+                ROUTER,
+            )
+            .expect("a document this engine reads")
+        };
+        assert_eq!(
+            super::accept_pending_of(&stated(1)).ok(),
+            Some(1),
+            "the one reading the config holds"
+        );
+        let many = stated(60_000);
+        let admitted = crate::arena::admitted_handshakes(&many.session_limits).ok();
+        assert!(admitted.is_some_and(|admitted| admitted < 60_000));
+        assert_eq!(
+            super::accept_pending_of(&many).ok(),
+            admitted,
+            "held to what the session's places admit"
+        );
     }
 
     #[test]

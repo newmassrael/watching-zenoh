@@ -107,6 +107,11 @@ pub struct EngineCarries {
     /// A `tls/` or a `quic/` link, whose certificate material the plan reads from the files
     /// `transport/link/tls` names. Without either the plan reads none.
     pub tls: bool,
+    /// Links that read that material where each is made, from what the plan kept unread
+    /// ([`OpenPlan::tls_unread`]), as the `tls-material-at-link` policy asks. Without them the
+    /// plan reads every file at the open under either value of the policy, so a file left unread
+    /// never reaches links that would take its absence for no material.
+    pub tls_at_link: bool,
     /// The usrpwd authentication. Without it a document that states one of its keys is
     /// [`OpenRefusal::Security`].
     pub auth_usrpwd: bool,
@@ -140,6 +145,7 @@ impl EngineCarries {
         namespace: false,
         multicast_compression: false,
         tls: false,
+        tls_at_link: false,
         auth_usrpwd: false,
         auth_pubkey: false,
         interceptors: false,
@@ -157,6 +163,7 @@ impl EngineCarries {
         namespace: true,
         multicast_compression: true,
         tls: true,
+        tls_at_link: true,
         auth_usrpwd: true,
         auth_pubkey: true,
         interceptors: true,
@@ -912,7 +919,16 @@ fn refusal_of_unbuilt_key(path: &str) -> OpenRefusal {
 /// and `listen_certificate` with `listen_private_key` is what a listener presents. Each is a path,
 /// read here, at the open: upstream reads the files when it first makes a link of that kind, so a
 /// path that cannot be read fails this open where upstream's would fail only once such a link
-/// was made, which is the direction a security setting fails in on this surface. A dial checks
+/// was made, which is the direction a security setting fails in on this surface. Under the
+/// `tls-material-at-link` policy (`at_link`), a preset axis the zenoh preset turns on, a file that
+/// cannot be read is kept unread instead ([`TlsUnread`]), for the link made of it to fail as
+/// upstream's does: upstream refuses a listener whose files it cannot read at the open, where the
+/// listener is added (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
+/// `let tls_server_config = TlsServerConfig::new(&epconf)`), and a dial before it connects
+/// (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
+/// `let client_config = TlsClientConfig::new(&epconf)`), so the setting fails closed either way
+/// and only the moment it is reported moves. An engine whose links do not read the material where
+/// each is made ([`EngineCarries::tls_at_link`]) reads every file here under either value. A dial checks
 /// the name it dials against the peer's certificate, which is upstream's behaviour when
 /// `verify_name_on_connect` is left unstated, and `false` turns that check off. A dial presents
 /// the client certificate `connect_certificate` and its key `connect_private_key`, when it has
@@ -926,20 +942,86 @@ fn refusal_of_unbuilt_key(path: &str) -> OpenRefusal {
 /// `transport_tls` and `transport_quic` arms ever inspect it
 /// (`io/zenoh-link/src/lib.rs` @ `insert_config(LinkKind::Tls, self.tls_inspector.inspect_config(config));`),
 /// so a build without them opens with the keys, even two that contradict each other.
-fn tls_of<E: EngineBuild>(node: &ZenohNodeConfig) -> std::io::Result<CapiTlsConfig> {
+fn tls_of<E: EngineBuild>(
+    node: &ZenohNodeConfig,
+    at_link: bool,
+) -> std::io::Result<(CapiTlsConfig, TlsUnread)> {
+    let mut unread = TlsUnread::default();
     if !E::CARRIES.tls {
-        return Ok(CapiTlsConfig::default());
+        return Ok((CapiTlsConfig::default(), unread));
     }
-    let read = |path: Option<&String>| path.map(read_pem_file).transpose();
-    Ok(CapiTlsConfig {
-        root_ca_pem: read(node.tls_root_ca.as_ref())?,
+    let at_link = at_link && E::CARRIES.tls_at_link;
+    let read = |path: Option<&String>, kept: &mut Option<TlsFileUnread>| match path {
+        None => Ok(None),
+        Some(path) if at_link => match read_at_link(path) {
+            Ok(pem) => Ok(Some(pem)),
+            Err(why) => {
+                *kept = Some(why);
+                Ok(None)
+            }
+        },
+        Some(path) => read_pem_file(path).map(Some),
+    };
+    let tls = CapiTlsConfig {
+        root_ca_pem: read(node.tls_root_ca.as_ref(), &mut unread.root_ca_certificate)?,
         verify_name_on_connect: node.tls_verify_name_on_connect.unwrap_or(true),
-        connect_cert_pem: read(node.tls_connect_certificate.as_ref())?,
-        connect_key_pem: read(node.tls_connect_private_key.as_ref())?,
-        listen_cert_pem: read(node.tls_listen_certificate.as_ref())?,
-        listen_key_pem: read(node.tls_listen_private_key.as_ref())?,
+        connect_cert_pem: read(
+            node.tls_connect_certificate.as_ref(),
+            &mut unread.connect_certificate,
+        )?,
+        connect_key_pem: read(
+            node.tls_connect_private_key.as_ref(),
+            &mut unread.connect_private_key,
+        )?,
+        listen_cert_pem: read(
+            node.tls_listen_certificate.as_ref(),
+            &mut unread.listen_certificate,
+        )?,
+        listen_key_pem: read(
+            node.tls_listen_private_key.as_ref(),
+            &mut unread.listen_private_key,
+        )?,
         require_client_auth: node.tls_enable_mtls.unwrap_or(false),
-    })
+        // The session's policy, not the document's material: the open states it over this.
+        refuse_empty_roots: false,
+    };
+    Ok((tls, unread))
+}
+
+/// The PEM of the file at `path`, read as [`read_pem_file`] reads it, or why it was not: what
+/// reading it answered, in the host's words, which upstream's link quotes as it reads the file
+/// there, or that it holds nothing, the one refusal [`wz_tls_pem::pem_of_file`] gives.
+fn read_at_link(path: &str) -> Result<Vec<u8>, TlsFileUnread> {
+    let bytes = std::fs::read(path).map_err(|error| TlsFileUnread::Failed(error.to_string()))?;
+    wz_tls_pem::pem_of_file(bytes).map_err(|_| TlsFileUnread::Empty)
+}
+
+/// Why the open did not read a certificate file the config names, under the
+/// `tls-material-at-link` policy: kept for the link made of it, which fails when it is made, as
+/// upstream's fails where it reads the file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TlsFileUnread {
+    /// Reading it failed, in the words the host's file system gives (`std::io::Error`'s).
+    Failed(String),
+    /// It holds nothing.
+    Empty,
+}
+
+/// The certificate files of the config's `transport/link/tls` keys the open did not read, by key
+/// ([`TlsFileUnread`]); every one `None` outside the `tls-material-at-link` policy, where a file
+/// that cannot be read refuses the open.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TlsUnread {
+    /// `root_ca_certificate`.
+    pub root_ca_certificate: Option<TlsFileUnread>,
+    /// `connect_certificate`.
+    pub connect_certificate: Option<TlsFileUnread>,
+    /// `connect_private_key`.
+    pub connect_private_key: Option<TlsFileUnread>,
+    /// `listen_certificate`.
+    pub listen_certificate: Option<TlsFileUnread>,
+    /// `listen_private_key`.
+    pub listen_private_key: Option<TlsFileUnread>,
 }
 
 /// The files [`tls_of`] and [`node_security_of`] read, for what the engine carries as they read
@@ -1108,6 +1190,13 @@ pub struct OpenPlan {
     /// What the session's links rejoin from fragments: `transport/link/rx/max_message_size`. A
     /// config that states none is zenoh's default.
     pub link_rx: LinkRxConf,
+    /// The mode the FIFOs of a `unixpipe/` link are made with where its locator states no
+    /// `file_mask`: `transport/link/unixpipe/file_access_mask`, which upstream renders into the
+    /// configuration of every unixpipe endpoint
+    /// (`io/zenoh-links/zenoh-link-unixpipe/src/unix/mod.rs` @ `properties.push((config::FILE_ACCESS_MASK, &file_access_mask_));`).
+    /// `None` when the document states none, which leaves the engine's own mode; a build without
+    /// the link refuses the key (`OpenRefusal::LinkNotInBuild`).
+    pub unixpipe_file_mask: Option<u32>,
     /// The transmit-queue keys the document states away from upstream's defaults, laid over the
     /// ABI's transmit model when the plan becomes the open's arguments.
     pub tx_queue: StatedTxQueue,
@@ -1151,6 +1240,9 @@ pub struct OpenPlan {
     pub gateway_south: SouthPartition,
     /// The certificate material for the `tls/` and `quic/` links.
     pub tls: CapiTlsConfig,
+    /// The files of that material the open did not read, under the `tls-material-at-link`
+    /// policy, for the link made of each to fail when it is made.
+    pub tls_unread: TlsUnread,
     /// The files [`Self::resolve`] read for the material above and for the authentication, in the
     /// order of their keys: what the open asks of the file system, and cannot go on without, since
     /// an unreadable one is refused (`crate::open_facilities`).
@@ -1473,6 +1565,9 @@ impl OpenPlan {
         let link_rx = node
             .as_ref()
             .map_or_else(LinkRxConf::default, |node| node.link_rx);
+        let unixpipe_file_mask = node
+            .as_ref()
+            .and_then(|node| node.unixpipe_file_access_mask);
         let tx_queue = node
             .as_ref()
             .map_or_else(StatedTxQueue::default, StatedTxQueue::of);
@@ -1496,11 +1591,20 @@ impl OpenPlan {
             None => (None, PolicyStatement::default()),
         };
         // The certificate material the config names for the `tls/` and `quic/` links, refused
-        // like a credential file when it cannot be read.
-        let tls = match node.as_ref().map(tls_of::<E>).transpose() {
+        // like a credential file when it cannot be read, or kept unread for its link where the
+        // session's policy reads it there.
+        let at_link = session_policy.tls_material_at_link();
+        let (mut tls, tls_unread) = match node
+            .as_ref()
+            .map(|node| tls_of::<E>(node, at_link))
+            .transpose()
+        {
             Ok(tls) => tls.unwrap_or_default(),
             Err(_) => return Err(OpenRefusal::TlsMaterial),
         };
+        // Whether a dial refuses roots that hold no certificate, as zenoh-pico's does and zenoh's
+        // does not.
+        tls.refuse_empty_roots = session_policy.tls_empty_roots_refused();
         let read_files = node
             .as_ref()
             .map_or_else(Vec::new, files_read_by_resolve::<E>);
@@ -1702,13 +1806,18 @@ impl OpenPlan {
             };
             group_endpoints
                 .into_iter()
-                .map(|endpoint| GroupJoin {
+                .enumerate()
+                .map(|(index, endpoint)| GroupJoin {
                     endpoint,
                     profile,
                     // The calling build decides whether the transports are reported as
                     // shared-memory ones, among its choices of the open.
                     is_shm: node.shared_memory,
                     declarations,
+                    // The group's place among the groups of the listen list, as the session
+                    // joins them.
+                    slot: wz_session_core::link_restriction::LinkSlot::group(index),
+                    loopback: None,
                 })
                 .collect()
         });
@@ -1736,6 +1845,7 @@ impl OpenPlan {
             sn_resolution,
             accept,
             link_rx,
+            unixpipe_file_mask,
             tx_queue,
             offer,
             max_links,
@@ -1749,6 +1859,7 @@ impl OpenPlan {
             namespace,
             gateway_south,
             tls,
+            tls_unread,
             read_files,
             ignored,
             session,
@@ -1918,6 +2029,18 @@ mod tests {
     impl EngineBuild for NoGroupCompression {
         const CARRIES: EngineCarries = EngineCarries {
             multicast_compression: false,
+            ..EngineCarries::EVERYTHING
+        };
+    }
+
+    /// An engine that carries everything but links that read their material where each is made.
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    enum NoTlsAtLink {}
+
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    impl EngineBuild for NoTlsAtLink {
+        const CARRIES: EngineCarries = EngineCarries {
+            tls_at_link: false,
             ..EngineCarries::EVERYTHING
         };
     }
@@ -2258,6 +2381,29 @@ mod tests {
         assert!(plan_of::<NoGroupCompression>(WhatAmI::Router, &[], &[BIND], router).is_ok());
     }
 
+    /// Each group of the listen list is named in a set of links by the group slot of its place
+    /// among the list's groups, whatever unicast entries lie between them, and takes the
+    /// session's loopback. Red when the plan numbers the groups by their place in the whole list.
+    #[test]
+    fn each_listened_group_takes_the_slot_of_its_place_among_the_groups() {
+        use wz_session_core::link_restriction::LinkSlot;
+        let second = "udp/239.10.0.1:7450#iface=lo";
+        let plan =
+            plan_of::<Everything>(WhatAmI::Peer, &[], &[GROUP, BIND, second], "{}").expect("opens");
+        let slots: Vec<_> = plan
+            .groups
+            .iter()
+            .map(|group| (group.endpoint.as_str(), group.slot, group.loopback))
+            .collect();
+        assert_eq!(
+            slots,
+            [
+                (GROUP, LinkSlot::group(0), None),
+                (second, LinkSlot::group(1), None),
+            ]
+        );
+    }
+
     /// An engine without gossip holds no gossip policy, and one with it holds the shipped one
     /// for a peer.
     #[test]
@@ -2451,6 +2597,42 @@ mod tests {
         }
     }
 
+    /// The FIFO mode the document states for the `unixpipe/` links is the plan's, and none is when
+    /// it states none (the CONTROL). Turned red by `resolve` leaving the document's mode out.
+    #[cfg(all(feature = "transport-link-unixpipe", unix))]
+    #[test]
+    fn the_unixpipe_file_mask_is_the_documents() {
+        let mask = |document: &str| {
+            plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], document)
+                .expect("a plan")
+                .unixpipe_file_mask
+        };
+        assert_eq!(mask(&format!("{{ {OFF} }}")), None, "CONTROL");
+        assert_eq!(
+            mask(&format!(
+                "{{ {OFF}, transport: {{ link: {{ unixpipe: {{ file_access_mask: 416 }} }} }} }}"
+            )),
+            Some(416)
+        );
+    }
+
+    /// A build without the `unixpipe/` link refuses a document that states the FIFO mode, where
+    /// the same document without it opens (the CONTROL). Turned red by a key the build cannot act
+    /// on read as if it were acted on.
+    #[cfg(not(all(feature = "transport-link-unixpipe", unix)))]
+    #[test]
+    fn a_build_without_unixpipe_refuses_the_file_mask() {
+        let plan = |document: &str| plan_of::<Nothing>(WhatAmI::Client, &[DIAL], &[], document);
+        assert!(plan(&format!("{{ {OFF} }}")).is_ok(), "CONTROL");
+        assert_eq!(
+            plan(&format!(
+                "{{ {OFF}, transport: {{ link: {{ unixpipe: {{ file_access_mask: 416 }} }} }} }}"
+            ))
+            .map(|plan| plan.unixpipe_file_mask),
+            Err(OpenRefusal::LinkNotInBuild)
+        );
+    }
+
     /// The count of links to one peer is the document's, and upstream's one when it states none.
     /// Turned red by a plan that leaves the stated count out.
     #[test]
@@ -2627,7 +2809,8 @@ mod tests {
     #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
     #[test]
     fn a_config_that_names_no_certificate_reads_none() {
-        let tls = tls_of::<Everything>(&node_of("{}")).expect("nothing to read");
+        let (tls, unread) = tls_of::<Everything>(&node_of("{}"), false).expect("nothing to read");
+        assert_eq!(unread, TlsUnread::default());
         assert!(tls.root_ca_pem.is_none());
         assert!(tls.listen_cert_pem.is_none());
         assert!(tls.listen_key_pem.is_none());
@@ -2649,7 +2832,7 @@ mod tests {
             "listen_certificate",
             "listen_private_key",
         ] {
-            let tls = tls_of::<Everything>(&node_of(&tls_document(key, file.path())))
+            let (tls, _) = tls_of::<Everything>(&node_of(&tls_document(key, file.path())), false)
                 .expect("a readable file");
             let slots = [
                 ("root_ca_certificate", tls.root_ca_pem),
@@ -2671,14 +2854,17 @@ mod tests {
     #[test]
     fn a_certificate_path_that_cannot_be_read_is_refused() {
         let missing = std::path::Path::new("/nonexistent/wz-tls-ca.pem");
-        assert!(
-            tls_of::<Everything>(&node_of(&tls_document("root_ca_certificate", missing))).is_err()
-        );
+        assert!(tls_of::<Everything>(
+            &node_of(&tls_document("root_ca_certificate", missing)),
+            false
+        )
+        .is_err());
         let empty = file_of("");
-        assert!(
-            tls_of::<Everything>(&node_of(&tls_document("listen_certificate", empty.path())))
-                .is_err()
-        );
+        assert!(tls_of::<Everything>(
+            &node_of(&tls_document("listen_certificate", empty.path())),
+            false
+        )
+        .is_err());
         // And the open names it.
         assert_eq!(
             refusal_of::<Everything>(
@@ -2689,6 +2875,154 @@ mod tests {
             ),
             OpenRefusal::TlsMaterial
         );
+    }
+
+    /// Read at the link (`tls-material-at-link` on), a file the open cannot read is kept unread
+    /// for the link made of it, under its own key and with what reading it answered, and the open
+    /// goes on; a readable file is read as at the open (the control), and with the policy off the
+    /// same missing file is refused. Turned red by a `tls_of` that refuses under the policy, keeps
+    /// the reason under another key, or loses the host's words.
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    #[test]
+    fn a_file_read_at_the_link_is_kept_unread_with_what_reading_it_answered() {
+        let readable = file_of("PEM TEXT");
+        let (tls, unread) = tls_of::<Everything>(
+            &node_of(&tls_document("root_ca_certificate", readable.path())),
+            true,
+        )
+        .expect("CONTROL: a readable file");
+        assert_eq!(tls.root_ca_pem.as_deref(), Some(&b"PEM TEXT"[..]));
+        assert_eq!(unread, TlsUnread::default());
+
+        let missing = std::path::Path::new("/nonexistent/wz-tls-key.pem");
+        let words = std::fs::read(missing)
+            .expect_err("no such file")
+            .to_string();
+        let (tls, unread) =
+            tls_of::<Everything>(&node_of(&tls_document("listen_private_key", missing)), true)
+                .expect("kept for the link");
+        assert!(tls.listen_key_pem.is_none());
+        assert_eq!(
+            unread,
+            TlsUnread {
+                listen_private_key: Some(TlsFileUnread::Failed(words)),
+                ..TlsUnread::default()
+            }
+        );
+
+        let empty = file_of("");
+        let (tls, unread) = tls_of::<Everything>(
+            &node_of(&tls_document("root_ca_certificate", empty.path())),
+            true,
+        )
+        .expect("kept for the link");
+        assert!(tls.root_ca_pem.is_none());
+        assert_eq!(
+            unread,
+            TlsUnread {
+                root_ca_certificate: Some(TlsFileUnread::Empty),
+                ..TlsUnread::default()
+            }
+        );
+
+        assert!(tls_of::<Everything>(
+            &node_of(&tls_document("listen_private_key", missing)),
+            false
+        )
+        .is_err());
+        // Links that cannot read the material where each is made are never handed a file left
+        // unread: their engine reads it at the open under the policy too.
+        assert!(tls_of::<NoTlsAtLink>(
+            &node_of(&tls_document("listen_private_key", missing)),
+            true
+        )
+        .is_err());
+    }
+
+    /// Where a session reads its certificate files is its policy's: a session of an original whose
+    /// snapshot holds `tls-material-at-link` on opens past a file it cannot read and keeps it
+    /// unread, one whose snapshot holds off is refused. The zenoh preset holds on and the zenoh-c
+    /// ABI off where the build states neither and its domain holds the value. Turned red by
+    /// `resolve_under` reading the files at the open whatever the snapshot holds, or by an
+    /// original's own value moving.
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    #[test]
+    fn the_session_policy_decides_where_its_certificate_files_are_read() {
+        use wz_session_core::policy::TlsMaterialAtLink;
+        use wz_session_core::policy_binding::PolicyValue;
+
+        let missing = std::path::Path::new("/nonexistent/wz-tls-ca.pem");
+        let document = tls_document("root_ca_certificate", missing);
+        if !TlsMaterialAtLink::STATED {
+            assert!(!SessionPolicy::of_original(Original::ZenohC).tls_material_at_link());
+            if TlsMaterialAtLink::DOMAIN.contains(TlsMaterialAtLink::On) {
+                assert!(SessionPolicy::of_original(Original::Zenoh).tls_material_at_link());
+            }
+        }
+        for original in [Original::ZenohC, Original::Zenoh] {
+            let at_link = SessionPolicy::of_original(original).tls_material_at_link();
+            let opened = OpenPlan::resolve::<Everything>(
+                WhatAmI::Client,
+                StatedEndpoints {
+                    connect: vec![DIAL.to_owned()],
+                    listen: Vec::new(),
+                },
+                Some(document.as_str()),
+                original,
+            );
+            match opened {
+                Ok(plan) => {
+                    assert!(at_link, "{}: opened reading at the open", original.id());
+                    assert!(plan.tls.root_ca_pem.is_none());
+                    assert!(matches!(
+                        plan.tls_unread.root_ca_certificate,
+                        Some(TlsFileUnread::Failed(_))
+                    ));
+                }
+                Err(refusal) => {
+                    assert!(!at_link, "{}: refused reading at the link", original.id());
+                    assert_eq!(refusal, OpenRefusal::TlsMaterial);
+                }
+            }
+        }
+    }
+
+    /// Whether a dial refuses roots that hold no certificate is the session's policy, written over
+    /// the material the document states: off for zenoh's and zenoh-c's sessions, whose dials
+    /// verify against the public authorities alone, and on for zenoh-pico's, where the build
+    /// states none and its domain holds the value. Turned red by `resolve_under` leaving the
+    /// material's own value whatever the snapshot holds, or by an original's own value moving.
+    #[cfg(any(feature = "transport-link-tls", feature = "transport-link-quic"))]
+    #[test]
+    fn the_session_policy_decides_whether_a_dial_refuses_empty_roots() {
+        use wz_session_core::policy::TlsEmptyRootsRefused;
+        use wz_session_core::policy_binding::PolicyValue;
+
+        if !TlsEmptyRootsRefused::STATED {
+            assert!(!SessionPolicy::of_original(Original::Zenoh).tls_empty_roots_refused());
+            assert!(!SessionPolicy::of_original(Original::ZenohC).tls_empty_roots_refused());
+            if TlsEmptyRootsRefused::DOMAIN.contains(TlsEmptyRootsRefused::On) {
+                assert!(SessionPolicy::of_original(Original::ZenohPico).tls_empty_roots_refused());
+            }
+        }
+        for original in [Original::Zenoh, Original::ZenohC, Original::ZenohPico] {
+            let plan = OpenPlan::resolve::<Everything>(
+                WhatAmI::Client,
+                StatedEndpoints {
+                    connect: vec![DIAL.to_owned()],
+                    listen: Vec::new(),
+                },
+                Some("{}"),
+                original,
+            )
+            .expect("a plan of an empty document");
+            assert_eq!(
+                plan.tls.refuse_empty_roots,
+                plan.session_policy.tls_empty_roots_refused(),
+                "{}",
+                original.id()
+            );
+        }
     }
 
     /// A config naming a pubkey file pair that cannot be loaded is refused: by the loader where the

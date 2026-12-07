@@ -20,7 +20,9 @@
 //! of them of its own, asked before the session's. A group's member is judged by no rule, as
 //! upstream installs no interceptor on a multicast transport
 //! (`zenoh/src/net/routing/interceptor/access_control.rs` @
-//! `fn new_peer_multicast(&self, _transport: &TransportMulticast) -> Option<IngressInterceptor> {`).
+//! `fn new_peer_multicast(&self, _transport: &TransportMulticast) -> Option<IngressInterceptor> {`),
+//! unless the session governs its groups (`govern-multicast`): then each member's record is judged
+//! as the group's ([`GroupPeer`]), the link the group runs over its subject.
 
 use super::*;
 use alloc::string::String;
@@ -92,6 +94,12 @@ impl IngressRules {
         let Some(rate) = &self.rate else {
             return true;
         };
+        if let Some(kept) = context.peer.ingress_rate() {
+            return kept
+                .get_or_init(|| rate.build_chain(InterceptorFlow::Ingress))
+                .admit(context, facts)
+                .is_admitted();
+        }
         // The record is the face's own, handed by the step of its link under the session's lock,
         // so the place still holds that face.
         let Some(at) = core
@@ -120,6 +128,87 @@ pub(crate) trait FacePeer {
 
     /// The subject of the face's link, lent to `read`.
     fn lend_link_subject(&self, read: &mut dyn FnMut(Option<&LinkSubject>));
+
+    /// The chain of rate limits the face's records are held to, where the face keeps it itself: a
+    /// governed group's, one for all its members. `None`, the provided answer, for a link's, which
+    /// the link's face keeps.
+    #[cfg(feature = "access-downsampling")]
+    fn ingress_rate(&self) -> Option<&core::cell::OnceCell<InterceptorChain>> {
+        None
+    }
+}
+
+/// A group the session governs (`govern-multicast`) as its rules read each of its members: no zid,
+/// since a member's is the one its JOIN states and no handshake checks, so a rule naming one would
+/// judge by a claim; no name it authenticated as; the link the group runs over as the subject; and
+/// one chain of rate limits for the whole group, as upstream's group transport is one face and
+/// keeps nothing per member, and a limit per member would be one its sender chooses. Made at each
+/// join of the group, as each link makes its own subject and its own egress chain.
+#[cfg(feature = "access-acl-multicast")]
+pub(super) struct GroupPeer {
+    subject: LinkSubject,
+    #[cfg(feature = "access-downsampling")]
+    rate: core::cell::OnceCell<InterceptorChain>,
+    /// The chain of the egress rules every send of the group asks (`super::egress::group_verdict`),
+    /// the group's own as a link's gate is the link's; `None` where no rule judges what the session
+    /// sends.
+    egress: Option<InterceptorChain>,
+}
+
+#[cfg(feature = "access-acl-multicast")]
+impl GroupPeer {
+    /// The group a join over `transport` of the group `locator` names: a UDP group on the NIC its
+    /// `#iface=` names (`group_subject`); a raw Ethernet group, which no link kind names, on a link
+    /// its rules read as undetermined (`LinkSubject::UNKNOWN`), so a rule narrowed by protocol or
+    /// NIC holds it as one it cannot tell. Its sends are judged by the egress rules of `policy`,
+    /// the policy a link of the session judges its own by.
+    pub(super) fn of<T: wz_runtime_coop::group_transport::GroupTransport + ?Sized>(
+        transport: &T,
+        locator: &wz_session_core::group_locator::GroupLocator,
+        policy: Option<&SessionTrafficPolicy>,
+    ) -> Self {
+        let subject = match locator.udp() {
+            Some(udp) => wz_runtime_coop::group_transport::group_subject(
+                transport,
+                wz_session_core::link::LinkKind::Udp,
+                udp.iface(),
+            ),
+            None => LinkSubject::UNKNOWN,
+        };
+        Self {
+            subject,
+            #[cfg(feature = "access-downsampling")]
+            rate: core::cell::OnceCell::new(),
+            egress: policy
+                .map(|policy| policy.build_chain(InterceptorFlow::Egress))
+                .filter(|chain| !chain.is_empty()),
+        }
+    }
+
+    /// The chain of the egress rules the group's sends ask, `None` where none judges them.
+    pub(super) fn egress(&self) -> Option<&InterceptorChain> {
+        self.egress.as_ref()
+    }
+}
+
+#[cfg(feature = "access-acl-multicast")]
+impl FacePeer for GroupPeer {
+    fn peer_zid_routing(&self) -> Option<Zid> {
+        None
+    }
+
+    fn peer_username(&self) -> Option<String> {
+        None
+    }
+
+    fn lend_link_subject(&self, read: &mut dyn FnMut(Option<&LinkSubject>)) {
+        read(Some(&self.subject));
+    }
+
+    #[cfg(feature = "access-downsampling")]
+    fn ingress_rate(&self) -> Option<&core::cell::OnceCell<InterceptorChain>> {
+        Some(&self.rate)
+    }
 }
 
 impl<C: ClockSource + 'static, D: ?Sized + DynSink> FacePeer for LinkActions<C, D> {

@@ -959,8 +959,13 @@ where
         Ok(ListenerBeside::Own(listener))
     }
 
-    fn open_group(&self, endpoint: &str, group: &GroupLocator) -> Result<S::Group, LinkOpenError> {
-        self.links.open_group(endpoint, group)
+    fn open_group(
+        &self,
+        endpoint: &str,
+        group: &GroupLocator,
+        options: crate::group_transport::GroupOptions,
+    ) -> Result<S::Group, LinkOpenError> {
+        self.links.open_group(endpoint, group, options)
     }
 
     fn tells_groups_apart(&self) -> bool {

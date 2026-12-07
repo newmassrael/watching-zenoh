@@ -934,6 +934,21 @@ impl LiveDissection {
         self.dissection.next_packet_index()
     }
 
+    /// The SETTLED INSTANT, in nanoseconds on the clock of
+    /// [`WzDissectRecord::ts_ns`]: no message decoded after this call carries an
+    /// earlier `ts_ns`. It is the instant of the packet that carried the first
+    /// byte of the earliest message still being assembled, or the latest
+    /// instant pushed when none is; [`NO_TIMESTAMP`] until a packet carried an
+    /// instant. See [`wz_capture::Dissection::settled_ns`].
+    ///
+    /// Read after a drain that emptied the handle, it is where the records
+    /// already taken can be put in time order for good: a record drained later
+    /// cannot sort before it. That is what [`Self::drain`] cannot promise by
+    /// itself, since it hands records out as their lists produce them.
+    pub fn settled_ns(&self) -> u64 {
+        self.dissection.settled_ns().unwrap_or(NO_TIMESTAMP)
+    }
+
     /// Messages that were decoded and then discarded — by a ceiling trimming a
     /// list, or by a flow being evicted — before this consumer drained them.
     ///

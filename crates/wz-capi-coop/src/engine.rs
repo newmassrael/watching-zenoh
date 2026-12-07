@@ -835,6 +835,13 @@ pub struct CoopConfig<E = Vec<String>> {
     /// (`OpenError::ScoutAnswer`). Always `None` in a build without `scout-answer`, whose
     /// [`ScoutAnswerAsk`] has no value.
     pub scout_answer: Option<ScoutAnswerAsk>,
+    /// The judge of the samples the session receives, `None` for none: each sample is judged once,
+    /// before any subscriber of the session is handed it, and every subscriber its key reaches
+    /// reads that one verdict in the sample's record (`SampleRef::verdict`). The open takes it into
+    /// the engine, which asks it with no lock held, so the config the engine keeps holds `None`.
+    /// Always `None` in a build without `sample-verdict`, whose [`SessionSampleJudge`] has no
+    /// value.
+    pub sample_judge: Option<SessionSampleJudge>,
 }
 
 impl<E> CoopConfig<E> {
@@ -908,6 +915,7 @@ impl CoopConfig {
             traffic_policy,
             shared_memory,
             scout_answer,
+            sample_judge,
         } = self;
         let config = CoopConfig {
             endpoints: Counted::of(endpoints.iter().map(String::as_str)),
@@ -949,6 +957,7 @@ impl CoopConfig {
             traffic_policy,
             shared_memory,
             scout_answer,
+            sample_judge,
         };
         (config, endpoints, listen)
     }
@@ -1314,6 +1323,26 @@ pub use crate::scout_answer::ScoutAnswerAsk;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScoutAnswerAsk {}
 
+/// What [`CoopConfig::sample_judge`] holds: the judge a session asks once for each sample it
+/// receives (`sample-verdict`).
+#[cfg(feature = "sample-verdict")]
+#[derive(Clone)]
+pub struct SessionSampleJudge(pub alloc::sync::Arc<dyn wz_session_core::sink::SampleJudge>);
+
+#[cfg(feature = "sample-verdict")]
+impl core::fmt::Debug for SessionSampleJudge {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SessionSampleJudge").finish_non_exhaustive()
+    }
+}
+
+/// What [`CoopConfig::sample_judge`] holds in a build without `sample-verdict`: the session
+/// judges no sample, so the type has no value and the field is `None`, as [`SessionShm`] is
+/// without shared memory.
+#[cfg(not(feature = "sample-verdict"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionSampleJudge {}
+
 /// The session's wake as its ports and dialled links hold it (`LinkSupervisor::wake_links_with`),
 /// behind a count of its own: a QUIC connection keeps its endpoint, and its waker with it,
 /// until the session's last link of it goes, which may be after the session's wake, whose waker
@@ -1411,6 +1440,23 @@ fn wake_beside(most: u32, moves: bool, wake: Option<WaitOn>) -> (u32, Option<Lin
 ))]
 pub(crate) fn resolve_policy<E>(_config: &CoopConfig<E>) -> SessionPolicy {
     SessionPolicy::defaults()
+}
+
+/// What the open says of the traffic policy `config` states beside the groups it lists, by the
+/// decision the tokio engine prints (`group_policy_notice`): a line where the session joins a group
+/// its `govern-multicast` policy leaves outside the rules, which upstream does without a word.
+#[cfg(all(feature = "interceptors", feature = "group"))]
+pub(crate) fn group_policy_notice<E>(
+    config: &CoopConfig<E>,
+    policy: &SessionPolicy,
+) -> Option<&'static str> {
+    wz_router_core::interceptor::group_policy_notice(
+        !config.groups.is_empty(),
+        config
+            .link_traffic_policy()
+            .is_some_and(|stated| !stated.is_inert()),
+        policy.govern_multicast(),
+    )
 }
 
 /// Whether a session may run the widths of sequence numbers `config` states, its own and each
@@ -2722,6 +2768,11 @@ pub struct CoopEngine<
     /// records are not judged.
     #[cfg(feature = "interceptors")]
     ingress: ingress::IngressRules,
+    /// The session's judge of the samples it receives (`CoopConfig::sample_judge`), asked once for
+    /// each sample before any subscriber is handed it (`Self::call_pinned`): taken by the open and
+    /// read with no take of its lock, as `ingress` is.
+    #[cfg(feature = "sample-verdict")]
+    sample_judge: Option<SessionSampleJudge>,
     /// How the session reads which reply keys a query accepts ([`CoopConfig::reply_keys`]).
     #[cfg(any(feature = "query", feature = "queryable"))]
     reply_keys: ReplyKeyDialect,
@@ -8893,7 +8944,7 @@ fn a_gets_message_notes_only_the_faces_whose_link_took_it() {
         shm: InShm::default(),
     };
     let told = |at, took| {
-        <GetSend<'_> as SendTo<wz_runtime_posix::PosixClock, SinkOf<crate::tests::PosixLinks>>>::told(
+        <GetSend<'_> as SendTo<wz_runtime_posix::host::Clock, SinkOf<crate::tests::HostLinks>>>::told(
             &send, at, took,
         )
     };
@@ -8918,8 +8969,8 @@ fn a_gets_message_notes_only_the_faces_whose_link_took_it() {
 #[cfg(all(test, feature = "query", feature = "std", wz_plans))]
 #[test]
 fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
-    use crate::tests::PosixLinks;
-    use wz_runtime_posix::PosixClock;
+    use crate::tests::HostLinks;
+    use wz_runtime_posix::host;
     use wz_session_core::get_legs::LegColumn;
     for passes_ended in [true, false] {
         let send = GetSend {
@@ -8939,7 +8990,7 @@ fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
             #[cfg(feature = "transport-shm")]
             shm: InShm::default(),
         };
-        <GetSend<'_> as SendTo<PosixClock, SinkOf<PosixLinks>>>::told_no_link(&send, 2);
+        <GetSend<'_> as SendTo<host::Clock, SinkOf<HostLinks>>>::told_no_link(&send, 2);
         assert_eq!(
             send.ended.get().owes(2),
             passes_ended,
@@ -8957,8 +9008,8 @@ fn a_gets_leg_written_on_no_link_is_passed_over_by_a_peer_alone() {
 #[cfg(all(test, feature = "query", feature = "std", feature = "interceptors"))]
 #[test]
 fn a_gets_answered_column_keeps_each_note_until_it_is_taken() {
-    use crate::tests::PosixLinks;
-    use wz_runtime_posix::PosixClock;
+    use crate::tests::HostLinks;
+    use wz_runtime_posix::host;
     use wz_session_core::get_legs::LegColumn;
     let send = GetSend {
         keyexpr: "demo/a",
@@ -8976,7 +9027,7 @@ fn a_gets_answered_column_keeps_each_note_until_it_is_taken() {
         shm: InShm::default(),
     };
     let told =
-        |at, took| <GetSend<'_> as SendTo<PosixClock, SinkOf<PosixLinks>>>::told(&send, at, took);
+        |at, took| <GetSend<'_> as SendTo<host::Clock, SinkOf<HostLinks>>>::told(&send, at, took);
     for at in [1, 2] {
         send.answered_now.set(true);
         told(at, true);
@@ -10177,8 +10228,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(join) = config.groups.get_mut(at) else {
             return Err(OpenError::NoTask(SpawnRefusal::NoTaskCell));
         };
+        let options = wz_runtime_coop::group_transport::GroupOptions {
+            loopback: join.loopback,
+        };
         let plan = transport
-            .plan_group(&join.endpoint)
+            .plan_group(&join.endpoint, options)
             .map_err(|why| OpenError::Group(EndpointRefusal::new(EndpointAt::Group(at), why)))?;
         join.endpoint = String::new();
         groups.set_plan(at, plan);
@@ -12596,7 +12650,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } = input;
         // The authentication goes to the transport, which builds each link's dispatch from it; the
         // config the engine keeps holds no password and no private key.
-        #[cfg(any(feature = "auth-usrpwd", feature = "auth-pubkey"))]
+        #[cfg(any(
+            feature = "auth-usrpwd",
+            feature = "auth-pubkey",
+            feature = "sample-verdict"
+        ))]
         let mut config = config;
         #[cfg(feature = "auth-usrpwd")]
         let usrpwd = config.usrpwd.take();
@@ -12604,6 +12662,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let pubkey = config.pubkey.take();
         #[cfg(feature = "interceptors")]
         let ingress_rules = ingress::IngressRules::of(config.traffic_policy.as_ref());
+        // The judge is asked with no lock held, so the engine keeps it apart from the config.
+        #[cfg(feature = "sample-verdict")]
+        let sample_judge = config.sample_judge.take();
         // The width of the pool the session's faces go to, which the process's runtime variable
         // names once for the process.
         #[cfg(wz_owners)]
@@ -13355,6 +13416,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             row,
             #[cfg(feature = "interceptors")]
             ingress_rules,
+            #[cfg(feature = "sample-verdict")]
+            sample_judge,
         ))
     }
 
@@ -13365,8 +13428,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// (`lend_session`); put in the row `row` the open claimed for it, which reaches it without
     /// holding it (`EngineHandle`, in a build that keeps the table), with the reader's room
     /// (`room`), and the Router of the dial role's link (`router`) or the rows of the faces' read
-    /// slots (`taken`) where they lie inline in the engine, and the session's ingress rules
-    /// (`ingress_rules`). Out of line, so the open's measure shows it apart.
+    /// slots (`taken`) where they lie inline in the engine, the session's ingress rules
+    /// (`ingress_rules`) and its judge of received samples (`sample_judge`). Out of line, so the open's measure shows it apart.
     #[inline(never)]
     fn engine_of(
         claim: SharedClaim<Self>,
@@ -13381,6 +13444,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(any(feature = "listen", feature = "group"))] taken: direct::FaceSlots<L, C, Abi>,
         #[cfg(any(feature = "engine-rows", test))] row: RowClaim,
         #[cfg(feature = "interceptors")] ingress_rules: ingress::IngressRules,
+        #[cfg(feature = "sample-verdict")] sample_judge: Option<SessionSampleJudge>,
     ) -> EngineHold<Self> {
         let this = claim.value();
         let at = this.as_ptr();
@@ -13537,6 +13601,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).answers_link_interests).write(answers_link_interests);
             #[cfg(feature = "interceptors")]
             addr_of_mut!((*at).ingress).write(ingress_rules);
+            #[cfg(feature = "sample-verdict")]
+            addr_of_mut!((*at).sample_judge).write(sample_judge);
             #[cfg(any(feature = "query", feature = "queryable"))]
             addr_of_mut!((*at).reply_keys).write(reply_keys);
             #[cfg(feature = "query")]
@@ -13661,6 +13727,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     answers_link_interests: _,
                 #[cfg(feature = "interceptors")]
                     ingress: _,
+                #[cfg(feature = "sample-verdict")]
+                    sample_judge: _,
                 #[cfg(any(feature = "query", feature = "queryable"))]
                     reply_keys: _,
                 #[cfg(feature = "query")]
@@ -13823,8 +13891,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// How many places of `kind` the ABI holds now, and how many the session's arena lends at
-    /// most.
-    #[cfg(all(test, feature = "std", feature = "query"))]
+    /// most. Compiled where its reader is: the places are the advanced entities'.
+    #[cfg(all(test, feature = "std", feature = "advanced"))]
     pub(crate) fn place_counts(&self, kind: EntityKind) -> (usize, usize) {
         self.core.lock().0.engine.places.counts(kind)
     }
@@ -13870,7 +13938,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// Run `f` while this thread holds the session's lock, as a drop made under it would: what
     /// the test of a take made again on the holding thread runs, which a debug build has alone.
-    #[cfg(all(test, feature = "std", debug_assertions))]
+    #[cfg(all(test, feature = "std", debug_assertions, feature = "advanced"))]
     pub(crate) fn under_the_lock<R>(&self, f: impl FnOnce() -> R) -> R {
         let _held = self.core.lock();
         f()
@@ -21202,6 +21270,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         tables(&guard.0.session.app).entity_key_loan(declared)
     }
 
+    /// The judge the session was opened with ([`CoopConfig::sample_judge`]), which protects what
+    /// the session puts as it judges what the session hands out; `None` for a session opened with
+    /// none.
+    #[cfg(feature = "sample-verdict")]
+    pub fn sample_judge(&self) -> Option<&SessionSampleJudge> {
+        self.sample_judge.as_ref()
+    }
+
     /// The session's [`SessionApi::has_transport`].
     pub fn has_transport(&self) -> bool {
         // A session that joined a group holds it, in its row, from its join to the close, so it
@@ -23205,7 +23281,7 @@ mod clock_moves_tests {
     use core::task::Waker;
     use std::sync::Mutex as StdMutex;
     use std::time::{Duration, Instant};
-    use wz_runtime_posix::net::PosixWaits;
+    use wz_runtime_posix::host;
 
     /// A program's word as a test tells it: the waker the open watched with, woken by `tell`.
     #[derive(Default)]
@@ -23232,7 +23308,7 @@ mod clock_moves_tests {
     #[test]
     fn a_wait_for_the_next_dial_ends_at_the_word_that_the_clock_moved() {
         // Made before the word, so the word's clone of its waker goes first.
-        let wake = PosixWaits.wake().expect("the host makes a wake");
+        let wake = host::Waits.wake().expect("the host makes a wake");
         let word = Arc::new(Word::default());
         let moves: ClockMovesWord = word.clone();
         // SAFETY: `moves` and `word` are declared after `wake`, so they let go of the clone
@@ -23245,7 +23321,7 @@ mod clock_moves_tests {
             word.tell();
         });
         let started = Instant::now();
-        wait.wait(&PosixWaits, |_| panic!("the word made the sleep a wait"));
+        wait.wait(&host::Waits, |_| panic!("the word made the sleep a wait"));
         let took = started.elapsed();
         telling.join().expect("the thread that tells the word");
         assert!(
@@ -23260,7 +23336,7 @@ mod clock_moves_tests {
     /// left out of the wait, or a moved clock with no wake that waits on.
     #[test]
     fn the_sessions_wake_joins_a_wait_or_a_moved_clock_bounds_it_at_a_look() {
-        let wake = PosixWaits.wake().expect("the host makes a wake");
+        let wake = host::Waits.wake().expect("the host makes a wake");
         assert_eq!(
             wake_beside(9, true, Some(wake.on())),
             (9, Some(LinkWait::input(wake.on())))

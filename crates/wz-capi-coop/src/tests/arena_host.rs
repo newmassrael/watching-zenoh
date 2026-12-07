@@ -8,18 +8,18 @@
 //! on the host reserves, which an open in the simulated world, over links and a clock of the
 //! world's, does not measure.
 
-use wz_runtime_posix::PosixClock;
+use wz_runtime_posix::host;
 use wz_session_core::limit_binding::LimitValue;
 use wz_session_core::limits::{SessionLimits, SESSION_LIMITS};
 
 use super::arena::{pico_preset_limits, plan_over};
-use super::{client_config, PosixLinks};
+use super::{client_config, HostLinks};
 use crate::arena::{ArenaPlan, ArenaRefused, HeldPlaces};
 use crate::CoopConfig;
 
 /// The arena an open of `config` over the host's links reserves, with no place of the ABI's.
 fn host_plan(config: &CoopConfig) -> Result<ArenaPlan, ArenaRefused> {
-    plan_over::<PosixLinks, PosixClock>(config, &HeldPlaces::NONE)
+    plan_over::<HostLinks, host::Clock>(config, &HeldPlaces::NONE)
 }
 
 /// What a listener's open reserves when it is opened at the build's own limits and at the pico
@@ -170,8 +170,7 @@ mod resident {
     use core::sync::atomic::{AtomicUsize, Ordering};
 
     use wz_host_sync::pages;
-    use wz_runtime_posix::stream::PosixTcpDial;
-    use wz_runtime_posix::{PosixClock, PosixEntropy};
+    use wz_runtime_posix::host;
     use wz_session_core::limits::SessionLimits;
     use wz_session_core::WhatAmI;
 
@@ -257,9 +256,9 @@ mod resident {
         let config = listening();
         let policy = crate::engine::resolve_policy(&config);
         let engine = Engine::open_in(
-            host_links(LOOPBACK, PosixTcpDial::DEFAULT).waited_by_owner(),
-            PosixClock,
-            PosixEntropy,
+            host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
+            host::Clock,
+            host::Entropy,
             config,
             policy,
             OpenKeyIds::none(),

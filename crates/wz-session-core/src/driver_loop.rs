@@ -1198,6 +1198,25 @@ impl<'a, 'f> InPlaceRecord<'a, 'f> {
         self
     }
 
+    /// `sample`, a sample lent of this record, its payload named as its range of the frame the
+    /// record lies in ([`Self::frame`], [`crate::sink::SampleRef::in_frame`]): unchanged for a
+    /// record that lies in no shared frame, and in a build that shares none, where it is the
+    /// sample as it was.
+    #[inline(always)]
+    pub fn place_in_frame<'s>(
+        &self,
+        sample: crate::sink::SampleRef<'s>,
+    ) -> crate::sink::SampleRef<'s>
+    where
+        'f: 's,
+    {
+        #[cfg(feature = "rx-shared-bytes")]
+        if let Some(frame) = self.frame {
+            return sample.in_frame(frame);
+        }
+        sample
+    }
+
     /// Whether the carrying frame rode the reliable channel.
     pub fn reliable(&self) -> bool {
         self.reliable
@@ -2928,6 +2947,13 @@ pub(crate) fn walk_rejoined<F: EventSink + ?Sized>(
     if let ChainBytes::Kept(kept) = &chain {
         sink.lend_rejoined(kept);
     }
+    // A chain lent as shared storage is the frame its records lie in, so a keeper of what one
+    // carries takes a range of it rather than a copy.
+    #[cfg(feature = "rx-shared-bytes")]
+    let frame = match &chain {
+        ChainBytes::Lent(bytes) => Some(bytes),
+        _ => None,
+    };
     // A chain the session names no namespace for is admitted by `()`, which keeps every
     // record: the one ingress either walk below is handed.
     #[cfg(any(feature = "routing-namespace", feature = "multicast-declarations"))]
@@ -2987,6 +3013,8 @@ pub(crate) fn walk_rejoined<F: EventSink + ?Sized>(
             feature = "storage-profile"
         ))]
         let walk = walk.with_aliases(aliases);
+        #[cfg(feature = "rx-shared-bytes")]
+        let walk = walk.with_frame(frame);
         sink.walk_lent(walk)
     };
     // A build without it stages a link's fragments alone, walked as a `Frame`'s records are.
@@ -3012,6 +3040,9 @@ pub(crate) fn walk_rejoined<F: EventSink + ?Sized>(
         rules,
         chain.as_slice(),
         crate::drive::RecordCarrier::rejoined(reliable, sn, priority),
+        #[cfg(feature = "rx-shared-bytes")]
+        frame,
+        #[cfg(not(feature = "rx-shared-bytes"))]
         crate::drive::UnitFrame::default(),
         #[cfg(all(feature = "transport-stats", feature = "alloc"))]
         count,
@@ -3586,6 +3617,82 @@ mod frame_extensions_tests {
             alloc::format!("{copy:?}"),
             alloc::format!("{:?}", [unit(0x01), unit(0x02)]),
             "read as the list of its entries"
+        );
+    }
+}
+
+/// A message rejoined in shared storage is the frame its records lie in.
+#[cfg(all(
+    test,
+    feature = "rx-shared-bytes",
+    feature = "reassembly",
+    feature = "session-unicast",
+    feature = "codec-frame",
+    feature = "codec-request"
+))]
+mod rejoined_frame_tests {
+    use super::{walk_rejoined, ChainFace, IterationEvent};
+    use crate::link::RxBytes;
+    use crate::reassembly_dispatch::ChainBytes;
+    use alloc::vec::Vec;
+
+    /// Two Requests, as one rejoined message's bytes.
+    fn two_requests() -> Vec<u8> {
+        let key = || crate::wire_key::WireKey::literal("demo/q").expect("a literal key");
+        let mut message = Vec::new();
+        for rid in [1, 2] {
+            let request = crate::request_build::build_request_query(rid, key()).expect("request");
+            message.extend(request.try_as_borrowed().expect("a view").encode_to_vec());
+        }
+        message
+    }
+
+    /// Of each record `walk_rejoined` lends out of `chain`, whether it lies in a frame whose
+    /// bytes start at `at`.
+    fn lying_at(chain: ChainBytes<'_>, at: *const u8) -> Vec<bool> {
+        let mut lying = Vec::new();
+        #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+        let mut count = |_: &crate::network_message::RecordClass<'_>| {};
+        let face = ChainFace::new(
+            crate::ext_admit::ChainRules::BUILD,
+            None,
+            true,
+            #[cfg(all(feature = "transport-stats", feature = "alloc"))]
+            &mut count,
+        );
+        let mut sink = |event: IterationEvent<'_, '_>| {
+            if let IterationEvent::InPlace(record) = event {
+                lying.push(
+                    record
+                        .frame()
+                        .is_some_and(|frame| frame.as_slice().as_ptr() == at),
+                );
+            }
+        };
+        let failed = walk_rejoined(
+            chain,
+            (true, 0, crate::qos::Priority::DEFAULT),
+            face,
+            &mut sink,
+        );
+        assert!(failed.is_none(), "the message walks");
+        lying
+    }
+
+    /// Each record of a message rejoined in shared storage reaches the sink lying in that storage,
+    /// which a keeper of what it carries takes a range of. CONTROL: the same bytes rejoined
+    /// borrowed lend records in no frame. Turned red by `walk_rejoined` walking a lent chain with
+    /// no frame (`LentWalk::with_frame` not reached).
+    #[test]
+    fn each_record_of_a_lent_message_lies_in_it() {
+        let lent = RxBytes::lend(two_requests());
+        let at = lent.as_slice().as_ptr();
+        assert_eq!(lying_at(ChainBytes::Lent(lent), at), [true, true]);
+        let borrowed = two_requests();
+        assert_eq!(
+            lying_at(ChainBytes::Borrowed(&borrowed), borrowed.as_ptr()),
+            [false, false],
+            "CONTROL: a borrowed message is no frame"
         );
     }
 }

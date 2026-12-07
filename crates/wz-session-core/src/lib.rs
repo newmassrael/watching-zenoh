@@ -57,6 +57,21 @@ compile_error!(
      target has none, so enable `no_std` as well, which brings `portable-atomic`."
 );
 
+// `storage-profile` compiles the session tier's modules, whose items are made of one of the
+// two profiles' storage; with neither, they name types no profile defines and the build fails
+// deep inside them. A feature that needs the tier (`peer-row-pools`, `egress-qos-overwrite`,
+// a dependent's verbs) names `storage-profile` and leaves the profile to the image, so a build
+// that chose none is refused here, by name.
+#[cfg(all(
+    feature = "storage-profile",
+    not(any(feature = "alloc", feature = "session-slot"))
+))]
+compile_error!(
+    "wz-session-core: `storage-profile` (asked for by a feature that needs the session tier) \
+     selects no storage profile by itself. Enable `alloc` for the heap profile or \
+     `session-slot` for the per-session slot profile."
+);
+
 // The `alloc` crate is linked by the heap profile (`alloc`) and by nothing else. The
 // per-session slot profile (`session-slot` without `alloc`) compiles the session
 // machinery against fixed storage and links NO allocator: a `Vec`, a `String` or a
@@ -442,6 +457,10 @@ pub mod registry_error;
 // `SampleSink` but a port-threading inbound adapter (see `switchboard`,
 // R311gh).
 pub mod sink;
+
+// The verdict an end-to-end receiving judge gives a frame: a value the application frame's judge
+// writes and a sample's record carries.
+pub mod frame_verdict;
 
 // The callbacks an ABI hands its session, typed by the ABI: what a row of the session's tables
 // holds of the program.

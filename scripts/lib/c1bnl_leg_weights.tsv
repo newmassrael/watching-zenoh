@@ -128,8 +128,9 @@ wz-capi-pico:--test=message_catalog_doors:602eb2f5 0  # wz-capi-pico --features 
 wz-capi-pico:--test=message_payload_doors:1b06632c 0  # wz-capi-pico --features <3> --test=message_payload_doors
 wz-capi-pico:--test=message_payload_doors:9f9f5e21 0  # wz-capi-pico --features <2> --test=message_payload_doors
 wz-capi-pico:--test=no_heap_after_open:50997a15 12  # wz-capi-pico --features <1> --test=no_heap_after_open
-wz-capi-pico:--test=object_pool_doors:a031b592 0  # wz-capi-pico --features <1> --test=object_pool_doors
-wz-capi-pico:--test=object_pool_doors:d3759313 0  # wz-capi-pico --features <1> --test=object_pool_doors
+wz-capi-pico:--test=object_pool_doors:a031b592 0  # wz-capi-pico --features <2> --test=object_pool_doors
+wz-capi-pico:--test=object_pool_doors:d3759313 0  # wz-capi-pico --features <2> --test=object_pool_doors
+wz-capi-pico:--test=object_pool_unread_limits:a031b592 0  # wz-capi-pico --features <1> --test=object_pool_unread_limits
 wz-capi-pico:--test=observation_links:e5058425 0  # wz-capi-pico --features <5> --test=observation_links
 wz-capi-pico:--test=open_scouts_for_a_locator:71be70df 1  # wz-capi-pico --features <5> --test=open_scouts_for_a_locator
 wz-capi-pico:--test=raweth_door:2d88bc92 0  # wz-capi-pico --features <2> --test=raweth_door

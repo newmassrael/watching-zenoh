@@ -69,14 +69,14 @@ pub trait Clock {
 /// `at` moved by `secs` seconds, forward or back: `None` where the instant type cannot hold the
 /// result, and where `secs` is not a number or is infinite.
 pub fn add_secs<C: Clock>(at: C::Instant, secs: f64) -> Option<C::Instant> {
-    if secs >= 0.0 {
-        Duration::try_from_secs_f64(secs)
-            .ok()
-            .and_then(|d| C::checked_add(at, d))
+    // The magnitude is read into a duration once, whichever way it moves: a NaN is no number
+    // either way and refuses there.
+    let forward = secs >= 0.0;
+    let by = Duration::try_from_secs_f64(if forward { secs } else { -secs }).ok()?;
+    if forward {
+        C::checked_add(at, by)
     } else {
-        Duration::try_from_secs_f64(-secs)
-            .ok()
-            .and_then(|d| C::checked_sub(at, d))
+        C::checked_sub(at, by)
     }
 }
 
@@ -795,6 +795,28 @@ mod tests {
 
     fn at(secs: u64) -> Duration {
         Duration::from_secs(secs)
+    }
+
+    /// An instant moves forward by a positive number of seconds and back by a negative one, a
+    /// negative zero moving it nowhere; a result the instant type cannot hold, a NaN and an
+    /// infinity of either sign are refused.
+    #[test]
+    fn add_secs_moves_either_way_and_refuses_what_is_no_duration() {
+        assert_eq!(
+            add_secs::<Epoch>(at(10), 2.5),
+            Some(Duration::from_millis(12_500))
+        );
+        assert_eq!(
+            add_secs::<Epoch>(at(10), -2.5),
+            Some(Duration::from_millis(7_500))
+        );
+        assert_eq!(add_secs::<Epoch>(at(10), -0.0), Some(at(10)));
+        assert_eq!(add_secs::<Epoch>(at(1), -2.0), None);
+        assert_eq!(add_secs::<Epoch>(at(10), f64::NAN), None);
+        assert_eq!(add_secs::<Epoch>(at(10), -f64::NAN), None);
+        assert_eq!(add_secs::<Epoch>(at(10), f64::INFINITY), None);
+        assert_eq!(add_secs::<Epoch>(at(10), f64::NEG_INFINITY), None);
+        assert_eq!(add_secs::<Epoch>(at(10), f64::MAX), None);
     }
 
     fn time(s: &str) -> Option<TimeExpr<Duration>> {

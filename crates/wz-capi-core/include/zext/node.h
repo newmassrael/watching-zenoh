@@ -175,10 +175,12 @@ typedef struct zext_log_record_t {
   uint32_t dropped;       /* how many records a full ring dropped before this
                              one: set on the record a delivery hands on first
                              when it dropped any, 0 on every other */
-  const char *module;     /* the module that wrote it, NUL-terminated:
-                             "wz::link" for a link's end and an endpoint that
-                             came to no link, "wz::log" for the dropped
-                             records */
+  const char *module;     /* the part of the library that wrote it,
+                             NUL-terminated, one of: "session" (the
+                             session's own work), "link" (a link's end and
+                             an endpoint that came to no link), "log" (the
+                             dropped records), "sce" (the statecharts'
+                             runtime) */
   const char *message;    /* NUL-terminated */
 } zext_log_record_t;
 
@@ -329,7 +331,7 @@ ZEXT_API uint32_t ZEXT_CALL zext_event_get_dropped(void);
  * costs one comparison and is not formatted, and with no sink set none is.
  * The level starts at ZEXT_LOG_LEVEL_WARN. A full ring drops the newest
  * record and counts it: the next delivery hands on first one record of module
- * "wz::log" that says how many, its dropped set to the count. A message
+ * "log" that says how many, its dropped set to the count. A message
  * longer than LOG_MESSAGE_BYTES is cut and marked truncated.
  *
  * THE THREAD WRITE IS CALLED ON. The records are handed on later, by a thread

@@ -617,6 +617,10 @@ pub const MAX_RAWETH_ENDPOINT_LEN: usize = generated::MAX_RAWETH_ENDPOINT_LEN;
 /// A JOIN from one more is not admitted while every row is held.
 pub const MAX_GROUP_MEMBERS: usize = generated::MAX_GROUP_MEMBERS;
 
+/// The multicast groups a session joins at once, the one its listen key names among them; an
+/// open of more is refused. A session joins at most one a group slot of a set of links names.
+pub const MAX_SESSION_GROUPS: usize = generated::MAX_SESSION_GROUPS;
+
 /// The keyexpr ids one member of a multicast group may hold declared to a session whose group
 /// lends its records: the rows each member's are noted in, so that what it declared is unbound when
 /// it leaves. A declaration of one more new id is refused and counted as one past the alias table's

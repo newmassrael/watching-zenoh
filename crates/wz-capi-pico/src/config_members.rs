@@ -20,7 +20,9 @@
 //! A list of locators is kept where it starts in the document and read again where its values
 //! are written, one value a locator, so nothing of it is copied and its length is the config's to
 //! bound: `connect/endpoints` writes each to the key zenoh-pico's insert pushes, which the open
-//! dials every one of, and `listen/endpoints` one, the one the config holds.
+//! dials every one of, and `listen/endpoints` one, the one the config holds; in a build with
+//! `session-groups` the groups it names beside that one are joined beside it
+//! (`Written::listened_beside`).
 
 use wz_session_core::json5::number_as_u64;
 use wz_session_core::json5_lex::{Json5Keyword, Json5Str, Lexer};
@@ -311,6 +313,10 @@ pub(crate) struct Written<'k, 't> {
     rows: [(u8, Value<'t>); KEYS],
     len: usize,
     lists: &'k Lists<'t>,
+    /// The listen list of more than one locator, by its place among the lists, and the place in
+    /// it of the one the listen key takes: its other locators are groups joined beside the key's.
+    #[cfg(feature = "session-groups")]
+    beside: Option<(usize, usize)>,
 }
 
 impl<'t> Written<'_, 't> {
@@ -329,6 +335,21 @@ impl<'t> Written<'_, 't> {
                 .chain(Locators(list))
                 .map(move |value| (key, value))
         })
+    }
+
+    /// The group locators of the listen list beside the one the listen key takes, in the list's
+    /// order: none when the list names one locator or none.
+    #[cfg(feature = "session-groups")]
+    pub(crate) fn listened_beside(&self) -> impl Iterator<Item = Json5Str<'t>> + '_ {
+        let (list, kept) = self.beside.unzip();
+        let list = list.and_then(|list| self.lists.at.get(list).cloned().flatten());
+        Locators(list)
+            .enumerate()
+            .filter(move |(at, _)| Some(*at) != kept)
+            .filter_map(|(_, value)| match value {
+                Value::Locator(locator) => Some(locator),
+                _ => None,
+            })
     }
 }
 
@@ -406,10 +427,39 @@ impl<'t> DocumentKeys<'t> {
         self.rows.get(..self.len).unwrap_or_default()
     }
 
+    /// The place in listen list `list` of the locator the listen key takes, and the locator: its
+    /// one unicast locator, else its first group (`crate::session::is_group_endpoint`). A list of
+    /// two unicast locators is refused, as the key holds one.
+    #[cfg(feature = "session-groups")]
+    fn listen_kept(&self, list: usize) -> Result<(usize, Json5Str<'t>), ZResult> {
+        let mut first_group = None;
+        let mut unicast = None;
+        let list = self.lists.at.get(list).cloned().flatten();
+        for (at, value) in Locators(list).enumerate() {
+            let Value::Locator(locator) = value else {
+                continue;
+            };
+            let mut text = alloc::string::String::new();
+            locator
+                .decode_into(&mut text)
+                .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+            if crate::session::is_group_endpoint(&text) {
+                first_group = first_group.or(Some((at, locator)));
+            } else if unicast.replace((at, locator)).is_some() {
+                return Err(Z_ERR_CONFIG_INVALID_VALUE);
+            }
+        }
+        unicast.or(first_group).ok_or(Z_ERR_CONFIG_INVALID_VALUE)
+    }
+
     /// The values the rows write, each for the session's mode: the document's `mode`, else
     /// `held_mode`, the mode the config holds, else `client`. A list of more than one locator for
     /// that mode is refused with `Z_ERR_CONFIG_INVALID_VALUE` but under [`Z_CONFIG_CONNECT_KEY`],
-    /// the one key zenoh-pico's insert pushes: the config holds one value of every other key.
+    /// the one key zenoh-pico's insert pushes: the config holds one value of every other key. In a
+    /// build with `session-groups`, the listen list may name several groups beside at most one
+    /// unicast locator: the key takes the unicast one, else the first group, and the other groups
+    /// are joined beside it ([`Written::listened_beside`]), as zenoh opens a transport for each
+    /// multicast listen endpoint.
     pub(crate) fn written(&self, held_mode: Option<&str>) -> Result<Written<'_, 't>, ZResult> {
         let stated_mode = self.read().iter().find_map(|(key, stated)| match stated {
             Stated::One(Value::Literal(mode)) if *key == Z_CONFIG_MODE_KEY => Some(*mode),
@@ -421,6 +471,8 @@ impl<'t> DocumentKeys<'t> {
             rows: [(0, Value::Nothing); KEYS],
             len: 0,
             lists: &self.lists,
+            #[cfg(feature = "session-groups")]
+            beside: None,
         };
         for &(key, stated) in self.read() {
             let value = match stated {
@@ -430,20 +482,25 @@ impl<'t> DocumentKeys<'t> {
                     .copied()
                     .unwrap_or(Value::Nothing),
             };
-            match value {
+            let value = match value {
                 Value::Nothing => continue,
+                #[cfg(feature = "session-groups")]
+                Value::Endpoints { list, count } if count > 1 && key == Z_CONFIG_LISTEN_KEY => {
+                    let (kept, locator) = self.listen_kept(list)?;
+                    written.beside = Some((list, kept));
+                    Value::Locator(locator)
+                }
                 Value::Endpoints { count, .. } if count > 1 && key != Z_CONFIG_CONNECT_KEY => {
                     return Err(Z_ERR_CONFIG_INVALID_VALUE)
                 }
-                value => {
-                    let row = written
-                        .rows
-                        .get_mut(written.len)
-                        .ok_or(Z_ERR_CONFIG_INVALID_VALUE)?;
-                    *row = (key, value);
-                    written.len = written.len.saturating_add(1);
-                }
-            }
+                value => value,
+            };
+            let row = written
+                .rows
+                .get_mut(written.len)
+                .ok_or(Z_ERR_CONFIG_INVALID_VALUE)?;
+            *row = (key, value);
+            written.len = written.len.saturating_add(1);
         }
         Ok(written)
     }
