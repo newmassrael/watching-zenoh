@@ -4989,10 +4989,7 @@ mod tests {
     fn a_peers_admin_space_takes_a_config_write_it_permits() {
         use crate::abi::z_moved_session_t;
 
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move.
         unsafe {
             let (code, mut peer) = open_stating(&[
@@ -5050,10 +5047,7 @@ mod tests {
         use crate::abi::{z_moved_session_t, z_moved_subscriber_t, z_view_keyexpr_t};
         use crate::keyexpr::{z_view_keyexpr_from_str, z_view_keyexpr_loan};
 
-        let endpoint = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         let heard: &'static Heard = Box::leak(Box::default());
         // SAFETY: every handle is a local of the test's, used on this thread and dropped by move;
         // the context is 'static.
@@ -7371,10 +7365,7 @@ mod tests {
                 true,
             ),
         ] {
-            let endpoint = format!(
-                "[\"tcp/127.0.0.1:{}\"]",
-                wz_runtime_tokio_test_support::free_port()
-            );
+            let endpoint = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
             let mut entries = vec![
                 ("mode", "\"peer\"".to_owned()),
                 ("listen/endpoints", endpoint.clone()),
@@ -8176,6 +8167,47 @@ mod tests {
         }
     }
 
+    /// A router whose south is kept apart by subregions (`gateway/south`) reads the partition into
+    /// its plan and opens as the node that places its remotes by it. The CONTROL is the preset,
+    /// which the plan reads as no partition and which opens too. Turned red by a build whose reader
+    /// of the key is left out (the open refuses `gateway/south` as not carried) or that drops the
+    /// subregions from the plan.
+    #[cfg(feature = "router-node")]
+    #[test]
+    fn a_router_that_keeps_its_south_apart_plans_the_partition_and_opens() {
+        use wz_session_core::region_partition::SouthPartition;
+
+        let batch = wz_session_core::limits::SessionLimits::defaults()
+            .pico_unicast_batch_bytes()
+            .to_string();
+        for (south, partitioned) in [
+            (
+                r#"{ south: [ { filters: [ { modes: ["peer"] } ] } ] }"#,
+                true,
+            ),
+            (r#"{ south: "auto" }"#, false),
+        ] {
+            let listen = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
+            let document = || {
+                stating(&[
+                    ("mode", "\"router\""),
+                    ("listen/endpoints", &listen),
+                    ("gateway", south),
+                    ("scouting/multicast/enabled", "false"),
+                    ("transport/link/tx/batch_size", &batch),
+                ])
+            };
+            let plan = plan_of(&document()).expect("the router's document plans");
+            assert_eq!(
+                matches!(plan.gateway_south, SouthPartition::Custom(_)),
+                partitioned,
+                "{south}"
+            );
+            let opened = open_config(document(), NO_SHM_CLIENTS);
+            assert!(opened.is_ok(), "{south}: {:?}", opened.err());
+        }
+    }
+
     /// The switch doors' statements on a session opened as a router, which this engine opens as a
     /// node whatever its south (`OpenPlan::node_role`): the session routes between its own
     /// faces, so a stated set of links or a stated target is carried as on any session, where the
@@ -8199,10 +8231,7 @@ mod tests {
         use wz_session_core::link_restriction::LinkRestriction;
         use wz_session_core::session_zid::SessionZid;
 
-        let listen = format!(
-            "[\"tcp/127.0.0.1:{}\"]",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let listen = format!("[\"tcp/127.0.0.1:{}\"]", wz_host_test_support::free_port());
         // The session's own policies, which the engine reads again of each call the doors
         // admitted.
         let policies =

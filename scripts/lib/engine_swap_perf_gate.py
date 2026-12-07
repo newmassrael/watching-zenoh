@@ -56,9 +56,10 @@ cell the reading wins is stale and fails.
 A measured cell holds the run's own row of it (`kit_compare.py --format rows`, the cooperative
 build as the image and the tokio one as the reference: `image_value`, `reference_value`,
 `ratio`, `interval`, `boots`), never a figure worked out by hand. A cell's `row` names where a
-run holds it: the family of `scripts/pico-compare.sh parity` and the metric of its row. The run
-of that family writes those cells itself (`--cells-of-run`, which the run calls), and
-`--fill` puts them in the table; a cell with no `row` is read by a run of another kind.
+run holds it: the family of a `scripts/pico-compare.sh` run (`parity`'s, or `fanin-engines`, the
+engine pair of `fanin`, whose `rows.json` is `scripts/host-bench/fanin.py`'s) and the metric of
+its row. The run of that family writes those cells itself (`--cells-of-run`, which the run
+calls), and `--fill` puts them in the table; a cell with no `row` is read by a run of another kind.
 
 A build is a size case of `capability_cost_gate.py` (its package and features are read there, so a
 case keeps one definition), or a package with its default features. Every size case of the zenoh-c

@@ -8800,6 +8800,54 @@ mod room_ask {
         }
     }
 
+    /// The session tells whether it keeps a chain for a sender (`keeps_chain_for`): for the
+    /// sender whose chain's fragment past its first found no room, and for no other sender, nor
+    /// for the name of none; and for none once that sender came back and the chain left whole.
+    /// CONTROL: before the put, nothing is kept for the sender. What a sender that stands back
+    /// for another's wait reads, so the chain it is kept is not held behind a send that waits on
+    /// that chain. Turned red by an answer read off another sender's chain, or one that outlives
+    /// the chain.
+    #[cfg(all(feature = "transport-fragmentation", feature = "pubsub-qos"))]
+    #[test]
+    fn a_kept_chain_is_told_for_its_sender_alone_and_until_it_leaves() {
+        let blocking = crate::sample::QosLevel::from_parts(
+            Priority::DEFAULT,
+            crate::qos::CongestionControl::Block,
+            false,
+        );
+        let link = RoomLink::first_only(false);
+        let actions = session(&link);
+        actions.set_room_ask(RoomAsk::Tries);
+        actions.set_chain_sender(7);
+        assert!(
+            !actions.keeps_chain_for(7),
+            "CONTROL: nothing is kept before the put"
+        );
+        let (budget, _) = actions
+            .negotiated_tx_limits_for(Reliability::Reliable)
+            .expect("the limits are settled at establishment");
+        let payload = alloc::vec![0x5a; budget + 16];
+        assert_eq!(
+            actions.send_plain_put_qos(key(), &payload, Some(blocking), SEND),
+            Some(Err(SendWireError::NoRoom)),
+            "CONTROL: the chain is kept for its sender"
+        );
+        assert!(actions.take_room_refused());
+        assert!(actions.keeps_chain_for(7), "kept for its sender");
+        assert!(!actions.keeps_chain_for(8), "and for no other sender");
+        assert!(!actions.keeps_chain_for(0), "nor for the name of none");
+        link.free();
+        assert_eq!(
+            actions.send_plain_put_qos(key(), &payload, Some(blocking), SEND),
+            Some(Ok(()))
+        );
+        assert_eq!(link.sent().len(), 2, "CONTROL: the rest of the chain left");
+        assert!(
+            !actions.keeps_chain_for(7),
+            "nothing is kept once the chain left whole"
+        );
+    }
+
     /// A declaration on a session that tries is refused as `NoRoom` when its link has none, and
     /// the same declaration made again once the link has room leaves. Turned red by a refusal of
     /// the declare plane that maps the wire's `NoRoom` to another, or a declaration that waits.

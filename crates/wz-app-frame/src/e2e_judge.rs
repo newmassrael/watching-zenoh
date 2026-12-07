@@ -118,6 +118,9 @@
 //! which can step backwards when captures are merged, and a merge must not read
 //! as a timeout.
 
+use wz_session_core::put_pieces;
+use wz_session_core::text_out::{show, PieceOut, Pieces};
+
 use crate::e2e_crc::width_mask;
 // A profile states them and is read once: plain data, in the crate built for size.
 pub use wz_app_schema::judge_config::{CounterRules, JudgeConfig};
@@ -207,13 +210,22 @@ pub struct CounterWidthError {
     pub counter_bytes: usize,
 }
 
+impl Pieces for CounterWidthError {
+    fn put_to(&self, out: &mut dyn PieceOut) {
+        put_pieces!(
+            out,
+            "the counter ",
+            self.counter,
+            " does not fit the judge's ",
+            self.counter_bytes,
+            "-byte counter"
+        )
+    }
+}
+
 impl core::fmt::Display for CounterWidthError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(
-            f,
-            "the counter {} does not fit the judge's {}-byte counter",
-            self.counter, self.counter_bytes
-        )
+        show(self, f)
     }
 }
 

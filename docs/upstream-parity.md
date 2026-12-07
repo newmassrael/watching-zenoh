@@ -517,12 +517,13 @@ derived from the declaration and never chosen by hand:
      held to one of three targets, which the lane that grades it declares and the row states
      (`target`); a row that states another than its lane declares fails, so no case leaves the
      win target by an edit of its row (`scripts/lib/pico_host_ceiling.py`):
-     - **win** (no `target` key): every case of Layer C1cs but `pico-default`, and the
+     - **win** (no `target` key): every case of Layer C1cs but `pico-peer-all`, the crate's
+       default (`pico-default`, zenoh-pico's own default build) among them, and the
        like-for-like library of each width. Rules 2 to 5: locked at WIN, or a ratchet under the
        open-debt item of the case.
-     - **ratchet** (`pico-release-windows-x64`, `pico-release-windows-x86`, `pico-default`, and
+     - **ratchet** (`pico-release-windows-x64`, `pico-release-windows-x86`, `pico-peer-all`, and
        `pico-api-windows-<width>-with-<behaviour>`): the release DLL whole (rule 8), the Linux
-       library of the crate's default, which carries every extension door and is no zenoh-pico
+       library with every extension on (`host-peer-all`), which is no zenoh-pico
        bundle, so that holding it to WIN would contradict the target's own definition, and each of
        wz's own behaviours over the like-for-like library (rule 9), which does work zenoh-pico does
        not; such a row's reading states no `door_bytes`, and the judge prints what it adds. No win target, no debt and no condition of a release: the row

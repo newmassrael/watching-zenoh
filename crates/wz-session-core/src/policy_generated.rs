@@ -2682,6 +2682,11 @@ impl PolicyValue for TxExpiryKeepsSession {
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -2716,6 +2721,16 @@ impl TxExpiryKeepsSession {
         } else {
             Self::DEFAULT
         }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohPico => option_env!("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
     }
 }
 
@@ -4820,6 +4835,11 @@ impl PolicyValue for HandshakeCookie {
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_HANDSHAKE_COOKIE_ALLOWS_FIXED"),
+        Self::Fixed as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -4854,6 +4874,16 @@ impl HandshakeCookie {
         } else {
             Self::DEFAULT
         }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohPico => option_env!("WZ_POLICY_HANDSHAKE_COOKIE_ALLOWS_FIXED"),
+            _ => None,
+        };
+        stated.is_some()
     }
 }
 
@@ -5104,6 +5134,16 @@ impl PolicyValue for QuerierMatchingIncludes {
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_QUERIER_MATCHING_INCLUDES_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-c"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_QUERIER_MATCHING_INCLUDES_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -5139,6 +5179,17 @@ impl QuerierMatchingIncludes {
         } else {
             Self::DEFAULT
         }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_QUERIER_MATCHING_INCLUDES_ALLOWS_ON"),
+            Original::Zenoh => option_env!("WZ_POLICY_QUERIER_MATCHING_INCLUDES_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
     }
 }
 
@@ -5356,6 +5407,20 @@ impl PolicyValue for LocalSubscriber {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-local-subscriber"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LOCAL_SUBSCRIBER_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-local-subscriber"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LOCAL_SUBSCRIBER_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-local-subscriber"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -5405,6 +5470,17 @@ impl LocalSubscriber {
         } else {
             Self::DEFAULT
         }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_LOCAL_SUBSCRIBER_ALLOWS_ON"),
+            Original::Zenoh => option_env!("WZ_POLICY_LOCAL_SUBSCRIBER_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
     }
 }
 
@@ -5500,6 +5576,20 @@ impl PolicyValue for LocalQueryable {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-local-queryable"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LOCAL_QUERYABLE_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-local-queryable"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LOCAL_QUERYABLE_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-local-queryable"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -5549,6 +5639,17 @@ impl LocalQueryable {
         } else {
             Self::DEFAULT
         }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_LOCAL_QUERYABLE_ALLOWS_ON"),
+            Original::Zenoh => option_env!("WZ_POLICY_LOCAL_QUERYABLE_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
     }
 }
 
@@ -6256,6 +6357,20 @@ impl PolicyValue for ScoutWildcardAsk {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-scout-wildcard-ask"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_SCOUT_WILDCARD_ASK_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-scout-wildcard-ask"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_SCOUT_WILDCARD_ASK_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-scout-wildcard-ask"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -6305,6 +6420,17 @@ impl ScoutWildcardAsk {
         } else {
             Self::DEFAULT
         }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_SCOUT_WILDCARD_ASK_ALLOWS_ON"),
+            Original::Zenoh => option_env!("WZ_POLICY_SCOUT_WILDCARD_ASK_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
     }
 }
 
@@ -7132,6 +7258,20 @@ impl PolicyValue for InterestFuture {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-interest-future"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_INTEREST_FUTURE_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-interest-future"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_INTEREST_FUTURE_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-interest-future"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -7181,6 +7321,17 @@ impl InterestFuture {
         } else {
             Self::DEFAULT
         }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_INTEREST_FUTURE_ALLOWS_ON"),
+            Original::Zenoh => option_env!("WZ_POLICY_INTEREST_FUTURE_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
     }
 }
 
@@ -7276,6 +7427,20 @@ impl PolicyValue for InterestAnswer {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-interest-answer"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_INTEREST_ANSWER_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-interest-answer"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_INTEREST_ANSWER_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-interest-answer"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -7325,6 +7490,17 @@ impl InterestAnswer {
         } else {
             Self::DEFAULT
         }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_INTEREST_ANSWER_ALLOWS_ON"),
+            Original::Zenoh => option_env!("WZ_POLICY_INTEREST_ANSWER_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
     }
 }
 
@@ -7420,6 +7596,20 @@ impl PolicyValue for ListenInBackground {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-listen-in-background"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LISTEN_IN_BACKGROUND_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-listen-in-background"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LISTEN_IN_BACKGROUND_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-listen-in-background"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -7469,6 +7659,17 @@ impl ListenInBackground {
         } else {
             Self::DEFAULT
         }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_LISTEN_IN_BACKGROUND_ALLOWS_ON"),
+            Original::Zenoh => option_env!("WZ_POLICY_LISTEN_IN_BACKGROUND_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
     }
 }
 
@@ -7564,6 +7765,20 @@ impl PolicyValue for AcceptPendingClose {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-accept-pending-close"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_ACCEPT_PENDING_CLOSE_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-accept-pending-close"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_ACCEPT_PENDING_CLOSE_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-accept-pending-close"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -7613,6 +7828,17 @@ impl AcceptPendingClose {
         } else {
             Self::DEFAULT
         }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_ACCEPT_PENDING_CLOSE_ALLOWS_ON"),
+            Original::Zenoh => option_env!("WZ_POLICY_ACCEPT_PENDING_CLOSE_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
     }
 }
 
@@ -8383,6 +8609,11 @@ impl PolicyValue for DeclareQosExt {
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_IMPLIED"),
+        Self::Implied as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(value) => value,
@@ -8417,6 +8648,16 @@ impl DeclareQosExt {
         } else {
             Self::DEFAULT
         }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohPico => option_env!("WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_IMPLIED"),
+            _ => None,
+        };
+        stated.is_some()
     }
 }
 
