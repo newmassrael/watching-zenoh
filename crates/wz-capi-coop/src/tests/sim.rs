@@ -2437,6 +2437,13 @@ impl Sim {
         WORLD.with(World::moved);
     }
 
+    /// Move the clock on by `us`: for a bound finer than a millisecond.
+    #[cfg(feature = "lease-beside-read")]
+    pub(super) fn advance_us(&self, us: u64) {
+        self.clock.advance_us(us);
+        WORLD.with(World::moved);
+    }
+
     /// The datagrams sent to `at` since the simulation began, whether or not anything was bound
     /// there: what a test that asserts nothing was dialled reads, an open that dials sending its
     /// first datagram to the address it dials.

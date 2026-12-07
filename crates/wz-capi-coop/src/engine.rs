@@ -439,6 +439,9 @@ pub use lease_turn::{LeaseTurn, LeaseTurnRefused};
 mod lease_task;
 #[cfg(all(feature = "lease-beside-read", feature = "std"))]
 pub use lease_task::LeaseTask;
+// The turns' decision and their driver, which the tests drive on the simulated world's clock.
+#[cfg(all(test, feature = "lease-beside-read", feature = "std"))]
+pub(crate) use lease_task::{run_turns, TurnsHost};
 
 /// The engine's hold of the place of the column that owns a periodic job ([`Tick::owner`]), kept in
 /// the job's row and let go of with the row, after the job's last run: a build without columns

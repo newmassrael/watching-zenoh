@@ -273,3 +273,335 @@ fn a_session_that_cannot_be_paced_refuses_the_pace() {
         assert_eq!(unbatched.batch_turn(), Err(LeaseTurnRefused::Closed));
     });
 }
+
+/// The thread's turns (`engine::lease_task::run_turns`) driven on the simulated world's clock:
+/// each wait the turns ask is a step of the test's script, which reads what it asked, does what
+/// the world does meanwhile and moves the clock, so what the thread decides at each instant is
+/// read with no thread and no real time. The thread's own host, a condition variable on `std`'s
+/// clock, and the race between a sender's wake and its wait are left out of these tests.
+#[cfg(feature = "std")]
+mod thread_turns {
+    use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
+    use std::sync::atomic::AtomicBool;
+
+    use super::*;
+    use crate::engine::{run_turns, TurnsHost};
+    use crate::tests::sim::SetClock;
+    use crate::ClockSource;
+
+    /// What a wait of the turns asked: the instant it was asked at, the one it ends at, and whether
+    /// a batch owed ends it.
+    #[derive(Debug, Clone, Copy)]
+    struct Asked {
+        now_us: u64,
+        at_us: u64,
+        wakes: bool,
+    }
+
+    /// A step of the script: what the world does during one wait, and whether the task is stopped
+    /// at its end.
+    type Step<'a> = Box<dyn FnOnce(Asked) -> bool + 'a>;
+
+    /// The turns' host on the simulated world: its clock, the flag the paced windows' wake raises,
+    /// how often the wake rang, and the script of the waits.
+    struct Scripted<'a> {
+        clock: SetClock,
+        owed: Arc<AtomicBool>,
+        rung: Arc<AtomicUsize>,
+        steps: RefCell<VecDeque<Step<'a>>>,
+    }
+
+    impl<'a> Scripted<'a> {
+        fn new(
+            sim: &Sim,
+            owed: &Arc<AtomicBool>,
+            rung: &Arc<AtomicUsize>,
+            steps: Vec<Step<'a>>,
+        ) -> Self {
+            Self {
+                clock: sim.clock(),
+                owed: Arc::clone(owed),
+                rung: Arc::clone(rung),
+                steps: RefCell::new(steps.into()),
+            }
+        }
+    }
+
+    impl TurnsHost for Scripted<'_> {
+        fn now_us(&self) -> u64 {
+            self.clock.now_us()
+        }
+
+        fn wait(&self, at_us: u64, wakes: bool) -> bool {
+            let asked = Asked {
+                now_us: self.now_us(),
+                at_us,
+                wakes,
+            };
+            let step = self.steps.borrow_mut().pop_front();
+            match step {
+                Some(step) => step(asked),
+                None => panic!("a wait the script did not plan: {asked:?}"),
+            }
+        }
+
+        fn wake(&self) -> Arc<dyn Fn() + Send + Sync> {
+            let (owed, rung) = (Arc::clone(&self.owed), Arc::clone(&self.rung));
+            Arc::new(move || {
+                owed.store(true, Ordering::SeqCst);
+                rung.fetch_add(1, Ordering::SeqCst);
+            })
+        }
+
+        fn batch_owed(&self) -> bool {
+            self.owed.load(Ordering::SeqCst)
+        }
+
+        fn lower_batch(&self) {
+            self.owed.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// [`paced_session`] whose queue's batching time limit is `limit_us`.
+    fn paced_session_limited(sim: &Sim, limit_us: u64) -> crate::EngineHold<SimEngine> {
+        let mut config = CoopConfig {
+            lease_ms: LEASE_MS,
+            lease_beside_read: Some(LeaseBesideRead),
+            ..sim.config()
+        };
+        config.tx_queue.batching_time_limit_us = limit_us;
+        let engine = sim.open(config);
+        sim.rest(&engine);
+        engine
+    }
+
+    /// A batch a burst left is written by the turns once the batching time limit has passed since
+    /// it was first owed, and not a microsecond before; the wait for it ends at that instant and
+    /// no batch owed ends it, and the wait before it, with nothing owed, ends at one. Turned red
+    /// by a batch owed at once rather than the limit after (`Turns::next`'s
+    /// `now_us.saturating_add(limit_us)`), or one written only past the limit
+    /// (`now_us >= at_us` read as `>`).
+    #[test]
+    fn an_owed_batch_is_written_once_the_limit_has_passed() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::Held);
+            let engine = paced_session(&sim);
+            let limit_us = sim.config().tx_queue.batching_time_limit_us;
+            let (owed, rung) = (
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicUsize::new(0)),
+            );
+            let before = Cell::new(0);
+            let steps: Vec<Step<'_>> = vec![
+                Box::new(|asked| {
+                    assert!(asked.wakes, "with nothing owed, a batch owed ends the wait");
+                    assert_eq!(
+                        burst(&sim, &engine, 0..BURST),
+                        1,
+                        "the first put leaves at once"
+                    );
+                    false
+                }),
+                Box::new(|asked| {
+                    assert_eq!(asked.at_us, asked.now_us + limit_us, "owed the limit after");
+                    assert!(!asked.wakes, "a batch already owed ends no wait");
+                    sim.advance_us(limit_us - 1);
+                    before.set(sim.addressed_to(STAND_IN_AT));
+                    false
+                }),
+                Box::new(|asked| {
+                    assert_eq!(
+                        asked.at_us,
+                        asked.now_us + 1,
+                        "the same instant is waited for"
+                    );
+                    assert_eq!(
+                        sim.addressed_to(STAND_IN_AT),
+                        before.get(),
+                        "nothing before it"
+                    );
+                    sim.advance_us(1);
+                    false
+                }),
+                Box::new(|asked| {
+                    assert_eq!(
+                        sim.addressed_to(STAND_IN_AT) - before.get(),
+                        1,
+                        "at the limit the rest leave together"
+                    );
+                    assert!(!owed.load(Ordering::SeqCst), "lowered before the write");
+                    assert!(asked.wakes, "nothing is owed after it");
+                    true
+                }),
+            ];
+            let host = Scripted::new(&sim, &owed, &rung, steps);
+            run_turns(&engine, &host);
+            assert!(
+                host.steps.borrow().is_empty(),
+                "every planned wait was asked"
+            );
+            assert_eq!(rung.load(Ordering::SeqCst), 1, "the burst rang once");
+            sim.turns_until("the stand-in to receive every put", || {
+                reached(&router) == usize::from(BURST)
+            });
+        });
+    }
+
+    /// Puts made while a batch is owed join it and move its write no later: the turns write once,
+    /// at the limit after the first was owed, every put the two bursts held back in one datagram,
+    /// and the wake rang once. Turned red by a write owed again at each batch owed
+    /// (`Turns::next`'s `None if owed` guard), which moves it on past the limit.
+    #[test]
+    fn puts_within_the_limit_make_one_batch_turn() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::Held);
+            let engine = paced_session(&sim);
+            let (owed, rung) = (
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicUsize::new(0)),
+            );
+            let before = Cell::new(0);
+            let steps: Vec<Step<'_>> = vec![
+                Box::new(|_| {
+                    assert_eq!(burst(&sim, &engine, 0..BURST), 1);
+                    false
+                }),
+                Box::new(|asked| {
+                    assert_eq!(
+                        burst(&sim, &engine, BURST..2 * BURST),
+                        0,
+                        "a burst while one is owed joins it"
+                    );
+                    before.set(sim.addressed_to(STAND_IN_AT));
+                    sim.advance_us(asked.at_us - asked.now_us);
+                    false
+                }),
+                Box::new(|_| {
+                    assert_eq!(
+                        sim.addressed_to(STAND_IN_AT) - before.get(),
+                        1,
+                        "one write at the limit carries both bursts' rest"
+                    );
+                    true
+                }),
+            ];
+            let host = Scripted::new(&sim, &owed, &rung, steps);
+            run_turns(&engine, &host);
+            assert!(
+                host.steps.borrow().is_empty(),
+                "every planned wait was asked"
+            );
+            assert_eq!(rung.load(Ordering::SeqCst), 1, "the two bursts rang once");
+            sim.turns_until("the stand-in to receive every put", || {
+                reached(&router) == 2 * usize::from(BURST)
+            });
+        });
+    }
+
+    /// A stop ends the turns at once, the batch owed not waited for, and the windows are closed as
+    /// they end: what they held is written, and each put after is a datagram of its own. Turned
+    /// red by turns that end without closing the windows (`run_turns`'s `end_paced_batches`), or
+    /// a stop read only once the batch is written (`Turns::next`'s `if stopped`).
+    #[test]
+    fn a_stop_ends_the_turns_and_closes_the_windows() {
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let router = sim.stand_in(CatchAll::Held);
+            let engine = paced_session(&sim);
+            let (owed, rung) = (
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicUsize::new(0)),
+            );
+            let before = Cell::new(0);
+            let steps: Vec<Step<'_>> = vec![
+                Box::new(|_| {
+                    assert_eq!(burst(&sim, &engine, 0..BURST), 1);
+                    false
+                }),
+                Box::new(|_| {
+                    before.set(sim.addressed_to(STAND_IN_AT));
+                    true
+                }),
+            ];
+            let host = Scripted::new(&sim, &owed, &rung, steps);
+            run_turns(&engine, &host);
+            assert!(
+                host.steps.borrow().is_empty(),
+                "every planned wait was asked"
+            );
+            assert_eq!(
+                sim.addressed_to(STAND_IN_AT) - before.get(),
+                1,
+                "the windows' close wrote what they held"
+            );
+            assert_eq!(
+                burst(&sim, &engine, BURST..2 * BURST),
+                usize::from(BURST),
+                "a datagram a put once the windows are closed"
+            );
+            sim.turns_until("the stand-in to receive every put", || {
+                reached(&router) == 2 * usize::from(BURST)
+            });
+        });
+    }
+
+    /// Where the next keep-alive turn comes before the owed batch's write, the wait ends at the
+    /// keep-alive's, which is made with the batch still owed, and the next wait is for the later
+    /// of the two again. The other order is [`an_owed_batch_is_written_once_the_limit_has_passed`].
+    /// Turned red by a wait that ends at the batch's write whatever comes first (`Turns::next`'s
+    /// `at_us.min(self.lease_at_us)`).
+    #[test]
+    fn the_wait_ends_at_the_earlier_of_the_lease_and_the_batch() {
+        /// Far past every keep-alive tick of [`LEASE_MS`].
+        const LONG_LIMIT_US: u64 = 60_000_000;
+        each_seed(|seed| {
+            let sim = Sim::new(seed);
+            let _router = sim.stand_in(CatchAll::Held);
+            let engine = paced_session_limited(&sim, LONG_LIMIT_US);
+            let (owed, rung) = (
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicUsize::new(0)),
+            );
+            let lease_at = Cell::new(0);
+            let steps: Vec<Step<'_>> = vec![
+                Box::new(|asked| {
+                    lease_at.set(asked.at_us);
+                    assert!(
+                        asked.at_us > asked.now_us,
+                        "the next keep-alive turn is ahead"
+                    );
+                    assert_eq!(burst(&sim, &engine, 0..BURST), 1);
+                    false
+                }),
+                Box::new(|asked| {
+                    assert_eq!(
+                        asked.at_us,
+                        lease_at.get(),
+                        "the keep-alive's turn comes first"
+                    );
+                    assert!(asked.at_us < asked.now_us + LONG_LIMIT_US);
+                    sim.advance_us(asked.at_us - asked.now_us);
+                    false
+                }),
+                Box::new(|asked| {
+                    assert!(
+                        asked.at_us > lease_at.get(),
+                        "the next keep-alive turn: {asked:?}"
+                    );
+                    assert!(asked.at_us < asked.now_us + LONG_LIMIT_US);
+                    assert!(owed.load(Ordering::SeqCst), "the batch is still owed");
+                    true
+                }),
+            ];
+            let host = Scripted::new(&sim, &owed, &rung, steps);
+            run_turns(&engine, &host);
+            assert!(
+                host.steps.borrow().is_empty(),
+                "every planned wait was asked"
+            );
+        });
+    }
+}
