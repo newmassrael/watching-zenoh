@@ -552,56 +552,48 @@ where
         self.0.dial_started_for(to, peer)
     }
 
-    // The trait declares the method where the runtime has its heap link layer
-    // (`with_heap_link_seams!`), and this crate's own form of it is the typed `listen_counted`.
+    // The trait declares the listener where the runtime has its heap link layer
+    // (`with_heap_link_seams!`): a secure listener over the wrapped dial's, held by value.
     wz_runtime_coop::with_heap_link_seams! {
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        fn listen(
-            &self,
-            at: SocketAddr,
-        ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
+        type Listener = CountedTlsListener<D::Listener, A>;
+
+        fn listen(&self, at: SocketAddr) -> Result<Self::Listener, LinkOpenError> {
             self.0.listen(at)
         }
 
-        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-        fn listen_for(
-            &self,
-            at: SocketAddr,
-            endpoint: &str,
-        ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
+        fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<Self::Listener, LinkOpenError> {
             self.0.listen_for(at, endpoint)
         }
     }
 }
 
-/// The listener [`TlsDial::listen_counted`] hands out: a secure listener over the dial's own
-/// listener, kept boxed as the trait's `listen` keeps it, and typed so its counts can be read.
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub type CountedTlsListener<S, A> = TlsListener<alloc::boxed::Box<dyn StreamListen<Stream = S>>, A>;
+wz_runtime_coop::with_heap_link_seams! {
+    /// The listener [`TlsDial::listen_counted`] hands out: a secure listener over the listener
+    /// `L` of the dial it wraps, typed so its counts can be read.
+    pub type CountedTlsListener<L, A> = TlsListener<L, A>;
 
-#[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-impl<D: StreamDial, A: AcceptTimer + 'static> TlsDial<D, A>
-where
-    D::Stream: 'static,
-{
-    /// [`StreamDial::listen`] with the listener left typed, so its [`tls::TlsListener::dropped`]
-    /// and [`tls::TlsListener::last_drop`] can be read by the program that holds it (the boxed
-    /// form of `listen` hides them).
-    pub fn listen_counted(
-        &self,
-        at: SocketAddr,
-    ) -> Result<CountedTlsListener<D::Stream, A>, LinkOpenError> {
-        self.0.listen_counted(at)
-    }
+    impl<D: StreamDial, A: AcceptTimer + 'static> TlsDial<D, A>
+    where
+        D::Stream: 'static,
+    {
+        /// [`StreamDial::listen`] of this dial, named apart for a program that reads the
+        /// listener's [`tls::TlsListener::dropped`] and [`tls::TlsListener::last_drop`].
+        pub fn listen_counted(
+            &self,
+            at: SocketAddr,
+        ) -> Result<CountedTlsListener<D::Listener, A>, LinkOpenError> {
+            self.0.listen_counted(at)
+        }
 
-    /// [`Self::listen_counted`] for `endpoint`, the port listened over handed it
-    /// (`StreamDial::listen_for`).
-    pub fn listen_counted_for(
-        &self,
-        at: SocketAddr,
-        endpoint: &str,
-    ) -> Result<CountedTlsListener<D::Stream, A>, LinkOpenError> {
-        self.0.listen_counted_for(at, endpoint)
+        /// [`Self::listen_counted`] for `endpoint`, the port listened over handed it
+        /// (`StreamDial::listen_for`).
+        pub fn listen_counted_for(
+            &self,
+            at: SocketAddr,
+            endpoint: &str,
+        ) -> Result<CountedTlsListener<D::Listener, A>, LinkOpenError> {
+            self.0.listen_counted_for(at, endpoint)
+        }
     }
 }
 
@@ -1185,6 +1177,9 @@ mod over_memory {
 
     impl StreamDial for Counted {
         type Stream = wz_runtime_coop::stream_link::NoStream;
+        wz_runtime_coop::with_heap_link_seams! {
+            type Listener = wz_runtime_coop::stream_link::NoListen<Self::Stream>;
+        }
 
         fn dial(&self, _to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
             self.0.fetch_add(1, Ordering::SeqCst);

@@ -18,7 +18,6 @@
 //! holds one the port is not asked for another, so the next connection waits queued on it as
 //! upstream's does.
 
-use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::marker::PhantomData;
@@ -303,7 +302,7 @@ type HandshakeRow<O, N> = Option<WsAccepting<Stream<O>, N>>;
 /// connections it accepted whose requests are still to be answered, in a table of rows reserved
 /// when it opened, as many as the stack's `handshakes`. Its links are placed by the stack `T`.
 pub struct WsListener<O: WsOpen, T, N: CountKind> {
-    listener: Box<dyn StreamListen<Stream = Stream<O>>>,
+    listener: <O::Dial as StreamDial>::Listener,
     opener: O,
     shape: WsShape<N>,
     /// One row for each handshake that may run at once, a connection or free: its length is
@@ -404,7 +403,7 @@ where
     // queue, which the wait above finds; a handshake is stepped by each accept, at every step,
     // so its request and its deadline are read on time.
     fn asked_when_ready(&self) -> bool {
-        self.idle() && self.has_room() && stream_asked_when_ready(&*self.listener)
+        self.idle() && self.has_room() && stream_asked_when_ready(&self.listener)
     }
 
     // An accept begins the handshake of the connection it took.

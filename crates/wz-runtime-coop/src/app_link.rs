@@ -1080,6 +1080,8 @@ pub struct AppStreamDial {
 
 impl StreamDial for AppStreamDial {
     type Stream = AppStreamSocket;
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    type Listener = AppStreamListener;
 
     fn dial(&self, to: SocketAddr) -> Result<AppStreamSocket, LinkOpenError> {
         let text = Locator::tcp(to).text();
@@ -1097,10 +1099,7 @@ impl StreamDial for AppStreamDial {
         })
     }
 
-    fn listen(
-        &self,
-        at: SocketAddr,
-    ) -> Result<Box<dyn StreamListen<Stream = AppStreamSocket>>, LinkOpenError> {
+    fn listen(&self, at: SocketAddr) -> Result<AppStreamListener, LinkOpenError> {
         let text = Locator::tcp(at).text();
         let held = open_link(
             &self.transport,
@@ -1109,10 +1108,10 @@ impl StreamDial for AppStreamDial {
             handed_text(AppLinkKind::StreamListen, &text)?,
             self.open_bound.as_ref(),
         )?;
-        Ok(Box::new(AppStreamListener {
+        Ok(AppStreamListener {
             port: Port::listening(held),
             at,
-        }))
+        })
     }
 }
 

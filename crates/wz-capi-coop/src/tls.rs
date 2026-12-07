@@ -21,14 +21,13 @@ use core::convert::Infallible;
 use core::fmt::{Debug, Display};
 use core::net::SocketAddr;
 
-use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use wz_platform::tls_material::{CapiTlsConfig, SessionTls, TlsRole};
 use wz_runtime_coop::locator_text::parse_listen_locator;
 use wz_runtime_coop::session_drive::{Locator, WaitOn};
-use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen, StreamSocket};
+use wz_runtime_coop::stream_link::{DialPeer, StreamDial, StreamListen};
 use wz_runtime_coop::tls_stream::{ChannelPolicy, ClockedAccept, TlsDial, TlsListener, TlsStream};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::transport_refusal::LinkOpenError;
@@ -481,6 +480,7 @@ where
     D::Stream: 'static,
 {
     type Stream = TlsStream<D::Stream, <H::Policy as ChannelPolicy>::Channel>;
+    type Listener = Timed<D, C, H>;
 
     fn dial(&self, to: SocketAddr) -> Result<Self::Stream, LinkOpenError> {
         self.dial_for(to, DialPeer::NONE)
@@ -508,19 +508,12 @@ where
         dialer.dial_started_for(to, peer)
     }
 
-    fn listen(
-        &self,
-        at: SocketAddr,
-    ) -> Result<Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
+    fn listen(&self, at: SocketAddr) -> Result<Timed<D, C, H>, LinkOpenError> {
         self.listen_for(at, "")
     }
 
     // The channel listens over its dial's port, sized by the endpoint as that dial sizes one.
-    fn listen_for(
-        &self,
-        at: SocketAddr,
-        endpoint: &str,
-    ) -> Result<Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
+    fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<Timed<D, C, H>, LinkOpenError> {
         let (listener, roots) = match self.own_listens.iter().find(|(own, _)| *own == at) {
             Some((_, own)) => {
                 let (listener, roots) = own.as_ref().ok_or(LinkOpenError::Unsupported)?;
@@ -533,30 +526,34 @@ where
         };
         state_the_time::<H>(roots);
         let inner = listener.listen_counted_for(at, endpoint)?;
-        Ok(Box::new(Timed::<D::Stream, C, H> {
+        Ok(Timed {
             inner,
             roots,
             #[cfg(feature = "event-ring")]
             told: Cell::new(0),
-        }))
+        })
     }
 }
 
 /// A listener that states the time to its roots before each accept, so a client chain that
 /// lapsed while the program ran is refused at its handshake, and that tells the node's event log
 /// of each connection the channel took and ended without a stream (`event-ring`).
-struct Timed<S: StreamSocket + 'static, C, H: HostChannel> {
-    inner: TlsListener<Box<dyn StreamListen<Stream = S>>, H::Policy, ClockedAccept<C>>,
+pub struct Timed<D: StreamDial, C, H: HostChannel>
+where
+    D::Stream: 'static,
+{
+    inner: TlsListener<D::Listener, H::Policy, ClockedAccept<C>>,
     roots: Option<&'static H::Roots>,
     /// How many of the inner listener's drops the event log has been told of.
     #[cfg(feature = "event-ring")]
     told: Cell<u32>,
 }
 
-impl<S: StreamSocket + 'static, C: ClockSource + Clone, H: HostChannel> StreamListen
-    for Timed<S, C, H>
+impl<D: StreamDial, C: ClockSource + Clone, H: HostChannel> StreamListen for Timed<D, C, H>
+where
+    D::Stream: 'static,
 {
-    type Stream = TlsStream<S, <H::Policy as ChannelPolicy>::Channel>;
+    type Stream = TlsStream<D::Stream, <H::Policy as ChannelPolicy>::Channel>;
 
     fn local(&self) -> SocketAddr {
         self.inner.local()
@@ -582,7 +579,10 @@ impl<S: StreamSocket + 'static, C: ClockSource + Clone, H: HostChannel> StreamLi
     }
 }
 
-impl<S: StreamSocket + 'static, C, H: HostChannel> Timed<S, C, H> {
+impl<D: StreamDial, C, H: HostChannel> Timed<D, C, H>
+where
+    D::Stream: 'static,
+{
     /// One event for each drop since the last accept: why the connection ended, and the
     /// channel's own code ([`HostChannel::drop_reason`]); a drop with no error is a stall.
     #[cfg(feature = "event-ring")]

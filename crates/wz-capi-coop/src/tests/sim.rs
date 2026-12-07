@@ -1439,6 +1439,7 @@ impl SimTcpDial {
 
 impl StreamDial for SimTcpDial {
     type Stream = SimStream;
+    type Listener = SimTcpListener;
 
     // The connections and their bytes are the world's: what they allocate is not the session's.
     fn dial(&self, to: SocketAddr) -> Result<SimStream, LinkOpenError> {
@@ -1454,10 +1455,7 @@ impl StreamDial for SimTcpDial {
 
     wz_runtime_coop::with_heap_link_seams! {
         // Port 0 is given a port of the dynamic range nobody holds, as a host's stack gives one.
-        fn listen(
-            &self,
-            at: SocketAddr,
-        ) -> Result<Box<dyn StreamListen<Stream = SimStream>>, LinkOpenError> {
+        fn listen(&self, at: SocketAddr) -> Result<SimTcpListener, LinkOpenError> {
             let net = WORLD.with(World::net);
             let claim = if at.port() == 0 {
                 Claim::Ephemeral(at.ip())
@@ -1466,7 +1464,7 @@ impl StreamDial for SimTcpDial {
             };
             let (id, local) = uncounted(|| net.state().listen(claim))
                 .ok_or(LinkOpenError::AddressInUse)?;
-            Ok(Box::new(SimTcpListener { net, id, local }))
+            Ok(SimTcpListener { net, id, local })
         }
     }
 }

@@ -267,45 +267,19 @@ impl StreamDial for PosixTcpDial {
     }
 
     wz_runtime_coop::with_heap_link_seams! {
-        #[cfg(feature = "alloc")]
-        fn listen(
-            &self,
-            at: SocketAddr,
-        ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = PosixTcpSocket>>, LinkOpenError>
-        {
-            listening(PosixTcpListener::bind_sized(at, self.layer()))
+        type Listener = PosixTcpListener;
+
+        fn listen(&self, at: SocketAddr) -> Result<PosixTcpListener, LinkOpenError> {
+            PosixTcpListener::bind_sized(at, self.layer()).map_err(open_refused)
         }
 
         // The port's socket is sized as the endpoint states, and the kernel gives each connection
         // it accepts the listening socket's buffers.
-        #[cfg(all(feature = "alloc", feature = "stream-socket-buffers"))]
-        fn listen_for(
-            &self,
-            at: SocketAddr,
-            endpoint: &str,
-        ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = PosixTcpSocket>>, LinkOpenError>
-        {
-            listening(PosixTcpListener::bind_sized(
-                at,
-                endpoint_buffers(endpoint)?.over(self.layer),
-            ))
+        #[cfg(feature = "stream-socket-buffers")]
+        fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<PosixTcpListener, LinkOpenError> {
+            PosixTcpListener::bind_sized(at, endpoint_buffers(endpoint)?.over(self.layer))
+                .map_err(open_refused)
         }
-    }
-}
-
-wz_runtime_coop::with_heap_link_seams! {
-    /// A listener bound, as the stack's boxed port; a port taken or not the host's to bind is the
-    /// same answer a retry meets.
-    #[cfg(feature = "alloc")]
-    fn listening(
-        bound: Result<PosixTcpListener, PosixNetError>,
-    ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = PosixTcpSocket>>, LinkOpenError> {
-        bound
-            .map(|listener| {
-                alloc::boxed::Box::new(listener)
-                    as alloc::boxed::Box<dyn StreamListen<Stream = PosixTcpSocket>>
-            })
-            .map_err(open_refused)
     }
 }
 
