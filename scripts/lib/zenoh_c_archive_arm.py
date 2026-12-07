@@ -321,6 +321,10 @@ CAPABILITY_FEATURES = frozenset({
     # door and no type, so neither moves an axis.
     "listen-in-background",
     "accept-pending-close",
+    # One transport to a node, a second link to a node the session holds refused in its handshake,
+    # on in the default as zenoh-c's session holds one: a behaviour of the session's accept and
+    # dial, no door and no type, so no footprint moves.
+    "link-admission",
     # A Close(EXPIRED) sent to a peer whose lease expired before its link is let go, as zenoh-pico's
     # lease task sends it: a behaviour of the session, no door and no type, so no footprint moves.
     # Off in the default and in every arm, as zenoh's receive task sends nothing there.
