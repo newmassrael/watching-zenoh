@@ -27,13 +27,12 @@ use wz_family_differential_coop::{
 node!(up, up_zenoh);
 node!(wz, wz_zenoh);
 
-/// The routers the matrix opens. A wz router is the step T8 of the tokio engine's exit, whose
-/// completion row this matrix judges: "the routed differential's four combinations with a wz
-/// router, of clients and of peers, give the lines two upstream nodes give through an upstream
-/// router" (`docs/design/tokio-engine-exit.md`, section 3.9, row 1). Until T8 lands the
-/// cooperative engine refuses the router role, so the matrix runs the upstream router alone and
-/// [`routed`] still builds a wz router when it is named; T8 adds `Crate::Wz` here.
-const ROUTERS: [Crate; 1] = [Crate::Up];
+/// The routers the matrix opens: upstream's and wz's on the cooperative engine. The wz router's
+/// four combinations are the completion row of the step T8 of the tokio engine's exit: "the
+/// routed differential's four combinations with a wz router, of clients and of peers, give the
+/// lines two upstream nodes give through an upstream router" (`docs/design/tokio-engine-exit.md`,
+/// section 3.9, row 1).
+const ROUTERS: [Crate; 2] = [Crate::Up, Crate::Wz];
 
 /// A router of `router` and two nodes of `mode`, of `first` and `second`, that dial it: what
 /// each node counts, and what the two hand each other through the router.
