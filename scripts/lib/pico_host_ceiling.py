@@ -509,6 +509,20 @@ def selftest() -> int:
            "compilers, and prints no row: the budget moves only by a ruling",
            len(over) == 1 and "16 over its budget of 20000" in over[0] and then in over[0]
            and now in over[0] and '"target"' not in over[0])
+    # The Linux lane's two compilers as they read: a lock read on a 24.04 host, judged by the hosted
+    # 22.04 runner, and locked again from the row that runner prints.
+    host = "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0"
+    hosted = "cc (Ubuntu 11.4.0-1ubuntu1~22.04.3) 11.4.0"
+    linux = ceiling_row(rd(730_000, host, "cmake version 4.4.2"), "debt-pico-host-size-ceiling")
+    hosted_reading = rd(726_000, hosted, "cmake version 3.31.6")
+    refused, _ = grade_ceiling("t", linux, hosted_reading)
+    relocked = ceiling_row(hosted_reading, "debt-pico-host-size-ceiling")
+    expect("a Linux lock read with another gcc than the hosted runner's fails there, and the row it "
+           "prints, committed, passes the next hosted reading",
+           len(refused) == 1 and host in refused[0] and hosted in refused[0]
+           and format_row("t", relocked) in refused[0]
+           and relocked["reading"]["toolchain"].startswith(hosted)
+           and grade_ceiling("t", relocked, rd(728_000, hosted, "cmake version 3.31.6")) == ([], []))
     ratchet = ceiling_row(rd(2_520_000, then), debt)
     expect("a ratchet is not refused for its compiler: its tolerance is the spread between hosts",
            grade_ceiling("t", ratchet, rd(2_530_000, now)) == ([], []))
