@@ -1639,6 +1639,57 @@ impl Outlet<'_> {
             .is_some_and(|ring| ring.hold_in(chain, owner, order, &sample.view()))
     }
 
+    /// Hold `sample`, under `key` read in `order`, back in `chain` as a record of `owner` until
+    /// what comes before it is in: the one admission of a source's held samples, whose order is its
+    /// arm. Whether the sample is held, or one is held under its key.
+    ///
+    /// A sample numbered as one held takes its place, as an insert into upstream's map does; at an
+    /// instant held the first stays, upstream's `entry(..).or_insert(sample)`.
+    ///
+    /// A sample the ring has no room for is not held. Under [`Overflow::EvictOldest`] what the
+    /// chain holds goes on first through `goes`, in order, with a [`Miss`] for each hole it gives
+    /// up, and then the sample when `goes` lets it: the ring's bound gives up the wait, never a
+    /// sample or its order. Under [`Overflow::RefuseNew`] it goes no further and what is held
+    /// stays: a numbered sample is a hole its source's recovery asks for again or reports once it
+    /// is given up, one of no number is counted lost on the subscriber.
+    // Out of line, over a callback of one type: both arms and every site of each hold through it.
+    #[cfg(feature = "advanced-recovery")]
+    #[inline(never)]
+    fn hold_back(
+        &mut self,
+        chain: &mut Chain,
+        owner: u32,
+        order: Order,
+        key: u64,
+        sample: Delivery<'_>,
+        goes: &mut Goes<'_>,
+    ) -> bool {
+        if let Some(at) = self.find(chain, order, key) {
+            match order {
+                Order::Sn => self.let_go(chain, at),
+                #[cfg(feature = "advanced-history")]
+                Order::Time => return true,
+            }
+        }
+        if self.hold(chain, owner, order, &sample) {
+            return true;
+        }
+        if self.overflow == Overflow::RefuseNew {
+            match order {
+                Order::Sn => {}
+                #[cfg(feature = "advanced-history")]
+                Order::Time => self.lose_unattributed(1),
+            }
+            return false;
+        }
+        self.drain(chain, order, goes);
+        let stamp = sample.view().timestamp_hint();
+        if goes(key, stamp.as_ref(), self.report()) {
+            self.deliver(sample);
+        }
+        false
+    }
+
     /// Let the record at `at` of `chain` go unseen.
     #[cfg(feature = "advanced-recovery")]
     fn let_go(&mut self, chain: &mut Chain, at: usize) {
@@ -2417,7 +2468,18 @@ impl State {
 
         #[cfg(feature = "advanced-history")]
         if (history_pending || state.pending_queries != 0) && max_history_depth != 1 {
-            hold_timestamped(state, owner(slot), &ts, sample, max_history_depth, &mut out);
+            // Past the depth the source is flushed, as upstream's bound flushes it.
+            let held = out.hold_back(
+                &mut state.held,
+                owner(slot),
+                Order::Time,
+                ts.time,
+                sample,
+                &mut newer_goes(&mut state.last_delivered),
+            );
+            if held && state.held.held() >= max_history_depth {
+                flush_timestamped(state, &mut out);
+            }
             return;
         }
 
@@ -2511,15 +2573,20 @@ fn flush_timestamped(state: &mut TimestampedState, out: &mut Outlet<'_>) {
     if state.pending_queries != 0 {
         return;
     }
-    drain_timestamped(state, out);
+    out.drain(
+        &mut state.held,
+        Order::Time,
+        &mut newer_goes(&mut state.last_delivered),
+    );
 }
 
-/// Hand on every sample `owner` holds back, oldest instant first, each only when it is newer
-/// than the last handed on; the others are let go.
+/// What a timestamped source's held sample goes on by: only when it is newer than the last handed
+/// on, which it then is; the others are let go.
 #[cfg(feature = "advanced-history")]
-fn drain_timestamped(state: &mut TimestampedState, out: &mut Outlet<'_>) {
-    let last_delivered = &mut state.last_delivered;
-    out.drain(&mut state.held, Order::Time, &mut |_, ts, _| match ts {
+fn newer_goes(
+    last_delivered: &mut Option<TimestampHint>,
+) -> impl FnMut(u64, Option<&TimestampHint>, &mut dyn Report) -> bool + '_ {
+    move |_: u64, ts: Option<&TimestampHint>, _: &mut dyn Report| match ts {
         Some(ts)
             if last_delivered
                 .as_ref()
@@ -2529,46 +2596,6 @@ fn drain_timestamped(state: &mut TimestampedState, out: &mut Outlet<'_>) {
             true
         }
         _ => false,
-    });
-}
-
-/// Hold the timestamped `sample`, stamped `ts`, back as a record of `owner` while the history it
-/// would overtake is on its way. R2555 — upstream's `entry(..).or_insert(sample)`: the FIRST
-/// sample at an instant wins, so a duplicate arriving while one is held does not displace it.
-/// Past `depth` held samples the source is flushed, as upstream's bound flushes it.
-///
-/// A sample the ring has no room for is not held: under [`Overflow::EvictOldest`] what the source
-/// holds goes on first, oldest first, and then it, so the ring's bound gives up the wait but never
-/// a sample or its order; under [`Overflow::RefuseNew`] it goes no further and what is held stays.
-#[cfg(feature = "advanced-history")]
-fn hold_timestamped(
-    state: &mut TimestampedState,
-    owner: u32,
-    ts: &TimestampHint,
-    sample: Delivery<'_>,
-    depth: usize,
-    out: &mut Outlet<'_>,
-) {
-    let held = out.find(&state.held, Order::Time, ts.time).is_some()
-        || out.hold(&mut state.held, owner, Order::Time, &sample);
-    if !held {
-        if out.overflow == Overflow::RefuseNew {
-            out.lose_unattributed(1);
-            return;
-        }
-        drain_timestamped(state, out);
-        let newer = state
-            .last_delivered
-            .as_ref()
-            .is_none_or(|last| timestamp_strictly_newer(ts, last));
-        if newer {
-            state.last_delivered = Some(ts.clone());
-            out.deliver(sample);
-        }
-        return;
-    }
-    if state.held.held() >= depth {
-        flush_timestamped(state, out);
     }
 }
 
@@ -2710,61 +2737,58 @@ impl State {
         #[cfg(feature = "advanced-retention")]
         state.retention.touch(now_ms);
 
-        match state.last_delivered {
-            // First sample / in order: deliver, advance, drain contiguous buffer.
-            None => {
-                // R311y86 — while the startup history GET is in flight, BUFFER a
-                // first sample (live or recovered) so the whole history delivers
-                // in order on completion (zenoh advanced_subscriber.rs:504-516).
-                // The trigger below still asks the source from no number, as both
-                // upstreams' subscriber callbacks ask after the sample whatever get
-                // is out: `zenoh-ext/src/advanced_subscriber.rs` @
-                // `&& !state.pending_samples.is_empty()`, and
-                // `vendor/zenoh-pico/src/api/advanced_subscriber.c` @
-                // `if (state != NULL && states->_retransmission && state->_pending_queries == 0 &&`.
-                #[cfg(feature = "advanced-history")]
-                let held_for_history = history_pending;
-                #[cfg(not(feature = "advanced-history"))]
-                let held_for_history = false;
-                if held_for_history {
-                    // R2503 — SPILL, and note the order: upstream inserts FIRST
-                    // and then checks, so the buffer transiently holds
-                    // depth + 1. Copying the order matters because the
-                    // alternative (check, then insert) drops the sample that
-                    // just arrived instead of the oldest one.
-                    // ⚠ The spill DELIVERS the oldest rather than dropping it
-                    // (`deliver_and_flush`, which also drains the contiguous
-                    // successors) — a "bounded" buffer that dropped would pass
-                    // a length assertion and silently lose a sample.
-                    hold_sequenced(
-                        state,
-                        source,
-                        owner,
-                        sn,
-                        sample,
-                        max_history_depth,
-                        &mut out,
-                    );
-                } else {
-                    deliver_and_flush(state, sn, sample, &mut out);
+        // R311y86 — while the startup history GET is in flight, a first sample (live or
+        // recovered) is HELD so the whole history delivers in order on completion (zenoh
+        // advanced_subscriber.rs:504-516). The trigger below still asks the source from no number,
+        // as both upstreams' subscriber callbacks ask after the sample whatever get is out:
+        // `zenoh-ext/src/advanced_subscriber.rs` @ `&& !state.pending_samples.is_empty()`, and
+        // `vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+        // `if (state != NULL && states->_retransmission && state->_pending_queries == 0 &&`.
+        #[cfg(feature = "advanced-history")]
+        let held_for_history = history_pending;
+        #[cfg(not(feature = "advanced-history"))]
+        let held_for_history = false;
+        // How many held samples spill the oldest, where the sample is held: the history's depth
+        // for a first sample, and past a forward gap with retransmission no bound but the ring's,
+        // as both upstreams hold a gap until its get ends, the history's depth bounding only the
+        // history arm and the timestamped one (`zenoh-ext/src/advanced_subscriber.rs` @
+        // `if states.retransmission {`, and `vendor/zenoh-pico/src/api/advanced_subscriber.c` @
+        // `if (states->_retransmission) {`); the recovery GET (below) back-fills the hole.
+        let hold_depth = match state.last_delivered {
+            None => held_for_history.then_some(max_history_depth),
+            Some(last) => (retransmission && sn != last.wrapping_add(1) && sn_follows(last, sn))
+                .then_some(usize::MAX),
+        };
+        if let Some(depth) = hold_depth {
+            let held = out.hold_back(
+                &mut state.held,
+                owner,
+                Order::Sn,
+                u64::from(sn),
+                sample,
+                &mut in_order_goes(&mut state.last_delivered, source),
+            );
+            // R2503 — SPILL, and note the order: upstream inserts FIRST and then checks, so the
+            // buffer transiently holds depth + 1; check, then insert would drop the sample that
+            // just arrived instead of the oldest one. The spill DELIVERS the oldest and drains
+            // its contiguous successors rather than dropping it: a "bounded" buffer that dropped
+            // would pass a length assertion and silently lose a sample.
+            if held && state.held.held() >= depth {
+                if let Some((first, at)) = out.first(&state.held, Order::Sn) {
+                    out.hand_on(&mut state.held, at);
+                    state.last_delivered = u32::try_from(first).ok();
+                    drain_contiguous(state, &mut out);
                 }
             }
-            Some(last) if sn == last.wrapping_add(1) => {
-                deliver_and_flush(state, sn, sample, &mut out)
-            }
-            // Forward gap.
-            Some(last) if sn_follows(last, sn) => {
-                if retransmission {
-                    // BUFFER; the recovery GET (below) back-fills the hole. With no
-                    // bound but the ring's: both upstreams hold a gap until its get
-                    // ends, the history's depth bounding only the history arm and the
-                    // timestamped one (`zenoh-ext/src/advanced_subscriber.rs` @
-                    // `if states.retransmission {`, and
-                    // `vendor/zenoh-pico/src/api/advanced_subscriber.c` @
-                    // `if (states->_retransmission) {`).
-                    hold_sequenced(state, source, owner, sn, sample, usize::MAX, &mut out);
-                } else {
-                    // No retransmission: report the miss, deliver, advance.
+        } else {
+            match state.last_delivered {
+                // First sample / in order: deliver, advance, drain contiguous buffer.
+                None => deliver_and_flush(state, sn, sample, &mut out),
+                Some(last) if sn == last.wrapping_add(1) => {
+                    deliver_and_flush(state, sn, sample, &mut out)
+                }
+                // Forward gap, no retransmission: report the miss, deliver, advance.
+                Some(last) if sn_follows(last, sn) => {
                     out.report().fire(Miss {
                         source,
                         nb: sn_gap(last, sn),
@@ -2772,9 +2796,10 @@ impl State {
                     out.deliver(sample);
                     state.last_delivered = Some(sn);
                 }
+                // At or before the last delivered on the ring: duplicate / out-of-order-late —
+                // drop.
+                Some(_) => {}
             }
-            // At or before the last delivered on the ring: duplicate / out-of-order-late — drop.
-            Some(_) => {}
         }
 
         // A source first met by a live sample asks for its periodic job, after the sample, as
@@ -3311,49 +3336,6 @@ fn drain_contiguous(state: &mut SourceState, out: &mut Outlet<'_>) {
     }
 }
 
-/// Hold `sample`, the `sn` of `source`, back as a record of `owner` until what comes before it
-/// is in. A sample already held under `sn` gives way to it, as an insert into upstream's map
-/// does. R2503 — past `depth` held samples the oldest goes on at once and drains its successors,
-/// as the bound of a history get says (`deliver_and_flush`); a "bounded" buffer that dropped it
-/// would pass a length assertion and silently lose a sample.
-///
-/// A sample the ring has no room for is not held. Under [`Overflow::EvictOldest`] what the source
-/// holds goes on first, in order, with a [`Miss`] for each hole it gives up, and then it: the
-/// ring's bound gives up the wait, never a sample or its order. Under [`Overflow::RefuseNew`] it
-/// goes no further and what is held stays: its number is a hole the source's recovery asks for
-/// again, or reports as a [`Miss`] once it is given up.
-#[cfg(feature = "advanced-recovery")]
-fn hold_sequenced(
-    state: &mut SourceState,
-    source: EntityGlobalId,
-    owner: u32,
-    sn: u32,
-    sample: Delivery<'_>,
-    depth: usize,
-    out: &mut Outlet<'_>,
-) {
-    if let Some(at) = out.find(&state.held, Order::Sn, u64::from(sn)) {
-        out.let_go(&mut state.held, at);
-    }
-    if !out.hold(&mut state.held, owner, Order::Sn, &sample) {
-        if out.overflow == Overflow::RefuseNew {
-            return;
-        }
-        flush_sequenced(state, source, out);
-        if admit_in_order(&mut state.last_delivered, source, sn, out.report()) {
-            out.deliver(sample);
-        }
-        return;
-    }
-    if state.held.held() >= depth {
-        if let Some((first, at)) = out.first(&state.held, Order::Sn) {
-            out.hand_on(&mut state.held, at);
-            state.last_delivered = u32::try_from(first).ok();
-            drain_contiguous(state, out);
-        }
-    }
-}
-
 /// Whether the `sn` of `source` goes on now, past `last_delivered`: the first, the next, or
 /// one past a hole, which is reported to the listeners as a [`Miss`]. One at or before the last
 /// delivered is a duplicate or late, and does not. Moves the last delivered to `sn` when it goes.
@@ -3383,8 +3365,23 @@ fn admit_in_order(
 /// advanced_subscriber.rs:1266-1306). Caller guarantees `pending_queries == 0`.
 #[cfg(feature = "advanced-recovery")]
 fn flush_sequenced(state: &mut SourceState, source: EntityGlobalId, out: &mut Outlet<'_>) {
-    let last_delivered = &mut state.last_delivered;
-    out.drain(&mut state.held, Order::Sn, &mut |key, _, miss_handlers| {
+    out.drain(
+        &mut state.held,
+        Order::Sn,
+        &mut in_order_goes(&mut state.last_delivered, source),
+    );
+}
+
+/// What a sequenced source's held sample goes on by: [`admit_in_order`] of its number.
+#[cfg(feature = "advanced-recovery")]
+fn in_order_goes(
+    last_delivered: &mut Option<u32>,
+    source: EntityGlobalId,
+) -> impl FnMut(u64, Option<&wz_session_core::sample::TimestampHint>, &mut dyn Report) -> bool + '_
+{
+    move |key: u64,
+          _: Option<&wz_session_core::sample::TimestampHint>,
+          miss_handlers: &mut dyn Report| {
         u32::try_from(key).is_ok_and(|sn| admit_in_order(last_delivered, source, sn, miss_handlers))
-    });
+    }
 }

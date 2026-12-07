@@ -1087,7 +1087,7 @@ fn a_bounded_history_buffer_spills_the_oldest_and_delivers_it() {
 /// A recovering source holds a gap past the history's depth until its get ends, as both
 /// upstreams hold it with no bound but memory (`zenoh-ext/src/advanced_subscriber.rs` @
 /// `if states.retransmission {`); the depth bounds the history arm alone. Turned red by the gap
-/// arm spilling at the depth (`hold_sequenced` given `max_history_depth`).
+/// arm spilling at the depth (the gap's hold given `max_history_depth`).
 #[cfg(feature = "advanced-history")]
 #[test]
 fn a_gap_is_held_past_the_history_depth_until_its_get_ends() {
@@ -1377,9 +1377,9 @@ fn a_new_source_takes_the_row_of_the_idle_one_met_longest_ago() {
 ///
 /// # Control
 ///
-/// Dropping the sample that found no room (no `out.deliver(sample)` in `hold_sequenced`) leaves
-/// one sequence number out of the delivered run; delivering it before the held ones (no
-/// `flush_sequenced` first) breaks the order. Either reds the run's assertion.
+/// Dropping the sample that found no room (no `self.deliver(sample)` in `Outlet::hold_back`)
+/// leaves one sequence number out of the delivered run; delivering it before the held ones (no
+/// drain first) breaks the order. Either reds the run's assertion.
 #[cfg(feature = "advanced-recovery")]
 #[test]
 fn a_gap_sample_the_ring_has_no_room_for_goes_on_after_what_is_held() {
@@ -1655,6 +1655,82 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
     );
 }
 
+/// A sequenced and a timestamped source of one subscriber hold their samples back through the one
+/// admission, each in its own chain by its own order: held while the history is out, each hands
+/// them on by its key, the sequenced sources first, as upstream's history end drains its two maps.
+/// Turned red by an arm that holds by the other's order (a timestamped chain read by number keys
+/// every sample at 0, so one replaces the others), or by a chain walked past the other source's
+/// records.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_timestamped_and_a_sequenced_source_each_hand_by_their_own_order() {
+    let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let d = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        MissHandlers::default(),
+        true,
+        1,
+        usize::MAX,
+    );
+    for sample in [
+        sequenced(2, 0xA2),
+        timestamped(300, 0xC3),
+        sequenced(0, 0xA0),
+        timestamped(100, 0xC1),
+        sequenced(1, 0xA1),
+        timestamped(200, 0xC2),
+    ] {
+        let _ = state.ingest(sample, false, NOW);
+    }
+    assert!(
+        delivered.lock().unwrap().is_empty(),
+        "both kinds wait for the history"
+    );
+    assert_eq!(seq(&state, &src(&[0x02], 7)).held.held(), 3);
+    assert_eq!(ts(&state, &ts_src(&[0x02])).held.held(), 3);
+    state.finish_history();
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0xA0, 0xA1, 0xA2, 0xC1, 0xC2, 0xC3],
+        "each source in its own order, the sequenced first"
+    );
+}
+
+/// A sample held under a key already held: by number it takes the held one's place, as an insert
+/// into upstream's map does; at an instant the first stays, upstream's `or_insert`. Turned red
+/// by the one admission keeping the first by number or replacing it by instant.
+#[cfg(feature = "advanced-history")]
+#[test]
+fn a_sample_under_a_held_key_replaces_it_by_number_and_waits_behind_it_by_instant() {
+    let delivered = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let d = Arc::clone(&delivered);
+    let mut state = machine(
+        Box::new(move |s: Sample| d.lock().unwrap().push(s.payload[0])),
+        MissHandlers::default(),
+        true,
+        1,
+        usize::MAX,
+    );
+    for sample in [
+        sequenced(1, 0xA1),
+        sequenced(1, 0xB1),
+        sequenced(0, 0xA0),
+        timestamped(100, 0xC1),
+        timestamped(100, 0xD1),
+    ] {
+        let _ = state.ingest(sample, false, NOW);
+    }
+    assert_eq!(seq(&state, &src(&[0x02], 7)).held.held(), 2);
+    assert_eq!(ts(&state, &ts_src(&[0x02])).held.held(), 1);
+    state.finish_history();
+    assert_eq!(
+        *delivered.lock().unwrap(),
+        [0xA0, 0xB1, 0xC1],
+        "the later sample by number, the first at the instant"
+    );
+}
+
 /// `words`' first `bytes` bytes, on the hold-back alignment as a vector of words is.
 #[cfg(feature = "engine-host")]
 fn span_of(words: &mut [u64], bytes: usize) -> NonNull<[u8]> {
@@ -1784,6 +1860,44 @@ fn a_lent_hold_back_that_refuses_keeps_what_it_holds_when_full() {
         [0, 1, 2, 3, 4],
         "the refused sample comes back through recovery"
     );
+    assert!(misses.lock().unwrap().is_empty());
+    // SAFETY: as the test above's.
+    unsafe { place.assume_init_drop() };
+}
+
+/// A timestamped sample a full lent ring refuses is neither held nor delivered, and, having no
+/// source a miss listener could be told of, is counted lost on the subscriber; what is held goes
+/// on at the history's end. Turned red by a refusal of no number that is not counted, or one that
+/// flushes or delivers.
+#[cfg(feature = "engine-host")]
+#[test]
+fn a_timestamped_sample_a_full_ring_refuses_is_counted_lost() {
+    let bytes = hold_back_bytes(2, 32).expect("a span of two samples");
+    let mut words = vec![u64::MAX; bytes.div_ceil(8)];
+    let span = span_of(&mut words, bytes);
+    let (delivered, misses) = (
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    let mut place = Box::<State>::new_uninit();
+    // SAFETY: as the test above's.
+    let state = unsafe { over_lent(&mut place, span, Overflow::RefuseNew, &delivered, &misses) };
+    let times = Arc::new(Mutex::new(Vec::new()));
+    let t = Arc::clone(&times);
+    state.on_sample = OnSample::boxed(owned_samples(Box::new(move |s: Sample| {
+        t.lock()
+            .unwrap()
+            .push(s.timestamp.expect("a timestamped sample").time)
+    })));
+    state.global_pending_queries = 1;
+
+    for time in [100, 200, 300] {
+        assert!(state.ingest(timestamped(time, 0), true, NOW).is_none());
+    }
+    assert!(times.lock().unwrap().is_empty(), "nothing goes on early");
+    assert_eq!(state.unattributed_losses(), 1, "the third is refused");
+    state.finish_history();
+    assert_eq!(*times.lock().unwrap(), [100, 200]);
     assert!(misses.lock().unwrap().is_empty());
     // SAFETY: as the test above's.
     unsafe { place.assume_init_drop() };
