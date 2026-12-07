@@ -205,15 +205,16 @@ MEMBERS: tuple[Member, ...] = (
     Member("zenoh-task", "zenoh_task", "zenoh-task", DEFAULT_ARM, {"default": 0}),
     Member("zenoh-sync", "zenoh_sync", "zenoh-sync", DEFAULT_ARM, {"default": 0}),
     # The ecosystem crate. `internal`, its third feature, re-exports `VarInt` for the language
-    # bindings (`zenoh-ext/src/lib.rs` @ `pub use crate::serialization::VarInt;`) and no crate of
-    # the family turns it on, so it is no arm, as `zenoh`'s own is none. What the `unstable` arm
-    # still misses is the group (`zenoh_ext::group`, 51 lines) and no line besides
+    # bindings (`zenoh-ext/src/lib.rs` @ `pub use crate::serialization::VarInt;`). No crate of the
+    # family turns it on; it is an arm, read with its hidden items as `zenoh-keyexpr`'s is, and
+    # the wz crate misses none of it (`conformance/differential` turns it on for both). What the
+    # `unstable` arm still misses is the group (`zenoh_ext::group`, 51 lines) and no line besides
     # (docs/design/zenoh-ext-on-the-session-engine.md, section 5). The number is what is left to
     # carry, not where the crate rests: a line upstream's surface has is the preset's contract,
     # the lines of the items upstream deprecates among them, which are carried.
     Member("zenoh-ext", "zenoh_ext", "zenoh-ext",
-           (("default", ""), ("unstable", "unstable")),
-           {"default": 0, "unstable": 51}, split_wz=True),
+           (("default", ""), ("unstable", "unstable"), ("internal", "internal")),
+           {"default": 0, "unstable": 51, "internal": 0}, split_wz=True),
 )
 
 

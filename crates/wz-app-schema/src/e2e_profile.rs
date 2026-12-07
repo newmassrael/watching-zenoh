@@ -102,6 +102,13 @@
 //!   its value (crc, length, counter) has none at all. A value COMPOSED of
 //!   several catalogue values and XORed with a constant needs no new word: it
 //!   is a `split` with an `xor`.
+//! * `max` (optional, on a plain field or on a part) is the largest value a
+//!   node states there, where a deployment admits fewer values than the bits
+//!   hold. A sender refuses a value above it, in its values text or in a
+//!   frame's message cell, and so does a receiver in its expected values; a
+//!   received frame is judged by `judge.expect`, not by `max`. A split
+//!   field states it part by part, and a derived value and the crc, length
+//!   and counter fields have none.
 //! * `counter.max_gap_ceiling` (optional) bounds the `max_gap` a receiver may
 //!   be given in place of the profile's own, and the profile's own as well.
 //! * `counter.baseline` (optional) is the counter every stream of a receiver
@@ -241,6 +248,9 @@ pub struct Part {
     /// The rule the part's value is derived by; `None` when the caller
     /// supplies it.
     pub derive: Option<Derive>,
+    /// The largest value a node states in the part (`max`), when it is below
+    /// what the bits hold; `None` for every value they hold.
+    pub max: Option<u64>,
 }
 
 impl Part {
@@ -248,6 +258,13 @@ impl Part {
     #[inline]
     pub fn max_value(&self) -> u64 {
         width_mask(self.width)
+    }
+
+    /// The largest value a node states in the part: its `max`, or what its
+    /// bits hold.
+    #[inline]
+    pub fn largest(&self) -> u64 {
+        self.max.unwrap_or_else(|| self.max_value())
     }
 }
 
@@ -267,6 +284,10 @@ pub struct Field {
     /// The rule a plain field's value is derived by; `None` when the caller
     /// supplies it. A split field derives part by part instead.
     pub derive: Option<Derive>,
+    /// The largest value a node states in a plain field (`max`), when it is
+    /// below what the bytes hold; `None` for every value they hold. A split
+    /// field bounds its values part by part.
+    pub max: Option<u64>,
 }
 
 impl Field {
@@ -274,6 +295,13 @@ impl Field {
     #[inline]
     pub fn max_value(&self) -> u64 {
         width_mask((self.bytes * 8) as u8)
+    }
+
+    /// The largest value a node states in the plain field: its `max`, or
+    /// what its bytes hold.
+    #[inline]
+    pub fn largest(&self) -> u64 {
+        self.max.unwrap_or_else(|| self.max_value())
     }
 
     /// The bits of the logical value that mean something: every bit of a plain
@@ -535,6 +563,18 @@ impl Profile {
         }
 
         let judged = [crc.field, length.field, counter.field];
+        for index in judged {
+            if fields[index].max.is_some() {
+                return Err(Pointer::text("/fields")
+                    .index(index)
+                    .key("max")
+                    .refuse(format!(
+                        "`{}` is the crc, length or counter field, whose value the \
+                         mechanism gives: leave `max` out",
+                        fields[index].name
+                    )));
+            }
+        }
         let (rules, expect) = match optional(entries, "judge") {
             Some(value) => read_rules(value, &fields, judged)?,
             None => (JudgeRules::default(), Vec::new()),
@@ -777,7 +817,7 @@ fn read_fields(value: &Json5Value) -> Result<Vec<Field>, DocError> {
     for (i, item) in items.iter().enumerate() {
         let here = path.index(i);
         let entries = here.object(item)?;
-        here.check_keys(entries, &["name", "bytes", "xor", "split", "derive"])?;
+        here.check_keys(entries, &["name", "bytes", "xor", "split", "derive", "max"])?;
 
         let named = |name: &str| fields.iter().any(|f| f.name == name);
         let (name, bytes) = read_field_head(&here, entries, &named)?;
@@ -810,6 +850,13 @@ fn read_fields(value: &Json5Value) -> Result<Vec<Field>, DocError> {
             }
             Some(v) => Some(read_derive(v, &here.key("derive"), bits)?),
         };
+        let max = read_max(entries, &here, bits, derive.is_some())?;
+        if max.is_some() && !parts.is_empty() {
+            return Err(here.key("max").refuse(format!(
+                "the field `{name}` is split: a split field bounds its values part by \
+                 part, in the part's own `max`"
+            )));
+        }
 
         fields.push(Field {
             name,
@@ -818,6 +865,7 @@ fn read_fields(value: &Json5Value) -> Result<Vec<Field>, DocError> {
             xor,
             parts,
             derive,
+            max,
         });
         offset += bytes;
     }
@@ -837,7 +885,7 @@ fn read_split(value: &Json5Value, path: &Pointer<'_>, bits: u8) -> Result<Vec<Pa
     for (i, item) in items.iter().enumerate() {
         let here = path.index(i);
         let entries = here.object(item)?;
-        here.check_keys(entries, &["name", "lsb", "width", "derive"])?;
+        here.check_keys(entries, &["name", "lsb", "width", "derive", "max"])?;
 
         let name_at = here.key("name");
         let name = read_name(&name_at, here.required(entries, "name")?)?;
@@ -868,14 +916,44 @@ fn read_split(value: &Json5Value, path: &Pointer<'_>, bits: u8) -> Result<Vec<Pa
             None => None,
             Some(v) => Some(read_derive(v, &here.key("derive"), width)?),
         };
+        let max = read_max(entries, &here, width, derive.is_some())?;
         parts.push(Part {
             name,
             lsb,
             width,
             derive,
+            max,
         });
     }
     Ok(parts)
+}
+
+/// The optional `max` of a field or a part `bits` wide: a value the bits
+/// hold. A derived value is the address's, not one a node states, so it has
+/// none.
+fn read_max(
+    entries: &Entries,
+    path: &Pointer<'_>,
+    bits: u8,
+    derived: bool,
+) -> Result<Option<u64>, DocError> {
+    let Some(value) = optional(entries, "max") else {
+        return Ok(None);
+    };
+    let at = path.key("max");
+    if derived {
+        return Err(at.refuse(
+            "a derived value is the node's address, not a value a node states: leave `max` out",
+        ));
+    }
+    let max = at.read_uint(value)?;
+    let holds = width_mask(bits);
+    if max > holds {
+        return Err(at.refuse(format!(
+            "the max {max} does not fit the {bits} bits it bounds (largest {holds})"
+        )));
+    }
+    Ok(Some(max))
 }
 
 /// A derivation rule, `{"from": "address", "mask": ..., "xor": ...}`, for a

@@ -455,6 +455,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "visible"
             },
+            "querier-matching-includes": {
+              "description": "Which queryables of a peer a matching status read by key, or a matching listener declared on a key, counts for a querier.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
             "multicast-declarations": {
               "description": "Whether a session declares on a multicast group as zenoh-pico's multicast declarations switch does.",
               "enum": [

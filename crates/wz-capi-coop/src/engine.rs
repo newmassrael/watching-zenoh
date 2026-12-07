@@ -2049,9 +2049,10 @@ impl SessionRows {
 /// is made and read here, so the open's frame never holds or moves it: what the state is sized by
 /// is handed back with the tables. What was lent is written where the engine keeps it, at the
 /// engine's place in the session's image, field by field from the local each part was made in, and
-/// the parts the arena lends their rows by their maker there (`PartsAt::init`), after the lend's
-/// last refusal: a refusal leaves nothing written there. What the engine does not keep as it was
-/// lent is handed back beside it ([`LentBeside`]), in the hold of the whole ([`OpenHold`]).
+/// the table of faces, where it is not made in this frame, by its maker there
+/// (`write_face_table`), after the lend's last refusal: a refusal leaves nothing written there.
+/// What the engine does not keep as it was lent is handed back beside it ([`LentBeside`]), in the
+/// hold of the whole ([`OpenHold`]).
 #[inline(never)]
 fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
     #[cfg(feature = "udp-listen")] ports_at: &mut core::mem::MaybeUninit<PortsLent>,
@@ -2268,9 +2269,9 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     )))]
     let decl_watches = NoDeclWatches;
     // The runtime's place, lent before the state's parts: from it on nothing of the lend refuses,
-    // so the parts, written where the lend keeps them, are let go of there by their maker alone
-    // (`PartsAt::init`). Every span an arena lends starts on one alignment, so the order they are
-    // lent in moves none of the bytes the plan counts.
+    // so the parts are written once, where the engine keeps them, and let go of there by the
+    // open's hold alone (`OpenHold`). Every span an arena lends starts on one alignment, so the
+    // order they are lent in moves none of the bytes the plan counts.
     #[cfg(not(wz_on_use))]
     let runtime = arena
         .runtime_place(from.runtime_bytes())
@@ -9285,19 +9286,24 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Cor
     /// so a filter addressed to one node reads that node's face alone (`Peers::declares_at`); in
     /// a build that sends no addressed write no face is any node's.
     fn peers(&self) -> Peers<'_> {
+        let peers = Peers::of(&self.session);
+        // A matching status of a querier counts the peers' queryables as the session's policy
+        // says, which a listener on a key and a status read by key ask (`Peers::including`).
+        #[cfg(feature = "key-matching-listener")]
+        let peers = peers.including(self.engine.policy.querier_matching_includes());
         // The faces' peers declare to the router once it speaks for the session, and the router
         // answers for them.
         #[cfg(feature = "router")]
         if let Some(routed) = self.engine.routed_matches.as_deref() {
-            return Peers::of(&self.session).routed(routed);
+            return peers.routed(routed);
         }
         #[cfg(feature = "publish-target")]
         {
-            Peers::of(&self.session).naming(&self.session.faces)
+            peers.naming(&self.session.faces)
         }
         #[cfg(not(feature = "publish-target"))]
         {
-            Peers::of(&self.session)
+            peers
         }
     }
 
@@ -20107,7 +20113,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(remote) = routed {
             return Some(own || remote);
         }
-        Some(own || (locality.allows_remote() && core.peers().declares(plane_of(plane), keyexpr)))
+        Some(
+            own || (locality.allows_remote()
+                && core.peers().matching_declares(plane_of(plane), keyexpr)),
+        )
     }
 
     /// The session's [`SessionApi::declare_filter_matching_listener`].
