@@ -42,13 +42,23 @@ fn host(last: u8) -> IpAddr {
     IpAddr::V4(Ipv4Addr::new(10, 0, 0, last))
 }
 
+/// The reads of `listener` until `done`, the world turned before each, uncounted: what a stand-in
+/// was told to send leaves when the world turns, and a read that finds nothing to read waits for
+/// nothing.
+fn reads_until(sim: &Sim, listener: &IpEngine, what: &str, mut done: impl FnMut() -> bool) {
+    sim.reads_until(listener, what, || {
+        uncounted(|| sim.turn());
+        done()
+    });
+}
+
 /// The reads of `listener` until the subscriber has heard the `PUTS` puts `from` makes.
 fn puts(sim: &Sim, listener: &IpEngine, from: &StandIn, heard: &AtomicUsize, what: &str) {
     let before = heard.load(Ordering::Relaxed);
     for _ in 0..PUTS {
         uncounted(|| from.push(KEY, b"heap"));
     }
-    sim.reads_until(listener, what, || {
+    reads_until(sim, listener, what, || {
         heard.load(Ordering::Relaxed) == before + PUTS
     });
 }
@@ -90,7 +100,7 @@ fn faces_in_turn_counted(seed: u64, second: WhatAmI) -> [u64; 5] {
     let mut counts = [0; 5];
     let client = uncounted(|| sim.tcp_stand_in_dialling(host(3), to, 0xc1, WhatAmI::Client));
     counts[0] = counted(|| {
-        sim.reads_until(&listener, "CONTROL: the client's face", || {
+        reads_until(&sim, &listener, "CONTROL: the client's face", || {
             listener.faces_up() == 1
         });
     });
@@ -105,13 +115,13 @@ fn faces_in_turn_counted(seed: u64, second: WhatAmI) -> [u64; 5] {
     });
     counts[2] = counted(|| {
         uncounted(|| client.send(Command::Close));
-        sim.reads_until(&listener, "CONTROL: the client's face to go", || {
+        reads_until(&sim, &listener, "CONTROL: the client's face to go", || {
             listener.faces_up() == 0
         });
     });
     let other = uncounted(|| sim.tcp_stand_in_dialling(host(4), to, 0xc2, second));
     counts[3] = counted(|| {
-        sim.reads_until(&listener, "CONTROL: the second node's face", || {
+        reads_until(&sim, &listener, "CONTROL: the second node's face", || {
             listener.faces_up() == 1
         });
     });
