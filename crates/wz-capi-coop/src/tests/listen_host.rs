@@ -3678,6 +3678,79 @@ fn the_seat_makes_no_program_call() {
     );
 }
 
+/// The dialling side's measure of a face that comes up in a turn of the seat (4.6.2 of the
+/// Windows I/O note): a client whose link is lost dials again in a turn of its seat, and the peer
+/// it reaches puts without a pause from the moment its face is up, so what the peer sent right
+/// after its OpenAck may lie in the read that took the OpenAck. Whatever the seat's turn read past
+/// the handshake is handed out by an owner, none on the read task's thread
+/// (`Deliveries::seat_calls`). CONTROL: the first listener's put heard, the link lost and the
+/// client's face owned before and after. Turned red by a turn of the seat that hands out what its
+/// handshake's last read held (`CoopEngine::lead`, a face's step before its give).
+#[cfg(all(
+    wz_owners,
+    feature = "ticker",
+    feature = "query",
+    feature = "queryable"
+))]
+#[test]
+fn a_redial_whose_peer_puts_at_once_hands_out_nothing_on_the_seat() {
+    let (first, endpoint) = listening_to_own(|config| config.lease_ms = 60_000);
+    let dialler = Stepped::new(open_with_policy(
+        CoopConfig {
+            endpoints: vec![endpoint.clone()],
+            zid: config_zid(0xd1),
+            lease_ms: 60_000,
+            redial_ms: Some(50),
+            ..client_config()
+        },
+        reading_concurrently(),
+    ));
+    let heard = hearing(&dialler);
+    let stalled = Instant::now() + STALL;
+    while heard.load(Ordering::SeqCst) == 0 {
+        assert!(
+            Instant::now() < stalled,
+            "STALL: CONTROL: the first put heard"
+        );
+        put(&first);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let given = dialler.takes.faces_owned.load(Ordering::SeqCst);
+    assert!(given >= 1, "CONTROL: the client's face owned");
+    let before = dialler.seat_calls();
+    drop(first);
+    until("CONTROL: the client's link lost", || {
+        dialler.faces_up() == 0
+    });
+    let second = Stepped::new(open_with(listener_config(|config| {
+        config.listen = vec![endpoint.clone()];
+        config.zid = config_zid(0xa7);
+        config.lease_ms = 60_000;
+    })));
+    let from = heard.load(Ordering::SeqCst);
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let _ending = Ending(&stop);
+        scope.spawn(|| {
+            while !stop.load(Ordering::SeqCst) {
+                let _ = second.publish_on_wire_all(QUIET, &WireKey::literal(), b"q", &remote());
+                std::thread::yield_now();
+            }
+        });
+        until("a put of the second listener heard", || {
+            heard.load(Ordering::SeqCst) > from
+        });
+    });
+    until("CONTROL: the client's face owned again", || {
+        dialler.takes.faces_owned.load(Ordering::SeqCst) > given
+    });
+    assert_eq!(
+        dialler.seat_calls() - before,
+        0,
+        "the seat's turn of the redial handed out what the peer sent past the handshake"
+    );
+}
+
 /// A connection that arrives while every face is owned and the seat waits on the ports alone is
 /// taken at once, not at the seat's wait bound: the port is in what the seat waits on, beside the
 /// session's own entry. The first client's lease and the seat's wait bound are long, so nothing
