@@ -2278,8 +2278,12 @@ mod sub_interest_reply_tests {
         let id = observer
             .subscribe("demo/mc/cross", |_| {})
             .expect("no quota is stated on this table");
-        let kexpr = crate::declare_build::build_declare_kexpr(1, "demo/mc/cross")
-            .expect("a literal key builds");
+        let kexpr = crate::declare_build::build_declare_kexpr(
+            crate::policy::DeclareQosExt::Stamped,
+            1,
+            "demo/mc/cross",
+        )
+        .expect("a literal key builds");
         let interest = crate::interest_build::build_interest_subscribers(3, true, false, 1, None)
             .expect("an alias builds");
         // In two frames, as the member sends them: the alias outlives the batch that declared it.
