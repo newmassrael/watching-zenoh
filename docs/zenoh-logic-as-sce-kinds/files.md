@@ -208,6 +208,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/liveliness.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/owners.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/pinned.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/place_looks.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/plan.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/queries.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/query.rs` | S7 | |
@@ -1369,6 +1370,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/tx_buf/encode.rs` | S1 | |
 | `crates/wz-session-core/src/tx_deadline.rs` | S1 | |
 | `crates/wz-session-core/src/tx_lease.rs` | S1 | |
+| `crates/wz-session-core/src/tx_pace.rs` | S1 | |
 | `crates/wz-session-core/src/unicast_rx.rs` | S1 | |
 | `crates/wz-session-core/src/unit_walk.rs` | S1 | |
 | `crates/wz-session-core/src/unicast_transport.rs` | S1 | |

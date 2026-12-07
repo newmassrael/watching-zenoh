@@ -4703,6 +4703,21 @@ impl Receipt for TurnTime {
     }
 }
 
+/// A hold the paced sends keep, as the thread beside the session reads it
+/// (`SessionLinkActions::paced_hold`), each time in microseconds on the session's clock.
+#[cfg(wz_paced_sends)]
+#[derive(Clone, Copy)]
+struct PacedHold {
+    /// When the hold began.
+    since_us: u64,
+    /// When the hold is owed its write: the batching time limit after it began.
+    due_us: u64,
+    /// The batching time limit.
+    limit_us: u64,
+    /// The reading of the clock the hold was read at.
+    now_us: u64,
+}
+
 impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// Whether `stage` is a send whose wait was spent with nothing held
     /// (`DispatchStage::Spent`); none is in a build without the heap, which has no probe stage.
@@ -11576,6 +11591,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             // frames leave by its stop ([`Self::batch_stop`]), which asks for the flush; a
             // sender that read the window open let go of its conduit before the stop's
             // drain, which waits for each conduit's lock.
+            //
+            // A paced link has no writer to tell: this sender decides whether the frames leave
+            // now (`Self::pace_staged`). A build that paces nothing keeps the one test.
+            #[cfg(wz_paced_sends)]
+            if !self.tx.conduits.caller_window_open() && !self.pace_staged(held) {
+                if let Some(link) = self.link.tx.hold() {
+                    link.tx_staged();
+                }
+            }
+            #[cfg(not(wz_paced_sends))]
             if !self.tx.conduits.caller_window_open() {
                 if let Some(link) = self.link.tx.hold() {
                     link.tx_staged();
@@ -11831,6 +11856,16 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             self.tx
                 .conduits
                 .close_and_drain(crate::transport_tx::WINDOW_REPLIES, || {
+                    // A paced link has no writer that pulls what the hold left: the release
+                    // writes it, as on a link with no window of its own.
+                    #[cfg(wz_paced_sends)]
+                    if !self.tx.conduits.caller_window_open()
+                        && !(self.tx.conduits.is_auto()
+                            && self.tx.conduits.pace().limit_us().is_none())
+                    {
+                        self.flush_open_batch();
+                    }
+                    #[cfg(not(wz_paced_sends))]
                     if !self.tx.conduits.caller_window_open() && !self.tx.conduits.is_auto() {
                         self.flush_open_batch();
                     }
@@ -11900,6 +11935,121 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             return crate::link::IdleFlush::SenderHeld;
         }
         crate::link::IdleFlush::Drained
+    }
+
+    /// Pace this session's sends with the thread `wake` wakes (`Some`), or stop pacing them
+    /// (`None`): answers whether they are paced now.
+    ///
+    /// Paced, every network message joins its conduit's open frame (the link's window, as
+    /// [`Self::set_auto_batching`] opens it), and its sender writes the open frames at once when
+    /// the link never wrote, wrote at least a quiet floor ago, or heard its peer since it last
+    /// wrote (`tx_pace::writes_now`); otherwise the message stays, and the next message past the
+    /// floor writes it with the frames. The thread is woken where a hold begins and writes what is
+    /// held at the batching time limit ([`Self::flush_paced`]), so this is for a session that
+    /// has such a thread beside the one that steps it and no writer thread of its link's.
+    ///
+    /// Refused, nothing changed, where the session's queue does not batch
+    /// (`TxQueueConf::batching`). Stopping writes what is held, waiting for each conduit, and
+    /// closes the window; a session that was not paced is left as it is.
+    #[cfg(wz_paced_sends)]
+    pub fn pace_batching(&self, wake: Option<core::task::Waker>) -> bool {
+        let pace = self.tx.conduits.pace();
+        match wake {
+            Some(wake) => {
+                if !self.params.tx_queue.batching {
+                    return false;
+                }
+                pace.start(self.params.tx_queue.batching_time_limit_us, wake);
+                self.tx.conduits.set_auto(true);
+                true
+            }
+            None => {
+                if pace.stop() {
+                    self.tx
+                        .conduits
+                        .close_auto_and_drain(|| self.flush_open_batch());
+                }
+                false
+            }
+        }
+    }
+
+    /// The paced session's turn of the thread beside it ([`Self::pace_batching`]): write what
+    /// has been held for the batching time limit. Answers how long, in microseconds, until the
+    /// next turn is owed, or `None` while nothing is held. The write waits for no conduit: one a
+    /// sender holds is left open, and owed again a limit later. It holds each conduit it writes
+    /// as a sender does (`TxRoute::drain_conduits_sending`), so pico's profile drops a send that
+    /// finds it there, as pico's drops one behind its lease task's write of a held batch.
+    ///
+    /// While the caller's window is open nothing is written and nothing owed: the window's stop
+    /// writes what was held before it opened, with its own frames.
+    #[cfg(wz_paced_sends)]
+    pub fn flush_paced(&self) -> Option<u64> {
+        let hold = self.paced_hold()?;
+        if hold.now_us < hold.due_us {
+            return Some(hold.due_us - hold.now_us);
+        }
+        let pace = self.tx.conduits.pace();
+        pace.end_hold(hold.since_us);
+        pace.flushed(hold.now_us);
+        if self.route().drain_conduits_sending() {
+            return None;
+        }
+        pace.hold_again(hold.now_us);
+        Some(hold.limit_us)
+    }
+
+    /// How long, in microseconds, until what the paced sends hold is owed a write by the thread
+    /// beside the session ([`Self::flush_paced`]), zero once it is, read without writing it:
+    /// what that thread asks before it holds the link to write, as zenoh-pico's lease task takes
+    /// its transmit lock only to write. `None` while nothing is held; a hold the caller's window
+    /// opened over is the window's, and is ended here as the write ends it.
+    #[cfg(wz_paced_sends)]
+    pub fn paced_due_in(&self) -> Option<u64> {
+        self.paced_hold()
+            .map(|hold| hold.due_us.saturating_sub(hold.now_us))
+    }
+
+    /// The hold the paced sends keep now, read on the session's clock: `None` while pacing is
+    /// off or nothing is held, and for a hold the caller's window opened over, which this ends,
+    /// the window's stop writing what it held.
+    #[cfg(wz_paced_sends)]
+    fn paced_hold(&self) -> Option<PacedHold> {
+        let pace = self.tx.conduits.pace();
+        let limit_us = pace.limit_us()?;
+        let since_us = pace.held_since()?;
+        if self.tx.conduits.caller_window_open() {
+            pace.end_hold(since_us);
+            return None;
+        }
+        Some(PacedHold {
+            since_us,
+            due_us: since_us.saturating_add(limit_us),
+            limit_us,
+            now_us: self.clock.now_monotonic_us(),
+        })
+    }
+
+    /// What a sender owes the paced link once it staged a message (`reply_held`: a reply the
+    /// face's read holds): whether the link is paced, so the sender has nothing to tell its
+    /// writer. A held reply is left to the hold's release ([`Self::release_replies`]), so the
+    /// replies and their `Final` leave in one frame.
+    #[cfg(wz_paced_sends)]
+    fn pace_staged(&self, reply_held: bool) -> bool {
+        let pace = self.tx.conduits.pace();
+        if pace.limit_us().is_none() {
+            return false;
+        }
+        if reply_held {
+            return true;
+        }
+        let now_us = self.clock.now_monotonic_us();
+        let heard_ms = self.link.stamps().last_inbound_at;
+        if pace.staged(now_us, heard_ms) == crate::tx_pace::Staged::Write {
+            // A conduit another sender holds is left open: that sender judges after it.
+            let _ = self.route().drain_conduits_sending();
+        }
+        true
     }
 
     /// R311jq — typed chokepoint entries: each hands its per-type body
