@@ -5697,6 +5697,25 @@ fn publish_on<C: ClockSource + 'static, D: ?Sized + DynSink>(
     }
 }
 
+/// Whether the link `wire` holds keeps a chain for `sender`
+/// (`SessionLinkActions::keeps_chain_for`), read where [`publish_through`] would send to it: through
+/// the hold `tx` has of the face's place, or a try of the link's session otherwise. `false` while
+/// the link is not lent, as a send to it would reach nothing.
+#[cfg(not(wz_face_places))]
+fn keeps_chain_through<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks>(
+    wire: &direct::DirectWire<'_, L, C, Abi>,
+    tx: LinkTxOf<'_, C, L>,
+    sender: u64,
+) -> bool {
+    match tx.held_wire(wire) {
+        Some(held) => held.is_some_and(|held| held.actions.keeps_chain_for(sender)),
+        None => matches!(
+            wire.try_session(|session| session.actions.keeps_chain_for(sender)),
+            Lend::Lent(true)
+        ),
+    }
+}
+
 /// What a publish's leg to the links finds of the session ([`CoopEngine::live_to_publish`]).
 enum ToPublish<'a, L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
     /// The session, held for the publish.
@@ -16015,7 +16034,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         return Ok(0);
                     };
                     let at = tx.leg_place().unwrap_or(0);
-                    if self.passes_over(at, again) {
+                    if self.passes_over(at, again, || alone.actions.keeps_chain_for(sender)) {
                         no_room.insert(at);
                         return Ok(0);
                     }
@@ -16595,7 +16614,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // A pass of a put that may not be dropped stands back from a face another's wait for
             // its room stands ahead of it on, as from one with no room (`Self::passes_over`).
             if let Some(no_room) = fan.no_room.as_deref_mut() {
-                if self.passes_over(at, fan.again) {
+                if self.passes_over(at, fan.again, || keeps_chain_through(&wire, tx, fan.sender)) {
                     no_room.insert(at);
                     continue;
                 }
