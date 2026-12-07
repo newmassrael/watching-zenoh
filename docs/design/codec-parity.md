@@ -369,3 +369,22 @@ red.)
   (new; red if `unused_entry` names the value's identity or a body its encoding does not name),
   and every `lent_request`, `lent_response` and `lent_push` writer-against-builder test, which
   hold the chain bits the codec now writes alone.
+- **C15.** The read hook's end verdict is the message's, fixed once: `ChainAdmission::new`
+  stores `judge_end` of its own carrier (`end`), a constant where a reader names the carrier as
+  one, in place of the lookup of the space of the chain the read shows now, which every
+  `verdict` (inlined into each `read_*` and `finish`) and every chain switch (`enter`, in
+  `show` and `show_query`) ran over a runtime carrier. A body's chain ends as its message's does,
+  since only a network message, each named, carries one, and every body's space is named; a
+  declaration's chain likewise ends admissible whatever its kind, so `declaration_verdict` walks
+  it only to find an offender. `show` and `show_query` hand the entry, as the rule reads it, to
+  one out-of-line body (`note`: the chain switch, the Put's marker and the judgement) instead of
+  each inlining it. Bodies it shrinks, by the explain of `8e0b3c7fac`: `ext_admit` 4,234 B,
+  of them `show` 772, `show_query` 365, and its lines in `read_declare` 487, `read_control`
+  432, `read_response` 200, `read_hello` 152, `read_request` 147, `read_push` 133,
+  `read_interest` 121, `read_oam` 116, `read_response_final` 116, `finish` 99; est. -300 to
+  -800 B in the API twin, the reading main's. No verdict a reader of the build makes changes.
+  Tests: `ext_admit::tests::the_hook_ends_a_chain_read_past_as_its_messages_space_does` (new;
+  red if `end` is not `judge_end` of the hook's own carrier, or `note` stops judging),
+  `every_chain_inside_a_message_ends_admissible` (new; red if a body or a declaration has no
+  named space), and the hook tests of the final, the Oam, the Declare and the readers of
+  `push_read`, `request_read`, `response_read` and `inbound::read_control`.
