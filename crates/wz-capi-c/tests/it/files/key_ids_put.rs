@@ -13,9 +13,8 @@
 //! `pub fn get_best_key<'a>(&self, suffix: &'a str, sid: usize) -> WireExpr<'a> {`): the name is
 //! the face's, not the put's. The ids and keys are synthetic.
 
-// Two sessions that each listen or dial as a peer: a tokio build names `peer`, and the
-// cooperative engine's peer listens and dials in any build.
-#![cfg(all(feature = "shared-key-ids", any(feature = "peer", feature = "os-host")))]
+// Two sessions that each listen or dial as a peer, which a build does with `peer`.
+#![cfg(all(feature = "shared-key-ids", feature = "peer"))]
 
 use crate::opened::Opened;
 use std::collections::BTreeSet;
@@ -37,7 +36,7 @@ use wz_capi_c::sample::{z_keyexpr_as_view_string, z_sample_keyexpr};
 use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::string::{z_string_data, z_string_len, z_view_string_loan};
 use wz_capi_c::sub::{z_closure_sample, z_declare_subscriber, z_undeclare_subscriber};
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// The keys every leg puts: one the dictionary holds, one below an entry of it, one it does not
 /// cover.

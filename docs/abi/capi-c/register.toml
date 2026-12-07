@@ -237,6 +237,22 @@ did.
 A change of meaning, approved by owner 2026-12-07: the cooperative engine routes between its own faces, so a router's statement has a face to name
 '''
 
+[[revision]]
+revision = 23
+major = 1
+records = ["capi-c-default-zenoh-c"]
+summary = '''
+The library built with its default features is zenoh-c's own default build: the
+end-to-end sender's doors (wz_capi_c_e2e_sender_*), the config verdict doors (the
+emitter, the validators, the rows and wz_capi_c_config_device_requires) and the
+group doors (wz_capi_c_group_*, wz_capi_c_member_*) are in a build that names
+`e2e-sender`, `config-verdict` or `group`, and in none that names nothing.
+No door, signature or layout changes.
+A change of meaning, approved by the owner's instruction of 2026-12-07, approved for this library by the coordinator: A build that names nothing is its original's own default build, and an extension of
+wz's is on only where a build turns it on; zenoh-c's default build has none of these
+doors.
+'''
+
 [[symbol]]
 name = "wz_capi_c_abi_version"
 since = 1

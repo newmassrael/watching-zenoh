@@ -16,18 +16,15 @@
 //! What a statement of nothing does is the same in every build, and is what the first leg holds:
 //! the door answers what the `z_*` function answers, and the same samples arrive.
 
-// A session that listens and delivers to its own entities: a tokio build names `peer`, and the
-// cooperative engine's peer listens in any build and delivers to its own subscribers and
-// queryables under `local-subscriber` and `local-queryable`.
+// A session that listens and delivers to its own entities: a build with `peer`, whose tokio
+// engine delivers to its own subscribers and queryables and whose cooperative engine does under
+// `local-subscriber` and `local-queryable`.
 #![cfg(all(
     feature = "switch-doors",
+    feature = "peer",
     any(
-        feature = "peer",
-        all(
-            feature = "os-host",
-            feature = "local-subscriber",
-            feature = "local-queryable"
-        )
+        feature = "engine-tokio",
+        all(feature = "local-subscriber", feature = "local-queryable")
     )
 ))]
 
@@ -61,7 +58,7 @@ use wz_capi_c::result::{WZ_CAPI_C_E_POLICY_OFF, Z_EINVAL, Z_OK};
 use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
 use wz_capi_c::sub::{z_closure_sample, z_internal_subscriber_check, z_undeclare_subscriber};
 use wz_capi_c::switch_doors::*;
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 use wz_session_core::policy::SessionPolicy;
 
 const KEYEXPR: &str = "wz/switch-doors/demo";

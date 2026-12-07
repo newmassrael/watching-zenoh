@@ -102,6 +102,13 @@
 //!   its value (crc, length, counter) has none at all. A value COMPOSED of
 //!   several catalogue values and XORed with a constant needs no new word: it
 //!   is a `split` with an `xor`.
+//! * `max` (optional, on a plain field or on a part) is the largest value a
+//!   node states there, where a deployment admits fewer values than the bits
+//!   hold. A sender refuses a value above it, in its values text or in a
+//!   frame's message cell, and so does a receiver in its expected values; a
+//!   received frame is judged by `judge.expect`, not by `max`. A split
+//!   field states it part by part, and a derived value and the crc, length
+//!   and counter fields have none.
 //! * `counter.max_gap_ceiling` (optional) bounds the `max_gap` a receiver may
 //!   be given in place of the profile's own, and the profile's own as well.
 //! * `counter.baseline` (optional) is the counter every stream of a receiver
@@ -176,11 +183,12 @@
 //! reads the profile by are `#[inline]`, so their code is made where they are
 //! called.
 
-use alloc::format;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use wz_session_core::json5::Json5Value;
+use wz_session_core::sentence;
+use wz_session_core::text_out::{CharDebug, Hex};
 
 use crate::crc_table::{width_mask, Crc, CrcParams, CrcParamsError, SUPPORTED_WIDTHS};
 use crate::judge_config::{CounterRules, JudgeConfig};
@@ -241,6 +249,9 @@ pub struct Part {
     /// The rule the part's value is derived by; `None` when the caller
     /// supplies it.
     pub derive: Option<Derive>,
+    /// The largest value a node states in the part (`max`), when it is below
+    /// what the bits hold; `None` for every value they hold.
+    pub max: Option<u64>,
 }
 
 impl Part {
@@ -248,6 +259,13 @@ impl Part {
     #[inline]
     pub fn max_value(&self) -> u64 {
         width_mask(self.width)
+    }
+
+    /// The largest value a node states in the part: its `max`, or what its
+    /// bits hold.
+    #[inline]
+    pub fn largest(&self) -> u64 {
+        self.max.unwrap_or_else(|| self.max_value())
     }
 }
 
@@ -267,6 +285,10 @@ pub struct Field {
     /// The rule a plain field's value is derived by; `None` when the caller
     /// supplies it. A split field derives part by part instead.
     pub derive: Option<Derive>,
+    /// The largest value a node states in a plain field (`max`), when it is
+    /// below what the bytes hold; `None` for every value they hold. A split
+    /// field bounds its values part by part.
+    pub max: Option<u64>,
 }
 
 impl Field {
@@ -274,6 +296,13 @@ impl Field {
     #[inline]
     pub fn max_value(&self) -> u64 {
         width_mask((self.bytes * 8) as u8)
+    }
+
+    /// The largest value a node states in the plain field: its `max`, or
+    /// what its bytes hold.
+    #[inline]
+    pub fn largest(&self) -> u64 {
+        self.max.unwrap_or_else(|| self.max_value())
     }
 
     /// The bits of the logical value that mean something: every bit of a plain
@@ -526,15 +555,31 @@ impl Profile {
             (length.field, counter.field, "length and counter"),
         ] {
             if a == b {
-                return Err(doc.refuse(format!(
-                    "the {what} are the same field `{}`: each of them gives a field \
-                     its own meaning",
-                    fields[a].name
-                )));
+                return Err(doc.refuse(sentence![
+                    "the ",
+                    what,
+                    " are the same field `",
+                    fields[a].name,
+                    "`: each of them gives a field \
+                     its own meaning"
+                ]));
             }
         }
 
         let judged = [crc.field, length.field, counter.field];
+        for index in judged {
+            if fields[index].max.is_some() {
+                return Err(Pointer::text("/fields")
+                    .index(index)
+                    .key("max")
+                    .refuse(sentence![
+                        "`",
+                        fields[index].name,
+                        "` is the crc, length or counter field, whose value the \
+                         mechanism gives: leave `max` out"
+                    ]));
+            }
+        }
         let (rules, expect) = match optional(entries, "judge") {
             Some(value) => read_rules(value, &fields, judged)?,
             None => (JudgeRules::default(), Vec::new()),
@@ -725,18 +770,24 @@ fn check_name(name: &str, path: &Pointer<'_>) -> Result<(), DocError> {
         return bad(String::from("a name cannot be empty"));
     }
     if name.len() > MAX_NAME_BYTES {
-        return bad(format!(
-            "a name is at most {MAX_NAME_BYTES} bytes, this one is {}",
+        return bad(sentence![
+            "a name is at most ",
+            MAX_NAME_BYTES,
+            " bytes, this one is ",
             name.len()
-        ));
+        ]);
     }
     if let Some(c) = name
         .chars()
         .find(|c| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
     {
-        return bad(format!(
-            "`{name}` has the character {c:?}: a name is letters, digits, `_`, `-` and `.`"
-        ));
+        return bad(sentence![
+            "`",
+            name,
+            "` has the character ",
+            CharDebug(c),
+            ": a name is letters, digits, `_`, `-` and `.`"
+        ]);
     }
     Ok(())
 }
@@ -753,12 +804,15 @@ pub(crate) fn read_field_head(
     let name_at = here.key("name");
     let name = read_name(&name_at, here.required(entries, "name")?)?;
     if named(&name) {
-        return Err(name_at.refuse(format!("two fields are called `{name}`")));
+        return Err(name_at.refuse(sentence!["two fields are called `", name, "`"]));
     }
     let bytes_at = here.key("bytes");
     let bytes = bytes_at.read_uint(here.required(entries, "bytes")?)?;
     if !(1..=8).contains(&bytes) {
-        return Err(bytes_at.refuse(format!("a field is 1 to 8 bytes wide, this one is {bytes}")));
+        return Err(bytes_at.refuse(sentence![
+            "a field is 1 to 8 bytes wide, this one is ",
+            bytes
+        ]));
     }
     Ok((name, bytes as usize))
 }
@@ -767,17 +821,19 @@ fn read_fields(value: &Json5Value) -> Result<Vec<Field>, DocError> {
     let path = Pointer::text("/fields");
     let items = path.array(value)?;
     if items.is_empty() || items.len() > MAX_FIELDS {
-        return Err(path.refuse(format!(
-            "a profile has 1 to {MAX_FIELDS} fields, this one has {}",
+        return Err(path.refuse(sentence![
+            "a profile has 1 to ",
+            MAX_FIELDS,
+            " fields, this one has ",
             items.len()
-        )));
+        ]));
     }
     let mut fields: Vec<Field> = Vec::with_capacity(items.len());
     let mut offset = 0usize;
     for (i, item) in items.iter().enumerate() {
         let here = path.index(i);
         let entries = here.object(item)?;
-        here.check_keys(entries, &["name", "bytes", "xor", "split", "derive"])?;
+        here.check_keys(entries, &["name", "bytes", "xor", "split", "derive", "max"])?;
 
         let named = |name: &str| fields.iter().any(|f| f.name == name);
         let (name, bytes) = read_field_head(&here, entries, &named)?;
@@ -789,9 +845,13 @@ fn read_fields(value: &Json5Value) -> Result<Vec<Field>, DocError> {
                 let xor_at = here.key("xor");
                 let xor = xor_at.read_uint(v)?;
                 if xor & !width_mask(bits) != 0 {
-                    return Err(xor_at.refuse(format!(
-                        "the xor {xor:#x} does not fit the field's {bits} bits"
-                    )));
+                    return Err(xor_at.refuse(sentence![
+                        "the xor ",
+                        Hex(xor),
+                        " does not fit the field's ",
+                        bits,
+                        " bits"
+                    ]));
                 }
                 xor
             }
@@ -803,13 +863,24 @@ fn read_fields(value: &Json5Value) -> Result<Vec<Field>, DocError> {
         let derive = match optional(entries, "derive") {
             None => None,
             Some(_) if !parts.is_empty() => {
-                return Err(here.key("derive").refuse(format!(
-                    "the field `{name}` is split: a split field derives a value part by \
+                return Err(here.key("derive").refuse(sentence![
+                    "the field `",
+                    name,
+                    "` is split: a split field derives a value part by \
                      part, in the part's own `derive`"
-                )))
+                ]))
             }
             Some(v) => Some(read_derive(v, &here.key("derive"), bits)?),
         };
+        let max = read_max(entries, &here, bits, derive.is_some())?;
+        if max.is_some() && !parts.is_empty() {
+            return Err(here.key("max").refuse(sentence![
+                "the field `",
+                name,
+                "` is split: a split field bounds its values part by \
+                 part, in the part's own `max`"
+            ]));
+        }
 
         fields.push(Field {
             name,
@@ -818,6 +889,7 @@ fn read_fields(value: &Json5Value) -> Result<Vec<Field>, DocError> {
             xor,
             parts,
             derive,
+            max,
         });
         offset += bytes;
     }
@@ -827,22 +899,28 @@ fn read_fields(value: &Json5Value) -> Result<Vec<Field>, DocError> {
 fn read_split(value: &Json5Value, path: &Pointer<'_>, bits: u8) -> Result<Vec<Part>, DocError> {
     let items = path.array(value)?;
     if items.is_empty() || items.len() > MAX_PARTS {
-        return Err(path.refuse(format!(
-            "a split has 1 to {MAX_PARTS} parts, this one has {}",
+        return Err(path.refuse(sentence![
+            "a split has 1 to ",
+            MAX_PARTS,
+            " parts, this one has ",
             items.len()
-        )));
+        ]));
     }
     let mut parts: Vec<Part> = Vec::with_capacity(items.len());
     let mut claimed = 0u64;
     for (i, item) in items.iter().enumerate() {
         let here = path.index(i);
         let entries = here.object(item)?;
-        here.check_keys(entries, &["name", "lsb", "width", "derive"])?;
+        here.check_keys(entries, &["name", "lsb", "width", "derive", "max"])?;
 
         let name_at = here.key("name");
         let name = read_name(&name_at, here.required(entries, "name")?)?;
         if parts.iter().any(|p| p.name == name) {
-            return Err(name_at.refuse(format!("two parts of one field are called `{name}`")));
+            return Err(name_at.refuse(sentence![
+                "two parts of one field are called `",
+                name,
+                "`"
+            ]));
         }
         let width_at = here.key("width");
         let lsb = here.key("lsb").read_uint(here.required(entries, "lsb")?)?;
@@ -851,31 +929,77 @@ fn read_split(value: &Json5Value, path: &Pointer<'_>, bits: u8) -> Result<Vec<Pa
             return Err(width_at.refuse("a part is at least 1 bit wide"));
         }
         if lsb >= u64::from(bits) || width > u64::from(bits) - lsb {
-            return Err(here.refuse(format!(
-                "the part `{name}` (lsb {lsb}, width {width}) does not fit the field's \
-                 {bits} bits"
-            )));
+            return Err(here.refuse(sentence![
+                "the part `",
+                name,
+                "` (lsb ",
+                lsb,
+                ", width ",
+                width,
+                ") does not fit the field's \
+                 ",
+                bits,
+                " bits"
+            ]));
         }
         let (lsb, width) = (lsb as u8, width as u8);
         let span = width_mask(width) << lsb;
         if claimed & span != 0 {
-            return Err(here.refuse(format!(
-                "the part `{name}` overlaps an earlier part of the same field"
-            )));
+            return Err(here.refuse(sentence![
+                "the part `",
+                name,
+                "` overlaps an earlier part of the same field"
+            ]));
         }
         claimed |= span;
         let derive = match optional(entries, "derive") {
             None => None,
             Some(v) => Some(read_derive(v, &here.key("derive"), width)?),
         };
+        let max = read_max(entries, &here, width, derive.is_some())?;
         parts.push(Part {
             name,
             lsb,
             width,
             derive,
+            max,
         });
     }
     Ok(parts)
+}
+
+/// The optional `max` of a field or a part `bits` wide: a value the bits
+/// hold. A derived value is the address's, not one a node states, so it has
+/// none.
+fn read_max(
+    entries: &Entries,
+    path: &Pointer<'_>,
+    bits: u8,
+    derived: bool,
+) -> Result<Option<u64>, DocError> {
+    let Some(value) = optional(entries, "max") else {
+        return Ok(None);
+    };
+    let at = path.key("max");
+    if derived {
+        return Err(at.refuse(
+            "a derived value is the node's address, not a value a node states: leave `max` out",
+        ));
+    }
+    let max = at.read_uint(value)?;
+    let holds = width_mask(bits);
+    if max > holds {
+        return Err(at.refuse(sentence![
+            "the max ",
+            max,
+            " does not fit the ",
+            bits,
+            " bits it bounds (largest ",
+            holds,
+            ")"
+        ]));
+    }
+    Ok(Some(max))
 }
 
 /// A derivation rule, `{"from": "address", "mask": ..., "xor": ...}`, for a
@@ -888,15 +1012,25 @@ fn read_derive(value: &Json5Value, path: &Pointer<'_>, bits: u8) -> Result<Deriv
     let from_at = path.key("from");
     let from = from_at.read_string(path.required(entries, "from")?)?;
     if from != ADDRESS_SOURCE {
-        return Err(from_at.refuse(format!(
-            "`{from}` is not a source a value is derived from (expected `{ADDRESS_SOURCE}`)"
-        )));
+        return Err(from_at.refuse(sentence![
+            "`",
+            from,
+            "` is not a source a value is derived from (expected `",
+            ADDRESS_SOURCE,
+            "`)"
+        ]));
     }
     let fits = |key: &str, number: u64| -> Result<u64, DocError> {
         if number & !width_mask(bits) != 0 {
-            return Err(path.key(key).refuse(format!(
-                "the {key} {number:#x} does not fit the {bits} bits it derives"
-            )));
+            return Err(path.key(key).refuse(sentence![
+                "the ",
+                key,
+                " ",
+                Hex(number),
+                " does not fit the ",
+                bits,
+                " bits it derives"
+            ]));
         }
         Ok(number)
     };
@@ -918,18 +1052,28 @@ fn read_derive(value: &Json5Value, path: &Pointer<'_>, bits: u8) -> Result<Deriv
 /// transformation of its own.
 fn plain(field: &Field, role: &str, path: &Pointer<'_>) -> Result<(), DocError> {
     if field.xor != 0 || !field.parts.is_empty() {
-        return Err(path.refuse(format!(
-            "the {role} field `{}` carries an xor or a split: a {role} field is read \
-             as a plain integer",
-            field.name
-        )));
+        return Err(path.refuse(sentence![
+            "the ",
+            role,
+            " field `",
+            field.name,
+            "` carries an xor or a split: a ",
+            role,
+            " field is read \
+             as a plain integer"
+        ]));
     }
     if field.derive.is_some() {
-        return Err(path.refuse(format!(
-            "the {role} field `{}` is derived from the address: a {role} field is given \
-             its value by the mechanism",
-            field.name
-        )));
+        return Err(path.refuse(sentence![
+            "the ",
+            role,
+            " field `",
+            field.name,
+            "` is derived from the address: a ",
+            role,
+            " field is given \
+             its value by the mechanism"
+        ]));
     }
     Ok(())
 }
@@ -942,9 +1086,11 @@ fn read_crc_engine(entries: &Entries, path: &Pointer<'_>) -> Result<Crc, DocErro
     let width_at = path.key("width");
     let width = width_at.read_uint(path.required(entries, "width")?)?;
     if !u8::try_from(width).is_ok_and(|w| SUPPORTED_WIDTHS.contains(&w)) {
-        return Err(width_at.refuse(format!(
-            "a CRC width of {width} bits is not supported (the engine implements 8, 16, 32 and 64)"
-        )));
+        return Err(width_at.refuse(sentence![
+            "a CRC width of ",
+            width,
+            " bits is not supported (the engine implements 8, 16, 32 and 64)"
+        ]));
     }
     let number = |key: &str| -> Result<u64, DocError> {
         path.key(key).read_uint(path.required(entries, key)?)
@@ -961,8 +1107,8 @@ fn read_crc_engine(entries: &Entries, path: &Pointer<'_>) -> Result<Crc, DocErro
         xorout: number("xorout")?,
     };
     Crc::new(params).map_err(|e| match e {
-        CrcParamsError::UnsupportedWidth(_) => path.key("width").refuse(e.to_string()),
-        CrcParamsError::DoesNotFit { what, .. } => path.key(what).refuse(e.to_string()),
+        CrcParamsError::UnsupportedWidth(_) => path.key("width").refuse(sentence![e]),
+        CrcParamsError::DoesNotFit { what, .. } => path.key(what).refuse(sentence![e]),
     })
 }
 
@@ -1035,7 +1181,7 @@ pub(crate) fn field_called(
 ) -> Result<usize, DocError> {
     fields
         .index_of(name)
-        .ok_or_else(|| path.refuse(format!("no field is called `{name}`")))
+        .ok_or_else(|| path.refuse(sentence!["no field is called `", name, "`"]))
 }
 
 /// The CRC object of every profile kind that carries one, read and refused
@@ -1064,9 +1210,15 @@ pub(crate) fn read_crc_object(
     let width = engine.params().width;
     let bits = fields.bytes_of(field) * 8;
     if usize::from(width) > bits {
-        return Err(field_at.refuse(format!(
-            "the crc field `{field_name}` is {bits} bits wide, narrower than the {width}-bit CRC"
-        )));
+        return Err(field_at.refuse(sentence![
+            "the crc field `",
+            field_name,
+            "` is ",
+            bits,
+            " bits wide, narrower than the ",
+            width,
+            "-bit CRC"
+        ]));
     }
 
     let cover_at = path.key("cover");
@@ -1087,12 +1239,14 @@ pub(crate) fn read_crc_object(
             Covered::Field(field_called(fields, name, &here)?)
         };
         if entry == Covered::Field(field) {
-            return Err(here.refuse(format!(
-                "the crc field `{name}` is never covered: it holds the result"
-            )));
+            return Err(here.refuse(sentence![
+                "the crc field `",
+                name,
+                "` is never covered: it holds the result"
+            ]));
         }
         if cover.contains(&entry) {
-            return Err(here.refuse(format!("`{name}` is covered twice")));
+            return Err(here.refuse(sentence!["`", name, "` is covered twice"]));
         }
         cover.push(entry);
     }
@@ -1119,10 +1273,12 @@ fn read_crc(
             Covered::Field(index) => Cover::Field(index),
             Covered::Body => Cover::Payload,
             Covered::Lead if header_offset == 0 => {
-                return Err(path.key("cover").index(i).refuse(format!(
-                    "`{LEAD}` is the body before the header, and this profile's header \
+                return Err(path.key("cover").index(i).refuse(sentence![
+                    "`",
+                    LEAD,
+                    "` is the body before the header, and this profile's header \
                      starts the frame: frame.header_offset is 0"
-                )))
+                ]))
             }
             Covered::Lead => Cover::Lead,
         });
@@ -1169,16 +1325,18 @@ fn read_length(value: &Json5Value, fields: &[Field]) -> Result<LengthSpec, DocEr
                 let name = here.read_string(item)?;
                 let index = field_called(&fields, name, &here)?;
                 if skipped.contains(&index) {
-                    return Err(here.refuse(format!("`{name}` is listed twice")));
+                    return Err(here.refuse(sentence!["`", name, "` is listed twice"]));
                 }
                 skipped.push(index);
             }
             LengthCounts::FrameMinus(skipped)
         }
         (other, _) => {
-            return Err(counts_at.refuse(format!(
-                "`{other}` is not a length rule (expected `frame` or `frame_minus`)"
-            )))
+            return Err(counts_at.refuse(sentence![
+                "`",
+                other,
+                "` is not a length rule (expected `frame` or `frame_minus`)"
+            ]))
         }
     };
     Ok(LengthSpec { field, counts })
@@ -1205,14 +1363,16 @@ fn read_slot(
             let name = here.read_string(item)?;
             let index = field_called(&fields, name, &here)?;
             if judged.contains(&index) {
-                return Err(here.refuse(format!(
-                    "`{name}` is the crc, length or counter field: it changes from \
+                return Err(here.refuse(sentence![
+                    "`",
+                    name,
+                    "` is the crc, length or counter field: it changes from \
                      frame to frame, so a slot keyed on it would never see a second \
                      frame"
-                )));
+                ]));
             }
             if message.contains(&index) {
-                return Err(here.refuse(format!("`{name}` is listed twice")));
+                return Err(here.refuse(sentence!["`", name, "` is listed twice"]));
             }
             message.push(index);
         }
@@ -1244,12 +1404,16 @@ fn read_counter(value: &Json5Value, fields: &[Field]) -> Result<CounterSpec, Doc
     // The forward step between two counters is 1 to 2^bits - 1, so a bound
     // outside that range could not mean what it says.
     if max_gap == 0 || max_gap > fields[field].max_value() {
-        return Err(gap_at.refuse(format!(
-            "max_gap is 1 to {} for the {}-byte counter `{}`, this one is {max_gap}",
+        return Err(gap_at.refuse(sentence![
+            "max_gap is 1 to ",
             fields[field].max_value(),
+            " for the ",
             fields[field].bytes,
-            fields[field].name
-        )));
+            "-byte counter `",
+            fields[field].name,
+            "`, this one is ",
+            max_gap
+        ]));
     }
     // Required, 0 included: a stream with no limit states it, so a profile that
     // forgot the key is still refused rather than read as never timing out.
@@ -1262,18 +1426,25 @@ fn read_counter(value: &Json5Value, fields: &[Field]) -> Result<CounterSpec, Doc
             let ceiling_at = path.key("max_gap_ceiling");
             let ceiling = ceiling_at.read_uint(v)?;
             if ceiling == 0 || ceiling > fields[field].max_value() {
-                return Err(ceiling_at.refuse(format!(
-                    "max_gap_ceiling is 1 to {} for the {}-byte counter `{}`, this one is \
-                     {ceiling}",
+                return Err(ceiling_at.refuse(sentence![
+                    "max_gap_ceiling is 1 to ",
                     fields[field].max_value(),
+                    " for the ",
                     fields[field].bytes,
-                    fields[field].name
-                )));
+                    "-byte counter `",
+                    fields[field].name,
+                    "`, this one is \
+                     ",
+                    ceiling
+                ]));
             }
             if max_gap > ceiling {
-                return Err(gap_at.refuse(format!(
-                    "max_gap {max_gap} is above the profile's max_gap_ceiling {ceiling}"
-                )));
+                return Err(gap_at.refuse(sentence![
+                    "max_gap ",
+                    max_gap,
+                    " is above the profile's max_gap_ceiling ",
+                    ceiling
+                ]));
             }
             Some(ceiling)
         }
@@ -1284,12 +1455,16 @@ fn read_counter(value: &Json5Value, fields: &[Field]) -> Result<CounterSpec, Doc
             let baseline_at = path.key("baseline");
             let baseline = baseline_at.read_uint(v)?;
             if baseline > fields[field].max_value() {
-                return Err(baseline_at.refuse(format!(
-                    "baseline is 0 to {} for the {}-byte counter `{}`, this one is {baseline}",
+                return Err(baseline_at.refuse(sentence![
+                    "baseline is 0 to ",
                     fields[field].max_value(),
+                    " for the ",
                     fields[field].bytes,
-                    fields[field].name
-                )));
+                    "-byte counter `",
+                    fields[field].name,
+                    "`, this one is ",
+                    baseline
+                ]));
             }
             Some(baseline)
         }
@@ -1328,10 +1503,12 @@ fn read_rules(
         let name = here.read_string(v)?;
         let index = field_called(&fields, name, &here)?;
         if judged.contains(&index) {
-            return Err(here.refuse(format!(
-                "`{name}` is the crc, length or counter field, each judged by a rule of \
+            return Err(here.refuse(sentence![
+                "`",
+                name,
+                "` is the crc, length or counter field, each judged by a rule of \
                  its own: the identifier is another field"
-            )));
+            ]));
         }
         rules.ident = Some(index);
     }
@@ -1344,9 +1521,11 @@ fn read_rules(
             "apart" => CounterErrors::Apart,
             "joined" => CounterErrors::Joined,
             other => {
-                return Err(here.refuse(format!(
-                    "`{other}` is not a way to report counter errors (expected `apart` or `joined`)"
-                )))
+                return Err(here.refuse(sentence![
+                    "`",
+                    other,
+                    "` is not a way to report counter errors (expected `apart` or `joined`)"
+                ]))
             }
         };
     }
@@ -1356,10 +1535,12 @@ fn read_rules(
             "moves_baseline" => true,
             "keeps_baseline" => false,
             other => {
-                return Err(here.refuse(format!(
-                    "`{other}` is not what a step out of range does (expected \
+                return Err(here.refuse(sentence![
+                    "`",
+                    other,
+                    "` is not what a step out of range does (expected \
                      `moves_baseline` or `keeps_baseline`)"
-                )))
+                ]))
             }
         };
     }
@@ -1388,27 +1569,33 @@ fn read_expect(
         let name = field_at.read_string(here.required(named, "field")?)?;
         let index = field_called(&fields, name, &field_at)?;
         if judged.contains(&index) {
-            return Err(field_at.refuse(format!(
-                "`{name}` is the crc, length or counter field, each judged by a rule of \
+            return Err(field_at.refuse(sentence![
+                "`",
+                name,
+                "` is the crc, length or counter field, each judged by a rule of \
                  its own"
-            )));
+            ]));
         }
         if ident == Some(index) {
-            return Err(
-                field_at.refuse(format!("`{name}` is the identifier, which `ident` judges"))
-            );
+            return Err(field_at.refuse(sentence![
+                "`",
+                name,
+                "` is the identifier, which `ident` judges"
+            ]));
         }
         if expect.iter().any(|earlier| earlier.field == index) {
-            return Err(field_at.refuse(format!("the field `{name}` is listed twice")));
+            return Err(field_at.refuse(sentence!["the field `", name, "` is listed twice"]));
         }
         let field = &fields[index];
         let mut parts: Vec<usize> = Vec::new();
         if let Some(v) = optional(named, "parts") {
             let parts_at = here.key("parts");
             if field.parts.is_empty() {
-                return Err(parts_at.refuse(format!(
-                    "the field `{name}` is not split: leave `parts` out to judge it whole"
-                )));
+                return Err(parts_at.refuse(sentence![
+                    "the field `",
+                    name,
+                    "` is not split: leave `parts` out to judge it whole"
+                ]));
             }
             let list = parts_at.array(v)?;
             if list.is_empty() {
@@ -1420,12 +1607,20 @@ fn read_expect(
                 let part_at = parts_at.index(j);
                 let part_name = part_at.read_string(item)?;
                 let Some(position) = field.parts.iter().position(|p| p.name == part_name) else {
-                    return Err(part_at.refuse(format!(
-                        "the field `{name}` has no part called `{part_name}`"
-                    )));
+                    return Err(part_at.refuse(sentence![
+                        "the field `",
+                        name,
+                        "` has no part called `",
+                        part_name,
+                        "`"
+                    ]));
                 };
                 if parts.contains(&position) {
-                    return Err(part_at.refuse(format!("the part `{part_name}` is listed twice")));
+                    return Err(part_at.refuse(sentence![
+                        "the part `",
+                        part_name,
+                        "` is listed twice"
+                    ]));
                 }
                 parts.push(position);
             }
@@ -1455,7 +1650,9 @@ fn read_frame(value: &Json5Value, header_bytes: usize) -> Result<FrameSpec, DocE
                 .filter(|at| at.checked_add(header_bytes).is_some())
             {
                 Some(at) => at,
-                None => return Err(here.refuse(format!("the header offset {at} is too large"))),
+                None => {
+                    return Err(here.refuse(sentence!["the header offset ", at, " is too large"]))
+                }
             }
         }
     };
@@ -1468,13 +1665,21 @@ fn read_frame(value: &Json5Value, header_bytes: usize) -> Result<FrameSpec, DocE
         let bytes = here.read_uint(v)?;
         match usize::try_from(bytes) {
             Ok(bytes) if bytes >= header_end => Ok(Some(bytes)),
-            _ if header_offset == 0 => Err(here.refuse(format!(
-                "{key} is at least the header's {header_bytes} bytes, this one is {bytes}"
-            ))),
-            _ => Err(here.refuse(format!(
-                "{key} is at least the {header_end} bytes up to the header's end, this one \
-                 is {bytes}"
-            ))),
+            _ if header_offset == 0 => Err(here.refuse(sentence![
+                key,
+                " is at least the header's ",
+                header_bytes,
+                " bytes, this one is ",
+                bytes
+            ])),
+            _ => Err(here.refuse(sentence![
+                key,
+                " is at least the ",
+                header_end,
+                " bytes up to the header's end, this one \
+                 is ",
+                bytes
+            ])),
         }
     };
     let spec = FrameSpec {
@@ -1484,9 +1689,13 @@ fn read_frame(value: &Json5Value, header_bytes: usize) -> Result<FrameSpec, DocE
     };
     if let (Some(min), Some(max)) = (spec.min_bytes, spec.max_bytes) {
         if min > max {
-            return Err(path.key("min_bytes").refuse(format!(
-                "min_bytes {min} is above max_bytes {max}: no frame would fit"
-            )));
+            return Err(path.key("min_bytes").refuse(sentence![
+                "min_bytes ",
+                min,
+                " is above max_bytes ",
+                max,
+                ": no frame would fit"
+            ]));
         }
     }
     Ok(spec)
@@ -1503,9 +1712,11 @@ fn read_cell(value: &Json5Value, fields: &[Field]) -> Result<CellSpec, DocError>
     let field = field_called(&fields, field_name, &field_at)?;
     let parts = &fields[field].parts;
     if parts.is_empty() {
-        return Err(field_at.refuse(format!(
-            "the cell field `{field_name}` is not split: a cell names parts of a split field"
-        )));
+        return Err(field_at.refuse(sentence![
+            "the cell field `",
+            field_name,
+            "` is not split: a cell names parts of a split field"
+        ]));
     }
     let mut taken: Vec<usize> = Vec::with_capacity(3);
     let mut part = |key: &str| -> Result<Option<usize>, DocError> {
@@ -1515,12 +1726,20 @@ fn read_cell(value: &Json5Value, fields: &[Field]) -> Result<CellSpec, DocError>
         let here = path.key(key);
         let name = here.read_string(v)?;
         let Some(index) = parts.iter().position(|p| p.name == name) else {
-            return Err(here.refuse(format!(
-                "the field `{field_name}` has no part called `{name}`"
-            )));
+            return Err(here.refuse(sentence![
+                "the field `",
+                field_name,
+                "` has no part called `",
+                name,
+                "`"
+            ]));
         };
         if taken.contains(&index) {
-            return Err(here.refuse(format!("the part `{name}` is named twice in the cell")));
+            return Err(here.refuse(sentence![
+                "the part `",
+                name,
+                "` is named twice in the cell"
+            ]));
         }
         taken.push(index);
         Ok(Some(index))

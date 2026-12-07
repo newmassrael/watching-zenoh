@@ -738,6 +738,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "session",
     ),
     (
+        "querier-matching-includes",
+        "WZ_POLICY_QUERIER_MATCHING_INCLUDES",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "multicast-declarations",
         "WZ_POLICY_MULTICAST_DECLARATIONS",
         &["off", "on"],
@@ -950,6 +956,8 @@ pub const ORIGINALS: &[(&str, &str)] =
 pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_TX_EXPIRY_KEEPS_SESSION", "zenoh-pico", "on"),
     ("WZ_POLICY_HANDSHAKE_COOKIE", "zenoh-pico", "fixed"),
+    ("WZ_POLICY_QUERIER_MATCHING_INCLUDES", "zenoh-c", "on"),
+    ("WZ_POLICY_QUERIER_MATCHING_INCLUDES", "zenoh", "on"),
     ("WZ_POLICY_LOCAL_SUBSCRIBER", "zenoh-c", "on"),
     ("WZ_POLICY_LOCAL_SUBSCRIBER", "zenoh", "on"),
     ("WZ_POLICY_LOCAL_QUERYABLE", "zenoh-c", "on"),
@@ -968,9 +976,6 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED", "zenoh-pico", "on"),
 ];
 
-/// The features through which a pico build selects a policy after it; a build of the
-/// other ABIs always does.
-pub const POLICY_SELECTION_FEATURES: &[&str] = &["config-policy"];
 /// The variable that forces the rule an allowance the build does not state follows.
 pub const POLICY_DOMAINS_ENV: &str = "WZ_POLICY_DOMAINS";
 /// The feature that puts a zenoh-c build on the cooperative engine; a build without it

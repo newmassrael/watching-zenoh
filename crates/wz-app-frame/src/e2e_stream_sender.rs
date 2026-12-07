@@ -23,7 +23,7 @@
 //! ([`StreamSender::protect_cell_into`]): the frame carries them in place of
 //! the fixed values, and the stream's counter moves on as for any frame. A part
 //! the profile derives from the node's address is the node's, and is refused,
-//! as a value that does not fit its part is; a refusal consumes no counter
+//! as a value that does not fit its part or is above its `max` is; a refusal consumes no counter
 //! value. A frame that states no part is the frame [`StreamSender::protect_into`]
 //! builds.
 //!
@@ -54,10 +54,12 @@
 //! the full computation of [`crate::e2e_frame::build`], which stays the
 //! reference.
 
-use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+
+use wz_session_core::text_out::{show, PieceOut, Pieces};
+use wz_session_core::{put_pieces, sentence};
 
 use crate::e2e_crc::Digest;
 use crate::e2e_frame::{
@@ -151,58 +153,94 @@ pub enum SendError {
         /// `kind`, `result` or `sender`.
         part: &'static str,
     },
-    /// A frame states a value of the message cell that does not fit its part.
+    /// A frame states a value of the message cell that does not fit its part, or is above the
+    /// part's `max`.
     CellValueDoesNotFit {
         /// `kind`, `result` or `sender`.
         part: &'static str,
         /// The value given.
         value: u64,
-        /// The largest the part holds.
+        /// The largest value a node states in the part: its `max`, or what its bits hold.
         max: u64,
     },
 }
 
-impl core::fmt::Display for SendError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Pieces for SendError {
+    fn put_to(&self, out: &mut dyn PieceOut) {
         match self {
-            Self::Build(e) => write!(f, "{e}"),
-            Self::CounterStated { field } => write!(
-                f,
-                "/{field}: the sender keeps the counter field `{field}`, so the values must \
+            Self::Build(e) => put_pieces!(out, e),
+            Self::CounterStated { field } => put_pieces!(
+                out,
+                "/",
+                field,
+                ": the sender keeps the counter field `",
+                field,
+                "`, so the values must \
                  not state it"
             ),
-            Self::CounterDoesNotFit { value, max } => write!(
-                f,
-                "the counter value {value} does not fit the counter field (largest {max})"
+            Self::CounterDoesNotFit { value, max } => put_pieces!(
+                out,
+                "the counter value ",
+                value,
+                " does not fit the counter field (largest ",
+                max,
+                ")"
             ),
-            Self::NoStreams => f.write_str("a sender keeps at least one stream"),
-            Self::NoSuchStream { stream, streams } => write!(
-                f,
-                "stream {stream} is not one of the sender's {streams} streams"
+            Self::NoStreams => out.put("a sender keeps at least one stream"),
+            Self::NoSuchStream { stream, streams } => put_pieces!(
+                out,
+                "stream ",
+                stream,
+                " is not one of the sender's ",
+                streams,
+                " streams"
             ),
-            Self::Capacity { need, have } => write!(
-                f,
-                "the frame is {need} bytes and the buffer it is written into holds {have}"
+            Self::Capacity { need, have } => put_pieces!(
+                out,
+                "the frame is ",
+                need,
+                " bytes and the buffer it is written into holds ",
+                have
             ),
-            Self::Spent { stream, max } => write!(
-                f,
-                "stream {stream} has sent its largest counter value, {max}, and this sender \
+            Self::Spent { stream, max } => put_pieces!(
+                out,
+                "stream ",
+                stream,
+                " has sent its largest counter value, ",
+                max,
+                ", and this sender \
                  does not wrap: no frame is built"
             ),
-            Self::NoCellPart { part } => write!(
-                f,
-                "the profile's message cell names no {part} part, so a frame cannot state one"
+            Self::NoCellPart { part } => put_pieces!(
+                out,
+                "the profile's message cell names no ",
+                part,
+                " part, so a frame cannot state one"
             ),
-            Self::CellPartDerived { part } => write!(
-                f,
-                "the {part} part of the message cell is derived from the node's address, so a \
+            Self::CellPartDerived { part } => put_pieces!(
+                out,
+                "the ",
+                part,
+                " part of the message cell is derived from the node's address, so a \
                  frame cannot state it"
             ),
-            Self::CellValueDoesNotFit { part, value, max } => write!(
-                f,
-                "the {part} value {value} does not fit its part of the message cell (largest {max})"
+            Self::CellValueDoesNotFit { part, value, max } => put_pieces!(
+                out,
+                "the ",
+                part,
+                " value ",
+                value,
+                " does not fit its part of the message cell (largest ",
+                max,
+                ")"
             ),
         }
+    }
+}
+
+impl core::fmt::Display for SendError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        show(self, f)
     }
 }
 
@@ -441,7 +479,7 @@ impl StreamSender {
     /// in place of the values the sender was made with. The frame takes the stream's next counter
     /// value, as every frame of the stream does, whichever cell it carries. A part the profile's
     /// cell does not name, a part derived from the node's address and a value that does not fit
-    /// its part are refused, and consume no counter value.
+    /// its part or is above its `max` are refused, and consume no counter value.
     pub fn protect_cell_into(
         &mut self,
         stream: usize,
@@ -602,11 +640,11 @@ impl StreamSender {
             if rule.derive.is_some() {
                 return Err(SendError::CellPartDerived { part });
             }
-            let max = rule.max_value();
+            let max = rule.largest();
             if value > max {
                 return Err(SendError::CellValueDoesNotFit { part, value, max });
             }
-            logical = (logical & !(max << rule.lsb)) | (value << rule.lsb);
+            logical = (logical & !(rule.max_value() << rule.lsb)) | (value << rule.lsb);
         }
         Ok(Some((spec.field, logical ^ field.xor)))
     }
@@ -641,8 +679,8 @@ impl StreamSender {
 /// refused, for a door that reports it as a string.
 pub fn describe(error: &SendError) -> String {
     match error {
-        SendError::Build(e) => format!("values: {e}"),
-        stated @ SendError::CounterStated { .. } => format!("values: {stated}"),
-        other => format!("{other}"),
+        SendError::Build(e) => sentence!["values: ", e],
+        stated @ SendError::CounterStated { .. } => sentence!["values: ", stated],
+        other => sentence![other],
     }
 }

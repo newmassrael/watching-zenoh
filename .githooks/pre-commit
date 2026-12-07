@@ -367,6 +367,18 @@ wz_home_path_pending 'pre-commit' ':' || exit 1
 #
 # `worktree`: `cargo metadata` reads the checkout and has no index mode, so a partly
 # staged manifest or lock is graded by the file that is not being committed.
+#
+# A merge is told what it owes, and the commit after it is the one refused (2026-12-07).
+# `merge_keeps_parents_gate.py` holds a merge to its conflict resolution and nothing
+# else, so a merge whose two sides each moved a manifest cannot carry the lock the merged
+# manifests need: this check refused the merge until that lock was staged, and that gate
+# then refused the merge that staged it. MEASURED, 2026-12-07: four lanes stopped between
+# the two, each holding a conflicted merge of main it could conclude neither way. So the
+# commit that concludes a merge (MERGE_HEAD) goes through with the debt named, and the
+# commit whose parent is a merge asks every lock, whether it stages a subject or not.
+# That second half also covers the merge git concludes by itself, which runs no
+# pre-commit at all: conformance/differential-coop/Cargo.lock went stale on main that
+# way the same day, through merges nothing here ever saw.
 
 # The package name of a manifest, from the checkout, or from HEAD when the commit deletes
 # it; empty for a virtual workspace root.
@@ -397,7 +409,15 @@ _lock_resolves_any() {
 }
 
 staged_lock_subject=$(_staged_matching '(^vendor/sce$|(^|/)Cargo\.(toml|lock)$)') || exit 1
-if [[ -n "$staged_lock_subject" ]]; then
+lock_concludes_merge=0
+if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+    lock_concludes_merge=1
+fi
+lock_follows_merge=0
+if (( ! lock_concludes_merge )) && git rev-parse -q --verify 'HEAD^2' >/dev/null 2>&1; then
+    lock_follows_merge=1
+fi
+if [[ -n "$staged_lock_subject" ]] || (( lock_follows_merge )); then
     lock_names=""
     lock_direct=""
     while IFS= read -r subject; do
@@ -438,7 +458,8 @@ if [[ -n "$staged_lock_subject" ]]; then
     asked_locks=""
     while IFS= read -r lock; do
         [[ -n "$lock" && -f "$lock" ]] || continue
-        if [[ $'\n'"$lock_direct" == *$'\n'"$lock"$'\n'* ]] \
+        if (( lock_follows_merge )) \
+            || [[ $'\n'"$lock_direct" == *$'\n'"$lock"$'\n'* ]] \
             || { [[ -n "${lock_names//$'\n'/}" ]] && _lock_resolves_any "$lock" "$lock_names"; }; then
             asked_locks+="$lock"$'\n'
         fi
@@ -479,16 +500,31 @@ if [[ -n "$staged_lock_subject" ]]; then
     done <<<"$asked_locks"
 
     if [[ -n "$lock_stale" ]]; then
-        echo "pre-commit: this commit moves what these committed locks resolve, and they" >&2
-        echo "  no longer resolve against their manifests (cargo metadata --locked):" >&2
+        if (( lock_concludes_merge )); then
+            echo "pre-commit: this commit concludes a merge, and these committed locks no" >&2
+            echo "  longer resolve against the merged manifests (cargo metadata --locked):" >&2
+        elif (( lock_follows_merge )); then
+            echo "pre-commit: the commit before this one is a merge, and these committed locks" >&2
+            echo "  no longer resolve against their manifests (cargo metadata --locked):" >&2
+        else
+            echo "pre-commit: this commit moves what these committed locks resolve, and they" >&2
+            echo "  no longer resolve against their manifests (cargo metadata --locked):" >&2
+        fi
         while IFS= read -r lock; do
             if [[ -n "$lock" ]]; then
                 echo "    $lock" >&2
             fi
         done <<<"$lock_stale"
-        echo "  Refresh each in its own directory, with no version moved, and stage it:" >&2
-        echo "    (cd <dir> && cargo update --workspace) && git add <dir>/Cargo.lock" >&2
-        exit 1
+        if (( lock_concludes_merge )); then
+            echo "  A merge carries its conflict resolution and nothing else, so it goes through" >&2
+            echo "  WITHOUT them. The next commit owes each, as a commit of its own, and is" >&2
+            echo "  refused here until every lock resolves:" >&2
+            echo "    (cd <dir> && cargo update --workspace) && git add <dir>/Cargo.lock" >&2
+        else
+            echo "  Refresh each in its own directory, with no version moved, and stage it:" >&2
+            echo "    (cd <dir> && cargo update --workspace) && git add <dir>/Cargo.lock" >&2
+            exit 1
+        fi
     fi
 fi
 

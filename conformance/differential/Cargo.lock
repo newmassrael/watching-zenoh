@@ -3599,10 +3599,14 @@ version = "0.1.0"
 dependencies = [
  "portable-atomic",
  "sce-forge-runtime",
+ "wz-admin",
  "wz-capi-port",
+ "wz-host-net",
  "wz-host-sync",
  "wz-node-time",
+ "wz-open-plan",
  "wz-platform",
+ "wz-router-core",
  "wz-runtime-coop",
  "wz-runtime-core",
  "wz-runtime-posix",
@@ -3619,7 +3623,6 @@ dependencies = [
  "wz-auth",
  "wz-capi-port",
  "wz-codecs",
- "wz-ext-pubsub",
  "wz-open-plan",
  "wz-platform",
  "wz-routing-graph",
@@ -3657,11 +3660,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-driver-tokio"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "wz-capi-port",
+]
+
+[[package]]
 name = "wz-ext-pubsub"
 version = "0.1.0"
 dependencies = [
- "foldhash 0.1.5",
- "hashbrown 0.15.5",
  "wz-capi-port",
  "wz-host-sync",
  "wz-node-time",
@@ -3897,7 +3906,6 @@ dependencies = [
  "wz-routing-graph",
  "wz-runtime-core",
  "wz-session-core",
- "wz-shm-host",
  "wz-storage",
  "wz-tls-pem",
  "x509-parser",
@@ -3937,17 +3945,6 @@ dependencies = [
  "wz-runtime-core",
  "wz-session-core",
  "wz-workload",
-]
-
-[[package]]
-name = "wz-shm-host"
-version = "0.1.0"
-dependencies = [
- "wz-ext-pubsub",
- "wz-session-core",
- "zenoh-core 1.10.2",
- "zenoh-result 1.10.2",
- "zenoh-shm 1.10.2",
 ]
 
 [[package]]
@@ -4020,8 +4017,10 @@ dependencies = [
  "wz-capi-coop",
  "wz-capi-core",
  "wz-capi-port",
+ "wz-driver-tokio",
  "wz-open-plan",
  "wz-platform",
+ "wz-runtime-posix",
  "wz-runtime-tokio",
  "wz-session-core",
  "wz-storage",
