@@ -2363,19 +2363,30 @@ impl State {
         reply: &wz_session_core::reply_sink::ReplyRef<'_>,
         now_ms: u64,
     ) -> Option<RecoveryRequest> {
-        if let Some(sample) = super::plans::recovered_record(reply) {
-            return self.handle_recovered(&sample, now_ms);
-        }
-        let parts = super::ring::Incoming::of_reply(reply)?;
-        // SAFETY: as `Self::parts`'s.
-        let at = unsafe { RecordRing::over_raw(self.pending) }?.place_parts(HANDED, &parts)?;
+        let lent = super::plans::recovered_record(reply);
+        let held = match lent {
+            Some(_) => None,
+            None => {
+                let parts = super::ring::Incoming::of_reply(reply)?;
+                // SAFETY: as `Self::parts`'s.
+                Some(unsafe { RecordRing::over_raw(self.pending) }?.place_parts(HANDED, &parts)?)
+            }
+        };
         // SAFETY: the record was just written apart from every chain, and stands until it is let
         // go of below: what the machine writes meanwhile takes only dead records' room.
-        let request = unsafe { super::ring::record_view(self.pending, at) }
-            .and_then(|view| self.handle_recovered(&view.record(), now_ms));
-        // SAFETY: as `Self::parts`'s.
-        if let Some(mut ring) = unsafe { RecordRing::over_raw(self.pending) } {
-            ring.let_go(at);
+        let view = held.and_then(|at| unsafe { super::ring::record_view(self.pending, at) });
+        // One call of the machine for both readings, so its ingest is laid down once.
+        let sample = match (lent, view.as_ref()) {
+            (Some(sample), _) => Some(sample),
+            (None, Some(view)) => Some(view.record()),
+            (None, None) => None,
+        };
+        let request = sample.and_then(|sample| self.handle_recovered(&sample, now_ms));
+        if let Some(at) = held {
+            // SAFETY: as `Self::parts`'s.
+            if let Some(mut ring) = unsafe { RecordRing::over_raw(self.pending) } {
+                ring.let_go(at);
+            }
         }
         request
     }
