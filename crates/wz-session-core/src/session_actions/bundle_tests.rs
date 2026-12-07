@@ -1866,6 +1866,38 @@ mod egress_gate {
         }
     }
 
+    /// A link-state list sent from its bytes (`SessionLinkActions::send_linkstate_list`) is asked
+    /// of the gate once, as an OAM, which names no key. Refused, it is consumed with nothing
+    /// written, as the owned OAM the gate refuses is; admitted, it is written. Turned red by a
+    /// send from the bytes that asks no gate (the refused list is written), asks it as another
+    /// kind, or answers the refusal as an error.
+    #[cfg(feature = "codec-linkstate")]
+    #[test]
+    fn a_list_sent_from_its_bytes_is_asked_of_the_gate_as_an_oam() {
+        /// A list of one entry, `options=0 / psid=1 / sn=0 / links_len=0`.
+        const LIST: [u8; 5] = [0x01, 0x00, 0x01, 0x00, 0x00];
+
+        let (actions, link) = established_bundle();
+        let asked = Asked::default();
+        // This gate refuses what it is handed no literal key of, which an OAM never is.
+        actions.set_egress_gate(Some(gate(&asked)));
+        assert_eq!(actions.send_linkstate_list(&LIST, true), Ok(()));
+        assert_eq!(actions.batch_flush(), Ok(()));
+        assert_eq!(written(&link), 0, "the refused list is not written");
+        assert_eq!(
+            asked_of(&asked),
+            [(JudgedKind::Oam, None)],
+            "asked once, as an OAM"
+        );
+
+        actions.set_egress_gate(Some(Box::new(
+            |_: &JudgedFacts<'_>, _: &Actions, _: EgressAsk| EgressVerdict::Admit,
+        )));
+        assert_eq!(actions.send_linkstate_list(&LIST, true), Ok(()));
+        assert_eq!(actions.batch_flush(), Ok(()));
+        assert_ne!(written(&link), 0, "CONTROL: the admitted list is written");
+    }
+
     /// A key named by an id the link declared while the gate judged it is handed as the literal
     /// it was declared for, and one named by an id the link never declared is handed unresolved
     /// and refused, as upstream's egress refuses a key its face's mappings do not hold; a
@@ -9729,5 +9761,53 @@ mod stray_init {
         for (capability, held) in still_negotiated(&actions) {
             assert!(held, "the session keeps the {capability} it negotiated");
         }
+    }
+}
+
+/// A link-state list sent from its encoded bytes (`SessionLinkActions::send_linkstate_list`),
+/// held to the owned OAM of the same list sent as a message, by the frames a link is handed. What
+/// the link's egress gate is asked of it is read beside the gate's other sends (`egress_gate`).
+#[cfg(all(
+    feature = "codec-linkstate",
+    feature = "codec-push",
+    not(feature = "tx-lend-only")
+))]
+mod linkstate_list_send {
+    use alloc::vec::Vec;
+
+    use sce_forge_runtime::codec::SceCursor;
+
+    use super::{established_bundle, CountingLink};
+    use crate::linkstate_oam::build_linkstate_oam_owned;
+    use crate::network_message::NetworkMessage;
+    use crate::transport_profile::owned::LinkstateListOwned;
+
+    /// A list of two entries, each `options=0 / psid / sn=0 / links_len=0`.
+    const LIST: [u8; 9] = [0x02, 0x00, 0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00];
+
+    fn frames(link: &CountingLink) -> Vec<Vec<u8>> {
+        link.frames.lock().expect("no write panicked").clone()
+    }
+
+    /// The list sent from its bytes hands the link the frames the owned OAM of that list hands
+    /// it. The CONTROL is that the owned send reached its link. Turned red by a send from the
+    /// bytes that writes another message, takes another band or reliability, or writes nothing.
+    #[test]
+    fn a_list_sent_from_its_bytes_is_framed_as_its_owned_message_is() {
+        let (by_message, message_link) = established_bundle();
+        let list = LinkstateListOwned::decode(&mut SceCursor::new(&LIST)).expect("a list");
+        let oam = build_linkstate_oam_owned(&list).expect("the carrier builds");
+        assert_eq!(
+            by_message.send_network_message(NetworkMessage::Oam(oam), true, false),
+            Ok(())
+        );
+        assert_eq!(by_message.batch_flush(), Ok(()));
+        let owned = frames(&message_link);
+        assert!(!owned.is_empty(), "CONTROL: the owned message was written");
+
+        let (by_bytes, bytes_link) = established_bundle();
+        assert_eq!(by_bytes.send_linkstate_list(&LIST, true), Ok(()));
+        assert_eq!(by_bytes.batch_flush(), Ok(()));
+        assert_eq!(frames(&bytes_link), owned);
     }
 }

@@ -13237,6 +13237,39 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
         })
     }
 
+    /// Send the link-state OAM that carries `list`, the bytes of an encoded `LinkStateList`,
+    /// written from its parts into the frame ([`crate::linkstate_oam::LinkstateOamOf`]): the
+    /// message and the frame [`Self::send_network_message`] writes of the OAM
+    /// [`crate::linkstate_oam::build_linkstate_oam_owned`] builds of that list, with no message
+    /// built and nothing taken from the heap for one. The link's egress gate is asked of it as it
+    /// is of that send, and a list the gate refuses is consumed as one the link sent.
+    #[cfg(all(feature = "codec-linkstate", feature = "codec-push"))]
+    #[cfg(feature = "alloc")]
+    pub fn send_linkstate_list(&self, list: &[u8], reliable: bool) -> Result<(), SendWireError> {
+        let oam = crate::linkstate_oam::LinkstateOamOf::new(list).map_err(SendWireError::Codec)?;
+        #[cfg(wz_egress_gate)]
+        if self.judges_egress()
+            && !self.egress_gate_admits(&crate::judged::JudgedFacts::of_sent(
+                crate::judged::JudgedKind::Oam,
+                None,
+                reliable,
+            ))
+        {
+            return Ok(());
+        }
+        let encode = |sink: &mut crate::tx_buf::TxSink<'_>| oam.encode(sink);
+        self.dispatch_network_message_at(
+            DispatchStage::Fresh,
+            crate::transport_tx::OutboundMessage::oam(
+                oam.qos(),
+                reliable,
+                crate::transport_tx::size_hint(|| oam.encoded_len()),
+                as_encoder(&encode),
+            ),
+        )
+        .map(|_| ())
+    }
+
     /// See [`Self::dispatch_push`].
     #[cfg(feature = "codec-request")]
     #[cfg(feature = "alloc")]

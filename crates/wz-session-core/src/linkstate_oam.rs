@@ -16,6 +16,11 @@
 //! * [`build_linkstate_oam`] — LinkStateList -> OAM message wire bytes.
 //! * [`try_parse_linkstate_oam`] — a decoded OAM -> a [`LinkstateOam`]
 //!   outcome (not-mine / decoded / malformed).
+//! * [`read_linkstate_oam`] and [`LinkstateOamOf`] — the same two directions
+//!   with nothing owned between: an OAM read where its frame lies answers a
+//!   view of its list, and a list's bytes are written as their OAM from the
+//!   codec's parts. Neither takes memory of the heap, which is what a session
+//!   that allocates nothing once it is open reads and sends its lists by.
 //!
 //! The carrier is built but NOT yet attached to the RX/TX path: the
 //! inbound `parse_frame_payload` OAM arm (`network_message.rs:199`) still
@@ -33,10 +38,12 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::transport_profile::owned::{LinkstateListOwned, OamOwned, OamOwnedVariant};
-use sce_forge_runtime::codec::{CodecError, SceCursor};
-use wz_codecs::ext_entry::{ExtEntryOwned, ExtEntryOwnedVariant};
-use wz_codecs::ext_zbuf::ExtZbufOwned;
-use wz_codecs::ext_zint::ExtZint;
+use sce_forge_runtime::codec::{Bounded, Bytes, CodecError, SceCursor, SceSink};
+use wz_codecs::ext_entry::{ExtEntryOwned, ExtEntryOwnedVariant, ExtEntryParts, ExtEntryPartsBody};
+use wz_codecs::ext_zbuf::{ExtZbufOwned, ExtZbufParts};
+use wz_codecs::ext_zint::{ExtZint, ExtZintParts};
+use wz_codecs::linkstate_list::LinkstateListView;
+use wz_codecs::oam::{OamParts, OamPartsBody, OamView, OamViewVariant, OamWire};
 use wz_codecs::wire_const;
 
 /// Raw 2-bit body-encoding selectors (the value before it is shifted into
@@ -188,6 +195,92 @@ pub fn try_parse_linkstate_oam(oam: &OamOwned) -> LinkstateOam {
     match LinkstateListOwned::decode(&mut cursor) {
         Ok(list) => LinkstateOam::Decoded(list),
         Err(e) => LinkstateOam::Malformed(Some(e)),
+    }
+}
+
+/// What an OAM read where its frame lies is to the link-state plane: the outcomes of
+/// [`LinkstateOam`], with the list a view of the frame's own bytes in place of an owned one.
+#[derive(Debug)]
+pub enum LinkstateOamIn<'f> {
+    /// The OAM id is not `OAM_LINKSTATE`: not a topology carrier.
+    NotLinkstate,
+    /// An `OAM_LINKSTATE`-addressed message whose ZBuf body is a topology `LinkStateList`, each
+    /// entry of it read off the frame as the list is walked.
+    List(LinkstateListView<'f>),
+    /// An `OAM_LINKSTATE`-addressed message that is unusable, as [`LinkstateOam::Malformed`]
+    /// says.
+    Malformed(Option<CodecError>),
+}
+
+/// [`try_parse_linkstate_oam`] of an OAM read where its frame lies: the same three outcomes by
+/// the same rules, and nothing copied out of the frame. The list is judged whole here, by the
+/// decode that refuses what the owned one refuses, so the walk of an answered list cannot fail.
+pub fn read_linkstate_oam<'f>(oam: &OamView<'f>) -> LinkstateOamIn<'f> {
+    // Truncated before it is compared, as the owned classifier's is.
+    if wire_const::oam_id_from_wire(oam.id) != wire_const::OAM_LINKSTATE_ID {
+        return LinkstateOamIn::NotLinkstate;
+    }
+    let OamViewVariant::CodecZenohExtZbuf(zbuf) = &oam.body else {
+        return LinkstateOamIn::Malformed(None);
+    };
+    let mut cursor = SceCursor::new(zbuf.value.as_slice());
+    match LinkstateListView::decode(&mut cursor) {
+        Ok(list) => LinkstateOamIn::List(list),
+        Err(e) => LinkstateOamIn::Malformed(Some(e)),
+    }
+}
+
+/// The link-state OAM of a list, written from the list's encoded bytes where they lie: the
+/// message [`build_linkstate_oam_owned`] builds of the list those bytes are, laid out as the
+/// codec's parts over the borrowed bytes, so no list is decoded, no message is owned and the
+/// bytes are copied once, into the sink.
+#[derive(Debug, Clone, Copy)]
+pub struct LinkstateOamOf<'a> {
+    list: Bytes<'a, 4294967295>,
+}
+
+impl<'a> LinkstateOamOf<'a> {
+    /// The OAM that carries `list`, the bytes a `LinkStateList`'s encode wrote.
+    /// `LengthOutOfRange` for bytes past what a ZBuf's length states.
+    pub fn new(list: &'a [u8]) -> Result<Self, CodecError> {
+        Ok(Self {
+            list: Bytes::try_from(list)?,
+        })
+    }
+
+    /// `f` handed the message as the codec's parts: the header, id, QoS extension and ZBuf
+    /// encoding [`build_linkstate_oam_owned`] states, and the list's bytes lent as the body.
+    fn with_parts<R>(&self, f: impl FnOnce(&OamParts<'_>) -> R) -> R {
+        let extensions = [ExtEntryParts {
+            header: OAM_QOS_EXT_ID | (ENC_ZINT << 5),
+            body: ExtEntryPartsBody::CodecZenohExtZint(ExtZintParts {
+                value: OAM_QOS_EXT_VALUE,
+            }),
+        }];
+        f(&OamParts {
+            header: wire_const::N_MID_OAM | (ENC_ZBUF << 5) | wire_const::FLAG_N_Z,
+            id: u64::from(wire_const::OAM_LINKSTATE_ID),
+            extensions: Some(Bounded::from(&extensions)).into(),
+            body: OamPartsBody::CodecZenohExtZbuf(ExtZbufParts {
+                value: Bounded::lent(&self.list),
+            }),
+        })
+    }
+
+    /// The QoS the message carries (`QoSType::OAM`), as a reader of its extension reads it: the
+    /// band and the congestion rule its frame leaves by.
+    pub fn qos(&self) -> crate::sample::QosLevel {
+        crate::declare_ext_qos::qos_of_raw(Some(OAM_QOS_EXT_VALUE))
+    }
+
+    /// How many bytes [`Self::encode`] writes.
+    pub fn encoded_len(&self) -> usize {
+        self.with_parts(|oam| OamWire::measure(oam).len())
+    }
+
+    /// Write the message into `w`: the bytes [`build_linkstate_oam`] answers for the list.
+    pub fn encode<K: SceSink>(&self, w: &mut K) -> Result<(), K::Error> {
+        self.with_parts(|oam| oam.encode(w))
     }
 }
 
@@ -598,5 +691,145 @@ mod tests {
         let list = round_trip(&list_wire);
         assert_eq!(list.num_link_states, 10);
         assert_eq!(list.link_states.len(), 10);
+    }
+
+    /// [`LinkstateOamOf`] of a list's bytes as the bytes its encode writes, measured as it
+    /// counts them.
+    fn written_from_parts(list_wire: &[u8]) -> Vec<u8> {
+        let oam = LinkstateOamOf::new(list_wire).expect("a list's bytes fit a ZBuf");
+        let mut wire = Vec::new();
+        let Ok(()) = oam.encode(&mut sce_forge_runtime::codec::VecSink::new(&mut wire));
+        assert_eq!(oam.encoded_len(), wire.len(), "the count is the write's");
+        wire
+    }
+
+    /// The message written from a list's bytes is the one the owned builder builds of the list,
+    /// byte for byte, and it states the QoS a reader of the owned one reads: an empty list, one
+    /// entry, a weighted entry, what a node stores and one past it. The first is held to
+    /// zenoh's own bytes. Turned red by a header, an id, an extension or a body encoding that
+    /// differs from the owned builder's, or by a QoS other than the extension's.
+    #[test]
+    fn the_parts_write_the_owned_builders_message() {
+        assert_eq!(written_from_parts(&LIST_WIRE), OAM_WIRE, "zenoh's bytes");
+        with_oracle_stack(|| {
+            for wire in [
+                vec![0x00],
+                LIST_WIRE.to_vec(),
+                WEIGHTED_LIST_WIRE.to_vec(),
+                minimal_list_wire(64),
+                minimal_list_wire(65),
+            ] {
+                let owned = build_linkstate_oam_owned(&decode_list_owned(&wire)).expect("built");
+                assert_eq!(
+                    written_from_parts(&wire),
+                    owned.encode_to_vec(),
+                    "list {wire:02x?}"
+                );
+                assert_eq!(
+                    LinkstateOamOf::new(&wire).expect("fits").qos(),
+                    crate::declare_ext_qos::read_oam_qos(&owned),
+                    "the QoS the frame leaves by"
+                );
+            }
+        });
+    }
+
+    /// `oam` as the view a receive that lends its records reads it by.
+    fn read_in_place(oam: &OamOwned, f: impl FnOnce(LinkstateOamIn<'_>)) {
+        let wire = oam.encode_to_vec();
+        let view = OamView::decode(&mut SceCursor::new(&wire)).expect("an OAM");
+        f(read_linkstate_oam(&view));
+    }
+
+    /// An OAM read where its frame lies is classified as its owned form is, list for list and
+    /// error for error: every list the owned classifier's own test reads, the one cut short
+    /// among them, another id, an id that aliases onto the link-state one and a body that is not
+    /// a ZBuf. Turned red by a rule of the in-place classifier that differs from the owned one's
+    /// (an id compared untruncated, a body of another encoding taken as none, a decode of other
+    /// bounds).
+    #[test]
+    fn an_oam_read_in_place_is_classified_as_its_owned_form_is() {
+        with_oracle_stack(|| {
+            let mut past_node = minimal_list_wire(64);
+            past_node[0] = 65;
+            past_node.extend_from_slice(&[0x00, 0x40, 0x00, 0x00]);
+            let mut cut_short = minimal_list_wire(3);
+            cut_short.pop();
+            for wire in [
+                vec![0x00],
+                LIST_WIRE.to_vec(),
+                WEIGHTED_LIST_WIRE.to_vec(),
+                minimal_list_wire(64),
+                past_node,
+                cut_short,
+            ] {
+                let oam = linkstate_oam_of(&wire);
+                let owned = try_parse_linkstate_oam(&oam);
+                read_in_place(&oam, |read| match (read, owned) {
+                    (LinkstateOamIn::List(view), LinkstateOam::Decoded(list)) => {
+                        assert_eq!(view.link_states.len(), list.link_states.len());
+                        assert_eq!(view.encode_to_vec(), list.encode_to_vec());
+                    }
+                    (LinkstateOamIn::Malformed(Some(e)), LinkstateOam::Malformed(Some(owned))) => {
+                        assert_eq!(e, owned, "wire {wire:02x?}")
+                    }
+                    (read, owned) => panic!("wire {wire:02x?}: {read:?} against {owned:?}"),
+                });
+            }
+
+            let mut other = linkstate_oam_of(&LIST_WIRE);
+            other.id = 0x0002;
+            read_in_place(&other, |read| {
+                assert!(matches!(read, LinkstateOamIn::NotLinkstate), "{read:?}")
+            });
+
+            let mut aliased = linkstate_oam_of(&LIST_WIRE);
+            aliased.id = wire_const::OAM_LINKSTATE_ID as u64 + 0x1_0000;
+            read_in_place(&aliased, |read| match read {
+                LinkstateOamIn::List(list) => assert_eq!(list.link_states.len(), 1),
+                other => panic!("a conforming peer walks this body: {other:?}"),
+            });
+
+            let unit = OamOwned {
+                header: wire_const::N_MID_OAM,
+                id: wire_const::OAM_LINKSTATE_ID as u64,
+                extensions: Default::default(),
+                body: OamOwnedVariant::CodecZenohExtUnit(ExtUnit::default()),
+            };
+            read_in_place(&unit, |read| {
+                assert!(matches!(read, LinkstateOamIn::Malformed(None)), "{read:?}")
+            });
+        });
+    }
+
+    /// Neither direction takes memory of the heap: a list of what a node stores is written as
+    /// its OAM into a buffer of the caller's, read back where it lies and walked, with every
+    /// allocation of this thread refused. Each step answers `None` where it fails, since a
+    /// panic under the refusal could not allocate its message; the walk's sum is the CONTROL
+    /// that the entries were read. Turned red, as an aborted test process, by an owned list or
+    /// an owned message in either direction.
+    #[test]
+    fn a_list_is_written_and_read_in_place_with_the_heap_refusing() {
+        use sce_forge_runtime::codec::SliceSink;
+
+        let wire = minimal_list_wire(64);
+        let mut slot = [0u8; 512];
+        let answered = crate::test_heap::refused(|| {
+            let oam = LinkstateOamOf::new(&wire).ok()?;
+            let written = {
+                let mut sink = SliceSink::new(&mut slot);
+                oam.encode(&mut sink).ok()?;
+                sink.position()
+            };
+            let view = OamView::decode(&mut SceCursor::new(slot.get(..written)?)).ok()?;
+            let LinkstateOamIn::List(list) = read_linkstate_oam(&view) else {
+                return None;
+            };
+            let psids: u64 = list.link_states.iter().map(|entry| entry.psid).sum();
+            Some((written, list.link_states.len(), psids))
+        });
+        let (written, entries, psids) = answered.expect("written, read and walked");
+        assert_eq!(slot[..written], written_from_parts(&wire)[..]);
+        assert_eq!((entries, psids), (64, (0..64).sum()));
     }
 }

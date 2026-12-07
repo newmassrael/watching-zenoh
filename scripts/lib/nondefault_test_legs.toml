@@ -5041,8 +5041,10 @@
 # (`SessionLinkActions::set_egress_gate`, under the same `reply-egress-gate`): each kind of
 # send it refuses is not written and the same send it admits is, a key named by an id the link
 # declared is read as its literal, and a link with no gate of its own judges nothing but its
-# replies. The codecs and declarations are the sends the tests make.
+# replies. The codecs and declarations are the sends the tests make, the link-state codec the
+# list a link sends from its bytes.
 "wz-session-core:session_actions::bundle_tests::egress_gate:::c0c7b478" = "wz-session-core|hook|session_actions::bundle_tests::egress_gate::|"
+"wz-session-core:session_actions::bundle_tests::egress_gate:::c0c7b478 codec-linkstate" = ""
 "wz-session-core:session_actions::bundle_tests::egress_gate:::c0c7b478 codec-push" = ""
 "wz-session-core:session_actions::bundle_tests::egress_gate:::c0c7b478 codec-request" = ""
 "wz-session-core:session_actions::bundle_tests::egress_gate:::c0c7b478 codec-response" = ""
