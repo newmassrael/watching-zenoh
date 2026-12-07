@@ -766,4 +766,105 @@ mod tests {
             other => panic!("expected the values refused, got {other:?}"),
         }
     }
+
+    /// What a refusal says, in its words and numbers, and the values texts refused at their
+    /// place. Turned red by a word or a number of one changed.
+    #[test]
+    fn a_refusal_is_said_in_these_words() {
+        use crate::e2e_profile::DocError;
+
+        let cases: [(Refusal, &str); 9] = [
+            (
+                Refusal::Profile(DocError::Invalid {
+                    path: String::from("/segments"),
+                    reason: String::from("why"),
+                }),
+                "profile /segments: why",
+            ),
+            (
+                Refusal::Values(DocError::Syntax {
+                    offset: 1,
+                    expected: "a value",
+                }),
+                "values not JSON at byte 1: expected a value",
+            ),
+            (
+                Refusal::EmptyMessage,
+                "the message is empty: no piece can carry it",
+            ),
+            (
+                Refusal::PastTotalMax {
+                    len: 5000,
+                    max: 4096,
+                },
+                "the message is 5000 bytes, past the profile's total_max of 4096",
+            ),
+            (Refusal::ZeroChunk, "the chunk size is zero"),
+            (
+                Refusal::ChunkNotSegment {
+                    chunk: 5,
+                    segment: 4,
+                },
+                "the chunk size is 5 bytes, and the profile's offsets count segments of 4",
+            ),
+            (
+                Refusal::AreaShort { need: 9, have: 3 },
+                "the area is 3 bytes, short of the 9 the largest piece takes",
+            ),
+            (
+                Refusal::DoesNotFit {
+                    field: String::from("n"),
+                    value: 300,
+                    max: 255,
+                },
+                "the field `n` would hold 300, past the largest value it holds, 255",
+            ),
+            (
+                Refusal::Spent {
+                    field: String::from("n"),
+                    max: 255,
+                },
+                "the transfer field `n` has sent its largest value, 255, and this sender does not \
+                 restart: no piece is written",
+            ),
+        ];
+        for (refusal, words) in cases {
+            assert_eq!(alloc::format!("{refusal}"), words);
+        }
+
+        const FREE: &str = concat!(
+            r#"{"name":"t","segments":{"fields":["#,
+            r#"{"name":"tag","bytes":1},"#,
+            r#"{"name":"number","bytes":1},"#,
+            r#"{"name":"size","bytes":2},"#,
+            r#"{"name":"at","bytes":2}],"#,
+            r#""transfer":"number","total":"size","offset":"at","total_max":4096}}"#
+        );
+        let values: [(&str, &str); 4] = [
+            (
+                "{}",
+                "values /tag: the field `tag` is not stated: every field the profile and the \
+                 mechanism do not write needs a value",
+            ),
+            (
+                r#"{"tag":256}"#,
+                "values /tag: 0x100 does not fit the field's 1 bytes",
+            ),
+            (
+                r#"{"tag":1,"nope":2}"#,
+                "values /nope: the profile has no field called `nope`",
+            ),
+            (
+                r#"{"tag":1,"number":2}"#,
+                "values /number: the field `number` is the transfer field, which the sender \
+                 numbers: it cannot be stated",
+            ),
+        ];
+        for (text, words) in values {
+            match SegmentSender::new(FREE, text, 0, Rollover::Refuse) {
+                Err(refusal) => assert_eq!(alloc::format!("{refusal}"), words, "{text}"),
+                Ok(_) => panic!("expected {text} refused"),
+            }
+        }
+    }
 }

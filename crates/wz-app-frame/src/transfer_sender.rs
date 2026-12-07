@@ -603,4 +603,56 @@ mod tests {
         let text = alloc::format!("{}", MakeRefused::FrameTooLong { length: 9, max: 8 });
         assert!(text.contains("of 9") && text.contains("the 8"), "{text}");
     }
+
+    /// What a refusal says, in its words and numbers. Turned red by a word or a number of one
+    /// changed.
+    #[test]
+    fn a_refusal_is_said_in_these_words() {
+        let made: [(MakeRefused, &str); 4] = [
+            (
+                MakeRefused::NoSegment,
+                "a segment of 0 bytes carries nothing",
+            ),
+            (
+                MakeRefused::NoSuchStream {
+                    stream: 1,
+                    streams: 1,
+                },
+                "the protection keeps 1 stream(s), and stream 1 is not one",
+            ),
+            (
+                MakeRefused::SegmentDisagrees {
+                    segment_bytes: 8,
+                    profile: 4,
+                },
+                "segments of 8 bytes, and the segment profile's offsets count segments of 4",
+            ),
+            (
+                MakeRefused::FrameTooLong { length: 9, max: 8 },
+                "the largest segment's frame takes a length of 9, past the 8 the protection's \
+                 length field holds",
+            ),
+        ];
+        for (refusal, words) in made {
+            assert_eq!(alloc::format!("{refusal}"), words);
+        }
+        let sent: [(SendRefused, &str); 3] = [
+            (
+                SendRefused::Segment(Refusal::ZeroChunk),
+                "segment the chunk size is zero",
+            ),
+            (
+                SendRefused::CountersShort { need: 4, left: 3 },
+                "the message takes 4 segment(s), and the protection's stream may protect 3 more \
+                 frame(s)",
+            ),
+            (
+                SendRefused::AreaShort { need: 9, have: 3 },
+                "the area is 3 bytes, short of the 9 a segment and its frame take",
+            ),
+        ];
+        for (refusal, words) in sent {
+            assert_eq!(alloc::format!("{refusal}"), words);
+        }
+    }
 }

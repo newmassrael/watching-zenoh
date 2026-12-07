@@ -1697,14 +1697,15 @@ mod tests {
                 .err()
                 .expect("refused");
             assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
-            assert!(text.starts_with("segment profile"), "{text}");
+            let profile = SegmentProfile::parse("{}").err().expect("refused");
+            assert_eq!(text, alloc::format!("segment profile: {profile}"));
             assert_eq!(*told.drops.borrow(), 1, "the closure went with the refusal");
 
             let (code, text) = made(&mut storage, &shape(2), SEGMENTS, None, None)
                 .err()
                 .expect("refused");
             assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
-            assert!(text.contains("protection keeps 1"), "{text}");
+            assert_eq!(text, "shape: 2 stream(s), and the protection keeps 1");
 
             let wide = zext_transfer_shape_t {
                 segment_bytes: 8,
@@ -1714,7 +1715,10 @@ mod tests {
                 .err()
                 .expect("refused");
             assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
-            assert!(text.contains("segments of 8 bytes"), "{text}");
+            assert_eq!(
+                text,
+                "shape: segments of 8 bytes, and the segment profile's offsets count segments of 4"
+            );
 
             let (code, _) = made(&mut storage[..65], &shape(1), SEGMENTS, None, None)
                 .err()

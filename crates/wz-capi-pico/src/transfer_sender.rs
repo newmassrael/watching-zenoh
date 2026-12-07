@@ -885,7 +885,10 @@ mod tests {
                 zext_transfer_result_t::default(),
                 "zeroed when refused"
             );
-            assert!(!why.is_empty());
+            assert_eq!(
+                why,
+                "segment the message is 65 bytes, past the profile's total_max of 64"
+            );
             assert_eq!(next_of(&sender), Some(0));
             let mut result = zext_transfer_result_t::default();
             let code = zext_transfer_sender_split(
@@ -912,7 +915,10 @@ mod tests {
             assert_eq!(code, -7, "the visitor's code");
             assert_eq!(frames.len(), 1);
             assert_eq!((result.transfer, result.segments, result.sent), (0, 3, 1));
-            assert!(why.contains("frame 2 of 3 of transfer 0"), "{why}");
+            assert_eq!(
+                why,
+                "frame 2 of 3 of transfer 0 was not sent (code -7); the transfer number is used"
+            );
             assert_eq!(next_of(&sender), Some(1));
             dropped(sender);
         }
@@ -957,25 +963,37 @@ mod tests {
         unsafe {
             let (code, why) = made("{}", 4, None).err().expect("refused");
             assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
-            assert!(why.starts_with("segment profile"), "{why}");
+            let profile = wz_app_frame::segment_profile::SegmentProfile::parse("{}")
+                .err()
+                .expect("refused");
+            assert_eq!(why, alloc::format!("segment profile {profile}"));
             let (code, why) = made(SEGMENTS, 0, None).err().expect("refused");
             assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
-            assert!(why.starts_with("transfer: "), "{why}");
-            let (code, _) = made(SEGMENTS, 8, None).err().expect("refused");
+            assert_eq!(why, "transfer: a segment of 0 bytes carries nothing");
+            let (code, why) = made(SEGMENTS, 8, None).err().expect("refused");
             assert_eq!(
                 code, Z_ERR_CONFIG_INVALID_VALUE,
                 "a segment of another size"
+            );
+            assert_eq!(
+                why,
+                "transfer: segments of 8 bytes, and the segment profile's offsets count segments \
+                 of 4"
             );
             let other_stream = zext_transfer_sender_options_t {
                 stream: 1,
                 ..zext_transfer_sender_options_t::default()
             };
-            let (code, _) = made(SEGMENTS, 4, Some(&other_stream))
+            let (code, why) = made(SEGMENTS, 4, Some(&other_stream))
                 .err()
                 .expect("refused");
             assert_eq!(
                 code, Z_ERR_CONFIG_INVALID_VALUE,
                 "a stream the protection lacks"
+            );
+            assert_eq!(
+                why,
+                "transfer: the protection keeps 1 stream(s), and stream 1 is not one"
             );
         }
     }
