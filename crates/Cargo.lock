@@ -4516,6 +4516,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-quic"
+version = "0.1.0"
+dependencies = [
+ "ring",
+ "rustls",
+ "wz-tls-record",
+]
+
+[[package]]
 name = "wz-replay"
 version = "0.1.0"
 dependencies = [
