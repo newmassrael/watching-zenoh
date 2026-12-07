@@ -81,8 +81,7 @@ pub(crate) struct CoopRun {
     pub(crate) zid: Vec<u8>,
     pub(crate) tuning: TransportTuning,
     pub(crate) timestamping: NodeTimestamping,
-    pub(crate) connect_retry_stated: bool,
-    pub(crate) connect_timeout_stated: bool,
+    pub(crate) connect: ConnectPhase,
     pub(crate) scout_listen: bool,
     pub(crate) admin_host: bool,
 }
@@ -137,10 +136,8 @@ impl CoopRun {
         );
         refuse(
             !tuning_is_carried(&self.tuning),
-            "transport tuning other than the lease and the batch size",
+            "--link-config, --stats-filters, and wz's policies and runtime limits",
         );
-        refuse(self.connect_retry_stated, "--connect-retry");
-        refuse(self.connect_timeout_stated, "--connect-timeout");
         refuse(self.scout_listen, "--scout-listen");
         refuse(self.admin_host, "--config-queryable");
         refused
@@ -178,14 +175,156 @@ fn role_refused(role: &Role) -> Vec<&'static str> {
 }
 
 /// Whether `tuning` differs from the build's only in what the configuration carries to the
-/// cooperative engine: the lease and the batch size.
+/// cooperative engine ([`tuning_members`]). What it does not carry is the socket keys of a link
+/// kind (`--link-config`), the statistics filters and wz's own policies and runtime limits, with
+/// what they derive.
 fn tuning_is_carried(tuning: &TransportTuning) -> bool {
     let build = TransportTuning::default();
-    TransportTuning {
-        batch_size: build.batch_size,
-        lease_ms: build.lease_ms,
-        ..tuning.clone()
-    } == build
+    let mut rest = tuning.clone();
+    rest.batch_size = build.batch_size;
+    rest.lease_ms = build.lease_ms;
+    rest.sn_resolution = build.sn_resolution;
+    rest.open_timeout = build.open_timeout;
+    rest.link_rx.buffer_size = build.link_rx.buffer_size;
+    rest.link_rx.max_message_size = build.link_rx.max_message_size;
+    let queue = &mut rest.tx_queue;
+    queue.sizes = build.tx_queue.sizes;
+    queue.wait_before_drop_us = build.tx_queue.wait_before_drop_us;
+    queue.max_wait_before_drop_fragments_us = build.tx_queue.max_wait_before_drop_fragments_us;
+    queue.wait_before_close_us = build.tx_queue.wait_before_close_us;
+    queue.batching = build.tx_queue.batching;
+    queue.batching_time_limit_us = build.tx_queue.batching_time_limit_us;
+    queue.allocation = build.tx_queue.allocation;
+    rest == build
+}
+
+/// Upstream's `transport/link/tx/queue/size` leaves, each at the `Priority` wire byte whose queue it
+/// sizes. The reader's table (`zenoh_config::TX_QUEUE_SIZE_KEYS`) is built only with the demo's
+/// `zenoh-config`, so the run names the leaves itself; the configuration refuses a leaf it does not
+/// know, and a test holds the order to the reader's where both are built.
+const QUEUE_SIZE_KEYS: [&str; 8] = [
+    "transport/link/tx/queue/size/control",
+    "transport/link/tx/queue/size/real_time",
+    "transport/link/tx/queue/size/interactive_high",
+    "transport/link/tx/queue/size/interactive_low",
+    "transport/link/tx/queue/size/data_high",
+    "transport/link/tx/queue/size/data",
+    "transport/link/tx/queue/size/data_low",
+    "transport/link/tx/queue/size/background",
+];
+
+/// The members of the configuration that state `tuning` where it is not the build's, under the
+/// keys the `--config` expansion reads each flag from (`args::expand_stock_zenoh_config`): the
+/// lease, the batch size, the sequence numbers' width, the open's bound, what a link reads and
+/// the queues it sends from.
+fn tuning_members(tuning: &TransportTuning) -> Vec<(&'static str, String)> {
+    let build = TransportTuning::default();
+    let mut members = Vec::new();
+    let mut state = |differs: bool, key: &'static str, value: String| {
+        if differs {
+            members.push((key, value));
+        }
+    };
+    state(
+        tuning.lease_ms != build.lease_ms,
+        "transport/link/tx/lease",
+        tuning.lease_ms.to_string(),
+    );
+    state(
+        tuning.batch_size != build.batch_size,
+        "transport/link/tx/batch_size",
+        tuning.batch_size.to_string(),
+    );
+    state(
+        tuning.sn_resolution != build.sn_resolution,
+        "transport/link/tx/sequence_number_resolution",
+        json_text(tuning.sn_resolution.zenoh_name()),
+    );
+    state(
+        tuning.open_timeout != build.open_timeout,
+        "transport/unicast/open_timeout",
+        tuning.open_timeout.as_millis().to_string(),
+    );
+    let (rx, build_rx) = (&tuning.link_rx, &build.link_rx);
+    state(
+        rx.max_message_size != build_rx.max_message_size,
+        "transport/link/rx/max_message_size",
+        rx.max_message_size.to_string(),
+    );
+    state(
+        rx.buffer_size != build_rx.buffer_size,
+        "transport/link/rx/buffer_size",
+        rx.buffer_size.to_string(),
+    );
+    let (queue, build_queue) = (&tuning.tx_queue, &build.tx_queue);
+    for (byte, key) in QUEUE_SIZE_KEYS.into_iter().enumerate() {
+        state(
+            queue.sizes[byte] != build_queue.sizes[byte],
+            key,
+            queue.sizes[byte].to_string(),
+        );
+    }
+    state(
+        queue.wait_before_drop_us != build_queue.wait_before_drop_us,
+        "transport/link/tx/queue/congestion_control/drop/wait_before_drop",
+        queue.wait_before_drop_us.to_string(),
+    );
+    state(
+        queue.max_wait_before_drop_fragments_us != build_queue.max_wait_before_drop_fragments_us,
+        "transport/link/tx/queue/congestion_control/drop/max_wait_before_drop_fragments",
+        queue.max_wait_before_drop_fragments_us.to_string(),
+    );
+    state(
+        queue.wait_before_close_us != build_queue.wait_before_close_us,
+        "transport/link/tx/queue/congestion_control/block/wait_before_close",
+        queue.wait_before_close_us.to_string(),
+    );
+    state(
+        queue.batching != build_queue.batching,
+        "transport/link/tx/queue/batching/enabled",
+        queue.batching.to_string(),
+    );
+    // The document's bound is in milliseconds; one the flag gave in microseconds is rounded up,
+    // as the expansion rounds it, so the bound is never shortened.
+    state(
+        queue.batching_time_limit_us != build_queue.batching_time_limit_us,
+        "transport/link/tx/queue/batching/time_limit",
+        queue.batching_time_limit_us.div_ceil(1_000).to_string(),
+    );
+    state(
+        queue.allocation != build_queue.allocation,
+        "transport/link/tx/queue/allocation/mode",
+        json_text(queue.allocation.zenoh_name()),
+    );
+    members
+}
+
+/// The dial phase the arguments state: the schedule a refused dial is retried on
+/// (`--connect-retry`, `connect/retry`) and the budget of the whole phase
+/// (`--connect-timeout`, `connect/timeout_ms`). Unstated, each keeps upstream's for the role.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct ConnectPhase {
+    pub(crate) retry: Option<wz::runtime_tokio::retry_period::RetryPolicy>,
+    pub(crate) timeout: Option<wz::runtime_tokio::startup_phase::PhaseBudget>,
+}
+
+impl ConnectPhase {
+    fn members(&self) -> Vec<(&'static str, String)> {
+        let mut members = Vec::new();
+        if let Some(retry) = self.retry {
+            members.push((
+                "connect/retry",
+                format!(
+                    "{{ period_init_ms: {}, period_max_ms: {}, period_increase_factor: {:?} }}",
+                    retry.period_init_ms, retry.period_max_ms, retry.period_increase_factor
+                ),
+            ));
+        }
+        if let Some(timeout) = self.timeout {
+            members.push(("connect/timeout_ms", timeout.as_ms().to_string()));
+        }
+        members
+    }
 }
 
 /// Whether `features`, as `zenoh::FEATURES` lists them, run the sessions on the cooperative
@@ -415,6 +554,7 @@ fn config_of(
     endpoints: Endpoints<'_>,
     dial: Option<DialTransport<'_>>,
     material: LinkMaterial<'_>,
+    connect: ConnectPhase,
     zid: &[u8],
     tuning: &TransportTuning,
     timestamping: Option<bool>,
@@ -425,7 +565,6 @@ fn config_of(
             format!("--zid is no node id: {e}"),
         )
     })?;
-    let build = TransportTuning::default();
     let mut members: Vec<(&str, String)> = vec![("id", json_text(&id.to_string()))];
     match endpoints {
         Endpoints::Listen(listen) => {
@@ -442,15 +581,8 @@ fn config_of(
         }
     }
     members.push(("scouting/multicast/enabled", "false".to_owned()));
-    if tuning.lease_ms != build.lease_ms {
-        members.push(("transport/link/tx/lease", tuning.lease_ms.to_string()));
-    }
-    if tuning.batch_size != build.batch_size {
-        members.push((
-            "transport/link/tx/batch_size",
-            tuning.batch_size.to_string(),
-        ));
-    }
+    members.extend(tuning_members(tuning));
+    members.extend(connect.members());
     if let Some(on) = timestamping {
         members.push(("timestamping/enabled", on.to_string()));
     }
@@ -533,6 +665,7 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
         zid,
         tuning,
         timestamping,
+        connect,
         ..
     } = run;
     let (endpoints, reconnect) = match &role {
@@ -545,6 +678,7 @@ pub(crate) async fn run(run: CoopRun) -> io::Result<()> {
         endpoints,
         DialTransport::of(&role),
         LinkMaterial::of(&role)?,
+        connect,
         &zid,
         &tuning,
         timestamping.stated(),
@@ -1144,6 +1278,7 @@ mod tests {
             Endpoints::Listen("tcp/127.0.0.1:7447"),
             None,
             LinkMaterial::default(),
+            ConnectPhase::default(),
             &zid,
             &tuning,
             None,
@@ -1172,6 +1307,7 @@ mod tests {
             Endpoints::Connect(&connect),
             None,
             LinkMaterial::default(),
+            ConnectPhase::default(),
             &zid,
             &tuning,
             None,
@@ -1199,6 +1335,7 @@ mod tests {
             Endpoints::Listen("tcp/127.0.0.1:7447"),
             None,
             LinkMaterial::default(),
+            ConnectPhase::default(),
             &[0x0a],
             &tuning,
             Some(true),
@@ -1240,6 +1377,7 @@ mod tests {
             Endpoints::Listen("tcp/127.0.0.1:7447"),
             None,
             LinkMaterial::default(),
+            ConnectPhase::default(),
             &[0u8; 17],
             &tuning,
             None,
@@ -1306,6 +1444,7 @@ mod tests {
             Endpoints::Connect(&connect),
             dial,
             LinkMaterial::default(),
+            ConnectPhase::default(),
             &zid,
             &tuning,
             None,
@@ -1324,6 +1463,7 @@ mod tests {
             Endpoints::Connect(&connect),
             DialTransport::of(&qos),
             LinkMaterial::default(),
+            ConnectPhase::default(),
             &zid,
             &tuning,
             None,
@@ -1353,6 +1493,7 @@ mod tests {
             Endpoints::Listen("tcp/127.0.0.1:7447"),
             DialTransport::of(&listener),
             LinkMaterial::default(),
+            ConnectPhase::default(),
             &zid,
             &tuning,
             None,
@@ -1379,6 +1520,7 @@ mod tests {
             Endpoints::Connect(&connect),
             DialTransport::of(&asked),
             LinkMaterial::default(),
+            ConnectPhase::default(),
             &[0x0c],
             &TransportTuning::default(),
             None,
@@ -1488,6 +1630,7 @@ mod tests {
             Endpoints::Connect(&connect),
             None,
             material,
+            ConnectPhase::default(),
             &[0x0d],
             &TransportTuning::default(),
             None,
@@ -1532,5 +1675,168 @@ mod tests {
             "{}",
             zenoh::FEATURES
         );
+    }
+
+    /// The tuning the configuration carries is written under the keys the `--config` expansion
+    /// reads, each where it is not the build's, and a tuning that differs in those alone is one
+    /// the run carries. Turned red by a key misspelt, by a value written in the flag's unit where
+    /// the document's differs, or by a carried member left out of `tuning_is_carried`.
+    #[test]
+    fn the_carried_tuning_is_written_where_it_is_not_the_builds() {
+        let build = TransportTuning::default();
+        assert!(tuning_members(&build).is_empty());
+        let mut tuning = build.clone();
+        tuning.sn_resolution = wz::runtime_tokio::policy::SnResolution::Bits16;
+        tuning.open_timeout = build.open_timeout + Duration::from_millis(1_500);
+        tuning.link_rx.max_message_size = build.link_rx.max_message_size / 2;
+        tuning.link_rx.buffer_size = build.link_rx.buffer_size * 2;
+        tuning.tx_queue.sizes[0] = build.tx_queue.sizes[0] + 1;
+        tuning.tx_queue.wait_before_drop_us = build.tx_queue.wait_before_drop_us + 7;
+        tuning.tx_queue.wait_before_close_us = build.tx_queue.wait_before_close_us + 9;
+        tuning.tx_queue.batching = !build.tx_queue.batching;
+        tuning.tx_queue.batching_time_limit_us = 2_500;
+        assert!(tuning_is_carried(&tuning));
+
+        let config = config_of(
+            Endpoints::Listen("tcp/127.0.0.1:7447"),
+            None,
+            LinkMaterial::default(),
+            ConnectPhase::default(),
+            &[0x0e],
+            &tuning,
+            None,
+        )
+        .expect("configures");
+        assert_eq!(
+            read(&config, "transport/link/tx/sequence_number_resolution"),
+            r#""16bit""#
+        );
+        assert_eq!(
+            read(&config, "transport/unicast/open_timeout"),
+            tuning.open_timeout.as_millis().to_string()
+        );
+        assert_eq!(
+            read(&config, "transport/link/rx/max_message_size"),
+            tuning.link_rx.max_message_size.to_string()
+        );
+        assert_eq!(
+            read(&config, "transport/link/rx/buffer_size"),
+            tuning.link_rx.buffer_size.to_string()
+        );
+        assert_eq!(
+            read(&config, "transport/link/tx/queue/size/control"),
+            tuning.tx_queue.sizes[0].to_string()
+        );
+        assert_eq!(
+            read(
+                &config,
+                "transport/link/tx/queue/congestion_control/drop/wait_before_drop"
+            ),
+            tuning.tx_queue.wait_before_drop_us.to_string()
+        );
+        assert_eq!(
+            read(
+                &config,
+                "transport/link/tx/queue/congestion_control/block/wait_before_close"
+            ),
+            tuning.tx_queue.wait_before_close_us.to_string()
+        );
+        assert_eq!(
+            read(&config, "transport/link/tx/queue/batching/enabled"),
+            tuning.tx_queue.batching.to_string()
+        );
+        assert_eq!(
+            read(&config, "transport/link/tx/queue/batching/time_limit"),
+            "3"
+        );
+    }
+
+    /// A tuning that differs in what the configuration does not carry is refused. Turned red by a
+    /// `tuning_is_carried` that compares the carried members alone.
+    #[test]
+    fn a_tuning_the_configuration_does_not_carry_is_refused() {
+        let build = TransportTuning::default();
+        let mut tuning = build.clone();
+        tuning.tx_queue.expiry_keeps_session = !build.tx_queue.expiry_keeps_session;
+        assert!(!tuning_is_carried(&tuning));
+    }
+
+    /// A stated retry schedule and connect budget reach `connect/`, and unstated ones keep
+    /// upstream's. Turned red by either written under another key or with another value.
+    #[test]
+    fn a_stated_connect_phase_reaches_the_configuration() {
+        let connect = ConnectPhase {
+            retry: Some(wz::runtime_tokio::retry_period::RetryPolicy {
+                period_init_ms: 500,
+                period_max_ms: 4_000,
+                period_increase_factor: 1.5,
+            }),
+            timeout: Some(wz::runtime_tokio::startup_phase::PhaseBudget::from_ms(
+                2_500,
+            )),
+        };
+        let endpoints = ["tcp/127.0.0.1:7447".to_owned()];
+        let config = config_of(
+            Endpoints::Connect(&endpoints),
+            None,
+            LinkMaterial::default(),
+            connect,
+            &[0x0f],
+            &TransportTuning::default(),
+            None,
+        )
+        .expect("configures");
+        assert_eq!(read(&config, "connect/timeout_ms"), "2500");
+        let mut stated = Config::default();
+        stated
+            .insert_json5(
+                "connect/retry",
+                "{ period_init_ms: 500, period_max_ms: 4000, period_increase_factor: 1.5 }",
+            )
+            .expect("a retry schedule");
+        assert_eq!(
+            read(&config, "connect/retry"),
+            read(&stated, "connect/retry")
+        );
+        assert_ne!(
+            read(&config, "connect/retry"),
+            read(&Config::default(), "connect/retry")
+        );
+
+        let unstated = config_of(
+            Endpoints::Connect(&endpoints),
+            None,
+            LinkMaterial::default(),
+            ConnectPhase::default(),
+            &[0x0f],
+            &TransportTuning::default(),
+            None,
+        )
+        .expect("configures");
+        let default = Config::default();
+        for key in ["connect/timeout_ms", "connect/retry"] {
+            assert_eq!(read(&unstated, key), read(&default, key), "{key}");
+        }
+    }
+
+    /// The run's queue leaves are the reader's, at the same wire bytes. Turned red by a leaf
+    /// renamed or two leaves swapped in either table.
+    #[cfg(feature = "zenoh-config")]
+    #[test]
+    fn the_queue_leaves_are_the_readers() {
+        for (key, _, byte) in wz::runtime_tokio::zenoh_config::TX_QUEUE_SIZE_KEYS {
+            assert_eq!(QUEUE_SIZE_KEYS[usize::from(byte)], key);
+        }
+    }
+
+    /// Every queue leaf is one the configuration knows. Turned red by a leaf it refuses.
+    #[test]
+    fn every_queue_leaf_is_a_key_of_the_configuration() {
+        let config = Config::default();
+        for key in QUEUE_SIZE_KEYS {
+            config
+                .get_json(key)
+                .unwrap_or_else(|e| panic!("{key}: {e}"));
+        }
     }
 }

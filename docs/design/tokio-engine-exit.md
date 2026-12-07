@@ -420,7 +420,7 @@ What the cooperative run refuses by its flag, each a debt of T9 until the run ca
 | `--declare-id`, `--batch`, `--matching-log`, `--matching-poll` | options of a declared publisher, which the zenoh crate refuses on the cooperative engine by name |
 | `--querier-matching-log` | the querier, refused there by name too |
 | `--shm` | a transport option the run does not write into the configuration yet |
-| transport tuning other than the lease and the batch size, `--connect-retry`, `--connect-timeout` | the same |
+| `--link-config`, `--stats-filters`, and wz's policies and runtime limits (a `zext` member) | tuning the configuration the run writes has no key for yet |
 | `--scout` with `--reconnect`, `--scout-listen`, `--gateway-south` | discovery and region options of the tokio run |
 | `--liveliness-get`, `--declare-token`, `--liveliness-subscribe`, `--query-attachment` | entities and options the run does not declare yet |
 | `--group-join`, `--aggregation-subscribers`/`--aggregation-publishers` | the group and the aggregation of the tokio session |
