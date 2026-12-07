@@ -903,10 +903,7 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn listen_locator() -> String {
-            format!(
-                "tcp/127.0.0.1:{}",
-                wz_runtime_tokio_test_support::free_port()
-            )
+            format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port())
         }
 
         pub(crate) unsafe extern "C" fn count_drop(context: *mut c_void) {

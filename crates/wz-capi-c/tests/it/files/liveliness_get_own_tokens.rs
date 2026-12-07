@@ -30,7 +30,7 @@ use wz_capi_c::liveliness::{
 };
 use wz_capi_c::result::Z_OK;
 use wz_capi_c::session::{z_close, z_open, z_session_loan, z_session_loan_mut};
-use wz_runtime_tokio_test_support::free_port;
+use wz_host_test_support::free_port;
 
 /// Counts the replies a closure is handed and how often it is dropped; the drop is the end of the
 /// snapshot.

@@ -36,7 +36,7 @@ use wz_capi_c::time_base::{
     wz_capi_c_time_base_drop, wz_capi_c_time_base_loan, wz_capi_c_time_base_move,
     wz_capi_c_time_base_new, wz_capi_c_time_base_t,
 };
-use wz_runtime_tokio_test_support::refusing_port;
+use wz_host_test_support::refusing_port;
 
 /// The connect budget of the client leg, in the program's time.
 const BUDGET: Duration = Duration::from_millis(1000);
@@ -264,7 +264,7 @@ fn ends_only_when_the_programs_time_passes(
 #[test]
 fn a_router_on_a_time_base_is_refused_and_opens_without_one() {
     use wz_capi_c::result::Z_EINVAL;
-    use wz_runtime_tokio_test_support::free_port;
+    use wz_host_test_support::free_port;
 
     let entries = |port: u16| {
         [
