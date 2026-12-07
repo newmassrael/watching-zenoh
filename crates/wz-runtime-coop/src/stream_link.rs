@@ -4392,6 +4392,35 @@ mod tests {
         reads_only_the_rest_of_the_unit_it_holds_part_of(serial, &serial());
     }
 
+    /// A serial link writes on its line the frame of a batch handed over as bytes, as the session
+    /// hands over its handshake's messages: the frame its stuffing writes over the reservation is
+    /// longer than the batch, and the room lent for the batch holds it whole. The CONTROL is a link
+    /// of zenoh's own framing, whose unit is the batch behind its length. Turned red by a lend that
+    /// reserves the batch's bytes alone (`StreamFlow::tx_lend`), where the frame does not fit and
+    /// the batch is dropped as oversize.
+    #[cfg(all(feature = "session-unicast-accept", feature = "serial"))]
+    #[test]
+    fn a_serial_link_writes_the_frame_of_a_batch_handed_over_as_bytes() {
+        let control = link();
+        assert_eq!(
+            control.send_blocking(b"first", Reliability::Reliable),
+            LinkSendOutcome::Sent,
+            "CONTROL"
+        );
+        assert_eq!(control.pipe().writes.borrow().concat(), batch(b"first"));
+        let link: Link =
+            StreamFlow::framed(Pipe::<false>::default(), buffer(), 0, slots(), serial());
+        assert_eq!(
+            link.send_blocking(b"first", Reliability::Reliable),
+            LinkSendOutcome::Sent
+        );
+        assert_eq!(
+            link.pipe().writes.borrow().concat(),
+            sealed(&serial(), b"first"),
+            "the batch's whole frame"
+        );
+    }
+
     /// What a serial frame's part lacks: through the byte after the COBS block it holds part of,
     /// which is the next code byte or the end marker; a frame whose end marker is held lacks
     /// nothing. A frame whose blocks are cut by zeros, and one with a block of 254 bytes and no
