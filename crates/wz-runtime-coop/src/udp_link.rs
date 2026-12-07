@@ -859,11 +859,11 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
         self.binding.admit(from, datagram).is_taken()
     }
 
-    /// The next datagram the stack has queued that the binding admits, in `buf`: its length, or
-    /// `Ok(None)` when nothing the session reads is queued.
-    fn next_admitted(&self, buf: &mut [u8]) -> Result<Option<usize>, SocketFault> {
+    /// The next datagram the stack has queued that the binding admits, in `buf`, a buffer of a
+    /// pool where `pooled`: its length, or `Ok(None)` when nothing the session reads is queued.
+    fn next_admitted(&self, buf: &mut [u8], pooled: bool) -> Result<Option<usize>, SocketFault> {
         loop {
-            let Some((len, from)) = self.recv_room(buf)? else {
+            let Some((len, from)) = self.recv_room(buf, pooled)? else {
                 return Ok(None);
             };
             if self.admit(from, datagram_of(buf, len)) {
@@ -874,13 +874,15 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
 
     /// Receive one datagram into `buf`, the link's receive buffer, as its stack receives: one
     /// queued now, or, for a socket whose receives complete into the buffer, one a receive posted
-    /// there completed with.
+    /// there completed with. A buffer of a pool (`pooled`) is received into in the call: a
+    /// receive posted into it would keep it the link's for as long as its peer is quiet, so a pool
+    /// smaller than its links would leave the rest none to receive with.
     #[inline(always)]
-    fn recv_room(&self, buf: &mut [u8]) -> Result<Option<Received>, SocketFault> {
-        if self.socket.completes_into_buffer() {
-            // SAFETY: a receive is posted only here, and the receive that made the call then ends
-            // with the buffer held and nothing in it (`Self::read_is_posted`), so the next receive
-            // comes back here with the same buffer whole: nothing is kept in it (a datagram is kept
+    fn recv_room(&self, buf: &mut [u8], pooled: bool) -> Result<Option<Received>, SocketFault> {
+        if self.socket.completes_into_buffer() && !pooled {
+            // SAFETY: a receive is posted only here, into a buffer of the link's own, which it never
+            // gives back, and the receive that made the call then ends with nothing in the buffer,
+            // so the next receive comes back here with the same buffer whole: nothing is kept in it (a datagram is kept
             // only once one was lent, which leaves none posted) and the wait reads nothing into it
             // (`Self::wait_for_datagram`). The receive buffer is dropped after the socket (the
             // field order of `DatagramFlow`), and the stack that made the link lent a buffer that lies
@@ -889,13 +891,6 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
         } else {
             self.socket.try_recv(buf)
         }
-    }
-
-    /// Whether the socket has a receive posted into the buffer, completed or not: what keeps a
-    /// pooled buffer the link's while it holds nothing else.
-    #[inline(always)]
-    fn read_is_posted(&self) -> bool {
-        self.socket.completes_into_buffer() && self.socket.posted_read() != PostedRead::None
     }
 
     /// The receive of a link whose socket lends each datagram where it queued it
@@ -945,25 +940,22 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
         };
         // A link of a pool that holds no buffer and finds none free reads nothing: its datagrams
         // wait in the stack (`SessionDatagramLink::waits_for_buffer`).
+        let pooled = buf.is_pooled();
         let Some(bytes) = buf.bytes() else {
             return false;
         };
         let len = match self.ahead.take() {
             Some(len) => len,
-            None => match self.next_admitted(bytes) {
+            None => match self.next_admitted(bytes, pooled) {
                 Ok(Some(len)) => len,
-                // A buffer a receive is posted into stays the link's: the stack may still write it.
+                // A pooled buffer goes back: no receive is posted into one (`Self::recv_room`).
                 Ok(None) => {
-                    if !self.read_is_posted() {
-                        buf.idle();
-                    }
+                    buf.idle();
                     return false;
                 }
                 Err(e) => {
                     self.rx_error.set(Some(e));
-                    if !self.read_is_posted() {
-                        buf.idle();
-                    }
+                    buf.idle();
                     return false;
                 }
             },
@@ -3442,7 +3434,7 @@ mod tests {
     /// later, as a socket's on a completion port do: a datagram the test queues lands in a receive
     /// posted only when the test completes it ([`PostingUdp::complete`]), or in the call that
     /// posts it when it is queued already. Its reads time out, so a wait of the link's loop would
-    /// receive in the wait (`recv_waiting`), which it counts.
+    /// receive in the wait (`recv_waiting`), which it counts, as it counts a receive in the call.
     #[cfg(all(
         feature = "alloc",
         not(feature = "session-slot"),
@@ -3458,6 +3450,8 @@ mod tests {
         /// The calls handed a buffer other than the one a receive is posted into.
         moved_under: Cell<u32>,
         waiting_reads: Cell<u32>,
+        /// The receives in the call.
+        in_call: Cell<u32>,
     }
 
     #[cfg(all(
@@ -3525,8 +3519,9 @@ mod tests {
             Ok(self.take(buf))
         }
 
-        fn try_recv(&self, _buf: &mut [u8]) -> Result<Option<Received>, Refused> {
-            unreachable!("a socket whose receives complete into the buffer is read by posting")
+        fn try_recv(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
+            self.in_call.set(self.in_call.get() + 1);
+            Ok(self.take(buf))
         }
 
         unsafe fn recv_posted(&self, buf: &mut [u8]) -> Result<Option<Received>, Refused> {
@@ -3618,6 +3613,104 @@ mod tests {
             0,
             "every receive handed a posted receive its own buffer"
         );
+    }
+
+    /// A pool of `buffers` receive buffers of 64 bytes, lent from an arena of its own that the
+    /// test process leaks, as a session's arena lends its links' pool.
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "session-slot"),
+        feature = "posted-reads",
+        feature = "session-unicast-accept"
+    ))]
+    fn pool(buffers: usize) -> wz_session_core::byte_cells::CountedByteCells {
+        use wz_session_core::bounded::{Arena, ARENA_ALIGN};
+
+        #[derive(Clone, Copy)]
+        #[repr(C, align(16))]
+        struct Block([u8; ARENA_ALIGN]);
+
+        let bytes = Arena::counted_cells_bytes(64, buffers).expect("a test's pool fits");
+        let blocks = bytes.div_ceil(ARENA_ALIGN).max(1);
+        let region: &'static mut [Block] = vec![Block([0; ARENA_ALIGN]); blocks].leak();
+        // SAFETY: the region is aligned to `ARENA_ALIGN`, as its blocks are, holds at least
+        // `bytes` bytes, and is leaked, so nothing else uses it and it outlives every buffer.
+        let mut arena = unsafe {
+            Arena::over(
+                core::ptr::NonNull::from(region).cast::<u8>(),
+                blocks * ARENA_ALIGN,
+            )
+        };
+        arena
+            .lend_counted_cells_of(64, buffers)
+            .expect("the arena holds the pool")
+    }
+
+    /// A pooled buffer is received into in the call, never posted into, so it goes back to the
+    /// pool when nothing came and a second link of a pool of one receives its peer's datagram
+    /// through it. CONTROL: a link over the same socket with a buffer of its own posts its
+    /// receive. Turned red by a pooled receive that posts (`!pooled` dropped from `recv_room`),
+    /// which keeps the pool's one buffer the first link's while its peer is quiet and leaves the
+    /// second none to receive with.
+    #[cfg(all(
+        feature = "alloc",
+        not(feature = "session-slot"),
+        feature = "posted-reads",
+        feature = "session-unicast-accept"
+    ))]
+    #[test]
+    fn a_pooled_buffer_is_received_into_in_the_call_and_goes_back_when_nothing_came() {
+        let own: DatagramFlow = DatagramFlow::initiator_with_buffers(
+            PostingUdp::default(),
+            PEER,
+            64,
+            TxRegion::heap(2, 32),
+        );
+        assert_eq!(received(&own), None);
+        assert_eq!(
+            (
+                own.held::<PostingUdp>().posts.get(),
+                own.held::<PostingUdp>().in_call.get()
+            ),
+            (1, 0),
+            "CONTROL: a buffer of the link's own is posted into"
+        );
+
+        let pool = pool(1);
+        let quiet: DatagramFlow = DatagramFlow::initiator_in(
+            PostingUdp::default(),
+            PEER,
+            RxRegion::pooled(pool),
+            TxRegion::heap(2, 32),
+        );
+        let talking: DatagramFlow = DatagramFlow::initiator_in(
+            PostingUdp::default(),
+            PEER,
+            RxRegion::pooled(pool),
+            TxRegion::heap(2, 32),
+        );
+        assert_eq!(received(&quiet), None, "nothing arrived");
+        assert_eq!(quiet.held::<PostingUdp>().posts.get(), 0, "nothing posted");
+        assert_eq!(
+            quiet.held::<PostingUdp>().in_call.get(),
+            1,
+            "received in the call"
+        );
+        assert_eq!(quiet.held::<PostingUdp>().posted_read(), PostedRead::None);
+        assert_eq!(pool.in_use(), 0, "the buffer went back");
+
+        talking
+            .held::<PostingUdp>()
+            .inbound
+            .borrow_mut()
+            .push_back((b"one".to_vec(), PEER));
+        assert_eq!(
+            received(&talking).as_deref(),
+            Some(&b"one"[..]),
+            "the second link receives through the pool's one buffer"
+        );
+        assert_eq!(talking.held::<PostingUdp>().posts.get(), 0);
+        assert_eq!(pool.in_use(), 0, "and gives it back");
     }
 
     const fn v4(a: u8, b: u8, c: u8, d: u8, port: u16) -> SocketAddr {

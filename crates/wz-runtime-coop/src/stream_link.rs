@@ -1842,16 +1842,19 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
 
     /// Read the stream into `room`, the buffer behind the part of a batch the link holds, as its
     /// stack reads: what is queued now, or, for a stream whose reads complete into the buffer, a
-    /// read posted there and taken once it completed.
+    /// read posted there and taken once it completed. A buffer of a pool (`pooled`) is read in
+    /// the call: a read posted into it would keep it the link's for as long as its peer is quiet,
+    /// so a pool smaller than its links would leave the rest none to read their peers with.
     #[inline(always)]
-    fn read_room(&self, room: &mut [u8]) -> Result<Option<usize>, SocketFault> {
-        if self.socket.completes_into_buffer() {
-            // SAFETY: a read is posted only here, by the receive's read for the rest of a batch,
-            // after the part was moved to the front of the buffer, and the receive then ends on
-            // that part (`Behind::part`) with nothing spent before it; so the next receive goes
-            // straight to this read again, moves nothing (nothing lies before the part) and hands it
-            // the same room of the same buffer (its end fixed by the part, `Self::room_end`), which it neither gives back while the read is
-            // posted (`Self::read_is_posted`) nor lends, since no batch lies in it. The receive
+    fn read_room(&self, room: &mut [u8], pooled: bool) -> Result<Option<usize>, SocketFault> {
+        if self.socket.completes_into_buffer() && !pooled {
+            // SAFETY: a read is posted only here, into a buffer of the link's own, which it never
+            // gives back, by the receive's read for the rest of a batch, after the part was moved
+            // to the front of the buffer, and the receive then ends on that part (`Behind::part`)
+            // with nothing spent before it; so the next receive goes straight to this read again,
+            // moves nothing (nothing lies before the part) and hands it the same room of the same
+            // buffer (its end fixed by the part, `Self::room_end`), which it does not lend, since
+            // no batch lies in it. The receive
             // buffer is dropped after the stream (the field order of `StreamFlow`), and the
             // stack that made the link lent a buffer that lies apart from it
             // (`StreamSocket::COMPLETES_INTO_BUFFER`).
@@ -1885,13 +1888,6 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         #[cfg(not(feature = "session-unicast-accept"))]
         let _ = (held, pooled);
         bytes.len()
-    }
-
-    /// Whether the stream has a read posted into the buffer, completed or not: what keeps a
-    /// pooled buffer the link's while it holds nothing else.
-    #[inline(always)]
-    fn read_is_posted(&self) -> bool {
-        self.socket.completes_into_buffer() && self.socket.posted_read() != PostedRead::None
     }
 
     /// Hand the next whole batch to `f` where the buffer holds it, reading the socket until there
@@ -2013,7 +2009,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                         start = 0;
                     }
                     let room = self.room_end(bytes, held, pooled);
-                    match self.read_room(bytes.get_mut(held..room).unwrap_or_default()) {
+                    match self.read_room(bytes.get_mut(held..room).unwrap_or_default(), pooled) {
                         Ok(Some(0)) => {
                             self.end(LostCause::PeerClosed);
                             break Behind::UNREAD;
@@ -2043,9 +2039,9 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         self.rx.behind.set(behind);
         // Nothing of the link's own is left in the buffer, no part of a batch and no batch kept:
         // a pooled buffer goes back for any link to read into. The facts of a part of a batch are
-        // this link's (`held`, `spent`), so its buffer stays its own while one is there, and so
-        // does a buffer a read is posted into, which the stack may still write.
-        if pooled && start == held && !self.read_is_posted() {
+        // this link's (`held`, `spent`), so its buffer stays its own while one is there; no read
+        // is posted into it (`Self::read_room`).
+        if pooled && start == held {
             self.rx.spent.set(0);
             self.rx.held.set(0);
             buf.idle();
@@ -4051,7 +4047,8 @@ mod tests {
     /// A stream whose reads are posted into the buffer they are given and complete there later, as
     /// a socket's on a completion port do: bytes the test queues (`arriving`) are written into a
     /// read posted only when the test completes it ([`Posting::complete`]), or in the call that
-    /// posts it when they are queued already, a completion in place.
+    /// posts it when they are queued already, a completion in place. A read in the call takes what
+    /// is queued, and is counted.
     #[cfg(feature = "posted-reads")]
     #[derive(Default)]
     struct Posting {
@@ -4062,6 +4059,8 @@ mod tests {
         posts: Cell<u32>,
         /// The calls handed a room other than the one a read is posted into.
         moved_under: Cell<u32>,
+        /// The reads in the call.
+        in_call: Cell<u32>,
     }
 
     #[cfg(feature = "posted-reads")]
@@ -4110,8 +4109,9 @@ mod tests {
 
         fn wait_readable(&self, _timeout_ms: c_int) {}
 
-        fn try_read(&self, _buf: &mut [u8]) -> Result<Option<usize>, Broken> {
-            unreachable!("a stream whose reads complete into the buffer is read by posting")
+        fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+            self.in_call.set(self.in_call.get() + 1);
+            Ok(Some(self.fill(buf)).filter(|&n| n > 0))
         }
 
         unsafe fn read_posted(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
@@ -4244,35 +4244,48 @@ mod tests {
         assert!(!link.holds_input());
     }
 
-    /// A pooled buffer a read is posted into stays the link's though nothing else of its is in it,
-    /// and goes back to the pool once the read completed and its batch was lent. CONTROL: a link
-    /// over a stream that reads what is queued gives its buffer back at once when it found
-    /// nothing. Turned red by a receive that gives the buffer back with a read posted into it
-    /// (`read_is_posted` not asked), which another link of the pool would then read into.
+    /// A pooled buffer is read in the call, never posted into, so it goes back to the pool when
+    /// nothing came and a second link of a pool of one reads its peer through it. CONTROL: a link
+    /// over the same stream with a buffer of its own posts its read. Turned red by a pooled
+    /// receive that posts (`!pooled` dropped from `read_room`), which keeps the pool's one buffer
+    /// the first link's while its peer is quiet and leaves the second none to read with.
     #[cfg(all(feature = "session-unicast-accept", feature = "posted-reads"))]
     #[test]
-    fn a_pooled_buffer_stays_the_links_while_a_read_is_posted_into_it() {
-        let pool = pool(2);
-        let control = pooled(pool);
-        assert_eq!(received(&control), None);
+    fn a_pooled_buffer_is_read_in_the_call_and_goes_back_when_nothing_came() {
+        let own = posting();
+        assert_eq!(posting_received(&own), None);
         assert_eq!(
-            pool.in_use(),
-            0,
-            "CONTROL: nothing posted, the buffer went back"
+            (
+                own.held::<Posting>().posts.get(),
+                own.held::<Posting>().in_call.get()
+            ),
+            (1, 0),
+            "CONTROL: a buffer of the link's own is posted into"
         );
 
-        let link: StreamFlow =
+        let pool = pool(1);
+        let quiet: StreamFlow =
             StreamFlow::over(Posting::default(), RxRegion::pooled(pool), slots());
-        assert_eq!(posting_received(&link), None);
-        assert_eq!(link.held::<Posting>().posted_read(), PostedRead::Pending);
-        assert_eq!(pool.in_use(), 1, "the buffer a read is posted into is held");
-        link.held::<Posting>()
+        let talking: StreamFlow =
+            StreamFlow::over(Posting::default(), RxRegion::pooled(pool), slots());
+        assert_eq!(posting_received(&quiet), None, "nothing arrived");
+        assert_eq!(quiet.held::<Posting>().posts.get(), 0, "nothing posted");
+        assert_eq!(quiet.held::<Posting>().in_call.get(), 1, "read in the call");
+        assert_eq!(quiet.held::<Posting>().posted_read(), PostedRead::None);
+        assert_eq!(pool.in_use(), 0, "the buffer went back");
+
+        talking
+            .held::<Posting>()
             .arriving
             .borrow_mut()
             .extend(batch(b"one"));
-        link.held::<Posting>().complete();
-        assert_eq!(posting_received(&link).as_deref(), Some(&b"one"[..]));
-        assert_eq!(pool.in_use(), 0, "and goes back once nothing is left in it");
+        assert_eq!(
+            posting_received(&talking).as_deref(),
+            Some(&b"one"[..]),
+            "the second link reads through the pool's one buffer"
+        );
+        assert_eq!(talking.held::<Posting>().posts.get(), 0);
+        assert_eq!(pool.in_use(), 0, "and gives it back");
     }
 
     /// A receive asked from inside the lend finds the buffer lent and reads nothing, and the batch
