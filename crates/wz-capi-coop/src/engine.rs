@@ -6090,16 +6090,23 @@ fn retraction_of<K: KeyBacking>(
     })
 }
 
-/// What the program hands a declaration of an entity besides its key: its kind and what the kind's
-/// row keeps ([`CoopEngine::declare_row`]), the key named apart ([`Naming`]). An entity's row
-/// keeps what its key keeps alive; a write filter's key stays the program's.
+/// What the program hands a declaration of an entity besides its key: its kind, its key as the
+/// wire names it, and what the kind's row keeps ([`CoopEngine::declare_row`]). A request whose own
+/// declaration names its key hands the key it is announced on, or the literal, which the key step
+/// names that declaration in (`Core::name_key`). An entity's row keeps what its key keeps alive;
+/// a write filter's key stays the program's where the program lent it.
 enum RowOrder<'w, Abi: EngineCallbacks> {
     /// A subscriber taking what `origin` admits.
-    Subscriber { origin: Locality, sink: Abi::Sample },
+    Subscriber {
+        wire: WireKey,
+        origin: Locality,
+        sink: Abi::Sample,
+    },
     /// A queryable answering what `origin` admits, `complete` or not, a history cache's with
     /// `history`.
     #[cfg(feature = "queryable")]
     Queryable {
+        wire: WireKey,
         origin: Locality,
         complete: bool,
         history: bool,
@@ -6107,10 +6114,11 @@ enum RowOrder<'w, Abi: EngineCallbacks> {
     },
     /// A liveliness token.
     #[cfg(feature = "liveliness")]
-    Token,
+    Token { wire: WireKey },
     /// A liveliness subscriber, handed the tokens alive now with `history`.
     #[cfg(feature = "liveliness")]
     LivelinessSubscriber {
+        wire: WireKey,
         history: bool,
         sink: Abi::Liveliness,
     },
@@ -6119,6 +6127,7 @@ enum RowOrder<'w, Abi: EngineCallbacks> {
     /// delivers to them ([`counts_own`]), the peers' unless the entity sends to its own session
     /// alone.
     WriteFilter {
+        wire: LinkKey<'w>,
         plane: FilterPlane,
         ask: FilterAsk<'w>,
         destination: Locality,
@@ -6135,10 +6144,44 @@ impl<Abi: EngineCallbacks> RowOrder<'_, Abi> {
             #[cfg(feature = "queryable")]
             Self::Queryable { .. } => DeclaredTable::Queryables,
             #[cfg(feature = "liveliness")]
-            Self::Token => DeclaredTable::Tokens,
+            Self::Token { .. } => DeclaredTable::Tokens,
             #[cfg(feature = "liveliness")]
             Self::LivelinessSubscriber { .. } => DeclaredTable::LivelinessSubscribers,
             Self::WriteFilter { .. } => DeclaredTable::Interests,
+        }
+    }
+
+    /// The key as the wire names it.
+    fn wire(&self) -> &WireKey {
+        match self {
+            Self::Subscriber { wire, .. } => wire,
+            #[cfg(feature = "queryable")]
+            Self::Queryable { wire, .. } => wire,
+            #[cfg(feature = "liveliness")]
+            Self::Token { wire } | Self::LivelinessSubscriber { wire, .. } => wire,
+            Self::WriteFilter { wire, .. } => wire,
+        }
+    }
+
+    /// Name the key by `own`, the declaration of the entity's own key the key step made or
+    /// found: on the key the order is announced on where `announced`, else on that declaration,
+    /// stating it as the entity's own either way. A write filter is announced on its declaration.
+    fn named_by(&mut self, own: &wz_capi_port::OwnDeclaration<'_>, announced: bool) {
+        let name = |wire: &mut WireKey| {
+            let on = if announced {
+                core::mem::take(wire)
+            } else {
+                own.wire()
+            };
+            *wire = own.owning_in(on);
+        };
+        match self {
+            Self::Subscriber { wire, .. } => name(wire),
+            #[cfg(feature = "queryable")]
+            Self::Queryable { wire, .. } => name(wire),
+            #[cfg(feature = "liveliness")]
+            Self::Token { wire } | Self::LivelinessSubscriber { wire, .. } => name(wire),
+            Self::WriteFilter { wire, .. } => *wire = LinkKey::Made(own.owning_in(own.wire())),
         }
     }
 }
@@ -6156,22 +6199,19 @@ enum FilterAsk<'w> {
 
 /// How a declaration's key goes on the wire and in its retraction ([`CoopEngine::declare_row`]).
 enum Naming<'k> {
-    /// As the caller made it, on a key it declared itself: the key the wire names, the program's
-    /// or lent, and the key its retraction names, `None` for none.
-    Given {
-        wire: LinkKey<'k>,
-        retraction: Option<RetractionKey>,
-    },
+    /// As the caller made it, on a key it declared itself: the order's key as the wire names it,
+    /// the program's or lent, and `retraction`, the key its retraction names, `None` for none.
+    Given { retraction: Option<RetractionKey> },
     /// By the entity's own declaration, which the request's key step (`step`) makes or finds under
     /// the declaration's one take of the session, as zenoh-pico's declaration of an entity declares
     /// its key first (`vendor/zenoh-pico/src/net/primitives.c` @
-    /// `_z_declared_keyexpr_declare_non_wild_prefix(zn, &s._key, keyexpr)`): announced on
-    /// `announced_on`, or on that declaration where it is `None`, and retracted naming its own key
+    /// `_z_declared_keyexpr_declare_non_wild_prefix(zn, &s._key, keyexpr)`): announced on the key
+    /// the order names where `announced`, or on that declaration, and retracted naming its own key
     /// with `retracts`. The session's key gate admits the key in the role `gate` names first,
     /// `None` for one it does not ask.
     Own {
         step: wz_capi_port::OwnKeyStep<'k>,
-        announced_on: Option<WireKey>,
+        announced: bool,
         retracts: bool,
         gate: Option<wz_session_core::key_gate::EntityKind>,
     },
@@ -6225,12 +6265,11 @@ struct RowMade<'k> {
     entity: EntityId,
 }
 
-/// The key an entity is named by, as its declaration's key step named it (`Core::name_key`):
-/// on the wire and in its retraction, the declaration of its own key the step made or found
-/// (`None` for a key the caller declared), the id a write filter's entity took after it (`0`
-/// where none was taken), and whether the step declared the key anew.
+/// How an entity's key is named, as its declaration's key step named it (`Core::name_key`): in
+/// its retraction, the declaration of its own key the step made or found (`None` for a key the
+/// caller declared), the id a write filter's entity took after it (`0` where none was taken), and
+/// whether the step declared the key anew. The order names the key on the wire.
 struct Named<'k> {
-    wire: LinkKey<'k>,
     retraction: Retraction,
     own: Option<wz_capi_port::OwnDeclaration<'k>>,
     entity: EntityId,
@@ -6244,14 +6283,6 @@ fn declined(why: DeclareRefusal) -> Declined {
     match why {
         DeclareRefusal::Key(why) | DeclareRefusal::Entity(why) => why,
         DeclareRefusal::Id => Declined::NoEntityId,
-    }
-}
-
-/// What a key keeps alive, which the entity's row keeps: nothing for a key the program lends.
-fn anchor_of(wire: LinkKey<'_>) -> KeyAnchor {
-    match wire {
-        LinkKey::Made(wire) => wire.into_anchor(),
-        LinkKey::Lent(_) => KeyAnchor::default(),
     }
 }
 
@@ -10896,11 +10927,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The key the entity a request declares is named by, under the take that declares it: the
-    /// caller's naming as given, or the request's own key step. A set this session honours none
-    /// of refuses the step by name, and a closed key gate the entity, both with nothing declared;
-    /// then the step's declaration is made or found, and a write filter's entity (`takes_id`)
-    /// takes its id after it, a refusal there giving back the hold the step took.
+    /// How the entity `order` asks for is named, under the take that declares it: as the caller
+    /// named it, or by the request's own key step. A set this session honours none of refuses the
+    /// step by name, and a closed key gate the entity, both with nothing declared; then the step's
+    /// declaration is made or found, a write filter's entity takes its id after it, a refusal
+    /// there giving back the hold the step took, and the order's key is named by the declaration.
     // Out of line: the one body of every request's key step, apart from the body that makes the
     // entity's row.
     #[inline(never)]
@@ -10910,13 +10941,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         naming: Naming<'k>,
         retract: RetractAs,
         links: LinkRestriction,
-        takes_id: bool,
+        order: &mut RowOrder<'_, Abi>,
         legs: &mut Legs<'_, C, L, Abi>,
     ) -> Result<Named<'k>, DeclareRefusal> {
-        let (step, announced_on, retracts, gate) = match naming {
-            Naming::Given { wire, retraction } => {
+        let (step, announced, retracts, gate) = match naming {
+            Naming::Given { retraction } => {
                 return Ok(Named {
-                    wire,
                     retraction: retract.of(retraction),
                     own: None,
                     entity: 0,
@@ -10925,10 +10955,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             Naming::Own {
                 step,
-                announced_on,
+                announced,
                 retracts,
                 gate,
-            } => (step, announced_on, retracts, gate),
+            } => (step, announced, retracts, gate),
         };
         // A set this session honours none of refuses the declaration by name, with nothing
         // declared: a build without `link-sets`, a session with its `entity-link-restriction` off.
@@ -10966,7 +10996,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // whose Interest takes the next (`vendor/zenoh-pico/src/net/primitives.c` @
         // `publisher->_id = _z_get_entity_id(_Z_RC_IN_VAL(zn));`).
         let mut entity = 0;
-        if takes_id {
+        if let RowOrder::WriteFilter { .. } = order {
             match self.session.take_entity_id() {
                 Some(id) => entity = id,
                 None => {
@@ -10975,10 +11005,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         }
-        let wire = own.owning_in(announced_on.unwrap_or_else(|| own.wire()));
+        order.named_by(&own, announced);
         let named = retracts.then(|| own.retraction());
         Ok(Named {
-            wire: LinkKey::Made(wire),
             retraction: retract.of(named),
             own: Some(own),
             entity,
@@ -18035,13 +18064,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // A token's key the ABI named it by, which the token's row does not keep: held to the end
         // of the call, past the lock, as what a key keeps may re-enter the session as it goes.
         #[cfg(feature = "liveliness")]
-        let mut unkept: Option<LinkKey<'_>> = None;
+        let mut unkept: Option<WireKey> = None;
         // Whether the declaration moved a matching listener's verdict, told once the lock is let go.
         let mut matched = false;
         // The row the declaration was made in, which a refusal at a plan's write takes back.
         let mut made = None;
         // Whether the key step declared the key, which a refusal at a plan's write met first.
         let mut key_made = false;
+        // The declaration of its own key the key step made or found, and the id a write filter's
+        // entity took after it: the caller's to read once the entity stands.
+        let mut stepped = None;
+        let mut entity = 0;
         // The id of the session's own token this declares, told to its own liveliness subscribers
         // once the declaration stands, where the ABI tells them (`Self::hand_own_token`).
         #[cfg(feature = "liveliness-to-self")]
@@ -18082,257 +18115,265 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let untold_holder = false;
         #[cfg(all(feature = "router", feature = "open-plan"))]
         let mut host_aggregate: Option<(DeclaredRow, String)> = None;
-        let declared = self.planned_whole(|core, legs| -> Result<RowMade<'k>, DeclareRefusal> {
-            // The key's naming, the request's key step made first. What refuses it, the key's
-            // declaration or the session's gate, refuses before the order is taken, so what the
-            // program handed goes back after the lock.
-            let Named {
-                wire,
-                retraction,
-                own,
-                entity,
-                made: key_new,
-            } = core.name_key(
-                keyexpr,
-                naming,
-                retract,
-                links,
-                matches!(unmade, Some(RowOrder::WriteFilter { .. })),
-                legs,
-            )?;
-            key_made = key_new;
-            // Taken once: the declaration runs once.
-            let Some(order) = unmade.take() else {
-                return Err(DeclareRefusal::Entity(Declined::NoEntityId));
-            };
-            // The aggregate the entity stands on, whose declaration is told for it.
-            #[cfg(feature = "open-plan")]
-            let mut stands_on: Option<(aggregation::Side, String)> = None;
-            let form = core
-                .session
-                .key_form(wire.declared(), retraction)
-                .owning(tables(&core.session.app).own_at(wire.own_declared(), wire.hands_own()));
-            // What a write filter asks the groups, read off its order before the order is taken
-            // apart.
-            #[cfg(feature = "group")]
-            let mut filter_ask: Option<(FilterPlane, &WireKey)> = None;
-            #[cfg(feature = "liveliness")]
-            let asks_now = matches!(order, RowOrder::LivelinessSubscriber { history: false, .. });
-            // Every kind is one ask of the tables' one declaration: the row's callback is made of
-            // what the program handed and handed back with a refusal, let go of after the lock.
-            let ask = match order {
-                // The declaration states no choice about the timestamp, so a subscriber takes the
-                // session's `entity-timestamp-opt-in`, as the policy the session was opened under
-                // resolves it.
-                RowOrder::Subscriber { origin, sink } => {
-                    let ask = EntityAsk::subscriber(
-                        origin,
-                        SubscriberRow::<Abi>::new(
-                            anchor_of(wire),
-                            sink,
-                            exposed_by(&core.engine.policy),
-                        ),
-                    );
-                    // One an aggregate includes is told to no peer: the aggregate's row is.
-                    #[cfg(feature = "open-plan")]
-                    let ask = match core
-                        .engine
-                        .aggregation
-                        .subscriber_aggregate(origin, keyexpr)
-                    {
-                        Some(aggregate) => {
-                            stands_on =
-                                Some((aggregation::Side::Subscribers, String::from(aggregate)));
-                            ask.untold()
-                        }
-                        None => ask,
-                    };
-                    ask
-                }
-                #[cfg(feature = "queryable")]
-                RowOrder::Queryable {
-                    origin,
-                    complete,
-                    history,
-                    sink,
-                } => EntityAsk::queryable(
-                    origin,
-                    complete,
-                    history,
-                    QueryableRow::<Abi>::new(anchor_of(wire), sink),
-                ),
-                // The token's row holds the declaration its key is named by, so the key the ABI
-                // named it by is not kept.
-                #[cfg(feature = "liveliness")]
-                RowOrder::Token => {
-                    unkept = Some(wire);
-                    EntityAsk::Token
-                }
-                #[cfg(feature = "liveliness")]
-                RowOrder::LivelinessSubscriber { history, sink } => {
-                    EntityAsk::liveliness_subscriber(
-                        history,
-                        LivelinessRow::<Abi>::new(anchor_of(wire), sink),
-                    )
-                }
-                // A full table, a plane at its own bound (a publisher's MAX_PUBLISHERS, a
-                // querier's MAX_QUERIERS, in the one table lent for both), a key the session
-                // cannot hold, or an Interest it cannot hold or number refuses the filter,
-                // with nothing held, asked or numbered. Its row holds the declaration its key
-                // is named by, so the entity keeps no hold of its key and lends it from the
-                // row.
-                RowOrder::WriteFilter {
-                    plane,
-                    ask,
-                    destination,
-                    schema,
-                } => {
-                    // Under `write-filter-scope = off` no face and no group is asked: the
-                    // deployment's peers declare nothing, and its writes are not held back for an
-                    // answer. The filter still spends its id.
-                    let asks = core.engine.policy.write_filter_scope() != WriteFilterScope::Off;
-                    #[cfg(feature = "group")]
-                    if asks {
-                        filter_ask = Some((plane, &*wire));
-                    }
-                    let ask = core.filter_interest(ask, keyexpr, &wire).filter(|_| asks);
-                    // A publisher's filter an aggregate includes asks nothing of its own: the
-                    // aggregate's filter asks for it, once for every publisher under it.
-                    #[cfg(feature = "open-plan")]
-                    let ask = match (ask, plane) {
-                        (Some(form), FilterPlane::Subscribers) => {
-                            match core.engine.aggregation.publisher_aggregate(keyexpr) {
-                                Some(aggregate) => {
-                                    stands_on = Some((
-                                        aggregation::Side::Publishers,
-                                        String::from(aggregate),
-                                    ));
-                                    None
-                                }
-                                None => Some(form),
-                            }
-                        }
-                        (ask, _) => ask,
-                    };
-                    EntityAsk::WriteFilter {
-                        plane: plane_of(plane),
-                        count_local: counts_own(
-                            plane,
-                            destination.allows_local(),
-                            &core.engine.policy,
-                        ),
-                        count_peers: destination.allows_remote(),
-                        ask: ask.map(|form| InterestName {
-                            mapping_id: form.mapping_id,
-                            suffix: form.suffix,
-                            aggregate: form.aggregate,
-                        }),
-                        schema,
-                    }
-                }
-            };
-            let links = link_sets::of_set(links);
-            let declared = match tables_mut(&mut core.session.app)
-                .declare_entity_on(keyexpr, form, ask, links)
-            {
-                Ok(declared) => declared,
-                // What the program handed is let go of after the lock; a token's and a write
-                // filter's refusal hands back nothing. A hold the refusal could not give back,
-                // the last of its declaration, is let go of as a holder's last one goes: the
-                // table lets the declaration go and the links are told it is retracted.
-                // The hold the key step took goes back with them, as the entity did not take it
-                // over.
-                Err(why) => {
-                    let (prefix, named) = why.kept;
-                    for kept in [prefix, named].into_iter().flatten() {
-                        core.let_go_of_keyexpr(kept, legs);
-                    }
-                    if let Some(own) = &own {
-                        core.give_back_own(own, legs);
-                    }
-                    refused = Some(why.callback);
-                    return Err(DeclareRefusal::Entity(Declined::from(why.why)));
-                }
-            };
-            let row = declared.row;
-            // The key as the tables read it off the row they put it in: its text is the row's own,
-            // which does not move while the row stands.
-            let lent = lent_key(tables(&core.session.app), declared.key);
-            #[cfg(feature = "liveliness")]
-            let interest = row.table == DeclaredTable::LivelinessSubscribers;
-            #[cfg(not(feature = "liveliness"))]
-            let interest = false;
-            // Each link is told it from the row, which names the key as the tables keep it, and
-            // so is each group the session joined. A token is held before it is announced (its
-            // row, which a peer's and a group member's Interest are answered from), so a member
-            // that asks right after it hears the announcement finds it held.
-            // A write filter asks each group for its members' declarations by the id it spent,
-            // as the tokio engine's group is asked (`asks_for_filters`).
-            #[cfg(feature = "group")]
-            let ask = filter_ask.map(|(plane, wire)| group::FilterAsk {
-                id: u64::from(declared.id),
-                plane,
-                keyexpr,
-                names: wire.names_in(keyexpr),
-            });
-            #[cfg(not(feature = "group"))]
-            let ask = None;
-            if !interest && core.announce_whole(row, ask, legs) {
-                // A client's one link refused it: the declaration fails whole, as zenoh-pico's
-                // client takes back a subscription its one transport refused and answers the
-                // refusal (`vendor/zenoh-pico/src/net/primitives.c` @
-                // `_z_unregister_subscription(_Z_RC_IN_VAL(zn), _Z_SUBSCRIBER_KIND_SUBSCRIBER, &sp_s);`).
-                // Its row goes as an undeclaration's does, nothing of the entity told, and the
-                // program's callback is let go of after the lock.
-                if let Some(taken) = core.remove_row(row, false, legs) {
-                    refused = taken;
-                }
-                return Err(DeclareRefusal::Entity(Declined::ExceedsCapacity));
-            }
-            // The aggregate's declaration is made with the first entity under it; one that cannot
-            // be made takes the entity back whole, as a declaration a link refused is.
-            #[cfg(feature = "open-plan")]
-            if let Some((side, aggregate)) = stands_on.take() {
-                match core.stand_on_aggregate(side, &aggregate, row, legs) {
-                    // A node's router hosts the aggregate's row and not the subscriber on it.
-                    #[cfg(feature = "router")]
-                    Ok(made_now) if side == aggregation::Side::Subscribers => {
-                        untold_holder = true;
-                        host_aggregate = made_now.map(|made_now| (made_now, aggregate));
-                    }
-                    Ok(_) => {}
+        let declared = self.planned_whole(
+            |core, legs| -> Result<Declared<EntityRow>, DeclareRefusal> {
+                // Taken once: the declaration runs once.
+                let Some(mut order) = unmade.take() else {
+                    return Err(DeclareRefusal::Entity(Declined::NoEntityId));
+                };
+                // The key's naming, the request's key step made first, which names the order's key
+                // by the declaration it made or found. What refuses it, the key's declaration or the
+                // session's gate, refuses before the row is asked, and what the program handed goes
+                // back after the lock.
+                let named = match core.name_key(keyexpr, naming, retract, links, &mut order, legs) {
+                    Ok(named) => named,
                     Err(why) => {
-                        if let Some(taken) = core.take_back_row(row, legs) {
-                            refused = taken;
+                        unmade = Some(order);
+                        return Err(why);
+                    }
+                };
+                key_made = named.made;
+                entity = named.entity;
+                let own = named.own;
+                // The aggregate the entity stands on, whose declaration is told for it.
+                #[cfg(feature = "open-plan")]
+                let mut stands_on: Option<(aggregation::Side, String)> = None;
+                let wire = order.wire();
+                let form = core
+                    .session
+                    .key_form(wire.declared(), named.retraction)
+                    .owning(
+                        tables(&core.session.app).own_at(wire.own_declared(), wire.hands_own()),
+                    );
+                // What a write filter asks the groups, read off its order before the order is taken
+                // apart.
+                #[cfg(feature = "group")]
+                let mut filter_ask: Option<(FilterPlane, &WireKey)> = None;
+                // A write filter's key, kept to the end of the take: its Interest and each group it
+                // asks name the key as it does.
+                let mut filter_wire: Option<LinkKey<'_>> = None;
+                #[cfg(feature = "liveliness")]
+                let asks_now =
+                    matches!(order, RowOrder::LivelinessSubscriber { history: false, .. });
+                // Every kind is one ask of the tables' one declaration: the row's callback is made of
+                // what the program handed and handed back with a refusal, let go of after the lock.
+                let ask = match order {
+                    // The declaration states no choice about the timestamp, so a subscriber takes the
+                    // session's `entity-timestamp-opt-in`, as the policy the session was opened under
+                    // resolves it.
+                    RowOrder::Subscriber { wire, origin, sink } => {
+                        let ask = EntityAsk::subscriber(
+                            origin,
+                            SubscriberRow::<Abi>::new(
+                                wire.into_anchor(),
+                                sink,
+                                exposed_by(&core.engine.policy),
+                            ),
+                        );
+                        // One an aggregate includes is told to no peer: the aggregate's row is.
+                        #[cfg(feature = "open-plan")]
+                        let ask = match core
+                            .engine
+                            .aggregation
+                            .subscriber_aggregate(origin, keyexpr)
+                        {
+                            Some(aggregate) => {
+                                stands_on =
+                                    Some((aggregation::Side::Subscribers, String::from(aggregate)));
+                                ask.untold()
+                            }
+                            None => ask,
+                        };
+                        ask
+                    }
+                    #[cfg(feature = "queryable")]
+                    RowOrder::Queryable {
+                        wire,
+                        origin,
+                        complete,
+                        history,
+                        sink,
+                    } => EntityAsk::queryable(
+                        origin,
+                        complete,
+                        history,
+                        QueryableRow::<Abi>::new(wire.into_anchor(), sink),
+                    ),
+                    // The token's row holds the declaration its key is named by, so the key the ABI
+                    // named it by is not kept.
+                    #[cfg(feature = "liveliness")]
+                    RowOrder::Token { wire } => {
+                        unkept = Some(wire);
+                        EntityAsk::Token
+                    }
+                    #[cfg(feature = "liveliness")]
+                    RowOrder::LivelinessSubscriber {
+                        wire,
+                        history,
+                        sink,
+                    } => EntityAsk::liveliness_subscriber(
+                        history,
+                        LivelinessRow::<Abi>::new(wire.into_anchor(), sink),
+                    ),
+                    // A full table, a plane at its own bound (a publisher's MAX_PUBLISHERS, a
+                    // querier's MAX_QUERIERS, in the one table lent for both), a key the session
+                    // cannot hold, or an Interest it cannot hold or number refuses the filter,
+                    // with nothing held, asked or numbered. Its row holds the declaration its key
+                    // is named by, so the entity keeps no hold of its key and lends it from the
+                    // row.
+                    RowOrder::WriteFilter {
+                        wire,
+                        plane,
+                        ask,
+                        destination,
+                        schema,
+                    } => {
+                        let wire: &WireKey = filter_wire.insert(wire);
+                        // Under `write-filter-scope = off` no face and no group is asked: the
+                        // deployment's peers declare nothing, and its writes are not held back for an
+                        // answer. The filter still spends its id.
+                        let asks = core.engine.policy.write_filter_scope() != WriteFilterScope::Off;
+                        #[cfg(feature = "group")]
+                        if asks {
+                            filter_ask = Some((plane, wire));
                         }
-                        return Err(DeclareRefusal::Entity(why));
+                        let ask = core.filter_interest(ask, keyexpr, wire).filter(|_| asks);
+                        // A publisher's filter an aggregate includes asks nothing of its own: the
+                        // aggregate's filter asks for it, once for every publisher under it.
+                        #[cfg(feature = "open-plan")]
+                        let ask = match (ask, plane) {
+                            (Some(form), FilterPlane::Subscribers) => {
+                                match core.engine.aggregation.publisher_aggregate(keyexpr) {
+                                    Some(aggregate) => {
+                                        stands_on = Some((
+                                            aggregation::Side::Publishers,
+                                            String::from(aggregate),
+                                        ));
+                                        None
+                                    }
+                                    None => Some(form),
+                                }
+                            }
+                            (ask, _) => ask,
+                        };
+                        EntityAsk::WriteFilter {
+                            plane: plane_of(plane),
+                            count_local: counts_own(
+                                plane,
+                                destination.allows_local(),
+                                &core.engine.policy,
+                            ),
+                            count_peers: destination.allows_remote(),
+                            ask: ask.map(|form| InterestName {
+                                mapping_id: form.mapping_id,
+                                suffix: form.suffix,
+                                aggregate: form.aggregate,
+                            }),
+                            schema,
+                        }
+                    }
+                };
+                let links = link_sets::of_set(links);
+                let declared = match tables_mut(&mut core.session.app)
+                    .declare_entity_on(keyexpr, form, ask, links)
+                {
+                    Ok(declared) => declared,
+                    // What the program handed is let go of after the lock; a token's and a write
+                    // filter's refusal hands back nothing. A hold the refusal could not give back,
+                    // the last of its declaration, is let go of as a holder's last one goes: the
+                    // table lets the declaration go and the links are told it is retracted.
+                    // The hold the key step took goes back with them, as the entity did not take it
+                    // over.
+                    Err(why) => {
+                        let (prefix, named) = why.kept;
+                        for kept in [prefix, named].into_iter().flatten() {
+                            core.let_go_of_keyexpr(kept, legs);
+                        }
+                        if let Some(own) = &own {
+                            core.give_back_own(own, legs);
+                        }
+                        refused = Some(why.callback);
+                        return Err(DeclareRefusal::Entity(Declined::from(why.why)));
+                    }
+                };
+                let row = declared.row;
+                // The key as the tables read it off the row they put it in: its text is the row's own,
+                // which does not move while the row stands.
+                let lent = lent_key(tables(&core.session.app), declared.key);
+                #[cfg(feature = "liveliness")]
+                let interest = row.table == DeclaredTable::LivelinessSubscribers;
+                #[cfg(not(feature = "liveliness"))]
+                let interest = false;
+                // Each link is told it from the row, which names the key as the tables keep it, and
+                // so is each group the session joined. A token is held before it is announced (its
+                // row, which a peer's and a group member's Interest are answered from), so a member
+                // that asks right after it hears the announcement finds it held.
+                // A write filter asks each group for its members' declarations by the id it spent,
+                // as the tokio engine's group is asked (`asks_for_filters`).
+                #[cfg(feature = "group")]
+                let ask = filter_ask.map(|(plane, wire)| group::FilterAsk {
+                    id: u64::from(declared.id),
+                    plane,
+                    keyexpr,
+                    names: wire.names_in(keyexpr),
+                });
+                #[cfg(not(feature = "group"))]
+                let ask = None;
+                if !interest && core.announce_whole(row, ask, legs) {
+                    // A client's one link refused it: the declaration fails whole, as zenoh-pico's
+                    // client takes back a subscription its one transport refused and answers the
+                    // refusal (`vendor/zenoh-pico/src/net/primitives.c` @
+                    // `_z_unregister_subscription(_Z_RC_IN_VAL(zn), _Z_SUBSCRIBER_KIND_SUBSCRIBER, &sp_s);`).
+                    // Its row goes as an undeclaration's does, nothing of the entity told, and the
+                    // program's callback is let go of after the lock.
+                    if let Some(taken) = core.remove_row(row, false, legs) {
+                        refused = taken;
+                    }
+                    return Err(DeclareRefusal::Entity(Declined::ExceedsCapacity));
+                }
+                // The aggregate's declaration is made with the first entity under it; one that cannot
+                // be made takes the entity back whole, as a declaration a link refused is.
+                #[cfg(feature = "open-plan")]
+                if let Some((side, aggregate)) = stands_on.take() {
+                    match core.stand_on_aggregate(side, &aggregate, row, legs) {
+                        // A node's router hosts the aggregate's row and not the subscriber on it.
+                        #[cfg(feature = "router")]
+                        Ok(made_now) if side == aggregation::Side::Subscribers => {
+                            untold_holder = true;
+                            host_aggregate = made_now.map(|made_now| (made_now, aggregate));
+                        }
+                        Ok(_) => {}
+                        Err(why) => {
+                            if let Some(taken) = core.take_back_row(row, legs) {
+                                refused = taken;
+                            }
+                            return Err(DeclareRefusal::Entity(why));
+                        }
                     }
                 }
-            }
-            made = Some(row);
-            #[cfg(feature = "liveliness-to-self")]
-            if row.table == DeclaredTable::Tokens && core.engine.config.liveliness_to_self.is_some()
-            {
-                own_token = Some(u64::from(declared.id));
-            }
-            #[cfg(feature = "liveliness")]
-            if let Some(handle) = row.handle().filter(|_| interest && asks_now) {
-                core.ask_liveliness_subscriber(handle, legs);
-            }
-            // A matching listener that counts the session's own entities of its kind may now
-            // match: it is told, outside the lock.
-            if self.counted_locally(row.table) {
-                matched = self.read_matching(core);
-            }
-            Ok(RowMade {
-                declared: Declared {
+                made = Some(row);
+                #[cfg(feature = "liveliness-to-self")]
+                if row.table == DeclaredTable::Tokens
+                    && core.engine.config.liveliness_to_self.is_some()
+                {
+                    own_token = Some(u64::from(declared.id));
+                }
+                #[cfg(feature = "liveliness")]
+                if let Some(handle) = row.handle().filter(|_| interest && asks_now) {
+                    core.ask_liveliness_subscriber(handle, legs);
+                }
+                // A matching listener that counts the session's own entities of its kind may now
+                // match: it is told, outside the lock.
+                if self.counted_locally(row.table) {
+                    matched = self.read_matching(core);
+                }
+                stepped = own;
+                Ok(Declared {
                     id: entity_row(row),
                     key: lent,
-                },
-                own,
-                entity,
-            })
-        });
+                })
+            },
+        );
         drop(unmade);
         drop(refused);
         let (declared, refused_at_write) = match declared {
@@ -18378,7 +18419,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if counted {
             self.tell_matching(matched);
         }
-        Ok(declared)
+        Ok(RowMade {
+            declared,
+            own: stepped,
+            entity,
+        })
     }
 
     /// Declare a write filter on `filter`'s key, its entity limited to `links`: one row of the
@@ -18402,13 +18447,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let made = self
             .declare_row(
                 keyexpr,
-                Naming::Given {
-                    wire: LinkKey::Lent(wire),
-                    retraction: None,
-                },
+                Naming::Given { retraction: None },
                 RetractAs::ById,
                 links,
                 Some(RowOrder::WriteFilter {
+                    wire: LinkKey::Lent(wire),
                     plane,
                     ask: FilterAsk::Given(ask),
                     destination,
@@ -20774,6 +20817,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn declare_on<'k>(
         &self,
         keyexpr: &'k str,
+        wire: WireKey,
         naming: Naming<'k>,
         links: LinkRestriction,
         order: wz_capi_port::EntityOrder<Abi>,
@@ -20790,6 +20834,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     RetractAs::Named,
                     links,
                     Some(RowOrder::Subscriber {
+                        wire,
                         origin: allowed_origin,
                         sink,
                     }),
@@ -20808,6 +20853,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     RetractAs::Named,
                     links,
                     Some(RowOrder::Queryable {
+                        wire,
                         origin: allowed_origin,
                         complete,
                         history,
@@ -20826,7 +20872,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     naming,
                     RetractAs::AsAnnounced,
                     links,
-                    Some(RowOrder::Token),
+                    Some(RowOrder::Token { wire }),
                 )
                 .map(|made| Declared {
                     id: made.declared.id,
@@ -20834,7 +20880,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }),
             #[cfg(feature = "liveliness")]
             Order::LivelinessSubscriber { history, sink } => {
-                self.declare_liveliness_subscriber(keyexpr, naming, history, links, sink)
+                self.declare_liveliness_subscriber(keyexpr, wire, naming, history, links, sink)
             }
             // A kind this build keeps no row of, which another crate of the build turned on in the
             // port: what the order handed goes with the refusal, nothing declared. Without that
@@ -20850,6 +20896,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn declare_liveliness_subscriber<'k>(
         &self,
         keyexpr: &'k str,
+        wire: WireKey,
         naming: Naming<'k>,
         history: bool,
         links: LinkRestriction,
@@ -20862,7 +20909,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 naming,
                 RetractAs::ById,
                 links,
-                Some(RowOrder::LivelinessSubscriber { history, sink }),
+                Some(RowOrder::LivelinessSubscriber {
+                    wire,
+                    history,
+                    sink,
+                }),
             )?
             .declared;
         let gone = DeclareRefusal::Entity(Declined::Closed);
@@ -21073,11 +21124,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let step = wz_capi_port::OwnKeyStep::of(self.longest_key, keyexpr, own, held)
             .map_err(DeclareRefusal::Key)?;
         let gate = order.gated_kind().filter(|_| CLOSED_BUILT);
+        // The literal until the key step names the entity's own declaration, unless the entity is
+        // announced on the caller's key.
+        let announced = announced_on.is_some();
         self.declare_on(
             keyexpr,
+            announced_on.unwrap_or_default(),
             Naming::Own {
                 step,
-                announced_on,
+                announced,
                 retracts: retracts_naming_key,
                 gate,
             },
@@ -21119,13 +21174,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             keyexpr,
             Naming::Own {
                 step,
-                announced_on: None,
+                announced: false,
                 retracts: false,
                 gate: CLOSED_BUILT.then(|| wz_capi_port::writer_kind(plane)),
             },
             RetractAs::ById,
             links,
             Some(RowOrder::WriteFilter {
+                wire: LinkKey::Made(WireKey::literal()),
                 plane,
                 ask: FilterAsk::Rule(interest),
                 destination,
@@ -21163,10 +21219,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     ) -> Result<Declared<EntityRow>, Declined> {
         self.declare_on(
             keyexpr,
-            Naming::Given {
-                wire: LinkKey::Made(wire),
-                retraction,
-            },
+            wire,
+            Naming::Given { retraction },
             LinkRestriction::Any,
             order,
         )
@@ -21189,16 +21243,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wz_capi_port::StatementNotHonoured::Links,
             ));
         }
-        self.declare_on(
-            keyexpr,
-            Naming::Given {
-                wire: LinkKey::Made(wire),
-                retraction,
-            },
-            links,
-            order,
-        )
-        .map_err(declined)
+        self.declare_on(keyexpr, wire, Naming::Given { retraction }, links, order)
+            .map_err(declined)
     }
 
     /// The session's [`SessionApi::filter_key_loan`].
