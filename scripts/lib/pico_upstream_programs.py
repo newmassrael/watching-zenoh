@@ -3051,15 +3051,24 @@ class RestorePlay:
         return "".join(f"--- router {n}\n{router.text()}" for n, router in enumerate(self.routers, 1))
 
 
+def batch_unplayable(case: ScriptCase, group_batch: int | None) -> str | None:
+    """Why `case` is not played with the group batch `group_batch` it is handed: a router whose group
+    states the library's group batch (`RouterPlan.group_batch`) is started at that batch, so a case
+    with one is not played without it. None for a case the batch does not stop."""
+    if case.router is not None and case.router.group_batch and group_batch is None:
+        return "its router's group states the library's group batch, and the batch was not given"
+    return None
+
+
 def play_script(case: ScriptCase, exes: dict[str, pathlib.Path], zenohd: pathlib.Path,
                 work: pathlib.Path, group_batch: int | None = None) -> PlayResult:
     """The script case played once on the network this process stands on, and held to the script's
     own checks (`PlayResult.findings`). `group_batch` is the batch the library's group states
     (`library_group_batch`), which a router whose group takes it (`RouterPlan.group_batch`) is
     started at."""
-    if case.router is not None and case.router.group_batch and group_batch is None:
-        return PlayResult("its router's group states the library's group batch, and the batch was not given",
-                          [], None, None)
+    unplayable = batch_unplayable(case, group_batch)
+    if unplayable:
+        return PlayResult(unplayable, [], None, None)
     try:
         wants = wants_of(PICO, case)
     except Refusal as err:
@@ -3637,9 +3646,13 @@ def selftest() -> int:
     expect("a router given a batch is started with its link batch at it, and one given none is not",
            zenohd_words(7447, (), True, None, 2048)[-4:-2] == ["--cfg", "transport/link/tx/batch_size:2048"]
            and "--cfg" not in zenohd_words(7447, (), True, None, None))
-    expect("a case whose router states the library's group batch is not played without the batch",
-           "group batch" in play_script(rpc["udp_pub_first"], {}, pathlib.Path("zenohd"),
-                                        pathlib.Path(".")).unmeasured)
+    expect("a case whose router states the library's group batch is not played without the batch, and "
+           "is with it",
+           "group batch" in (batch_unplayable(rpc["udp_pub_first"], None) or "")
+           and batch_unplayable(rpc["udp_pub_first"], 2048) is None)
+    expect("a case whose router keeps zenohd's own batch is played without one",
+           all(batch_unplayable(case, None) is None for name, case in rpc.items() if not name.startswith("udp_"))
+           and any(not name.startswith("udp_") for name in rpc), sorted(rpc))
     expect("a profile silent on a make value or at another number is named, and a switch anchored to "
            "no limit is a finding",
            len(profile_values_findings(decl, "p", "CONFIG_WZ_LIMIT_PICO_FRAG_MAX_BYTES=4096\n",
