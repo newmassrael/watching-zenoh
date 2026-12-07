@@ -296,7 +296,7 @@ fn a_publishers_set_is_kept_by_its_filter_and_every_write_goes_by_it() {
         held: None,
         plane: FilterPlane::Subscribers,
         interest: InterestRule::Aggregated,
-        count_local: false,
+        destination: Locality::Remote,
         schema: None,
         links,
         node: None,
@@ -369,7 +369,7 @@ fn a_publisher_on_a_set_names_its_key_and_asks_its_interest_on_its_set_alone() {
         held: None,
         plane: FilterPlane::Subscribers,
         interest: InterestRule::Aggregated,
-        count_local: false,
+        destination: Locality::Remote,
         schema: None,
         links,
         node: None,
@@ -443,7 +443,7 @@ fn publisher_on_set(
         held: None,
         plane: wz_capi_port::FilterPlane::Subscribers,
         interest: wz_capi_port::InterestRule::Aggregated,
-        count_local: false,
+        destination: Locality::Remote,
         schema: None,
         links,
         node: None,
@@ -565,6 +565,53 @@ fn a_write_filter_is_answered_link_by_link() {
             "a filter the session holds no more"
         );
     }
+}
+
+/// A write filter that counts no peer, of an entity that sends to its own session alone, names no
+/// link as declaring what it counts, whatever the face's peer declared, and stays shut. The
+/// CONTROL is the publisher for the peers beside it, which names the dial role's face. Turned red
+/// by an answer that reads the faces' declarations whatever the filter counts
+/// (`filter_links_in`).
+#[cfg(all(
+    feature = "filter-links",
+    any(feature = "local-subscriber", feature = "local-queryable")
+))]
+#[test]
+fn a_filter_that_counts_no_peer_names_no_link_as_matching() {
+    use super::Command;
+
+    let router = Router::start(CatchAll::None);
+    let engine = open_on_sets(&router);
+    let for_peers = engine
+        .declare_filtered(publisher_on_set("demo/own/peers", slots([0])))
+        .expect("declared on its set")
+        .filter;
+    let own = engine
+        .declare_filtered(wz_capi_port::FilteredRequest {
+            destination: Locality::SessionLocal,
+            ..publisher_on_set("demo/own/alone", slots([0]))
+        })
+        .expect("declared on its set")
+        .filter;
+    router.send(Command::DeclareSubscriber(7, "demo/own/**"));
+    until(
+        &engine,
+        "the router's subscriber to open the filter that counts it",
+        || !engine.write_filter_active(for_peers),
+    );
+    assert_eq!(
+        engine
+            .write_filter_links(for_peers)
+            .map(|links| links.matching),
+        Some(1),
+        "CONTROL: the dial role's face declared a match"
+    );
+    assert_eq!(
+        engine.write_filter_links(own).map(|links| links.matching),
+        Some(0),
+        "a filter that counts no peer names no face"
+    );
+    assert!(engine.write_filter_active(own));
 }
 
 /// A build that numbers its links and answers no filter link by link answers none, as the port

@@ -303,7 +303,7 @@ fn subscriber_filter(session: &Engine, keyexpr: &str) -> wz_capi_port::FilterId 
             keyexpr,
             &WireKey::literal(),
             None,
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares a filter")

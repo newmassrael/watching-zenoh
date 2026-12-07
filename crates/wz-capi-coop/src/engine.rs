@@ -102,7 +102,7 @@ use wz_session_core::session_state::{MatchingRead, SessionParts};
 use wz_session_core::session_tables::{
     kind, DeclaredRow, DeclaredTable, EntityAsk, FilterInterest, InterestKind, InterestName,
     KeyexprHandle, KeyexprRef, MatchingListenerHandle, Plane, Refused, Retracting, Retraction,
-    RowCallbacks, RowKey, SessionTables, Watching, WriteFilterHandle,
+    RowCallbacks, RowKey, SessionTables, Watching, WriteFilterHandle, WRITE_FILTERS_KEEP_PEERS,
 };
 use wz_session_core::slot_map::Handle;
 #[cfg(any(
@@ -6139,13 +6139,14 @@ enum RowOrder<'w, Abi: EngineCallbacks> {
         sink: Abi::Liveliness,
     },
     /// The write filter of a publisher or a querier on `plane`, its Interest named as `ask`
-    /// says, or none, the session's own entities counted as `count_local` asks
-    /// ([`counts_own`]).
+    /// says, or none, counting whose declarations its entity's `destination` says: the
+    /// session's own where it delivers to them ([`counts_own`]), the peers' unless the entity
+    /// sends to its own session alone.
     WriteFilter {
         wire: &'w WireKey,
         plane: FilterPlane,
         ask: Option<InterestAsk<'w>>,
-        count_local: bool,
+        destination: Locality,
         /// The schema of the encoding its entity is declared with, which its row keeps.
         schema: Option<&'w [u8]>,
     },
@@ -17814,7 +17815,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     wire,
                     plane,
                     ask,
-                    count_local,
+                    destination,
                     schema,
                 } => {
                     // Under `write-filter-scope = off` no face and no group is asked: the
@@ -17848,7 +17849,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     };
                     EntityAsk::WriteFilter {
                         plane: plane_of(plane),
-                        count_local: counts_own(plane, count_local, &core.engine.policy),
+                        count_local: counts_own(
+                            plane,
+                            destination.allows_local(),
+                            &core.engine.policy,
+                        ),
+                        count_peers: destination.allows_remote(),
                         ask: ask.map(|form| InterestName {
                             mapping_id: form.mapping_id,
                             suffix: form.suffix,
@@ -18008,10 +18014,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             keyexpr,
             wire,
             ask,
-            count_local,
+            destination,
             schema,
         } = filter;
         if !counts(plane) {
+            return Err(Declined::NotBuilt);
+        }
+        // An entity that sends to its own session alone is declared only where the session
+        // delivers to its own entities, and only there does a filter's row keep that it counts no
+        // peer: elsewhere it would count them, so it is refused by name.
+        if !destination.allows_remote() && !WRITE_FILTERS_KEEP_PEERS {
             return Err(Declined::NotBuilt);
         }
         let declared = self.declare_row(
@@ -18022,7 +18034,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 wire,
                 plane,
                 ask,
-                count_local,
+                destination,
                 schema,
             }),
         )?;
@@ -19979,6 +19991,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             FilterMatch::under(core.engine.policy.write_filter_scope(), plane, keyexpr),
         );
         let goes = !Self::holds_back_in(core, published, id);
+        // A filter of an entity that sends to its own session alone counts no peer's declaration.
+        let counted = row.counts_peers();
         let mut links = wz_capi_port::FilterLinks::default();
         for (_, place) in core.session.faces.placed() {
             if place.face.up(place.row).is_none() {
@@ -19986,7 +20000,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             }
             links.note(
                 link_sets::face_link(place.row).slot(),
-                declared.declared_on(place.row),
+                counted && declared.declared_on(place.row),
                 goes && reach.face(place.row),
             );
         }
@@ -20000,7 +20014,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let asked = group.declarations().asks_for_filters();
             links.note(
                 link.slot(),
-                asked && row.is_some_and(|row| declared.declared_on(row)),
+                asked && counted && row.is_some_and(|row| declared.declared_on(row)),
                 goes && reach.group(group.declarations(), row),
             );
         }
@@ -20892,7 +20906,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         ask: Option<InterestAsk<'_>>,
         // See `declare_matching_listener`: the session's own subscribers count with
         // `local-subscriber`.
-        count_local: bool,
+        destination: Locality,
         schema: Option<&[u8]>,
     ) -> Result<Declared<FilterId>, Declined> {
         self.declare_filter_on(
@@ -20901,7 +20915,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 keyexpr,
                 wire,
                 ask,
-                count_local,
+                destination,
                 schema,
             },
             LinkRestriction::Any,
@@ -21875,10 +21889,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         keyexpr: &str,
         wire: &WireKey,
         ask: Option<InterestAsk<'_>>,
-        count_local: bool,
+        destination: Locality,
         schema: Option<&[u8]>,
     ) -> Result<Declared<FilterId>, Declined> {
-        CoopEngine::declare_write_filter(self, plane, keyexpr, wire, ask, count_local, schema)
+        CoopEngine::declare_write_filter(self, plane, keyexpr, wire, ask, destination, schema)
     }
 
     #[inline(always)]

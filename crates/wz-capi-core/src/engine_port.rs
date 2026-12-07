@@ -476,7 +476,7 @@ impl wz_capi_port::SessionApi for SharedSession {
         keyexpr: &str,
         wire: &WireKey,
         ask: Option<InterestAsk<'_>>,
-        count_local: bool,
+        destination: Locality,
         schema: Option<&[u8]>,
     ) -> Result<wz_capi_port::Declared<FilterId>, Refusal> {
         // A closed session declares nothing: a filter on it would hold every write back for good.
@@ -489,7 +489,7 @@ impl wz_capi_port::SessionApi for SharedSession {
             keyexpr.to_owned(),
             wire,
             ask,
-            count_local,
+            destination,
         )?;
         // Stated before the filter's id is handed out, so nothing reads the entry without it.
         SharedSession::keep_write_filter_schema(self, declared.id, schema);
