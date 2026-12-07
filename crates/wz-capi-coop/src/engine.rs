@@ -6594,14 +6594,9 @@ pub struct BlockedOwner {
 
 impl BlockedOwner {
     /// Whether the mark holds an owner blocked.
-    #[cfg(test)]
+    #[cfg(all(test, wz_owners))]
     pub(crate) fn holds(&self) -> bool {
-        #[cfg(wz_owners)]
-        {
-            self._held.is_some()
-        }
-        #[cfg(not(wz_owners))]
-        false
+        self._held.is_some()
     }
 }
 

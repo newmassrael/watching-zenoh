@@ -1109,6 +1109,50 @@ impl Default for WriteFilterScope {
     }
 }
 
+/// `declare-qos-ext`: How a session's Declares state their QoS. `stamped` is upstream's:
+/// every Declare the session writes carries the QoS extension of a declaration, control
+/// priority and blocking, and a Declare that arrives without one is read at the default
+/// QoS. `implied`, as zenoh-pico, writes no QoS extension on a Declare, so its bytes are
+/// zenoh-pico's, and a Declare that arrives without one is read as a declaration's QoS, as
+/// zenoh-pico sends its own. Either way the session sends its own Declares at control
+/// priority and blocking.
+/// Upstream: Makes each Declare with the QoS of a declaration, control priority and
+/// blocking, which its codec writes as the QoS extension because it is not the default
+/// (`commons/zenoh-codec/src/network/declare.rs` @
+/// `if ext_qos != &declare::ext::QoSType::DEFAULT {`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeclareQosExt {
+    /// `stamped`.
+    Stamped,
+    /// `implied`.
+    Implied,
+}
+
+impl DeclareQosExt {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Stamped => "stamped",
+            Self::Implied => "implied",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["stamped", "implied"];
+    const ALL: [Self; 2] = [Self::Stamped, Self::Implied];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_DECLARE_QOS_EXT");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Stamped)
+    }
+}
+
+impl Default for DeclareQosExt {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// An upstream implementation an ABI stands in for: the sessions that ABI opens start from
 /// that implementation's own behaviour ([`SessionPolicy::of_original`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1153,9 +1197,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("listen-in-background", Original::Zenoh, "on"),
     ("accept-pending-close", Original::ZenohC, "on"),
     ("accept-pending-close", Original::Zenoh, "on"),
-    ("tls-material-at-link", Original::ZenohC, "on"),
-    ("tls-material-at-link", Original::Zenoh, "on"),
-    ("tls-empty-roots-refused", Original::ZenohPico, "on"),
+    ("declare-qos-ext", Original::ZenohPico, "implied"),
 ];
 
 /// The value `original`'s own build gives the policy named `policy` where it is not the
@@ -1433,18 +1475,11 @@ pub struct SessionPolicy {
     /// `_z_wireexpr_t wireexpr = _z_declared_keyexpr_alias_to_wire(keyexpr, zn);`) and
     /// checks canon form only where its view of a key is made.
     outbound_key_canon: OutboundKeyCanonBound,
-    /// `tls-material-at-link`. Upstream: zenoh reads a TLS link's files as it makes the
-    /// link: a listener's as it is added, failing the open where the listener must be added
-    /// (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
-    /// `let tls_server_config = TlsServerConfig::new(&epconf)`), a dial's as it dials,
-    /// failing that dial alone (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
-    /// `let client_config = TlsClientConfig::new(&epconf)`).
-    tls_material_at_link: TlsMaterialAtLinkBound,
-    /// `tls-empty-roots-refused`. Upstream: zenoh's dial verifies a server against the
-    /// public authorities and the certificates its roots hold, so roots that hold none
-    /// leave it the public authorities alone (`io/zenoh-links/zenoh-link-tls/src/utils.rs`
-    /// @ `roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),`).
-    tls_empty_roots_refused: TlsEmptyRootsRefusedBound,
+    /// `declare-qos-ext`. Upstream: Makes each Declare with the QoS of a declaration,
+    /// control priority and blocking, which its codec writes as the QoS extension because
+    /// it is not the default (`commons/zenoh-codec/src/network/declare.rs` @
+    /// `if ext_qos != &declare::ext::QoSType::DEFAULT {`).
+    declare_qos_ext: DeclareQosExtBound,
 }
 
 impl SessionPolicy {
@@ -1513,8 +1548,7 @@ impl SessionPolicy {
             handshake_regions: Bound::build_default(),
             ext_body_rules: Bound::build_default(),
             outbound_key_canon: Bound::build_default(),
-            tls_material_at_link: Bound::build_default(),
-            tls_empty_roots_refused: Bound::build_default(),
+            declare_qos_ext: Bound::build_default(),
         }
     }
 
@@ -1541,8 +1575,7 @@ impl SessionPolicy {
             interest_answer: Bound::inside(InterestAnswer::of_original(original)),
             listen_in_background: Bound::inside(ListenInBackground::of_original(original)),
             accept_pending_close: Bound::inside(AcceptPendingClose::of_original(original)),
-            tls_material_at_link: Bound::inside(TlsMaterialAtLink::of_original(original)),
-            tls_empty_roots_refused: Bound::inside(TlsEmptyRootsRefused::of_original(original)),
+            declare_qos_ext: Bound::inside(DeclareQosExt::of_original(original)),
             ..Self::from_build()
         }
     }
@@ -2398,31 +2431,17 @@ impl SessionPolicy {
         Ok(())
     }
 
-    /// `tls-material-at-link` as this snapshot holds it: `true` for `on`.
-    pub const fn tls_material_at_link(&self) -> bool {
-        self.tls_material_at_link.get().is_on()
+    /// `declare-qos-ext` as this snapshot holds it.
+    pub const fn declare_qos_ext(&self) -> DeclareQosExt {
+        self.declare_qos_ext.get()
     }
 
-    /// Selects `tls-material-at-link`, when the build's domain holds `value`.
-    pub fn select_tls_material_at_link(
+    /// Selects `declare-qos-ext`, when the build's domain holds `value`.
+    pub fn select_declare_qos_ext(
         &mut self,
-        value: TlsMaterialAtLink,
-    ) -> Result<(), OutsideDomain<TlsMaterialAtLink>> {
-        self.tls_material_at_link = Bound::select(value)?;
-        Ok(())
-    }
-
-    /// `tls-empty-roots-refused` as this snapshot holds it: `true` for `on`.
-    pub const fn tls_empty_roots_refused(&self) -> bool {
-        self.tls_empty_roots_refused.get().is_on()
-    }
-
-    /// Selects `tls-empty-roots-refused`, when the build's domain holds `value`.
-    pub fn select_tls_empty_roots_refused(
-        &mut self,
-        value: TlsEmptyRootsRefused,
-    ) -> Result<(), OutsideDomain<TlsEmptyRootsRefused>> {
-        self.tls_empty_roots_refused = Bound::select(value)?;
+        value: DeclareQosExt,
+    ) -> Result<(), OutsideDomain<DeclareQosExt>> {
+        self.declare_qos_ext = Bound::select(value)?;
         Ok(())
     }
 }
@@ -8575,101 +8594,35 @@ impl PolicyField for OutboundKeyCanon {
     }
 }
 
-/// `tls-material-at-link` as a value; [`SessionPolicy`] reads it as a `bool`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TlsMaterialAtLink {
-    /// `off`, upstream's behaviour.
-    Off,
-    /// `on`.
-    On,
-}
+/// How `declare-qos-ext` is held: in no byte when its domain is one value.
+type DeclareQosExtBound = Bound<DeclareQosExt, { DeclareQosExt::HELD }>;
 
-impl TlsMaterialAtLink {
-    /// The value as the declaration, the Kconfig and the environment spell it.
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::On => "on",
-        }
-    }
-
-    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
-    pub const fn is_on(self) -> bool {
-        matches!(self, Self::On)
-    }
-
-    const fn from_bool(on: bool) -> Self {
-        if on {
-            Self::On
-        } else {
-            Self::Off
-        }
-    }
-
-    const fn stated() -> Option<bool> {
-        let stated = option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK");
-        policy_bool(stated)
-    }
-}
-
-impl From<bool> for TlsMaterialAtLink {
-    fn from(on: bool) -> Self {
-        Self::from_bool(on)
-    }
-}
-
-impl From<TlsMaterialAtLink> for bool {
-    fn from(value: TlsMaterialAtLink) -> Self {
-        value.is_on()
-    }
-}
-
-impl Default for TlsMaterialAtLink {
-    /// The build default; a machine reads the value of the snapshot it is handed instead.
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
-/// How `tls-material-at-link` is held: in no byte when its domain is one value.
-type TlsMaterialAtLinkBound = Bound<TlsMaterialAtLink, { TlsMaterialAtLink::HELD }>;
-
-impl PolicyValue for TlsMaterialAtLink {
-    const POLICY: &'static str = "tls-material-at-link";
-    const ALL: &'static [Self] = &[Self::Off, Self::On];
-    const IDS: &'static [&'static str] = &["off", "on"];
-    const NAMES: &'static str = "tls-material-at-link\0off\0on";
-    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+impl PolicyValue for DeclareQosExt {
+    const POLICY: &'static str = "declare-qos-ext";
+    const ALL: &'static [Self] = &[Self::Stamped, Self::Implied];
+    const IDS: &'static [&'static str] = &["stamped", "implied"];
+    const NAMES: &'static str = "declare-qos-ext\0stamped\0implied";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
         &[
-            option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_OFF"),
-            option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON"),
+            option_env!("WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_STAMPED"),
+            option_env!("WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_IMPLIED"),
         ],
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
-        cfg!(feature = "carries-tls-material-at-link"),
     )
     .keeping(
-        option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON"),
-        Self::On as usize,
-        !Self::STATED
-            && cfg!(feature = "original-zenoh-c")
-            && cfg!(feature = "carries-tls-material-at-link"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON"),
-        Self::On as usize,
-        !Self::STATED
-            && cfg!(feature = "original-zenoh")
-            && cfg!(feature = "carries-tls-material-at-link"),
+        option_env!("WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_IMPLIED"),
+        Self::Implied as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
     );
     const DEFAULT: Self = match Self::stated() {
-        Some(on) => Self::from_bool(on),
-        None => Self::Off,
+        Some(value) => value,
+        None => Self::Stamped,
     };
     const SCOPE: Scope = Scope::Session;
     const BINDING: Binding = Binding::Open;
     const MUTABILITY: Mutability = Mutability::Fixed;
-    const WIRE: Wire = Wire::None;
+    const WIRE: Wire = Wire::Visible;
     const BOUNDARY: Option<&'static str> = None;
 
     fn index(self) -> usize {
@@ -8677,32 +8630,17 @@ impl PolicyValue for TlsMaterialAtLink {
     }
 }
 
-impl TlsMaterialAtLink {
-    /// The domain the build states of `tls-material-at-link`, read as though it carried
-    /// `carries-tls-material-at-link`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
-    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
-        &[
-            option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_OFF"),
-            option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON"),
-        ],
-        Self::DEFAULT as usize,
-        DEFAULTS_ONLY,
-    );
-}
-
-impl TlsMaterialAtLink {
-    /// Whether the build's environment states `tls-material-at-link` (`WZ_POLICY_TLS_MATERIAL_AT_LINK`), which
+impl DeclareQosExt {
+    /// Whether the build's environment states `declare-qos-ext` (`WZ_POLICY_DECLARE_QOS_EXT`), which
     /// then holds over every original's own value.
-    pub const STATED: bool = option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK").is_some();
+    pub const STATED: bool = option_env!("WZ_POLICY_DECLARE_QOS_EXT").is_some();
 
     /// The value a session of an ABI that stands in for `original` opens at: what the
     /// build's environment states, else that original's own where the build's domain
     /// holds it, else the build default.
     pub const fn of_original(original: Original) -> Self {
         let own = match original {
-            Original::ZenohC => Self::On,
-            Original::Zenoh => Self::On,
+            Original::ZenohPico => Self::Implied,
             _ => Self::DEFAULT,
         };
         if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
@@ -8716,8 +8654,7 @@ impl TlsMaterialAtLink {
     /// then decides alone whether the domain holds it.
     pub const fn own_allowance_stated(original: Original) -> bool {
         let stated = match original {
-            Original::ZenohC => option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON"),
-            Original::Zenoh => option_env!("WZ_POLICY_TLS_MATERIAL_AT_LINK_ALLOWS_ON"),
+            Original::ZenohPico => option_env!("WZ_POLICY_DECLARE_QOS_EXT_ALLOWS_IMPLIED"),
             _ => None,
         };
         stated.is_some()
@@ -8725,182 +8662,22 @@ impl TlsMaterialAtLink {
 }
 
 const _: () = assert!(
-    TlsMaterialAtLink::stated().is_some(),
-    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+    DeclareQosExt::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
 );
 
 const _: () = assert!(
-    default_is_allowed::<TlsMaterialAtLink>(TlsMaterialAtLink::DEFAULT as usize),
-    "the default of tls-material-at-link is outside its WZ_POLICY_*_ALLOWS_*"
+    default_is_allowed::<DeclareQosExt>(DeclareQosExt::DEFAULT as usize),
+    "the default of declare-qos-ext is outside its WZ_POLICY_*_ALLOWS_*"
 );
 
-impl PolicyField for TlsMaterialAtLink {
+impl PolicyField for DeclareQosExt {
     fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
-        policy.select_tls_material_at_link(value)
+        policy.select_declare_qos_ext(value)
     }
 
     fn held_in(policy: &SessionPolicy) -> Self {
-        policy.tls_material_at_link.get()
-    }
-}
-
-/// `tls-empty-roots-refused` as a value; [`SessionPolicy`] reads it as a `bool`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TlsEmptyRootsRefused {
-    /// `off`, upstream's behaviour.
-    Off,
-    /// `on`.
-    On,
-}
-
-impl TlsEmptyRootsRefused {
-    /// The value as the declaration, the Kconfig and the environment spell it.
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::On => "on",
-        }
-    }
-
-    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
-    pub const fn is_on(self) -> bool {
-        matches!(self, Self::On)
-    }
-
-    const fn from_bool(on: bool) -> Self {
-        if on {
-            Self::On
-        } else {
-            Self::Off
-        }
-    }
-
-    const fn stated() -> Option<bool> {
-        let stated = option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED");
-        policy_bool(stated)
-    }
-}
-
-impl From<bool> for TlsEmptyRootsRefused {
-    fn from(on: bool) -> Self {
-        Self::from_bool(on)
-    }
-}
-
-impl From<TlsEmptyRootsRefused> for bool {
-    fn from(value: TlsEmptyRootsRefused) -> Self {
-        value.is_on()
-    }
-}
-
-impl Default for TlsEmptyRootsRefused {
-    /// The build default; a machine reads the value of the snapshot it is handed instead.
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
-/// How `tls-empty-roots-refused` is held: in no byte when its domain is one value.
-type TlsEmptyRootsRefusedBound = Bound<TlsEmptyRootsRefused, { TlsEmptyRootsRefused::HELD }>;
-
-impl PolicyValue for TlsEmptyRootsRefused {
-    const POLICY: &'static str = "tls-empty-roots-refused";
-    const ALL: &'static [Self] = &[Self::Off, Self::On];
-    const IDS: &'static [&'static str] = &["off", "on"];
-    const NAMES: &'static str = "tls-empty-roots-refused\0off\0on";
-    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
-        &[
-            option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_OFF"),
-            option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_ON"),
-        ],
-        Self::DEFAULT as usize,
-        DEFAULTS_ONLY,
-        cfg!(feature = "carries-tls-empty-roots-refused"),
-    )
-    .keeping(
-        option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_ON"),
-        Self::On as usize,
-        !Self::STATED
-            && cfg!(feature = "original-zenoh-pico")
-            && cfg!(feature = "carries-tls-empty-roots-refused"),
-    );
-    const DEFAULT: Self = match Self::stated() {
-        Some(on) => Self::from_bool(on),
-        None => Self::Off,
-    };
-    const SCOPE: Scope = Scope::Session;
-    const BINDING: Binding = Binding::Open;
-    const MUTABILITY: Mutability = Mutability::Fixed;
-    const WIRE: Wire = Wire::None;
-    const BOUNDARY: Option<&'static str> = None;
-
-    fn index(self) -> usize {
-        self as usize
-    }
-}
-
-impl TlsEmptyRootsRefused {
-    /// The domain the build states of `tls-empty-roots-refused`, read as though it carried
-    /// `carries-tls-empty-roots-refused`: [`PolicyValue::DOMAIN`] where it does; where it does not,
-    /// that domain is the first value, upstream's, alone.
-    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
-        &[
-            option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_OFF"),
-            option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_ON"),
-        ],
-        Self::DEFAULT as usize,
-        DEFAULTS_ONLY,
-    );
-}
-
-impl TlsEmptyRootsRefused {
-    /// Whether the build's environment states `tls-empty-roots-refused` (`WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED`), which
-    /// then holds over every original's own value.
-    pub const STATED: bool = option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED").is_some();
-
-    /// The value a session of an ABI that stands in for `original` opens at: what the
-    /// build's environment states, else that original's own where the build's domain
-    /// holds it, else the build default.
-    pub const fn of_original(original: Original) -> Self {
-        let own = match original {
-            Original::ZenohPico => Self::On,
-            _ => Self::DEFAULT,
-        };
-        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
-            own
-        } else {
-            Self::DEFAULT
-        }
-    }
-
-    /// Whether the build's environment states the allowance of `original`'s own value, which
-    /// then decides alone whether the domain holds it.
-    pub const fn own_allowance_stated(original: Original) -> bool {
-        let stated = match original {
-            Original::ZenohPico => option_env!("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED_ALLOWS_ON"),
-            _ => None,
-        };
-        stated.is_some()
-    }
-}
-
-const _: () = assert!(
-    TlsEmptyRootsRefused::stated().is_some(),
-    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
-);
-
-const _: () = assert!(
-    default_is_allowed::<TlsEmptyRootsRefused>(TlsEmptyRootsRefused::DEFAULT as usize),
-    "the default of tls-empty-roots-refused is outside its WZ_POLICY_*_ALLOWS_*"
-);
-
-impl PolicyField for TlsEmptyRootsRefused {
-    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
-        policy.select_tls_empty_roots_refused(value)
-    }
-
-    fn held_in(policy: &SessionPolicy) -> Self {
-        policy.tls_empty_roots_refused.get()
+        policy.declare_qos_ext.get()
     }
 }
 
@@ -8952,7 +8729,7 @@ const fn count_set(flags: &[bool]) -> usize {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 36 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 37 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -9043,10 +8820,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<ExtBodyRules>(),
     #[cfg(feature = "carries-outbound-key-canon")]
     PolicyEntry::of::<OutboundKeyCanon>(),
-    #[cfg(feature = "carries-tls-material-at-link")]
-    PolicyEntry::of::<TlsMaterialAtLink>(),
-    #[cfg(feature = "carries-tls-empty-roots-refused")]
-    PolicyEntry::of::<TlsEmptyRootsRefused>(),
+    PolicyEntry::of::<DeclareQosExt>(),
 ];
 
 /// The profile `standard`: Every policy at upstream's behaviour, stated explicitly, so a
@@ -9142,15 +8916,12 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("ext-body-rules", "off"),
         #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "off"),
-        #[cfg(feature = "carries-tls-material-at-link")]
-        Statement::new("tls-material-at-link", "off"),
-        #[cfg(feature = "carries-tls-empty-roots-refused")]
-        Statement::new("tls-empty-roots-refused", "off"),
+        Statement::new("declare-qos-ext", "stamped"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 36 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 37 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -9248,15 +9019,12 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("ext-body-rules", "off"),
         #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "off"),
-        #[cfg(feature = "carries-tls-material-at-link")]
-        Statement::new("tls-material-at-link", "off"),
-        #[cfg(feature = "carries-tls-empty-roots-refused")]
-        Statement::new("tls-empty-roots-refused", "off"),
+        Statement::new("declare-qos-ext", "stamped"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 36 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 37 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -9350,15 +9118,12 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("ext-body-rules", "on"),
         #[cfg(feature = "carries-outbound-key-canon")]
         Statement::new("outbound-key-canon", "on"),
-        #[cfg(feature = "carries-tls-material-at-link")]
-        Statement::new("tls-material-at-link", "off"),
-        #[cfg(feature = "carries-tls-empty-roots-refused")]
-        Statement::new("tls-empty-roots-refused", "off"),
+        Statement::new("declare-qos-ext", "stamped"),
     ]),
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 36 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 37 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];

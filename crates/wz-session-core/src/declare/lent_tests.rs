@@ -100,10 +100,12 @@ fn a_lent_subscriber_declaration_reaches_the_remote_subscribers_as_the_owned_one
     }
     let table: HashMap<u64, String> = HashMap::new();
     for declare in [
-        build_declare_subscriber(1, 0, Some("a/b")).expect("build"),
-        build_declare_subscriber(2, 0, Some("c/d")).expect("build"),
-        build_undeclare_subscriber(1),
-        build_declare_final(),
+        build_declare_subscriber(crate::policy::DeclareQosExt::Stamped, 1, 0, Some("a/b"))
+            .expect("build"),
+        build_declare_subscriber(crate::policy::DeclareQosExt::Stamped, 2, 0, Some("c/d"))
+            .expect("build"),
+        build_undeclare_subscriber(crate::policy::DeclareQosExt::Stamped, 1),
+        build_declare_final(crate::policy::DeclareQosExt::Stamped),
     ] {
         both_declare(
             &declare,
@@ -138,7 +140,10 @@ fn a_lent_initial_final_ends_the_peers_first_declarations_as_the_owned_one_does(
     let mut owned = RemoteSubscriberRegistry::new();
     let mut lent = RemoteSubscriberRegistry::new();
     let table: HashMap<u64, String> = HashMap::new();
-    for declare in [build_declare_final_reply(7), build_declare_final()] {
+    for declare in [
+        build_declare_final_reply(crate::policy::DeclareQosExt::Stamped, 7),
+        build_declare_final(crate::policy::DeclareQosExt::Stamped),
+    ] {
         both_declare(
             &declare,
             |messages| owned.dispatch_messages(messages, &table),
@@ -154,7 +159,10 @@ fn a_lent_initial_final_ends_the_peers_first_declarations_as_the_owned_one_does(
         "another interest's final and an unsolicited one end nothing"
     );
     both_declare(
-        &build_declare_final_reply(crate::extbound::INITIAL_INTEREST_ID),
+        &build_declare_final_reply(
+            crate::policy::DeclareQosExt::Stamped,
+            crate::extbound::INITIAL_INTEREST_ID,
+        ),
         |messages| owned.dispatch_messages(messages, &table),
         |record| lent.dispatch_record(record, &table),
     );
@@ -196,9 +204,21 @@ fn a_lent_queryable_declaration_carries_its_completeness_as_the_owned_one_does()
         distance: 0,
     };
     for declare in [
-        build_declare_queryable_with_id_info(1, "q/complete", info(true)).expect("build"),
-        build_declare_queryable_with_id_info(2, "q/partial", info(false)).expect("build"),
-        build_undeclare_queryable(2),
+        build_declare_queryable_with_id_info(
+            crate::policy::DeclareQosExt::Stamped,
+            1,
+            "q/complete",
+            info(true),
+        )
+        .expect("build"),
+        build_declare_queryable_with_id_info(
+            crate::policy::DeclareQosExt::Stamped,
+            2,
+            "q/partial",
+            info(false),
+        )
+        .expect("build"),
+        build_undeclare_queryable(crate::policy::DeclareQosExt::Stamped, 2),
     ] {
         both_declare(
             &declare,
@@ -259,8 +279,9 @@ fn a_lent_token_declaration_is_announced_as_the_owned_one_is() {
     }
     let table: HashMap<u64, String> = HashMap::new();
     for declare in [
-        build_declare_token(3, 0, Some("live/a")).expect("build"),
-        build_undeclare_token(3),
+        build_declare_token(crate::policy::DeclareQosExt::Stamped, 3, 0, Some("live/a"))
+            .expect("build"),
+        build_undeclare_token(crate::policy::DeclareQosExt::Stamped, 3),
     ] {
         both_declare(
             &declare,
@@ -303,12 +324,14 @@ fn a_lent_token_reaches_a_liveliness_subscriber_and_a_current_replays_final_comp
     }
     let table: HashMap<u64, String> = HashMap::new();
     for declare in [
-        build_declare_token(3, 0, Some("live/a")).expect("build"),
+        build_declare_token(crate::policy::DeclareQosExt::Stamped, 3, 0, Some("live/a"))
+            .expect("build"),
         // A token this subscriber's pattern does not cover.
-        build_declare_token(4, 0, Some("other/b")).expect("build"),
-        build_undeclare_token(3),
+        build_declare_token(crate::policy::DeclareQosExt::Stamped, 4, 0, Some("other/b"))
+            .expect("build"),
+        build_undeclare_token(crate::policy::DeclareQosExt::Stamped, 3),
         // The terminator of the subscriber's own CURRENT replay (interest 4).
-        build_declare_final_reply(4),
+        build_declare_final_reply(crate::policy::DeclareQosExt::Stamped, 4),
     ] {
         both_declare(
             &declare,
@@ -360,9 +383,16 @@ fn a_lent_reply_to_a_liveliness_get_is_delivered_and_its_final_ends_the_get_as_t
     let table: HashMap<u64, String> = HashMap::new();
     for declare in [
         // An unsolicited token is not a get reply, on either form.
-        build_declare_token(1, 0, Some("not/a/reply")).expect("build"),
-        build_declare_token_reply(9, "live/x").expect("build"),
-        build_declare_final_reply(9),
+        build_declare_token(
+            crate::policy::DeclareQosExt::Stamped,
+            1,
+            0,
+            Some("not/a/reply"),
+        )
+        .expect("build"),
+        build_declare_token_reply(crate::policy::DeclareQosExt::Stamped, 9, "live/x")
+            .expect("build"),
+        build_declare_final_reply(crate::policy::DeclareQosExt::Stamped, 9),
     ] {
         both_declare(
             &declare,
@@ -531,7 +561,7 @@ fn a_lent_alias_and_a_lent_subscriber_interest_are_kept_as_the_owned_ones_are() 
     }
     // The alias a peer minted: the same id must name the same keyexpr afterwards.
     both_declare(
-        &build_declare_kexpr(5, "i/area").expect("build"),
+        &build_declare_kexpr(crate::policy::DeclareQosExt::Stamped, 5, "i/area").expect("build"),
         |messages| {
             for message in messages {
                 owned.dispatch(message, crate::reliability::Reliability::Reliable);

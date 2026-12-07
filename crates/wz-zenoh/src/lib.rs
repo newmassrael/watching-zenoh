@@ -465,6 +465,17 @@ pub mod internal {
     /// The node's clock as a session lends it ([`Session::hlc`](crate::Session::hlc)).
     pub use crate::api::session::NodeHlc;
 
+    /// What the ecosystem crate `zenoh-ext` hosts its advanced entities through: the engine a
+    /// session runs on and its node clock, held as the hosts of the C ABIs hold them, and the
+    /// readings between this crate's types and the engine's that a hosted put needs.
+    #[cfg(feature = "advanced-host")]
+    pub mod advanced_host {
+        pub use crate::api::session::advanced_host::{
+            encoding_hint, engine_congestion, engine_locality, engine_priority, entity_global_id,
+            hosted_subscriber, stamps_of, timestamp_hint, EngineHold, SampleReader, SessionHost,
+        };
+    }
+
     /// The node several sessions share, and the session that is made on it
     /// ([`session::init`](crate::session::init)), and the roles of the family's runtime pool.
     pub mod runtime {

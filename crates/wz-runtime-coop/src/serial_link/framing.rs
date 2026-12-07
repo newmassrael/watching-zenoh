@@ -158,6 +158,17 @@ impl SerialFraming {
         }
     }
 
+    /// The NICs a link over the line states it sits on, as upstream's serial link names them
+    /// (`io/zenoh-links/zenoh-link-serial/src/unicast.rs`
+    /// @ `match z_serial::get_available_port_names()`): its device's name, none for pins.
+    #[cfg(feature = "link-interfaces")]
+    pub(crate) fn interfaces(&self) -> alloc::vec::Vec<alloc::string::String> {
+        wz_session_core::link::LinkSubject::serial_device_names(match &self.at.line {
+            SerialLine::Device(path) => Some(path.as_str()),
+            SerialLine::Pins { .. } => None,
+        })
+    }
+
     #[cfg(feature = "alloc")]
     pub(crate) fn subject() -> &'static wz_session_core::link::LinkSubject {
         use wz_session_core::link::LinkSubject;
