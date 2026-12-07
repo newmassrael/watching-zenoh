@@ -567,8 +567,9 @@ fn a_listening_session_is_lent_slots_for_its_ports_datagrams() {
     assert_eq!(slots.count, caps::UDP_PORT_SLOTS);
     assert_eq!(slots.entry_bytes, batch, "a slot is a batch long");
     assert_eq!(
-        row(&listening, "link port datagram flags").count,
-        slots.count
+        row(&listening, "link port datagram record").count,
+        1,
+        "one record for the table of slots"
     );
     let mut session =
         SessionArena::reserve(&listening, &AllocatorMemory).expect("the host has the memory");
@@ -674,7 +675,7 @@ fn a_session_that_listens_on_tcp_alone_is_lent_no_port_slot() {
     )
     .expect("lays an arena out");
     for part in [
-        "link port datagram flags",
+        "link port datagram record",
         "link port datagram slots",
         "udp port peers",
         "udp port queue",
@@ -807,7 +808,7 @@ fn a_list_of_endpoints_counts_its_udp_ones() {
 /// their datagrams into, and the ports' books of their peers and of the datagrams waiting.
 #[cfg(feature = "listen")]
 const PORT_PARTS: [&str; 4] = [
-    "link port datagram flags",
+    "link port datagram record",
     "link port datagram slots",
     "udp port peers",
     "udp port queue",
@@ -834,7 +835,10 @@ fn a_session_that_joins_groups_is_lent_a_receive_buffer_for_each() {
     let buffers = row(&plan, "link group receive buffers");
     assert_eq!(buffers.count, asked);
     assert_eq!(buffers.entry_bytes, bytes, "the largest group's batch");
-    assert_eq!(row(&plan, "link group receive flags").count, asked);
+    assert_eq!(
+        row(&plan, "link group receive record").count,
+        usize::from(asked != 0)
+    );
     let mut session =
         SessionArena::reserve(&plan, &AllocatorMemory).expect("the host has the memory");
     let mut lend = session.lender();
@@ -913,11 +917,10 @@ fn a_group_session_lays_one_group_and_no_link_rows() {
         assert_eq!(row(&opened, "group rows").count, 1);
         assert_eq!(row(&opened, "link group receive buffers").count, 1);
     }
-    const LINK_PARTS: [&str; 5] = [
-        "link receive flags",
+    const LINK_PARTS: [&str; 4] = [
         "link receive buffers",
         "link receive heads",
-        "link transmit flags",
+        "link transmit record",
         "link transmit slots",
     ];
     assert!(
@@ -1384,7 +1387,10 @@ fn a_listening_session_reserves_places_for_the_publishes_it_keeps() {
         HeldPublishDrop::EveryFace => 0,
     };
     assert_eq!(places.count, expected);
-    assert_eq!(row(&plan, "handed leg flags").count, expected);
+    assert_eq!(
+        row(&plan, "handed leg record").count,
+        usize::from(expected != 0)
+    );
 }
 
 /// Where the tables take their memory on use, a listening session lays out no row of the publishes
@@ -1403,7 +1409,7 @@ fn an_on_use_session_counts_the_publishes_it_keeps_and_lays_out_none() {
         ..client_config()
     };
     let plan = ArenaPlan::of(&config, &SessionLimits::defaults()).expect("lays an arena out");
-    for part in ["handed leg places", "handed leg flags", "handed legs"] {
+    for part in ["handed leg places", "handed leg record", "handed legs"] {
         assert!(
             plan.rows().all(|row| row.part() != part),
             "an on-use plan lays out no row of {part}"
@@ -1455,7 +1461,7 @@ fn a_session_that_sends_each_face_its_own_leg_reserves_no_handed_places() {
         link_receive_buffers(&plan) > 0,
         "CONTROL: the links hold buffers"
     );
-    for part in ["handed leg places", "handed leg flags", "handed legs"] {
+    for part in ["handed leg places", "handed leg record", "handed legs"] {
         assert!(
             plan.rows().all(|row| row.part() != part),
             "no row of {part}"
@@ -1512,7 +1518,7 @@ fn the_session_is_lent_one_table_of_reassembly_buffers_of_the_snapshots_count_an
         "the count the session states"
     );
     assert_eq!(row(&plan, "reassembly buffers").count, stated);
-    assert_eq!(row(&plan, "reassembly flags").count, stated);
+    assert_eq!(row(&plan, "reassembly record").count, 1);
     assert_eq!(
         crate::arena::link_buffers(1, config.batch_size, &one).map(|buffers| buffers.chains),
         Ok(stated),
@@ -1582,7 +1588,7 @@ fn the_arenas_reassembly_bytes_are_the_pool_times_a_buffer_whatever_the_faces() 
             caps::REASSEMBLY_CHAINS.checked_mul(caps::PICO_FRAG_MAX_BYTES),
             "{max_faces} faces"
         );
-        (buffers.span(), row(&plan, "reassembly flags").span())
+        (buffers.span(), row(&plan, "reassembly record").span())
     };
     let alone = spans(0);
     let most = if crate::arena::TAKES_FACES {
@@ -1605,7 +1611,7 @@ fn an_arena_of_growing_chains_lays_out_no_reassembly_buffer() {
         ArenaPlan::of(&client_config(), &SessionLimits::defaults()).expect("lays an arena out");
     assert!(
         plan.rows()
-            .all(|row| row.part() != "reassembly buffers" && row.part() != "reassembly flags"),
+            .all(|row| row.part() != "reassembly buffers" && row.part() != "reassembly record"),
         "no reassembly table in the arena"
     );
     assert_eq!(
@@ -2415,16 +2421,12 @@ const POOL_PARTS: [&str; 3] = [
 
 /// The parts of an arena held once for each link: its transmit ring.
 #[cfg(feature = "listen")]
-const LINK_PARTS: [&str; 2] = ["link transmit flags", "link transmit slots"];
+const LINK_PARTS: [&str; 1] = ["link transmit slots"];
 
 /// The parts of the pool of receive buffers the links share (`RX_POOL_BUFFERS`, at most one for
 /// each link).
 #[cfg(feature = "listen")]
-const RX_PARTS: [&str; 3] = [
-    "link receive flags",
-    "link receive buffers",
-    "link receive heads",
-];
+const RX_PARTS: [&str; 2] = ["link receive buffers", "link receive heads"];
 
 /// The pico preset holds a session's faces to zenoh-pico's own bounds: ten peers on a listener
 /// (`Z_LISTEN_MAX_CONNECTION_NB`) and one handshake at a time, and a client its one transport. A

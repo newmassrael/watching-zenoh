@@ -1919,27 +1919,25 @@ mod tests {
             while moved.passes.load(Ordering::SeqCst) <= before + 2 && Instant::now() < stalled {
                 std::thread::sleep(Duration::from_millis(1));
             }
+            // The faces' owners are read under the mark, while the turn holds its face's read
+            // slot: once it lets the slot go, a turn the clock has seen for its bound is stuck,
+            // and its face is free to take (`OwnerPool::take_stuck`).
+            let owned = (turning.owners.owner_of(0), moved.owners.owner_of(0));
             let held = guard.is_some();
             drop(guard);
-            *into.lock().unwrap() = Some((foreign, held, nested, marked, pool.blocked(owner)));
+            *into.lock().unwrap() =
+                Some((foreign, held, nested, marked, pool.blocked(owner), owned));
             turning.in_turn.store(NONE, Ordering::SeqCst);
         }));
         until("the blocking turn ended", || seen.lock().unwrap().is_some());
-        let (foreign, held, nested, marked, after) = seen.lock().unwrap().unwrap();
+        let (foreign, held, nested, marked, after, (stayed, moved_to)) =
+            seen.lock().unwrap().unwrap();
         assert!(!foreign, "no mark from a turn of another session");
         assert!(held && marked, "the owner in the turn is marked");
         assert!(!nested, "a mark the turn holds is not taken again");
         assert!(!after, "the mark is let go of with its guard");
-        assert_ne!(
-            other.owners.owner_of(0),
-            Some(owner),
-            "the other face moved"
-        );
-        assert_eq!(
-            blocking.owners.owner_of(0),
-            Some(owner),
-            "the face in the turn stays"
-        );
+        assert_ne!(moved_to, Some(owner), "the other face moved");
+        assert_eq!(stayed, Some(owner), "the face in the turn stays");
         assert!(other.threads().len() > 1, "turned on another thread");
         stop_all(pool, &[&blocking, &other]);
     }
