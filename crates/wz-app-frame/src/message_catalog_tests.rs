@@ -20,8 +20,8 @@ use crate::e2e_receiver::{Keying, Receiver, Status, Verdict};
 use crate::e2e_stream_sender::{SenderOptions, StreamSender};
 use crate::message_catalog::{Catalog, HandleError, RefusalKind, StreamRow, SHAPES};
 use crate::message_catalog_table::{
-    KeyFieldRow, KeyValue as KeyValueRow, Limits, MessageRow, NodeRow, ProtectionRow,
-    SupervisionRow, Table,
+    DocumentRow, KeyFieldRow, KeyValue as KeyValueRow, Limits, MessageRow, NodeRow, ProtectionRow,
+    SenderRow, SupervisionRow, Table,
 };
 use crate::segment_profile::SegmentProfile;
 
@@ -721,4 +721,227 @@ fn every_refused_catalog_of_the_corpus_is_refused_by_its_name_at_its_place() {
             kind.word()
         );
     }
+}
+
+/// The words each refused catalog of the corpus is refused in, case by case: the refusal's name,
+/// its place and its reason. Turned red by a word or a number of a reason changed.
+#[test]
+fn every_refused_catalog_of_the_corpus_is_refused_in_these_words() {
+    let corpus = json5::parse(CORPUS).expect("the corpus is JSON5");
+    let base = limits_of(corpus.get("limits"), LIMITS);
+    let Some(Json5Value::Array(cases)) = corpus.get("cases") else {
+        panic!("the corpus lists cases");
+    };
+    let said: Vec<String> = cases
+        .iter()
+        .map(|case| {
+            let limits = limits_of(case.get("limits"), base);
+            let text = match case.get("text") {
+                Some(text) => text_of(text),
+                None => member(case, "catalog").to_json5_text(),
+            };
+            match Catalog::parse(&text, limits) {
+                Ok(_) => String::from("accepted"),
+                Err(refusal) => format!("{refusal}"),
+            }
+        })
+        .collect();
+    assert_eq!(said, CORPUS_WORDS);
+}
+
+/// What `every_refused_catalog_of_the_corpus_is_refused_in_these_words` holds each case to, in
+/// the corpus's order.
+const CORPUS_WORDS: &[&str] = &[
+    "syntax: not JSON5 at byte 9: expected ] closing an array",
+    "syntax: not JSON5 at byte 17: expected a shallower value",
+    "unknown_field at /messages/0/colour: unknown member `colour` (allowed here: key_expr, id, publishers, subscribers, period_ms, protection, senders, instance_key, replay_depth, supervision, segment_profile)",
+    "unknown_field at /nodes/0/role: unknown member `role` (allowed here: name, address)",
+    "duplicate_field at /messages/0/id: the member `id` is stated twice",
+    "missing_field at /messages/0: the member `subscribers` is required",
+    "missing_field: the member `messages` is required",
+    "wrong_type at /messages/0/id: `one` is not decimal digits, nor `0x` and hex digits",
+    "wrong_type at /messages/0/id: `-1` is not a plain unsigned decimal number: write hexadecimal as a string such as \"0x1f\"",
+    "wrong_type at /messages/0/publishers: expected an array, found a string",
+    "wrong_type at /e2e_profiles/p: expected an object, found a number",
+    "value_out_of_range at /messages/0/id: 4294967296 is above 4294967295",
+    "value_out_of_range at /nodes/0/address: `0x10000000000000000` does not fit in 64 bits",
+    "value_out_of_range at /messages/0/supervision/factor: 0 is below 1",
+    "invalid_name at /nodes/1/name: `b b` is not a name: letters, digits, `_`, `-` and `.`, 1 to 64 bytes",
+    "invalid_name at /e2e_profiles/bad name: `bad name` is not a name: letters, digits, `_`, `-` and `.`, 1 to 64 bytes",
+    "empty at /nodes: a catalog has at least one node",
+    "empty at /messages/0/publishers: the list names no node",
+    "empty at /messages/0/instance_key/0/field: the field is not named",
+    "duplicate_node at /nodes/1/name: a node is already named `a`",
+    "duplicate_node at /messages/0/subscribers/1: `b` is named twice",
+    "unknown_node at /messages/0/subscribers/0: no node is named `c`",
+    "key_expr at /messages/0/key_expr: `k/*` is a pattern: a message is put on a literal key",
+    "key_expr at /messages/0/key_expr: `k//one` is not a key expression: chunk 1, byte 2: empty chunk: `//`, a leading `/` and a trailing `/` are not allowed",
+    "duplicate_key_expr at /messages/1/key_expr: another message is put on `k/one`",
+    "duplicate_id at /messages/1/id: another message has the id 1",
+    "period_zero at /messages/0/period_ms: 0 is below 1",
+    "deadline_out_of_range at /messages/0/supervision/factor: the deadline 4294967294 ms is above 2147483646 ms",
+    "supervision_without_period at /messages/0/supervision: only a periodic message has a reception deadline",
+    "replay_depth_out_of_range at /messages/0/replay_depth: 6 is above 5",
+    "replay_depth_out_of_range at /messages/0/replay_depth: 0 is below 1",
+    "too_many_messages at /messages: 2 messages, and the MESSAGE_CATALOG_ENTRIES it is read under is 1",
+    "unknown_e2e_profile at /messages/0/protection/profile: no e2e profile is named `nope`",
+    "unknown_segment_profile at /messages/0/segment_profile: no segment profile is named `nope`",
+    "senders_without_protection at /messages/0/senders: a receiver tells senders apart by the protection header",
+    "sender_not_publisher at /messages/0/senders/0/node: `b` does not publish the message",
+    "duplicate_sender at /messages/0/senders/1: `b` or the identity 1 is stated twice",
+    "too_many_senders at /messages/0/senders: 3 senders, and the build's E2E_SENDER_SLOTS is 2",
+    "instance_key_with_senders at /messages/0/instance_key: a message keeps its streams by sender or by instance, not both",
+    "duplicate_instance_key at /messages/0/instance_key/0/values/1: the value is listed twice",
+    "duplicate_instance_key at /messages/0/instance_key/1/field: the field `zone` is named twice",
+    "too_many_key_fields at /messages/0/instance_key: 3 fields, and the build's INSTANCE_KEY_FIELDS is 2",
+    "too_many_instances at /messages/0/instance_key: the lists of values make more instances than the build's INSTANCES_PER_MESSAGE, 6",
+    "too_many_instances at /messages/0/instance_key: the lists of values make more instances than the build's INSTANCES_PER_MESSAGE, 2",
+    "e2e_profile_invalid at /e2e_profiles/p: the key `fields` is required",
+    "segment_profile_invalid at /segment_profiles/s: the key `segments` is required",
+    "values_invalid at /messages/0/protection/values: for `a`: no value for the field `cell`",
+    "senders_unsupported_by_profile at /messages/0/senders: the profile's message cell names no sender part, or the part cannot hold every identity",
+];
+
+/// The words a table that names a row it has not, or holds a text that is not JSON, is refused
+/// in, at their place. Turned red by a word or a number of one changed.
+#[test]
+fn a_table_is_refused_in_these_words() {
+    const NODES: &[NodeRow] = &[NodeRow {
+        name: "only",
+        address: None,
+    }];
+    const PLAIN: MessageRow = MessageRow {
+        key_expr: "demo/x",
+        id: 1,
+        publishers: &[0],
+        subscribers: &[],
+        period_ms: None,
+        protection: None,
+        senders: &[],
+        instance_key: &[],
+        replay_depth: None,
+        supervision: None,
+        segment_profile: None,
+    };
+    const PROFILES: &[DocumentRow] = &[DocumentRow {
+        name: "p",
+        text: "{}",
+    }];
+    const BROKEN: &[DocumentRow] = &[DocumentRow {
+        name: "p",
+        text: "{",
+    }];
+    const ONE: &[MessageRow] = &[PLAIN];
+    const NO_SUBSCRIBER: &[MessageRow] = &[MessageRow {
+        subscribers: &[3],
+        ..PLAIN
+    }];
+    const NO_PROFILE: &[MessageRow] = &[MessageRow {
+        protection: Some(ProtectionRow {
+            profile: 0,
+            values: "{}",
+        }),
+        ..PLAIN
+    }];
+    const BROKEN_VALUES: &[MessageRow] = &[MessageRow {
+        protection: Some(ProtectionRow {
+            profile: 0,
+            values: "{",
+        }),
+        ..PLAIN
+    }];
+    const NO_SENDER: &[MessageRow] = &[MessageRow {
+        senders: &[SenderRow { node: 5, id: 1 }],
+        ..PLAIN
+    }];
+    const NO_SEGMENTS: &[MessageRow] = &[MessageRow {
+        segment_profile: Some(2),
+        ..PLAIN
+    }];
+    let base = Table {
+        nodes: NODES,
+        e2e_profiles: &[],
+        segment_profiles: &[],
+        supervision_start_delay_ms: 0,
+        messages: ONE,
+    };
+    let tables = [
+        Table {
+            messages: NO_SUBSCRIBER,
+            ..base
+        },
+        Table {
+            messages: NO_PROFILE,
+            ..base
+        },
+        Table {
+            e2e_profiles: PROFILES,
+            messages: BROKEN_VALUES,
+            ..base
+        },
+        Table {
+            messages: NO_SENDER,
+            ..base
+        },
+        Table {
+            messages: NO_SEGMENTS,
+            ..base
+        },
+        Table {
+            e2e_profiles: BROKEN,
+            ..base
+        },
+    ];
+    let said: Vec<String> = tables
+        .iter()
+        .map(|table| match Catalog::from_table(table, LIMITS) {
+            Ok(_) => String::from("accepted"),
+            Err(refusal) => format!("{refusal}"),
+        })
+        .collect();
+    assert_eq!(said, TABLE_WORDS);
+}
+
+/// What `a_table_is_refused_in_these_words` holds each table to, in its order.
+const TABLE_WORDS: &[&str] = &[
+    "unknown_node at /messages/0/subscribers/0: the table has no node 3",
+    "unknown_e2e_profile at /messages/0/protection/profile: the table has no e2e profile 0",
+    "values_invalid at /messages/0/protection/values: not JSON at byte 1: expected } closing an object",
+    "unknown_node at /messages/0/senders/0/node: the table has no node 5",
+    "unknown_segment_profile at /messages/0/segment_profile: the table has no segment profile 2",
+    "e2e_profile_invalid at /e2e_profiles/p: not JSON at byte 1: expected } closing an object",
+];
+
+/// The words a handle the catalog cannot make is refused in. Turned red by a word of one changed.
+#[test]
+fn a_handle_is_refused_in_these_words() {
+    use crate::e2e_profile::DocError;
+
+    let said: Vec<String> = [
+        HandleError::NoSuchMessage,
+        HandleError::NoSuchNode,
+        HandleError::NotPublisher,
+        HandleError::NotSubscriber,
+        HandleError::Unprotected,
+        HandleError::NotSupervised,
+        HandleError::Document(DocError::Invalid {
+            path: String::from("/cell"),
+            reason: String::from("why"),
+        }),
+    ]
+    .iter()
+    .map(|error| format!("{error}"))
+    .collect();
+    assert_eq!(
+        said,
+        [
+            "the catalog has no such message",
+            "the catalog has no such node",
+            "the node does not publish the message",
+            "the node does not subscribe to the message",
+            "the message is not protected",
+            "the message's reception is not supervised",
+            "/cell: why",
+        ]
+    );
 }
