@@ -119,16 +119,22 @@ fn hear(engine: &Engine) -> Heard {
     heard
 }
 
-/// Put `payload` on `key` from `engine`, for its peers alone.
+/// Put `payload` on `key` from `engine`, for its peers alone, once it is sent: a put the session's
+/// queue profile drops at once because another sender held the group's conduit (the member's read
+/// task answering the group) is put again, as zenoh-pico's caller puts again after its put failed.
 fn put(engine: &Engine, key: &str, payload: &[u8]) {
-    engine
-        .publish_on_wire_all(
+    eventually("the put to be sent", || {
+        match engine.publish_on_wire_all(
             key,
             &WireKey::literal(),
             payload,
             &PublishOptions::put().with_locality(Locality::Remote),
-        )
-        .expect("a put the group carries");
+        ) {
+            Ok(_) => true,
+            Err(wz_capi_port::FanoutError::HeldConduit) => false,
+            Err(other) => panic!("a put the group carries: {other:?}"),
+        }
+    });
 }
 
 /// Whether `heard` holds a sample on `key`.
