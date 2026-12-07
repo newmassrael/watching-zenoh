@@ -71,6 +71,23 @@ impl<S: ReadableAmong, C: ClockSource> ScoutIo for HostIo<'_, S, C> {
     }
 }
 
+/// The host a survey runs its windows over and rests on between them: a window's sockets and
+/// clock ([`ScoutIo`]), and a rest that lets the host's clock pass with nothing read, which a
+/// survey takes between one window's end and the next one's Scout.
+#[cfg(feature = "scout-survey")]
+trait SurveyIo: ScoutIo {
+    /// Let `ms` milliseconds of the host's clock pass, reading nothing.
+    fn rest(&mut self, ms: u32);
+}
+
+#[cfg(feature = "scout-survey")]
+impl<S: ReadableAmong, C: ClockSource> SurveyIo for HostIo<'_, S, C> {
+    // The survey runs on a thread of the host's, which is what rests.
+    fn rest(&mut self, ms: u32) {
+        std::thread::sleep(core::time::Duration::from_millis(u64::from(ms)));
+    }
+}
+
 /// Scout `group:port` for `budget_ms` over the host's sockets `S`, recording the peers that
 /// answered in `table`, and lend each to `on_hello` as the table holds it, in the order upstream
 /// delivers them (after the window, last responder first), as both C ABIs' `z_scout` does. The
@@ -364,10 +381,10 @@ fn takes_options<S: MulticastSocket>(socket: &S, sockets: &AskSockets<'_>) -> bo
     hops && looped
 }
 
-/// [`survey`] over `io`, its sockets and its clock.
+/// [`survey`] over `io`, its sockets, its clock and its rest.
 #[cfg(feature = "scout-survey")]
 fn survey_over(
-    io: &mut dyn ScoutIo,
+    io: &mut dyn SurveyIo,
     ask: ScoutAsk,
     buffer: &mut [u8],
     on_hello: impl FnMut(&ScoutedHello) -> bool,
@@ -379,7 +396,7 @@ fn survey_over(
 /// cannot be stopped is built with no look at it at all.
 #[cfg(feature = "scout-survey")]
 fn survey_over_until<const STOPS: bool, F: Fn() -> bool>(
-    io: &mut dyn ScoutIo,
+    io: &mut dyn SurveyIo,
     ask: ScoutAsk,
     buffer: &mut [u8],
     mut on_hello: impl FnMut(&ScoutedHello) -> bool,
@@ -418,15 +435,15 @@ fn survey_over_until<const STOPS: bool, F: Fn() -> bool>(
         }
         // A window ends early only when its Scout could not be sent or its sockets are gone; the
         // next Scout still waits for the end of its period, as zenoh's does after a failed send.
-        sleep_until::<STOPS>(&*io, now_ms.saturating_add(window_ms), &stop);
+        rest_until::<STOPS>(&mut *io, now_ms.saturating_add(window_ms), &stop);
         period_ms = period_ms.saturating_mul(2).min(SCOUT_MAX_PERIOD_MS);
     }
 }
 
-/// Sleep the calling thread until `io`'s clock reads `until_ms`, or, where it `STOPS`, until
-/// `stop` answers true, looked at every [`STOP_LOOK_MS`].
+/// Rest on `io` until its clock reads `until_ms`, or, where it `STOPS`, until `stop` answers
+/// true, looked at every [`STOP_LOOK_MS`].
 #[cfg(feature = "scout-survey")]
-fn sleep_until<const STOPS: bool>(io: &dyn ScoutIo, until_ms: u64, stop: &impl Fn() -> bool) {
+fn rest_until<const STOPS: bool>(io: &mut dyn SurveyIo, until_ms: u64, stop: &impl Fn() -> bool) {
     loop {
         let now_ms = io.now_us() / 1000;
         if now_ms >= until_ms || (STOPS && stop()) {
@@ -436,7 +453,7 @@ fn sleep_until<const STOPS: bool>(io: &dyn ScoutIo, until_ms: u64, stop: &impl F
         if STOPS {
             ms = ms.min(u64::from(STOP_LOOK_MS));
         }
-        std::thread::sleep(core::time::Duration::from_millis(ms));
+        io.rest(u32::try_from(ms).unwrap_or(u32::MAX));
     }
 }
 
@@ -444,7 +461,7 @@ fn sleep_until<const STOPS: bool>(io: &dyn ScoutIo, until_ms: u64, stop: &impl F
 /// the window ends after the round of reads it declined in.
 #[cfg(feature = "scout-survey")]
 struct UntilDeclined<'i, const STOPS: bool, F> {
-    io: &'i mut dyn ScoutIo,
+    io: &'i mut dyn SurveyIo,
     declined: &'i Cell<bool>,
     /// Whether the survey is to stop, for one that `STOPS` ([`survey_until`]): the window is
     /// gone once it answers true, and waits no longer than [`STOP_LOOK_MS`] at a time to see it.
@@ -526,3 +543,7 @@ pub mod autoconnect;
 // The tests run responders on threads of `std`.
 #[cfg(all(test, feature = "std", unix))]
 mod tests;
+
+// A survey over a host the test scripts, on the script's clock, with no socket and no thread.
+#[cfg(all(test, feature = "scout-survey"))]
+mod survey_tests;
