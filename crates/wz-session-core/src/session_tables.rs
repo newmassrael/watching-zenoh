@@ -2232,6 +2232,21 @@ pub enum GetEnd {
     TimedOut,
 }
 
+impl GetEnd {
+    /// Whether a get ended so hands what it held before its end, by `at_deadline`, the session's
+    /// `held-replies-at-deadline` policy: a get its deadline ended under `discard` hands none, and
+    /// its rows go back with its retirement ([`SessionTables::cancel_get`]).
+    pub const fn hands_held(self, at_deadline: crate::policy::HeldRepliesAtDeadline) -> bool {
+        !matches!(
+            (self, at_deadline),
+            (
+                GetEnd::TimedOut,
+                crate::policy::HeldRepliesAtDeadline::Discard
+            )
+        )
+    }
+}
+
 impl<Key: KeyBacking, Cb, L: crate::get_legs::LegColumn> PendingGetRow<Key, Cb, L> {
     /// Whether it is a query's, answered by Responses; a liveliness snapshot's is answered by
     /// tokens.

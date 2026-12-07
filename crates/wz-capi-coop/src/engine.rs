@@ -15321,13 +15321,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             let Some(mut core) = self.unreleased() else {
                 break;
             };
+            let at_deadline = core.0.engine.policy.held_replies_at_deadline();
             let tables = tables_mut(&mut core.0.session.app);
             let found = current.or_else(|| tables.next_ended_get(&mut cursor));
             let Some((handle, end)) = found else {
                 break;
             };
             current = found;
-            if tables.take_held_into(handle, &mut room) {
+            // What a get held goes with its retirement unread when the session's policy says so.
+            if end.hands_held(at_deadline) && tables.take_held_into(handle, &mut room) {
                 // Owed from its begin to its end: a canceller that finds the get retired after
                 // waits for the call (`Self::join_owed`).
                 let call = tables

@@ -19,7 +19,7 @@
 //! where the policy is bound. A field of [`SessionPolicy`] holds no byte for a policy whose domain
 //! is one value.
 
-use super::{policy_bool, policy_choice, policy_defaults_only};
+use super::{build_policy_defaults_only, policy_bool, policy_choice, policy_defaults_only};
 
 use crate::policy_binding::{
     default_is_allowed, Binding, Bound, Domain, Mutability, OutsideDomain, PolicyEntry,
@@ -38,6 +38,10 @@ const DEFAULTS_ONLY: bool = match STATED_DOMAINS {
     Some(defaults_only) => defaults_only,
     None => false,
 };
+
+/// [`DEFAULTS_ONLY`] of a policy only the build decides, which nothing after the build
+/// selects: the build default alone, unless `WZ_POLICY_DOMAINS` states `full`.
+const BUILD_DEFAULTS_ONLY: bool = build_policy_defaults_only(option_env!("WZ_POLICY_DOMAINS"));
 
 const _: () = assert!(
     STATED_DOMAINS.is_some(),
@@ -1198,6 +1202,50 @@ impl Default for DeclareQosExt {
     }
 }
 
+/// `held-replies-at-deadline`: What a get that asked for the latest reply of each key hands
+/// its program when its deadline passes before its last final arrived. `deliver` hands the
+/// replies it held back, then the timeout, as zenoh does. `discard` lets go of them unread
+/// and hands the timeout alone, as zenoh-pico does, so a program hears a held reply only
+/// when every final came. A get ended by its last final hands what it held under either
+/// value, and a get of any other consolidation holds nothing back. The library is built
+/// with one value, which no session or document chooses.
+/// Upstream: Hands a get asked for the latest reply of each key the replies it held back
+/// when its deadline passes before its last final, then the timeout reply
+/// (`zenoh/src/api/session.rs` @
+/// `tracing::debug!("Timeout on query {}! Send error and close.", qid);`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeldRepliesAtDeadline {
+    /// `deliver`.
+    Deliver,
+    /// `discard`.
+    Discard,
+}
+
+impl HeldRepliesAtDeadline {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Deliver => "deliver",
+            Self::Discard => "discard",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["deliver", "discard"];
+    const ALL: [Self; 2] = [Self::Deliver, Self::Discard];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_HELD_REPLIES_AT_DEADLINE");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Deliver)
+    }
+}
+
+impl Default for HeldRepliesAtDeadline {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// An upstream implementation an ABI stands in for: the sessions that ABI opens start from
 /// that implementation's own behaviour ([`SessionPolicy::of_original`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1251,6 +1299,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("tls-material-at-link", Original::Zenoh, "on"),
     ("tls-empty-roots-refused", Original::ZenohPico, "on"),
     ("declare-qos-ext", Original::ZenohPico, "implied"),
+    ("held-replies-at-deadline", Original::ZenohPico, "discard"),
 ];
 
 /// The value `original`'s own build gives the policy named `policy` where it is not the
@@ -1567,6 +1616,11 @@ pub struct SessionPolicy {
     /// it is not the default (`commons/zenoh-codec/src/network/declare.rs` @
     /// `if ext_qos != &declare::ext::QoSType::DEFAULT {`).
     declare_qos_ext: DeclareQosExtBound,
+    /// `held-replies-at-deadline`. Upstream: Hands a get asked for the latest reply of each
+    /// key the replies it held back when its deadline passes before its last final, then
+    /// the timeout reply (`zenoh/src/api/session.rs` @
+    /// `tracing::debug!("Timeout on query {}! Send error and close.", qid);`).
+    held_replies_at_deadline: HeldRepliesAtDeadlineBound,
 }
 
 impl SessionPolicy {
@@ -1642,6 +1696,7 @@ impl SessionPolicy {
             tls_material_at_link: Bound::build_default(),
             tls_empty_roots_refused: Bound::build_default(),
             declare_qos_ext: Bound::build_default(),
+            held_replies_at_deadline: Bound::build_default(),
         }
     }
 
@@ -1674,6 +1729,7 @@ impl SessionPolicy {
             tls_material_at_link: Bound::inside(TlsMaterialAtLink::of_original(original)),
             tls_empty_roots_refused: Bound::inside(TlsEmptyRootsRefused::of_original(original)),
             declare_qos_ext: Bound::inside(DeclareQosExt::of_original(original)),
+            held_replies_at_deadline: Bound::inside(HeldRepliesAtDeadline::of_original(original)),
             ..Self::from_build()
         }
     }
@@ -2624,6 +2680,20 @@ impl SessionPolicy {
         value: DeclareQosExt,
     ) -> Result<(), OutsideDomain<DeclareQosExt>> {
         self.declare_qos_ext = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `held-replies-at-deadline` as this snapshot holds it.
+    pub const fn held_replies_at_deadline(&self) -> HeldRepliesAtDeadline {
+        self.held_replies_at_deadline.get()
+    }
+
+    /// Selects `held-replies-at-deadline`, when the build's domain holds `value`.
+    pub fn select_held_replies_at_deadline(
+        &mut self,
+        value: HeldRepliesAtDeadline,
+    ) -> Result<(), OutsideDomain<HeldRepliesAtDeadline>> {
+        self.held_replies_at_deadline = Bound::select(value)?;
         Ok(())
     }
 }
@@ -9739,6 +9809,93 @@ impl PolicyField for DeclareQosExt {
     }
 }
 
+/// How `held-replies-at-deadline` is held: in no byte when its domain is one value.
+type HeldRepliesAtDeadlineBound = Bound<HeldRepliesAtDeadline, { HeldRepliesAtDeadline::HELD }>;
+
+impl PolicyValue for HeldRepliesAtDeadline {
+    const POLICY: &'static str = "held-replies-at-deadline";
+    const ALL: &'static [Self] = &[Self::Deliver, Self::Discard];
+    const IDS: &'static [&'static str] = &["deliver", "discard"];
+    const NAMES: &'static str = "held-replies-at-deadline\0deliver\0discard";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DELIVER"),
+            option_env!("WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DISCARD"),
+        ],
+        Self::DEFAULT as usize,
+        BUILD_DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DISCARD"),
+        Self::Discard as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::Deliver,
+    };
+    const SCOPE: Scope = Scope::Runtime;
+    const BINDING: Binding = Binding::Build;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl HeldRepliesAtDeadline {
+    /// Whether the build's environment states `held-replies-at-deadline` (`WZ_POLICY_HELD_REPLIES_AT_DEADLINE`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_HELD_REPLIES_AT_DEADLINE").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohPico => Self::Discard,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohPico => option_env!("WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DISCARD"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    HeldRepliesAtDeadline::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<HeldRepliesAtDeadline>(HeldRepliesAtDeadline::DEFAULT as usize),
+    "the default of held-replies-at-deadline is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for HeldRepliesAtDeadline {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_held_replies_at_deadline(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.held_replies_at_deadline.get()
+    }
+}
+
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
 const CARRIED: [bool; 30] = [
@@ -9790,7 +9947,7 @@ const fn count_set(flags: &[bool]) -> usize {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 38 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 39 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -9893,6 +10050,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     #[cfg(feature = "carries-tls-empty-roots-refused")]
     PolicyEntry::of::<TlsEmptyRootsRefused>(),
     PolicyEntry::of::<DeclareQosExt>(),
+    PolicyEntry::of::<HeldRepliesAtDeadline>(),
 ];
 
 /// The profile `standard`: Every policy at upstream's behaviour, stated explicitly, so a
