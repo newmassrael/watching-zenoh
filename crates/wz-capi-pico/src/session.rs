@@ -1423,6 +1423,14 @@ pub(crate) fn read_open<'cfg>(
     let tls =
         crate::tls_config::resolve_session_tls(cfg, &open).map_err(OpenRefused::TlsMaterial)?;
     let policy = resolve_open(cfg, stated).map_err(OpenRefused::Resolution)?;
+    // Whether a dial refuses roots that hold no certificate is the session's policy, on in
+    // zenoh-pico's own reading.
+    #[cfg(any(
+        feature = "tls-mbedtls",
+        feature = "transport-link-tls",
+        feature = "transport-link-quic"
+    ))]
+    let tls = tls.refusing_empty_roots(policy.tls_empty_roots_refused());
     // A table that gives entities their sets, lent or stated by the document, asks for the
     // policy that lets an entity have one.
     #[cfg(feature = "entity-link-table")]
@@ -1641,6 +1649,15 @@ unsafe fn open_request(
     let entity_links = crate::link_table::LinkTable::of_config(cfg);
     #[cfg(feature = "key-set-closed")]
     let key_set = cfg.key_set;
+    // The table of the config's `zext/e2e`, made from the statement the document door judged,
+    // before anything is dialled or bound.
+    #[cfg(feature = "config-e2e")]
+    let e2e = match cfg.policies.document_e2e() {
+        Some(statement) => Some(alloc::sync::Arc::new(crate::config_e2e::SessionE2e::make(
+            statement,
+        )?)),
+        None => None,
+    };
     Ok(OpenRequest {
         config: placed,
         scouted,
@@ -1677,6 +1694,8 @@ unsafe fn open_request(
         groups,
         #[cfg(feature = "gossip")]
         gossip,
+        #[cfg(feature = "config-e2e")]
+        e2e,
     })
 }
 
@@ -2875,6 +2894,10 @@ pub(crate) struct OpenRequest {
     /// with its handle.
     #[cfg(feature = "entity-link-table")]
     entity_links: crate::link_table::LinkTable,
+    /// What the session runs of the `zext/e2e` its config's document states, made from the
+    /// config's statement before anything is dialled or bound.
+    #[cfg(feature = "config-e2e")]
+    e2e: Option<alloc::sync::Arc<crate::config_e2e::SessionE2e>>,
     /// The closed key set the config states, which the engine holds before its open installs
     /// the session's gate.
     #[cfg(feature = "key-set-closed")]
@@ -4694,6 +4717,16 @@ unsafe fn open_on_coop(
                 shared_memory: None,
                 // zenoh-pico's peer answers no Scout.
                 scout_answer: None,
+                // The judge of the end-to-end protection the config's document states.
+                #[cfg(feature = "config-e2e")]
+                sample_judge: request.e2e.clone().map(|e2e| {
+                    wz_capi_coop::SessionSampleJudge(
+                        e2e as alloc::sync::Arc<dyn wz_session_core::sink::SampleJudge>,
+                    )
+                }),
+                // zenoh-pico judges no sample it receives.
+                #[cfg(not(feature = "config-e2e"))]
+                sample_judge: None,
             },
             endpoints: unicast_endpoints(dial_texts, &listen_text, found),
             // What each link states apart from the session's, which the session holds and reads
@@ -4764,6 +4797,8 @@ unsafe fn open_on_coop(
     };
     #[cfg(feature = "entity-link-table")]
     let ext = ext.with_entity_links(request.entity_links);
+    #[cfg(all(feature = "config-e2e", feature = "e2e-supervision"))]
+    let ext = ext.with_e2e(request.e2e);
     // The engine would not tell the connectivity plane its faces.
     #[cfg(feature = "connectivity")]
     if let Some(refused) = ext.face_watch_refused() {
@@ -5880,18 +5915,24 @@ fn entity_id_of(
 ///
 /// The struct is `{ z_locality_t allowed_origin; }` under
 /// `Z_FEATURE_LOCAL_SUBSCRIBER` (4 B) and `{ uint8_t __dummy; }` without it (1 B
-/// MEASURED), and this crate follows the switch with `local-subscriber`. Without
-/// it the field a caller could set does not exist and the subscriber is remote
-/// only, as pico's is with no local path compiled in.
+/// MEASURED), and this crate follows the switch with `locality-options-sub`. Without
+/// it the field a caller could set does not exist and the subscriber takes the
+/// locality of every entity of the build: remote only without `local-subscriber`,
+/// as pico's is with no local path compiled in, and every one with it.
 #[repr(C)]
 pub struct z_subscriber_options_t {
-    #[cfg(feature = "local-subscriber")]
+    #[cfg(feature = "locality-options-sub")]
     pub allowed_origin: crate::locality::z_locality_t,
-    #[cfg(not(feature = "local-subscriber"))]
+    #[cfg(not(feature = "locality-options-sub"))]
     pub __dummy: u8,
 }
 
-crate::locality::locality_option_field!(z_subscriber_options_t, allowed_origin, "local-subscriber");
+crate::locality::locality_option_field!(
+    z_subscriber_options_t,
+    allowed_origin,
+    "locality-options-sub",
+    "local-subscriber"
+);
 
 /// pico `z_open_options_t`, 16 B measured:
 /// `{ bool auto_start_read_task; bool auto_start_lease_task; z_task_attr_t* }`.
@@ -5957,7 +5998,7 @@ pub struct zp_task_lease_options_t {
 const _: () = {
     assert!(
         core::mem::size_of::<z_subscriber_options_t>()
-            == if cfg!(feature = "local-subscriber") {
+            == if cfg!(feature = "locality-options-sub") {
                 4
             } else {
                 1
@@ -5995,10 +6036,10 @@ const _: () = assert!(
         }
 );
 
-/// The defaults [`z_subscriber_options_default`] writes: with `local-subscriber` an
+/// The defaults [`z_subscriber_options_default`] writes: with `locality-options-sub` an
 /// `allowed_origin` of `z_locality_default()`, `Z_LOCALITY_ANY`.
 static SUBSCRIBER_DEFAULTS: Defaults = Defaults::of::<z_subscriber_options_t>(&[
-    #[cfg(feature = "local-subscriber")]
+    #[cfg(feature = "locality-options-sub")]
     crate::option_defaults::preset!(z_subscriber_options_t, allowed_origin: crate::locality::z_locality_t = crate::locality::Z_LOCALITY_ANY),
 ]);
 
@@ -6094,7 +6135,7 @@ mod option_default_tests {
         unsafe {
             #[allow(unused_variables)]
             let want = zeroed_with(|want: &mut z_subscriber_options_t| {
-                #[cfg(feature = "local-subscriber")]
+                #[cfg(feature = "locality-options-sub")]
                 {
                     want.allowed_origin = crate::locality::Z_LOCALITY_ANY;
                 }

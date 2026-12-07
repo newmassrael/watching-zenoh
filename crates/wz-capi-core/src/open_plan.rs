@@ -40,6 +40,8 @@ impl EngineBuild for TokioEngine {
         namespace: cfg!(feature = "routing-namespace"),
         multicast_compression: cfg!(feature = "transport_compression"),
         tls: cfg!(any(feature = "transport_tls", feature = "transport_quic")),
+        // The runtime's TLS configs are made of the material at the open.
+        tls_at_link: false,
         auth_usrpwd: cfg!(feature = "auth_usrpwd"),
         auth_pubkey: cfg!(feature = "auth_pubkey"),
         interceptors: cfg!(feature = "interceptors"),

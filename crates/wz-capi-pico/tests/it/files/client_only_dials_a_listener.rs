@@ -678,7 +678,12 @@ mod asking {
 /// `local-queryable` policy on (`open_to`, or the build's environment): a get made for the
 /// session alone is answered by the queryable the session declared, with no peer
 /// declaring any, and a querier matches while that queryable stands and no more once it is gone.
-#[cfg(all(feature = "query", feature = "queryable", feature = "local-queryable"))]
+/// The get names its destination, a field of the layout that lays it out.
+#[cfg(all(
+    feature = "query",
+    feature = "queryable",
+    feature = "locality-options-query"
+))]
 mod local_query {
     use super::asking::{asked, matches, querier};
     use super::*;

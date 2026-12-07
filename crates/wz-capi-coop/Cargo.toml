@@ -543,6 +543,11 @@ get-to-peer = ["query"]
 # message is handed out, in every form (`LINK_PEER_CARRIED`). Without it no message names one and
 # the views keep no byte of it, as the zenoh-pico preset builds it.
 link-peer = ["wz-session-core/link-peer"]
+# `sample-verdict`: a session whose config names a judge of the samples it receives
+# (`CoopConfig::sample_judge`) has it judge each sample once, before any subscriber is handed it,
+# and every subscriber reads that one verdict in the record (`wz-session-core`'s
+# `sample-verdict`). Without it the config's judge has no value and a record keeps no room for one.
+sample-verdict = ["wz-session-core/sample-verdict"]
 # `pubsub-ts-stack`: the timestamp stack of a get and its replies (`wz-session-core`'s
 # `pubsub-ts-stack`). A get whose options state a hook for its replies' arrival
 # (`QueryOptions::with_reply_arrival`) has each reply's stack completed by it as the reply is
@@ -855,14 +860,19 @@ local-queryable = ["query", "queryable", "wz-session-core/carries-local-queryabl
 # The faces the session stands on, as a connectivity plane reads them: a snapshot of each
 # transport and its links, and the events a watcher is told when one comes up or goes down. What
 # `wz-capi-core`'s `connectivity` names on its runtime. It needs nothing of session-core that the
-# engine does not already have. A link's facts name the NICs it sits on, which each link keeps
-# from its making (`wz-runtime-coop`'s `link-interfaces`).
+# engine does not already have. A link's facts name the NICs it sits on only with
+# `link-interfaces`; without it they name none, as zenoh-pico's link does.
 connectivity = [
     "engine-rows",
     "wz-runtime-coop/connectivity",
-    "wz-runtime-coop/link-interfaces",
     "wz-session-core/face-departures",
 ]
+# The NICs each link sits on, read from its stack once when the link is made and kept in its
+# subject (`wz-runtime-coop`'s `link-interfaces`): the stack's table is read and the names are
+# held on the heap for each link made after the open. Named by what reads them, a rule narrowed by
+# `interfaces` (`interceptors`) and an ABI whose link facts list them, so a build with neither
+# asks the stack nothing and holds nothing for it.
+link-interfaces = ["wz-runtime-coop/link-interfaces"]
 # A face's departure tells whether its transport was closed whole rather than lost with its link
 # (`wz-session-core`'s `transport-closed-whole`), which zenoh-c's link doors read to tell no
 # link's going for a transport closed whole. Off, as zenoh-pico's ABI does not tell the two apart:
@@ -1090,10 +1100,10 @@ transport-multilink = ["wz-runtime-coop/transport-multilink"]
 # transport. The open plan reads the document's policy into the config, and refuses a kind this
 # build does not run. Off, the config's field holds no value, and a plan that states a policy is
 # refused. A rule narrowed by `interfaces` reads the NICs each link keeps from its making
-# (`wz-runtime-coop`'s `link-interfaces`); a link whose stack cannot name them still matches it.
+# (`link-interfaces`); a link whose stack cannot name them still matches it.
 interceptors = [
     "dep:wz-router-core",
-    "wz-runtime-coop/link-interfaces",
+    "link-interfaces",
     "wz-router-core/access-acl",
     "wz-open-plan?/interceptors",
     "wz-open-plan?/access-acl",

@@ -4,11 +4,14 @@ The pico C ABI library (`wz-capi-pico`) carries zenoh-pico's API over a wz engin
 Among those doors, the doors of the additional features are a layer over the rest, the core:
 
 - end-to-end protection (`e2e.rs`, `e2e_sender.rs`, `e2e_receiver.rs`),
-- reception supervision per stream (`stream_supervision.rs`),
 - instance keys (`instance_key.rs`, `proto_file.rs`),
 - the replay cache (`replay_publisher.rs`, `replay_subscriber.rs`),
 - the message catalog and its payloads (`message_catalog.rs`, `message_payload.rs`),
 - the interface version the doors were built against (`additional.rs`).
+
+Reception supervision per stream (`stream_supervision.rs`) is the core's in both forms: a session
+runs the supervisor its config states (`config-e2e`), so its doors are the core's exports, and the
+message catalog's door adds its rows through `zext_stream_supervisor_add`, a C door of the core.
 
 This document says how that layer is held apart from the core, how the same sources build as one
 library or as two, what crosses between the two, and how the two forms are held to one behaviour.
@@ -57,6 +60,9 @@ again, by path, with the same cfgs, and gives them what they name:
 - `crate::result`: the core's `result.rs`, constants only;
 - `crate::ffi`: the core's `ffi/boundary.rs`, the panic guard and the thread-crossing pointer,
   which hold no state and which each library compiles for itself;
+- `crate::door_reads` and `crate::e2e_verdict`: the runtime's rows and the program's time base
+  held as a clock, each read through the extension interface, and a judge's verdict as C reads it
+  with its writer, which hold no state either and which each library compiles for itself;
 - every other `crate::<module>`: a module of `src/core_view.rs`, the core's C ABI as the doors
   name it, declared as a C program declares it from the headers and imported from the core library.
 

@@ -456,6 +456,43 @@ process, with no heap, and handed on where no lock of the library is held; a lin
 endpoint that came to no link are told with their cause.
 '''
 
+[[revision]]
+revision = 32
+major = 1
+records = ["local-delivery-policy"]
+summary = '''
+The option fields zenoh-pico's local delivery switches lay out took capabilities of their own,
+apart from the delivery they filter: `locality-options-sub` (`allowed_origin` of the subscriber
+options, `allowed_destination` of the publisher, put and delete options) and
+`locality-options-query` (`allowed_origin` of the queryable options, `allowed_destination` of
+the get and querier options), each numbered by a `ZEXT_CAP_*` constant and stated by
+`Z_FEATURE_LOCAL_SUBSCRIBER` and `Z_FEATURE_LOCAL_QUERYABLE`, which no longer state
+`local-subscriber` and `local-queryable`. Those two are the delivery alone, which the session's
+policy of the same name turns on: a build may carry it with upstream's default layout, an entity
+then taking every locality, and `config.h` states each by its `ZEXT_FEATURE_*` macro. So is
+`multicast-declarations`, a behaviour the session's policy turns on: `config.h` states
+`Z_FEATURE_MULTICAST_DECLARATIONS` 0, as a session that states nothing behaves, where a build
+that carried it stated 1. No option struct changes in any arm: a build that had the fields has
+the layout capabilities.
+A change of break, approved by coordinator under owner delegation 2026-12-07 (owner ruling 2026-12-03; the layout split approved 2026-12-07): config.h states Z_FEATURE_MULTICAST_DECLARATIONS 0 in a build that carries the capability, the session's policy turning it on, and states local-subscriber, local-queryable and multicast-declarations by ZEXT_FEATURE_* macros
+'''
+
+[[revision]]
+revision = 33
+major = 1
+records = ["cfge2e-1207-config-e2e"]
+summary = '''
+`config-e2e`: the zenoh JSON5 document of `zext_config_apply_document` states `zext/e2e`, the
+deployment's message catalog and the node the session is, and the open protects each put on a key
+of a protected message the node publishes and judges each sample of one it subscribes to, once,
+before any subscriber is handed it. `zext_sample_get_e2e_verdict` reads a sample's verdict
+(`ZEXT_ERR_NOT_FOUND` for a sample no judge read) and, beside `e2e-supervision`,
+`zext_session_get_stream_supervisor` lends the supervisor of the streams the catalog supervises. A
+member of a form the catalog door refuses answers `ZEXT_ERR_CONFIG_INVALID_VALUE`, a shape this
+form does not take yet `ZEXT_ERR_UNSUPPORTED`, each with its member's path logged, and the config
+is left as it was; a put past the message's frame bound answers `Z_EINVAL`.
+'''
+
 [[capability]]
 id = 1
 name = "link-udp"
@@ -924,3 +961,18 @@ since = 25
 id = 114
 name = "log-sink"
 since = 31
+
+[[capability]]
+id = 115
+name = "locality-options-sub"
+since = 32
+
+[[capability]]
+id = 116
+name = "locality-options-query"
+since = 32
+
+[[capability]]
+id = 117
+name = "config-e2e"
+since = 33

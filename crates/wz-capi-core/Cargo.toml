@@ -342,6 +342,10 @@ key-set-closed = []
 # The JSON5 document a pico config is handed for its policies (`wz-capi-pico/config-document`): the
 # reader of the document is session-core's, so this feature only carries the capability's name.
 config-document = []
+# End-to-end protection a pico config's document states (`wz-capi-pico/config-e2e`): the reader of
+# the catalog, the frame writer and the judge are `wz-app-frame`'s, so this feature only carries
+# the capability's name.
+config-e2e = []
 # The doors of a pico config that state its sessions' policies and profile
 # (`wz-capi-pico/config-policy`), and the door that hands out a pico build's conformance digest
 # (`wz-capi-pico/conformance-digest`): this engine's sessions take the policies the ABI resolves,
@@ -771,6 +775,11 @@ remote-declaration-watch = ["wz-runtime-tokio/remote-declaration-watch"]
 # carrier lets a stage after the build select.
 local-subscriber = ["wz-session-core/carries-local-subscriber"]
 local-queryable = ["wz-session-core/carries-local-queryable"]
+# The option fields pico's local delivery switches lay out (`wz-capi-pico/locality-options-sub`,
+# `locality-options-query`): ABI surface of the pico crate over the delivery above. Features here
+# because every capability is one of the core's.
+locality-options-sub = ["local-subscriber"]
+locality-options-query = ["local-queryable"]
 # The tracing span current where a session is opened rides onto every task and thread the drive
 # runs it on (the platform's `caller_span`, which the cooperative engine crosses with too), and
 # the runtime's own spawns carry it on from there, as upstream's `tracing-instrument` makes its

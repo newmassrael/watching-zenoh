@@ -64,6 +64,7 @@ feature-sets = [
         "e2e-receiver",
         "e2e-sender",
         "e2e-supervision",
+        "config-e2e",
         "event-ring",
         "instance-key",
         "link-tls",
@@ -722,13 +723,12 @@ admin-space = [
     "unstable-api",
     "wz-capi-coop?/connectivity",
 ]
-# `local-subscriber` / `local-queryable` (`Z_FEATURE_LOCAL_SUBSCRIBER`, `Z_FEATURE_LOCAL_QUERYABLE`,
-# off as upstream's are): a session's own put reaches its own subscribers, and its own get its own
-# queryables, inside the call and on the calling thread, as pico delivers them
-# (`vendor/zenoh-pico/src/session/loopback.c` @ `_z_session_deliver_push_locally`). The option
-# structs gain the `allowed_origin` / `allowed_destination` fields those switches add, so a
-# program compiled with them links a build that has them; a publisher's and a querier's write
-# filter and matching status count the session's own entities.
+# `local-subscriber` / `local-queryable`: a session's own put reaches its own subscribers, and its
+# own get its own queryables, inside the call and on the calling thread, as pico delivers them
+# (`vendor/zenoh-pico/src/session/loopback.c` @ `_z_session_deliver_push_locally`), and a
+# publisher's and a querier's write filter and matching status count the session's own entities,
+# where the session's policy of the same name is on. The option structs keep upstream's default
+# layout: an entity takes every locality, so the policy alone decides.
 local-subscriber = [
     "wz-capi-coop?/local-subscriber",
     "wz-session-core/carries-local-subscriber",
@@ -737,6 +737,13 @@ local-queryable = [
     "wz-capi-coop?/local-queryable",
     "wz-session-core/carries-local-queryable",
 ]
+# `locality-options-sub` / `locality-options-query` (`Z_FEATURE_LOCAL_SUBSCRIBER`,
+# `Z_FEATURE_LOCAL_QUERYABLE`, off as upstream's are): the `allowed_origin` /
+# `allowed_destination` fields those switches add to the option structs, each read as the
+# entity's locality, so a program compiled with them links a build that has them. Layout
+# switches: the stamp names them (`src/revision.rs`), and each implies the delivery it filters.
+locality-options-sub = ["local-subscriber"]
+locality-options-query = ["local-queryable"]
 # `unstable-api` (`Z_FEATURE_UNSTABLE_API`, on in the reference build and off in upstream's
 # default): the entity ids (`z_session_id`, `z_publisher_id`, ...), the sample's reliability and
 # source info, `z_reliability_default`, `z_bytes_get_contiguous_view`, `z_reply_replier_id`, the
@@ -1149,6 +1156,23 @@ reassembly-router = ["wz-capi-coop?/reassembly-router", "wz-session-core/carries
 # the cooperative engine lays out every session's rows from its config at the open
 # (`wz-capi-coop`'s `runtime-plan`), as `config-limits` does.
 config-document = ["config-policy", "wz-capi-coop?/runtime-plan"]
+# `config-e2e`: end-to-end protection stated in a config's document (`zext/e2e`): the message catalog
+# of the deployment and the node the program runs as, from which every session the config opens
+# protects what it puts on a protected message the node publishes and judges what it receives on
+# one the node subscribes to (`docs/design/pico-config-e2e.md`). wz's own, off as the reference
+# build is: zenoh-pico's config states no protection. The document states it, the catalog's reader
+# reads it, and the frame writer and the judge run it, so it implies `config-document`,
+# `message-catalog`, `e2e-sender` and `e2e-receiver`; with `e2e-supervision` too the session
+# supervises the streams the catalog supervises. Without it a document that states `zext/e2e` is
+# refused by name.
+config-e2e = [
+    "config-document",
+    "message-catalog",
+    "e2e-sender",
+    "e2e-receiver",
+    "wz-capi-coop?/sample-verdict",
+    "wz-session-core/sample-verdict",
+]
 # `connectivity` (`Z_FEATURE_CONNECTIVITY`): the transport and link snapshots and the event
 # listeners of pico's connectivity plane. Upstream declares it only with the unstable API. The
 # engine reports its faces through the port. Its doors are `core` and
@@ -1389,6 +1413,8 @@ pinning-lock = [
     "admin-space",
     "local-subscriber",
     "local-queryable",
+    "locality-options-sub",
+    "locality-options-query",
     "unstable-api",
     "config-policy",
     "tables-on-use",
@@ -1432,6 +1458,7 @@ pinning-lock = [
     "concurrent-reads",
     "reassembly-router",
     "config-document",
+    "config-e2e",
     "connectivity",
     "link-event-cause",
     "log-sink",

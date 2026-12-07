@@ -53,6 +53,11 @@
       "locked": true,
       "debt": null
     },
+    "config-e2e": {
+      "allocs_per_round": null,
+      "locked": false,
+      "debt": "debt-TBD"
+    },
     "decl-watch": {
       "allocs_per_round": 0,
       "locked": true,
@@ -451,6 +456,11 @@
     "config-drive": {
       "families": [
         "config-drive"
+      ]
+    },
+    "config-e2e": {
+      "families": [
+        "config-e2e"
       ]
     },
     "config-limits": {

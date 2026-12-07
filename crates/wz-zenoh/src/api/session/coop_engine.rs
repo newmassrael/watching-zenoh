@@ -33,15 +33,14 @@ use wz_capi_coop::open_plan::{CoopBuild, CoopChoices, PlanNotOpened, PlannedOpen
 use wz_capi_coop::scout::scouted::{Scouted, ScoutedPlan};
 #[cfg(not(unix))]
 use wz_capi_coop::LeaseTask;
-use wz_capi_coop::{
-    CoopDrive, CoopEngine, EndpointAt, EndpointRefusal, LeaseBesideRead, OpenError, OpenKeyIds,
-    Refusal,
-};
+use wz_capi_coop::{CoopDrive, CoopEngine, LeaseBesideRead, OpenError, OpenKeyIds};
 #[cfg(any(feature = "internal", feature = "unstable"))]
 use wz_capi_coop::{EngineHandle, EngineHold};
 
 use wz_capi_port::{EntityRow, KeyHolds, SessionApi};
-use wz_open_plan::open_plan::{EngineBuild, OpenPlan, SessionReach, StatedEndpoints};
+use wz_open_plan::open_plan::{
+    EngineBuild, EngineCarries, OpenPlan, SessionReach, StatedEndpoints,
+};
 #[cfg(all(feature = "unstable", feature = "shared-memory"))]
 use wz_open_plan::session_defaults::ShmPromotion;
 use wz_open_plan::session_defaults::{PromotedMessages, PublicationQos};
@@ -49,6 +48,7 @@ use wz_session_core::policy::SessionPolicy;
 use wz_session_core::policy_document::Resolved;
 use wz_session_core::reply_acceptance::ReplyKeyDialect;
 use wz_session_core::session_init_params::TxQueueConf;
+use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, LinkOpenError, Refusal};
 use zenoh_config::qos::PublisherQoSConfig;
 use zenoh_config::wrappers::ZenohId;
 use zenoh_protocol::core::WhatAmI;
@@ -76,6 +76,18 @@ use crate::api::{
 use posix_host as host;
 #[cfg(windows)]
 use windows_host as host;
+
+/// The cooperative engine as this ABI reads a plan for it: [`CoopBuild`]'s carriage, with links
+/// that read the certificate material where each is made, from what the plan kept unread
+/// (`links::made`), where the build has a `tls/` or a `quic/` link.
+enum ZenohCoop {}
+
+impl EngineBuild for ZenohCoop {
+    const CARRIES: EngineCarries = EngineCarries {
+        tls_at_link: cfg!(any(feature = "transport_tls", feature = "transport_quic")),
+        ..CoopBuild::CARRIES
+    };
+}
 
 /// What the host gives the engine: its sockets as the session's links, `tcp/` ones and, where the
 /// build carries them (`transport_udp`), `udp/` ones; the clock that times them; and the random
@@ -273,7 +285,7 @@ fn start_turns(drive: &CoopDrive<links::Links, host::Clock>) -> ZResult<LeaseTur
 /// one of the others otherwise than its default is refused by the key
 /// (`open_document::refuse_unmapped`); a shared-memory key is acted on by nothing in a build
 /// without shared memory, as upstream's built so ignores it.
-const SESSION_REACH: SessionReach = SessionReach {
+pub(super) const SESSION_REACH: SessionReach = SessionReach {
     publication_qos: true,
     shared_memory: cfg!(feature = "shared-memory"),
     promotion: if cfg!(all(feature = "shared-memory", feature = "unstable")) {
@@ -382,7 +394,7 @@ impl CoopSession {
         let document = open_document::document_of(&expanded, role, &zid)?;
         open_document::refuse_repeated_ids(&document)?;
         let plan =
-            OpenPlan::resolve_under::<CoopBuild>(role, stated, Some(&document.to_string()), |_| {
+            OpenPlan::resolve_under::<ZenohCoop>(role, stated, Some(&document.to_string()), |_| {
                 snapshot
             })
             .map_err(open_document::refusal_error)?;
@@ -397,9 +409,14 @@ impl CoopSession {
             .map_err(open_document::refusal_error)?;
         // The engine says which endpoint did not answer by its row, and upstream names the list
         // it was told to dial: an open that was only to dial says so in upstream's words.
-        let dialled =
-            (!plan.connect.is_empty() && plan.listen.is_empty() && plan.groups.is_empty())
-                .then(|| open_document::peers_text(&expanded, mode));
+        // A listener it could not bind it names by its row, which upstream names in the words of
+        // the listener's link.
+        let scope = OpenScope {
+            dialled: (!plan.connect.is_empty() && plan.listen.is_empty() && plan.groups.is_empty())
+                .then(|| open_document::peers_text(&expanded, mode)),
+            listen: plan.listen.clone(),
+            listen_deadline: plan.listen_phase.policy.budget.deadline().is_some(),
+        };
         // What the session's scouting reads of the plan once the session is open: the nodes it
         // autoconnects to and the window its open waits for them, as upstream's runtime starts
         // its scouting beside the open.
@@ -467,8 +484,6 @@ impl CoopSession {
         };
         // The arena in the system's fresh pages: reserved whole here and resident only as the
         // session writes it (docs/design/coop-open-memory.md).
-        // The endpoints to listen on, by the rows a refusal of one names.
-        let listened = config.listen.clone();
         let engine = CoopEngine::open_in(
             session_links,
             host::clock(),
@@ -478,7 +493,7 @@ impl CoopSession {
             key_ids,
             &wz_capi_coop::arena::HostPages,
         )
-        .map_err(|error| open_error(error, dialled, &listened))?;
+        .map_err(|error| open_error(error, scope))?;
         let drive = CoopEngine::into_drive(engine);
         // The session declares its subscribers and publishers under the configuration's
         // aggregates, as upstream's session reads `aggregation/*` at its open, before the
@@ -930,7 +945,9 @@ impl CoopSession {
         self.keep_row(declared.id, "queryable")
     }
 
-    /// Stop the queries to the queryable `id` and let go of what it keeps; returns at once.
+    /// Stop the queries to the queryable `id` and let go of what it keeps; returns at once, beside
+    /// a callback of it that runs on another thread, as upstream's undeclare waits only where it is
+    /// asked to (`zenoh/src/api/queryable.rs` @ `if self.wait_callbacks {`).
     pub(super) fn undeclare_queryable(&self, id: Id) {
         if let Some(row) = self.take_row(id) {
             SessionApi::undeclare_entity_detached(self.drive.engine_ref(), row);
@@ -1100,7 +1117,9 @@ impl CoopSession {
     }
 
     /// Stop the delivery to the subscription `id` and let go of what it keeps; returns at once,
-    /// as upstream's undeclare does.
+    /// beside a callback of it that runs on another thread, as upstream's undeclare waits for its
+    /// callbacks only where it is asked to (`zenoh/src/api/subscriber.rs` @
+    /// `if self.wait_callbacks {`), which the API's undeclaration does after this returns.
     pub(super) fn undeclare_subscriber(&self, id: Id) {
         if let Some(row) = self.take_row(id) {
             SessionApi::undeclare_entity_detached(self.drive.engine_ref(), row);
@@ -1327,36 +1346,41 @@ fn node_refusal(ask: &str) -> zenoh_result::Error {
     zerror!("this configuration opens a node, whose router does not carry {ask} yet").into()
 }
 
-/// An open that was carried out and failed: in upstream's words where the session was only to
-/// dial and reached none of its endpoints, and where the network opened no listener for an
-/// endpoint it was to listen on, which `listened` holds in the rows the refusal names, as the
-/// tokio engine's session words both; by the engine's refusal otherwise.
-fn open_error(
-    error: OpenError,
+/// What an open was to do, as far as its failure is said in upstream's words.
+struct OpenScope {
+    /// What the session was to dial, when that was all it was to do.
     dialled: Option<String>,
-    listened: &[String],
-) -> zenoh_result::Error {
-    if let OpenError::Listen(EndpointRefusal {
-        endpoint: EndpointAt::Listen(row),
-        why: Refusal::Link(_),
-    }) = &error
-    {
-        if let Some(words) = listened
-            .get(*row)
-            .map(String::as_str)
-            .and_then(open_document::listener_failure)
-        {
-            return zerror!("{words}").into();
-        }
-    }
-    match (error, dialled) {
-        (OpenError::Unreachable(_), Some(peers)) => {
+    /// The endpoints the session was to listen on, in the rows the engine names them by.
+    listen: Vec<String>,
+    /// Whether the bind phase had a deadline (`listen/timeout_ms` above zero).
+    listen_deadline: bool,
+}
+
+/// An open that was carried out and failed: in upstream's words where the session could not bind
+/// a listener or was only to dial and reached none of its endpoints, and by the engine's refusal
+/// otherwise.
+fn open_error(error: OpenError, scope: OpenScope) -> zenoh_result::Error {
+    // A listener the stack could not bind. One of a protocol the stack opens no link of keeps the
+    // engine's refusal, which says so, where upstream's words would say the address was at fault.
+    let unbound = match error {
+        OpenError::Listen(EndpointRefusal {
+            endpoint: EndpointAt::Listen(row),
+            why: Refusal::Link(why),
+        }) if why != LinkOpenError::Unsupported => scope
+            .listen
+            .get(row)
+            .and_then(|endpoint| open_document::listener_error(endpoint, scope.listen_deadline)),
+        _ => None,
+    };
+    match (error, scope.dialled, unbound) {
+        (_, _, Some(unbound)) => unbound,
+        (OpenError::Unreachable(_), Some(peers), None) => {
             zerror!("Unable to connect to any of {}! ", peers).into()
         }
         // The clock's own reason names the variable and the value it was told, as the tokio
         // engine's open says it.
-        (OpenError::ClockRefused(refused), _) => zerror!("{refused}").into(),
-        (error, _) => zerror!("the session could not be opened: {:?}", error).into(),
+        (OpenError::ClockRefused(refused), _, _) => zerror!("{refused}").into(),
+        (error, _, _) => zerror!("the session could not be opened: {:?}", error).into(),
     }
 }
 
@@ -1398,6 +1422,50 @@ mod tests {
                   scouting: {{ multicast: {{ enabled: false }} }} }}"#
         ))
         .expect("a configuration zenoh reads")
+    }
+
+    /// A put past a batch reaches a subscriber of another session as the storage its fragments
+    /// were rejoined in, handed on as a reference to it and not a copy. CONTROL: a put that fits a
+    /// batch, whose receive buffer the engine names no storage of to this crate, is copied.
+    /// Turned red by `payload_of_sample` copying a payload whose storage the engine names, or a
+    /// rejoined message handed up kept rather than lent (`OwnStaging::lend`, the lend of
+    /// `face_rejoin`), or walked without its storage as the frame (`walk_rejoined`).
+    #[test]
+    fn a_put_past_a_batch_is_handed_on_as_the_storage_it_was_rejoined_in() {
+        use std::sync::{mpsc, Mutex};
+
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let dialler = crate::open(peer("", &endpoint))
+            .wait()
+            .expect("the dialling peer opens");
+        let key = "lab/coop/rejoined";
+        let (told, heard) = mpsc::channel();
+        let told = Mutex::new(told);
+        let _subscriber = listener
+            .declare_subscriber(key)
+            .callback(move |sample| {
+                let payload = sample.payload();
+                let lent = super::super::port_glue::lies_in_received_storage(payload);
+                let _ = told.lock().map(|told| told.send((payload.len(), lent)));
+            })
+            .wait()
+            .expect("declares");
+        for (size, lent) in [(200_000, true), (64, false)] {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut reached = None;
+            while reached.is_none() && Instant::now() < deadline {
+                dialler.put(key, vec![7u8; size]).wait().expect("puts");
+                reached = heard.recv_timeout(Duration::from_millis(200)).ok();
+            }
+            assert_eq!(reached, Some((size, lent)), "a put of {size} bytes");
+            // What the puts before the first heard left in flight.
+            while heard.recv_timeout(Duration::from_millis(100)).is_ok() {}
+        }
+        dialler.close().wait().expect("closes");
+        listener.close().wait().expect("closes");
     }
 
     /// What a call made inside a callback answered, and how long it took.
@@ -2609,6 +2677,58 @@ mod tests {
         assert_eq!(next_heard(&told).as_deref(), Some("lab/own/a Delete "));
     }
 
+    /// A listener the stack could not bind is named, by the row the engine gives it, in the words
+    /// of upstream's link, or by the deadline's own error when the bind phase had one; one of a
+    /// protocol the stack opens no link of, or of a link whose words were not read, keeps the
+    /// engine's refusal. Turned red by a mapping that reads another row than the refusal's, that
+    /// leaves the deadline out, or that blames the address for a protocol the stack does not open.
+    #[test]
+    fn a_listener_the_stack_cannot_bind_is_named_in_the_words_of_its_link() {
+        use super::{open_error, OpenScope};
+        use wz_session_core::transport_refusal::{
+            EndpointAt, EndpointRefusal, LinkOpenError, Refusal,
+        };
+        let refused = |row, why| {
+            super::OpenError::Listen(EndpointRefusal::new(
+                EndpointAt::Listen(row),
+                Refusal::Link(why),
+            ))
+        };
+        let scope = |listen_deadline| OpenScope {
+            dialled: None,
+            listen: vec![
+                "tcp/127.0.0.1:0".to_owned(),
+                "tcp/8.8.8.8:8".to_owned(),
+                "udp/8.8.8.8:8".to_owned(),
+            ],
+            listen_deadline,
+        };
+        let untimed = open_error(refused(1, LinkOpenError::Refused), scope(false)).to_string();
+        assert!(
+            untimed.starts_with("Can not create a new TCP listener bound to 8.8.8.8:8"),
+            "{untimed}"
+        );
+        let held = open_error(refused(1, LinkOpenError::AddressInUse), scope(false)).to_string();
+        assert!(
+            held.starts_with("Can not create a new TCP listener bound to 8.8.8.8:8"),
+            "{held}"
+        );
+        let timed = open_error(refused(1, LinkOpenError::Refused), scope(true));
+        assert_eq!(format!("{timed:?}"), "Elapsed(())");
+        assert_eq!(timed.to_string(), "deadline has elapsed");
+        let unsupported =
+            open_error(refused(1, LinkOpenError::Unsupported), scope(false)).to_string();
+        assert!(
+            unsupported.starts_with("the session could not be opened: Listen"),
+            "{unsupported}"
+        );
+        let unread = open_error(refused(2, LinkOpenError::Refused), scope(false)).to_string();
+        assert!(
+            unread.starts_with("the session could not be opened: Listen"),
+            "{unread}"
+        );
+    }
+
     /// A port named 0 is reported by the port the stack chose, where a peer then dials the
     /// session, and the peer is listed among the session's transports. Turned red by an engine
     /// that reports no locator (the provided empty answer), a locator still naming port 0, or
@@ -3387,6 +3507,195 @@ mod tests {
             );
         }
         subscriber.undeclare().wait().expect("undeclares");
+    }
+
+    /// A get asked while the session's one read is inside a callback that waits ends at its
+    /// deadline with zenoh's timeout reply, as upstream times a query out apart from its receive
+    /// (`zenoh/src/api/session.rs` @ `.spawn_with_rt(zenoh_runtime::ZRuntime::Net, {`): the turns
+    /// of the keep-alives beside the read end it. The peer holds every query it is asked, so only
+    /// the deadline ends a get. The CONTROL is the same get with the read free, which ends the same
+    /// way. Turned red by a deadline only the read sweeps: the get stays open until the callback
+    /// returns.
+    #[test]
+    fn a_get_ends_at_its_deadline_while_the_read_waits_in_a_callback() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{mpsc, Arc, Mutex};
+
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let asker = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let holder = crate::open(peer("", &endpoint))
+            .wait()
+            .expect("the dialling peer opens");
+        let held = Arc::new(Mutex::new(Vec::new()));
+        let keep = Arc::clone(&held);
+        let _queryable = holder
+            .declare_queryable("lab/held/**")
+            .callback(move |query| keep.lock().unwrap().push(query))
+            .wait()
+            .expect("declares");
+        let ends_timed_out = |what: &str| {
+            let replies = asker
+                .get("lab/held/a")
+                .timeout(Duration::from_millis(300))
+                .wait()
+                .expect("asks");
+            let asked = Instant::now();
+            let reply = match replies.recv_timeout(Duration::from_secs(5)) {
+                Ok(Some(reply)) => reply,
+                Ok(None) => panic!("{what}: no reply within 5 s"),
+                Err(_) => panic!("{what}: the get ended with no reply"),
+            };
+            let took = asked.elapsed();
+            match reply.result() {
+                Ok(_) => panic!("{what}: a sample, where the peer answers nothing"),
+                Err(error) => assert_eq!(
+                    error.payload().try_to_string().ok().as_deref(),
+                    Some("Timeout"),
+                    "{what}"
+                ),
+            }
+            assert!(
+                took < Duration::from_secs(3),
+                "{what}: ended after {took:?}"
+            );
+        };
+        // The peer's queryable is heard once a get reaches it and it holds the query.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while held.lock().unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "no get reached the peer");
+            let _ = asker
+                .get("lab/held/a")
+                .timeout(Duration::from_millis(100))
+                .wait()
+                .expect("asks");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        ends_timed_out("CONTROL, the read free");
+
+        let (entered_tx, entered) = mpsc::channel();
+        let entered_tx = Mutex::new(entered_tx);
+        let (release, released) = mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        let first = AtomicBool::new(true);
+        let _waits = asker
+            .declare_subscriber("lab/wait")
+            .callback(move |_| {
+                if first.swap(false, Ordering::AcqRel) {
+                    let _ = entered_tx.lock().unwrap().send(());
+                    let _ = released
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(Duration::from_secs(20));
+                }
+            })
+            .wait()
+            .expect("declares");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            holder.put("lab/wait", "go").wait().expect("puts");
+            if entered.recv_timeout(Duration::from_millis(100)).is_ok() {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the read never entered the callback"
+            );
+        }
+        ends_timed_out("the read waiting in a callback");
+        release.send(()).expect("the callback waits");
+        held.lock().unwrap().clear();
+    }
+
+    /// An undeclaration from another thread returns while its subscriber's callback is blocked on
+    /// the read, and waits for that callback only where it is asked to, as upstream's does
+    /// (`zenoh/src/api/subscriber.rs` @ `if self.wait_callbacks {`, which is `false` unless
+    /// `wait_callbacks` is called). The CONTROL undeclares a subscriber whose callback is blocked
+    /// the same way with `wait_callbacks`, which returns only once the callback is released: the
+    /// callback was blocked. Turned red by an undeclaration that joins the row's call
+    /// (`SessionApi::undeclare_entity` in place of `undeclare_entity_detached`).
+    #[test]
+    fn an_undeclaration_returns_beside_its_blocked_callback_unless_it_waits_for_callbacks() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{mpsc, Mutex};
+
+        let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
+        let listener = crate::open(peer(&endpoint, ""))
+            .wait()
+            .expect("the listening peer opens");
+        let putter = crate::open(peer("", &endpoint))
+            .wait()
+            .expect("the dialling peer opens");
+        // A subscriber on `key` whose first callback blocks the read until `release` is sent or
+        // 20 s pass, entered once the put reached it.
+        let blocked = |key: &'static str| {
+            let (entered_tx, entered) = mpsc::channel();
+            let entered_tx = Mutex::new(entered_tx);
+            let (release, released) = mpsc::channel::<()>();
+            let released = Mutex::new(released);
+            let first = AtomicBool::new(true);
+            let subscriber = listener
+                .declare_subscriber(key)
+                .callback(move |_| {
+                    if first.swap(false, Ordering::AcqRel) {
+                        let _ = entered_tx.lock().unwrap().send(());
+                        let _ = released
+                            .lock()
+                            .unwrap()
+                            .recv_timeout(Duration::from_secs(20));
+                    }
+                })
+                .wait()
+                .expect("declares");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                putter.put(key, "go").wait().expect("puts");
+                if entered.recv_timeout(Duration::from_millis(100)).is_ok() {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the read never entered the callback of {key}"
+                );
+            }
+            (subscriber, release)
+        };
+
+        #[cfg(any(feature = "internal", feature = "unstable"))]
+        {
+            let (subscriber, release) = blocked("lab/undeclare/waits");
+            let (done_tx, done) = mpsc::channel();
+            let undeclaring = std::thread::spawn(move || {
+                let undeclared = subscriber.undeclare().wait_callbacks().wait();
+                let _ = done_tx.send(());
+                undeclared
+            });
+            assert!(
+                done.recv_timeout(Duration::from_millis(500)).is_err(),
+                "CONTROL: an undeclaration that waits for callbacks returned beside a blocked one"
+            );
+            release.send(()).expect("the callback waits");
+            assert!(
+                done.recv_timeout(Duration::from_secs(5)).is_ok(),
+                "CONTROL: the undeclaration did not return once the callback was released"
+            );
+            undeclaring
+                .join()
+                .expect("the undeclaring thread ends")
+                .expect("CONTROL: undeclares");
+        }
+
+        let (subscriber, release) = blocked("lab/undeclare/returns");
+        let asked = Instant::now();
+        subscriber.undeclare().wait().expect("undeclares");
+        let took = asked.elapsed();
+        // A callback that waited out its own bound has ended already, and holds no receiver.
+        let _ = release.send(());
+        assert!(
+            took < Duration::from_secs(2),
+            "an undeclaration beside a blocked callback took {took:?}"
+        );
     }
 
     /// The answer to a call that stated what the policy `policy` governs: taken when the build's

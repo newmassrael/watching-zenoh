@@ -1776,6 +1776,7 @@ fn client_config() -> CoopConfig {
         traffic_policy: None,
         shared_memory: None,
         scout_answer: None,
+        sample_judge: None,
     }
 }
 
@@ -5881,6 +5882,15 @@ mod get_target;
     feature = "threads"
 ))]
 mod link_peer;
+// A session's judge of the samples it receives, in the simulated world of the listener's tests.
+#[cfg(all(
+    feature = "sample-verdict",
+    feature = "listen",
+    feature = "query",
+    feature = "queryable",
+    feature = "threads"
+))]
+mod sample_verdict;
 // Each member is stepped by its read task.
 #[cfg(all(feature = "group", feature = "app-transport", feature = "threads"))]
 mod group;

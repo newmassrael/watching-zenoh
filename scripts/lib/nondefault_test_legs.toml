@@ -1779,7 +1779,9 @@
 # built under, its queryables and gets (`local-queryable` brings both, and a get of the
 # session's own queryables), its tokens and liveliness, its matching and its faces, a put
 # addressed to one node (`publish-target`), and a node under a namespace (`routing-namespace`).
-# With `pubsub-ts-stack` the router records its routing on the stack of what it routes.
+# With `query` and `queryable` the routing session's gets and queryables go through the router
+# (`tests::router_role::routed_queries::`), and with `pubsub-ts-stack` the router records its
+# routing on the stack of what it routes.
 "wz-capi-coop:tests::router_role:::240be29a" = "wz-capi-coop|hook|tests::router_role::|"
 "wz-capi-coop:tests::router_role:::240be29a connectivity" = ""
 "wz-capi-coop:tests::router_role:::240be29a get-to-peer" = ""
@@ -1788,6 +1790,8 @@
 "wz-capi-coop:tests::router_role:::240be29a local-queryable" = ""
 "wz-capi-coop:tests::router_role:::240be29a publish-target" = ""
 "wz-capi-coop:tests::router_role:::240be29a pubsub-ts-stack" = ""
+"wz-capi-coop:tests::router_role:::240be29a query" = ""
+"wz-capi-coop:tests::router_role:::240be29a queryable" = ""
 "wz-capi-coop:tests::router_role:::240be29a router" = ""
 "wz-capi-coop:tests::router_role:::240be29a routing-namespace" = ""
 
@@ -1845,6 +1849,14 @@
 "wz-capi-coop:tests::rsa_identity:::adb02dca auth-usrpwd" = ""
 "wz-capi-coop:tests::rsa_identity:::adb02dca connectivity" = ""
 "wz-capi-coop:tests::rsa_identity:::adb02dca listen" = ""
+
+# A session's judge is asked once for each sample it hands out and every subscriber reads the one
+# verdict (`sample-verdict`), in the listener's simulated world (`tests::sample_verdict::`).
+"wz-capi-coop:tests::sample_verdict:::d095c54c" = "wz-capi-coop|hook|tests::sample_verdict::|"
+"wz-capi-coop:tests::sample_verdict:::d095c54c listen" = ""
+"wz-capi-coop:tests::sample_verdict:::d095c54c query" = ""
+"wz-capi-coop:tests::sample_verdict:::d095c54c queryable" = ""
+"wz-capi-coop:tests::sample_verdict:::d095c54c sample-verdict" = ""
 
 # A peer's autoconnect (`scout-autoconnect`): it scouts the group, finds the peer that answers
 # and opens a face to it (`tests::scout_autoconnect`).
@@ -2379,8 +2391,17 @@
 # pico's session-local delivery, a row of its own rather than two more features on
 # the row above: with them a session's own put reaches its own subscribers, which
 # every other test of the crate is written against pico's default build NOT doing.
-# `--test=local_delivery` covers that target by construction.
+# `--test=local_delivery` covers that target by construction. Here with the option
+# fields that name each entity's locality.
+"wz-capi-pico:--test=local_delivery:993993b7" = "wz-capi-pico|hook|--test=local_delivery|"
+"wz-capi-pico:--test=local_delivery:993993b7 config-policy" = ""
+"wz-capi-pico:--test=local_delivery:993993b7 locality-options-query" = ""
+"wz-capi-pico:--test=local_delivery:993993b7 locality-options-sub" = ""
+"wz-capi-pico:--test=local_delivery:993993b7 object-pool" = ""
+
+# The same delivery with upstream's default layout, under its policies on and off.
 "wz-capi-pico:--test=local_delivery:b32d534d" = "wz-capi-pico|hook|--test=local_delivery|"
+"wz-capi-pico:--test=local_delivery:b32d534d config-policy" = ""
 "wz-capi-pico:--test=local_delivery:b32d534d local-queryable" = ""
 "wz-capi-pico:--test=local_delivery:b32d534d local-subscriber" = ""
 "wz-capi-pico:--test=local_delivery:b32d534d object-pool" = ""
@@ -2498,12 +2519,12 @@
 # declarations (`additional_view_tests`, behind any door capability): the replay cache's leg
 # above runs its replay half; these run the event log's constants the instance keys report with
 # (`event-ring`), the local queryable's field of the get options the replay subscriber sets
-# (`local-queryable`), and the door that asks the interface's version (`additional`).
+# (`locality-options-query`), and the door that asks the interface's version (`additional`).
 "wz-capi-pico:additional_view_tests:::337b72eb" = "wz-capi-pico|hook|additional_view_tests::|"
 "wz-capi-pico:additional_view_tests:::337b72eb event-ring" = ""
 "wz-capi-pico:additional_view_tests:::337b72eb instance-key" = ""
 "wz-capi-pico:additional_view_tests:::38c05b16" = "wz-capi-pico|hook|additional_view_tests::|"
-"wz-capi-pico:additional_view_tests:::38c05b16 local-queryable" = ""
+"wz-capi-pico:additional_view_tests:::38c05b16 locality-options-query" = ""
 "wz-capi-pico:additional_view_tests:::38c05b16 replay-cache" = ""
 "wz-capi-pico:additional_view_tests:::89c4c275" = "wz-capi-pico|hook|additional_view_tests::|"
 "wz-capi-pico:additional_view_tests:::89c4c275 time-base" = ""
@@ -2584,6 +2605,12 @@
 "wz-capi-pico:config::tests:::40fdf50b config-document" = ""
 "wz-capi-pico:config::tests:::40fdf50b config-limits" = ""
 
+# The table a session runs of its config's `zext/e2e` (`config-e2e`), with the supervisor of the
+# streams its catalog supervises (`e2e-supervision`): `config_e2e::tests::`.
+"wz-capi-pico:config_e2e::tests:::2fa46d4d" = "wz-capi-pico|hook|config_e2e::tests::|"
+"wz-capi-pico:config_e2e::tests:::2fa46d4d config-e2e" = ""
+"wz-capi-pico:config_e2e::tests:::2fa46d4d e2e-supervision" = ""
+
 # The same build is a library without the send's behaviours zenoh-pico's transport does not
 # have, as the zenoh-pico preset builds it: a count of `TX_EXPIRY_CLOSE_AFTER` its key states is
 # refused, the run of expiries being one of them (`config_limits::`). The key itself is a
@@ -2629,11 +2656,18 @@
 "wz-capi-pico:config_policy::tests::an_open_without_the_program_transport_its_document_asks_for_is_refused:bd15a510 app-transport" = ""
 "wz-capi-pico:config_policy::tests::an_open_without_the_program_transport_its_document_asks_for_is_refused:bd15a510 config-document" = ""
 
+# The document door reads `zext/e2e` and answers each refusal by its kind (`config-e2e`), and a
+# build without the capability refuses the member.
+"wz-capi-pico:config_policy::tests::the_document_door_reads_e2e:5bd91ea8" = "wz-capi-pico|hook|config_policy::tests::the_document_door_reads_e2e|"
+"wz-capi-pico:config_policy::tests::the_document_door_reads_e2e:5bd91ea8 config-e2e" = ""
+
 # The document door's group rows and the groups of the listen list beside the key's, read in
 # the build that has them; the same door without them is the `config-document` leg's.
 "wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows:8437c704" = "wz-capi-pico|hook|config_policy::tests::the_document_door_reads_group_rows|"
 "wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows:8437c704 config-document" = ""
 "wz-capi-pico:config_policy::tests::the_document_door_reads_group_rows:8437c704 session-groups" = ""
+"wz-capi-pico:config_policy::tests::the_document_door_refuses_e2e_without_the_capability:f5c1be69" = "wz-capi-pico|hook|config_policy::tests::the_document_door_refuses_e2e_without_the_capability|"
+"wz-capi-pico:config_policy::tests::the_document_door_refuses_e2e_without_the_capability:f5c1be69 config-document" = ""
 "wz-capi-pico:config_policy::tests::the_document_door_refuses_key_ids_without_the_capability:f5c1be69" = "wz-capi-pico|hook|config_policy::tests::the_document_door_refuses_key_ids_without_the_capability|"
 "wz-capi-pico:config_policy::tests::the_document_door_refuses_key_ids_without_the_capability:f5c1be69 config-document" = ""
 
@@ -5856,6 +5890,11 @@
 "wz-session-core:signing_key::tests:::494c216b" = "wz-session-core|hook|signing_key::tests::|"
 "wz-session-core:signing_key::tests:::494c216b sha256-compact" = ""
 
+# A sample's record with room for its judge's verdict (`sample-verdict`): one made from its parts
+# carries none (`sink::tests::`).
+"wz-session-core:sink::tests:::22f5aa7d" = "wz-session-core|hook|sink::tests::|"
+"wz-session-core:sink::tests:::22f5aa7d sample-verdict" = ""
+
 # The one record view of the receive: the record fan that hands a lent record to the planes its
 # kind names (`slot_observer::tests::the_record_fan_*`), and a Declare read as its view, its two
 # chains judged by the one chain hook (`ext_admit::tests::the_chain_hook_*`). Both are tests of
@@ -6621,7 +6660,7 @@
 # (`coop_engine::links`): two sessions meet over each, and material that cannot make a channel
 # refuses the open. Its own leg, so the module's wide legs do not build rustls and quinn. Built
 # with `unstable`, so the engine's type the doors of that feature name is checked against these
-# links too. MEASURED: 11 passed, two of them the refusals of `links::family_tests`.
+# links too. MEASURED: 20 passed, two of them the refusals of `links::family_tests`.
 "zenoh:api::session::coop_engine::links:::17453042" = "zenoh|hook|api::session::coop_engine::links::|"
 "zenoh:api::session::coop_engine::links:::17453042 -default" = ""
 "zenoh:api::session::coop_engine::links:::17453042 engine-coop" = ""
@@ -6630,6 +6669,20 @@
 "zenoh:api::session::coop_engine::links:::17453042 transport_tls" = ""
 "zenoh:api::session::coop_engine::links:::17453042 transport_udp" = ""
 "zenoh:api::session::coop_engine::links:::17453042 unstable" = ""
+
+# The cooperative engine's ws/, serial/ and unixpipe/ links beside the host's sockets
+# (`coop_engine::links`): a put crosses each after the same put over tcp/. The legs without
+# them run the module's refusals of their endpoints instead, and a unixpipe listener's FIFO is
+# made with the document's mode. MEASURED: 6 passed, two of them the refusals of
+# `links::family_tests`.
+"zenoh:api::session::coop_engine::links:::323764d9" = "zenoh|hook|api::session::coop_engine::links::|"
+"zenoh:api::session::coop_engine::links:::323764d9 -default" = ""
+"zenoh:api::session::coop_engine::links:::323764d9 engine-coop" = ""
+"zenoh:api::session::coop_engine::links:::323764d9 transport_serial" = ""
+"zenoh:api::session::coop_engine::links:::323764d9 transport_tcp" = ""
+"zenoh:api::session::coop_engine::links:::323764d9 transport_udp" = ""
+"zenoh:api::session::coop_engine::links:::323764d9 transport_unixpipe" = ""
+"zenoh:api::session::coop_engine::links:::323764d9 transport_ws" = ""
 
 # The cooperative engine's `unixsock-stream/` links (`transport_unixsock-stream`): a put crosses
 # one each way between a peer and a client; the same module's refusal of a `vsock/` endpoint

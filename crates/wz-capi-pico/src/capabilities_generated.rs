@@ -118,6 +118,9 @@ capabilities! {
     112 "accept-pending-close"
     113 "group-shared-port"
     114 "log-sink"
+    115 "locality-options-sub"
+    116 "locality-options-query"
+    117 "config-e2e"
 }
 
 retired_capabilities! {

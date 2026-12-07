@@ -4,7 +4,7 @@
 //! # wz-capi-pico-ext
 //!
 //! The doors of the additional features of the pico C ABI (`zext_e2e_*`,
-//! `zext_stream_supervisor_*`, `zext_instance_keyer_*`, `zext_replay_*`,
+//! `zext_instance_keyer_*`, `zext_replay_*`,
 //! `zext_message_catalog_*`, `zext_message_payload_*`, `zext_transfer_receiver_*`,
 //! `zext_transfer_sender_*` and `zext_additional_interface`) as a library of their own, which runs over the core library
 //! (`wz-capi-pico` built with `--cfg wz_additional_apart`) and reaches it through C only.
@@ -57,21 +57,31 @@ pub mod result;
 #[path = "../../wz-capi-pico/src/ffi/boundary.rs"]
 mod ffi;
 
+// What the doors' machines read of the core through the extension interface: the runtime's rows
+// and the program's time base as a clock, compiled here as the core compiles it. Which of them a
+// build uses is its doors' choice, as the panic guard's.
+#[cfg(any(
+    feature = "message-catalog",
+    feature = "replay-cache",
+    feature = "transfer-receiver"
+))]
+#[allow(dead_code)]
+#[path = "../../wz-capi-pico/src/door_reads.rs"]
+mod door_reads;
+
 // The macro each block of imports from the core is written in, naming the core library the build
 // names (`build.rs`).
 include!(concat!(env!("OUT_DIR"), "/core_imports.rs"));
 
 pub mod core_view;
-#[cfg(any(
-    feature = "e2e-supervision",
-    feature = "replay-cache",
-    feature = "transfer-receiver"
-))]
+#[cfg(any(feature = "replay-cache", feature = "transfer-receiver"))]
 pub use core_view::closures;
 #[cfg(feature = "event-ring")]
 pub use core_view::event_log;
 #[cfg(any(feature = "replay-cache", feature = "transfer-sender"))]
 pub use core_view::pubsub;
+#[cfg(all(feature = "e2e-supervision", feature = "message-catalog"))]
+pub use core_view::stream_supervision;
 #[cfg(feature = "time-base")]
 pub use core_view::time_base;
 pub use core_view::{abi, bytes, ext_interface, keyexpr, session};
@@ -100,9 +110,13 @@ mod e2e;
 #[cfg(feature = "e2e-receiver")]
 #[path = "../../wz-capi-pico/src/e2e_receiver.rs"]
 pub mod e2e_receiver;
+// A judge's verdict as C reads it, with its writer, compiled here as the core compiles it.
 #[cfg(feature = "e2e-sender")]
 #[path = "../../wz-capi-pico/src/e2e_sender.rs"]
 pub mod e2e_sender;
+#[cfg(feature = "e2e-receiver")]
+#[path = "../../wz-capi-pico/src/e2e_verdict.rs"]
+pub mod e2e_verdict;
 #[cfg(feature = "instance-key")]
 #[path = "../../wz-capi-pico/src/instance_key.rs"]
 pub mod instance_key;
@@ -164,9 +178,6 @@ mod sized_options;
 ))]
 #[path = "../../wz-capi-pico/src/option_defaults.rs"]
 mod option_defaults;
-#[cfg(feature = "e2e-supervision")]
-#[path = "../../wz-capi-pico/src/stream_supervision.rs"]
-pub mod stream_supervision;
 #[cfg(feature = "transfer-receiver")]
 #[path = "../../wz-capi-pico/src/transfer_receiver.rs"]
 pub mod transfer_receiver;

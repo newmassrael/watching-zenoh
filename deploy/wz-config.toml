@@ -1485,9 +1485,12 @@ help = "pico's admin space: zp_start_admin_space, zp_stop_admin_space and the @/
 # destination admitting both by default (`zenoh/src/api/sample.rs` @
 # `/// Request / serve data to both local and remote entities`), and zenoh-c's session is zenoh's.
 # zenoh-pico's switches (`Z_FEATURE_LOCAL_SUBSCRIBER`, `Z_FEATURE_LOCAL_QUERYABLE`) are off
-# upstream, and on they give its option structs `allowed_origin` and `allowed_destination`, so
-# the pico ABI's layouts differ from its default arm's and that ABI leaves them off unless named.
-# Either engine runs the delivery only where the session's policy of the same name is on.
+# upstream, and on they give its option structs `allowed_origin` and `allowed_destination`: that
+# layout is a capability of its own (`locality-options-sub`, `locality-options-query`), which
+# the pico ABI leaves off unless named, so a build carries the delivery with upstream's default
+# layout. Either engine runs the delivery only where the session's policy of the same name is on;
+# an entity of a build without the option fields takes every locality (`Z_LOCALITY_ANY`, what
+# `z_locality_default()` gives), so that policy alone decides whether its own traffic reaches it.
 [[capability]]
 id = "local-subscriber"
 kconfig = "WZ_CAP_LOCAL_SUBSCRIBER"
@@ -1509,6 +1512,36 @@ abis = ["core", "pico", "c"]
 default_off_abis = ["pico"]
 implies = []
 help = "Session-local queryables: a session's own get reaches its own queryables, as zenoh's does and zenoh-pico's with its local queryable switch."
+
+# The option fields zenoh-pico's local subscriber switch adds (`Z_FEATURE_LOCAL_SUBSCRIBER`):
+# `allowed_origin` on a subscriber's options and `allowed_destination` on a publisher's, a put's
+# and a delete's (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @
+# `#if Z_FEATURE_LOCAL_SUBSCRIBER == 1`), so each entity states its own locality. A layout switch:
+# the structs a program allocates grow, so a build with it is an arm of its own. The delivery the
+# fields filter is `local-subscriber`'s, which a program that states a locality needs.
+[[capability]]
+id = "locality-options-sub"
+kconfig = "WZ_CAP_LOCALITY_OPTIONS_SUB"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+default = "off"
+implies = ["local-subscriber"]
+help = "The locality fields of pico's subscriber, publisher, put and delete options, as its local subscriber switch lays them out."
+
+# The option fields zenoh-pico's local queryable switch adds (`Z_FEATURE_LOCAL_QUERYABLE`):
+# `allowed_origin` on a queryable's options and `allowed_destination` on a get's and a querier's
+# (`vendor/zenoh-pico/include/zenoh-pico/api/types.h` @ `#if Z_FEATURE_LOCAL_QUERYABLE == 1`). A
+# layout switch, as `locality-options-sub` is; the delivery is `local-queryable`'s.
+[[capability]]
+id = "locality-options-query"
+kconfig = "WZ_CAP_LOCALITY_OPTIONS_QUERY"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+default = "off"
+implies = ["local-queryable"]
+help = "The locality fields of pico's queryable, get and querier options, as its local queryable switch lays them out."
 
 # pico's header arm for its tasks. On, the C ABI is the one pico's multi-threaded headers declare:
 # the read and lease task doors, the host mutex, condvar and task, and the channel collections
@@ -2379,6 +2412,22 @@ implies = ["config-policy"]
 help = "zext_config_apply_document and, on a host, zext_config_apply_file: a pico config is handed the zenoh JSON5 document the zenoh-c ABI reads, as text or as a file; its mode, endpoints, scouting and timestamping go to pico's config keys and its zext member states the session's profile and policies (wz-own)."
 
 [[capability]]
+id = "config-e2e"
+kconfig = "WZ_CAP_CONFIG_E2E"
+# Off by default: zenoh-pico's config states no protection. A pico config's document states the
+# deployment's message catalog and the node the program runs as (zext/e2e), and every session the
+# config opens protects its puts on the node's protected messages and judges what it receives on
+# them, with the sender and the judge the e2e doors make from the same catalog, so it implies
+# config-document, message-catalog, e2e-sender and e2e-receiver. Without it a document that
+# states zext/e2e is refused by name.
+default = "off"
+os_needs = []
+upstream_off = ["zenoh-pico"]
+abis = ["core", "pico"]
+implies = ["config-document", "message-catalog", "e2e-sender", "e2e-receiver"]
+help = "zext/e2e of a pico config's document: the message catalog and the node, from which each session the config opens protects its puts on the node's protected messages and judges its receptions on them, the verdict read with zext_sample_get_e2e_verdict (wz-own)."
+
+[[capability]]
 id = "device-requires"
 kconfig = "WZ_CAP_DEVICE_REQUIRES"
 default = "off"
@@ -3129,8 +3178,8 @@ note = "set on every TCP-backed link, as zenoh does; turning it off would be a p
 original = "zenoh-pico"
 switch = "Z_FEATURE_LOCAL_SUBSCRIBER"
 class = "maps"
-anchor = "wz-capi-pico/local-subscriber"
-note = "a session's own put reaches its own subscribers inside the call; allowed_origin and allowed_destination in the option structs; the write filter and matching count them"
+anchor = "wz-capi-pico/locality-options-sub"
+note = "allowed_origin and allowed_destination in the subscriber, publisher, put and delete options; the delivery they filter is local-subscriber's, under its policy"
 
 [[upstream_switch]]
 original = "zenoh-pico"
@@ -3197,8 +3246,8 @@ note = "on a group: keyexpr declarations, the open-time and write-filter interes
 original = "zenoh-pico"
 switch = "Z_FEATURE_LOCAL_QUERYABLE"
 class = "maps"
-anchor = "wz-capi-pico/local-queryable"
-note = "a session's own get reaches its own queryables, and their replies it, inside the calls; allowed_origin and allowed_destination in the option structs"
+anchor = "wz-capi-pico/locality-options-query"
+note = "allowed_origin and allowed_destination in the queryable, get and querier options; the delivery they filter is local-queryable's, under its policy"
 
 [[upstream_switch]]
 original = "zenoh-pico"
@@ -8501,6 +8550,65 @@ is declared. A build without the outbound-key-canon capability has only off.
 '''
 
 [[policy]]
+id = "tls-material-at-link"
+kind = "bool"
+kconfig = "WZ_POLICY_TLS_MATERIAL_AT_LINK"
+# Off is the behaviour the zenoh-c and zenoh-pico ABIs were made with, which no original has: each
+# reads a link's certificate files as it makes the link. Turning it on for those ABIs changes what
+# their open answers, which waits on the owner's approval; the zenoh preset turns it on below.
+default = "off"
+upstream = "zenoh reads a TLS link's files as it makes the link: a listener's as it is added, failing the open where the listener must be added (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @ `let tls_server_config = TlsServerConfig::new(&epconf)`), a dial's as it dials, failing that dial alone (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @ `let client_config = TlsClientConfig::new(&epconf)`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is none: it decides when the open reads the files and what it answers, not the bytes sent.
+wire = "none"
+since = 2
+help = '''
+When the certificate files of the tls/ and quic/ links are read. Off, the open
+reads every file the config names, and a file it cannot read fails the open,
+whichever link would have used it. On, as zenoh, a file is read where its link
+is made: a listener's files fail the open where the listener is required to be
+added, in zenoh's words, and a dial's files fail that dial alone, so a peer
+whose roots cannot be read opens and its tls/ dials are refused. A file that is
+read and holds what no channel can be made of fails the open either way.
+'''
+
+[policy.original_default]
+# zenoh reads a TLS link's files as it makes the link
+# (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `.map_err(|e| zerror!("Invalid TLS private key file: {}", e))?)`).
+zenoh = "on"
+
+[[policy]]
+id = "tls-empty-roots-refused"
+kind = "bool"
+kconfig = "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED"
+# Off is zenoh's, and zenoh-c's, whose TLS link is zenoh's; zenoh-pico's own refuses, below.
+default = "off"
+upstream = "zenoh's dial verifies a server against the public authorities and the certificates its roots hold, so roots that hold none leave it the public authorities alone (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @ `roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),`)."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is none: it decides what a dial verifies a server against, not the bytes sent.
+wire = "none"
+since = 2
+help = '''
+Whether a dial refuses roots that hold no certificate: a root_ca_certificate
+file, or its base64 form, with no PEM certificate in it. Off, as zenoh, such a
+dial verifies the server against the public authorities alone, as one whose
+config names no roots does. On, as zenoh-pico, each such dial is refused: roots
+named and none got are taken for a mistake. A listener under mutual TLS refuses
+such roots either way, as it has nothing to verify a client by.
+'''
+
+[policy.original_default]
+# zenoh-pico reads the roots with Mbed TLS, which makes nothing of a file that holds no
+# certificate and fails the link
+# (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+# `int ret = mbedtls_x509_crt_parse_file(&ctx->_ca_cert, ca_cert_str);`).
+zenoh-pico = "on"
+
+[[policy]]
 id = "declare-qos-ext"
 kind = "choice"
 kconfig = "WZ_POLICY_DECLARE_QOS_EXT"
@@ -8615,6 +8723,8 @@ link-admission = "off"
 handshake-regions = "off"
 ext-body-rules = "off"
 outbound-key-canon = "off"
+tls-material-at-link = "off"
+tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 
 # `fixed-keys` is `standard` but for the seven values a deployment whose nodes share fixed key ids
@@ -8695,6 +8805,8 @@ link-admission = "off"
 handshake-regions = "off"
 ext-body-rules = "off"
 outbound-key-canon = "off"
+tls-material-at-link = "off"
+tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 
 # `extended` is `standard` but for every behaviour a capability carries, each on, so a document turns
@@ -8772,6 +8884,8 @@ link-admission = "on"
 handshake-regions = "on"
 ext-body-rules = "on"
 outbound-key-canon = "on"
+tls-material-at-link = "off"
+tls-empty-roots-refused = "off"
 declare-qos-ext = "stamped"
 
 # ─── Protocol facts (part of the conformance statement a build gives of itself) ───────────────

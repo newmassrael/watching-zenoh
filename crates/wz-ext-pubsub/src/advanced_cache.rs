@@ -909,13 +909,17 @@ impl CacheRows {
     /// `None` when the bytes hold no ring: too few for one record, or not laid on a record's
     /// alignment.
     pub fn register(config: CacheConfig, span: &mut [u8]) -> Option<Self> {
-        let mut ring = RecordRing::over(span)?;
-        Some(Self {
+        Some(Self::registered_in(config, &mut RecordRing::over(span)?))
+    }
+
+    /// A cache of `config`'s depth (one sample at least) registered in `ring`.
+    fn registered_in(config: CacheConfig, ring: &mut RecordRing<'_>) -> Self {
+        Self {
             owner: ring.register(),
             max_samples: config.max_samples.max(1),
             ring_bytes: ring.capacity(),
             replies_config: config.replies_config,
-        })
+        }
     }
 
     /// Whether the cache can keep `body`: when its record is no longer than the whole ring, which
@@ -940,8 +944,23 @@ impl CacheRows {
     ) {
         if let Some(mut ring) = RecordRing::over(span) {
             let sent = Stamps::sent(source_info, timestamp);
-            ring.keep(self.owner, Room::Bounded(self.max_samples), body, &sent);
+            self.keep_in(&mut ring, Room::Bounded(self.max_samples), body, &sent);
         }
+    }
+
+    /// Keep `body` with its stamps as a record of the cache in `ring`, with the room `room`
+    /// lets it take; whether it was kept. The one keep of a cache, wherever its ring lies: the
+    /// session's, or bytes a program lent it alone ([`LentCache`]).
+    // Out of line: a cache in the session's ring and one in lent bytes keep through this one body.
+    #[inline(never)]
+    fn keep_in(
+        &self,
+        ring: &mut RecordRing<'_>,
+        room: Room,
+        body: SampleBody<'_>,
+        sent: &Stamps<'_>,
+    ) -> bool {
+        ring.keep(self.owner, room, body, sent)
     }
 
     /// Answer one query out of the cache's records in the ring `span` holds, as a store's
@@ -956,12 +975,28 @@ impl CacheRows {
         filter: &F,
     ) {
         if let Some(ring) = RecordRing::over(span) {
-            let held = OwnedRecords {
-                ring: &ring,
-                owner: self.owner,
-            };
-            answer_from_ring(&held, view, out, now_ntp64, self.replies_config, filter);
+            self.answer_in(&ring, view, out, now_ntp64, filter);
         }
+    }
+
+    /// Answer one query out of the cache's records in `ring`: the one answer of a cache, wherever
+    /// its ring lies ([`Self::keep_in`]).
+    // Out of line: a cache in the session's ring and one in lent bytes answer through this one
+    // body, one for each `_time` reading.
+    #[inline(never)]
+    fn answer_in<F: TimeFilter>(
+        &self,
+        ring: &RecordRing<'_>,
+        view: &QueryRef<'_>,
+        out: &mut dyn ReplyOut,
+        now_ntp64: u64,
+        filter: &F,
+    ) {
+        let held = OwnedRecords {
+            ring,
+            owner: self.owner,
+        };
+        answer_from_ring(&held, view, out, now_ntp64, self.replies_config, filter);
     }
 
     /// How many samples the cache holds in the ring `span` holds.
