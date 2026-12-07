@@ -111,6 +111,13 @@ nothing claimed may be a flake of a red unit. `scripts/postsubmit.sh` commits th
 through `scripts/land.sh`; gate 0t holds no landing that changes that file alone. In any other
 clone `rows` writes nothing and says so.
 
+The sheriff also keeps the size ledger's ratchet (docs/design/twin-reading-per-landing.md): at a
+tip where the twin's lane (`TWIN_LANE`, Layer C1tw) passed, `ceilings` reads the lane's reading
+from its kept log, which `scripts/postsubmit.sh` asks bx for (`--show-passing`), and writes each
+job ceiling of `deploy/size_ledger.json` lowered to it (`size_ledger_gate.lowered_text`). The
+script commits it with the red rows of the same tip, in one commit, and gate 0t holds no landing
+that changes those two files and only lowers ceilings in the ledger.
+
 Hosted CI runs on each push to main until the sheriff has judged the newest three tips of main one
 after another (`schedule-ready`, which reads the sheriff's records of main's first parents and is
 0 then); only after it says so does the workflow leave the push for a daily run at 00:00 UTC and a
@@ -131,6 +138,7 @@ Usage:
     python3 scripts/lib/postsubmit.py show --head <tip>
     python3 scripts/lib/postsubmit.py culprit --lane <id> --tip <tip> [--depth N] [--next-out <file>]
     python3 scripts/lib/postsubmit.py rows --head <tip> --write <file>
+    python3 scripts/lib/postsubmit.py ceilings --head <tip> [--log <file> --write <file>]
     python3 scripts/lib/postsubmit.py schedule-ready [--head <ref>] [--count N]
     python3 scripts/lib/postsubmit.py --selftest
 """
@@ -183,6 +191,13 @@ ROWS_KEPT, ROWS_WRITTEN, NOT_SHERIFF = 0, 10, 7
 #: How many consecutive tips of main the sheriff's records must hold before hosted CI leaves the
 #: push to main for a daily schedule (`schedule-ready`).
 SCHEDULE_AFTER = 3
+#: The lane that reads the API twin's jobs at a tip (Layer C1tw), and the size ledger whose job
+#: ceilings the sheriff lowers to the lane's passing reading (`ceilings`).
+TWIN_LANE = "C1tw"
+SIZE_LEDGER = "deploy/size_ledger.json"
+#: Exit codes of `ceilings`: the ledger holds the reading already; it was written; there is no
+#: reading to lower to (the lane did not pass at the tip, or its log carries no reading).
+CEILINGS_KEPT, CEILINGS_WRITTEN, CEILINGS_UNREAD = 0, 10, 8
 
 
 # ---------------------------------------------------------------------------
@@ -823,6 +838,60 @@ def rows(root: Path, head: str, write: Path) -> int:
     return ROWS_WRITTEN
 
 
+def twin_passed(record: dict) -> bool:
+    """Whether the twin's lane passed at the tip a record judged."""
+    lane = (record.get("lanes") or {}).get(TWIN_LANE)
+    return isinstance(lane, dict) and lane.get("outcome") == "pass"
+
+
+def twin_ceilings(ledger_text: str, log_text: str) -> tuple[str, list[str]]:
+    """The size ledger's text with each case's ceilings lowered to its reading in a log of the
+    twin's lane, and a line per ceiling moved (`size_ledger_gate.lowered_text`); ValueError when
+    the log carries no reading or one that is not of this ledger."""
+    import size_ledger_gate  # noqa: E402  (its readers are heavy; only this step needs them)
+
+    readings = size_ledger_gate.landing_readings(log_text)
+    if not readings:
+        raise ValueError(f"the log carries no `{size_ledger_gate.LANDING_LINE.strip()}` line")
+    return size_ledger_gate.lowered_text(ledger_text, readings)
+
+
+def ceilings(root: Path, head: str, log: Path | None, write: Path | None) -> int:
+    """As the sheriff's clone, the size ledger's job ceilings at the tip lowered to the twin lane's
+    passing reading in `log` (the unit's kept log), written to `write` when one moves. Without a
+    log it prints the lane whose log it wants and says whether it wants one. Any other clone
+    writes none."""
+    if not is_sheriff(root):
+        print(f"postsubmit: this clone is not the postsubmit sheriff's (git config {SHERIFF_KEY}); "
+              f"it lowers no ceiling of {SIZE_LEDGER}", file=sys.stderr)
+        return NOT_SHERIFF
+    head_sha = ledger.resolve(root, head)
+    rec = newest_record(root, head_sha)
+    if rec is None:
+        raise ledger.LedgerError(f"{head_sha[:12]} has no record; a tip is judged before its ceilings move")
+    if not twin_passed(rec):
+        print(f"postsubmit: {TWIN_LANE} did not pass at {head_sha[:12]}; no ceiling of {SIZE_LEDGER} "
+              f"moves", file=sys.stderr)
+        return CEILINGS_UNREAD
+    if log is None or write is None:
+        print(TWIN_LANE)
+        return CEILINGS_KEPT
+    text = ledger.git(root, "show", f"{head_sha}:{SIZE_LEDGER}")
+    try:
+        lowered, said = twin_ceilings(text, log.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError) as exc:
+        print(f"postsubmit: {TWIN_LANE}'s reading at {head_sha[:12]} cannot lower {SIZE_LEDGER}: {exc}",
+              file=sys.stderr)
+        return CEILINGS_UNREAD
+    if not said:
+        print(f"postsubmit: {SIZE_LEDGER} at {head_sha[:12]} holds {TWIN_LANE}'s reading already")
+        return CEILINGS_KEPT
+    write.write_text(lowered, encoding="utf-8")
+    for line in said:
+        print(f"postsubmit: lowered {line}")
+    return CEILINGS_WRITTEN
+
+
 def keep_flake(root: Path, lane_id: str, digest: str, recs: list[dict]) -> Path:
     """The flake record of a lane at a digest, in the store by its SHA-256; the same receipts
     give the same name, so a tip that shares the digest adds nothing."""
@@ -1166,6 +1235,25 @@ def selftest() -> int:
         print(f"postsubmit selftest: {exc}", file=sys.stderr)
     expect("every row written is one the red lanes file holds", held)
 
+    # Red when the sheriff lowers the ratchet at a tip where the twin's lane did not pass, or reads
+    # another line of its log as the reading, or moves a ceiling up.
+    expect("the twin's ceilings move only at a tip where its lane passed",
+           twin_passed({"lanes": {TWIN_LANE: {"outcome": "pass"}}})
+           and not twin_passed({"lanes": {TWIN_LANE: {"outcome": "red"}}})
+           and not twin_passed({"lanes": {}}))
+    small_ledger = ('{\n  "jobs": {\n    "ceilings": {\n      "c": {\n        "date": "2026-12-01",\n'
+                    '        "wz_at_most": {"a": 10, "b": 10}\n      }\n    }\n  }\n}\n')
+    twin_log = ("  size-ledger: c: something else\n"
+                '  size-ledger-landing: {"case": "c", "date": "2026-12-08", "jobs": {"a": 7, "b": 11}}\n')
+    got = twin_ceilings(small_ledger, twin_log)
+    expect("the sheriff lowers each ceiling to the twin's reading and raises none",
+           got[1] == ["c: job a 10 -> 7"] and json.loads(got[0])["jobs"]["ceilings"]["c"]
+           == {"date": "2026-12-08", "wz_at_most": {"a": 7, "b": 10}}, got)
+    try:
+        twin_ceilings(small_ledger, "no reading here\n")
+        expect("a log with no reading lowers nothing", False)
+    except ValueError:
+        expect("a log with no reading lowers nothing", True)
     print(f"postsubmit selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0
 
@@ -1213,6 +1301,10 @@ def main() -> int:
     p = sub.add_parser("rows")
     p.add_argument("--head", default="HEAD")
     p.add_argument("--write", type=Path, required=True, help="the red lanes file to write when it changes")
+    p = sub.add_parser("ceilings")
+    p.add_argument("--head", default="HEAD")
+    p.add_argument("--log", type=Path, help="the twin lane's kept log; without it, the lane is printed")
+    p.add_argument("--write", type=Path, help="the size ledger to write when a ceiling moves")
     args = parser.parse_args()
     if args.selftest:
         return selftest()
@@ -1224,6 +1316,11 @@ def main() -> int:
             return show(REPO_ROOT, args.head)
         if args.cmd == "rows":
             return rows(REPO_ROOT, args.head, args.write)
+        if args.cmd == "ceilings":
+            if (args.log is None) != (args.write is None):
+                print("postsubmit: ceilings takes --log and --write together, or neither", file=sys.stderr)
+                return USAGE
+            return ceilings(REPO_ROOT, args.head, args.log, args.write)
         if args.cmd == "schedule-ready":
             return schedule_ready(REPO_ROOT, args.head, args.count)
         provider = ledger.LaneDigest(REPO_ROOT)
