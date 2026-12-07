@@ -4466,6 +4466,13 @@
 "wz-session-core:ext_listeners::tests:::fd3fd8f4" = "wz-session-core|hook|ext_listeners::tests::|"
 "wz-session-core:ext_listeners::tests:::fd3fd8f4 ext-listeners-reentrant" = ""
 
+# Shared memory with puts and none of the registries' test modules that read the receive side's
+# doubles (`extshm::test_support`): the doubles' gate is their readers', and this build compiles
+# them for no one if it is wider. The filter is the module's own tests, which this build runs.
+"wz-session-core:extshm::tests:::114ae5fa" = "wz-session-core|hook|extshm::tests::|"
+"wz-session-core:extshm::tests:::114ae5fa pubsub-put" = ""
+"wz-session-core:extshm::tests:::114ae5fa transport-shm" = ""
+
 # A group endpoint's keys zenoh-pico's multicast link does not read left out
 # (`multicast-locator-keys`, a default of the crate), as the zenoh-pico preset builds the session
 # core: the crate's defaults without it, spelled out. The filter is the endpoint reader's own

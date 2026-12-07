@@ -924,10 +924,35 @@ pub(crate) mod send_test_support {
 /// Test doubles for the receive side, shared by every registry that un-swaps a
 /// payload so that what one asserts about acknowledgement is the same thing the
 /// others assert.
+///
+/// Gated by the union of its readers' gates and by nothing wider, as `send_test_support` is: under
+/// `-D warnings` a double nobody reads is an error. The readers are `pubsub::tests`,
+/// `reply::tests` and `query::shm_value_tests`, each with `pubsub-put`, and each reads both
+/// doubles every build of it has; a build of shared memory and puts without any of them reads none.
 #[cfg(all(
     test,
     feature = "pubsub-put",
-    any(feature = "codec-push", feature = "codec-response")
+    any(
+        all(
+            feature = "codec-push",
+            feature = "codec-declare",
+            feature = "codec-response-final",
+            feature = "pubsub-delete",
+            feature = "pubsub-attachment",
+            feature = "pubsub-timestamp"
+        ),
+        all(
+            feature = "alloc",
+            feature = "codec-response",
+            feature = "codec-response-final",
+            any(feature = "pubsub-delete", feature = "query-reply")
+        ),
+        all(
+            feature = "query-queryable",
+            feature = "query-value",
+            feature = "codec-frame"
+        )
+    )
 ))]
 pub(crate) mod test_support {
     use super::{ShmDescriptor, ShmHandoff, ShmResolver};
@@ -1000,10 +1025,47 @@ pub(crate) mod test_support {
     /// A resolver that hands up a range of storage IT KEEPS, so a test reads
     /// whether what the application was delivered is that storage or a copy of it:
     /// the address of the bytes is the storage's own, and a copy has another.
-    #[cfg(feature = "rx-shared-bytes")]
+    ///
+    /// Read by the publication registry's tests and the queryable's, not the reply registry's, so
+    /// gated by those two readers' gates.
+    #[cfg(all(
+        feature = "rx-shared-bytes",
+        any(
+            all(
+                feature = "codec-push",
+                feature = "codec-declare",
+                feature = "codec-response-final",
+                feature = "pubsub-delete",
+                feature = "pubsub-attachment",
+                feature = "pubsub-timestamp"
+            ),
+            all(
+                feature = "query-queryable",
+                feature = "query-value",
+                feature = "codec-frame"
+            )
+        )
+    ))]
     pub(crate) struct LendsStorage(pub(crate) Arc<Vec<u8>>);
 
-    #[cfg(feature = "rx-shared-bytes")]
+    #[cfg(all(
+        feature = "rx-shared-bytes",
+        any(
+            all(
+                feature = "codec-push",
+                feature = "codec-declare",
+                feature = "codec-response-final",
+                feature = "pubsub-delete",
+                feature = "pubsub-attachment",
+                feature = "pubsub-timestamp"
+            ),
+            all(
+                feature = "query-queryable",
+                feature = "query-value",
+                feature = "codec-frame"
+            )
+        )
+    ))]
     impl ShmResolver for LendsStorage {
         fn resolve(&self, _descriptor: &ShmDescriptor) -> Option<Vec<u8>> {
             Some(self.0.to_vec())
