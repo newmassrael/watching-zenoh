@@ -145,6 +145,12 @@ impl<'a, W: WordCell> TxRing<'a, W> {
         self.len
     }
 
+    /// The most payload one record of this ring holds: its bytes less a length, no more than a
+    /// length says.
+    pub fn max_record(&self) -> usize {
+        min(self.len.saturating_sub(LENGTH), MAX_RECORD_PAYLOAD)
+    }
+
     /// Nothing published is left to take.
     pub fn is_empty(&self) -> bool {
         self.with_cursors(|at| at.is_empty())
@@ -243,6 +249,18 @@ impl<'a, W: WordCell> TxRing<'a, W> {
         // SAFETY: the bytes are the ring's one reservation, which no reader span reaches until the
         // commit, and the borrow of the reservation, which is not `Clone`, is the only way to them.
         unsafe { self.part(from, from.saturating_add(room)) }
+    }
+
+    /// The payload bytes of `reservation` as they are written: none for a reservation this ring
+    /// does not hold.
+    pub fn bytes<'r>(&'r self, reservation: &'r Reservation) -> &'r [u8] {
+        if !self.holds(reservation) {
+            return &[];
+        }
+        let from = reservation.at.saturating_add(LENGTH);
+        // SAFETY: as [`Self::bytes_mut`]'s; the reservation is borrowed shared here, so no write
+        // through `bytes_mut` lives beside this read.
+        unsafe { self.part(from, from.saturating_add(reservation.room)) }
     }
 
     /// Publish the first `len` payload bytes of `reservation`, no more than it holds, as one
@@ -484,6 +502,19 @@ mod tests {
         put(&ring, b"held");
         assert_eq!(ring.take_record(|_| false), 0);
         assert_eq!(next_record(&ring).as_deref(), Some(&b"held"[..]));
+    }
+
+    /// A reservation's bytes read back as written, and a record holds the ring's bytes less its
+    /// length. Turned red by a read that starts at the length rather than the payload.
+    #[test]
+    fn a_reservation_reads_back_what_was_written() {
+        let mut bytes = [0u8; 16];
+        let ring = Ring::over(&mut bytes);
+        assert_eq!(ring.max_record(), 16 - LENGTH);
+        let mut held = ring.reserve(4).expect("room");
+        ring.bytes_mut(&mut held).copy_from_slice(b"wxyz");
+        assert_eq!(ring.bytes(&held), b"wxyz");
+        ring.abort(held);
     }
 
     /// A reservation of one ring opens, commits and aborts nothing of another, even where the
