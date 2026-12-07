@@ -677,6 +677,29 @@ impl RowCells {
         }
     }
 
+    /// Renew the cells where they lie for a join whose member table holds `room` members at once,
+    /// as [`Self::new`] makes them: what the join before left in them goes, and no value of the
+    /// whole is built to be copied over them.
+    fn renew(&mut self, room: usize) {
+        self.took.set(false);
+        self.stop.set(false);
+        self.ended.set(None);
+        self.row_due.set(None);
+        self.gap_lost.get_mut().renew(room);
+        self.asks_again.set(false);
+        *self.join_asked.get_mut() = false;
+        self.owed.set(None);
+        *self.answer_owed.get_mut() = false;
+        #[cfg(feature = "resource-snapshot")]
+        {
+            self.meter = wz_session_core::interval_meter::BuildIntervalMeter::new();
+        }
+        #[cfg(feature = "access-acl-multicast")]
+        {
+            self.governed = core::cell::OnceCell::new();
+        }
+    }
+
     /// Ask the session for its JOIN at its next step, beside its cadence, as zenoh-pico's
     /// `zp_send_join` sends one asked of it; asks made before the session steps are one JOIN.
     fn ask_join(&self) {
@@ -784,6 +807,13 @@ impl GapLost {
             grown: GrownRows::empty(),
             room,
         }
+    }
+
+    /// Keep no member, for a table of `room` members: the rows a table that grows added go.
+    fn renew(&mut self, room: usize) {
+        self.ids = [None; GROUP_MEMBERS];
+        self.grown = GrownRows::empty();
+        self.room = room;
     }
 
     /// Keep `peer`, let go of for a gap; one kept already is kept once.
@@ -985,7 +1015,7 @@ where
                 core::ptr::drop_in_place(core_at);
             }
             core_at.write(make(held));
-            *cells_at = RowCells::new(room);
+            (*cells_at).renew(room);
             Some((
                 link,
                 InRow::at(core::ptr::NonNull::new_unchecked(core_at)),
@@ -4547,6 +4577,34 @@ mod gap_asks_tests {
             whatami: wz_session_core::WhatAmI::Peer,
             locator: SocketAddr::from(([10, 0, 0, byte], 7447)),
         }
+    }
+
+    /// A join renews the row's cells where they lie as a join not begun: an input marked, a stop,
+    /// an end, a JOIN asked, an arrival again owed its asks and a member let go for a gap, each
+    /// left by the join before, read as none. The CONTROL is each read before the renewal. Turned
+    /// red by a renewal that leaves one of them (`RowCells::renew`, `GapLost::renew`).
+    #[test]
+    fn a_join_renews_the_rows_cells_as_a_join_not_begun() {
+        let mut row = cells();
+        row.took.set(true);
+        row.stop.set(true);
+        row.write_end(MulticastOutcome::Stopped);
+        row.ask_join();
+        row.asks_again.set(true);
+        row.gap_lost.borrow_mut().lost(peer(1));
+        assert!(
+            row.took.get() && row.stop.get() && row.end_written() && row.asks_again.get(),
+            "CONTROL: the join before left its marks"
+        );
+        row.renew(GROUP_MEMBERS);
+        assert!(!row.took.get() && !row.stop.get() && !row.asks_again.get());
+        assert!(!row.end_written(), "no end");
+        assert!(!row.take_join_ask(), "no JOIN asked");
+        assert!(!row.owes_answer(), "no answer owed");
+        assert!(
+            !row.gap_lost.borrow_mut().arrived(&peer(1)),
+            "no member kept for a gap"
+        );
     }
 
     /// A member let go of for a gap is kept until it arrives again, once, and an arrival of a
