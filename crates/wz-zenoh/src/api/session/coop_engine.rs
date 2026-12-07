@@ -3293,8 +3293,6 @@ mod tests {
         key: &str,
         given: Option<uhlc::Timestamp>,
     ) -> Option<uhlc::Timestamp> {
-        use crate::api::builders::sample::TimestampBuilderTrait;
-
         let (sender, received) = std::sync::mpsc::channel();
         let sender = std::sync::Mutex::new(sender);
         let _subscriber = session
