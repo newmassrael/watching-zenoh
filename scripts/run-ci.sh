@@ -1678,14 +1678,14 @@ layer_0_preflight_lints() {
     #
     # This closes it in the only way that keeps the check surface: the pinned
     # binary is now installable (`scripts/install-shellcheck.sh`, which reads
-    # the version out of ci.yml), the SC2317 directive is GONE -- measured at
+    # the version out of nightly.yml), the SC2317 directive is GONE -- measured at
     # the pin, it suppressed exactly zero findings -- and a developer running
     # some other version is TOLD SO, here, instead of being left to infer it
     # from noise and write it down in a private note.
     if [[ $have_shellcheck -eq 1 ]]; then
         local pinned_sc have_sc
         pinned_sc="$(grep -oE '^[[:space:]]*SHELLCHECK_VERSION:[[:space:]]*"[^"]+"' \
-            "$repo_root/.github/workflows/ci.yml" 2>/dev/null |
+            "$repo_root/.github/workflows/nightly.yml" 2>/dev/null |
             head -1 | grep -oE '"[^"]+"' | tr -d '"')"
         have_sc="$(shellcheck --version 2>/dev/null | awk '/^version:/ {print $2}')"
         if [[ -n "$pinned_sc" && -n "$have_sc" && "$pinned_sc" != "$have_sc" ]]; then
@@ -1758,7 +1758,7 @@ layer_0_preflight_lints() {
         # ci.yml argues that an unpinned linter is a spontaneous-red hazard;
         # telling a developer to fetch @latest here would hand them a
         # different finding set than the gate grades against.
-        echo "  actionlint SKIP (not installed; install the ci pin — see the \"Install actionlint\" step in .github/workflows/ci.yml)"
+        echo "  actionlint SKIP (not installed; install the ci pin — see the \"Install actionlint\" step in .github/workflows/nightly.yml)"
         return 0
     fi
     # R311y417 — NO path argument. y416 passed `.github/workflows/*.yml`,
@@ -2625,7 +2625,11 @@ layer_c0_test_discipline() {
     # only shrink. MEASURED three ways: an undeclared new gate reds by name, a
     # baselined gate that gains its citation reds asking for the baseline to
     # shrink, and a stale baseline entry reds — each revert returns OK.
-    _runci_leg gate_provenance_lint -- python3 scripts/lib/gate_provenance_lint.py >/dev/null
+    # Its selftest holds the placeholder a gate cites before its landing: the filing numbers it,
+    # leaves a numbered header and a mention in prose alone, and the commit for main is refused
+    # while one is left (pre-push gate 1d).
+    _runci_leg gate_provenance_lint.selftest -- python3 scripts/lib/gate_provenance_lint.py --selftest
+    _runci_leg gate_provenance_lint --after gate_provenance_lint.selftest -- python3 scripts/lib/gate_provenance_lint.py >/dev/null
     # R2642 (no register item) — the RUNTIME-MUTABLE config surface. wz carries
     # two config surfaces, honoured-at-startup and mutable-at-runtime, and the
     # second had no declaration: its size lived as an English ordinal inside
@@ -2956,7 +2960,9 @@ layer_c0_test_discipline() {
     # becomes a gate, the red streak it may show, an expiry), and `--check` holds
     # sites and entries to each other and each entry to its date, so this leg can
     # turn red on the calendar alone. The hosted half reads the runs
-    # (`--hosted-last`, docs/agent-reference.md).
+    # (`--hosted-last`, docs/agent-reference.md). `--check` also holds each
+    # workflow file under the 500 KB past which GitHub starts no run of it
+    # (OVERSIZE): every verdict of the file would be lost at once.
     _runci_leg soft_job_gate.selftest -- python3 scripts/lib/soft_job_gate.py --selftest
     _runci_leg soft_job_gate --after soft_job_gate.selftest -- python3 scripts/lib/soft_job_gate.py --check
     # Every hosted job that may run on Windows lets git write paths past 260 characters before it
@@ -3760,6 +3766,9 @@ layer_c0_test_discipline() {
     # table: three topology variants were unreachable through the closed door,
     # and R2300 widened the surface (an external-listener door) rather than
     # writing down why they did not count.
+    # The one path of the configuration reader every gate above reads it through, held to the
+    # checkout and to its Rust twin.
+    _runci_leg config_reader_source.selftest -- python3 scripts/lib/config_reader_source.py --selftest
     _runci_leg capi_c_config_verdict_population.selftest -- python3 scripts/lib/capi_c_config_verdict_population.py --selftest >/dev/null
     _runci_leg capi_c_config_verdict_population --after capi_c_config_verdict_population.selftest -- python3 scripts/lib/capi_c_config_verdict_population.py
     # HEADER: every wz-own door of that library is declared in its header, both
@@ -18417,7 +18426,10 @@ layer_c1so_cdylib_soname() {
 #
 # The pico C library is built once more in the dev profile (`pico_nostd_debug_args`), as the
 # Windows package builds its debug library, and that image is held to carry no compiler message for
-# a value of a type that has none (`shipped_names.py --uninhabited`; owner, 2026-12-02).
+# a value of a type that has none (`shipped_names.py --uninhabited`; owner, 2026-12-02). The same
+# build's static library is held to the C runtime the Windows DLL links in Visual Studio's place:
+# every math function its objects call has a label there for each width
+# (`pico_windows_package.py --runtime-needs`).
 layer_c1st_abi_stamp() {
     local tool
     for tool in python3 strip; do
@@ -18463,6 +18475,11 @@ layer_c1st_abi_stamp() {
     (cd crates && CARGO_PROFILE_DEV_PANIC=abort cargo build -p wz-capi-pico-lib $debug_args --quiet) \
         || return 1
     python3 scripts/lib/shipped_names.py --uninhabited "$t/$host/debug/libwz_capi_pico.so" || return 1
+    # Every object of that build, none dropped, as the Windows debug link loads them: a math function
+    # one of them calls is resolved here by libm and dropped with its unreached code, and refused by
+    # the Windows link unless the DLL's C runtime defines it.
+    python3 scripts/lib/pico_windows_package.py --runtime-needs "$t/$host/debug/libwz_capi_pico.a" \
+        || return 1
     # The entry of the same note (T1, T7, T10): package the host platform twice and require the two
     # manifests to be the SAME BYTES (a manifest that differs between runs of one input is not a
     # description), then re-measure every file the first one names. Both selftests first: each
@@ -28866,8 +28883,9 @@ layer_c1cc_api_compat_c() {
     done
     # The zenoh-ext families (`ze_publication_cache`, `ze_querying_subscriber`) on the
     # cooperative engine. Layer C1ce runs the same three legs on the tokio build of the
-    # `unstable` arm; this lane's oracle declares `Z_FEATURE_UNSTABLE_API` too, so here they
-    # measure the library a Kconfig-derived zenoh-c build is against the published archive.
+    # `unstable` arm. This lane's oracle is the published archive, the `unstable-shm` arm, which
+    # declares `Z_FEATURE_UNSTABLE_API` too, so here the legs measure the library a
+    # Kconfig-derived zenoh-c build is.
     for leg in \
         the_zenoh_ext_families_behave_identically_on_wz_and_libzenohc \
         the_publication_cache_filters_by_the_querys_time_range_identically_on_wz_and_libzenohc \

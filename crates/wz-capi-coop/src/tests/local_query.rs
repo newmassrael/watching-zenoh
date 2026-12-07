@@ -773,9 +773,7 @@ fn a_queryable_of_the_session_reads_what_its_own_get_carries() {
 /// A queryable that undeclares itself from inside its call on the session's own get does not wait
 /// for itself: the undeclaration returns inside the call, and the row is let go of once the call
 /// has returned, before the get does. A get after it is answered by none; the CONTROL is the first
-/// get, which the queryable answered. A build that keeps the round lets the row go by one walk of
-/// the session's tables, and the get after it walks none; one that does not lets it go in the walk
-/// that ended its call, and counts no walk.
+/// get, which the queryable answered.
 #[test]
 fn a_queryable_that_undeclares_itself_inside_an_own_get_is_let_go_of_before_the_get_returns() {
     struct Dropped(Arc<AtomicUsize>);

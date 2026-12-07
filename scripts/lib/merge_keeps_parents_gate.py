@@ -64,7 +64,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from git_tree import Fixture, GitError, git  # noqa: E402
+from git_tree import FIXTURE_DATES, Fixture, GitError, git  # noqa: E402
 
 EXIT_OK, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -422,7 +422,8 @@ def selftest() -> int:
             args = ["commit-tree", f"{tree_from}^{{tree}}", "-m", "merge"]
             for p in parents:
                 args += ["-p", p]
-            return git(root, "-c", "user.name=fixture", "-c", "user.email=fixture@invalid", *args).decode().strip()
+            return git(root, "-c", "user.name=fixture", "-c", "user.email=fixture@invalid", *args,
+                       env=FIXTURE_DATES).decode().strip()
 
         base = fx.commit({"a.txt": body, "b.txt": body, "c.txt": body, "d.txt": body, "f.txt": body})
         mine = fx.commit({"a.txt": edit(body, 2, "main"), "c.txt": edit(body, 3, "main"),

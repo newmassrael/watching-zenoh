@@ -5,6 +5,7 @@ use alloc::collections::VecDeque;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
 use core::cell::Cell;
+use core::ffi::c_int;
 use core::net::SocketAddr;
 
 use wz_session_core::entropy::EntropyUnavailable;
@@ -89,16 +90,19 @@ impl StreamListen for Queue {
     }
 }
 
-/// The dial of the test: every connection it begins is `net`; every listener yields `queue`.
+/// The dial of the test: every connection it begins is `net`, counted in `dials`; every listener
+/// yields `queue`.
 struct Dial {
     net: Rc<Net>,
     queue: Rc<RefCell<VecDeque<Conn>>>,
+    dials: Cell<usize>,
 }
 
 impl StreamDial for Dial {
     type Stream = Conn;
 
     fn dial(&self, _to: SocketAddr) -> Result<Conn, LinkOpenError> {
+        self.dials.set(self.dials.get() + 1);
         Ok(Conn(Rc::clone(&self.net)))
     }
 
@@ -189,6 +193,7 @@ fn stack() -> (WsLinks<NoLinks, Open>, Rc<Dial>) {
     let dial = Rc::new(Dial {
         net: Rc::new(Net::default()),
         queue: Rc::new(RefCell::new(VecDeque::new())),
+        dials: Cell::new(0),
     });
     (WsLinks::new(NoLinks, Open(Rc::clone(&dial)), 1), dial)
 }
@@ -300,12 +305,10 @@ fn a_dial_holds_a_cell_of_the_table_its_link_is_made_in() {
     assert_eq!(cells.in_use(), 0, "the link that went gave its cell back");
 }
 
-/// A server that answers with another accept value, or not with an upgrade, refuses the dial; a
-/// waiting dial whose connection is never made is refused when its time is up; a locator of
-/// another kind is the stack's. Turned red by a dial that takes a server RFC 6455 tells a client
-/// to fail, or waits for good.
+/// A server that answers with another accept value refuses the dial, which answers once. Turned
+/// red by a dial that takes a server RFC 6455 tells a client to fail.
 #[test]
-fn a_dial_is_refused_on_a_wrong_answer_and_when_its_time_is_up() {
+fn a_dial_is_refused_on_a_wrong_answer() {
     let (links, dial) = stack();
     dial.net.connected.set(true);
     let mut pending = links
@@ -316,18 +319,50 @@ fn a_dial_is_refused_on_a_wrong_answer_and_when_its_time_is_up() {
     let len = write_response(&mut answer, &[b'A'; 28]).expect("room");
     dial.net.inbox.borrow_mut().extend(&answer[..len]);
     assert!(matches!(pending.poll(), Some(Err(LinkOpenError::Refused))));
+    assert!(pending.poll().is_none(), "answered once");
+}
 
+/// A `ws/` link is made by its handshake on the session's turns: the locator begun is made on the
+/// polls that ask it, while an open that is not asked again is refused, begins no connection,
+/// writes no request and runs no wait on the clock, and an open of another kind still reaches the
+/// wrapped stack. Turned red by an open that holds its caller until the server answers
+/// (`WsLinks::open_initiator`).
+#[test]
+fn an_open_of_a_ws_link_not_asked_again_is_refused() {
     let (links, dial) = stack();
+    dial.net.connected.set(true);
+    let mut pending = links
+        .begin_initiator(Locator::ws(SERVER))
+        .expect("a dial begun");
+    assert!(pending.poll().is_none(), "no answer yet");
+    let accept = request_accept(&dial.net);
+    let mut answer = [0u8; 256];
+    let len = write_response(&mut answer, &accept).expect("room");
+    dial.net.inbox.borrow_mut().extend(&answer[..len]);
+    let made = pending.poll().expect("answered").expect("upgraded");
+    assert_eq!(dial.dials.get(), 1, "CONTROL: the begun dial connected");
+    drop(made);
+    let written = dial.net.outbox.borrow().len();
+
     assert!(matches!(
         links.open_initiator(Locator::ws(SERVER)),
-        Err(LinkOpenError::Refused)
+        Err(LinkOpenError::Unsupported)
     ));
-    assert!(dial.net.now_us.get() >= OPEN_WAIT_US);
+    assert_eq!(dial.dials.get(), 1, "no connection begun");
+    assert_eq!(
+        dial.net.outbox.borrow().len(),
+        written,
+        "no request written"
+    );
+    assert_eq!(dial.net.now_us.get(), 0, "no wait run on the clock");
 
-    assert!(matches!(
-        links.open_initiator(Locator::tcp(SERVER)),
-        Err(LinkOpenError::AddressInUse)
-    ));
+    assert!(
+        matches!(
+            links.open_initiator(Locator::tcp(SERVER)),
+            Err(LinkOpenError::AddressInUse)
+        ),
+        "the wrapped stack's open"
+    );
 }
 
 /// A listener answers each accepted connection's request with the accept value of its key and

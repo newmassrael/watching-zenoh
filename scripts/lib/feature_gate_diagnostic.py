@@ -947,6 +947,12 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # host's holdover bound passing, a METHOD under a simple cfg; the rest of what
                 # it changes in this package is a match arm and the body of a method.
                 "clock-source",
+                # `declaration-aggregation` keeps the row an aggregate's subscribers stand on and
+                # the filter its publishers share. What it gates in public under a simple cfg is
+                # METHODS (`EntityAsk::untold`, `SubscriberRow::untold`,
+                # `SessionTables::declare_aggregate_filter`) and variants of enums every build has
+                # (`DeclaredTable::Aggregates`, `ListenerKind::Aggregate`, `EntityAsk::Aggregate`).
+                "declaration-aggregation",
                 # `growing-chains` gates `HeapByteCells::try_growing`, a table whose buffers
                 # start empty and grow as they are written, a METHOD under a simple cfg; the
                 # rest is the table's private `grows` field and the claim's room.
