@@ -4182,7 +4182,8 @@ mod pooled_text_tests {
 
 /// A query a program keeps past its callback on the cooperative engine, asked by a second session
 /// over the loopback: the copy owns its key and parameters, holds its session weakly, and takes
-/// no memory of the heap.
+/// no memory of the heap past what the session's first keep takes in the build's form
+/// ([`FIRST_KEEP_TAKES`]).
 #[cfg(all(
     test,
     feature = "os-host",
@@ -4208,6 +4209,16 @@ mod kept_query_tests {
     };
 
     use crate::test_heap::allocations;
+
+    /// What the session's first keep of a query takes of the heap where the open laid its tables
+    /// out (the release's form): nothing, the kept answers' rows lent at the open.
+    #[cfg(not(feature = "tables-on-use"))]
+    const FIRST_KEEP_TAKES: usize = 0;
+    /// Where the tables take their memory at their first row (`tables-on-use`, zenoh-pico's own
+    /// form): the rows of the kept answers' column, all of them in one block, which no later keep
+    /// takes again.
+    #[cfg(feature = "tables-on-use")]
+    const FIRST_KEEP_TAKES: usize = 1;
 
     /// The key the queryable answers and the get asks, and the parameters the get carries.
     const KEY: &core::ffi::CStr = c"demo/kept/q";
@@ -4307,11 +4318,12 @@ mod kept_query_tests {
     /// session: the close leaves the copy's reach of its session reaching nothing at once; once
     /// the session is let go of, the test's own hold of the engine is the last, so the engine,
     /// with the arena it lies in, goes with it though the copy is still held; the copy still reads
-    /// its key and its parameters, and a reply on it is refused as on a closed session. Cloning,
-    /// replying and letting the copy go allocate nothing. The CONTROL is the reply that reaches
-    /// the asking session while the listener is open. Turned red by a copy that holds its session
-    /// strongly (a second holder stays), a close that leaves the session reached, or a copy that
-    /// reads its texts where the session kept them.
+    /// its key and its parameters, and a reply on it is refused as on a closed session. Replying
+    /// and letting the copy go allocate nothing, and cloning, the session's first keep, takes what
+    /// the build's form says a first keep takes ([`FIRST_KEEP_TAKES`]). The CONTROL is the reply
+    /// that reaches the asking session while the listener is open. Turned red by a copy that holds
+    /// its session strongly (a second holder stays), a close that leaves the session reached, a
+    /// copy that reads its texts where the session kept them, or a door that allocates past that.
     #[test]
     fn a_kept_query_owns_its_texts_and_holds_none_of_its_session() {
         let seen = Seen::default();
@@ -4467,8 +4479,8 @@ mod kept_query_tests {
             let dropping = allocations(|| z_query_drop(z_query_move(&mut copy)));
             assert_eq!(
                 (cloning, replying, refusing, dropping),
-                (0, 0, 0, 0),
-                "a kept query takes no memory of the heap"
+                (FIRST_KEEP_TAKES, 0, 0, 0),
+                "a kept query takes no memory of the heap past its form's first keep"
             );
 
             assert_eq!(
