@@ -19544,9 +19544,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
             }
         }
-        // A face given to a thread that ended before it took it goes back to the seat.
+        // A face given to a thread that ended before it took it goes back to the seat, once the
+        // sets are let go of: a stack whose set moved the face's link to a wait of its own takes
+        // it back as the set goes, before the seat reads it.
         #[cfg(wz_owners)]
-        self.back_unowned(stopped);
+        {
+            drop(sets);
+            self.back_unowned(stopped);
+        }
         Ok(())
     }
 

@@ -85,6 +85,9 @@ engine-coop = [
     # faces run at once, as upstream runs each link's receive task on the workers of its receive
     # runtime (`commons/zenoh-runtime/src/lib.rs` @ `#[param(worker_threads = 2)]`).
     "wz-capi-coop/read-team",
+    # On Windows each thread of that team waits on a completion port of its own, its faces' sockets
+    # moved there (`wz-runtime-posix`'s `owner-ports`); elsewhere the kernel's sets serve it.
+    "wz-runtime-posix/owner-ports",
     # zenoh's routing namespace: what the session sends goes out under it, what a node sends
     # outside it is dropped, and the program's keys stay bare, as upstream's face decorator does
     # (`zenoh/src/net/routing/namespace.rs`).

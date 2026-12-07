@@ -343,9 +343,11 @@ tests read the call's behaviour on pc3-win before anything relies on it.
 - **Room.** A held link that asks for room (`hold(.., room: true)`) bounds the set's wait at a look,
   as the session's port bounds such a wait (W8 is what removes the look).
 - **What it touches.** `crates/wz-runtime-posix/src/windows/posted.rs` (the move, the swappable
-  port), `windows/completion.rs` (the replace), `windows/mod.rs` (`ready_set`). Nothing of
-  `wz-capi-coop`: the cfg `wz_owners` is the build's, and a stack that makes sets is what turns the
-  owners form on (`CoopEngine::owner_sets`). Behind `wz-runtime-posix`'s feature `owner-ports`,
+  port), `windows/completion.rs` (the replace), `windows/mod.rs` (`ready_set`). Of `wz-capi-coop`
+  only the stop's order: its sets are let go of before the faces given to an owner that ended
+  untaken go back to the seat (`CoopEngine::stop_reader`), so a set's drop moves their sockets home
+  before the seat reads them. The cfg `wz_owners` is the build's, and a stack that makes sets is
+  what turns the owners form on (`CoopEngine::owner_sets`). Behind `wz-runtime-posix`'s feature `owner-ports`,
   which the presets with `read-team` turn on (`wz-zenoh`'s cooperative engine, `wz-capi-c`'s), so
   the zenoh-pico preset's library imports no ntdll call and keeps one port a session.
 - **Measured by.** On pc3-win, at the commit before W10b and at W10b, each run five times:

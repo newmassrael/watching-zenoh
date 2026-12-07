@@ -31,8 +31,10 @@
 //! sockets of this crate do. On the heap profile the owner of a session's links waits on the
 //! completion port of its session (one dequeue in `WindowsWaits`, whatever the count of sockets),
 //! each socket keeping one overlapped receive standing into the buffer its link owns, and a
-//! thread's own wait on one socket polls it (`WSAPoll`). Winsock is started on the first socket
-//! the process asks for and stays started for the life of the process.
+//! thread's own wait on one socket polls it (`WSAPoll`). With `owner-ports` each thread of a
+//! session's read team that owns faces waits on a port of its own, its faces' sockets moved there.
+//! Winsock is started on the first socket the process asks for and stays started for the life of
+//! the process.
 //!
 //! What the POSIX half has and this one does not: the console and panic glue of a `#![no_std]`
 //! `#![no_main]` program, the control line, the file reads, and the interface lookup a group
@@ -683,10 +685,12 @@ wz_runtime_coop::with_heap_link_seams! {
 /// the same port (a send that waits for a face's input with nothing held) is answered from what the
 /// dequeuing thread took, never by taking it from that thread. What the port cannot tell (room on a
 /// link that owes its stack the rest of a frame, a link of the program's, a socket the system
-/// refused to associate) bounds the wait at a look of a millisecond. A socket belongs to one port,
-/// so a thread of a session's read team waits on its links with the session's reader: the stack
-/// makes no readiness set of its own (`LinkWaits::ready_set` answers none). A clone is the same
-/// port.
+/// refused to associate) bounds the wait at a look of a millisecond. A socket's completions go to
+/// the one port it is associated with: with `owner-ports` a thread of a session's read team that
+/// owns faces has a port of its own (`LinkWaits::ready_set`, `posted::OwnerSet`), each face's
+/// socket moved onto it as the face is given and back as it leaves; without it, or on a system
+/// that does not move a socket between ports, the stack makes no readiness set and the team's
+/// threads wait on their links with the session's reader. A clone is the same port.
 #[derive(Clone)]
 pub struct WindowsWaits {
     /// The session's port; `None` where the system made none, every wait then a look.
@@ -872,6 +876,19 @@ impl wz_runtime_coop::session_drive::LinkWaits for WindowsWaits {
         Some(wz_runtime_coop::session_drive::StackWake {
             on: wz_runtime_coop::session_drive::WaitOn::Wake(port.wake_id()),
             waker: core::task::Waker::from(alloc::sync::Arc::clone(port)),
+        })
+    }
+
+    // A port of the session's owners' for each thread of the team that owns faces, where the
+    // system moves a socket between ports (docs/win-budget/win-io-structure.md section 4.5).
+    #[cfg(feature = "owner-ports")]
+    fn ready_set(
+        &self,
+    ) -> Option<alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>> {
+        let port = self.port.as_ref()?;
+        posted::OwnerSet::made(port).map(|set| {
+            alloc::boxed::Box::new(set)
+                as alloc::boxed::Box<dyn wz_runtime_coop::session_drive::ReadySet>
         })
     }
 }

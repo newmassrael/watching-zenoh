@@ -188,6 +188,9 @@ os-host = [
     # The session's read task is a team of threads whose reads lead and follow each other, so the
     # callbacks of two peers run at once, as zenoh-c's receive tasks run on its runtime's two.
     "wz-capi-coop/read-team",
+    # On Windows each thread of that team that owns faces waits on a completion port of its own
+    # (`wz-runtime-posix`'s `owner-ports`); elsewhere the kernel's sets serve it.
+    "wz-runtime-posix/owner-ports",
 ]
 # The roles beyond the client: a listener, a router or a peer, and the gossip that introduces
 # the nodes of a mesh. A build without them opens a client session to the endpoints it dials.
