@@ -151,6 +151,39 @@ mod entries {
         len: u32,
     }
 
+    /// The values [`ConfigEntries::walk`] reads under `key`, from the row before `left` back:
+    /// none until the first of `key`'s is `found`, then each whose key shares its bucket.
+    #[derive(Clone)]
+    struct Walk<'a> {
+        entries: &'a ConfigEntries,
+        key: u8,
+        left: usize,
+        found: bool,
+    }
+
+    impl<'a> Iterator for Walk<'a> {
+        type Item = &'a str;
+
+        // Out of line: an open walks several keys, and each walk inlined carried the search of
+        // the rows and the read of a row's value of its own.
+        #[inline(never)]
+        fn next(&mut self) -> Option<&'a str> {
+            let rows = self.entries.held_rows();
+            while let Some(at) = self.left.checked_sub(1) {
+                self.left = at;
+                let row = rows.get(at)?;
+                self.found = self.found || row.key == self.key;
+                if !self.found || (row.key ^ self.key) & BUCKET_MASK != 0 {
+                    continue;
+                }
+                if let Some(value) = self.entries.row_value(row) {
+                    return Some(value);
+                }
+            }
+            None
+        }
+    }
+
     /// The buckets of zenoh-pico's map of a config's keys, sixteen
     /// (`vendor/zenoh-pico/include/zenoh-pico/collections/intmap.h` @
     /// `#define _Z_DEFAULT_INT_MAP_CAPACITY 16`), as the mask of a key's bucket: the map hashes a
@@ -313,13 +346,12 @@ mod entries {
         /// after `Z_CONFIG_TLS_ENABLE_MTLS_KEY` is read with that key's value after it, as pico
         /// reads it; one held before it is read alone.
         pub(super) fn walk(&self, key: u8) -> impl Iterator<Item = &str> + Clone + '_ {
-            let bucket = key & BUCKET_MASK;
-            self.held_rows()
-                .iter()
-                .rev()
-                .skip_while(move |row| row.key != key)
-                .filter(move |row| row.key & BUCKET_MASK == bucket)
-                .filter_map(|row| self.row_value(row))
+            Walk {
+                entries: self,
+                key,
+                left: self.held_rows().len(),
+                found: false,
+            }
         }
 
         /// The value of `key` as the C string [`super::zp_config_get`] lends.
