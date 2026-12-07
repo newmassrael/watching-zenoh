@@ -221,6 +221,11 @@ pub enum InboundRefusal {
 /// The most bytes one datagram a link carries holds: the widest batch the wire can state.
 pub const DATAGRAM_MAX: usize = u16::MAX as usize;
 
+/// The largest frame a stream link writes: a batch of the largest length its prefix states, with
+/// the prefix. What a stream has room for until its link states the frame its session negotiated
+/// ([`AppLinkTable::set_send_low_water`]).
+pub const STREAM_FRAME_MAX: usize = u16::MAX as usize + crate::link::STREAM_BATCH_LENGTH_BYTES;
+
 /// The longest locator a datagram is queued with: one less than a byte holds, as the record's
 /// length byte keeps 0 for no locator.
 pub const SOURCE_MAX: usize = 254;
@@ -667,6 +672,10 @@ struct Link {
     /// `APP_LINK_QUEUE_BYTES` of the session that opened the link, or of the listener it was
     /// accepted on.
     queue: Quota,
+    /// The most bytes one frame of the link takes, its send low-water mark: a stream has room
+    /// while what it holds leaves room for this much more within its bound
+    /// ([`AppLinkTable::set_send_low_water`]).
+    low_water: usize,
     /// The program's close is due ([`Due::Close`]).
     close_due: bool,
     /// The program is due to be told the link drained ([`Due::Drained`]).
@@ -705,6 +714,7 @@ impl Link {
             refused_full: false,
             remainder: Remainder::with_capacity(remainder),
             queue: Quota::at_most(0),
+            low_water: STREAM_FRAME_MAX,
             close_due: false,
             drained_due: false,
             wake_due: Wakes::default(),
@@ -739,6 +749,7 @@ impl Link {
         self.refused_full = false;
         self.remainder.clear();
         self.queue = queue;
+        self.low_water = STREAM_FRAME_MAX;
         self.cause = crate::link::LinkCause::UNSTATED;
         self.ended = None;
     }
@@ -1560,26 +1571,22 @@ impl AppLinkTable {
     }
 
     /// Whether a writer that holds what the program does not take ([`Self::hold_remainder`]) has
-    /// room on stream `handle` for a frame of up to `frame` bytes now: the link is up and holds
-    /// nothing for a program that takes bytes, or what it holds leaves room for `frame` more
-    /// within its bound, whether or not the program takes bytes this moment. That is a socket's
-    /// room, whose send buffer is writable while it has room and not only once it is empty: the
-    /// bytes wait behind what is held and leave once the program is writable. `waker` is kept when
-    /// there is none, and woken when the program reports the link writable, up or closed, or a
-    /// drain empties what is held. A link that is closing, closed or unknown answers `true`: the
-    /// send that follows meets its end. A link that is not a stream has the room of
+    /// room on stream `handle` for a frame of its link now: the link is up and holds nothing for a
+    /// program that takes bytes, or what it holds leaves room for one more frame within its bound,
+    /// whether or not the program takes bytes this moment. A frame is the most bytes one frame of
+    /// the link takes, the link's send low-water mark ([`Self::set_send_low_water`]). That is a
+    /// socket's room, whose send buffer is writable while it has room and not only once it is
+    /// empty: the bytes wait behind what is held and leave once the program is writable. `waker`
+    /// is kept when there is none, and woken when the program reports the link writable, up or
+    /// closed, or a drain empties what is held. A link that is closing, closed or unknown answers
+    /// `true`: the send that follows meets its end. A link that is not a stream has the room of
     /// [`Self::poll_writable`].
-    pub fn poll_stream_room(
-        &mut self,
-        handle: LinkHandle,
-        frame: usize,
-        waker: Option<&Waker>,
-    ) -> bool {
+    pub fn poll_stream_room(&mut self, handle: LinkHandle, waker: Option<&Waker>) -> bool {
         let Some(link) = self.link_mut(handle) else {
             return true;
         };
-        let behind =
-            link.kind.is_stream() && link.admits(link.remainder.len().saturating_add(frame));
+        let behind = link.kind.is_stream()
+            && link.admits(link.remainder.len().saturating_add(link.low_water));
         match link.state() {
             AppLinkState::Open if link.remainder.is_empty() => true,
             AppLinkState::Open | AppLinkState::Blocked if behind => true,
@@ -1592,6 +1599,18 @@ impl AppLinkTable {
                 keep(&mut link.writer, waker);
                 false
             }
+        }
+    }
+
+    /// Have stream `handle` answer room ([`Self::poll_stream_room`]) while what it holds leaves
+    /// room for `bytes` more within its bound: the most one frame of its link takes, which the
+    /// link knows once its session has negotiated its batch, as a socket's send low-water mark
+    /// (`SO_SNDLOWAT`) is the room its writability asks for. Until it is set, a frame is the
+    /// largest a stream carries ([`STREAM_FRAME_MAX`]). A handle that names no link is passed
+    /// over.
+    pub fn set_send_low_water(&mut self, handle: LinkHandle, bytes: usize) {
+        if let Some(link) = self.link_mut(handle) {
+            link.low_water = bytes;
         }
     }
 
@@ -2505,8 +2524,9 @@ mod tests {
         const FRAME: usize = 8;
         let mut table = AppLinkTable::new();
         let handle = open_stream_under(&mut table, Quota::at_most(4 * FRAME));
+        table.set_send_low_water(handle, FRAME);
         assert!(
-            table.poll_stream_room(handle, FRAME, None),
+            table.poll_stream_room(handle, None),
             "an open link with nothing held"
         );
         let SendGate::Go(ticket) = table.begin_send(handle, None) else {
@@ -2522,20 +2542,20 @@ mod tests {
             "CONTROL: the program takes nothing now"
         );
         assert!(
-            table.poll_stream_room(handle, FRAME, None),
+            table.poll_stream_room(handle, None),
             "room for a frame behind what is held"
         );
         table
             .hold_remainder(handle, &[0; 2 * FRAME])
             .expect("held within the bound");
         assert!(
-            table.poll_stream_room(handle, FRAME, None),
+            table.poll_stream_room(handle, None),
             "three frames held, room for the fourth"
         );
         table.hold_remainder(handle, &[0; 1]).expect("held");
         let (count, waker) = counter();
         assert!(
-            !table.poll_stream_room(handle, FRAME, Some(&waker)),
+            !table.poll_stream_room(handle, Some(&waker)),
             "no room for a whole frame more"
         );
         assert_eq!(
@@ -2547,20 +2567,74 @@ mod tests {
         assert_eq!(count.0.load(Ordering::SeqCst), 1, "the writer is woken");
 
         let small = open_stream_under(&mut table, Quota::at_most(FRAME - 1));
+        table.set_send_low_water(small, FRAME);
         assert!(
-            table.poll_stream_room(small, FRAME, None),
+            table.poll_stream_room(small, None),
             "a bound below a frame: room while nothing is held"
         );
         table.hold_remainder(small, &[0; 1]).expect("held");
         assert!(
-            !table.poll_stream_room(small, FRAME, None),
+            !table.poll_stream_room(small, None),
             "and none once anything is"
         );
         let gone = open_stream(&mut table);
         let _ = table.event(gone, ProgramEvent::Closed).expect("closed");
         assert!(
-            table.poll_stream_room(gone, FRAME, None),
+            table.poll_stream_room(gone, None),
             "a closed link answers at once"
+        );
+    }
+
+    /// A stream whose link states no frame has room for the largest a stream carries
+    /// ([`STREAM_FRAME_MAX`]), so behind what it holds it has none under a bound below that; the
+    /// frame its link states is its room from then on, and a frame past what the bound leaves has
+    /// none. A link made anew in the row its link left takes the largest frame again, and a handle
+    /// that names no link is passed over. Turned red by a room asked for a frame other than the
+    /// one its link stated, or a frame that outlives its link.
+    #[test]
+    fn a_streams_room_is_for_the_frame_its_link_states() {
+        const FRAME: usize = 8;
+        let mut table = AppLinkTable::new();
+        let handle = open_stream_under(&mut table, Quota::at_most(4 * FRAME));
+        let SendGate::Go(ticket) = table.begin_send(handle, None) else {
+            panic!("an open link takes a send");
+        };
+        let (step, _) = table.send_answered(ticket, FRAME, ProgramSend::WouldBlock);
+        assert_eq!(step, SendStep::Blocked);
+        table
+            .hold_remainder(handle, &[0; FRAME])
+            .expect("held within the bound");
+        assert!(
+            !table.poll_stream_room(handle, None),
+            "CONTROL: no room behind what is held for the largest frame"
+        );
+        table.set_send_low_water(handle, FRAME);
+        assert!(
+            table.poll_stream_room(handle, None),
+            "room for the frame its link states"
+        );
+        table.set_send_low_water(handle, 3 * FRAME + 1);
+        assert!(
+            !table.poll_stream_room(handle, None),
+            "none for a frame past what the bound leaves"
+        );
+        table.set_send_low_water(0, FRAME);
+
+        let _ = table.release(handle);
+        let _ = table.close_done(handle);
+        assert_eq!(table.state(handle), None, "CONTROL: the row is free");
+        let next = open_stream_under(&mut table, Quota::at_most(4 * FRAME));
+        let SendGate::Go(ticket) = table.begin_send(next, None) else {
+            panic!("an open link takes a send");
+        };
+        let (step, _) = table.send_answered(ticket, FRAME, ProgramSend::WouldBlock);
+        assert_eq!(step, SendStep::Blocked);
+        table
+            .hold_remainder(next, &[0; FRAME])
+            .expect("held within the bound");
+        assert!(
+            !table.poll_stream_room(next, None),
+            "a new link has room for the largest frame until its link states its own"
         );
     }
 

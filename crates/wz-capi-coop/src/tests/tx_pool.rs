@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A session whose links share fewer outbound slots than they are (`TX_POOL_SLOTS`): a link whose
-//! stream has not finished a frame holds a slot, and while every slot is so held a publish to
-//! another link that may be dropped is dropped without a wait, and one that may not waits for a
-//! slot with nothing of the session held, on the slow link's room for the rest of its
+//! A session whose links share fewer spare outbound slots than they are (`TX_POOL_SLOTS`): a link
+//! whose stream has not finished a frame keeps the rest in its own place and holds no spare slot,
+//! so while it owes, a publish reaches the other links at once, whether it may be dropped or not.
+//! On the slow link a publish that may be dropped is dropped without a wait, and one that may not
+//! waits with nothing of the session held, on the slow link's room for the rest of its
 //! `wait_before_close` and not on a clock, and is sent, not lost, once the slow stream takes the
 //! rest.
 //!
 //! The system layer (`docs/deterministic-tests.md` section 4): the kernel's stream buffers are the
 //! subject, so the slow stream fills over the host's sockets. Every verdict is a state the sessions
-//! hold, never a while of the wall clock: the slot is held once the slow link owes a frame with
-//! nothing left to write it (the publisher's read task stopped), a publish waits once the engine
-//! counts its wait (`Takes::slot_waits_begun`), and a sample was never delivered once a sample
-//! sent after it on the same stream was. [`STALL`] only names a wait for the host that never ends.
+//! hold, never a while of the wall clock: the slow link owes once it owes a frame with nothing
+//! left to write it (the publisher's read task stopped), a publish waits once the engine
+//! counts its wait (`Takes::slot_waits_begun`), and the good peer heard a publish while the slow
+//! peer still read nothing. [`STALL`] only names a wait for the host that never ends.
 
 use crate::EngineHold;
 use core::ffi::c_int;
@@ -151,19 +152,21 @@ fn stepped_probing(config: CoopConfig) -> EngineHold<Engine> {
     engine
 }
 
-/// A listener of one outbound slot holds two faces: a good peer, which came first, and a slow one
-/// that stops reading. The slow peer's stream is filled until its link holds the slot for a frame
-/// it has not finished, and the publisher's read task is stopped there, so nothing but a publish
-/// writes what the slow link owes. Then a droppable publish is dropped on the good face without a
-/// wait, and a blocking one waits for the slot without holding the session, on the slow link's
-/// room for the rest of its `wait_before_close`, while the session answers. Once the slow peer
-/// reads again the blocking publish is sent: the good peer hears it, and never the dropped one,
-/// which was published before it on the same stream. Turned red by a blocking publish that waits
-/// for its slot with the session held (`CoopEngine::until_room`).
+/// A listener of one spare outbound slot holds two faces: a good peer, which came first, and a
+/// slow one that stops reading. The slow peer's stream is filled until its link owes a frame it
+/// has not finished, and the publisher's read task is stopped there, so nothing but a publish
+/// writes what the slow link owes. The rest waits in the slow link's own place, so a droppable
+/// publish is sent to the good peer, which hears it, with no wait, and dropped on the slow face. A
+/// blocking one is sent to the good peer, which hears it while the slow peer still reads nothing,
+/// and waits for the slow link's room without holding the session, for the rest of its
+/// `wait_before_close`, while the session answers. Once the slow peer reads again it is sent.
+/// Turned red by a link that keeps the rest of its frame in the spare slot (`TxRegion::settle`
+/// in `StreamFlow::write_owed`), and by a blocking publish that waits with the session held
+/// (`CoopEngine::until_room`).
 #[cfg(feature = "threads")]
 #[test]
 #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
-fn a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_does_not() {
+fn a_slow_link_holds_no_spare_slot_and_a_publish_reaches_the_good_peer_at_once() {
     let mut limits = SessionLimits::defaults();
     if limits.select_tx_pool_slots(1).is_err() {
         // A build that keeps the build's value alone has no pool of one slot to try.
@@ -222,7 +225,7 @@ fn a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_doe
     for attempt in 0..TRIES {
         // The stream is filled until the slow link owes a frame, then the publisher's read task
         // is stopped: once it is, nothing but a publish writes what the link owes, so a link that
-        // still owes then holds the slot until a publish writes the rest. A link the read task
+        // still owes then owes until a publish writes the rest. A link the read task
         // finished meanwhile has its task started again and the stream filled on.
         //
         // A stream can also fill with nothing of it owed: the publisher's read task writes the
@@ -262,11 +265,12 @@ fn a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_doe
         assert_eq!(
             publisher.faces_up(),
             2,
-            "both faces stand once the slow link holds the slot"
+            "both faces stand once the slow link owes"
         );
 
-        // The slot is held and nothing writes the rest of the slow link's frame, so a droppable
-        // publish finds no slot on the good face, which comes first, and drops it without a wait.
+        // Nothing writes the rest of the slow link's frame, which waits in the link's own place,
+        // so a droppable publish finds the spare slot free on the good face, which comes first,
+        // and is sent there, and on the slow face is dropped without a wait.
         let dropped = format!("dropped-{attempt}").into_bytes();
         let begun = takes.slot_waits_begun.load(Ordering::Relaxed);
         let _ = publisher.publish_on_wire_all(
@@ -289,7 +293,7 @@ fn a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_doe
             continue;
         }
 
-        // A blocking publish finds no slot on the good face either, and waits for one.
+        // A blocking publish is sent on the good face too, and waits for the slow link's room.
         let kept = format!("kept-{attempt}").into_bytes();
         let made = takes.slot_waits_made.load(Ordering::Acquire);
         let blocking = {
@@ -309,7 +313,7 @@ fn a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_doe
         });
         assert!(
             takes.slot_waits_made.load(Ordering::Acquire) > made,
-            "the blocking publish waits for the slot the slow link holds"
+            "the blocking publish waits for the slow link's room"
         );
         assert_eq!(
             takes.slot_waits_begun.load(Ordering::Relaxed),
@@ -318,9 +322,8 @@ fn a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_doe
         );
         // It waits on the slow link's room for what is left of its `wait_before_close`: only the
         // room, or input, ends it before then, and not a clock it looks at. Where droppable sends
-        // of other threads would take the slot it waits for, it waits for a slot given back, and
-        // looks at the links itself each tick, since a stack takes bytes long before it reports
-        // the room.
+        // of other threads would take the room it waits for, it looks at the links itself each
+        // tick, since a stack takes bytes long before it reports the room.
         assert!(
             takes.slot_wait_on.load(Ordering::Relaxed) >= 1,
             "the blocking publish waits on the slow link"
@@ -353,10 +356,20 @@ fn a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_doe
     let Some((kept, blocking)) = held else {
         panic!(
             "every one of {TRIES} tries ended with the kernel giving the slow stream room while \
-             the slot was judged ({lost} lost)"
+             the slow link was judged ({lost} lost)"
         );
     };
 
+    // The slow peer has read nothing since the blocking publish was made, so the good peer hears
+    // it, and every droppable one, through the spare slot the slow link does not hold.
+    eventually("the good peer to hear the blocking publish", || {
+        holds(&heard, &kept)
+    });
+    for dropped in &drops {
+        eventually("the good peer to hear a droppable publish", || {
+            holds(&heard, dropped)
+        });
+    }
     SessionDrive::start_read_task(&*publisher).expect("the publisher's read task starts");
     SessionDrive::start_read_task(&*slow).expect("the slow peer reads again");
     assert_eq!(
@@ -364,18 +377,6 @@ fn a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_doe
         Ok(0),
         "the blocking publish is sent"
     );
-    eventually("the good peer to hear the blocking publish", || {
-        holds(&heard, &kept)
-    });
-    // Each droppable publish was made before the blocking one was sent, on the same stream to the
-    // good peer: had one been sent, the good peer would have heard it first.
-    for dropped in &drops {
-        assert!(
-            !holds(&heard, dropped),
-            "the droppable publish {:?} was dropped on the good face",
-            String::from_utf8_lossy(dropped)
-        );
-    }
     SessionDrive::close(&*slow);
     SessionDrive::close(&*good);
     SessionDrive::close(&*publisher);
@@ -385,15 +386,16 @@ fn a_blocking_publish_waits_for_a_slot_a_slow_link_holds_and_a_droppable_one_doe
 /// own ([`OwnThread`]): the slow peer's thread is held in a call, so its session reads nothing but
 /// the one message it is told to read when its stream filled with nothing owed, and its stream is
 /// filled, one call of the publisher's for each round and its reads between them, until its link
-/// holds the one slot for a frame it has not finished.
-/// Then, in the same call of the publisher's thread, a droppable publish is dropped without a
-/// wait; once the slow peer reads again and the
-/// publisher's reads finish the frame, a blocking publish is sent, and the good peer hears it and
-/// never the dropped one.
+/// owes a frame it has not finished. Then, in the same call of the publisher's thread, a droppable
+/// publish is made with no wait, and the good peer hears it while the slow peer still reads
+/// nothing, as the rest waits in the slow link's own place and not in the one spare slot. Once the
+/// slow peer reads again and the publisher's reads finish the frame, a blocking publish is sent,
+/// and the good peer hears it. Turned red by a link that keeps the rest of its frame in the spare
+/// slot (`TxRegion::settle` in `StreamFlow::write_owed`).
 #[cfg(not(feature = "threads"))]
 #[test]
 #[cfg_attr(miri, ignore = "the interpreter has no host sockets")]
-fn a_droppable_publish_of_one_thread_is_dropped_while_a_slow_link_holds_the_slot() {
+fn a_droppable_publish_of_one_thread_reaches_the_good_peer_while_a_slow_link_owes() {
     let mut limits = SessionLimits::defaults();
     if limits.select_tx_pool_slots(1).is_err() {
         // A build that keeps the build's value alone has no pool of one slot to try.
@@ -479,9 +481,8 @@ fn a_droppable_publish_of_one_thread_is_dropped_while_a_slow_link_holds_the_slot
     for _ in 0..FILL_AT_MOST {
         let payload = Arc::clone(&payload);
         // One call of the publisher's thread, which nothing else steps the session on: a link
-        // that owes at its look still owes, holding the slot, when the droppable publish after
-        // it is made, for only a send writes the rest of its frame and the good face is sent
-        // first.
+        // that owes at its look still owes when the droppable publish after it is made, for only
+        // a send writes the rest of its frame and the good face is sent first.
         let judged = publisher.call(move |engine| {
             for _ in 0..2 {
                 let _ = engine.publish_on_wire_all(
@@ -529,6 +530,10 @@ fn a_droppable_publish_of_one_thread_is_dropped_while_a_slow_link_holds_the_slot
     });
     assert_eq!(up, 2, "both faces stand once the slow stream is full");
     assert_eq!(waited, 0, "a droppable publish waits for no slot");
+    // The slow peer's thread still waits in its call, reading nothing.
+    eventually("the good peer to hear the droppable publish", || {
+        holds(&heard, b"dropped")
+    });
 
     steps
         .send(SlowStep::Resume)
@@ -556,10 +561,4 @@ fn a_droppable_publish_of_one_thread_is_dropped_while_a_slow_link_holds_the_slot
     eventually("the good peer to hear the blocking publish", || {
         holds(&heard, b"kept")
     });
-    // The droppable publish was made before the blocking one, on the same stream to the good
-    // peer: had it been sent, the good peer would have heard it first.
-    assert!(
-        !holds(&heard, b"dropped"),
-        "the droppable publish was dropped on the good face"
-    );
 }

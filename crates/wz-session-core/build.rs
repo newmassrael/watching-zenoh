@@ -191,6 +191,42 @@ fn main() {
         println!("cargo:rustc-cfg=wz_place_one_body");
     }
 
+    // Whether a link's send place keeps a batch its link had no room to begin
+    // (`send_place::SendPlace::offer_held`): a build whose link places write in lent slots, the
+    // one way a link answers that it has no room for a frame yet (`BoxedLinkDriver::tx_offer`).
+    // A place keeps one where a group's does too (`wz_place_keeps`): the condition of the kept
+    // batch's state and of every step that offers it again, stated once.
+    //
+    // Not the lend-only build, the pico preset's: zenoh-pico keeps no batch its link did not take.
+    // Its sender writes the batch under the transmit lock until the stream took all of it, and a
+    // stream that takes less fails the send (`src/link/link.c` @ `if (link_is_streamed && wb != n) {`);
+    // a message that may not be dropped waits for that lock, and one that may is dropped
+    // (`src/transport/common/tx.c` @
+    // `ret = _z_transport_tx_mutex_lock(ztc, cong_ctrl == Z_CONGESTION_CONTROL_BLOCK);`). So a
+    // sender there waits for the link's room before it writes, with nothing kept.
+    println!("cargo:rustc-check-cfg=cfg(wz_link_keeps)");
+    println!("cargo:rustc-check-cfg=cfg(wz_place_keeps)");
+    let lend_only = on("CARGO_FEATURE_TX_LEND_ONLY");
+    let link_keeps = on("CARGO_FEATURE_TRANSPORT_TX_LEND") && data_send && !lend_only;
+    if link_keeps {
+        println!("cargo:rustc-cfg=wz_link_keeps");
+    }
+    if link_keeps || on("CARGO_FEATURE_SESSION_MULTICAST") {
+        println!("cargo:rustc-cfg=wz_place_keeps");
+    }
+
+    // Whether a sender hands its link a frame to wait behind what the link holds
+    // (`transport_tx::Handover::Queued`): a handshake message, and a batch of a build whose link
+    // keeps none of a place's. A Close is the link's last write and a
+    // KeepAlive overtakes, so a build with none of these has no such frame.
+    println!("cargo:rustc-check-cfg=cfg(wz_hands_queued)");
+    let handshake = (on("CARGO_FEATURE_CODEC_INIT_BODY") || on("CARGO_FEATURE_CODEC_OPEN_BODY"))
+        && (on("CARGO_FEATURE_SESSION_UNICAST_OPEN") || on("CARGO_FEATURE_SESSION_UNICAST_ACCEPT"));
+    let batches_wait = data_send && !link_keeps;
+    if handshake || batches_wait {
+        println!("cargo:rustc-cfg=wz_hands_queued");
+    }
+
     // Whether a link's owner can install the egress gate of everything the link sends
     // (`SessionLinkActions::set_egress_gate`): a build that holds the link's bundle
     // (`session_actions`, the condition of its module) with the egress admission of replies

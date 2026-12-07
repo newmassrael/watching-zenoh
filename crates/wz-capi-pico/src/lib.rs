@@ -164,6 +164,14 @@ compile_error!(
      Windows host, `os-zephyr` for a Zephyr image"
 );
 
+// The library's log is handed to the program through the one logger of the process, which the
+// session core installs by comparing and swapping a pointer; a target without that has none.
+#[cfg(all(feature = "log-sink", not(target_has_atomic = "ptr")))]
+compile_error!(
+    "wz-capi-pico: `log-sink` installs the process's one logger, which needs a target that \
+     compares and swaps a pointer"
+);
+
 // The cooperative engine's `reth/` groups run over the host's raw packet sockets
 // (`wz-runtime-posix`'s `raweth`), which it opens on Linux, where pico has the transport; another
 // host, and a Zephyr image, which has no raw packet socket, are refused by name rather than by the
@@ -568,8 +576,12 @@ pub mod link_cause;
 // (`zext.h`) of the unstable surface, read beside pico's link through the session.
 #[cfg(feature = "link-facts")]
 pub mod link_facts;
+// The library's own log handed to a sink the program sets: wz doors (`zext.h`) of the unstable
+// surface, the one sink the process installs under the session core's diagnostics.
 #[cfg(any(feature = "connectivity", feature = "admin-space"))]
 mod link_properties;
+#[cfg(feature = "log-sink")]
+pub mod log_sink;
 // What one link is opened with apart from the session's: a wz door (`zext.h`) of the unstable
 // surface.
 #[cfg(feature = "link-settings")]
@@ -741,6 +753,7 @@ mod sized;
     feature = "publisher-settings",
     feature = "key-set-closed",
     feature = "link-event-cause",
+    feature = "log-sink",
     feature = "placed-channels",
     feature = "link-settings",
     feature = "time-base",
@@ -902,7 +915,7 @@ const _: () = {
     assert!(size_of::<query::z_owned_closure_query_t>() == 24);
     assert!(
         size_of::<query::z_queryable_options_t>()
-            == if cfg!(feature = "local-queryable") {
+            == if cfg!(feature = "locality-options-query") {
                 8
             } else {
                 1
