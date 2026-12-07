@@ -1673,6 +1673,18 @@ fn a_profile_is_refused_in_these_words() {
              in the part's own `derive`",
         ),
         (
+            r#"{"name": "cell", "bytes": 4,"#,
+            r#"{"name": "cell", "bytes": 4, "max": 9,"#,
+            "/fields/4/max: the field `cell` is split: a split field bounds its values part by part, \
+             in the part's own `max`",
+        ),
+        (
+            r#"{"name": "counter", "bytes": 1}"#,
+            r#"{"name": "counter", "bytes": 1, "max": 9}"#,
+            "/fields/0/max: `counter` is the crc, length or counter field, whose value the mechanism \
+             gives: leave `max` out",
+        ),
+        (
             length_field,
             r#"{"name": "length", "bytes": 2, "split": []}"#,
             "/fields/3/split: a split has 1 to 64 parts, this one has 0",
