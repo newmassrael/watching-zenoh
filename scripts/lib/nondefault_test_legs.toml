@@ -416,6 +416,15 @@
 "wz-capi-c:session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_history_then_its_puts:508b9fe8 query" = ""
 "wz-capi-c:session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_history_then_its_puts:508b9fe8 queryable" = ""
 "wz-capi-c:session::coop_engine::tests::a_querying_subscriber_is_handed_a_peers_cached_history_then_its_puts:508b9fe8 timestamping" = ""
+
+# A session the cooperative engine opens as a router carries the switch doors' stated links and
+# target, where the tokio engine's node refuses them: `router-node` and `switch-doors` on
+# `os-host`, which no default build has together.
+"wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff" = "wz-capi-c|hook|session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target|"
+"wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff -default" = ""
+"wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff os-host" = ""
+"wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff router-node" = ""
+"wz-capi-c:session::coop_engine::tests::a_router_session_carries_a_call_that_states_links_or_a_target:b04627ff switch-doors" = ""
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:8a2e044b" = "wz-capi-c|hook|session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open|"
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:8a2e044b -default" = ""
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:8a2e044b config-verdict" = ""
