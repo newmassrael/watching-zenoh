@@ -696,18 +696,6 @@ pub const HANDED_LEG_BYTES: usize = generated::HANDED_LEG_BYTES;
 /// from its arena; a datagram that finds every slot held is dropped and counted. At least `1`.
 pub const UDP_PORT_SLOTS: usize = generated::UDP_PORT_SLOTS;
 
-/// How many outbound slots the links of a session whose engine lends them from its arena share at
-/// most: a link holds one from a frame's encode to its write, a frame its stream took in part
-/// until the rest is written, and a batch frame left open only while the pool keeps another free,
-/// as zenoh-pico encodes every message into its transport's one write buffer.
-/// At least `1`.
-pub const TX_POOL_SLOTS: usize = generated::TX_POOL_SLOTS;
-
-const _: () = assert!(
-    TX_POOL_SLOTS >= 1,
-    "a pool of no outbound slot sends nothing"
-);
-
 /// How many buffers, each of [`PICO_FRAG_MAX_BYTES`], the links of a session whose engine lends
 /// them from its arena share at most to rejoin fragmented messages in: a chain holds one from its
 /// first fragment to its end, and the message it rejoined until that message's records are handed

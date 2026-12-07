@@ -425,12 +425,12 @@ unsafe fn open(endpoint_key: u8, endpoint: &str, mode: &CStr) -> z_owned_session
         Z_OK
     );
     // A publisher for each congestion control of each putter; every session's get may be owed
-    // its answer at once. The listener's links share fewer outbound slots and receive buffers
-    // than they are, as the host library's profile states them, so a send on one face may find
-    // every slot taken by the sends on the others.
+    // its answer at once. The listener's links share fewer receive buffers than they are, as the
+    // host library's profile states them, and each encodes into a ring of its own, so a send on
+    // one face fills that face's ring and none of the others'.
     let limits = CString::new(format!(
         "MAX_PUBLISHERS={publishers},MAX_PENDING_FINALS={NODES},MAX_PENDING_REPLIES={NODES},\
-         TX_POOL_SLOTS={POOLED},RX_POOL_BUFFERS={POOLED}",
+         RX_POOL_BUFFERS={POOLED}",
         publishers = 2 * PUTTERS
     ))
     .unwrap();

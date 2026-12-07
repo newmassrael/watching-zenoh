@@ -1,4 +1,4 @@
-# The link's send as one ring per transport (LK2-U)
+# The link's send as one ring per link (LK2-U)
 
 Status: design, 2026-12-07. Replaces LK2 of `edge-parity-2.md` section 3.4 and the owed-queue reading
 recorded there. Asked of the links lane as the long-term structure, cost not weighed.
@@ -40,19 +40,31 @@ as today (`begin_frame` at the frame's open); no reserved header room or late pa
 
 ## 3. The structure
 
-1. **One transmit ring per transport**, of the session's memory (the arena on the no-heap profile, the
-   tables that hold the links' transmit slots today: `crates/wz-capi-coop/src/arena.rs` 1642-1667): a
-   bipartite ring (one contiguous reservation at a time, wrapping to the front when the end is short).
-   Each record is `[length: u16 LE][the link's headroom][batch]`; the length is zenoh's stream framing, so
-   a stream link writes the record from its first byte and a datagram link writes the batch alone.
-2. **Reserve, write, commit.** A batch opens by reserving the batch budget at the ring's write cursor;
+1. **One transmit ring per link**, of the session's memory (the arena on the no-heap profile, one ring
+   for each link the session may hold, claimed as the link opens: `TransportRows::links_from` in
+   `crates/wz-capi-coop/src/arena.rs`). The ring keeps a table of records beside its bytes
+   (`TxRing`, `crates/wz-session-core/src/tx_ring.rs`; at most `RING_RECORDS` =
+   `SESSION_TX_SLOTS` + 1), each record one contiguous reservation, wrapping to the front when the end
+   is short. A record holds `[the link's headroom][batch]`; the ring stores no length of its own: a
+   stream link's headroom is zenoh's `u16 LE` length, written by its seal, and a datagram link's
+   headroom is empty.
+2. **Reserve, write, publish.** A batch opens by reserving the longest frame at the ring's write cursor;
    the frame is numbered and written there in place (zero copy, as section 9.1 asks); messages join it;
-   the commit writes the record's length and the link's seal (a ws mask, a serial frame's code) and
-   publishes the record. The commit has no failure path. A batch that refuses a message part way is
-   truncated in place; one that holds nothing is aborted, giving the reservation back.
-3. **The open batch is session state.** It is the ring's one outstanding reservation, held across the
-   calls of a window. A frame of another conduit commits the open batch first (zenoh-pico's single
-   buffer has the same order). No link holds any of it, so no link keeps a book.
+   the publish writes the link's seal (the stream length, a ws mask, a serial frame's code), shrinks the
+   record to what was written, and marks it published. The publish has no failure path. One that holds
+   nothing is aborted, giving the reservation back.
+3. **Records leave in the order they were reserved.** The session may hold several reservations at once
+   (an open batch for each conduit and the frame that leaves meanwhile, `SESSION_TX_SLOTS`); a stream
+   writes the published records from the oldest, and a record still reserved at the front holds those
+   behind it, so frames leave whole, in the order the session opened them, whichever conduit each is of.
+   A datagram link sends each record as it is published, out of the ring's turn (the socket takes the
+   datagram whole and at once), and its bytes come back once the records before it are gone. A
+   KeepAlive published behind another record is answered sent and let go: that record speaks the line
+   once written. A Close is published behind every record before it; a ring that has no room for its
+   two bytes, once what is published was written as far as the stream takes it, writes none, as
+   upstream writes no Close on an unresponsive pipeline
+   (`io/zenoh-transport/src/unicast/universal/tx.rs` @
+   `// Do not enqueue a Close frame on an unresponsive pipeline:`).
 4. **The link is "ring to socket", one body.** `flush(reader)`: write the published bytes from the read
    cursor as far as the socket takes them without waiting; a short stream write advances the cursor and
    the rest is the ring's one tail. A datagram link sends one record per call. The driver flushes on its
@@ -66,13 +78,23 @@ as today (`begin_frame` at the frame's open); no reserved header room or late pa
    it (`TxNumbers`); the ring does not number.
 5. **Full is `WouldBlock`.** A reservation the ring has no room for is answered before anything is
    numbered: a droppable message is dropped as congested, a blocking one waits outside every lock of the
-   session for the writable signal, as `wait_for_room` does today.
+   session for the writable signal, as `wait_for_room` does today. A ring the stream owes nothing is
+   held only by the reservations the session holds, which its own sends settle (a message joins its open
+   batch, or the batch is published and its room reserved again, as zenoh-pico appends to its one write
+   buffer or flushes it first), so it answers room.
 6. **One contract for every engine.** The reader side is a span API, `take_published(|span| written)`
    (the contiguous published bytes, and how many of them the wire took), or `take_record` for a
    datagram link; one writer and one reader share the ring, on one thread or two: the coop links write it to their sockets; the tokio
    pipelines' writer tasks drain it in place of their queues of lent slots; lwIP, whose link copies each
    datagram into a pbuf by `sendto` today (`crates/wz-session-lwip/src/datagram.rs` 24), sends the span
    and may later hand it as a referenced pbuf for a send with no copy.
+
+As built for S3 and S4 (coordinator, 2026-12-07: the records table, publish in reservation order, a
+datagram sent at once, no length of the ring's own): `k` is `LINK_TX_SLOTS` = 1 batch per link on the
+pico ABI's arena, zenoh-pico's one write buffer per transport, and at least `SESSION_TX_SLOTS` batches for
+a link of the heap (`TxRegion::for_link`). The shared pool of transmit slots is gone with its limit
+`TX_POOL_SLOTS` (a public break of the pico ABI, `docs/abi/pending/link-transmit-ring.toml`), and with it
+the links' places and reserve slots: a link fills its own ring and none of another link's.
 
 Deleted at the end: the trait's `tx_lend` and `tx_slot_*` entries and `tx_reserve`; `TxLease`,
 `OpenSlot` and the lend records of `transport_tx` (`batch_slots`, `LinkLend`'s slot paths,
@@ -83,8 +105,10 @@ Deleted at the end: the trait's `tx_lend` and `tx_slot_*` entries and `tx_reserv
 ## 4. Steps
 
 Each step lands on its own, its tests green, the shipped send unchanged until the step that switches it.
-No landing may grow the pico or Windows release library, so S3, which would carry both sends in the twin,
-lands together with S4 on one branch. Nothing here touches the pico C ABI's public surface (its symbols,
+No landing may grow the pico or Windows release library, so S3 lands together with S4 on one branch.
+S3 keeps the session's lend contract (coordinator, 2026-12-07): the link holds its ring, and its lend is the
+ring's reservation, so the change is the cooperative links' alone and the session core is not touched
+until S5 renames the contract and deletes the slot lend, once T9 has removed its last other user. Nothing here touches the pico C ABI's public surface (its symbols,
 headers, error codes and struct layouts): the ring is the session's and the links' inside. The ring is laid
 when the session opens, in the memory the open reserves, so nothing is allocated after the open.
 
@@ -92,16 +116,15 @@ when the session opens, in the memory the open reserves, so nothing is allocated
 |---|---|---|---|---|
 | S1 | `TxRing`: the bipartite ring, reserve / abort / commit, one writer and one reader on one thread or two, reader `take_published` / `take_record` | wz-session-core | a reservation past the free bytes is refused and changes nothing; a wrap reserves at the front only when the end is short and the front is free; a partial `consume` leaves the tail first in `published`; a commit of zero bytes publishes nothing; the record length is the batch's | unit tests; not linked by any image, size 0 |
 | S2 | the send place over the ring (`RingBatch`, a `BatchLend`): the open batch is the ring's reservation, a frame of another conduit commits it first, full answers before numbering | wz-session-core | `next_sn` is unchanged by a push the ring had no room for (red if the number is minted before the reservation); a driver that takes no byte leaves the batch owed and the next push `Congested`, never refused after `Pushed`; two conduits leave in commit order | session tests with a test driver; the selector off in every shipped build |
-| S3 | the coop links read the ring: stream, datagram, ws, serial `flush`; the engine lays one ring per link in the arena; the twin's `tx-lend-only` becomes the ring selector | wz-runtime-coop, wz-capi-coop | a short write keeps one tail and writes it before the next record (red if the next record is written first); a datagram send writes the batch without its length; the arena lays a ring of the configured bytes per link | twin and client explain (links, session, heap jobs); opprofile of the send (`docs/win-budget/ir-send-query.md` section 1) at or below the base; RAM: ring bytes per link against `SESSION_TX_SLOTS` x slot today and zenoh-pico's one buffer per transport, per cell |
-| S4 | delete the coop lend: `SlotBook`, `TxRegion` transmit, `PoolClaim` transmit, `OwedQueue`, `copied_send`, the flows' `tx_slot_*` | wz-runtime-coop | the tests of the deleted bodies go with them; the S3 tests stay | twin links job read against 4,555 B of send bodies |
-| S5 | tokio and lwIP on the ring; the trait's lend entries, `TxLease`, `OpenSlot` and the lend records deleted | wz-runtime-tokio, wz-session-lwip, wz-session-core | the tokio pipelines' send tests over the ring; the lwIP send test over a span | the tokio and lwIP lanes' own gates |
+| S3 | each cooperative link holds one ring of `SESSION_TX_SLOTS` batches, laid in the link's transmit memory of the arena (today's slots' bytes, so no more RAM); the session's lend contract is kept as it is and means the ring: `tx_lend` reserves, `tx_slot_send` and `tx_offer` commit and flush (never `None`, never refused), `tx_slot_abort` aborts; stream, datagram, ws and serial write the ring to their wires on their own steps, a stream's short write leaving the ring's one tail | wz-runtime-coop, wz-capi-coop | a commit of a reserved batch is always taken (red if `tx_offer` answers `None` or a refusal); a short write keeps one tail and writes it before the next record (red if the next record is written first); a datagram send writes the batch without the ring's length; a reservation behind an owed tail is answered from the ring's room (`SESSION_TX_SLOTS` batches) | twin and client explain (links, session, heap jobs) at a net decrease; RAM per link at or below today's `SESSION_TX_SLOTS` slots; opprofile of the send (`docs/win-budget/ir-send-query.md` section 1) at or below the base; wz-capi-pico named tests and the C examples |
+| S4 | delete the cooperative lend that the ring replaces: `SlotBook`, `TxRegion`'s transmit forms, `PoolClaim`'s transmit use, `Owed` / `waiting` / `last`, `OwedQueue`, `copied_send`, the flows' slot bookkeeping; lands with S3 on one branch | wz-runtime-coop, wz-capi-coop | the tests of the deleted bodies go with them; the S3 tests stay | twin links job read against 4,555 B of send bodies |
+| S5 | the session's contract named for what it is and the slot lend deleted: `tx_lend` / `tx_slot_send` / `tx_slot_abort` become `tx_reserve` / `tx_commit` / `tx_abort`; `TxLease`, `OpenSlot` and the lend records of `transport_tx` go; the send places write through `RingBatch` over the link's ring, reaching its bytes through the wire for each call (`BatchLend::bytes_on`), so no lender keeps an address of them; the `transport-tx-lend` / `tx-lend-only` selector's sites (about 470 in wz-session-core) are folded into the one ring path; lwIP on the ring. Decided, not optional. Its precondition is T9 (`docs/design/tokio-engine-exit.md`): the tokio engine's slot-lending drivers are the last users of the slot contract | wz-session-core, wz-session-lwip, wz-runtime-coop | the session tests over a ring driver (the S2 tests carried to the link place); the lwIP send test over a span | twin explain at or below S4's; the lanes' own gates |
 
 ## 5. Open questions
 
-- The ring's size per transport is `k` batches. `k = 1` is zenoh-pico's memory and its behaviour: while a
-  tail is owed no batch opens. A larger `k` lets a batch open behind a tail. The RAM verdict of S3 names
-  `k` per profile; `PoolClaim`'s sharing of transmit memory among accepted links goes only where that
-  calculation shows the per-link ring at or below zenoh-pico's per-transport buffer.
+- The ring's size per link is `k` batches. `k = 1` is zenoh-pico's memory and its behaviour: while a
+  tail is owed no batch opens. A larger `k` lets a batch open behind a tail. Section 3 states `k` per
+  form as built; a profile that asks for a larger `k` on the arena does so by its RAM verdict.
 - A multilink session that moves a conduit to another link with a batch open commits it on the link it was
   reserved on; today that batch is copied or lost (`link_place.rs` 775-832).
 - Batch compression builds a copy (`send_place.rs` 1407-1415); over the ring it is written into a second

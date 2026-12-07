@@ -78,10 +78,9 @@ struct Pong {
 // are atomic; the read task's callback is the only thread that puts through it.
 unsafe impl Sync for Pong {}
 
-/// The outbound slots and receive buffers a session's links share in the library built at
-/// zenoh-pico's own bounds, which a session of a build of larger pools states to open as that
-/// library's does.
-const POOLS_OF_TWO: &CStr = c"TX_POOL_SLOTS=2,RX_POOL_BUFFERS=2";
+/// The receive buffers a session's links share in the library built at zenoh-pico's own bounds,
+/// which a session of a build of a larger pool states to open as that library's does.
+const POOLS_OF_TWO: &CStr = c"RX_POOL_BUFFERS=2";
 
 /// A session of `mode`, or of the mode a config that names none opens in (a client), with
 /// `endpoint` under `key` and the `limits` it states, if any.
