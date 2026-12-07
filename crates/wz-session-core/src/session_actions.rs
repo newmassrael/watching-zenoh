@@ -10276,6 +10276,7 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[inline(never)]
     pub(crate) fn stamp_rx_activity(&self) {
         self.link.note_received_at(self.clock.now_monotonic_ms());
+        self.paced_heard();
     }
 
     /// The RX-activity stamp at `now_ms`, a reading of this session's clock its caller already
@@ -10285,6 +10286,20 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     #[inline]
     pub(crate) fn stamp_rx_activity_at(&self, now_ms: u64) {
         self.link.note_received_at(now_ms);
+        self.paced_heard();
+    }
+
+    /// The link received a transport message, which a sender pacing its window reads as a turn
+    /// of a conversation (`Self::pace_link_window`). Nothing in a build with no such window.
+    #[inline]
+    fn paced_heard(&self) {
+        #[cfg(all(
+            feature = "transport-batching",
+            feature = "session-unicast",
+            feature = "alloc",
+            target_has_atomic = "ptr"
+        ))]
+        self.tx.conduits.paced_heard();
     }
 
     /// R2678 (`session-close-ingress`) — ask this session to close.
@@ -11907,10 +11922,11 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     /// with no writer to pull what the session stages (`BoxedLinkDriver::set_idle_flush` answers
     /// `false`): every network message joins its conduit's open frame, and the sender writes what
     /// the window holds when the link was not written within
-    /// [`SENDER_QUIET_FLOOR_US`](crate::link::SENDER_QUIET_FLOOR_US) before it. Otherwise it
+    /// [`SENDER_QUIET_FLOOR_US`](crate::link::SENDER_QUIET_FLOOR_US) before it and the link
+    /// received something since, or the batching time limit has passed since. Otherwise it
     /// leaves it there and, where nothing was owed before, calls `wake`, for the thread it wakes to
-    /// write it by [`Self::flush_paced`] within the batching time limit. A lone message so leaves
-    /// at once and a burst in few frames, as upstream's pipeline batches what its producers stage
+    /// write it by [`Self::flush_paced`] within the batching time limit. A lone message and the
+    /// turn of a conversation so leave at once, and a burst or a one-way stream in few frames, as upstream's pipeline batches what its producers stage
     /// while its writer is busy (`io/zenoh-transport/src/common/pipeline.rs` @
     /// `if let Ok(mut g) = self.current.try_lock() {`).
     ///
@@ -11991,8 +12007,9 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     }
 
     /// The pace of a sender that left a frame in the window the session's senders write
-    /// ([`Self::pace_link_window`]): write what the window holds when the link is quiet, else
-    /// owe it to the thread the window's wake wakes. A conduit another sender holds is that
+    /// ([`Self::pace_link_window`]): write what the window holds when the link is quiet and heard
+    /// something since its last write, or quiet for the batching time limit, else owe it to the
+    /// thread the window's wake wakes. A conduit another sender holds is that
     /// sender's to come back to, so what it leaves is owed.
     #[cfg(all(
         feature = "transport-batching",
@@ -12013,7 +12030,8 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
     ))]
     fn pace_staged(&self, held: bool) {
         let now_us = self.clock.now_monotonic_us();
-        if !held && self.tx.conduits.paced_quiet(now_us) {
+        let limit_us = self.params.tx_queue.batching_time_limit_us;
+        if !held && self.tx.conduits.paced_may_write(now_us, limit_us) {
             self.tx.conduits.paced_written(now_us);
             if self.try_flush_open_batch() {
                 return;
