@@ -312,6 +312,26 @@ one thread took it at its seat once a put (40,004), and a team took it at its se
 for the session's turn 11,800 and for a gathered wait 12,364. A test holds the first four below
 one in 16 puts (`tests::listen_host`).
 
+**The host's threads.** The read team ships in the zenoh-c preset alone (`wz-capi-c`'s `os-host`),
+whose limits are zenoh's (`wz-session-core/limits-zenoh`): the host's pool of threads is 1,024
+there, the default of 64 being zenoh-pico's, one word of taken bits (`wz-host-sync`'s
+`limits_generated.rs`). Upstream bounds no threads by sessions at all: five runtimes of one or two
+workers each, and up to 50 blocking threads each (`commons/zenoh-runtime/src/lib.rs` @
+`max_blocking_threads: 50,`). So the team's legs build with the preset's limits. The tests of
+`tests::listen_host` share one process's threads; 16 of them at once (`--test-threads=16`), five
+runs each: with 64, the team of 4.3 failed 12 to 18 tests a run (`NoThread`), the tree before 4.3
+4 to 6, and the pool 2 to 5; with the preset's 1,024 the pool failed none in 15 runs of 16 and one
+test in the other, which is not of the threads. A build of a team with 64 is no invalid form, only
+one whose program opens fewer sessions at once: with the pool its threads are one a session and
+the pool's width, so 64 holds 48 sessions with their read tasks.
+
+*A stuck turn.* An owner's turn is stuck once another owner has seen it at one count of turns for
+two of the watchers' waits (`STALL_MS`), on the host's monotonic clock (`Seen::look`). Counted in
+looks instead, an owner holding faces, which looks at every wake of its own, judged a turn stuck
+whose two looks came within a short turn, and took its faces: the two faces of a round trip then
+lay on one owner, each side's waits counted twice. The owners are built only for a host's target
+(POSIX or Windows), whose stacks are the ones that make readiness sets.
+
 **Expected.** For one session nothing of 4.5 changes: the pool's width is the team's. As many
 callbacks at once as the tokio arm where the faces are as many as the CPUs, with less overhead
 each: the 1 us cell wins (4.5). Beside it, the tokio arm pays allocations the cooperative arm does
