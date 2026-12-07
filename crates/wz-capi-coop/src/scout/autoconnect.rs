@@ -187,7 +187,11 @@ where
     }
 
     fn reaches(&self, zid: &[u8]) -> bool {
-        reaches(self.engine, zid)
+        let mut found = false;
+        wz_capi_port::each_peer(self.engine, |peer| {
+            found |= canonical_zid(peer.zid.as_slice()) == canonical_zid(zid);
+        });
+        found
     }
 
     fn now_us(&self) -> u64 {
@@ -234,20 +238,6 @@ fn connect(
         }
     }
     false
-}
-
-/// Whether `engine`'s session holds an established peer of zid `zid`.
-fn reaches<L, C, Abi>(engine: &CoopEngine<L, C, Abi>, zid: &[u8]) -> bool
-where
-    L: CoopLinks + 'static,
-    C: ClockSource + Clone + 'static,
-    Abi: EngineCallbacks,
-{
-    let mut found = false;
-    wz_capi_port::each_peer(engine, |peer| {
-        found |= canonical_zid(peer.zid.as_slice()) == canonical_zid(zid);
-    });
-    found
 }
 
 #[cfg(test)]
