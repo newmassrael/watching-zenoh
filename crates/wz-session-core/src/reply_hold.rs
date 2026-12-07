@@ -195,6 +195,22 @@ pub struct HeldReply<P: Storage> {
     bytes: BoundedVec<u8, HOLD_ROW_BYTES, P::Scratch>,
 }
 
+/// Append `part` to `bytes`, whole or refused, and answer its length.
+// Out of line: a held reply's key, payload, schema and attachment are appended through this one
+// body.
+#[inline(never)]
+fn append<const N: usize, S: SeqsGrow>(
+    bytes: &mut BoundedVec<u8, N, S>,
+    part: RunRef<'_>,
+) -> Result<usize, HoldRefused> {
+    let len = part.len();
+    let into = bytes
+        .grow_for_fill(len)
+        .map_err(|_| HoldRefused::TooLarge)?;
+    part.copy_into(into);
+    Ok(len)
+}
+
 impl<P: Storage> HeldReply<P> {
     /// A room a reply taken out of a hold is copied into ([`HeldView::take_into`]), in no chain,
     /// for its caller to hand out with no lock on the hold.
@@ -263,18 +279,10 @@ impl<P: Storage> HeldReply<P> {
         self.bytes.clear();
         // The row holds no key until the key is copied whole, so a refused fill leaves none.
         self.key_len = 0;
-        for part in [
-            RunRef::Flat(key),
-            payload,
-            schema.unwrap_or(RunRef::EMPTY),
-            attachment.unwrap_or(RunRef::EMPTY),
-        ] {
-            let into = self
-                .bytes
-                .grow_for_fill(part.len())
-                .map_err(|_| HoldRefused::TooLarge)?;
-            part.copy_into(into);
-        }
+        append(&mut self.bytes, RunRef::Flat(key))?;
+        let payload_len = append(&mut self.bytes, payload)?;
+        let schema_len = append(&mut self.bytes, schema.unwrap_or(RunRef::EMPTY))?;
+        let attachment_len = append(&mut self.bytes, attachment.unwrap_or(RunRef::EMPTY))?;
         self.stamp = match reply.timestamp {
             Some(stamp) => Some((stamp.time, zid(stamp.zid)?)),
             None => None,
@@ -290,9 +298,9 @@ impl<P: Storage> HeldReply<P> {
         self.source_info = reply.source_info.cloned();
         self.encoding = encoding.map(|(id, _)| id);
         self.key_len = key.len();
-        self.payload_len = payload.len();
-        self.schema_len = schema.map(|schema| schema.len());
-        self.attachment_len = attachment.map(|attachment| attachment.len());
+        self.payload_len = payload_len;
+        self.schema_len = schema.map(|_| schema_len);
+        self.attachment_len = attachment.map(|_| attachment_len);
         #[cfg(feature = "pubsub-ts-stack")]
         {
             self.ts_stack = reply.ts_stack.cloned();
