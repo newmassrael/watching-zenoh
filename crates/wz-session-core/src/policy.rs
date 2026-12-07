@@ -680,6 +680,9 @@ mod tests {
                     QuerierMatchingIncludes::STATED,
                 ))
                 .expect("inside the domain");
+            build
+                .select_declare_qos_ext(own_or_build(original, DeclareQosExt::STATED))
+                .expect("inside the domain");
             assert_eq!(
                 opened,
                 build,
@@ -703,6 +706,7 @@ mod tests {
                     "accept-pending-close",
                     "link-admission",
                     "querier-matching-includes",
+                    "declare-qos-ext",
                 ]
                 .contains(policy),
                 "{policy} of {}: an original's value this test does not expect",
