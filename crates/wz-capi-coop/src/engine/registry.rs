@@ -33,9 +33,9 @@
 //!
 //! What builds each face's set ([`Sets`]), what the faces' departures count ([`Departed`]), the
 //! read of the session's own queryables' replies, its delivery and its declaration watches are parts
-//! of the session's state, each written at its place by the open (`PartsAt`), and this module keeps no
-//! value of its own beside them. A dispatch of a face is handed the session's state and the face
-//! table together, each borrowed for it ([`Dispatch`]).
+//! of the session's state, each written at its place by the open (`lend_session`), and this module
+//! keeps no value of its own beside them. A dispatch of a face is handed the session's state and
+//! the face table together, each borrowed for it ([`Dispatch`]).
 //!
 //! A matching listener on a publisher matches while ANY face's peer holds a subscriber for it,
 //! so the verdicts that one face's dispatch reaches count the other faces' declarations beside

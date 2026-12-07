@@ -2049,9 +2049,10 @@ impl SessionRows {
 /// is made and read here, so the open's frame never holds or moves it: what the state is sized by
 /// is handed back with the tables. What was lent is written where the engine keeps it, at the
 /// engine's place in the session's image, field by field from the local each part was made in, and
-/// the parts the arena lends their rows by their maker there (`PartsAt::init`), after the lend's
-/// last refusal: a refusal leaves nothing written there. What the engine does not keep as it was
-/// lent is handed back beside it ([`LentBeside`]), in the hold of the whole ([`OpenHold`]).
+/// the table of faces, where it is not made in this frame, by its maker there
+/// (`write_face_table`), after the lend's last refusal: a refusal leaves nothing written there.
+/// What the engine does not keep as it was lent is handed back beside it ([`LentBeside`]), in the
+/// hold of the whole ([`OpenHold`]).
 #[inline(never)]
 fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>(
     #[cfg(feature = "udp-listen")] ports_at: &mut core::mem::MaybeUninit<PortsLent>,
@@ -2268,9 +2269,9 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     )))]
     let decl_watches = NoDeclWatches;
     // The runtime's place, lent before the state's parts: from it on nothing of the lend refuses,
-    // so the parts, written where the lend keeps them, are let go of there by their maker alone
-    // (`PartsAt::init`). Every span an arena lends starts on one alignment, so the order they are
-    // lent in moves none of the bytes the plan counts.
+    // so the parts are written once, where the engine keeps them, and let go of there by the
+    // open's hold alone (`OpenHold`). Every span an arena lends starts on one alignment, so the
+    // order they are lent in moves none of the bytes the plan counts.
     #[cfg(not(wz_on_use))]
     let runtime = arena
         .runtime_place(from.runtime_bytes())
