@@ -187,6 +187,9 @@ os-host = [
     # The session's read task is a team of threads whose reads lead and follow each other, so the
     # callbacks of two peers run at once, as zenoh-c's receive tasks run on its runtime's two.
     "wz-capi-coop/read-team",
+    # On Windows each thread of that team that owns faces waits on a completion port of its own
+    # (`wz-runtime-posix`'s `owner-ports`); elsewhere the kernel's sets serve it.
+    "wz-runtime-posix/owner-ports",
     # A `tcp/` and a `tls/` link's socket buffers, from the endpoint's `#config` laid over the
     # document's `transport/link/{tcp,tls}/so_{sndbuf,rcvbuf}`, as zenoh-c's links size theirs.
     "wz-capi-coop/stream-socket-buffers",

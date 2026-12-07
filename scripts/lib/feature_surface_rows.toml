@@ -215,6 +215,7 @@
 # `all(raweth, not(session-slot))`, the compound `wz-runtime-coop`'s `app-link` site has.
 "axis_reachable wz-runtime-posix" = ""
 "axis_reachable wz-runtime-posix host-multicast" = ""
+"axis_reachable wz-runtime-posix owner-ports" = ""
 "axis_reachable wz-runtime-posix raweth" = ""
 
 # `scout-group-socket` joins with its OFF_AXIS row: its column-zero site,
@@ -1062,6 +1063,7 @@
 # of the cooperative runtime in a workspace-wide build.
 "off_axis wz-runtime-posix" = "the host cooperative runtime profile with no allocator; the consumer of `session-slot` is `deploy/host-slot-node`, a crate outside this workspace built with a fixed feature set"
 "off_axis wz-runtime-posix host-multicast" = "`host-multicast` gates the host's interface table, a group's sockets and a scouting window's sockets (`interfaces`, `multicast`, `scouting`), which the cooperative engine's `scout` and `group-host` open and this crate's own tests run"
+"off_axis wz-runtime-posix owner-ports" = "`owner-ports` gates the move of a socket from one completion port to another on Windows (`windows::completion::CompletionPort::take_over`), by which each thread of a read team that owns faces waits on a port of its own, which the presets with `read-team` turn on and this crate's own tests run on Windows"
 "off_axis wz-runtime-posix raweth" = "`raweth` gates the host's raw packet sockets (`raweth`), which the cooperative engine's `reth/` groups open and this crate's own tests run"
 "off_axis wz-runtime-posix scout-group-socket" = "`scout-group-socket` gates the socket a scouting window reads the scouting group by (`multicast::bind_scout_group`, `scouting::ScoutMembers::listening_on_group`), a capability the zenoh-pico preset leaves off, which the cooperative engine's `scout` opens and this crate's own tests run"
 "off_axis wz-runtime-posix serial" = "`serial` gates the host's ttys as serial lines (`serial`), which the cooperative engine's serial links open and this crate's own tests run"
