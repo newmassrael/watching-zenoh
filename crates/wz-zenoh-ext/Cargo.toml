@@ -63,9 +63,11 @@ wz-session-core = { path = "../wz-session-core", optional = true, default-featur
 # What a sample a hosted subscriber could not read is reported by, as the plain subscriber's.
 tracing = { version = "0.1.41", optional = true }
 
-# A port the tests' sessions listen on, which no other socket was handed.
 [dev-dependencies]
+# A port the tests' sessions listen on, which no other socket was handed.
 wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support" }
+# The session core's codec, which the serialization's tests hold to the same bytes.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = ["ext-pubsub-serde-codec"] }
 
 [lints]
 workspace = true

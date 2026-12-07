@@ -14,8 +14,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 // Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh-ext 1.10.2, file
 // src/lib.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). This is a partial derivative and
-// a modified one. What is here is the crate's documentation and the advanced publisher's and
-// subscriber's items; upstream's serialization, group and the entities upstream deprecates are not
+// a modified one. What is here is the crate's documentation, the serialization and the advanced
+// publisher's and subscriber's items; upstream's group and the entities upstream deprecates are not
 // carried yet (docs/design/zenoh-ext-on-the-session-engine.md, section 5).
 
 //! [Zenoh](https://zenoh.io) /zeno/ is a stack that unifies data in motion, data at
@@ -24,6 +24,19 @@
 //! that is well beyond any of the mainstream stacks.
 //!
 //! This crate provides components extending the core Zenoh functionalities.
+//!
+//! These components include
+//!
+//! # Serialization
+//!
+//! The base zenoh library allows to send/receive data as raw bytes payload. But in order to
+//! simplify the library's usability and, more importantly, to ensure interoperability
+//! between zenoh-based applications, this crate provides serialization/deserialization
+//! functionalities.
+//!
+//! The key functions are [`z_serialize`] and [`z_deserialize`] that allows to
+//! serialize/deserialize any data structure implementing the [`Serialize`] and
+//! [`Deserialize`] traits respectively.
 //!
 //! # Advanced Pub/Sub
 //!
@@ -37,9 +50,16 @@ mod advanced_publisher;
 mod advanced_subscriber;
 #[cfg(feature = "unstable")]
 mod publisher_ext;
+mod serialization;
 #[cfg(feature = "unstable")]
 mod subscriber_ext;
 
+#[cfg(feature = "internal")]
+pub use crate::serialization::VarInt;
+pub use crate::serialization::{
+    z_deserialize, z_serialize, Deserialize, Serialize, ZDeserializeError, ZDeserializer,
+    ZReadIter, ZSerializer,
+};
 #[cfg(feature = "unstable")]
 pub use crate::{
     advanced_cache::{CacheConfig, RepliesConfig},

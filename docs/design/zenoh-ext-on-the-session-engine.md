@@ -97,8 +97,9 @@ and 13 of section 3.8 edit that file.
   `publisher-host` (which brings `advanced-publisher` and `ext-pubsub-sample-miss-detection`),
   `contract-zenoh`, `number-after-time`; and for its subscriber `engine-host`,
   `periodic-jobs-per-source` (one job for each source, upstream's) and `advanced-retention` (the
-  sweep upstream's retention period sets). Without `unstable` the crate has none of section
-  5's items, as upstream's has none (`zenoh-ext/src/lib.rs:39-58`).
+  sweep upstream's retention period sets). Without `unstable` the crate has of section 5's items
+  only the serialization, as upstream's has (`zenoh-ext/src/lib.rs:53`, `zenoh-ext/src/lib.rs:63`),
+  and `VarInt` with `internal` (`zenoh-ext/src/lib.rs:62`).
 - The facade names it in the family's list of `wz/Cargo.toml` (optional, by path), in
   `api-compat-rust`, and in a feature of its own that a build with `zenoh-engine-coop` takes
   (`zenoh-ext-advanced`); it is re-exported as `wz::zenoh_family::zenoh_ext`.
@@ -124,11 +125,16 @@ Carried (all `unstable`, as upstream's):
 | `Miss`, `SampleMissListener`, `SampleMissListenerBuilder`, `SampleMissHandlerUndeclaration` | `zenoh-ext/src/advanced_subscriber.rs:1663`, `:1693`, `:1818`, `:1772` | over the host's miss listeners |
 | `AdvancedSubscriberBuilderExt` on `SubscriberBuilder` | `zenoh-ext/src/subscriber_ext.rs:136` | the same four methods |
 
+Carried in every build, as upstream's (`zenoh-ext/src/lib.rs:63`):
+
+| upstream item | where upstream has it | here |
+|---|---|---|
+| `z_serialize`, `z_deserialize`, `Serialize`, `Deserialize`, `ZSerializer`, `ZDeserializer`, `ZReadIter`, `ZDeserializeError`; `VarInt` with `internal` | `zenoh-ext/src/serialization.rs:132`, `:152`, `:47`, `:92`, `:178`, `:245`, `:282`, `:28`, `:577` | upstream's file over the zenoh crate's `ZBytesWriter` and `ZBytesReader`, the same bytes (section 5.4) |
+
 Not carried by this lane:
 
 | upstream item | where upstream has it | state |
 |---|---|---|
-| zenoh-ext serialization: `z_serialize`, `z_deserialize`, `ZSerializer` and the rest, `VarInt` under `internal` | `zenoh-ext/src/lib.rs:63`, `zenoh-ext/src/lib.rs:62` | unassigned; a PARTIAL of this preset, so a debt, not a choice; the codec it would sit on is `wz_session_core::serde_codec`'s |
 | the group | `zenoh-ext/src/group.rs:174` | row 22 of section 3.8 |
 | what upstream deprecates for the advanced entities: the publication cache, the querying and fetching subscribers, `SessionExt` | `zenoh-ext/src/publication_cache.rs:35`, `zenoh-ext/src/subscriber_ext.rs:52`, `zenoh-ext/src/session_ext.rs:44` | not carried: upstream points its users at the advanced entities |
 
@@ -193,6 +199,31 @@ crate's own, the heartbeat's and the history age's:
 - The subscriber's query target is `All` on every get, as upstream's default
   (`zenoh-ext/src/advanced_subscriber.rs:205`); upstream has no setter of it either
   (`zenoh-ext/src/advanced_subscriber.rs:312`).
+
+### 5.4 The serialization
+
+Upstream's `serialization.rs` is carried as a file of this crate over the zenoh crate's
+`ZBytesWriter` and `ZBytesReader`, not as a re-export of `wz_session_core::serde_codec`: upstream's
+items are typed in `ZBytes` (`zenoh-ext/src/serialization.rs:132`, `:249`, `:320`), and a user's
+type implements upstream's traits against `ZSerializer`. The session core's codec writes the same
+format into a `Vec<u8>` without the standard library, for an application of the session core; its
+traits are that crate's, so the zenoh crate's `ZBytes` cannot implement them from here.
+
+The bytes are upstream's: the tests of `crates/wz-zenoh-ext/src/serialization/tests.rs` hold the
+vectors of upstream's `binary_format` test (`zenoh-ext/src/serialization.rs:681-699`), the bytes
+upstream's rules give for the other types, and the session core's codec writing the same bytes for
+the same values. Where this file differs, a payload upstream reads to a value or an error reads to
+the same one here:
+
+- A length is written and read as unsigned LEB128 by two functions of the file, where upstream
+  calls the `leb128` crate (`zenoh-ext/src/serialization.rs:580`, `:585`): the same bytes, and the
+  same refusal of a tenth byte past 64 bits, without a third-party crate for two loops.
+- A sequence whose count is more than the bytes left is read one element at a time, so its first
+  missing element fails the read, where upstream reserves the count first
+  (`zenoh-ext/src/serialization.rs:400`) and a count from the payload panics or aborts the process.
+- A `ZReadIter` dropped before its end stops at an element that fails with no byte left, where
+  upstream's walks the rest of the count (`zenoh-ext/src/serialization.rs:314`), every element
+  failing the same way.
 
 ## 6. Steps and their tests
 
