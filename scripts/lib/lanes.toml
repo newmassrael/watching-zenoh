@@ -748,6 +748,7 @@ id = "C1cs"
 fn = "layer_c1cs_capability_cost"
 class = "D"
 tier = "postsubmit"
+cadence = "nightly"
 # capability_cost_gate.py builds the C library of each case, the artifact crate of wz-capi-pico
 # and wz-capi-c itself (`artifact_package`).
 packages = ["crates:wz-capi-c", "crates:wz-capi-pico-lib"]

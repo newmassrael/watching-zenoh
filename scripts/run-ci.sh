@@ -18427,7 +18427,10 @@ layer_c1so_cdylib_soname() {
 #
 # The pico C library is built once more in the dev profile (`pico_nostd_debug_args`), as the
 # Windows package builds its debug library, and that image is held to carry no compiler message for
-# a value of a type that has none (`shipped_names.py --uninhabited`; owner, 2026-12-02).
+# a value of a type that has none (`shipped_names.py --uninhabited`; owner, 2026-12-02). The same
+# build's static library is held to the C runtime the Windows DLL links in Visual Studio's place:
+# every math function its objects call has a label there for each width
+# (`pico_windows_package.py --runtime-needs`).
 layer_c1st_abi_stamp() {
     local tool
     for tool in python3 strip; do
@@ -18473,6 +18476,11 @@ layer_c1st_abi_stamp() {
     (cd crates && CARGO_PROFILE_DEV_PANIC=abort cargo build -p wz-capi-pico-lib $debug_args --quiet) \
         || return 1
     python3 scripts/lib/shipped_names.py --uninhabited "$t/$host/debug/libwz_capi_pico.so" || return 1
+    # Every object of that build, none dropped, as the Windows debug link loads them: a math function
+    # one of them calls is resolved here by libm and dropped with its unreached code, and refused by
+    # the Windows link unless the DLL's C runtime defines it.
+    python3 scripts/lib/pico_windows_package.py --runtime-needs "$t/$host/debug/libwz_capi_pico.a" \
+        || return 1
     # The entry of the same note (T1, T7, T10): package the host platform twice and require the two
     # manifests to be the SAME BYTES (a manifest that differs between runs of one input is not a
     # description), then re-measure every file the first one names. Both selftests first: each

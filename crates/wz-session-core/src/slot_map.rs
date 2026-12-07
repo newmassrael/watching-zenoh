@@ -2136,8 +2136,7 @@ impl<'a, K: 'a, T: 'a> SlotsRef<'a, K, T> {
     }
 
     /// The next retired row at or after `cursor`, the cursor moved past it: one removed while
-    /// pinned, which keeps its slot until its last pin is given back. What a walk that finds the
-    /// rows whose last call ended reads, so no list of them is kept beside the table.
+    /// pinned, which keeps its slot until its last pin is given back.
     pub fn next_retired_from(&self, cursor: &mut usize) -> Option<(Handle<K>, &'a T)> {
         self.next_in(cursor, State::Retired)
     }
