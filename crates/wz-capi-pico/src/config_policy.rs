@@ -294,8 +294,8 @@ impl PolicyStatements {
         self.document.groups.rows()
     }
 
-    /// The group entries of the `listen/endpoints` of the document `zext_config_apply_document`
-    /// was handed, each an unnamed row, in the list's order.
+    /// The groups the `listen/endpoints` of the document `zext_config_apply_document` was handed
+    /// names beside the one its listen key takes, each an unnamed row, in the list's order.
     #[cfg(all(feature = "config-document", feature = "session-groups"))]
     pub(crate) fn document_listened_groups(&self) -> &[crate::session_groups::GroupRow] {
         self.document.listened_groups.rows()
@@ -461,7 +461,8 @@ struct DocumentRows {
     /// The rows `zext/groups` states, in its order: what `zext_config_group` adds.
     #[cfg(feature = "session-groups")]
     groups: crate::session_groups::GroupRows,
-    /// The group entries of `listen/endpoints`, each an unnamed row, in the list's order.
+    /// The groups `listen/endpoints` names beside the one the listen key takes, each an unnamed
+    /// row, in the list's order: set by `apply_document` once the keys are resolved for the mode.
     #[cfg(feature = "session-groups")]
     listened_groups: crate::session_groups::GroupRows,
 }
@@ -1046,10 +1047,6 @@ impl DocumentRows {
     }
 }
 
-/// The member of a zenoh document whose `endpoints` list names what a session listens on.
-#[cfg(all(feature = "config-document", feature = "session-groups"))]
-const LISTEN_MEMBER: &str = "listen";
-
 /// A string of the document, decoded, or `Refused` for a value that is none.
 #[cfg(all(feature = "config-document", feature = "session-groups"))]
 fn read_text(lex: &mut Lexer<'_>) -> Result<alloc::string::String, Refused> {
@@ -1059,6 +1056,28 @@ fn read_text(lex: &mut Lexer<'_>) -> Result<alloc::string::String, Refused> {
     let mut text = alloc::string::String::new();
     lex.string()?.decode_into(&mut text)?;
     Ok(text)
+}
+
+/// The rows of the group entries a document's listen list names beside the one its listen key
+/// takes, each unnamed and judged as `zext_config_group` judges a locator, in the list's order:
+/// `Z_ERR_CONFIG_INVALID_VALUE` for one it refuses, `Z_ERR_CONFIG_FAILED_INSERT` past the rows a
+/// config holds.
+#[cfg(all(feature = "config-document", feature = "session-groups"))]
+fn listened_rows<'t>(
+    entries: impl Iterator<Item = Json5Str<'t>>,
+) -> Result<crate::session_groups::GroupRows, ZResult> {
+    use crate::session_groups::{GroupOptions, GroupRow, GroupRows};
+    let mut rows = GroupRows::default();
+    for entry in entries {
+        let mut text = alloc::string::String::new();
+        entry
+            .decode_into(&mut text)
+            .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+        let row = GroupRow::judged(None, &text, GroupOptions::default())
+            .map_err(|_| Z_ERR_CONFIG_INVALID_VALUE)?;
+        rows.state(row)?;
+    }
+    Ok(rows)
 }
 
 /// A whole number of two bytes, or `Refused`.
@@ -1143,52 +1162,6 @@ impl DocumentRows {
             after_element(lex)?;
         }
         self.groups = rows;
-        Ok(())
-    }
-
-    /// `listen`: an object whose `endpoints` list's group entries
-    /// (`crate::session::is_group_endpoint`) are each an unnamed row, judged as the door judges a
-    /// locator, in the list's order. The list's other entries, the unicast locators the listen key
-    /// takes, and the object's other members are zenoh's, stepped over and still checked; so are a
-    /// list by mode (`{ peer: [..] }`), whose mode the config's mode key names, which the program
-    /// may write after the document, and a value that is no object.
-    fn read_listen(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
-        if lex.peek() != Some(b'{') {
-            return Ok(lex.skip_value(Self::MEMBER_DEPTH)?);
-        }
-        open_object(lex)?;
-        let mut seen_endpoints = false;
-        while let Some(name) = next_member(lex)? {
-            if name.eq_str("endpoints") && lex.peek() == Some(b'[') {
-                first(&mut seen_endpoints)?;
-                self.read_listen_endpoints(lex)?;
-            } else {
-                lex.skip_value(Self::EXT_MEMBER_DEPTH)?;
-            }
-            after_member(lex)?;
-        }
-        Ok(())
-    }
-
-    /// `listen/endpoints` as a list: its group entries, the rows [`Self::read_listen`] names.
-    fn read_listen_endpoints(&mut self, lex: &mut Lexer<'_>) -> Result<(), Refused> {
-        use crate::session_groups::{GroupOptions, GroupRow, GroupRows};
-        open_list(lex, Self::EXT_MEMBER_DEPTH)?;
-        let mut rows = GroupRows::default();
-        while next_element(lex)? {
-            if lex.at_string() {
-                let entry = read_text(lex)?;
-                if crate::session::is_group_endpoint(&entry) {
-                    let row = GroupRow::judged(None, &entry, GroupOptions::default())
-                        .map_err(|_| Refused)?;
-                    rows.state(row).map_err(|_| Refused)?;
-                }
-            } else {
-                lex.skip_value(Self::EXT_MEMBER_DEPTH.saturating_sub(1))?;
-            }
-            after_element(lex)?;
-        }
-        self.listened_groups = rows;
         Ok(())
     }
 }
@@ -1323,8 +1296,6 @@ impl DocumentRows {
         let mut seen_member = false;
         #[cfg(feature = "gossip")]
         let mut seen_scouting = false;
-        #[cfg(feature = "session-groups")]
-        let mut seen_listen = false;
         while let Some(name) = next_member(lex)? {
             // A name longer than any the reader knows is a member of zenoh's, stepped over.
             let known = KnownText::of(&name);
@@ -1719,7 +1690,9 @@ pub unsafe extern "C" fn zext_config_set_profile(
 /// no counterpart of is stepped over, so the document a zenoh-c program opens with configures
 /// these sessions alike. A name zenoh's config does not have, a value of a form it does not take
 /// (`null` for an object such as `connect` or `scouting` among them), a member stated twice, `mode`
-/// `router`, more than one locator of `listen/endpoints` for the session's mode, an `id` or a `namespace` other than
+/// `router`, more than one locator of `listen/endpoints` for the session's mode (in a build with
+/// `session-groups`, more than one unicast locator: the key takes it, else the first group, and
+/// each other group is an unnamed row), an `id` or a `namespace` other than
 /// `null` and a scouting interface other than `auto` are refused with
 /// `Z_ERR_CONFIG_INVALID_VALUE`; values the config's keys have no room for are refused with
 /// `Z_ERR_CONFIG_FAILED_INSERT`. Text that is no JSON5 object, a `zext` member whose shape is
@@ -1780,6 +1753,11 @@ fn apply_document(state: &mut ConfigState, text: &str) -> ZResult {
         Ok(written) => written,
         Err(code) => return code,
     };
+    #[cfg(feature = "session-groups")]
+    match listened_rows(written.listened_beside()) {
+        Ok(rows) => candidate.document.listened_groups = rows,
+        Err(code) => return code,
+    }
     let code = state.insert_each(written.values());
     if code == Z_OK {
         state.policies = candidate;
@@ -2764,14 +2742,15 @@ mod tests {
     }
 
     /// The door reads `zext/groups` into rows judged as `zext_config_group` judges its arguments,
-    /// in the document's order, and each group entry of `listen/endpoints` into an unnamed row;
-    /// the list's unicast entries, a list by mode and the listen object's other members are
-    /// zenoh's, stepped over. The rows state no policy. Each refused shape or row refuses the
-    /// document with the config left as it was, a list of no row states none, and a runtime's
-    /// document states no row, which is a session's, while its listen list is stepped over. Turned
-    /// red by a door that drops either member (`read_groups`, `read_listen`), takes a row the C
-    /// door refuses (`GroupRow::judged`), takes a listen entry that is no group, or keeps what a
-    /// refused document stated.
+    /// in the document's order. Of the listen list for the session's mode, the listen key takes
+    /// the one unicast locator, else the first group, and each other group is an unnamed row, in
+    /// the list's order. The rows state no policy. Each refused shape or row refuses the document
+    /// with the config left as it was, a list of no row states none, and a runtime's document
+    /// states no row, which is a session's, while its listen list is stepped over. Turned red by a
+    /// door that drops `zext/groups` (`read_groups`) or the groups beside the key's
+    /// (`listened_beside`), takes a row the C door refuses (`GroupRow::judged`), hands the key a
+    /// group where the list names a unicast locator (`listen_kept`), or keeps what a refused
+    /// document stated.
     #[cfg(all(feature = "config-document", feature = "session-groups"))]
     #[test]
     fn the_document_door_reads_group_rows_and_the_groups_of_the_listen_list() {
@@ -2825,6 +2804,11 @@ mod tests {
         let mut config = Config::new();
         assert!(config.state().policies.document_groups().is_empty());
         assert_eq!(config.document(text), Z_OK);
+        assert_eq!(
+            config.state().get(crate::config::Z_CONFIG_LISTEN_KEY),
+            Some("tcp/192.0.2.1:7447"),
+            "the key takes the list's unicast locator"
+        );
         assert_eq!(seen(config.state().policies.document_groups()), groups);
         assert_eq!(
             seen(config.state().policies.document_listened_groups()),
@@ -2861,7 +2845,14 @@ mod tests {
             ),
             String::from(r#"{ zext: { groups: { endpoint: "udp/239.10.0.3:7452#iface=lo" } } }"#),
             String::from(r#"{ zext: { groups: [], groups: [] } }"#),
-            String::from(r#"{ listen: { endpoints: ["udp/239.10.0.9:7459?rel=1#iface=lo"] } }"#),
+            String::from(
+                r#"{ listen: { endpoints: ["udp/239.10.0.1:7450#iface=lo",
+                                           "udp/239.10.0.9:7459?rel=1#iface=lo"] } }"#,
+            ),
+            String::from(
+                r#"{ listen: { endpoints: ["tcp/192.0.2.1:7447", "udp/239.10.0.1:7450#iface=lo",
+                                           "tcp/192.0.2.2:7447"] } }"#,
+            ),
             String::from(r#"{ listen: { endpoints: [] }, listen: { endpoints: [] } }"#),
         ] {
             assert_eq!(
@@ -2880,20 +2871,38 @@ mod tests {
                 "and the listen list's: {refused}"
             );
         }
-        let by_mode = r#"{ listen: { endpoints: { peer: ["udp/239.10.0.1:7450#iface=lo"] } },
-                           zext: { groups: [] } }"#;
+        let by_mode = r#"{ mode: "peer",
+            listen: { endpoints: { peer: ["udp/239.10.0.5:7454#iface=lo",
+                                          "udp/239.10.0.6:7455#iface=lo"],
+                                   client: ["tcp/192.0.2.1:7447"] } },
+            zext: { groups: [] } }"#;
         assert_eq!(config.document(by_mode), Z_OK);
         assert!(
             config.state().policies.document_groups().is_empty(),
             "a list of no row states none, in place of the rows stated before"
         );
+        assert_eq!(
+            config.state().get(crate::config::Z_CONFIG_LISTEN_KEY),
+            Some("udp/239.10.0.5:7454#iface=lo"),
+            "with no unicast locator the key takes the mode's first group"
+        );
+        assert_eq!(
+            seen(config.state().policies.document_listened_groups()),
+            [(
+                None,
+                String::from("udp/239.10.0.6:7455#iface=lo"),
+                GroupOptions::default()
+            )],
+            "a list by mode is read for the session's mode"
+        );
+        assert_eq!(config.document(r#"{ mode: "peer" }"#), Z_OK);
         assert!(
             config
                 .state()
                 .policies
                 .document_listened_groups()
                 .is_empty(),
-            "a list by mode is stepped over"
+            "a document with no listen list states no group beside the key"
         );
         assert_eq!(
             runtime_limits_of(
@@ -2911,8 +2920,8 @@ mod tests {
     }
 
     /// A build without the capability refuses a document that states `zext/groups`, by name,
-    /// and keeps the config as it was; its listen list stays zenoh's, stepped over, however many
-    /// groups it names.
+    /// and keeps the config as it was; its listen list names one locator, the key's, however many
+    /// of them are groups, as the key holds one.
     #[cfg(all(feature = "config-document", not(feature = "session-groups")))]
     #[test]
     fn the_document_door_refuses_group_rows_without_the_capability() {
@@ -2929,7 +2938,12 @@ mod tests {
                 r#"{ listen: { endpoints: ["udp/239.10.0.1:7450#iface=lo",
                                            "udp/239.10.0.2:7451#iface=lo"] } }"#
             ),
-            Z_OK
+            Z_ERR_CONFIG_INVALID_VALUE
+        );
+        assert_eq!(
+            config.document(r#"{ listen: { endpoints: ["udp/239.10.0.1:7450#iface=lo"] } }"#),
+            Z_OK,
+            "the CONTROL: one group is the key's"
         );
     }
 

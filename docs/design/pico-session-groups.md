@@ -84,12 +84,13 @@ many groups a session joins is judged at the open, against the session's `MAX_SE
 }
 ```
 
-- `listen/endpoints`, as a list, is read for its group locators: each entry that names a group
-  pico's listen joins (`udp/` with `#iface=`, or `reth/`) becomes an unnamed group row of the
-  document, in list order, judged as a `zext/groups` row is. The document does not write
-  `Z_CONFIG_LISTEN_KEY`: the key stays the program's, and an entry equal to the group the key names
-  is joined once, as the key's. The list's unicast entries, a list keyed by mode and the listen
-  object's other members are zenoh's, stepped over as before. This is the meaning zenoh gives the
+- `listen/endpoints` (for the session's mode, in the list or the by-mode form the document
+  reader of `crates/wz-capi-pico/src/config_members.rs` reads) may name several groups beside at
+  most one unicast locator, where a build without the capability takes one locator. The listen key
+  takes the unicast locator, else the first group (a group being what pico's listen joins: `udp/`
+  with `#iface=`, or `reth/`), and each other group becomes an unnamed group row of the document,
+  in list order, judged as a `zext/groups` row is; two unicast locators are refused. A row equal to
+  the group the key names when the session opens is joined once, as the key's. This is the meaning zenoh gives the
   same document: its transport manager opens a multicast transport for each multicast listen
   endpoint (`zenoh-transport` 1.10.2, `src/manager.rs` @ `pub async fn add_listener(`), so a
   zenoh-c document that lists two groups opens two here too. `connect/endpoints` stays at most one:
@@ -385,8 +386,8 @@ session another group's datagrams, the preset does not.
 `multicast-beside-unicast`), on in the release profiles, off at the zenoh-pico preset; a session
 whose config states no row joins what it joined before. Without it `zext_config_group` and
 `zext_group_options_default` are not exported, a document that states `zext/groups` is refused
-with `Z_ERR_CONFIG_INVALID_VALUE`, as a member the build does not read is, and `listen` is stepped
-over as before. `zext_config_link_name` and
+with `Z_ERR_CONFIG_INVALID_VALUE`, as a member the build does not read is, and so is a
+`listen/endpoints` of more than one locator, as the key holds one. `zext_config_link_name` and
 `zext/link_names` ship with the per-entity door's capability, whose lane implements them over
 `LinkNames`.
 
@@ -417,8 +418,9 @@ host.
    rows to 0, 1, 32, 33, 34, a duplicate refused, a 33rd group has no slot.
 6. **Config** (unit, `wz-capi-pico`): a row replaced by its id keeps its place; a full table answers
    `Z_ERR_CONFIG_FAILED_INSERT`; a unicast locator, a bad option, an unknown row member refused; the
-   document's `listen/endpoints` reads each group entry into an unnamed row and writes no key; a
-   build without `session-groups` refuses `zext/groups`. The options struct as the extensible-struct
+   document's `listen/endpoints` hands the key its unicast locator, else its first group, and
+   reads each other group into an unnamed row; a build without `session-groups` refuses
+   `zext/groups` and a listen list of more than one. The options struct as the extensible-struct
    rule's tests take it: the current size; the size of a struct ending after `struct_size` alone, in a
    buffer exactly that long (every option its default); size 0 and one byte short (`Z_EINVAL`); a
    larger size with a zero tail (taken) and a non-zero tail (`ZEXT_ERR_UNSUPPORTED`), through
