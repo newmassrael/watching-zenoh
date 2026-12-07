@@ -40,13 +40,16 @@
 # A capability is a plane a build either has or does not: the doors it exports and the runtime
 # behind them. `implies` is a capability that must be on when this one is. `abis` is where the
 # capability is exported (core is the model under both ABIs and always has it). `default` is
-# whether a build that names nothing has it: on unless declared `default = "off"`, so the drop-in
-# exports what the reference build does, and `off` is for a switch the reference library itself
-# leaves off. `default_off_abis` names the ABIs whose build that names nothing leaves an otherwise
-# default-on capability off: one plane, one switch, exported by several ABIs whose drop-ins did not
-# all export it before. The generated Kconfig states the pico ABI's default, as an image built from
-# it is a pico node, and each crate's Cargo `default` states its own ABI's. zenoh-pico's own switches for a capability are the `maps` rows to it under the
-# upstream switches below, so a deployer who already writes a pico `config.h` can state the same
+# whether a build that names nothing has it: on unless declared `default = "off"`, and
+# `default_off_abis` names the ABIs whose build that names nothing leaves an otherwise default-on
+# capability off. A build of the pico ABI that names nothing is zenoh-pico's own default build: a
+# capability is on there exactly where `upstream_on` names `zenoh-pico`, so no extension of wz's
+# is on until a build or a document turns it on (owner, 2026-12-07), and `wz_config.py` refuses a
+# `default` that departs from it (`upstream_default_findings`). Core, the model under the ABIs,
+# has in its own default build what any ABI that exports the capability has in its. The generated
+# Kconfig states the pico ABI's default, as an image built from it is a pico node, and each crate's
+# Cargo `default` states its own ABI's. zenoh-pico's own switches for a capability are the `maps`
+# rows to it under the upstream switches below, so a deployer who already writes a pico `config.h` can state the same
 # intent: the capability is on when one of them is on, or when all are where it says
 # `pico_combine = "all"`. `pico_flags_all` is for a capability no row reaches but which pico has
 # whenever several switches are all on (the liveliness get, which pico declares inside both the
@@ -56,9 +59,9 @@
 # (a capability defaults to what its family's original turns on, and each original's defconfig
 # is generated from these keys): the originals are `zenoh`, `zenoh-c` and
 # `zenoh-pico`. A capability names `zenoh-pico` when the pico ABI exports it, and `zenoh-c` and
-# `zenoh` when the zenoh-c ABI does, in exactly one of the two keys. These are not `default`:
-# `default` is the drop-in's own default, which keeps what the reference builds turn on, while
-# an original's defaults reach a build only through that original's defconfig. zenoh-pico's
+# `zenoh` when the zenoh-c ABI does, in exactly one of the two keys. The pico ABI's `default` is
+# held to `zenoh-pico`'s key; another original's defaults reach a build through that original's
+# defconfig. zenoh-pico's
 # values are held to its CMakeLists at the pin and zenoh-c's to its default cargo features by
 # `upstream_switch_map.py`. A wz-own door (no upstream counterpart) is off in every original.
 #
@@ -1042,20 +1045,22 @@ help = "The snapshot get of the liveliness plane; it is a query."
 [[capability]]
 id = "advanced"
 kconfig = "WZ_CAP_ADVANCED"
+default_off_abis = ["pico"]
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
 implies = ["liveliness", "queryable", "timestamping", "unstable-api"]
 help = "The advanced publisher and subscriber (cache, history, miss detection), and the doors that lend a publisher's cache or a subscriber's held samples bytes of the program's own, sized for that entity, full bytes evicting the oldest or refusing the new."
 
-# The advanced subscriber's sweep of the sources that went away (upstream zenoh's `gc_task`). On in
-# a build that names nothing, which has had it with `advanced`, and off in the zenoh-pico preset:
-# zenoh-pico's subscriber keeps each source until the subscriber goes and runs no such job. A
-# behaviour of the advanced subscriber, not a door, so it implies nothing: without `advanced` there
-# is no subscriber to sweep. The tokio engine's runtime runs it whatever is named.
+# The advanced subscriber's sweep of the sources that went away (upstream zenoh's `gc_task`). Off in
+# a build that names nothing, as in the zenoh-pico preset: zenoh-pico's subscriber keeps each source
+# until the subscriber goes and runs no such job. A behaviour of the advanced subscriber, not a
+# door, so it implies nothing: without `advanced` there is no subscriber to sweep. The tokio
+# engine's runtime runs it whatever is named.
 [[capability]]
 id = "advanced-source-retention"
 kconfig = "WZ_CAP_ADVANCED_SOURCE_RETENTION"
+default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -1063,13 +1068,14 @@ implies = []
 help = "The advanced subscriber's sweep of its sources: every retention period a source not heard from and whose token is gone lets go of its row. Off, a source keeps its row until the subscriber goes or a new source takes the row met longest ago, as zenoh-pico's subscriber keeps its sources."
 
 # The node clock an advanced publisher stamps its samples from (upstream zenoh's HLC, under the
-# `clock-quality-stamping` policy). On in a build that names nothing, which has had it with
-# `advanced`, and off in the zenoh-pico preset: zenoh-pico's publisher stamps each sample with
-# `z_timestamp_new`, the system clock, and has no clock to hold back. A behaviour, not a door, so
-# it implies nothing. The tokio engine's runtime holds the clock whatever is named.
+# `clock-quality-stamping` policy). Off in a build that names nothing, as in the zenoh-pico preset:
+# zenoh-pico's publisher stamps each sample with `z_timestamp_new`, the system clock, and has no
+# clock to hold back. A behaviour, not a door, so it implies nothing. The tokio engine's runtime
+# holds the clock whatever is named.
 [[capability]]
 id = "advanced-node-clock"
 kconfig = "WZ_CAP_ADVANCED_NODE_CLOCK"
+default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -1077,25 +1083,25 @@ implies = []
 help = "The node clock an advanced publisher stamps from: a hybrid logical clock under the clock-quality-stamping policy, whose trusted-only refuses a sample while the clock is not trusted. Off, a sample takes the system clock's time, ordered by the session's last time given, as zenoh-pico's publisher stamps with z_timestamp_new, and trusted-only refuses none."
 
 # The advanced cache's reading of a query's `_time` range with zenoh's whole grammar (RFC3339
-# instants, the `[t;d]` form, a duration's number read whole). On in a build that names nothing,
-# which has had it with `advanced`, and off in the zenoh-pico preset: zenoh-pico's cache reads
-# `now(...)` bounds alone, the number C's `strtod` reads at a duration's head
-# (`vendor/zenoh-pico/src/utils/time_range.c` @
+# instants, the `[t;d]` form, a duration's number read whole). Off in a build that names nothing, as
+# in the zenoh-pico preset: zenoh-pico's cache reads `now(...)` bounds alone, the number C's
+# `strtod` reads at a duration's head (`vendor/zenoh-pico/src/utils/time_range.c` @
 # `bool _z_time_range_from_str(const char *str, size_t len, _z_time_range_t *range) {`). A behaviour of
 # the cache, not a door, so it implies nothing. The tokio engine's cache reads the grammar whatever
 # is named.
 [[capability]]
 id = "advanced-time-grammar"
 kconfig = "WZ_CAP_ADVANCED_TIME_GRAMMAR"
+default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
 help = "The advanced cache reads a query's _time range with zenoh's whole grammar: RFC3339 instants, the [t;d] form, a duration's number read whole. Off, it reads now(...) bounds alone and the number at a duration's head, as zenoh-pico's cache does, and an instant filters nothing."
 
-# A sample-miss listener undeclared from inside a callback, its own included. On in a build that
-# names nothing, which has had it with `advanced`, and off in the zenoh-pico preset: zenoh-pico calls
-# its miss handlers with its subscriber's lock held and its undeclare takes that lock
+# A sample-miss listener undeclared from inside a callback, its own included. Off in a build that
+# names nothing, as in the zenoh-pico preset: zenoh-pico calls its miss handlers with its
+# subscriber's lock held and its undeclare takes that lock
 # (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
 # `_ze_closure_miss_intmap_remove(&state->_miss_handlers, listener->_id);`), so off, the listener
 # rows are called with their lock held and count no call. A behaviour of the rows, not a door, so it
@@ -1103,21 +1109,22 @@ help = "The advanced cache reads a query's _time range with zenoh's whole gramma
 [[capability]]
 id = "advanced-miss-self-retract"
 kconfig = "WZ_CAP_ADVANCED_MISS_SELF_RETRACT"
+default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
 help = "A sample-miss listener may be undeclared from inside a callback, its own included: each row's calls are counted and a retracted row's closure is let go of by its last call. Off, the listener rows are called with their lock held and count no call, as zenoh-pico calls its miss handlers, so an undeclare made inside a miss callback of the same session waits on that lock, as zenoh-pico's does."
 
-# An advanced publisher's sample takes its sequence number after its time. On in a build that names
-# nothing, which has had it with `advanced`, and off in the zenoh-pico preset: zenoh-pico's
-# publisher takes the number first and then the time
-# (`vendor/zenoh-pico/src/api/advanced_publisher.c` @ `_ze_advanced_publisher_sequencing_options`),
-# so a sample refused its time spends a number. A behaviour of the put, not a door, so it implies
-# nothing.
+# An advanced publisher's sample takes its sequence number after its time. Off in a build that names
+# nothing, as in the zenoh-pico preset: zenoh-pico's publisher takes the number first and then the
+# time (`vendor/zenoh-pico/src/api/advanced_publisher.c` @
+# `_ze_advanced_publisher_sequencing_options`), so a sample refused its time spends a number. A
+# behaviour of the put, not a door, so it implies nothing.
 [[capability]]
 id = "advanced-number-after-time"
 kconfig = "WZ_CAP_ADVANCED_NUMBER_AFTER_TIME"
+default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -1125,10 +1132,9 @@ implies = []
 help = "An advanced publisher takes a sample's sequence number after its time, so a sample refused its time takes no number and no subscriber reads a miss for it. Off, the number is taken first, as zenoh-pico's publisher takes it, and a sample refused its time spends one, which a subscriber reads as a miss."
 
 # An advanced subscriber given a period runs one periodic job from its declaration, over every
-# source it has met. On in a build that names nothing, which has had it with `advanced`, and off in
-# the three presets: both upstreams' subscribers run one job for each sequenced source, started
-# when a live sample or its publisher's token first names it, zenoh-pico's at the end of the
-# history get for a source met while it was out
+# source it has met. Off in a build that names nothing, as in the three presets: both upstreams'
+# subscribers run one job for each sequenced source, started when a live sample or its publisher's
+# token first names it, zenoh-pico's at the end of the history get for a source met while it was out
 # (`vendor/zenoh-pico/src/api/advanced_subscriber.c` @
 # `static z_result_t __unsafe_ze_advanced_subscriber_spawn_periodic_query(`), zenoh's the history
 # get out or not and again at its end, each period asking whatever is out
@@ -1137,38 +1143,40 @@ help = "An advanced publisher takes a sample's sequence number after its time, s
 [[capability]]
 id = "advanced-periodic-at-declare"
 kconfig = "WZ_CAP_ADVANCED_PERIODIC_AT_DECLARE"
+default_off_abis = ["pico"]
 os_needs = []
 upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
 abis = ["core", "pico", "c"]
 implies = []
 help = "An advanced subscriber given a period runs one periodic job from its declaration, which asks every source it has met each period, a source met by a recovered sample or a beacon included, and is refused when the engine runs no periodic job. Off, it runs one job for each sequenced source, started when a live sample or its publisher's token first names it, under its upstream's rules: zenoh-pico's starts none while the history get is out and asks nothing while a get is out, zenoh's starts it at once, again at the history get's end, and asks every period; a job the engine refuses leaves that source unasked and the subscriber standing."
 
-# A scouting window's socket joined to the scouting group, beside its ask sockets. On in a build
-# that names nothing and off in the zenoh-pico preset: zenoh-pico's scout opens a unicast link per
-# interface and reads on those alone, failing with none
-# (`vendor/zenoh-pico/src/session/scout.c` @
-# `return _z_scout_links_size(&scout->_links) > 0 ? _Z_RES_OK : _Z_ERR_TRANSPORT_OPEN_FAILED;`).
-# A behaviour of the window, not a door, so it implies nothing: a default-on switch that selected
+# A scouting window's socket joined to the scouting group, beside its ask sockets. Off in a build
+# that names nothing, as in the zenoh-pico preset: zenoh-pico's scout opens a unicast link per
+# interface and reads on those alone, failing with none (`vendor/zenoh-pico/src/session/scout.c` @
+# `return _z_scout_links_size(&scout->_links) > 0 ? _Z_RES_OK : _Z_ERR_TRANSPORT_OPEN_FAILED;`). A
+# behaviour of the window, not a door, so it implies nothing: a default-on switch that selected
 # `scout` would turn the plane back on in a build that turned it off. Without `scout` there is no
 # window to add the socket to. The tokio engine's window joins the group under the policy of the
 # same name, as the cooperative engine's does.
 [[capability]]
 id = "scout-group-socket"
 kconfig = "WZ_CAP_SCOUT_GROUP_SOCKET"
+default = "off"
 os_needs = ["multicast"]
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
 implies = []
 help = "A scouting window also reads on a socket joined to the scouting group, and asks on it when no interface can be asked on (wz-own). Off, a window has its per-interface ask sockets alone, as zenoh-pico's scout does: a Hello sent to the group rather than to the asker is not heard, and a host that lists no interface finds nobody."
 
-# A scouting window's verdict on each datagram it does not take as a Hello. On in a build that names
-# nothing and off in the zenoh-pico preset: zenoh-pico's scout answers one error code for what it
+# A scouting window's verdict on each datagram it does not take as a Hello. Off in a build that
+# names nothing, as in the zenoh-pico preset: zenoh-pico's scout answers one error code for what it
 # does not take (`vendor/zenoh-pico/src/session/scout.c` @ `ret = _Z_ERR_MESSAGE_UNEXPECTED;`) and
 # logs one line. A behaviour of the window, not a door, so it implies nothing, as
 # `scout-group-socket`. The tokio engine's window classifies under the policy of the same name.
 [[capability]]
 id = "scout-rx-verdicts"
 kconfig = "WZ_CAP_SCOUT_RX_VERDICTS"
+default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -1389,6 +1397,7 @@ help = "A router that forwards between its clients, and the node a gateway/south
 [[capability]]
 id = "unstable-api"
 kconfig = "WZ_CAP_UNSTABLE_API"
+default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -1400,6 +1409,7 @@ help = "pico's unstable API: entity ids, reliability, source info, the cancellat
 [[capability]]
 id = "connectivity"
 kconfig = "WZ_CAP_CONNECTIVITY"
+default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -1498,13 +1508,13 @@ implies = []
 help = "pico's multi-threaded C ABI (task doors, host sync, blocking channels); off, the single-threaded one."
 
 # A step of a session the program runs on its own cycle (zext_session_step and its report),
-# opened without its read task; the read task steps the session without it. On in a build that names
-# nothing, which has had the doors in every build of the multi-threaded arm, and off in the
-# zenoh-pico preset: zenoh-pico's multi-threaded arm has no call that steps a session on the
-# program's thread, and the release's twin measures zenoh-pico's API alone.
+# opened without its read task; the read task steps the session without it. Off in a build that
+# names nothing, as in the zenoh-pico preset: zenoh-pico's multi-threaded arm has no call that steps
+# a session on the program's thread, and the release's twin measures zenoh-pico's API alone.
 [[capability]]
 id = "session-step"
 kconfig = "WZ_CAP_SESSION_STEP"
+default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -1512,11 +1522,12 @@ implies = ["multi-thread"]
 help = "One step of a session the program runs on its own cycle, and what it left (zext_session_step and its report, wz-own door)."
 
 # How the session a config opens is driven (zext_config_set_drive): by the library's read task, or
-# by the application on the one thread that opened it. On in a build that names nothing and off in
-# the zenoh-pico preset, which has no such door.
+# by the application on the one thread that opened it. Off in a build that names nothing, as in the
+# zenoh-pico preset, which has no such door.
 [[capability]]
 id = "config-drive"
 kconfig = "WZ_CAP_CONFIG_DRIVE"
+default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -1524,11 +1535,12 @@ implies = ["multi-thread"]
 help = "A session driven by the application on the thread that opened it, chosen per config (zext_config_set_drive, wz-own door)."
 
 # A session's declarations told to its peers again (zext_session_redeclare), for a program that
-# holds that a peer lost them. On in a build that names nothing and off in the zenoh-pico preset, which has no
-# such door.
+# holds that a peer lost them. Off in a build that names nothing, as in the zenoh-pico preset, which
+# has no such door.
 [[capability]]
 id = "redeclare"
 kconfig = "WZ_CAP_REDECLARE"
+default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -1595,11 +1607,12 @@ help = "The node at the far end of each message's link (zext_sample_get_link_pee
 
 # A get addressed to one node by its zenoh id (the destination of zext_get's options), admitted by
 # the session's targeted-query policy; without it a destination is ZEXT_ERR_UNSUPPORTED and the
-# policy's refusal of one stays in the get's one body. On in a build that names nothing and off in
-# the zenoh-pico preset, which has no such door.
+# policy's refusal of one stays in the get's one body. Off in a build that names nothing, as in the
+# zenoh-pico preset, which has no such door.
 [[capability]]
 id = "get-to-peer"
 kconfig = "WZ_CAP_GET_TO_PEER"
+default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -1622,11 +1635,12 @@ help = "A get told how it ended (the ended member of zext_get's options, and zex
 
 # How many of the program's callbacks the library did not run (zext_callbacks_get_refused): none in
 # every build, as the mark of the threads inside callbacks has no room to fill; the door stays for
-# the programs that read it. On in a build that names nothing and off in the zenoh-pico preset,
-# which has no such door.
+# the programs that read it. Off in a build that names nothing, as in the zenoh-pico preset, which
+# has no such door.
 [[capability]]
 id = "callbacks-refused"
 kconfig = "WZ_CAP_CALLBACKS_REFUSED"
+default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -2288,9 +2302,10 @@ help = "A closed key set a program states for the sessions a config opens: the k
 [[capability]]
 id = "config-policy"
 kconfig = "WZ_CAP_CONFIG_POLICY"
-# On in a build that names nothing, which has had these doors in every build, and off in the
-# zenoh-pico preset (its defconfig): zenoh-pico's config is a set of numbered keys and states no
-# policy, so a preset made as upstream is runs under the build's policies and limits, and its open
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset (its defconfig): zenoh-pico's
+# config is a set of numbered keys and states no policy, so a preset made as upstream is runs under
+# the build's policies and limits, and its open
 # links no reader of a statement. The host-peer-ext-admin preset turns it on with the other wz doors.
 os_needs = []
 upstream_off = ["zenoh-pico"]
@@ -2301,8 +2316,9 @@ help = "zext_config_set_policy and zext_config_set_profile: a pico config states
 [[capability]]
 id = "conformance-digest"
 kconfig = "WZ_CAP_CONFORMANCE_DIGEST"
-# On in a build that names nothing, which has had the door in every build, and off in the
-# zenoh-pico preset: the digest is how a tester asks a library which build it is, which a library
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: the digest is how a tester asks a
+# library which build it is, which a library
 # made as upstream is does not answer. A package that ships a build statement (host-peer-ext-admin) turns
 # it on.
 os_needs = []
@@ -2345,9 +2361,10 @@ help = "zext_config_apply_document: a pico config is handed the zenoh JSON5 docu
 [[capability]]
 id = "device-requires"
 kconfig = "WZ_CAP_DEVICE_REQUIRES"
-# On in a build that names nothing, which has had the door beside the unstable API, and off in the
-# zenoh-pico preset, as wz's other doors are. The door is part of the unstable surface, so it
-# implies unstable-api; unstable-api alone is pico's own unstable API and carries no door of wz's,
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset, as wz's other doors are. The door
+# is part of the unstable surface, so it implies unstable-api; unstable-api alone is pico's own
+# unstable API and carries no door of wz's,
 # so a build that asks for pico's unstable API does not pay for this one. The host-peer-ext-admin preset
 # turns it on with the other wz doors.
 os_needs = []
@@ -2359,7 +2376,8 @@ help = "zext_config_get_device_requires: what an open of a pico config would ask
 [[capability]]
 id = "tx-expiry-run"
 kconfig = "WZ_CAP_TX_EXPIRY_RUN"
-# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's send that cannot
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's send that cannot
 # write fails and leaves its session to the lease, and counts no run of such sends. The count it
 # serves, TX_EXPIRY_CLOSE_AFTER, is read by it (the limit's `read_by`), so a build without it
 # refuses a statement of the count by name.
@@ -2372,9 +2390,10 @@ help = "The run of blocking messages that found no room, which closes a session 
 [[capability]]
 id = "tx-fragment-credit"
 kconfig = "WZ_CAP_TX_FRAGMENT_CREDIT"
-# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's chain of
-# fragments draws on no budget and ends at the fragment whose write failed, with no fragment that
-# tells the peer the chain was cut.
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's chain of fragments
+# draws on no budget and ends at the fragment whose write failed, with no fragment that tells the
+# peer the chain was cut.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -2384,10 +2403,11 @@ help = "A session's budget of fragments, under the policy of the same name, and 
 [[capability]]
 id = "tx-held-wait"
 kconfig = "WZ_CAP_TX_HELD_WAIT"
-# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's dropping send
-# tries its transmit lock and drops the message when another send holds it, and the pico ABI's
-# sessions open under that queue profile in every build. What it keeps is zenoh's profile, which
-# asks the links for room out of the message's wait_before_drop.
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's dropping send tries
+# its transmit lock and drops the message when another send holds it, and the pico ABI's sessions
+# open under that queue profile in every build. What it keeps is zenoh's profile, which asks the
+# links for room out of the message's wait_before_drop.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -2397,7 +2417,8 @@ help = "A droppable message that finds its conduit or its session held by anothe
 [[capability]]
 id = "dial-in-flight"
 kconfig = "WZ_CAP_DIAL_IN_FLIGHT"
-# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's open connects and
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's open connects and
 # waits in one call, walking the resolver's addresses there, so a connect the other end is slow to
 # answer holds its caller and none is refused later. A behaviour of the cooperative engine's dial
 # (wz-runtime-coop's feature of the same name), not a door; the tokio engine's dials connect on its
@@ -2411,11 +2432,12 @@ help = "A dial that does not hold the session: a stream link's connect is begun 
 [[capability]]
 id = "dial-address-reader"
 kconfig = "WZ_CAP_DIAL_ADDRESS_READER"
-# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico hands every
-# endpoint's host to getaddrinfo, an address as well as a name, so an address is read by the C
-# library's grammar (which reads 127.1 and 0x7f.1 as numbers) and the open links no reader of its
-# own. A behaviour of the cooperative engine's dial (wz-runtime-coop's feature of the same name),
-# not a door; the tokio engine's dials read their locators with their own reader whatever is named.
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico hands every endpoint's
+# host to getaddrinfo, an address as well as a name, so an address is read by the C library's
+# grammar (which reads 127.1 and 0x7f.1 as numbers) and the open links no reader of its own. A
+# behaviour of the cooperative engine's dial (wz-runtime-coop's feature of the same name), not a
+# door; the tokio engine's dials read their locators with their own reader whatever is named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -2465,11 +2487,12 @@ help = "A connection that arrives while as many handshakes are under way as acce
 [[capability]]
 id = "config-limits"
 kconfig = "WZ_CAP_CONFIG_LIMITS"
-# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's config is a map
-# of numbered keys that holds a key it does not know and whose open reads none, and its tables grow
-# on the heap, so no program of it states its counts. A library without it holds the key unread
-# and opens each table of every session at the build's value. Read by the pico ABI's own crate on
-# either engine, not a door: the key's number is in zext.h whatever is named.
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's config is a map of
+# numbered keys that holds a key it does not know and whose open reads none, and its tables grow on
+# the heap, so no program of it states its counts. A library without it holds the key unread and
+# opens each table of every session at the build's value. Read by the pico ABI's own crate on either
+# engine, not a door: the key's number is in zext.h whatever is named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -2479,10 +2502,11 @@ help = "ZEXT_CONFIG_LIMITS_KEY: the numbered config key by which a program state
 [[capability]]
 id = "interest-future"
 kconfig = "WZ_CAP_INTEREST_FUTURE"
-# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's answer to an
-# Interest on its multicast transport reads neither the FUTURE nor the AGGREGATE flag and keeps
-# nothing of it (`vendor/zenoh-pico/src/session/interest.c` @
-# `z_result_t _z_interest_process_interest(`); a declaration made later reaches the group as every
+default_off_abis = ["pico"]
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's answer to an Interest
+# on its multicast transport reads neither the FUTURE nor the AGGREGATE flag and keeps nothing of it
+# (`vendor/zenoh-pico/src/session/interest.c` @ `z_result_t _z_interest_process_interest(`); a
+# declaration made later reaches the group as every
 # declaration does. zenoh keeps each Interest a face asks (`zenoh/src/net/routing/hat/peer/interests.rs`
 # @ `self.face_hat_mut(ctx.src_face).remote_interests.insert(`), and zenoh-c's session is zenoh's.
 # A behaviour of the session core (its feature of the same name), not a door: either engine keeps
@@ -2497,19 +2521,19 @@ help = "What the answer to a peer's subscriber Interest keeps: a row of it, thro
 [[capability]]
 id = "interest-answer"
 kconfig = "WZ_CAP_INTEREST_ANSWER"
-# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's unicast session
+default_off_abis = ["pico"]
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's unicast session
 # answers no Interest a peer sends (`vendor/zenoh-pico/src/session/interest.c` @
 # `// Nothing to do on unicast`) and tells a new peer its declarations once, ended by the
 # DeclareFinal of interest 0, which a peer without this capability still sends. It changes what a
 # peer sees on the wire and is off in that preset all the same, the preset's contract being
 # zenoh-pico's. zenoh answers a face's Interest with the declarations it reaches and its
 # DeclareFinal (`zenoh/src/net/routing/hat/peer/interests.rs` @ `fn send_declare_final(`), and
-# zenoh-c's session is zenoh's. A behaviour of the session core (its feature of the same name),
-# not a door: a build that joins a group answers its members whatever is named, as zenoh-pico
-# answers on its multicast transport, and either engine answers on a unicast face only where the
-# session's policy of the same name is on. A link's answer keeps what it is asked
-# (interest-future): a client's write filter asks an AGGREGATE Interest, which is answered through
-# the kept row.
+# zenoh-c's session is zenoh's. A behaviour of the session core (its feature of the same name), not
+# a door: a build that joins a group answers its members whatever is named, as zenoh-pico answers on
+# its multicast transport, and either engine answers on a unicast face only where the session's
+# policy of the same name is on. A link's answer keeps what it is asked (interest-future): a
+# client's write filter asks an AGGREGATE Interest, which is answered through the kept row.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 upstream_on = ["zenoh", "zenoh-c"]
@@ -2547,11 +2571,12 @@ help = "The traffic policy a node's config states: access_control, low_pass_filt
 [[capability]]
 id = "multicast-locator-keys"
 kconfig = "WZ_CAP_MULTICAST_LOCATOR_KEYS"
-# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's multicast link
-# reads iface and join and no other key of a group's endpoint, so it sets no hop limit, binds its
-# send socket to no address it is given and marks no traffic class. A behaviour of a group's
-# sockets (wz-session-core's feature of the same name, read where a group's endpoint is read), not
-# a door; the tokio engine reads the keys whatever is named.
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's multicast link reads
+# iface and join and no other key of a group's endpoint, so it sets no hop limit, binds its send
+# socket to no address it is given and marks no traffic class. A behaviour of a group's sockets
+# (wz-session-core's feature of the same name, read where a group's endpoint is read), not a door;
+# the tokio engine reads the keys whatever is named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -2561,10 +2586,11 @@ help = "A group endpoint's #ttl=, #bind= and #dscp=: the hop limit, the local ad
 [[capability]]
 id = "query-replies-with-final"
 kconfig = "WZ_CAP_QUERY_REPLIES_WITH_FINAL"
-# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico sends each reply as
-# its queryable's callback makes it (`_z_send_reply`) and the Final after the callbacks, each a
-# send of its own. A behaviour of the query plane, not a door, so the host profiles keep it as they
-# keep the send's four.
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico sends each reply as its
+# queryable's callback makes it (`_z_send_reply`) and the Final after the callbacks, each a send of
+# its own. A behaviour of the query plane, not a door, so the host profiles keep it as they keep the
+# send's four.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -2572,7 +2598,7 @@ implies = []
 help = "The replies a queryable's callbacks make wait in the face's open frame and leave with the query's Final in one send (wz-own). Off, each reply leaves as its callback makes it and the Final after the callbacks, possibly in a later frame, as zenoh-pico's are sent."
 
 # A group's send socket that holds the datagram it had no room for (the group driver of
-# wz-session-mcu's feature of the same name). On in a build that names nothing and off in the
+# wz-session-mcu's feature of the same name). Off in a build that names nothing, as in the
 # zenoh-pico preset: zenoh-pico's group send writes each datagram on its blocking socket and returns
 # once the socket took it (`vendor/zenoh-pico/src/transport/common/tx.c` @
 # `static z_result_t _z_transport_tx_send_n_msg_inner(`). A behaviour of a group's sends, not a
@@ -2581,6 +2607,7 @@ help = "The replies a queryable's callbacks make wait in the face's open frame a
 [[capability]]
 id = "multicast-send-hold"
 kconfig = "WZ_CAP_MULTICAST_SEND_HOLD"
+default = "off"
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -2590,7 +2617,8 @@ help = "A group's send socket with no room for a datagram holds it in its slot a
 [[capability]]
 id = "multicast-beside-unicast"
 kconfig = "WZ_CAP_MULTICAST_BESIDE_UNICAST"
-# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's session holds one
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's session holds one
 # transport, a unicast one or a group (`vendor/zenoh-pico/include/zenoh-pico/transport/transport.h`
 # @ `} _z_transport_t;`). A behaviour of the cooperative engine (wz-capi-coop's feature of the same
 # name), not a door; the pico door never asks for a group beside unicast links. The tokio engine
@@ -2621,8 +2649,9 @@ help = "Two groups of a session on one port, each group's link keeping the datag
 [[capability]]
 id = "udp-listen"
 kconfig = "WZ_CAP_UDP_LISTEN"
-# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's POSIX link
-# listens on no unicast `udp/` endpoint (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's POSIX link listens on
+# no unicast `udp/` endpoint (`vendor/zenoh-pico/src/link/transport/udp/udp_posix.c` @
 # `static z_result_t _z_udp_posix_listen(`), so its peer accepts over `tcp/` alone. A behaviour of
 # the cooperative engine's links (wz-runtime-coop's feature of the same name, through
 # wz-capi-coop's), not a door; the tokio engine's runtime listens on `udp/` whatever is named.
@@ -2635,13 +2664,14 @@ help = "A unicast udp/ endpoint a peer listens on: one socket whose peers are to
 [[capability]]
 id = "link-admission"
 kconfig = "WZ_CAP_LINK_ADMISSION"
-# On in a build that names nothing and off in the zenoh-pico preset: each link zenoh-pico's peer
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: each link zenoh-pico's peer
 # accepts or dials is a peer of its own (`vendor/zenoh-pico/src/transport/peer.c` @
 # `z_result_t _z_transport_peer_unicast_add(`), so two of its peers that dial each other hold two
 # links. It changes which links a peer of the session keeps and is off in that preset all the same,
 # the preset's contract being zenoh-pico's. A behaviour of the cooperative engine (wz-capi-coop's
-# feature of the same name, over wz-runtime-coop's), decided in each link's handshake and never on
-# a message: the tokio engine's runtime admits its links whatever is named.
+# feature of the same name, over wz-runtime-coop's), decided in each link's handshake and never on a
+# message: the tokio engine's runtime admits its links whatever is named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -2651,8 +2681,9 @@ help = "One link to a remote node when both dial, or one dials twice: each link 
 [[capability]]
 id = "accept-cookie"
 kconfig = "WZ_CAP_ACCEPT_COOKIE"
-# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's acceptor answers
-# an InitSyn with an empty cookie (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's acceptor answers an
+# InitSyn with an empty cookie (`vendor/zenoh-pico/src/transport/unicast/transport.c` @
 # `_z_t_msg_make_init_ack(mode, *local_zid, cookie)`) and keeps what it negotiated until the
 # OpenSyn. It changes the InitAck a peer reads and is off in that preset all the same, the preset's
 # contract being zenoh-pico's. A behaviour of the session core (its feature of the same name,
@@ -2668,8 +2699,9 @@ help = "The stateless acceptor, upstream zenoh's: the InitAck carries what the h
 [[capability]]
 id = "face-send-places"
 kconfig = "WZ_CAP_FACE_SEND_PLACES"
-# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico sends to every peer
-# of its transport under one transmit lock (`vendor/zenoh-pico/src/transport/common/tx.c` @
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico sends to every peer of
+# its transport under one transmit lock (`vendor/zenoh-pico/src/transport/common/tx.c` @
 # `_z_transport_tx_mutex_lock(`), so a put to one peer waits behind a send to another. It changes
 # when a send waits and is off in that preset all the same, the preset's contract being
 # zenoh-pico's. A behaviour of the cooperative engine (wz-capi-coop's feature of the same name),
@@ -2685,7 +2717,8 @@ help = "Each face its own send place: a put to one peer does not wait behind a s
 [[capability]]
 id = "concurrent-reads"
 kconfig = "WZ_CAP_CONCURRENT_READS"
-# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico runs one read task a
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico runs one read task a
 # session and reads its transport's buffer under no lock
 # (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `z_result_t _zp_unicast_read(`), so a
 # program's read beside the task is the program's to order. It changes what a read beside another
@@ -2701,15 +2734,15 @@ help = "Reads of one session from several threads at once, each leading in turn:
 [[capability]]
 id = "reassembly-router"
 kconfig = "WZ_CAP_REASSEMBLY_ROUTER"
-# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico rejoins a peer's
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico rejoins a peer's
 # fragmented messages in one buffer for each reliability, allocated at a message's first fragment
 # (`vendor/zenoh-pico/src/transport/unicast/rx.c` @
-# `static z_result_t _z_unicast_handle_fragment_inner(`), with no quota, no deadline and no wait
-# for a buffer, and drops the peer whose buffer it cannot allocate. The Router is a stronger
-# guarantee than that and is off in that preset, the preset's contract being zenoh-pico's
-# (docs/design/d1-10-pico-face-reassembly.md). A behaviour of the cooperative engine
-# (wz-capi-coop's feature of the same name). The tokio engine's runtime keeps its Router whatever
-# is named.
+# `static z_result_t _z_unicast_handle_fragment_inner(`), with no quota, no deadline and no wait for
+# a buffer, and drops the peer whose buffer it cannot allocate. The Router is a stronger guarantee
+# than that and is off in that preset, the preset's contract being zenoh-pico's
+# (docs/design/d1-10-pico-face-reassembly.md). A behaviour of the cooperative engine (wz-capi-coop's
+# feature of the same name). The tokio engine's runtime keeps its Router whatever is named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -2719,15 +2752,15 @@ help = "A link's fragmented messages rejoin in its face's reassembly Router: the
 [[capability]]
 id = "handshake-regions"
 kconfig = "WZ_CAP_HANDSHAKE_REGIONS"
-# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's transport has no
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's transport has no
 # region extension (its Init and Open decoders skip an extension that is not mandatory, and both of
 # these are not: `vendor/zenoh-pico/src/protocol/codec/transport.c` @
 # `z_result_t _z_init_decode_ext(`), so it reads no peer's region name or bound and announces no
-# bound. It changes
-# what a malformed peer is refused for and is off in that preset all the same, the preset's
-# contract being zenoh-pico's. A behaviour of the session core (its feature of the same name,
-# through wz-capi-coop's), not a door; the tokio engine's runtime reads and decides them whatever
-# is named.
+# bound. It changes what a malformed peer is refused for and is off in that preset all the same, the
+# preset's contract being zenoh-pico's. A behaviour of the session core (its feature of the same
+# name, through wz-capi-coop's), not a door; the tokio engine's runtime reads and decides them
+# whatever is named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -2758,7 +2791,8 @@ help = "A session whose peer's lease expired tells the peer with a Close carryin
 [[capability]]
 id = "ext-body-rules"
 kconfig = "WZ_CAP_EXT_BODY_RULES"
-# On in a build that names nothing and off in the zenoh-pico preset (contract switch C33): zenoh-pico
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset (contract switch C33): zenoh-pico
 # reads an entry of the reserved encoding as one with no body
 # (`vendor/zenoh-pico/src/protocol/codec/ext.c` @ `z_result_t _z_msg_ext_unknown_body_decode(_z_msg_ext_body_t *body, uint8_t enc, _z_zbuf_t *zbf) {`),
 # has no reader of a timestamp stack, copies a zid, a suffix and a schema as it reads them, and
@@ -2775,8 +2809,9 @@ help = "The rules of an extension chain zenoh-pico's reader does not have: an en
 [[capability]]
 id = "outbound-key-canon"
 kconfig = "WZ_CAP_OUTBOUND_KEY_CANON"
-# On in a build that names nothing and off in the zenoh-pico preset (contract switch C32):
-# zenoh-pico sends the text its key holds
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset (contract switch C32): zenoh-pico
+# sends the text its key holds
 # (`vendor/zenoh-pico/src/net/primitives.c` @ `_z_wireexpr_t wireexpr = _z_declared_keyexpr_alias_to_wire(keyexpr, zn);`)
 # and checks canon form only where its view is made
 # (`vendor/zenoh-pico/src/api/api.c` @ `if (_z_keyexpr_is_canon(name, len) != Z_KEYEXPR_CANON_SUCCESS) {`).
@@ -2793,9 +2828,10 @@ help = "The outbound key gate (wz-own): a key a door declares, asks or sends is 
 [[capability]]
 id = "scouting-ext-read-past"
 kconfig = "WZ_CAP_SCOUTING_EXT_READ_PAST"
-# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's scouting decode
-# reads a Scout's and a Hello's chain by `_z_msg_ext_skip_non_mandatories`, which refuses every
-# mandatory entry
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's scouting decode reads
+# a Scout's and a Hello's chain by `_z_msg_ext_skip_non_mandatories`, which refuses every mandatory
+# entry
 # (`vendor/zenoh-pico/src/protocol/codec/message.c` @ `ret |= _z_msg_ext_skip_non_mandatories(zbf, 0x06);`),
 # where zenoh's reader reads each entry of those chains as an unknown extension and never asks its
 # mandatory bit. Wire-visible: it changes which Scouts a node answers and which Hellos a scouting
@@ -2812,19 +2848,20 @@ help = "A Scout or a Hello whose extension chain carries a mandatory extension, 
 [[capability]]
 id = "declaration-refusal-excludes"
 kconfig = "WZ_CAP_DECLARATION_REFUSAL_EXCLUDES"
-# On in a build that names nothing and off in the zenoh-pico preset: zenoh-pico's peer sends a
+default = "off"
+# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico's peer sends a
 # declaration to each of its peers and drops each peer's send result
 # (`vendor/zenoh-pico/src/transport/common/tx.c` @
-# `static z_result_t _z_transport_tx_flush_buffer(`), so a peer that refused it
-# misses it. On, the refusing destination leaves the view (fail-stop exclusion): its link is ended
-# and its return is a join whose transfer repairs what it missed. In neither form is a change taken
-# back from the destinations that took it, and a client's one link refusing a declaration fails it
-# whole in both, as zenoh-pico's client does. A behaviour of the cooperative engine's fan-out of a
-# change (`crates/wz-capi-coop/src/engine/replay.rs` @ `fn exclude_refusing`), not a door. The
-# tokio engine's feature carries the name alone: a link that refuses an announcement there goes
-# untold and is not ended (`crates/wz-capi-core/src/faces.rs` @
-# `if let Some(sub) = announce_subscriber_on(&face.session, row, &keyexpr, &wire) {`), the form
-# with the capability off.
+# `static z_result_t _z_transport_tx_flush_buffer(`), so a peer that refused it misses it. On, the
+# refusing destination leaves the view (fail-stop exclusion): its link is ended and its return is a
+# join whose transfer repairs what it missed. In neither form is a change taken back from the
+# destinations that took it, and a client's one link refusing a declaration fails it whole in both,
+# as zenoh-pico's client does. A behaviour of the cooperative engine's fan-out of a change
+# (`crates/wz-capi-coop/src/engine/replay.rs` @ `fn exclude_refusing`), not a door. The tokio
+# engine's feature carries the name alone: a link that refuses an announcement there goes untold and
+# is not ended (`crates/wz-capi-core/src/faces.rs` @
+# `if let Some(sub) = announce_subscriber_on(&face.session, row, &keyexpr, &wire) {`), the form with
+# the capability off.
 os_needs = []
 upstream_off = ["zenoh-pico"]
 abis = ["core", "pico"]
@@ -8410,11 +8447,11 @@ a host and on Zephyr dial and accept tcp beside udp.
 id = "role"
 kconfig = "WZ_ROLE"
 prompt = "What the node is in a zenoh network"
-default = "peer"
+default = "client"
 help = '''
-Upstream's `mode`. The default is the peer, which the zenoh and zenoh-c originals are built
-as; the original of zenoh-pico is a client, and what each original's own default is comes
-with the originals' defconfigs.
+Upstream's `mode`. The default is the client, zenoh-pico's own, as every default of the
+Kconfig is the pico ABI's; the zenoh and zenoh-c originals are built as a peer, which their
+defconfigs state.
 '''
 
 [[axis_option]]
@@ -8460,13 +8497,14 @@ by default.
 # configuration resolves to (`wz_config.py` `axis_option_features`), on the cooperative engine of
 # the pico ABI alone: the tokio engine's runtime and the other ABIs take their memory as their
 # tables grow whatever is named. Every original takes each object's memory when it first exists, so
-# each defconfig states `on-use`; a profile that keeps the no-heap contract of the release states
-# `at-open` over its base (configs/profiles/host-peer-ext.conf, host-peer.conf).
+# the default is `on-use`, as every default of the Kconfig is the pico ABI's; a profile that keeps
+# the no-heap contract states `at-open` over its base (configs/profiles/host-peer-ext.conf,
+# host-peer.conf).
 [[axis]]
 id = "table-memory"
 kconfig = "WZ_TABLE_MEMORY"
 prompt = "When a session of the cooperative engine takes the memory of its tables"
-default = "at-open"
+default = "on-use"
 help = '''
 At the open, from the session's limits, and nothing after (docs/upstream-parity.md, D12), or at
 each table's first row, as the originals allocate. Either way a table holds the build's bound

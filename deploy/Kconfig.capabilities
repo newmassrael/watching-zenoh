@@ -16,7 +16,7 @@ config WZ_CAP_LINK_UDP
 
 config WZ_CAP_TIMESTAMPING
 	bool "timestamping"
-	default y
+	default n
 	help
 	  The node clock a role that stamps its messages holds (zenoh's router does by default).
 	  Exported by: c.
@@ -103,7 +103,7 @@ config WZ_CAP_LIVELINESS_GET
 
 config WZ_CAP_ADVANCED
 	bool "advanced"
-	default y
+	default n
 	select WZ_CAP_LIVELINESS
 	select WZ_CAP_QUERYABLE
 	select WZ_CAP_TIMESTAMPING
@@ -115,63 +115,63 @@ config WZ_CAP_ADVANCED
 
 config WZ_CAP_ADVANCED_SOURCE_RETENTION
 	bool "advanced-source-retention"
-	default y
+	default n
 	help
 	  The advanced subscriber's sweep of its sources: every retention period a source not heard from and whose token is gone lets go of its row. Off, a source keeps its row until the subscriber goes or a new source takes the row met longest ago, as zenoh-pico's subscriber keeps its sources.
 	  Exported by: pico.
 
 config WZ_CAP_ADVANCED_NODE_CLOCK
 	bool "advanced-node-clock"
-	default y
+	default n
 	help
 	  The node clock an advanced publisher stamps from: a hybrid logical clock under the clock-quality-stamping policy, whose trusted-only refuses a sample while the clock is not trusted. Off, a sample takes the system clock's time, ordered by the session's last time given, as zenoh-pico's publisher stamps with z_timestamp_new, and trusted-only refuses none.
 	  Exported by: pico.
 
 config WZ_CAP_ADVANCED_TIME_GRAMMAR
 	bool "advanced-time-grammar"
-	default y
+	default n
 	help
 	  The advanced cache reads a query's _time range with zenoh's whole grammar: RFC3339 instants, the [t;d] form, a duration's number read whole. Off, it reads now(...) bounds alone and the number at a duration's head, as zenoh-pico's cache does, and an instant filters nothing.
 	  Exported by: pico.
 
 config WZ_CAP_ADVANCED_MISS_SELF_RETRACT
 	bool "advanced-miss-self-retract"
-	default y
+	default n
 	help
 	  A sample-miss listener may be undeclared from inside a callback, its own included: each row's calls are counted and a retracted row's closure is let go of by its last call. Off, the listener rows are called with their lock held and count no call, as zenoh-pico calls its miss handlers, so an undeclare made inside a miss callback of the same session waits on that lock, as zenoh-pico's does.
 	  Exported by: pico.
 
 config WZ_CAP_ADVANCED_NUMBER_AFTER_TIME
 	bool "advanced-number-after-time"
-	default y
+	default n
 	help
 	  An advanced publisher takes a sample's sequence number after its time, so a sample refused its time takes no number and no subscriber reads a miss for it. Off, the number is taken first, as zenoh-pico's publisher takes it, and a sample refused its time spends one, which a subscriber reads as a miss.
 	  Exported by: pico.
 
 config WZ_CAP_ADVANCED_PERIODIC_AT_DECLARE
 	bool "advanced-periodic-at-declare"
-	default y
+	default n
 	help
 	  An advanced subscriber given a period runs one periodic job from its declaration, which asks every source it has met each period, a source met by a recovered sample or a beacon included, and is refused when the engine runs no periodic job. Off, it runs one job for each sequenced source, started when a live sample or its publisher's token first names it, under its upstream's rules: zenoh-pico's starts none while the history get is out and asks nothing while a get is out, zenoh's starts it at once, again at the history get's end, and asks every period; a job the engine refuses leaves that source unasked and the subscriber standing.
 	  Exported by: pico, c.
 
 config WZ_CAP_SCOUT_GROUP_SOCKET
 	bool "scout-group-socket"
-	default y
+	default n
 	help
 	  A scouting window also reads on a socket joined to the scouting group, and asks on it when no interface can be asked on (wz-own). Off, a window has its per-interface ask sockets alone, as zenoh-pico's scout does: a Hello sent to the group rather than to the asker is not heard, and a host that lists no interface finds nobody.
 	  Exported by: pico.
 
 config WZ_CAP_SCOUT_RX_VERDICTS
 	bool "scout-rx-verdicts"
-	default y
+	default n
 	help
 	  A scouting window classifies each datagram it does not take as a Hello (its own Scout looped back, another node's Scout, a Hello with no locator, an unknown message, bytes that do not decode), counts it by verdict and logs it at the verdict's severity (wz-own). Off, a window counts what it did not take in one count, as zenoh-pico's scout names one error; a datagram not taken is dropped either way.
 	  Exported by: pico.
 
 config WZ_CAP_SCOUT_WILDCARD_ASK
 	bool "scout-wildcard-ask"
-	default y
+	default n
 	help
 	  A scouting window of a host that lists no multicast interface asks on one socket bound to the family wildcard, its egress left to the kernel, as zenoh's scout does. Off, as zenoh-pico's scout, such a window has no socket to ask on and finds nobody unless it reads the scouting group's own socket.
 	  Exported by: c.
@@ -247,7 +247,7 @@ config WZ_CAP_REMOTE_DECLARATION_WATCH
 
 config WZ_CAP_GROUP
 	bool "group"
-	default y
+	default n
 	help
 	  zenoh-ext group membership.
 	  Exported by: c.
@@ -262,7 +262,7 @@ config WZ_CAP_GOSSIP
 
 config WZ_CAP_ROUTER_NODE
 	bool "router-node"
-	default y
+	default n
 	select WZ_CAP_PEER
 	select WZ_CAP_MULTICAST_TRANSPORT
 	select WZ_CAP_QUERY
@@ -275,7 +275,7 @@ config WZ_CAP_ROUTER_NODE
 
 config WZ_CAP_UNSTABLE_API
 	bool "unstable-api"
-	default y
+	default n
 	help
 	  pico's unstable API: entity ids, reliability, source info, the cancellation token, and their option fields.
 	  zenoh-pico's switch for it: Z_FEATURE_UNSTABLE_API.
@@ -283,7 +283,7 @@ config WZ_CAP_UNSTABLE_API
 
 config WZ_CAP_CONNECTIVITY
 	bool "connectivity"
-	default y
+	default n
 	select WZ_CAP_UNSTABLE_API
 	help
 	  pico's connectivity plane: transport and link snapshots, and their event listeners.
@@ -342,7 +342,7 @@ config WZ_CAP_MULTI_THREAD
 
 config WZ_CAP_SESSION_STEP
 	bool "session-step"
-	default y
+	default n
 	select WZ_CAP_MULTI_THREAD
 	help
 	  One step of a session the program runs on its own cycle, and what it left (zext_session_step and its report, wz-own door).
@@ -350,7 +350,7 @@ config WZ_CAP_SESSION_STEP
 
 config WZ_CAP_CONFIG_DRIVE
 	bool "config-drive"
-	default y
+	default n
 	select WZ_CAP_MULTI_THREAD
 	help
 	  A session driven by the application on the thread that opened it, chosen per config (zext_config_set_drive, wz-own door).
@@ -358,7 +358,7 @@ config WZ_CAP_CONFIG_DRIVE
 
 config WZ_CAP_REDECLARE
 	bool "redeclare"
-	default y
+	default n
 	select WZ_CAP_UNSTABLE_API
 	help
 	  A session's declarations told to its peers again (zext_session_redeclare, wz-own door).
@@ -396,7 +396,7 @@ config WZ_CAP_LINK_PEER
 
 config WZ_CAP_GET_TO_PEER
 	bool "get-to-peer"
-	default y
+	default n
 	select WZ_CAP_QUERY
 	help
 	  A get addressed to one node by its zenoh id (the destination of zext_get's options, wz-own door).
@@ -413,7 +413,7 @@ config WZ_CAP_GET_OPTIONS
 
 config WZ_CAP_CALLBACKS_REFUSED
 	bool "callbacks-refused"
-	default y
+	default n
 	help
 	  How many callbacks the library did not run, none in every build as no mark of the threads inside callbacks has a room to fill (zext_callbacks_get_refused, wz-own door).
 	  Exported by: pico.
@@ -470,21 +470,21 @@ config WZ_CAP_TLS_MBEDTLS
 
 config WZ_CAP_TRANSPORT_TLS
 	bool "transport_tls"
-	default y
+	default n
 	help
 	  The tls/ link, dial and accept, with the certificate material of transport/link/tls.
 	  Exported by: c.
 
 config WZ_CAP_TRANSPORT_QUIC
 	bool "transport_quic"
-	default y
+	default n
 	help
 	  The quic/ link, dial and accept, with the certificate material of transport/link/tls.
 	  Exported by: c.
 
 config WZ_CAP_TRANSPORT_QUIC_DATAGRAM
 	bool "transport_quic_datagram"
-	default y
+	default n
 	select WZ_CAP_TRANSPORT_QUIC
 	help
 	  The quic-datagram/ link, over the quic link's connection and certificate material.
@@ -492,28 +492,28 @@ config WZ_CAP_TRANSPORT_QUIC_DATAGRAM
 
 config WZ_CAP_TRANSPORT_WS
 	bool "transport_ws"
-	default y
+	default n
 	help
 	  The ws/ link, dial and accept.
 	  Exported by: c.
 
 config WZ_CAP_TRANSPORT_UNIXSOCK_STREAM
 	bool "transport_unixsock-stream"
-	default y
+	default n
 	help
 	  The unixsock-stream/ link, dial and accept, on a Unix target.
 	  Exported by: c.
 
 config WZ_CAP_TRANSPORT_MULTILINK
 	bool "transport_multilink"
-	default y
+	default n
 	help
 	  The multilink establishment extension.
 	  Exported by: c.
 
 config WZ_CAP_AUTH_PUBKEY
 	bool "auth_pubkey"
-	default y
+	default n
 	help
 	  The public-key handshake, from the RSA identity of transport/auth/pubkey.
 	  Exported by: c.
@@ -552,7 +552,7 @@ config WZ_CAP_INSTANCE_KEY
 
 config WZ_CAP_CONFIG_VERDICT
 	bool "config-verdict"
-	default y
+	default n
 	help
 	  A configuration judged, emitted and costed without opening it: the defects of one node and of a topology, the config a stock node would start with, the link schemes of the build, and what an open of it asks of the operating system (wz_capi_c_config_validate*, wz_capi_c_config_to_json5, wz_capi_c_config_*link_scheme*, wz_capi_c_config_verdict_*, wz_capi_c_config_device_requires, wz-own doors).
 	  Exported by: c.
@@ -778,14 +778,14 @@ config WZ_CAP_KEY_SET_CLOSED
 
 config WZ_CAP_CONFIG_POLICY
 	bool "config-policy"
-	default y
+	default n
 	help
 	  zext_config_set_policy and zext_config_set_profile: a pico config states the policies and the profile of the sessions it opens, which the open resolves over the build's defaults (wz-own). Off, a session runs under the build's policies and limits and the open resolves none.
 	  Exported by: pico.
 
 config WZ_CAP_CONFORMANCE_DIGEST
 	bool "conformance-digest"
-	default y
+	default n
 	help
 	  zext_conformance_digest: the digest of the configuration this library was built with, which equals the digest of the build statement that describes it (wz-own).
 	  Exported by: pico.
@@ -807,7 +807,7 @@ config WZ_CAP_CONFIG_DOCUMENT
 
 config WZ_CAP_DEVICE_REQUIRES
 	bool "device-requires"
-	default y
+	default n
 	select WZ_CAP_UNSTABLE_API
 	help
 	  zext_config_get_device_requires: what an open of a pico config would ask of the operating system, in the facility words of the target manifest (wz-own).
@@ -815,35 +815,35 @@ config WZ_CAP_DEVICE_REQUIRES
 
 config WZ_CAP_TX_EXPIRY_RUN
 	bool "tx-expiry-run"
-	default y
+	default n
 	help
 	  The run of blocking messages that found no room, which closes a session the tx-expiry-keeps-session policy keeps once it is TX_EXPIRY_CLOSE_AFTER long (wz-own). Off, a kept expiry never closes the session and its lease alone decides, as zenoh-pico's does; a statement of TX_EXPIRY_CLOSE_AFTER is refused.
 	  Exported by: pico.
 
 config WZ_CAP_TX_FRAGMENT_CREDIT
 	bool "tx-fragment-credit"
-	default y
+	default n
 	help
 	  A session's budget of fragments, under the policy of the same name, and the stop fragment that tells the peer a chain was cut once some of it left, which ends every chain its link cuts (wz-own). Off, a chain is never cut for want of credit, and one its link cuts ends where it was cut, as zenoh-pico's does.
 	  Exported by: pico.
 
 config WZ_CAP_TX_HELD_WAIT
 	bool "tx-held-wait"
-	default y
+	default n
 	help
 	  A droppable message that finds its conduit or its session held by another send waits for room out of its own wait_before_drop, under zenoh's queue profile (wz-own). Off, it is dropped at once and its sender told under every profile, as zenoh-pico's dropping send is.
 	  Exported by: pico.
 
 config WZ_CAP_DIAL_IN_FLIGHT
 	bool "dial-in-flight"
-	default y
+	default n
 	help
 	  A dial that does not hold the session: a stream link's connect is begun without waiting and asked at each later step, and a connect refused once under way passes to the next address its host resolved to. Off, a dial connects and waits in the call that begins it, walking the host's addresses there, as zenoh-pico's open does, so a connect the other end does not answer holds the open or the redial for as long.
 	  Exported by: pico.
 
 config WZ_CAP_DIAL_ADDRESS_READER
 	bool "dial-address-reader"
-	default y
+	default n
 	help
 	  A dial reads the address its endpoint writes with wz's own reader, held to zenoh's grammar of a socket address, and hands the host's resolver names alone, a name being a text whose last label opens with a letter. Off, every host a dial names over a network that resolves, an address as well as a name, is handed to the resolver, as zenoh-pico hands it to getaddrinfo, so an address is read by the C library's grammar and a text it reads no address in is refused as a host it answers none for.
 	  Exported by: pico.
@@ -866,14 +866,14 @@ config WZ_CAP_ACCEPT_PENDING_CLOSE
 
 config WZ_CAP_CONFIG_LIMITS
 	bool "config-limits"
-	default y
+	default n
 	help
 	  ZEXT_CONFIG_LIMITS_KEY: the numbered config key by which a program states its session's limits and the values it holds apart from any session, judged at the insert and read by the open (wz-own). Off, the key is held unread as zenoh-pico's config holds a key it does not know, and every session opens each table at the build's value, which a statement could only have lowered.
 	  Exported by: pico.
 
 config WZ_CAP_INTEREST_FUTURE
 	bool "interest-future"
-	default y
+	default n
 	select WZ_CAP_PEER
 	help
 	  What the answer to a peer's subscriber Interest keeps: a row of it, through which a subscription declared later is announced to that peer as its answer, an aggregate Interest is answered under its own key, and that declaration is retracted when the last subscription it stood for goes (wz-own). Off, a group's member is answered what is declared now, one declaration for each subscription and the DeclareFinal, and nothing of its Interest is kept, as zenoh-pico's multicast answer does; a later declaration reaches the group as every declaration does.
@@ -881,7 +881,7 @@ config WZ_CAP_INTEREST_FUTURE
 
 config WZ_CAP_INTEREST_ANSWER
 	bool "interest-answer"
-	default y
+	default n
 	select WZ_CAP_PEER
 	select WZ_CAP_INTEREST_FUTURE
 	help
@@ -890,49 +890,49 @@ config WZ_CAP_INTEREST_ANSWER
 
 config WZ_CAP_TRANSPORT_COMPRESSION
 	bool "transport_compression"
-	default y
+	default n
 	help
 	  The batch compression extension: a session offers it and accepts a compressed batch.
 	  Exported by: c.
 
 config WZ_CAP_AUTH_USRPWD
 	bool "auth_usrpwd"
-	default y
+	default n
 	help
 	  The user/password handshake method, and the credential check of a listener that names a dictionary file.
 	  Exported by: c.
 
 config WZ_CAP_INTERCEPTORS
 	bool "interceptors"
-	default y
+	default n
 	help
 	  The traffic policy a node's config states: access_control, low_pass_filter, downsampling and the qos/network overwrite, enforced on every face; a build without it refuses a config that states one, by its key.
 	  Exported by: c.
 
 config WZ_CAP_MULTICAST_LOCATOR_KEYS
 	bool "multicast-locator-keys"
-	default y
+	default n
 	help
 	  A group endpoint's #ttl=, #bind= and #dscp=: the hop limit, the local address of the send socket and the traffic class of what a member sends (wz-own). Off, each is refused by name when the group's endpoint is read, as zenoh-pico's multicast link reads iface and join alone.
 	  Exported by: pico.
 
 config WZ_CAP_QUERY_REPLIES_WITH_FINAL
 	bool "query-replies-with-final"
-	default y
+	default n
 	help
 	  The replies a queryable's callbacks make wait in the face's open frame and leave with the query's Final in one send (wz-own). Off, each reply leaves as its callback makes it and the Final after the callbacks, possibly in a later frame, as zenoh-pico's are sent.
 	  Exported by: pico.
 
 config WZ_CAP_MULTICAST_SEND_HOLD
 	bool "multicast-send-hold"
-	default y
+	default n
 	help
 	  A group's send socket with no room for a datagram holds it in its slot and the send returns; the next send offers it first, waits for the socket within its own wait and is a congestion drop when the wait ends (wz-own). Off, a send waits on the socket until it takes the datagram, as zenoh-pico's group send blocks on its socket.
 	  Exported by: pico.
 
 config WZ_CAP_MULTICAST_BESIDE_UNICAST
 	bool "multicast-beside-unicast"
-	default y
+	default n
 	help
 	  A session's groups held beside its unicast links, and more than one group (wz-own). Off, a session's transport is its unicast links or one group, as zenoh-pico's session holds one transport: an open that names a group beside an endpoint to dial or listen on, or a second group, is refused by name before anything is built.
 	  Exported by: pico.
@@ -947,7 +947,7 @@ config WZ_CAP_GROUP_SHARED_PORT
 
 config WZ_CAP_UDP_LISTEN
 	bool "udp-listen"
-	default y
+	default n
 	select WZ_CAP_PEER
 	help
 	  A unicast udp/ endpoint a peer listens on: one socket whose peers are told apart by the address each datagram came from, each a face of its own (wz-own). Off, a udp/ endpoint to listen on is refused by name as a scheme the links do not carry, as zenoh-pico's POSIX link has no such listener, and a peer accepts over tcp/ alone.
@@ -955,7 +955,7 @@ config WZ_CAP_UDP_LISTEN
 
 config WZ_CAP_LINK_ADMISSION
 	bool "link-admission"
-	default y
+	default n
 	select WZ_CAP_PEER
 	help
 	  One link to a remote node when both dial, or one dials twice: each link is asked about in its handshake, and a second link to a node the session holds is refused with MAX_LINKS, the one the node with the lower zid dialled being kept at both ends (wz-own). Off, every link that ends its handshake is a face of its own, as each link zenoh-pico's peer accepts or dials is a peer of its own, so two nodes that dial each other hold two faces.
@@ -963,7 +963,7 @@ config WZ_CAP_LINK_ADMISSION
 
 config WZ_CAP_ACCEPT_COOKIE
 	bool "accept-cookie"
-	default y
+	default n
 	select WZ_CAP_PEER
 	help
 	  The stateless acceptor, upstream zenoh's: the InitAck carries what the handshake negotiated, sealed (HMAC-SHA256) under a key drawn for each attempt and bound to it by a nonce, the acceptor holds nothing of the accept until the OpenSyn, and only an OpenSyn that echoes that cookie is admitted. Off, each accept is held by its link's session until the OpenSyn, as under handshake-cookie = fixed whatever that policy states, and the InitAck carries the session's configured cookie, empty unless one is stated, as zenoh-pico's acceptor answers with an empty cookie; nothing is drawn for it and no cookie codec is linked.
@@ -971,7 +971,7 @@ config WZ_CAP_ACCEPT_COOKIE
 
 config WZ_CAP_FACE_SEND_PLACES
 	bool "face-send-places"
-	default y
+	default n
 	select WZ_CAP_PEER
 	help
 	  Each face its own send place: a put to one peer does not wait behind a send to another, a droppable one passes over a peer another send holds, and a declaration holds every peer's place before the session's (wz-own). Off, in the single-threaded library, every face shares one send place, the session's lock, as zenoh-pico sends to every peer under one transmit lock: a put is one leg that writes each peer in turn, and a declaration runs under that lock alone. The multi-threaded library keeps each face's place either way.
@@ -979,7 +979,7 @@ config WZ_CAP_FACE_SEND_PLACES
 
 config WZ_CAP_CONCURRENT_READS
 	bool "concurrent-reads"
-	default y
+	default n
 	select WZ_CAP_MULTI_THREAD
 	help
 	  Reads of one session from several threads at once, each leading in turn: the read that leads waits on every face no other read is reading, claims the faces with input, and reads them after the next read has taken the lead, so faces are read in parallel, each by one thread at a time (wz-own). Off, as zenoh-pico runs one read task a session, the session has one reader, the read task for its whole run or one program read at a time, and a read beside it reads nothing and answers at once.
@@ -987,14 +987,14 @@ config WZ_CAP_CONCURRENT_READS
 
 config WZ_CAP_REASSEMBLY_ROUTER
 	bool "reassembly-router"
-	default y
+	default n
 	help
 	  A link's fragmented messages rejoin in its face's reassembly Router: the session's pool of chain buffers shared by its faces, a quota of chains a face, a deadline a chain, and a reliable first fragment that finds no buffer free left unread on its link until one is given back (wz-own). Off, as zenoh-pico, a link rejoins its messages in one buffer for each reliability, claimed of the session's chain buffers at a message's first fragment, with no quota and no deadline, and a first fragment that finds none free closes the session.
 	  Exported by: pico.
 
 config WZ_CAP_HANDSHAKE_REGIONS
 	bool "handshake-regions"
-	default y
+	default n
 	help
 	  The region extensions of the unicast establishment (wz-own): the peer's region name on its Init and the bound it announces for this node on its Open, each read and a malformed one refusing the handshake, and the bound this node announces for the peer decided before its Open, as zenoh's establishment does. Off, neither is read, each skipped as an extension the build does not know, as zenoh-pico's decoder skips it, so a malformed one refuses nothing, and no bound is announced.
 	  Exported by: pico.
@@ -1008,28 +1008,28 @@ config WZ_CAP_LEASE_EXPIRY_CLOSE
 
 config WZ_CAP_EXT_BODY_RULES
 	bool "ext-body-rules"
-	default y
+	default n
 	help
 	  The rules of an extension chain zenoh-pico's reader does not have: an entry of the reserved encoding refused, a timestamp stack read, a zid held to an id, an undeclaration's suffix to UTF-8 and a Query's schema to 255 bytes, as zenoh's readers do, and the bytes a body's fields leave over refused (wz-own). Off, a chain is read as zenoh-pico's reader reads it, and a message carrying any of these is admitted.
 	  Exported by: pico.
 
 config WZ_CAP_OUTBOUND_KEY_CANON
 	bool "outbound-key-canon"
-	default y
+	default n
 	help
 	  The outbound key gate (wz-own): a key a door declares, asks or sends is refused when it is not in canon form, as zenoh refuses one where a key is made, and a key a door declares or asks when a zenoh-pico peer's canonizer aborts on it, before anything is declared, as the session refuses it on every face. Off, every key is declared and sent as the program holds it, as zenoh-pico sends it.
 	  Exported by: pico.
 
 config WZ_CAP_SCOUTING_EXT_READ_PAST
 	bool "scouting-ext-read-past"
-	default y
+	default n
 	help
 	  A Scout or a Hello whose extension chain carries a mandatory extension, which neither message declares, is read past, as zenoh's reader does (wz-own). Off, such a message is refused, as zenoh-pico's scouting decode refuses it: a scouting window does not take the Hello and a responder does not answer the Scout.
 	  Exported by: pico.
 
 config WZ_CAP_DECLARATION_REFUSAL_EXCLUDES
 	bool "declaration-refusal-excludes"
-	default y
+	default n
 	help
 	  A peer whose link refuses a change of the session's declarations leaves the view (wz-own): its link is ended, no later change reaches it, and its return is a join whose transfer repairs what it missed. Off, the refusing peer misses the change and keeps a stale or missing row until its link ends, as zenoh-pico's peer reads no peer's refusal. In neither form is a change taken back from the peers that took it.
 	  Exported by: pico.

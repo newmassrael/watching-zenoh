@@ -68,8 +68,6 @@ default = [
     "group",
     "gossip",
     "multi-thread",
-    "unstable-api",
-    "connectivity",
     "transport_tls",
     "transport_quic",
     "transport_quic_datagram",
@@ -78,70 +76,13 @@ default = [
     "transport_multilink",
     "auth_pubkey",
     "e2e-sender",
-    # The pico ABI's policy doors, its conformance digest and its door of what an open asks of the
-    # operating system, which a build that names nothing has (deploy/wz-config.toml,
-    # `config-policy`, `conformance-digest`, `device-requires`).
-    "config-policy",
-    "conformance-digest",
-    "device-requires",
-    # The send's behaviours zenoh-pico's transport does not have (deploy/wz-config.toml,
-    # `tx-expiry-run`, `tx-fragment-credit`, `tx-held-wait`).
-    "tx-expiry-run",
-    "tx-fragment-credit",
-    "tx-held-wait",
-    # A dial that does not hold the session, and the reader of the address a dial's endpoint
-    # writes (deploy/wz-config.toml, `dial-in-flight`, `dial-address-reader`).
-    "dial-in-flight",
-    "dial-address-reader",
     # A listen locator tried once behind the open, and a connection past the handshakes closed at
     # once, as this engine's listeners do (`listen-in-background`, `accept-pending-close`).
     "listen-in-background",
     "accept-pending-close",
-    # The handshake's region extensions zenoh-pico's transport does not have (`handshake-regions`).
-    "handshake-regions",
     # A Close told to a peer whose lease expired, as zenoh-pico's lease task tells it
     # (`lease-expiry-close`), a name this crate carries; each ABI crate turns the behaviour on.
     "lease-expiry-close",
-    # The extension rules zenoh-pico's reader does not have (`ext-body-rules`).
-    "ext-body-rules",
-    # A scouting message's mandatory extension read past, as zenoh reads it
-    # (`scouting-ext-read-past`).
-    "scouting-ext-read-past",
-    # The outbound key gate zenoh-pico does not have (`outbound-key-canon`).
-    "outbound-key-canon",
-    # A refusing destination's exclusion (`declaration-refusal-excludes`), a name this engine
-    # carries without the behaviour.
-    "declaration-refusal-excludes",
-    # The numbered key that states a session's limits (`config-limits`), read by the pico ABI.
-    "config-limits",
-    # The group endpoint's keys zenoh-pico's multicast link does not read
-    # (`multicast-locator-keys`), and the query plane's (`query-replies-with-final`).
-    "multicast-locator-keys",
-    "query-replies-with-final",
-    # A group's send socket that holds the datagram it had no room for (deploy/wz-config.toml,
-    # `multicast-send-hold`).
-    "multicast-send-hold",
-    # A session's groups held beside its unicast links (deploy/wz-config.toml,
-    # `multicast-beside-unicast`).
-    "multicast-beside-unicast",
-    # The advanced subscriber's sweep of the sources that went away (deploy/wz-config.toml,
-    # `advanced-source-retention`).
-    "advanced-source-retention",
-    # The node clock an advanced publisher stamps from (`advanced-node-clock`).
-    "advanced-node-clock",
-    # The advanced cache's reading of zenoh's whole `_time` grammar (`advanced-time-grammar`).
-    "advanced-time-grammar",
-    # A miss listener undeclared from inside a callback (`advanced-miss-self-retract`).
-    "advanced-miss-self-retract",
-    # A sample's number taken after its time (`advanced-number-after-time`).
-    "advanced-number-after-time",
-    # A subscriber's periodic gets run as one job from its declaration
-    # (`advanced-periodic-at-declare`).
-    "advanced-periodic-at-declare",
-    # A scouting window's socket joined to the group (deploy/wz-config.toml, `scout-group-socket`).
-    "scout-group-socket",
-    # A scouting window's verdicts on what it does not take (`scout-rx-verdicts`).
-    "scout-rx-verdicts",
     # A scouting window's wildcard ask socket on a host that lists no interface
     # (`scout-wildcard-ask`).
     "scout-wildcard-ask",
@@ -149,28 +90,11 @@ default = [
     # (`local-subscriber`, `local-queryable`).
     "local-subscriber",
     "local-queryable",
-    # wz's own doors of the pico ABI that were in every build before each had a feature of its own
-    # (`deploy/wz-config.toml`): on here as they are declared.
-    "session-step",
-    "config-drive",
-    "redeclare",
-    "get-to-peer",
-    "callbacks-refused",
-    # The peer's behaviours zenoh-pico's peer does not have (deploy/wz-config.toml, `udp-listen`).
-    # The peer's behaviours zenoh-pico's peer does not have (deploy/wz-config.toml, `udp-listen`,
-    # `interest-answer`, `interest-future`).
-    "udp-listen",
+    # The peer's interest behaviours zenoh-pico's peer does not have (deploy/wz-config.toml,
+    # `interest-answer`, `interest-future`), which the zenoh-c ABI has by default.
     "interest-answer",
     "interest-future",
-    # One link to a remote node when both dial (`link-admission`), the stateless acceptor
-    # (`accept-cookie`), each face's own send place (`face-send-places`), reads from several
-    # threads at once (`concurrent-reads`) and a link's messages rejoined in a reassembly Router
-    # (`reassembly-router`).
-    "link-admission",
-    "accept-cookie",
-    "face-send-places",
-    "concurrent-reads",
-    "reassembly-router",
+    "advanced-periodic-at-declare",
     "config-verdict",
     "transport_compression",
     "auth_usrpwd",

@@ -11604,10 +11604,11 @@ layer_c1pc_capi_pico_engines() {
     # policies keep their defaults alone (`WZ_POLICY_DOMAINS=defaults`) and whose tables are fixed
     # (`wz-session-core/bounded-heapless`), where each reads its refusal. That build
     # changes what every test selecting a policy value reads, so only these five run, in a target
-    # directory of their own.
+    # directory of their own. Their doors are extensions a build names (`config-limits`,
+    # `config-policy`, `device-requires`), off in the default build as in zenoh-pico's own.
     _runci_guarded_test "C1pc wz-capi-pico, what a build refuses" 5 \
         env WZ_POLICY_DOMAINS=defaults cargo test -p wz-capi-pico \
-        --lib --features wz-session-core/bounded-heapless \
+        --lib --features wz-session-core/bounded-heapless,config-limits,config-policy,device-requires \
         --target-dir "$WZ_ARTIFACTS/crates/target/policy-defaults" -- \
         a_count_past_the_builds_value_is_refused \
         the_open_resolves_the_snapshots_the_record_of_origins_resolves \

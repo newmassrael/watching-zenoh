@@ -96,8 +96,10 @@ wz-conformance-build = { path = "../wz-conformance-build" }
 
 [features]
 # The default build is the zenoh-pico preset on the cooperative engine (docs/c-abi-engine-and-memory.md,
-# E1 and P1): every capability of pico's default build, and the wz-own planes the preset turns on,
-# over `os-host`. `gossip` is off in the preset (decision Q7): an opt-in the cooperative engine runs.
+# E1 and P1): every capability of zenoh-pico's own default build and nothing beyond it, over
+# `os-host`, its tables taken at their first row as zenoh-pico's are (`tables-on-use`). Each
+# extension of wz's is on only where a build names it (owner, 2026-12-07; deploy/wz-config.toml).
+# `gossip` is off in the preset (decision Q7): an opt-in the cooperative engine runs.
 default = [
     "os-host",
     "link-udp",
@@ -108,50 +110,9 @@ default = [
     "queryable",
     "liveliness",
     "liveliness-get",
-    "advanced",
     "multi-thread",
-    "unstable-api",
-    "connectivity",
-    "config-policy",
-    "conformance-digest",
-    "device-requires",
-    "tx-expiry-run",
-    "tx-fragment-credit",
-    "tx-held-wait",
-    "dial-in-flight",
-    "dial-address-reader",
-    "handshake-regions",
     "lease-expiry-close",
-    "ext-body-rules",
-    "scouting-ext-read-past",
-    "outbound-key-canon",
-    "declaration-refusal-excludes",
-    "config-limits",
-    "multicast-locator-keys",
-    "query-replies-with-final",
-    "multicast-send-hold",
-    "multicast-beside-unicast",
-    "advanced-source-retention",
-    "advanced-node-clock",
-    "advanced-time-grammar",
-    "advanced-miss-self-retract",
-    "advanced-number-after-time",
-    "advanced-periodic-at-declare",
-    "udp-listen",
-    "interest-answer",
-    "interest-future",
-    "link-admission",
-    "accept-cookie",
-    "face-send-places",
-    "concurrent-reads",
-    "reassembly-router",
-    "scout-group-socket",
-    "scout-rx-verdicts",
-    "session-step",
-    "config-drive",
-    "redeclare",
-    "get-to-peer",
-    "callbacks-refused",
+    "tables-on-use",
 ]
 # The ENGINE that runs a session is the cooperative one (`wz-capi-coop`, one session the program
 # steps with `zp_read` and `zp_spin_once` and a read task that is a thread stepping it), named by
