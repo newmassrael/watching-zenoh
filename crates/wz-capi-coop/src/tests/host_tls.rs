@@ -43,13 +43,14 @@ const BOUND_MS: u32 = 2_000;
 /// TLS of `material`.
 fn open_on(config: CoopConfig, material: &CapiTlsConfig) -> EngineHold<Engine> {
     let policy = crate::engine::resolve_policy(&config);
-    let tls = HostTls::from_config(PosixTcpDial, material, 10_000, &PosixClock)
+    let tls = HostTls::from_config(PosixTcpDial::DEFAULT, material, 10_000, &PosixClock)
         .unwrap_or_else(|_| panic!("the config's TLS"));
-    let links = wz_runtime_posix::links::PosixLinks::new(Ipv4Addr::LOCALHOST, PosixTcpDial)
-        .counted_by::<crate::LinkCount>()
-        .with_tls(tls)
-        .closed()
-        .waited_by_owner();
+    let links =
+        wz_runtime_posix::links::PosixLinks::new(Ipv4Addr::LOCALHOST, PosixTcpDial::DEFAULT)
+            .counted_by::<crate::LinkCount>()
+            .with_tls(tls)
+            .closed()
+            .waited_by_owner();
     Engine::open_with_policy(links, PosixClock, PosixEntropy, config, policy)
         .expect("the session opens")
 }

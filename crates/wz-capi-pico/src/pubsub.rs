@@ -1727,11 +1727,11 @@ impl PublisherQos {
         self.levels
     }
 
-    /// Whether the publisher's write filter and matching status count the session's
-    /// own subscribers: pico's `ctx->allow_local`, which only a publisher whose
-    /// destination admits session-local traffic has.
-    pub(crate) fn counts_local(&self) -> bool {
-        self.levels.destination.allows_local()
+    /// Where the publisher sends, which says whose subscribers its write filter and matching
+    /// status count: pico's `ctx->allow_local` and `ctx->allow_remote`, both read off the
+    /// destination its declaration stated.
+    pub(crate) fn destination(&self) -> Locality {
+        self.levels.destination
     }
 
     /// These, of a publisher addressed to one node: its writes reach none of the session's own
@@ -1908,7 +1908,7 @@ impl PlainPublisher {
             FilterPlane::Subscribers,
             keyexpr,
             existing,
-            declared.counts_local(),
+            declared.destination(),
             encoding.and_then(|encoding| encoding.schema),
             links,
             node,
@@ -3279,7 +3279,7 @@ mod put_options_tests {
                     ..of(destination).levels
                 }
             );
-            assert!(!addressed.counts_local());
+            assert_eq!(addressed.destination(), Locality::Remote);
         }
         assert_eq!(
             of(Locality::SessionLocal).addressed().map(|qos| qos.levels),

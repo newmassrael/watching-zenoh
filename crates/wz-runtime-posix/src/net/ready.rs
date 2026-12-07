@@ -132,6 +132,10 @@ wz_runtime_coop::with_heap_link_seams! {
             }
             found
         }
+
+        fn handle(&self) -> Option<usize> {
+            usize::try_from(self.epoll).ok()
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -263,6 +267,10 @@ wz_runtime_coop::with_heap_link_seams! {
                 }
             }
             found
+        }
+
+        fn handle(&self) -> Option<usize> {
+            usize::try_from(self.queue).ok()
         }
     }
 
@@ -396,6 +404,41 @@ wz_runtime_coop::with_heap_link_seams! {
                 "the wake ended the wait from another thread"
             );
             woke.join().expect("the waker ends");
+        }
+
+        /// Whether `poll` finds the descriptor `handle` readable within `ms`.
+        fn readable(handle: usize, ms: c_int) -> bool {
+            let mut polled = libc::pollfd {
+                fd: c_int::try_from(handle).expect("a descriptor"),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one live entry naming a descriptor the set holds open.
+            let got = unsafe { libc::poll(&mut polled, 1, ms) };
+            got == 1 && polled.revents & libc::POLLIN != 0
+        }
+
+        /// The set's handle is what a driver of an executor waits on in its owner's place: readable
+        /// once a held link holds input, readable for a wake, and quiet once the wait bounded at
+        /// nothing took what it found. CONTROL: quiet with nothing held ready. Turned red by a set
+        /// that names no handle, or one whose readiness a held link's input does not reach.
+        #[test]
+        fn the_sets_handle_is_ready_while_a_held_link_or_its_wake_is() {
+            let set = KernelSet::made().expect("the host makes a set");
+            let handle = set.handle().expect("a kernel set names its descriptor");
+            let pair = Pair::made();
+            assert!(set.hold(pair.on(), 3, false));
+            assert!(!readable(handle, 20), "CONTROL: nothing ready");
+            pair.send();
+            assert!(readable(handle, 1_000), "a held link's input");
+            let mut keys = [0usize; 4];
+            assert_eq!(set.wait(&mut keys, 0), 1, "the wait takes the link");
+            pair.take();
+            assert!(!readable(handle, 20), "quiet once the input is read");
+            set.wake();
+            assert!(readable(handle, 1_000), "the wake");
+            assert_eq!(set.wait(&mut keys, 0), 0, "the wake answers no key");
+            assert!(!readable(handle, 20), "quiet once the wake was taken");
         }
     }
 }

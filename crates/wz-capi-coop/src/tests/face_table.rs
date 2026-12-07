@@ -278,7 +278,7 @@ fn a_filter_and_a_listener_count_the_peers_of_every_face() {
                 suffix: Some("demo/m/x"),
                 aggregate: false,
             }),
-            false,
+            Locality::Remote,
             None,
         )
         .expect("a session with ids left declares")

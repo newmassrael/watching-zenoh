@@ -436,6 +436,22 @@ where
         }
     }
 
+    // The stack beside is handed the text its stream may be sized by; a QUIC endpoint's buffers
+    // are refused by its reader.
+    #[cfg(feature = "stream-socket-buffers")]
+    fn open_listener_for(
+        &self,
+        at: Locator,
+        endpoint: &str,
+    ) -> Result<Self::Listener, LinkOpenError> {
+        if at.as_quic().is_some() {
+            return self.open_listener(at);
+        }
+        self.links
+            .open_listener_for(at, endpoint)
+            .map(ListenerBeside::Stack)
+    }
+
     fn open_listener(&self, at: Locator) -> Result<Self::Listener, LinkOpenError> {
         let Some(at) = at.as_quic() else {
             return self.links.open_listener(at).map(ListenerBeside::Stack);
