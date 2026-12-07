@@ -12608,6 +12608,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
+/// The parts of an engine the open made apart from its place and its state, each written into
+/// the engine where it lies (`CoopEngine::engine_of`): the room a claimed read holds
+/// (`claim_room`), the Router of the dial role's link (`router`) or the rows of the faces' read
+/// slots (`taken`) where they lie inline in the engine, the node's clock (`node_clock`), the row
+/// the open claimed for it (`row`), the session's ingress rules (`ingress_rules`) and its judge
+/// of received samples (`sample_judge`), each where its build has it.
+struct EngineParts<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks> {
+    #[cfg(wz_leaders)]
+    claim_room: direct::ClaimRoom<L, C, Abi>,
+    #[cfg(all(
+        not(any(feature = "listen", feature = "group")),
+        feature = "reassembly-router"
+    ))]
+    router: Option<SessionReassembly>,
+    #[cfg(feature = "node-clock")]
+    node_clock: wz_node_time::node_clock::PlacedNodeHlc,
+    #[cfg(any(feature = "listen", feature = "group"))]
+    taken: direct::FaceSlots<L, C, Abi>,
+    #[cfg(any(feature = "engine-rows", test))]
+    row: RowClaim,
+    #[cfg(feature = "interceptors")]
+    ingress_rules: ingress::IngressRules,
+    #[cfg(feature = "sample-verdict")]
+    sample_judge: Option<SessionSampleJudge>,
+    /// The engine's types, which a build that keeps none of the parts names nowhere else.
+    of: core::marker::PhantomData<fn() -> (L, C, Abi)>,
+}
+
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
     CoopEngine<L, C, Abi>
 {
@@ -13739,6 +13767,45 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             claim,
             core_at,
             room,
+            EngineParts {
+                #[cfg(wz_leaders)]
+                claim_room,
+                #[cfg(all(
+                    not(any(feature = "listen", feature = "group")),
+                    feature = "reassembly-router"
+                ))]
+                router,
+                #[cfg(feature = "node-clock")]
+                node_clock,
+                #[cfg(any(feature = "listen", feature = "group"))]
+                taken,
+                #[cfg(any(feature = "engine-rows", test))]
+                row,
+                #[cfg(feature = "interceptors")]
+                ingress_rules,
+                #[cfg(feature = "sample-verdict")]
+                sample_judge,
+                of: core::marker::PhantomData,
+            },
+        ))
+    }
+
+    /// The engine at the place the open claimed for it (`claim`): the place it lent it in the
+    /// session's arena, or the allocation of its own where the tables take their memory on use,
+    /// counted by its holders there, its state written by the open beside its lock at `core`
+    /// ([`CoreLock::init_lock_at`]) and the parts of the engine the lend wrote there
+    /// (`lend_session`); put in the row the open claimed for it, which reaches it without
+    /// holding it (`EngineHandle`, in a build that keeps the table), with the reader's room
+    /// (`room`) and the parts the open made apart (`parts`). Out of line, so the open's measure
+    /// shows it apart.
+    #[inline(never)]
+    fn engine_of(
+        claim: SharedClaim<Self>,
+        core: NonNull<Core<L, C, Abi>>,
+        room: WaitRoom,
+        parts: EngineParts<L, C, Abi>,
+    ) -> EngineHold<Self> {
+        let EngineParts {
             #[cfg(wz_leaders)]
             claim_room,
             #[cfg(all(
@@ -13756,35 +13823,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             ingress_rules,
             #[cfg(feature = "sample-verdict")]
             sample_judge,
-        ))
-    }
-
-    /// The engine at the place the open claimed for it (`claim`): the place it lent it in the
-    /// session's arena, or the allocation of its own where the tables take their memory on use,
-    /// counted by its holders there, its state written by the open beside its lock at `core`
-    /// ([`CoreLock::init_lock_at`]) and the parts of the engine the lend wrote there
-    /// (`lend_session`); put in the row `row` the open claimed for it, which reaches it without
-    /// holding it (`EngineHandle`, in a build that keeps the table), with the reader's room
-    /// (`room`), and the Router of the dial role's link (`router`) or the rows of the faces' read
-    /// slots (`taken`) where they lie inline in the engine, the session's ingress rules
-    /// (`ingress_rules`) and its judge of received samples (`sample_judge`). Out of line, so the open's measure shows it apart.
-    #[inline(never)]
-    fn engine_of(
-        claim: SharedClaim<Self>,
-        core: NonNull<Core<L, C, Abi>>,
-        room: WaitRoom,
-        #[cfg(wz_leaders)] claim_room: direct::ClaimRoom<L, C, Abi>,
-        #[cfg(all(
-            not(any(feature = "listen", feature = "group")),
-            feature = "reassembly-router"
-        ))]
-        router: Option<SessionReassembly>,
-        #[cfg(feature = "node-clock")] node_clock: wz_node_time::node_clock::PlacedNodeHlc,
-        #[cfg(any(feature = "listen", feature = "group"))] taken: direct::FaceSlots<L, C, Abi>,
-        #[cfg(any(feature = "engine-rows", test))] row: RowClaim,
-        #[cfg(feature = "interceptors")] ingress_rules: ingress::IngressRules,
-        #[cfg(feature = "sample-verdict")] sample_judge: Option<SessionSampleJudge>,
-    ) -> EngineHold<Self> {
+            of: _,
+        } = parts;
         let this = claim.value();
         let at = this.as_ptr();
         // SAFETY: the open wrote the state whole at `core`, inside the lock at the engine's place,
