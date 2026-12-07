@@ -270,6 +270,14 @@ fn every_round_is_answered_once(ping_mode: Option<&CStr>, ping_limits: Option<&C
                 pong.refused.load(Ordering::SeqCst),
             );
         }
+        // The ping hears the last answer while the pong's callback is still in the put that
+        // sent it: the pong's count of that put is waited for.
+        let deadline = Instant::now() + ANSWER_WITHIN;
+        while pong.answered.load(Ordering::SeqCst) + pong.refused.load(Ordering::SeqCst) != ROUNDS
+            && Instant::now() < deadline
+        {
+            std::hint::spin_loop();
+        }
         assert_eq!(
             (
                 pong.heard.load(Ordering::SeqCst),
