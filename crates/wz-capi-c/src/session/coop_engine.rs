@@ -904,9 +904,10 @@ enum NotOpened {
     /// The engine refused the open.
     Engine(OpenError),
     /// A secure listener whose half of the material read at the link cannot be made, which
-    /// zenoh-c's listener is not added for.
+    /// zenoh-c's listener is not added for. The ABI answers a code alone, so the words upstream
+    /// says it in (`wz_capi_coop::secure_material::MaterialRefused`) are not kept.
     #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-    SecureListener(wz_capi_coop::secure_material::MaterialRefused),
+    SecureListener,
     /// The session's read task did not start.
     ReadTask,
     /// A client's lookup found no node it could open a session to within `scouting/timeout`.
@@ -972,7 +973,7 @@ impl NotOpened {
             // A listener that could not be added is a port not opened, as zenoh-c's open answers
             // a listener its link refused (`src/session.rs` @ `result::Z_ENETWORK`).
             #[cfg(any(feature = "transport_tls", feature = "transport_quic"))]
-            Self::SecureListener(_) => Z_ENETWORK,
+            Self::SecureListener => Z_ENETWORK,
             // A session with no room for the admin space's queryable is one the host did not
             // give what it runs on.
             #[cfg(feature = "queryable")]
@@ -1419,7 +1420,7 @@ fn open_planned(
     let material = if at_link {
         Some(
             wz_capi_coop::secure_material::material_of(&tls, &unread, &plan.listen, CARRIED_SECURE)
-                .map_err(NotOpened::SecureListener)?,
+                .map_err(|_| NotOpened::SecureListener)?,
         )
     } else {
         None
@@ -9245,8 +9246,8 @@ mod tests {
     }
 
     /// Read at the link, a `tls/` listener whose key file is not there refuses the open before
-    /// anything is bound, in zenoh-c's words for a listener its link would not add and with its
-    /// code for a port not opened; the same listener of the whole material opens (the CONTROL).
+    /// anything is bound, as a listener zenoh-c's link would not add, with zenoh-c's code for a
+    /// port not opened; the same listener of the whole material opens (the CONTROL).
     /// Turned red by the key file read at the open, which refuses it as unreadable material
     /// (`OpenRefusal::TlsMaterial`, `Z_EINVAL`).
     #[cfg(feature = "transport_tls")]
@@ -9286,15 +9287,9 @@ mod tests {
             NO_SHM_CLIENTS,
         )
         .err();
-        let Some(NotOpened::SecureListener(why)) = &refused else {
-            panic!("{refused:?}");
-        };
-        let said = why.to_string();
         assert!(
-            said.starts_with(&format!(
-                "Cannot create a new TLS listener on 127.0.0.1:{port}. Invalid TLS private key file: "
-            )),
-            "{said}"
+            matches!(refused, Some(NotOpened::SecureListener)),
+            "{refused:?}"
         );
         assert_eq!(refused.map(|refused| refused.code()), Some(Z_ENETWORK));
     }
