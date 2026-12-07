@@ -11,7 +11,7 @@ use wz_ext_pubsub::advanced_subscriber::PeriodicJobs;
 use wz_session_core::locality::Locality as EngineLocality;
 use zenoh::{key_expr::KeyExpr, sample::Locality};
 
-use super::{Asked, HistoryConfig, RecoveryConfig};
+use super::{heartbeat_refusal, Asked, HistoryConfig, RecoveryConfig};
 
 #[test]
 fn a_subscriber_that_asks_for_nothing_hands_the_host_upstreams_defaults() {
@@ -139,4 +139,21 @@ fn the_detection_token_carries_its_metadata_and_none_is_declared_unasked() {
             .as_deref(),
         Some("meta/data")
     );
+}
+
+/// A heartbeat asked for and left out by the host refuses the subscriber, naming its key; one
+/// subscribed, or not asked for, refuses nothing. Turned red by the refusal's condition losing
+/// either half.
+#[test]
+fn a_heartbeat_asked_for_and_not_subscribed_is_refused() {
+    let key = KeyExpr::try_from("demo/hb").expect("a key");
+    let refused = heartbeat_refusal(true, false, &key).expect_err("refused");
+    assert!(
+        refused
+            .to_string()
+            .starts_with("the heartbeat of the advanced subscriber on 'demo/hb' could not be"),
+        "{refused}"
+    );
+    assert!(heartbeat_refusal(true, true, &key).is_ok());
+    assert!(heartbeat_refusal(false, false, &key).is_ok());
 }

@@ -157,7 +157,8 @@ publishers' `@adv` key, as upstream's (`zenoh-ext/src/advanced_subscriber.rs:146
 
 ### 5.3 Where the rules differ from upstream's
 
-These are `wz-ext-pubsub`'s rules, which the C ABIs already ship; this crate adds none:
+These are `wz-ext-pubsub`'s rules, which the C ABIs already ship, and two refusals of this
+crate's own, the heartbeat's and the history age's:
 
 - A sample of a publisher whose node holds no clock is stamped with the wall clock
   (`proposed_stamp`), where upstream sends it unstamped (`zenoh-ext/src/advanced_publisher.rs:585`):
@@ -182,6 +183,11 @@ These are `wz-ext-pubsub`'s rules, which the C ABIs already ship; this crate add
   (`zenoh-ext/src/advanced_subscriber.rs` @ `pub fn undeclare(self) -> SubscriberUndeclaration<()> {`):
   the plain subscription is the host's, so there is no plain subscriber to undeclare. It resolves
   the same way (`Wait`, `IntoFuture`, `wait_callbacks`) to `ZResult<()>`.
+- A subscriber whose heartbeat recovery the host could not subscribe is refused, its entities
+  undeclared, where the host leaves the heartbeat out and stands
+  (`EngineSubscriber::heartbeat_channel_is_live`): upstream's declaration fails when its heartbeat
+  subscriber's does (`zenoh-ext/src/advanced_subscriber.rs` @ `let heartbeat_sub = conf`), so a
+  subscriber that stands has the channel it asked for.
 - A history age below zero or not a number is refused, as a zero one is, before anything is
   declared, where upstream's builder refuses zero alone and writes any other age into its selector.
 - The subscriber's query target is `All` on every get, as upstream's default
