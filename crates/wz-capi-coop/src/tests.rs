@@ -5943,8 +5943,8 @@ mod faces;
 // What a listening peer allocates while the faces of the nodes that dial it come and go.
 #[cfg(feature = "listen")]
 mod listener_heap;
-// What a session allocates when it listens on a `udp/` port again after its open.
-#[cfg(all(feature = "udp-listen", feature = "listen-in-background"))]
+// What a session allocates when it listens on a port again after its open.
+#[cfg(all(feature = "listen", feature = "listen-in-background"))]
 mod relisten_heap;
 // The transport a session's links offer, and the modes a build refuses.
 mod transport_mode;

@@ -456,6 +456,12 @@ pub trait StreamDial {
     /// The stream a dial yields.
     type Stream: StreamSocket;
 
+    /// The listener [`Self::listen`] hands back, held by value where the session keeps its
+    /// ports, so a port listened on after the open takes nothing of the heap. A dial that never
+    /// listens names [`NoListen`].
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    type Listener: StreamListen<Stream = Self::Stream>;
+
     /// Connect to `to`, over a socket of its family, blocking until the stream can carry a
     /// session or the dial has failed: [`LinkOpenError::Refused`] when the other end did not take
     /// it, [`LinkOpenError::Exhausted`] when the platform had no socket to give,
@@ -509,13 +515,9 @@ pub trait StreamDial {
     /// Listen on `at` (port 0: the platform picks one, read back with [`StreamListen::local`])
     /// for the connections of the protocol this dial opens. A stack that listens overrides it;
     /// the answer of one that does not is [`LinkOpenError::Unsupported`], as a dial it does not
-    /// carry is. Boxed, so a stack names the listener it opens here and nowhere above, and one
-    /// that never listens links none.
+    /// carry is.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    fn listen(
-        &self,
-        at: SocketAddr,
-    ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
+    fn listen(&self, at: SocketAddr) -> Result<Self::Listener, LinkOpenError> {
         let _ = at;
         Err(LinkOpenError::Unsupported)
     }
@@ -524,11 +526,7 @@ pub trait StreamDial {
     /// calls for every port it listens on, as [`Self::dial_for`] is for a dial. A listener that
     /// sizes no socket refuses an endpoint that states a buffer (`stream-socket-buffers`).
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    fn listen_for(
-        &self,
-        at: SocketAddr,
-        endpoint: &str,
-    ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
+    fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<Self::Listener, LinkOpenError> {
         #[cfg(feature = "stream-socket-buffers")]
         refuse_stated_buffers(endpoint)?;
         #[cfg(not(feature = "stream-socket-buffers"))]
@@ -998,8 +996,29 @@ impl StreamSocket for NoStream {
     }
 }
 
+/// The listener of a dial that never listens ([`StreamDial::Listener`]): no value of it exists,
+/// so a port over it is never made and its calls are never reached.
+pub struct NoListen<S>(
+    core::convert::Infallible,
+    core::marker::PhantomData<fn() -> S>,
+);
+
+impl<S: StreamSocket> StreamListen for NoListen<S> {
+    type Stream = S;
+
+    fn local(&self) -> SocketAddr {
+        match self.0 {}
+    }
+
+    fn accept(&self) -> Result<Option<S>, LinkOpenError> {
+        match self.0 {}
+    }
+}
+
 impl StreamDial for NoDial {
     type Stream = NoStream;
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    type Listener = NoListen<NoStream>;
 
     const CARRIED: bool = false;
 
@@ -3255,6 +3274,8 @@ mod tests {
         struct Plain(Cell<u32>);
         impl StreamDial for Plain {
             type Stream = NoStream;
+            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            type Listener = crate::stream_link::NoListen<NoStream>;
             fn dial(&self, _to: SocketAddr) -> Result<NoStream, LinkOpenError> {
                 self.0.set(self.0.get() + 1);
                 Err(LinkOpenError::Refused)

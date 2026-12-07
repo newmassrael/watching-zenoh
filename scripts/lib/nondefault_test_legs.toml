@@ -747,6 +747,19 @@
 "wz-capi-coop:--test=tls_provider:9e6f03b1 event-ring" = ""
 "wz-capi-coop:--test=tls_provider:9e6f03b1 tls-mbedtls" = ""
 
+# The engine's heap counts after the open in the C library's own form (`c-library-form`, the one
+# feature `wz-capi-pico`'s `os-host` and `os-zephyr` name for their sessions, so the form tested
+# is the shipped one), with the release profile's listening (`udp-listen`,
+# `listen-in-background`) and the program's transport (`app-transport`): a port listened on
+# again, over the host's stack or the program's, a face accepted and a link dialled again after
+# the open each take nothing of the heap (`tests::*_heap`). Layer C1nh's concern, read here on
+# the engine's own sessions.
+"wz-capi-coop:_heap:::977d9828" = "wz-capi-coop|hook|_heap::|"
+"wz-capi-coop:_heap:::977d9828 app-transport" = ""
+"wz-capi-coop:_heap:::977d9828 c-library-form" = ""
+"wz-capi-coop:_heap:::977d9828 listen-in-background" = ""
+"wz-capi-coop:_heap:::977d9828 udp-listen" = ""
+
 # The open plan with the runtime admin space carried (`admin-space`): the statement reaches the
 # open, and the space's key, graphs and session rows (`admin_space::tests`).
 "wz-capi-coop:admin_space:8f0f002b" = "wz-capi-coop|hook|admin_space|"
