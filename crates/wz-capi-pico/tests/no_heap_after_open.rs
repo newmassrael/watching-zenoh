@@ -113,6 +113,11 @@ static ALLOCATOR: Sited = Sited;
 
 /// The variable that asks where each counted allocation is made, as well as how many there are.
 const SITES_VARIABLE: &str = "WZ_NO_HEAP_SITES";
+
+/// The variable that names the one stage to run, by its name as the step lines print it, so a run
+/// that stops in one stage is run again alone; with it set the reading is not printed, as the other
+/// stages' families are not counted.
+const STAGE_VARIABLE: &str = "WZ_NO_HEAP_STAGE";
 /// The prefix of a line that says where a round's allocations are made; the gate reads none.
 const SITE_PREFIX: &str = "no-heap-site:";
 /// No round's counted rounds are running.
@@ -5539,10 +5544,17 @@ fn allocations_after_open_are_counted_per_operation_family() {
     SITES_ON.store(std::env::var_os(SITES_VARIABLE).is_some(), Ordering::SeqCst);
     count_panics();
     mark_calling_thread();
+    let only = std::env::var(STAGE_VARIABLE).ok();
     let (seen, balanced, dropped) = unsafe {
         let mut seen: Vec<(Round, Vec<Seen>, u64)> = Vec::new();
         let (mut balanced, mut dropped) = (true, true);
         for stage in Stage::ALL {
+            if only
+                .as_deref()
+                .is_some_and(|name| name != format!("{stage:?}"))
+            {
+                continue;
+            }
             let rounds: Vec<Round> = Round::ALL
                 .into_iter()
                 .filter(|round| round.built() && round.stage() == stage)
@@ -5574,6 +5586,10 @@ fn allocations_after_open_are_counted_per_operation_family() {
     assert!(balanced, "every closure the library was handed is dropped");
     assert!(dropped, "both transports are let go");
     assert_eq!(PANICS.load(Ordering::SeqCst), 0, "a thread panicked");
+
+    if only.is_some() {
+        return;
+    }
 
     // With the sites recorded, a window's count holds the records' own allocations too, so the
     // reading is not printed: what is printed is each round's allocations a round, at each site.
