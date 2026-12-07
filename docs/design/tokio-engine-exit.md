@@ -377,9 +377,9 @@ What the cooperative sessions run refuses, by key path before anything opens (`B
 
 | Refused at | Why | The row goes when |
 |---|---|---|
-| `sessions[i].driver[j].role`: `group_member`, `group_view` | the role reaches past the session port into the tokio session's own surface (a group) | the role is written over the port, its entity carried by the zenoh crate's cooperative arm (section 3.8, row 22) |
-| `sessions[i].transport` (a group), `sessions[i].access` | a multicast session and the policy it is held to | the cooperative arm joins a group (section 3.8, row 22) |
-| a scheme other than `tcp`, and `udp` without the zenoh crate's `transport_udp` | the cooperative engine's host links (`wz-zenoh`, `api::session::coop_engine`, `mod host`) | the host links carry the scheme (section 3.8, row 21) |
+| `sessions[i].driver[j].role`: `group_member`, `group_view` | the role reaches past the session port into the tokio session's own surface (a group) | the role is written over the port, its entity carried by the zenoh crate's cooperative arm (section 3.8, row 24) |
+| `sessions[i].transport` (a group), `sessions[i].access` | a multicast session and the policy it is held to | the cooperative arm joins a group (section 3.8, row 24) |
+| a scheme other than `tcp`, and `udp` without the zenoh crate's `transport_udp` | the cooperative engine's host links (`wz-zenoh`, `api::session::coop_engine`, `mod host`) | the host links carry the scheme (section 3.8, row 23) |
 
 ### 3.1 The basis of the size ranges
 
@@ -1060,9 +1060,9 @@ lands alone.
 | 13 | the tests: `session.rs`'s tests module, four of `config.rs`, the scouting tests | built with `engine-tokio` alone | this lane | done: the legs `zenoh:api::session::tests:::393d45d5` (173 tests), `zenoh:api::config::tests:::393d45d5` (12) and `zenoh:api::scouting::tests:::393d45d5` (7) run them on the cooperative engine, built with no default features and with the group's `udp/` links, the key ids, `unstable` and `internal` |
 | 14 | `mode` = `"router"` | refused | R9 of `docs/design/t5-router-on-coop.md` | done: `engine-coop` turns on the engine's router (`wz-capi-coop/router`), a router opens as a node whose session is the router's local face, its open held for `scouting/delay`, and a peer or a client that keeps its south apart and fits a node opens as one; what a node's router does not carry (a multicast group) is refused by name, a router opens under every `key-wire-form` with the member's key ids or without them, and the role itself is refused only by a build that carries no node (`refuse_unrouted_router`); `a_router_routes_a_put_and_a_get_between_two_clients`, `a_routers_own_entities_meet_its_clients`, `a_router_routes_a_key_named_by_its_id_between_two_clients`. Z8's reading on this engine is R9's arm, not part of this table's close |
 | 21 | the NICs a link's local address sits on (`LinkSubject::interfaces`), which a rule narrowed by `interfaces` and a link's facts read | `None` on every link, and no group subject: a rule narrowed to one NIC applies on all of them | this lane | designed: `docs/design/coop-link-interfaces.md` (the socket answers its NICs, the link keeps its subject from its making, the addressless families state upstream's answers) |
-| 20 | zenoh-ext's advanced publisher and subscriber (the `zenoh-ext` crate) | `crates/wz-zenoh-ext` carries both over this arm, re-exported as `wz::zenoh_family::zenoh_ext` (`zenoh-ext-advanced`), and the demo's `advanced_publish` and `advanced_subscribe` play on it | af33 | done but for the items section 5 of `docs/design/zenoh-ext-on-the-session-engine.md` leaves out |
-| 21 | the `ws`, `serial` and `unixpipe` links | the host links carry `tcp` and, with `transport_udp`, `udp` (`api::session::coop_engine`, `mod host`) | af70 | the seam row 2 opens for TLS and QUIC |
-| 22 | a multicast group session, and zenoh-ext's group | refused at the open | a6f3 | |
+| 22 | zenoh-ext's advanced publisher and subscriber (the `zenoh-ext` crate) | `crates/wz-zenoh-ext` carries both over this arm, re-exported as `wz::zenoh_family::zenoh_ext` (`zenoh-ext-advanced`), and the demo's `advanced_publish` and `advanced_subscribe` play on it | af33 | done but for the items section 5 of `docs/design/zenoh-ext-on-the-session-engine.md` leaves out |
+| 23 | the `ws`, `serial` and `unixpipe` links | the host links carry `tcp` and, with `transport_udp`, `udp` (`api::session::coop_engine`, `mod host`) | af70 | the seam row 2 opens for TLS and QUIC |
+| 24 | a multicast group session, and zenoh-ext's group | refused at the open | a6f3 | |
 
 Debts the rows above found and left unassigned:
 
