@@ -1708,3 +1708,55 @@ fn the_helpers_read_the_build_documents_unit() {
     assert_eq!(vle_len(127), 1);
     assert_eq!(vle_len(128), 2);
 }
+
+/// A profile that places its header after an offset reports the bytes before the header as a row
+/// of their own, ahead of the header's rows and covered by the CRC where the profile's cover names
+/// them, and each field where it lies. Turned red by rows that read the header from the frame's
+/// start, or by no row for the bytes before it.
+#[test]
+fn a_header_after_an_offset_reports_the_bytes_before_it_as_their_own_row() {
+    let text = PROFILE.replacen(
+        r#""cover": ["length", "ident", "@payload", "counter"]}"#,
+        r#""cover": ["@lead", "length", "ident", "@payload", "counter"]}, "frame": {"header_offset": 3}"#,
+        1,
+    );
+    assert_ne!(text, PROFILE);
+    let placed = Profile::parse(&text).expect("the profile reads");
+    let frame = e2e_frame::build(
+        &placed,
+        &Values::new()
+            .whole("counter", 7)
+            .parts("ident", &[("domain", 2), ("msg", 700)]),
+        b"leadbody",
+    )
+    .expect("the frame builds")
+    .bytes;
+    let body = frame_of_a_put(KEY, &frame);
+    let at = payload_at(KEY);
+    let rows = layout_under(&body, Framing::Datagram, None, Some(&placed)).expect("a frame");
+    let names: Vec<&str> = rows
+        .iter()
+        .map(|r| r.name.as_str())
+        .filter(|n| n.starts_with("carried[0].e2e."))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "carried[0].e2e.@lead",
+            "carried[0].e2e.crc",
+            "carried[0].e2e.length",
+            "carried[0].e2e.counter",
+            "carried[0].e2e.ident",
+            "carried[0].e2e.@payload",
+        ]
+    );
+    let lead = row_named(&rows, "carried[0].e2e.@lead");
+    assert_eq!((lead.offset, lead.width), (at, 3));
+    assert_eq!(lead.covered_by.as_deref(), Some("carried[0].e2e.crc"));
+    // The header is 12 bytes: the CRC's 4 and the length's 2 come before the counter.
+    let counter = row_named(&rows, "carried[0].e2e.counter");
+    assert_eq!((counter.offset, counter.value), (at + 3 + 6, Some(7)));
+    let payload = row_named(&rows, "carried[0].e2e.@payload");
+    assert_eq!((payload.offset, payload.width), (at + 15, 5));
+    assert_eq!(&body[payload.offset..payload.offset + 5], b"dbody");
+}

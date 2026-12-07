@@ -128,9 +128,17 @@
 //!   behaviour with no `judge` object: CRC only, apart, moves. The first intact
 //!   frame of a stream is the baseline unless `counter.baseline` gives one.
 //! * `frame` (optional) bounds a frame's whole size: `min_bytes` and
-//!   `max_bytes`, each optional, at least the header and the first at most the
-//!   second. A sender refuses to build a frame outside them, and a receiver
-//!   judges one an integrity failure.
+//!   `max_bytes`, each optional, at least the header's end and the first at
+//!   most the second. A sender refuses to build a frame outside them, and a
+//!   receiver judges one an integrity failure.
+//! * `frame.header_offset` (optional, default 0) places the header that many
+//!   bytes into the frame, after the first bytes of the body: a frame is then
+//!   those bytes, the header, and the rest of the body. Every field's
+//!   `offset` counts from the start of the frame. `crc.cover` names the bytes
+//!   before the header `"@lead"` and the bytes after it `"@payload"`; a
+//!   profile whose header starts the frame has no lead to cover. A sender
+//!   refuses a body shorter than the offset, and a receiver judges a frame
+//!   that ends before the header does as too short.
 //! * `cell` (optional) names the parts of one split field that carry the
 //!   frame's kind, its result and its sender identity, at least one of them. A
 //!   receiver reads the sender for demultiplexing and reports the other two.
@@ -190,8 +198,11 @@ pub const MAX_FIELDS: usize = 32;
 pub const MAX_PARTS: usize = 64;
 /// Longest profile, field and part name, in bytes.
 pub const MAX_NAME_BYTES: usize = 64;
-/// The `cover` entry that stands for the body.
+/// The `cover` entry that stands for the body after the header.
 pub const PAYLOAD: &str = "@payload";
+/// The `cover` entry that stands for the body before the header, which a
+/// profile with a `frame.header_offset` has.
+pub const LEAD: &str = "@lead";
 /// The source a derived value is taken from. The node's address is the only one
 /// today; the profile names it, so that a later source is a new word and not a
 /// new reading of an old one.
@@ -285,8 +296,10 @@ impl Field {
 pub enum Cover {
     /// The wire bytes of the field at this index of [`Profile::fields`].
     Field(usize),
-    /// The body.
+    /// The body after the header.
     Payload,
+    /// The body before the header ([`Profile::header_offset`]).
+    Lead,
 }
 
 /// The CRC of a profile.
@@ -431,10 +444,13 @@ impl Default for SlotSpec {
     }
 }
 
-/// The bounds a profile puts on a frame's whole size. [`Default`] bounds
+/// Where a profile places the header in a frame and the bounds it puts on a
+/// frame's whole size. [`Default`] starts the frame with the header and bounds
 /// nothing but what the header and the length field already do.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FrameSpec {
+    /// How many bytes of the body come before the header.
+    pub header_offset: usize,
     /// The fewest bytes a frame has; `None` when the header is the only floor.
     pub min_bytes: Option<usize>,
     /// The most bytes a frame has; `None` when only the length field bounds it.
@@ -486,10 +502,17 @@ impl Profile {
         )?;
 
         let name = read_name(&doc.key("name"), doc.required(entries, "name")?)?;
-        let fields = read_fields(doc.required(entries, "fields")?)?;
+        let mut fields = read_fields(doc.required(entries, "fields")?)?;
         let header_bytes = fields.iter().map(|f| f.bytes).sum();
+        let frame = match optional(entries, "frame") {
+            Some(value) => read_frame(value, header_bytes)?,
+            None => FrameSpec::default(),
+        };
+        for field in &mut fields {
+            field.offset += frame.header_offset;
+        }
 
-        let crc = read_crc(doc.required(entries, "crc")?, &fields)?;
+        let crc = read_crc(doc.required(entries, "crc")?, &fields, frame.header_offset)?;
         let length = read_length(doc.required(entries, "length")?, &fields)?;
         let counter = read_counter(doc.required(entries, "counter")?, &fields)?;
         let slot = match optional(entries, "slot") {
@@ -519,10 +542,6 @@ impl Profile {
         let cell = match optional(entries, "cell") {
             Some(value) => Some(read_cell(value, &fields)?),
             None => None,
-        };
-        let frame = match optional(entries, "frame") {
-            Some(value) => read_frame(value, header_bytes)?,
-            None => FrameSpec::default(),
         };
 
         Ok(Self {
@@ -556,10 +575,47 @@ impl Profile {
         self.fields.iter().position(|f| f.name == name)
     }
 
-    /// The header's size; the body starts at this offset.
+    /// The header's size.
     #[inline]
     pub fn header_bytes(&self) -> usize {
         self.header_bytes
+    }
+
+    /// Where the header starts in a frame: how many bytes of the body come
+    /// before it. 0 unless the profile states `frame.header_offset`.
+    #[inline]
+    pub fn header_offset(&self) -> usize {
+        self.frame.header_offset
+    }
+
+    /// Where the body after the header starts in a frame: the header's end.
+    #[inline]
+    pub fn body_offset(&self) -> usize {
+        self.frame.header_offset + self.header_bytes
+    }
+
+    /// Where the body's byte `at` sits in a frame: before the header when it is
+    /// one of the bytes the header follows, after it otherwise.
+    #[inline]
+    pub fn frame_offset_of(&self, at: usize) -> usize {
+        if at < self.frame.header_offset {
+            at
+        } else {
+            at + self.header_bytes
+        }
+    }
+
+    /// The bytes of a frame the body's bytes `start..end` span: from where its
+    /// first byte sits to one past where its last one does, so a span that
+    /// runs across the header's place takes the header in. An empty span sits
+    /// where its start does.
+    #[inline]
+    pub fn frame_span_of(&self, start: usize, end: usize) -> (usize, usize) {
+        let first = self.frame_offset_of(start);
+        if end <= start {
+            return (first, first);
+        }
+        (first, self.frame_offset_of(end - 1) + 1)
     }
 
     /// The CRC rules.
@@ -636,7 +692,8 @@ impl Profile {
         }
     }
 
-    /// The value the length field carries for a body of `payload_bytes`.
+    /// The value the length field carries for a body of `payload_bytes`, the
+    /// bytes before the header included.
     ///
     /// It may be larger than the length field can hold; the builder checks
     /// that and refuses with the numbers.
@@ -920,6 +977,11 @@ pub(crate) trait CrcFields {
     fn may_hold_crc(&self, index: usize, path: &Pointer<'_>) -> Result<(), DocError>;
     /// The `cover` entry that stands for the bytes after the header.
     fn body(&self) -> &'static str;
+    /// The `cover` entry that stands for the bytes before the header, for a
+    /// kind whose header may follow some of them.
+    fn lead(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 impl CrcFields for &[Field] {
@@ -938,14 +1000,29 @@ impl CrcFields for &[Field] {
     fn body(&self) -> &'static str {
         PAYLOAD
     }
+
+    fn lead(&self) -> Option<&'static str> {
+        Some(LEAD)
+    }
+}
+
+/// One entry of a CRC object's `cover`, as the shared reader reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Covered {
+    /// The field at this index.
+    Field(usize),
+    /// The bytes after the header.
+    Body,
+    /// The bytes before the header ([`CrcFields::lead`]).
+    Lead,
 }
 
 /// A CRC object once read: the field the CRC is written to, the engine, and
-/// what is fed in that order, `None` standing for the bytes after the header.
+/// what is fed in that order.
 pub(crate) struct CrcObject {
     pub(crate) field: usize,
     pub(crate) engine: Crc,
-    pub(crate) cover: Vec<Option<usize>>,
+    pub(crate) cover: Vec<Covered>,
 }
 
 /// The index of the field `name` names, refused at `path` when no field has
@@ -997,17 +1074,19 @@ pub(crate) fn read_crc_object(
     if items.is_empty() {
         return Err(cover_at.refuse("the cover list is empty: the CRC would take no input"));
     }
-    let body = fields.body();
-    let mut cover: Vec<Option<usize>> = Vec::with_capacity(items.len());
+    let (body, lead) = (fields.body(), fields.lead());
+    let mut cover: Vec<Covered> = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
         let here = cover_at.index(i);
         let name = here.read_string(item)?;
         let entry = if name == body {
-            None
+            Covered::Body
+        } else if lead == Some(name) {
+            Covered::Lead
         } else {
-            Some(field_called(fields, name, &here)?)
+            Covered::Field(field_called(fields, name, &here)?)
         };
-        if entry == Some(field) {
+        if entry == Covered::Field(field) {
             return Err(here.refuse(format!(
                 "the crc field `{name}` is never covered: it holds the result"
             )));
@@ -1024,16 +1103,34 @@ pub(crate) fn read_crc_object(
     })
 }
 
-fn read_crc(value: &Json5Value, fields: &[Field]) -> Result<CrcSpec, DocError> {
-    let crc = read_crc_object(value, &Pointer::text("/crc"), &fields)?;
+/// The `crc` object of a profile whose header starts `header_offset` bytes
+/// into the frame: a cover of the bytes before the header is refused when
+/// there are none.
+fn read_crc(
+    value: &Json5Value,
+    fields: &[Field],
+    header_offset: usize,
+) -> Result<CrcSpec, DocError> {
+    let path = Pointer::text("/crc");
+    let crc = read_crc_object(value, &path, &fields)?;
+    let mut cover = Vec::with_capacity(crc.cover.len());
+    for (i, entry) in crc.cover.into_iter().enumerate() {
+        cover.push(match entry {
+            Covered::Field(index) => Cover::Field(index),
+            Covered::Body => Cover::Payload,
+            Covered::Lead if header_offset == 0 => {
+                return Err(path.key("cover").index(i).refuse(format!(
+                    "`{LEAD}` is the body before the header, and this profile's header \
+                     starts the frame: frame.header_offset is 0"
+                )))
+            }
+            Covered::Lead => Cover::Lead,
+        });
+    }
     Ok(CrcSpec {
         field: crc.field,
         engine: crc.engine,
-        cover: crc
-            .cover
-            .into_iter()
-            .map(|c| c.map_or(Cover::Payload, Cover::Field))
-            .collect(),
+        cover,
     })
 }
 
@@ -1341,12 +1438,28 @@ fn read_expect(
     Ok(expect)
 }
 
-/// The `frame` object: the bounds on a frame's whole size, each at least the
-/// header, the least at most the most.
+/// The `frame` object: where the header starts, and the bounds on a frame's
+/// whole size, each at least the header's end, the least at most the most.
 fn read_frame(value: &Json5Value, header_bytes: usize) -> Result<FrameSpec, DocError> {
     let path = Pointer::text("/frame");
     let entries = path.object(value)?;
-    path.check_keys(entries, &["min_bytes", "max_bytes"])?;
+    path.check_keys(entries, &["header_offset", "min_bytes", "max_bytes"])?;
+    let header_offset = match optional(entries, "header_offset") {
+        None => 0,
+        Some(v) => {
+            let here = path.key("header_offset");
+            let at = here.read_uint(v)?;
+            // The header's end is an index into a frame.
+            match usize::try_from(at)
+                .ok()
+                .filter(|at| at.checked_add(header_bytes).is_some())
+            {
+                Some(at) => at,
+                None => return Err(here.refuse(format!("the header offset {at} is too large"))),
+            }
+        }
+    };
+    let header_end = header_offset + header_bytes;
     let bound = |key: &str| -> Result<Option<usize>, DocError> {
         let Some(v) = optional(entries, key) else {
             return Ok(None);
@@ -1354,13 +1467,18 @@ fn read_frame(value: &Json5Value, header_bytes: usize) -> Result<FrameSpec, DocE
         let here = path.key(key);
         let bytes = here.read_uint(v)?;
         match usize::try_from(bytes) {
-            Ok(bytes) if bytes >= header_bytes => Ok(Some(bytes)),
-            _ => Err(here.refuse(format!(
+            Ok(bytes) if bytes >= header_end => Ok(Some(bytes)),
+            _ if header_offset == 0 => Err(here.refuse(format!(
                 "{key} is at least the header's {header_bytes} bytes, this one is {bytes}"
+            ))),
+            _ => Err(here.refuse(format!(
+                "{key} is at least the {header_end} bytes up to the header's end, this one \
+                 is {bytes}"
             ))),
         }
     };
     let spec = FrameSpec {
+        header_offset,
         min_bytes: bound("min_bytes")?,
         max_bytes: bound("max_bytes")?,
     };

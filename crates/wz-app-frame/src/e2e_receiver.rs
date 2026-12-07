@@ -15,8 +15,8 @@
 //!
 //! # One frame, in order
 //!
-//! 1. The frame is opened under the profile. A frame shorter than the header
-//!    fails integrity as [`FAILED_SHORT`], with an empty payload.
+//! 1. The frame is opened under the profile. A frame that ends before its
+//!    header does fails integrity as [`FAILED_SHORT`], with an empty payload.
 //! 2. **Integrity.** The CRC, then the rules of the profile's `judge` object:
 //!    the identifier field must equal the expected one in the bits it owns
 //!    ([`FAILED_IDENT`]), each field or part `judge.expect` lists must equal
@@ -65,7 +65,7 @@ pub const FAILED_CRC: u8 = 1;
 pub const FAILED_IDENT: u8 = 2;
 /// The length field does not agree with the frame.
 pub const FAILED_LENGTH: u8 = 4;
-/// The frame is shorter than the header.
+/// The frame ends before its header does.
 pub const FAILED_SHORT: u8 = 8;
 /// A field or part the profile's `judge.expect` lists is not the expected one.
 pub const FAILED_FIELD: u8 = 16;
@@ -134,9 +134,11 @@ pub struct Verdict {
     /// The silence before the frame, when the stream has an instant to measure
     /// it from.
     pub silence_ms: Option<u64>,
-    /// Where the payload starts in the frame.
+    /// Where the payload after the header starts in the frame. The bytes before
+    /// the header, when the profile places it after an offset, are payload too
+    /// and lie at the frame's start ([`crate::e2e_frame::body`] joins the two).
     pub payload_offset: usize,
-    /// How long it is.
+    /// How long the payload after the header is.
     pub payload_bytes: usize,
 }
 
@@ -598,11 +600,11 @@ impl Receiver {
         Ok(verdict)
     }
 
-    /// The verdict on a frame shorter than the header. Under indexed keying it
+    /// The verdict on a frame that ends before its header does. Under indexed keying it
     /// is judged in its stream as a frame that is not intact, which moves
     /// nothing; under sender keying it names no sender and so no stream.
     fn short(&mut self, stream: usize, len: usize, now_ms: u64) -> Result<Verdict, ReceiveError> {
-        // Every bound is at least the header, so a frame short of it is below any floor.
+        // Every bound is at least the header's end, so a frame short of it is below any floor.
         let size = if self.profile.frame().admits(len) {
             0
         } else {

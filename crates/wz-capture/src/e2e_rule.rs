@@ -167,11 +167,13 @@ impl E2eFormat {
 }
 
 /// Move a decoder's offset from body coordinates to payload coordinates.
-fn rebase_error(error: PayloadFormatError, header: usize) -> PayloadFormatError {
+fn rebase_error(error: PayloadFormatError, profile: &Profile) -> PayloadFormatError {
     match error {
-        PayloadFormatError::Truncated(at) => PayloadFormatError::Truncated(at + header),
+        PayloadFormatError::Truncated(at) => {
+            PayloadFormatError::Truncated(profile.frame_offset_of(at))
+        }
         PayloadFormatError::Malformed { at, why } => PayloadFormatError::Malformed {
-            at: at + header,
+            at: profile.frame_offset_of(at),
             why,
         },
         PayloadFormatError::NotThisFormat => PayloadFormatError::NotThisFormat,
@@ -190,13 +192,15 @@ impl PayloadFormat for E2eFormat {
         })
     }
 
-    /// Walk the BODY: what follows the header, read as protobuf.
+    /// Walk the BODY: what is not the header, read as protobuf. A profile that
+    /// places the header after an offset splits the body around it, and the
+    /// two pieces are read as the one message they are.
     ///
     /// The header is not walked here and its verdict does not gate the body: a
     /// frame whose CRC failed still has a body, and the reader looking at a
     /// failed CRC is exactly the one who wants to see what the bytes say. The
-    /// CRC verdict is beside it under `e2e`. A payload shorter than the header
-    /// has no body, and says so as a truncation at its end.
+    /// CRC verdict is beside it under `e2e`. A payload that ends before its
+    /// header does has no body, and says so as a truncation at its end.
     fn decode(&self, payload: &[u8]) -> Result<Vec<PayloadField>, PayloadFormatError> {
         self.decode_declared(payload, &MessagePaths::none())
     }
@@ -208,18 +212,17 @@ impl PayloadFormat for E2eFormat {
         payload: &[u8],
         messages: &MessagePaths<'_>,
     ) -> Result<Vec<PayloadField>, PayloadFormatError> {
-        let header = self.profile.header_bytes();
-        let Some(body) = payload.get(header..) else {
+        let profile = &*self.profile;
+        let Some(body) = crate::e2e_frame::body(profile, payload) else {
             return Err(PayloadFormatError::Truncated(payload.len()));
         };
         let read = match &self.linked {
-            Some(linked) => linked.read(body),
-            None => Protobuf.decode_declared(body, messages),
+            Some(linked) => linked.read(&body),
+            None => Protobuf.decode_declared(&body, messages),
         };
-        let mut fields = read.map_err(|error| rebase_error(error, header))?;
+        let mut fields = read.map_err(|error| rebase_error(error, profile))?;
         for field in &mut fields {
-            field.start += header;
-            field.end += header;
+            (field.start, field.end) = profile.frame_span_of(field.start, field.end);
         }
         Ok(fields)
     }

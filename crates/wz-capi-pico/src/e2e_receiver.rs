@@ -193,8 +193,9 @@ pub struct zext_e2e_verdict_t {
     pub silence_ms: u64,
     /// The stream, or the sender slot, the frame was judged in.
     pub stream: usize,
-    /// Where the payload starts in the frame, and how long it is: the payload is reported whatever
-    /// the status.
+    /// Where the payload after the header starts in the frame, and how long it is: the payload is
+    /// reported whatever the status. A profile that places the header after an offset puts the
+    /// payload's first bytes before the header, at the frame's start.
     pub payload_offset: usize,
     pub payload_len: usize,
     /// Zero: the size a whole number of 8 bytes on a 32-bit target, where it has 4 bytes; none

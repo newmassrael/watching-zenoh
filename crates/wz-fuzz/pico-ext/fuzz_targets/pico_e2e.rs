@@ -488,8 +488,12 @@ fn protect_and_judge(
     } else {
         &frame[verdict.payload_offset..verdict.payload_offset + verdict.payload_len]
     };
+    // A profile that places the header after an offset leaves the payload's first bytes before it,
+    // at the frame's start, and the verdict reports the rest.
+    let lead = payload.len() - reported.len().min(payload.len());
     assert_eq!(
-        reported, payload,
+        (&frame[..lead], reported),
+        (&payload[..lead], &payload[lead..]),
         "the judge reports another payload than the sender protected"
     );
 }

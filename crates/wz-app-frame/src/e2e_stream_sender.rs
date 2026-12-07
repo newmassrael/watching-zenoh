@@ -61,7 +61,7 @@ use alloc::vec::Vec;
 
 use crate::e2e_crc::Digest;
 use crate::e2e_frame::{
-    build_template, crc_over, feed, frame_size, read_be, write_be, BuildError, Values,
+    build_template, crc_over, feed, frame_size, lead_fits, read_be, write_be, BuildError, Values,
 };
 use crate::e2e_profile::{Cover, Profile};
 
@@ -251,7 +251,8 @@ const CELL_PARTS: [&str; 3] = ["kind", "result", "sender"];
 /// A frame the sender built.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Protected {
-    /// The frame: header, then the payload.
+    /// The frame: the payload with the header placed where the profile places
+    /// it, in front unless the profile states a `frame.header_offset`.
     pub bytes: Vec<u8>,
     /// The counter it carries.
     pub counter: u64,
@@ -265,9 +266,10 @@ pub struct StreamSender {
     /// Shared, not copied: a profile does not change once read, and a catalog
     /// hands one to every sender and receiver of its message.
     profile: Arc<Profile>,
-    /// The header every frame starts from, made when the sender is: each field written from the
-    /// values, the counter, the length and the CRC written again for each frame, and the message
-    /// cell for a frame that states its own.
+    /// The header every frame is stamped from, made when the sender is, up to the header's end:
+    /// each field written from the values, the counter, the length and the CRC written again for
+    /// each frame, and the message cell for a frame that states its own. The bytes before the
+    /// header, when the profile places some there, are each frame's payload's.
     header: Vec<u8>,
     counter_field: usize,
     max: u64,
@@ -459,14 +461,14 @@ impl StreamSender {
         let Some(out) = out.get_mut(..len) else {
             return Err(SendError::Capacity { need: len, have });
         };
+        lead_fits(&self.profile, payload.len()).map_err(SendError::Build)?;
         frame_size(&self.profile, len).map_err(SendError::Build)?;
-        let header = self.header.len();
         // A kept frame serves only a frame of the same payload and the same cell: the cell may be
         // covered before the counter, where the kept register holds it.
         let hit = self.streams[stream]
             .cached
             .as_ref()
-            .filter(|c| c.frame[header..] == *payload && self.carries(&c.frame, cell));
+            .filter(|c| self.holds(&c.frame, payload) && self.carries(&c.frame, cell));
         let from_cache = match hit {
             Some(cached) => {
                 out.copy_from_slice(&cached.frame);
@@ -510,9 +512,10 @@ impl StreamSender {
                 max: length_field.max_value(),
             }));
         }
-        let header = self.header.len();
-        out[..header].copy_from_slice(&self.header);
-        out[header..].copy_from_slice(payload);
+        let (lead, body) = (self.profile.header_offset(), self.header.len());
+        out[..lead].copy_from_slice(&payload[..lead]);
+        out[lead..body].copy_from_slice(&self.header[lead..]);
+        out[body..].copy_from_slice(&payload[lead..]);
         let write = |out: &mut [u8], index: usize, raw: u64| {
             let field = &fields[index];
             write_be(&mut out[field.offset..field.offset + field.bytes], raw);
@@ -606,6 +609,15 @@ impl StreamSender {
             logical = (logical & !(max << rule.lsb)) | (value << rule.lsb);
         }
         Ok(Some((spec.field, logical ^ field.xor)))
+    }
+
+    /// Whether `frame`, a frame the stream kept, carries `payload`: the bytes before the header
+    /// and the ones after it.
+    fn holds(&self, frame: &[u8], payload: &[u8]) -> bool {
+        let (lead, body) = (self.profile.header_offset(), self.header.len());
+        frame.len() - body + lead == payload.len()
+            && frame[..lead] == payload[..lead]
+            && frame[body..] == payload[lead..]
     }
 
     /// Whether `frame`, a frame the stream kept, carries the message cell `cell` gives.

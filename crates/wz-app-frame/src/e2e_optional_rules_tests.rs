@@ -3,8 +3,8 @@
 
 //! Model tests of the rules a profile or a caller turns on, each off by default: a message cell a
 //! frame states for itself on its stream's one counter, a counter baseline a stream starts from,
-//! a cycle with no frame, header fields judged against expected values, and bounds on a frame's
-//! size, on a synthetic profile.
+//! a cycle with no frame, header fields judged against expected values, bounds on a frame's size,
+//! and a header placed after an offset into the body, on a synthetic profile.
 //!
 //! The profile's widths, orders, masks and names are made up, deliberately unlike any deployed
 //! one; its CRC is the published CRC-16 with the CCITT polynomial and an all-ones start.
@@ -12,11 +12,13 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::e2e_frame::{build, BuildError, Values};
+use crate::e2e_crc::Digest;
+use crate::e2e_frame::{body, build, open, BuildError, OpenError, Values};
 use crate::e2e_judge::{CounterWidthError, Judge};
 use crate::e2e_profile::{DocError, FrameSpec, Profile};
 use crate::e2e_receiver::{
-    Keying, NewError, ReceiveError, Receiver, Status, FAILED_FIELD, FAILED_SHORT, FAILED_SIZE,
+    Keying, NewError, ReceiveError, Receiver, Status, FAILED_CRC, FAILED_FIELD, FAILED_SHORT,
+    FAILED_SIZE,
 };
 use crate::e2e_stream_sender::{CellValues, SendError, SenderOptions, StreamSender};
 
@@ -672,6 +674,7 @@ fn a_frame_outside_the_size_bounds_is_refused_by_the_sender_and_failed_by_the_ju
     assert_eq!(
         *p.frame(),
         FrameSpec {
+            header_offset: 0,
             min_bytes: Some(16),
             max_bytes: Some(20)
         }
@@ -758,4 +761,223 @@ fn a_frame_outside_the_size_bounds_is_refused_by_the_sender_and_failed_by_the_ju
         "above max_bytes 16",
     );
     assert_refused(&bounded(r#"{"min": 16}"#), "/frame/min", "unknown key");
+}
+
+// ---------------------------------------------------------------- a header after an offset
+
+/// The feeding order of [`OPT`].
+const OPT_COVER: &str = r#""cover": ["size", "cell", "@payload", "seq", "tag"]"#;
+/// [`OPT_COVER`] with the bytes before the header fed first.
+const LEAD_COVER: &str = r#""cover": ["@lead", "size", "cell", "@payload", "seq", "tag"]"#;
+
+/// The profile with the `frame` object `frame` and the CRC fed `cover`.
+fn placed(frame: &str, cover: &str) -> String {
+    swap(&bounded(frame), OPT_COVER, cover)
+}
+
+/// The profile whose header starts four bytes into the frame, the CRC feeding those bytes first.
+fn four_in() -> Profile {
+    Profile::parse(&placed(r#"{"header_offset": 4}"#, LEAD_COVER)).expect("valid")
+}
+
+/// A header four bytes into the frame: the payload's first four bytes come before it and the rest
+/// after it, the fields lie at their offsets from the frame's start, the length counts the whole
+/// frame and the CRC feeds the bytes before the header where the cover names them. Turned red by a
+/// header written at the frame's start, bytes before the header left out of the CRC or fed in
+/// another place, or a length that does not count them.
+#[test]
+fn a_header_after_an_offset_splits_the_body_and_the_crc_covers_the_bytes_before_it() {
+    let p = four_in();
+    assert_eq!(
+        (p.header_offset(), p.header_bytes(), p.body_offset()),
+        (4, 13, 17)
+    );
+    let at = |name: &str| p.fields()[p.field_index(name).expect("a field")].offset;
+    assert_eq!(
+        [at("tag"), at("crc"), at("cell"), at("seq"), at("size")],
+        [4, 7, 9, 13, 15]
+    );
+
+    let values = cell_values(0x0_1234, 2, 1).whole("seq", 5);
+    let built = build(&p, &values, b"LEADtail!").expect("built");
+    let frame = &built.bytes;
+    assert_eq!(frame.len(), 22);
+    assert_eq!((&frame[..4], &frame[17..]), (&b"LEAD"[..], &b"tail!"[..]));
+    assert_eq!(
+        (built.payload_offset, built.payload_bytes, built.length),
+        (17, 5, 22)
+    );
+    assert_eq!(
+        frame[15..17],
+        [0u8, 22],
+        "the length counts the whole frame"
+    );
+
+    // The CRC by hand, at offsets written out here rather than read from the profile.
+    let mut digest = Digest::start(&p.crc().engine);
+    for piece in [
+        &frame[..4],
+        &frame[15..17],
+        &frame[9..13],
+        &frame[17..],
+        &frame[13..15],
+        &frame[4..7],
+    ] {
+        digest.update(piece);
+    }
+    let crc = digest.finish();
+    assert_eq!(built.crc, crc);
+    assert_eq!(u64::from(u16::from_be_bytes([frame[7], frame[8]])), crc);
+
+    // Every field but the CRC is what the profile without the offset writes for the same values
+    // and the same frame size.
+    let plain = build(&opt(), &values, b"LEADtail!").expect("built");
+    for (here, there) in built.fields.iter().zip(&plain.fields) {
+        if here.index != p.crc().field {
+            assert_eq!(here.raw, there.raw, "field {}", here.index);
+        }
+    }
+
+    let opened = open(&p, frame).expect("opened");
+    assert!(opened.crc_ok && opened.length_matches_frame);
+    assert_eq!((opened.payload_offset, opened.payload_bytes), (17, 5));
+    assert_eq!(body(&p, frame).as_deref(), Some(&b"LEADtail!"[..]));
+    assert_eq!(body(&p, &frame[..16]), None);
+    let mut damaged = frame.clone();
+    damaged[1] ^= 0x01;
+    assert!(
+        !open(&p, &damaged).expect("opened").crc_ok,
+        "the lead is covered"
+    );
+    // A cover that does not name the bytes before the header leaves them out.
+    let uncovered = Profile::parse(&placed(r#"{"header_offset": 4}"#, OPT_COVER)).expect("valid");
+    let mut damaged = build(&uncovered, &values, b"LEADtail!")
+        .expect("built")
+        .bytes;
+    damaged[1] ^= 0x01;
+    assert!(open(&uncovered, &damaged).expect("opened").crc_ok);
+    // A payload as long as the offset is a frame with nothing after the header.
+    let exact = build(&p, &values, b"LEAD").expect("built");
+    assert_eq!((exact.bytes.len(), exact.payload_bytes), (17, 0));
+
+    // Where a byte of the body lies in the frame.
+    assert_eq!((p.frame_offset_of(3), p.frame_offset_of(4)), (3, 17));
+    assert_eq!(p.frame_span_of(2, 6), (2, 19));
+    assert_eq!(p.frame_span_of(0, 4), (0, 4));
+    assert_eq!(p.frame_span_of(4, 4), (17, 17));
+    assert_eq!(opt().frame_offset_of(0), 13);
+}
+
+/// The sender places the header where the profile does, each frame the reference build, serves a
+/// kept frame only to the same bytes before the header and after it, and refuses a payload shorter
+/// than the offset, consuming nothing; the receiver judges its frames, fails one whose bytes before
+/// the header were damaged, and one that ends before its header does. Turned red by a cache that
+/// compares only the bytes after the header, a short payload built or consuming a counter value,
+/// or a receiver that opens a frame cut inside its header.
+#[test]
+fn a_sender_and_a_receiver_place_the_header_after_the_offset() {
+    let p = four_in();
+    let options = SenderOptions {
+        crc_cache: true,
+        ..SenderOptions::default()
+    };
+    let made = cell_values(0x0_1234, 2, 1);
+    let mut tx = StreamSender::new(p.clone(), made.clone(), options).expect("made");
+    assert_eq!(tx.frame_bytes(9), 22);
+    let first = tx.protect(0, b"LEADtail!").expect("sent");
+    assert_eq!(first.bytes, reference(&p, &made, 0, b"LEADtail!"));
+    let again = tx.protect(0, b"LEADtail!").expect("sent");
+    assert!(again.from_cache);
+    assert_eq!(again.bytes, reference(&p, &made, 1, b"LEADtail!"));
+    // Other bytes before the header and the same after it are not the kept frame's payload.
+    let other = tx.protect(0, b"XEADtail!").expect("sent");
+    assert!(!other.from_cache);
+    assert_eq!(other.bytes, reference(&p, &made, 2, b"XEADtail!"));
+
+    let short = BuildError::PayloadShorterThanOffset {
+        payload_bytes: 3,
+        header_offset: 4,
+    };
+    assert_eq!(
+        build(&p, &made.clone().whole("seq", 0), b"LEA").err(),
+        Some(short.clone())
+    );
+    assert_eq!(tx.protect(0, b"LEA").err(), Some(SendError::Build(short)));
+    assert_eq!(tx.next(0), Ok(Some(3)), "a refusal consumes nothing");
+
+    let mut rx = indexed(p.clone(), 1);
+    let v = rx.receive(0, &first.bytes, 0).expect("judged");
+    assert_eq!((v.status, v.failed), (Status::First, 0));
+    assert_eq!((v.payload_offset, v.payload_bytes), (17, 5));
+    let mut damaged = again.bytes.clone();
+    damaged[0] ^= 0x80;
+    let v = rx.receive(0, &damaged, 1).expect("judged");
+    assert_eq!((v.status, v.failed), (Status::Integrity, FAILED_CRC));
+    for cut in [16, 3] {
+        let v = rx.receive(0, &again.bytes[..cut], 2).expect("judged");
+        assert_eq!(v.failed, FAILED_SHORT, "cut at {cut}");
+    }
+    assert_eq!(
+        open(&p, &again.bytes[..16]).err(),
+        Some(OpenError::ShortOfHeaderEnd {
+            have: 16,
+            header_offset: 4,
+            need: 17
+        })
+    );
+    let v = rx.receive(0, &again.bytes, 3).expect("judged");
+    assert_eq!(
+        (v.status, v.step),
+        (Status::Ok, Some(1)),
+        "the failures moved nothing"
+    );
+}
+
+/// Bytes before the header covered where the header starts the frame, the word twice, a bound below
+/// the header's end and an offset no frame can be indexed by are refused at their place; a profile
+/// that states no offset starts the frame with its header.
+#[test]
+fn a_header_offset_and_its_cover_are_refused_where_they_cannot_hold() {
+    assert_refused(
+        &swap(OPT, OPT_COVER, LEAD_COVER),
+        "/crc/cover/0",
+        "starts the frame",
+    );
+    assert_refused(
+        &placed(r#"{"header_offset": 0}"#, LEAD_COVER),
+        "/crc/cover/0",
+        "frame.header_offset is 0",
+    );
+    assert_refused(
+        &placed(
+            r#"{"header_offset": 4}"#,
+            r#""cover": ["@lead", "size", "@lead"]"#,
+        ),
+        "/crc/cover/2",
+        "covered twice",
+    );
+    assert_refused(
+        &placed(r#"{"header_offset": 4, "min_bytes": 16}"#, LEAD_COVER),
+        "/frame/min_bytes",
+        "at least the 17 bytes up to the header's end",
+    );
+    assert_refused(
+        &placed(r#"{"header_offset": "0xFFFFFFFFFFFFFFFF"}"#, LEAD_COVER),
+        "/frame/header_offset",
+        "too large",
+    );
+    assert_eq!((opt().header_offset(), opt().body_offset()), (0, 13));
+    let p = Profile::parse(&placed(
+        r#"{"header_offset": 4, "min_bytes": 17}"#,
+        LEAD_COVER,
+    ))
+    .expect("valid");
+    assert_eq!(
+        *p.frame(),
+        FrameSpec {
+            header_offset: 4,
+            min_bytes: Some(17),
+            max_bytes: None
+        }
+    );
 }

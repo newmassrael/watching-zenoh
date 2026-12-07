@@ -33,10 +33,13 @@
 //! the pair and can tell "the sender counts differently" from "bytes were
 //! damaged" instead of reading both as damage.
 //!
-//! A frame shorter than the header is the only thing [`open`] refuses; every
-//! other defect is a fact in the result. The body is whatever follows the
-//! header: its extent is never taken from the length field.
+//! A frame that ends before its header does is the only thing [`open`]
+//! refuses; every other defect is a fact in the result. The body is whatever
+//! is not the header: the bytes after it, and the bytes before it when the
+//! profile places the header after an offset ([`body`] joins the two). Its
+//! extent is never taken from the length field.
 
+use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -190,6 +193,14 @@ pub enum BuildError {
         /// The largest value the field holds.
         max: u64,
     },
+    /// The body is shorter than the bytes the profile places before the
+    /// header (`frame.header_offset`).
+    PayloadShorterThanOffset {
+        /// The body's size.
+        payload_bytes: usize,
+        /// The bytes of body the header follows.
+        header_offset: usize,
+    },
     /// The frame's whole size lies outside the profile's `frame` bounds.
     FrameSize {
         /// The frame's size.
@@ -215,6 +226,14 @@ impl core::fmt::Display for BuildError {
                 f,
                 "a body of {payload_bytes} bytes makes the length {length}, which does not \
                  fit the {field_bytes}-byte length field `{field}` (largest {max})"
+            ),
+            Self::PayloadShorterThanOffset {
+                payload_bytes,
+                header_offset,
+            } => write!(
+                f,
+                "a body of {payload_bytes} bytes is shorter than the {header_offset} bytes the \
+                 profile places before the header"
             ),
             Self::FrameSize {
                 frame_bytes,
@@ -246,6 +265,16 @@ pub enum OpenError {
         /// The header's size.
         need: usize,
     },
+    /// The frame ends before the header the profile places after some bytes
+    /// of the body (`frame.header_offset`) does.
+    ShortOfHeaderEnd {
+        /// The frame's size.
+        have: usize,
+        /// The bytes of body before the header.
+        header_offset: usize,
+        /// Where the header ends.
+        need: usize,
+    },
 }
 
 impl core::fmt::Display for OpenError {
@@ -254,6 +283,15 @@ impl core::fmt::Display for OpenError {
             Self::ShortFrame { have, need } => write!(
                 f,
                 "the frame is {have} bytes and the header alone is {need}"
+            ),
+            Self::ShortOfHeaderEnd {
+                have,
+                header_offset,
+                need,
+            } => write!(
+                f,
+                "the frame is {have} bytes and its header, after {header_offset} bytes of the \
+                 body, ends at byte {need}"
             ),
         }
     }
@@ -277,7 +315,9 @@ pub struct FieldReport {
 /// A frame [`build`] made, with every step it took.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuiltFrame {
-    /// The frame: header, then body.
+    /// The frame: the bytes of the body the profile places before the header
+    /// ([`Profile::header_offset`], none by default), the header, then the
+    /// rest of the body.
     pub bytes: Vec<u8>,
     /// Every header field, in wire order.
     pub fields: Vec<FieldReport>,
@@ -285,9 +325,9 @@ pub struct BuiltFrame {
     pub crc: u64,
     /// The length that was written.
     pub length: u64,
-    /// Where the body starts.
+    /// Where the body after the header starts.
     pub payload_offset: usize,
-    /// The body's size.
+    /// The size of the body after the header.
     pub payload_bytes: usize,
 }
 
@@ -308,9 +348,10 @@ pub struct OpenedFrame {
     pub length_expected: u64,
     /// Whether they agree. Information, not a verdict.
     pub length_matches_frame: bool,
-    /// Where the body starts.
+    /// Where the body after the header starts.
     pub payload_offset: usize,
-    /// The body's size: the frame less the header.
+    /// The size of the body after the header: the frame less the header and
+    /// the bytes before it.
     pub payload_bytes: usize,
 }
 
@@ -346,8 +387,39 @@ pub(crate) fn feed(profile: &Profile, digest: &mut Digest<'_>, item: Cover, fram
             let field = &profile.fields()[index];
             digest.update(&frame[field.offset..field.offset + field.bytes]);
         }
-        Cover::Payload => digest.update(&frame[profile.header_bytes()..]),
+        Cover::Payload => digest.update(&frame[profile.body_offset()..]),
+        Cover::Lead => digest.update(&frame[..profile.header_offset()]),
     }
+}
+
+/// The body of `frame` with the header taken out: where it lies when the
+/// header starts the frame, and the bytes before the header joined to the
+/// ones after it when the profile places it after an offset. `None` for a
+/// frame that ends before its header does. [`Profile::frame_offset_of`] says
+/// where a byte of it sits in the frame.
+pub fn body<'f>(profile: &Profile, frame: &'f [u8]) -> Option<Cow<'f, [u8]>> {
+    let tail = frame.get(profile.body_offset()..)?;
+    let lead = profile.header_offset();
+    if lead == 0 {
+        return Some(Cow::Borrowed(tail));
+    }
+    let mut joined = Vec::with_capacity(lead + tail.len());
+    joined.extend_from_slice(&frame[..lead]);
+    joined.extend_from_slice(tail);
+    Some(Cow::Owned(joined))
+}
+
+/// Refused when `payload_bytes` of body cannot fill the bytes `profile` places
+/// before the header.
+pub(crate) fn lead_fits(profile: &Profile, payload_bytes: usize) -> Result<(), BuildError> {
+    let header_offset = profile.header_offset();
+    if payload_bytes >= header_offset {
+        return Ok(());
+    }
+    Err(BuildError::PayloadShorterThanOffset {
+        payload_bytes,
+        header_offset,
+    })
 }
 
 /// The CRC of `frame` as the profile feeds it: the covered pieces, in the
@@ -610,15 +682,19 @@ pub(crate) fn frame_size(profile: &Profile, frame_bytes: usize) -> Result<(), Bu
     })
 }
 
-/// Build the frame for `values` and `payload` under `profile`. A frame outside
-/// the profile's `frame` bounds is refused.
+/// Build the frame for `values` and `payload` under `profile`. The payload's
+/// first `frame.header_offset` bytes, when the profile states one, come before
+/// the header and the rest after it. A payload shorter than that offset, and a
+/// frame outside the profile's `frame` bounds, are refused.
 pub fn build(profile: &Profile, values: &Values, payload: &[u8]) -> Result<BuiltFrame, BuildError> {
     build_sized(profile, values, payload, true)
 }
 
 /// The header a sender stamps every frame from: [`build`] of no payload, which
-/// the profile's `frame` bounds do not judge, as no frame is ever that header
-/// alone unless a payload makes it one.
+/// neither the profile's `frame` bounds nor its header offset judge, as no
+/// frame is ever that header alone unless a payload makes it one. The bytes
+/// before the header, when the profile places some there, are zeros that
+/// every frame's own bytes replace.
 pub(crate) fn build_template(profile: &Profile, values: &Values) -> Result<BuiltFrame, BuildError> {
     build_sized(profile, values, &[], false)
 }
@@ -668,12 +744,15 @@ fn build_sized(
         });
     }
 
-    let header = profile.header_bytes();
+    let (lead, header) = (profile.header_offset(), profile.header_bytes());
     if bounded {
+        lead_fits(profile, payload.len())?;
         frame_size(profile, header + payload.len())?;
     }
-    let mut bytes = vec![0u8; header + payload.len()];
-    bytes[header..].copy_from_slice(payload);
+    let (before, after) = payload.split_at(payload.len().min(lead));
+    let mut bytes = vec![0u8; lead + header + after.len()];
+    bytes[..before.len()].copy_from_slice(before);
+    bytes[lead + header..].copy_from_slice(after);
 
     let mut reports: Vec<FieldReport> = Vec::with_capacity(fields.len());
     for (index, field) in fields.iter().enumerate() {
@@ -708,8 +787,8 @@ fn build_sized(
         fields: reports,
         crc,
         length,
-        payload_offset: header,
-        payload_bytes: payload.len(),
+        payload_offset: lead + header,
+        payload_bytes: after.len(),
     })
 }
 
@@ -871,9 +950,10 @@ pub struct OpenedView<'f> {
     pub length_expected: u64,
     /// Whether they agree. Information, not a verdict.
     pub length_matches_frame: bool,
-    /// Where the body starts.
+    /// Where the body after the header starts.
     pub payload_offset: usize,
-    /// The body's size: the frame less the header.
+    /// The size of the body after the header: the frame less the header and
+    /// the bytes before it.
     pub payload_bytes: usize,
 }
 
@@ -908,21 +988,28 @@ impl OpenedView<'_> {
 
 /// Read `frame` under `profile`, where it lies.
 pub fn open_view<'f>(profile: &Profile, frame: &'f [u8]) -> Result<OpenedView<'f>, OpenError> {
-    let header = profile.header_bytes();
-    if frame.len() < header {
-        return Err(OpenError::ShortFrame {
-            have: frame.len(),
-            need: header,
+    let (lead, header) = (profile.header_offset(), profile.header_bytes());
+    let need = profile.body_offset();
+    if frame.len() < need {
+        let have = frame.len();
+        return Err(if lead == 0 {
+            OpenError::ShortFrame { have, need }
+        } else {
+            OpenError::ShortOfHeaderEnd {
+                have,
+                header_offset: lead,
+                need,
+            }
         });
     }
     let crc_field = &profile.fields()[profile.crc().field];
     let crc_found = read_be(&frame[crc_field.offset..crc_field.offset + crc_field.bytes]);
     let crc_computed = crc_over(profile, frame);
-    let payload_bytes = frame.len() - header;
+    let payload_bytes = frame.len() - need;
     let length_field = &profile.fields()[profile.length().field];
     let length_found =
         read_be(&frame[length_field.offset..length_field.offset + length_field.bytes]);
-    let length_expected = profile.length_for(payload_bytes);
+    let length_expected = profile.length_for(frame.len() - header);
     Ok(OpenedView {
         frame,
         crc_found,
@@ -931,7 +1018,7 @@ pub fn open_view<'f>(profile: &Profile, frame: &'f [u8]) -> Result<OpenedView<'f
         length_found,
         length_expected,
         length_matches_frame: length_found == length_expected,
-        payload_offset: header,
+        payload_offset: need,
         payload_bytes,
     })
 }

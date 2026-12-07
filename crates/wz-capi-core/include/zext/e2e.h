@@ -86,7 +86,7 @@ typedef uint8_t zext_e2e_failed_t;
 #define ZEXT_E2E_FAILED_IDENT ((zext_e2e_failed_t)2)
 /* the length field disagrees with the frame */
 #define ZEXT_E2E_FAILED_LENGTH ((zext_e2e_failed_t)4)
-/* shorter than the header */
+/* ends before the header does */
 #define ZEXT_E2E_FAILED_SHORT ((zext_e2e_failed_t)8)
 /* a field or part the profile's judge.expect lists is not the expected one.
  * Since revision @abi-revision. */
@@ -418,7 +418,8 @@ zext_e2e_sender_get_frame_size(const zext_loaned_e2e_sender_t *this_,
  * NULL). Z_OK; ZEXT_ERR_OVERFLOW (-74) when capacity is less than the frame;
  * Z_EINVAL (-75) when the frame is refused (no such stream, the stream sent its
  * largest value and does not wrap, a payload longer than the length field
- * describes, a frame outside the profile's frame size bounds), refusal saying
+ * describes, a payload shorter than the bytes the profile places before the
+ * header, a frame outside the profile's frame size bounds), refusal saying
  * why; ZEXT_ERR_NULL for a NULL sender, out or
  * written, or a NULL payload with a length. Anything but Z_OK writes nothing
  * to out and consumes no counter value. The frame is written into out where
@@ -500,7 +501,9 @@ zext_e2e_receiver_options_default(zext_e2e_receiver_options_t *this_);
 #endif
 
 /* The verdict on one frame. The payload is frame + payload_offset, for
- * payload_len bytes, whatever the status. */
+ * payload_len bytes, whatever the status; under a profile that places the
+ * header after an offset (frame.header_offset), the payload's first bytes are
+ * the frame's first ones, before the header, and these are the rest. */
 typedef struct zext_e2e_verdict_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu

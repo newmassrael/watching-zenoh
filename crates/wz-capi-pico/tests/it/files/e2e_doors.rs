@@ -634,6 +634,61 @@ fn a_frame_outside_the_size_bounds_is_refused_and_failed_through_the_doors() {
     }
 }
 
+/// A profile that places the header after an offset holds at both doors: the frame carries the
+/// payload's first bytes before the header and the rest after it, as the reference build does, the
+/// verdict reports the rest, and a payload shorter than the offset is a code and a reason that
+/// consume nothing. Turned red by a door that writes the header at the frame's start, reports the
+/// payload at the header's end, or builds a frame of a payload too short to fill the offset.
+#[test]
+fn a_header_after_an_offset_holds_through_the_doors() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let placed = PROFILE
+            .replacen(
+                r#""cover": ["length", "ident", "cell", "@payload", "counter"]},"#,
+                r#""cover": ["@lead", "length", "ident", "cell", "@payload", "counter"]},"#,
+                1,
+            )
+            .replacen(
+                r#""judge": {"ident": "ident", "length": true},"#,
+                r#""judge": {"ident": "ident", "length": true}, "frame": {"header_offset": 2},"#,
+                1,
+            );
+        assert_eq!(placed.matches("@lead").count(), 1);
+        assert!(placed.contains("header_offset"));
+        let mut tx = sender(&placed, &values_text(ADDRESS_A), None).expect("made");
+        let mut rx =
+            receiver_of(&placed, Some(&values_text(ADDRESS_A)), &indexed(1)).expect("made");
+        // The header is 13 bytes, after the payload's first 2.
+        let (rc, frame, counter, text) = protect(&tx, 0, b"pqrst", 64);
+        assert_eq!((rc, counter), (Z_OK, 0), "{text}");
+        let profile = Profile::parse(&placed).expect("valid");
+        let values = Values::parse(&values_text(ADDRESS_A))
+            .expect("valid")
+            .whole("counter", 0);
+        assert_eq!(
+            frame,
+            build(&profile, &values, b"pqrst").expect("builds").bytes
+        );
+        assert_eq!((&frame[..2], &frame[15..]), (&b"pq"[..], &b"rst"[..]));
+        let (rc, v) = judge(&rx, 0, &frame, 0);
+        assert_eq!((rc, v.status, v.failed), (Z_OK, ZEXT_E2E_FIRST, 0));
+        assert_eq!((v.payload_offset, v.payload_len), (15, 3));
+
+        let (rc, _, _, text) = protect(&tx, 0, b"p", 64);
+        assert_eq!(rc, Z_EINVAL);
+        assert!(text.contains("before the header"), "{text}");
+        let (rc, _, counter, text) = protect(&tx, 0, b"pq", 64);
+        assert_eq!(
+            (rc, counter),
+            (Z_OK, 1),
+            "the refusal consumed nothing: {text}"
+        );
+        zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
+        zext_e2e_receiver_drop(zext_e2e_receiver_move(&mut rx));
+    }
+}
+
 #[test]
 fn a_refusal_is_a_code_and_a_reason_and_consumes_nothing() {
     let _program = crate::programs::admit();
