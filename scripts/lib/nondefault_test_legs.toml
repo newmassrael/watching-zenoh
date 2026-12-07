@@ -6263,18 +6263,6 @@
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 transport_tcp" = ""
 "zenoh:api::session::coop_engine::tests::shared_memory:::570f7537 unstable" = ""
 
-# Shared memory on the cooperative engine's session (`engine-coop`), which a build that also
-# names `engine-tokio` does not compile, so the leg builds without the default features: a
-# value and a reply in shared memory each way, a large one copied from the threshold, a link
-# whose document turns it off, and what the session copies stated by its key. The filter is the
-# module, so a test added there is run. MEASURED: 4 passed.
-"zenoh:api::session::coop_engine::tests::shared_memory:::e4075202" = "zenoh|hook|api::session::coop_engine::tests::shared_memory::|"
-"zenoh:api::session::coop_engine::tests::shared_memory:::e4075202 -default" = ""
-"zenoh:api::session::coop_engine::tests::shared_memory:::e4075202 engine-coop" = ""
-"zenoh:api::session::coop_engine::tests::shared_memory:::e4075202 shared-memory" = ""
-"zenoh:api::session::coop_engine::tests::shared_memory:::e4075202 transport_tcp" = ""
-"zenoh:api::session::coop_engine::tests::shared_memory:::e4075202 unstable" = ""
-
 # The span an open and a close are called in, carried onto the engine's threads and the
 # facade's close exactly when `tracing-instrument` is on (`span_witness::`): on the cooperative
 # engine without the feature, the control, in the build of the `a_face_` and `a_port_` legs, and
