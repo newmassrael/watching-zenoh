@@ -443,9 +443,15 @@ struct Seen {
     queryable_answers: Vec<(u64, bool)>,
     pushes: usize,
     /// The key each subscriber declaration names whole on the wire, in the order they arrived
-    /// (`tests::namespace` reads what a namespace put the keys under).
-    #[cfg(feature = "routing-namespace")]
+    /// (`tests::namespace` reads what a namespace put the keys under, `tests::aggregation` what
+    /// an aggregate declared).
+    #[cfg(any(feature = "routing-namespace", feature = "open-plan"))]
     subscriber_keys: Vec<String>,
+    /// What each Interest the router was sent asks about, in the order they arrived: the key it
+    /// names whole, or `None` for a Final; one naming its key otherwise is not recorded
+    /// (`tests::aggregation` reads it).
+    #[cfg(feature = "open-plan")]
+    interest_asks: Vec<Option<String>>,
     /// The key each query the session asked names whole on the wire, in the order they arrived.
     #[cfg(all(feature = "routing-namespace", feature = "query"))]
     request_keys: Vec<String>,
@@ -870,7 +876,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             ) => {
                                 seen.subscribers.push(subscriber.id);
                                 seen.declared_kinds.push("subscriber");
-                                #[cfg(feature = "routing-namespace")]
+                                #[cfg(any(feature = "routing-namespace", feature = "open-plan"))]
                                 if let (0, Some(whole), _) =
                                     wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
                                         &subscriber.keyexpr.body,
@@ -950,6 +956,21 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     }
                     if let Some(_interest) = record.interest() {
                         seen.interests += 1;
+                        #[cfg(feature = "open-plan")]
+                        match wz_session_core::interest_build::interest_body(
+                            &_interest.header_c_or_f,
+                        ) {
+                            None => seen.interest_asks.push(None),
+                            Some(body) => {
+                                if let Some((0, Some(whole), _)) = body.keyexpr.as_option().map(|keyexpr| {
+                                    wz_session_core::wireexpr_resolve::id_suffix_and_space_viewed(
+                                        &keyexpr.body,
+                                    )
+                                }) {
+                                    seen.interest_asks.push(Some(whole.to_owned()));
+                                }
+                            }
+                        }
                         #[cfg(all(
                             feature = "shared-key-ids",
                             feature = "listen",
@@ -2139,10 +2160,9 @@ fn a_subscriber_is_undeclared_in_one_hold_of_the_session() {
     assert_eq!(takes() - declared, 1, "one hold for the undeclaration");
 }
 
-/// Each operation lets the session go as it ends, its round sealed and its lock let go in the one
-/// drop of its hold: the same operation on another thread right after takes the session at once.
-/// Turned red by a hold whose drop seals the round and leaves the lock held, where the other
-/// thread waits past the bound.
+/// Each operation lets the session go as it ends, its lock let go in the drop of its hold: the same
+/// operation on another thread right after takes the session at once. Turned red by a hold whose
+/// drop leaves the lock held, where the other thread waits past the bound.
 #[test]
 fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
     let router = Router::start(CatchAll::None);
@@ -2537,10 +2557,9 @@ fn a_retraction_after_a_push_in_one_batch_is_applied_after_the_pushs_callback() 
 }
 
 /// The samples of one batch are handed in the read that hands the first of them, in a build of one
-/// thread as in one of threads: a round of one thread takes one record at a time, and the read
-/// steps on while the link still holds the rest of the batch it read, which the round's gate tells
-/// the read (`holds_input`). Turned red by a read that ends after the first record while the link
-/// holds the rest.
+/// thread as in one of threads: the read hands each record out as it reads it, and steps on while
+/// the link still holds the rest of the batch it read. Turned red by a read that ends after the
+/// first record while the link holds the rest.
 #[test]
 fn the_samples_of_one_batch_are_handed_in_the_read_that_hands_the_first() {
     const SAMPLES: u8 = 3;
@@ -3139,7 +3158,7 @@ fn a_listener_declared_on_a_matching_filter_is_told_as_it_is_declared() {
 /// A listener's verdict is called by the read whose bookkeeping read the peer's declaration that
 /// moved it, once that read let the session's lock go: the verdict finds the session free. The
 /// CONTROL is the verdict itself, `true`. Turned red by a verdict called under the session's lock,
-/// or left to a hand-out after the read, which no form without the round has: it is never called.
+/// or left to a hand-out after the read, which no form has: it is never called.
 #[test]
 fn a_matching_verdict_is_called_by_its_reader_with_no_lock() {
     let router = Router::start(CatchAll::None);
@@ -5521,8 +5540,14 @@ mod app_listen;
 mod arena;
 #[cfg(feature = "routing-namespace")]
 mod namespace;
+// A session's declaration aggregation on its links, in the simulated world.
+#[cfg(feature = "open-plan")]
+mod aggregation;
 // What an open over the host's links on the host's clock reserves.
 mod arena_host;
+// What a peer of zenoh's configuration document reserves and makes resident on a host.
+#[cfg(all(feature = "open-plan", feature = "listen", target_os = "linux"))]
+mod peer_open_memory;
 // What the links the engine opens on a host do with the buffers their session's arena lends them.
 mod arena_links;
 // The CPU an open's walk of its config takes, on the host's clock.
@@ -5709,7 +5734,7 @@ mod listen;
 // A session's ports end at its close, not with its engine.
 #[cfg(all(feature = "listen", feature = "std"))]
 mod close_ports;
-// The locators a listening session's ports are reached at, over the host's loopback.
+// The locators a listening session's ports are reached at.
 #[cfg(feature = "host-locators")]
 mod listen_locators;
 // What a listener's read task does on a thread of its own, timed by the wall clock: the quiet read

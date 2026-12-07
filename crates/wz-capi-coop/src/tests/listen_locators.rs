@@ -5,23 +5,27 @@
 //! the zenoh crate's `info().locators()` reads: each port as bound, a port the config named as 0
 //! being the one the host chose, as upstream's runtime lists its listeners' locators
 //! (`zenoh/src/net/runtime/mod.rs` @ `fn get_locators_noloopback(&self) -> Vec<Locator> {`).
+//!
+//! A port bound on one address is the world's (`tests::sim`); a port bound to the unspecified
+//! address stands for the host's interface addresses, which only the host has.
 
 use std::net::SocketAddr;
 
 use wz_capi_port::{SessionApi, SessionDrive};
 use wz_session_core::WhatAmI;
 
-use super::{client_config, config_zid, open_with, Engine};
-use crate::{CoopConfig, EngineHold};
+use super::sim::{each_seed, Sim, SESSION_HOST};
+use super::{client_config, config_zid, open_with};
+use crate::CoopConfig;
 
-/// A peer that listens on `endpoint` and dials nothing.
-fn listening_on(endpoint: &str) -> EngineHold<Engine> {
-    open_with(CoopConfig {
+/// A peer's config that listens on `endpoint` and dials nothing.
+fn listening_on(endpoint: String) -> CoopConfig {
+    CoopConfig {
         whatami: WhatAmI::Peer,
         zid: config_zid(0x6c),
-        listen: vec![endpoint.to_owned()],
+        listen: vec![endpoint],
         ..client_config()
-    })
+    }
 }
 
 /// The socket address a `tcp/` locator names.
@@ -32,19 +36,22 @@ fn at(locator: &str) -> SocketAddr {
         .unwrap_or_else(|| panic!("a tcp/ locator of a socket address: {locator:?}"))
 }
 
-/// A port the config named as 0 on loopback is listed as the port the host chose, the one the
-/// session listens on. Turned red by the port's empty default answered in this build, or a
+/// A port the config named as 0 on one address is listed as the port the stack chose, the one
+/// the session listens on. Turned red by the port's empty default answered in this build, or a
 /// locator read off the config rather than off the bound port (`:0`).
 #[test]
 fn a_port_named_as_zero_is_listed_as_the_one_the_host_chose() {
-    let engine = listening_on("tcp/127.0.0.1:0");
-    let listed = SessionApi::listen_locators(&*engine);
-    assert_eq!(listed, engine.listening());
-    assert_eq!(listed.len(), 1, "{listed:?}");
-    let bound = at(&listed[0]);
-    assert!(bound.ip().is_loopback(), "{listed:?}");
-    assert_ne!(bound.port(), 0, "{listed:?}");
-    SessionDrive::close(&*engine);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = sim.open_ip(listening_on(format!("tcp/{SESSION_HOST}:0")));
+        let listed = SessionApi::listen_locators(&*engine);
+        assert_eq!(listed, engine.listening());
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        let bound = at(&listed[0]);
+        assert_eq!(bound.ip(), SESSION_HOST, "{listed:?}");
+        assert_ne!(bound.port(), 0, "{listed:?}");
+        SessionDrive::close(&*engine);
+    });
 }
 
 /// A port bound to the unspecified address is listed at the host's addresses but its loopback
@@ -53,7 +60,7 @@ fn a_port_named_as_zero_is_listed_as_the_one_the_host_chose() {
 /// address listed with the port the config named.
 #[test]
 fn a_port_bound_to_every_address_is_listed_at_the_hosts_addresses_but_loopback() {
-    let engine = listening_on("tcp/0.0.0.0:0");
+    let engine = open_with(listening_on("tcp/0.0.0.0:0".to_owned()));
     let bound = engine.listening();
     assert_eq!(bound.len(), 1, "{bound:?}");
     let port = at(&bound[0]).port();
@@ -73,12 +80,15 @@ fn a_port_bound_to_every_address_is_listed_at_the_hosts_addresses_but_loopback()
 /// listing its port while open. Turned red by a list read off the config or kept past the close.
 #[test]
 fn a_closed_session_lists_none() {
-    let engine = listening_on("tcp/127.0.0.1:0");
-    assert_eq!(
-        SessionApi::listen_locators(&*engine).len(),
-        1,
-        "CONTROL: the open session lists its port"
-    );
-    SessionDrive::close(&*engine);
-    assert_eq!(SessionApi::listen_locators(&*engine), Vec::<String>::new());
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let engine = sim.open_ip(listening_on(format!("tcp/{SESSION_HOST}:0")));
+        assert_eq!(
+            SessionApi::listen_locators(&*engine).len(),
+            1,
+            "CONTROL: the open session lists its port"
+        );
+        SessionDrive::close(&*engine);
+        assert_eq!(SessionApi::listen_locators(&*engine), Vec::<String>::new());
+    });
 }

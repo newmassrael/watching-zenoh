@@ -801,15 +801,12 @@ fn the_puts_of_one_stream_batch_are_handed_where_they_lie_in_a_few_reads() {
 }
 
 /// A read whose step left a link holding input goes on with it at once, with no wait worked out
-/// for it: here a second batch lies whole in the stream link's buffer behind the first. Where the
-/// session keeps a round, the one read hands both out, the session taken once for its wait and
-/// once a batch, and moves the links once at most, after the second. Where the read steps the
-/// link itself (`direct`), the one step of the face takes both, one take a batch, so the wait, the
-/// look at the life and the pump's deadlines are paid once for the two. The listener is read on
-/// the test's thread, the client handed to the world. Turned red by a read that ends after the
-/// first batch while the link holds the second, or one that moves the links after each batch;
-/// with `direct`, by a step that takes one batch a read (`FaceRead::walk`). Run
-/// under each seed of `SEEDS`.
+/// for it: here a second batch lies whole in the stream link's buffer behind the first. The read
+/// steps the link itself (`direct`): the one step of the face takes both, one take a batch, so the
+/// wait, the look at the life and the pump's deadlines are paid once for the two. The listener is
+/// read on the test's thread, the client handed to the world. Turned red by a read that ends after
+/// the first batch while the link holds the second, or by a step that takes one batch a read
+/// (`FaceRead::walk`). Run under each seed of `SEEDS`.
 #[test]
 fn a_read_goes_on_with_the_input_its_step_left_held() {
     const PUTS: usize = 8;
@@ -1527,11 +1524,9 @@ fn a_session_announces_the_zid_its_config_states_without_its_trailing_zeros() {
 
 /// A key a peer names by its declaration and a suffix one byte past the row the listener composes
 /// keys in is refused where it lies and counted, and the session reads the count off its faces
-/// (`CoopEngine::in_place_fallbacks`). A build that hands records through its round refuses the
-/// owned projection there as well, which lies nowhere the round reads, and counts it apart
-/// (`RoundCounts::unplaced`). The CONTROL is a key named the same way that fits the row: it is
-/// composed there, heard, and counted nowhere. Turned red by a face whose counts the session does
-/// not read (`registry::in_place_fallbacks` folding no face). Run under each seed of `SEEDS`,
+/// (`CoopEngine::in_place_fallbacks`). The CONTROL is a key named the same way that fits the row:
+/// it is composed there, heard, and counted nowhere. Turned red by a face whose counts the session
+/// does not read (`registry::in_place_fallbacks` folding no face). Run under each seed of `SEEDS`,
 /// every session handed to the world.
 #[test]
 fn a_composed_key_past_the_row_is_counted_where_the_session_reads_it() {
