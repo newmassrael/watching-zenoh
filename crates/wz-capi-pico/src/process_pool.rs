@@ -590,12 +590,35 @@ const fn put(row: &mut [usize], at: usize, value: usize) {
     }
 }
 
-/// Each pool, its slots and the bytes of each: one for each kind, then the pools of payload
-/// blocks.
+/// Write `count` into the class of `row` at `at`, and `size` where one is given, reaching it by
+/// walking the row from its first class, so no write names an index. A row has no class past its
+/// end to write; a plan's row holds one per pool, which `POOLS` counts, so a kind's index is always
+/// in it.
+const fn put_class(row: &mut [ChunkClass], at: usize, count: usize, size: Option<usize>) {
+    let mut rest = row;
+    let mut left = at;
+    while let [first, more @ ..] = rest {
+        match left.checked_sub(1) {
+            None => {
+                first.count = count;
+                if let Some(size) = size {
+                    first.size = size;
+                }
+                return;
+            }
+            Some(next) => {
+                left = next;
+                rest = more;
+            }
+        }
+    }
+}
+
+/// Each pool, its slots and the bytes of each, as the class of the pools' table it is laid as: one
+/// for each kind, then the pools of payload blocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Plan {
-    slots: [usize; POOLS],
-    sizes: [usize; POOLS],
+    classes: [ChunkClass; POOLS],
 }
 
 impl Plan {
@@ -608,9 +631,9 @@ impl Plan {
     /// This plan, where it holds a slot and its pools' bytes fit the address space.
     const fn checked(self) -> Result<Self, Unplanned> {
         let mut holds = false;
-        let mut rest: &[usize] = &self.slots;
-        while let [slots, tail @ ..] = rest {
-            holds |= *slots != 0;
+        let mut rest: &[ChunkClass] = &self.classes;
+        while let [class, tail @ ..] = rest {
+            holds |= class.count != 0;
             rest = tail;
         }
         if !holds {
@@ -625,22 +648,27 @@ impl Plan {
     /// ([`Self::checked`]). Its slots' bytes are copied from [`Self::SIZES`] whole, not written one
     /// pool at a time where an open lays its plan.
     const fn laid(objects: &Counts) -> Self {
-        Self {
-            slots: Self::listed(objects).slots,
-            sizes: Self::SIZES,
+        let listed = Self::listed(objects);
+        let mut plan = Self {
+            classes: Self::SIZES,
+        };
+        let mut rows: (&mut [ChunkClass], &[ChunkClass]) = (&mut plan.classes, &listed.classes);
+        while let ([class, rest @ ..], [listed, listed_rest @ ..]) = rows {
+            class.count = listed.count;
+            rows = (rest, listed_rest);
         }
+        plan
     }
 
     /// The bytes of a slot of each pool in every plan the build lays, whatever its counts: each
     /// kind's object's, then the payload blocks', smallest first.
-    const SIZES: [usize; POOLS] = Self::listed(&Counts::NONE).sizes;
+    const SIZES: [ChunkClass; POOLS] = Self::listed(&Counts::NONE).classes;
 
     /// Each kind's pool of its count of `objects` and the payload blocks' pools: the one listing
     /// of the pools a build has, which [`Self::laid`] takes the slots of.
     const fn listed(objects: &Counts) -> Self {
         let mut plan = Self {
-            slots: [0; POOLS],
-            sizes: [0; POOLS],
+            classes: [ChunkClass { size: 0, count: 0 }; POOLS],
         }
         .with_payloads(&objects.payload_blocks);
         // An entity of the cooperative engine lies in its own session's arena, as many as the
@@ -669,8 +697,12 @@ impl Plan {
 
     /// This plan with the pool of `kind`: `count` slots, each of the bytes a slot for a `T` takes.
     const fn with<T>(mut self, kind: Kind, count: usize) -> Self {
-        put(&mut self.slots, kind as usize, count);
-        put(&mut self.sizes, kind as usize, const { slot_size::<T>() });
+        put_class(
+            &mut self.classes,
+            kind as usize,
+            count,
+            Some(const { slot_size::<T>() }),
+        );
         self
     }
 
@@ -688,8 +720,7 @@ impl Plan {
         let mut at = KINDS;
         let mut rest: &[(usize, usize)] = &pools;
         while let [(size, count), tail @ ..] = rest {
-            put(&mut self.slots, at, *count);
-            put(&mut self.sizes, at, *size);
+            put_class(&mut self.classes, at, *count, Some(*size));
             at = at.saturating_add(1);
             rest = tail;
         }
@@ -699,16 +730,16 @@ impl Plan {
     /// The bytes every pool's slots take together.
     const fn slot_bytes(&self) -> Result<usize, Unplanned> {
         let mut total: usize = 0;
-        let mut pools: (&[usize], &[usize]) = (&self.slots, &self.sizes);
-        while let ([slots, slots_rest @ ..], [size, sizes_rest @ ..]) = pools {
-            total = match slots.checked_mul(*size) {
+        let mut pools: &[ChunkClass] = &self.classes;
+        while let [class, rest @ ..] = pools {
+            total = match class.count.checked_mul(class.size) {
                 Some(bytes) => match total.checked_add(bytes) {
                     Some(total) => total,
                     None => return Err(Unplanned::TooLarge),
                 },
                 None => return Err(Unplanned::TooLarge),
             };
-            pools = (slots_rest, sizes_rest);
+            pools = rest;
         }
         Ok(total)
     }
@@ -721,13 +752,20 @@ impl Plan {
 
     /// The classes of the table the pools are laid as: a class for each pool, its slots' bytes and
     /// their count, in the order of the pools.
-    fn classes(&self) -> [ChunkClass; POOLS] {
-        let mut classes = [ChunkClass::default(); POOLS];
-        let planned = self.slots.iter().zip(&self.sizes);
-        for (class, (&count, &size)) in classes.iter_mut().zip(planned) {
-            *class = ChunkClass { size, count };
-        }
-        classes
+    fn classes(&self) -> &[ChunkClass; POOLS] {
+        &self.classes
+    }
+
+    /// Each pool's count of slots, in the order of the pools.
+    #[cfg(test)]
+    fn slots(&self) -> [usize; POOLS] {
+        self.classes.map(|class| class.count)
+    }
+
+    /// Each pool's bytes of a slot, in the order of the pools.
+    #[cfg(test)]
+    fn sizes(&self) -> [usize; POOLS] {
+        self.classes.map(|class| class.size)
     }
 }
 
@@ -853,9 +891,9 @@ impl Pools {
         // their origin says so.
         let laid = unsafe {
             if self.origin.zeroed() {
-                self.table.lay(self.base, &classes)
+                self.table.lay(self.base, classes)
             } else {
-                self.table.lay_dirty(self.base, &classes)
+                self.table.lay_dirty(self.base, classes)
             }
         };
         debug_assert!(
@@ -1234,7 +1272,7 @@ const fn open_plan(held: &Held) -> Plan {
     let mut plan = OPEN_FRAME;
     let mut rows: (&[HeldRow], &[usize]) = (&HELD_ROWS, &held.0);
     while let ([row, rows_rest @ ..], [count, counts_rest @ ..]) = rows {
-        put(&mut plan.slots, row.pool, *count);
+        put_class(&mut plan.classes, row.pool, *count, None);
         rows = (rows_rest, counts_rest);
     }
     plan
@@ -1583,7 +1621,7 @@ const _: () = assert!(
 fn kept(pool: usize) -> Option<usize> {
     Plan::SIZES
         .get(pool)
-        .is_some_and(|&bytes| bytes > 0)
+        .is_some_and(|class| class.size > 0)
         .then_some(pool)
 }
 
@@ -1658,7 +1696,7 @@ pub(crate) fn kind_report(number: usize) -> Result<ClassReport, KindNotReported>
     Ok(RESERVED.with(|reserved| match &reserved.pools {
         Some(pools) => pools.pool_report(pool),
         None => ClassReport {
-            slot_bytes: Plan::SIZES.get(pool).copied().unwrap_or(0),
+            slot_bytes: Plan::SIZES.get(pool).map_or(0, |class| class.size),
             ..Default::default()
         },
     }))
@@ -1719,8 +1757,8 @@ mod tests {
         for kind in [Kind::Config, Kind::Sample, Kind::Encoding] {
             let first = first_plan().expect("the test binary's counts make pools");
             assert_eq!(
-                first.slots[kind as usize],
-                built.slots[kind as usize].saturating_mul(programs),
+                first.slots()[kind as usize],
+                built.slots()[kind as usize].saturating_mul(programs),
                 "{kind:?}"
             );
         }
@@ -1797,10 +1835,10 @@ mod tests {
             assert_eq!(ascending(stated), sorted, "{stated:?}");
         }
         let plan = plan_of(&[]).with_payloads(&[4, 5, 6]);
-        let mut laid: alloc::vec::Vec<(usize, usize)> = plan.sizes[KINDS..]
+        let mut laid: alloc::vec::Vec<(usize, usize)> = plan.sizes()[KINDS..]
             .iter()
             .copied()
-            .zip(plan.slots[KINDS..].iter().copied())
+            .zip(plan.slots()[KINDS..].iter().copied())
             .collect();
         assert!(laid.windows(2).all(|pair| pair[0].0 <= pair[1].0));
         laid.sort_unstable();
@@ -1808,7 +1846,11 @@ mod tests {
             PAYLOAD_BLOCKS.iter().copied().zip([4, 5, 6]).collect();
         stated.sort_unstable();
         assert_eq!(laid, stated);
-        assert_eq!(plan.slots[..KINDS], [0; KINDS], "no kind's pool is touched");
+        assert_eq!(
+            plan.slots()[..KINDS],
+            [0; KINDS],
+            "no kind's pool is touched"
+        );
     }
 
     /// Memory for pools in a test, aligned as a slot.
@@ -1841,12 +1883,10 @@ mod tests {
     /// A plan of `slots` slots of `size` bytes for each kind named.
     fn plan_of(kinds: &[(Kind, usize, usize)]) -> Plan {
         let mut plan = Plan {
-            slots: [0; POOLS],
-            sizes: [0; POOLS],
+            classes: [ChunkClass::default(); POOLS],
         };
         for &(kind, slots, size) in kinds {
-            plan.slots[kind as usize] = slots;
-            plan.sizes[kind as usize] = size;
+            plan.classes[kind as usize] = ChunkClass { size, count: slots };
         }
         plan
     }
@@ -2040,11 +2080,11 @@ mod tests {
         let plan = Plan::of(&objects).expect("three samples and two configs");
         let sample_size = slot_size::<crate::pubsub::KeptSample>();
         let config_size = slot_size::<crate::config::ConfigState>();
-        assert_eq!(plan.slots[Kind::Sample as usize], 3);
-        assert_eq!(plan.sizes[Kind::Sample as usize], sample_size);
-        assert_eq!(plan.slots[Kind::Config as usize], 2);
-        assert_eq!(plan.sizes[Kind::Config as usize], config_size);
-        assert_eq!(plan.slots.iter().sum::<usize>(), 5);
+        assert_eq!(plan.slots()[Kind::Sample as usize], 3);
+        assert_eq!(plan.sizes()[Kind::Sample as usize], sample_size);
+        assert_eq!(plan.slots()[Kind::Config as usize], 2);
+        assert_eq!(plan.sizes()[Kind::Config as usize], config_size);
+        assert_eq!(plan.slots().iter().sum::<usize>(), 5);
         assert_eq!(plan.bytes(), Ok(3 * sample_size + 2 * config_size));
     }
 
@@ -2283,8 +2323,8 @@ mod tests {
         let plan = BUILT_PLAN.expect("the build's counts make pools");
         let (mut laid, mut left, mut left_exact) = (0usize, 0usize, 0usize);
         let mut row = |name: &str, kind: Kind, size: usize| {
-            let count = plan.slots[kind as usize];
-            let slot = plan.sizes[kind as usize];
+            let count = plan.slots()[kind as usize];
+            let slot = plan.sizes()[kind as usize];
             let exact = size.next_multiple_of(SLOT_ALIGN);
             let unused = slot.saturating_sub(size).saturating_mul(count);
             let unused_exact = exact.saturating_sub(size).saturating_mul(count);
@@ -2340,9 +2380,9 @@ mod tests {
             caps::CONFIG_ENTRIES,
             caps::CONFIG_TEXT_BYTES,
         );
-        let payloads: usize = plan.slots[KINDS..]
+        let payloads: usize = plan.slots()[KINDS..]
             .iter()
-            .zip(plan.sizes[KINDS..].iter())
+            .zip(plan.sizes()[KINDS..].iter())
             .map(|(slots, size)| slots * size)
             .sum();
         std::println!(
@@ -2371,7 +2411,7 @@ mod tests {
         let base = pools.base;
         assert_eq!(pools.table.bytes(), aside.table.bytes());
         assert_eq!(Ok(pools.table.bytes()), plan.bytes());
-        for (pool, &slots) in plan.slots.iter().enumerate() {
+        for (pool, &slots) in plan.slots().iter().enumerate() {
             let laid = |pools: &Pools| {
                 (
                     pools.table.size(pool),
@@ -2404,7 +2444,7 @@ mod tests {
             if stated.is_some() {
                 return;
             }
-            let size = plan.sizes[kind as usize];
+            let size = plan.sizes()[kind as usize];
             let taken: alloc::vec::Vec<Option<NonNull<u8>>> = (0..HELD_BY_A_FULL_CHANNEL)
                 .map(|_| pools.take(kind, size))
                 .collect();
@@ -2449,7 +2489,11 @@ mod tests {
         };
         for objects in [Counts::NONE, built, ones] {
             let listed = Plan::listed(&objects);
-            assert_eq!(listed.sizes, Plan::SIZES, "{objects:?}");
+            assert_eq!(
+                listed.classes.map(|class| class.size),
+                Plan::SIZES.map(|class| class.size),
+                "{objects:?}"
+            );
             assert_eq!(Plan::laid(&objects), listed, "{objects:?}");
         }
     }
@@ -2534,8 +2578,8 @@ mod tests {
             .expect("the build's counts make pools");
         let mut pools = reserve_from_heap(&plan).expect("the test's heap has the memory");
         let mut check = |kind: Kind| {
-            let count = plan.slots[kind as usize];
-            let size = plan.sizes[kind as usize];
+            let count = plan.slots()[kind as usize];
+            let size = plan.sizes()[kind as usize];
             let taken: alloc::vec::Vec<NonNull<u8>> = (0..count)
                 .map(|_| pools.take(kind, size).expect("a slot within its count"))
                 .collect();
@@ -2639,8 +2683,7 @@ mod tests {
     ) -> Pools {
         let mut plan = plan_of(kinds);
         for (at, (size, slots)) in payloads.into_iter().enumerate() {
-            plan.sizes[KINDS + at] = size;
-            plan.slots[KINDS + at] = slots;
+            plan.classes[KINDS + at] = ChunkClass { size, count: slots };
         }
         assert!(plan.bytes().expect("small") <= memory.0.len());
         let base = NonNull::new(memory.0.as_mut_ptr()).expect("an array");
@@ -2965,14 +3008,14 @@ mod tests {
             held.0[at] = 1;
             let plan = plan_of(&held);
             let changed: alloc::vec::Vec<usize> = (0..POOLS)
-                .filter(|pool| plan.slots[*pool] != none.slots[*pool])
+                .filter(|pool| plan.slots()[*pool] != none.slots()[*pool])
                 .collect();
             if row.pool >= POOLS {
                 assert!(changed.is_empty(), "{}: {changed:?}", row.id);
             } else {
                 assert_eq!(changed, [row.pool], "{}", row.id);
-                assert_eq!(plan.slots[row.pool], 1, "{}", row.id);
-                assert!(plan.sizes[row.pool] > 0, "{}", row.id);
+                assert_eq!(plan.slots()[row.pool], 1, "{}", row.id);
+                assert!(plan.sizes()[row.pool] > 0, "{}", row.id);
             }
         }
     }
