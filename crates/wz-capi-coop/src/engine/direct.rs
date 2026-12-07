@@ -10571,7 +10571,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // holds while this one writes the plan, and which this writer comes back with once
             // it waited for room (`SessionLinkActions::set_chain_sender`). The reader, which
             // does not come back, names none.
-            let sender = if self.reads_here() {
+            let reader = self.reads_here();
+            let sender = if reader {
                 0
             } else {
                 ((slot.at() as u64).saturating_add(1) << 32) | u64::from(leg.ticket)
@@ -10589,7 +10590,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // reads of peers that may be waiting for this reader's own: what the link had no room
             // for is refused as a link refuses it, the face's replay telling its declarations
             // again, and no leg is left to wait for. The session is kept.
-            let for_room = if left != 0 && self.reads_here() {
+            let for_room = if left != 0 && reader {
                 let gave_up = if refused.is_none() {
                     refused_for_room(slot.plan(), leg.entries, left)
                 } else {
