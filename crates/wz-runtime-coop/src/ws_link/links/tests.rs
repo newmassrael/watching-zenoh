@@ -100,17 +100,15 @@ struct Dial {
 
 impl StreamDial for Dial {
     type Stream = Conn;
+    type Listener = Queue;
 
     fn dial(&self, _to: SocketAddr) -> Result<Conn, LinkOpenError> {
         self.dials.set(self.dials.get() + 1);
         Ok(Conn(Rc::clone(&self.net)))
     }
 
-    fn listen(
-        &self,
-        _at: SocketAddr,
-    ) -> Result<Box<dyn StreamListen<Stream = Conn>>, LinkOpenError> {
-        Ok(Box::new(Queue(Rc::clone(&self.queue))))
+    fn listen(&self, _at: SocketAddr) -> Result<Queue, LinkOpenError> {
+        Ok(Queue(Rc::clone(&self.queue)))
     }
 }
 

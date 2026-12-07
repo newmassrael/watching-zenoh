@@ -73,6 +73,7 @@ struct SlowReader;
 
 impl StreamDial for SlowReader {
     type Stream = host::TcpSocket;
+    type Listener = wz_runtime_coop::stream_link::NoListen<host::TcpSocket>;
 
     fn dial(&self, to: SocketAddr) -> Result<host::TcpSocket, LinkOpenError> {
         let stream = host::TcpDial::DEFAULT.dial(to)?;

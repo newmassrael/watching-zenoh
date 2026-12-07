@@ -456,6 +456,12 @@ pub trait StreamDial {
     /// The stream a dial yields.
     type Stream: StreamSocket;
 
+    /// The listener [`Self::listen`] hands back, held by value where the session keeps its
+    /// ports, so a port listened on after the open takes nothing of the heap. A dial that never
+    /// listens names [`NoListen`].
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    type Listener: StreamListen<Stream = Self::Stream>;
+
     /// Connect to `to`, over a socket of its family, blocking until the stream can carry a
     /// session or the dial has failed: [`LinkOpenError::Refused`] when the other end did not take
     /// it, [`LinkOpenError::Exhausted`] when the platform had no socket to give,
@@ -509,13 +515,9 @@ pub trait StreamDial {
     /// Listen on `at` (port 0: the platform picks one, read back with [`StreamListen::local`])
     /// for the connections of the protocol this dial opens. A stack that listens overrides it;
     /// the answer of one that does not is [`LinkOpenError::Unsupported`], as a dial it does not
-    /// carry is. Boxed, so a stack names the listener it opens here and nowhere above, and one
-    /// that never listens links none.
+    /// carry is.
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    fn listen(
-        &self,
-        at: SocketAddr,
-    ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
+    fn listen(&self, at: SocketAddr) -> Result<Self::Listener, LinkOpenError> {
         let _ = at;
         Err(LinkOpenError::Unsupported)
     }
@@ -524,11 +526,7 @@ pub trait StreamDial {
     /// calls for every port it listens on, as [`Self::dial_for`] is for a dial. A listener that
     /// sizes no socket refuses an endpoint that states a buffer (`stream-socket-buffers`).
     #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-    fn listen_for(
-        &self,
-        at: SocketAddr,
-        endpoint: &str,
-    ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
+    fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<Self::Listener, LinkOpenError> {
         #[cfg(feature = "stream-socket-buffers")]
         refuse_stated_buffers(endpoint)?;
         #[cfg(not(feature = "stream-socket-buffers"))]
@@ -998,8 +996,29 @@ impl StreamSocket for NoStream {
     }
 }
 
+/// The listener of a dial that never listens ([`StreamDial::Listener`]): no value of it exists,
+/// so a port over it is never made and its calls are never reached.
+pub struct NoListen<S>(
+    core::convert::Infallible,
+    core::marker::PhantomData<fn() -> S>,
+);
+
+impl<S: StreamSocket> StreamListen for NoListen<S> {
+    type Stream = S;
+
+    fn local(&self) -> SocketAddr {
+        match self.0 {}
+    }
+
+    fn accept(&self) -> Result<Option<S>, LinkOpenError> {
+        match self.0 {}
+    }
+}
+
 impl StreamDial for NoDial {
     type Stream = NoStream;
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    type Listener = NoListen<NoStream>;
 
     const CARRIED: bool = false;
 
@@ -3255,6 +3274,8 @@ mod tests {
         struct Plain(Cell<u32>);
         impl StreamDial for Plain {
             type Stream = NoStream;
+            #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+            type Listener = crate::stream_link::NoListen<NoStream>;
             fn dial(&self, _to: SocketAddr) -> Result<NoStream, LinkOpenError> {
                 self.0.set(self.0.get() + 1);
                 Err(LinkOpenError::Refused)
@@ -8088,14 +8109,15 @@ mod tests {
     }
 
     /// A session's own senders pacing its link's window (`SessionLinkActions::pace_link_window`),
-    /// on a clock the test moves: a put made while the link was written within the quiet floor
-    /// joins the open batch and wakes the flusher once, and the batch leaves by the flush the
-    /// wake owes, by the next put past the floor, or by the window's end. Each case is measured
+    /// on a clock the test moves: a put made while the link was written within the quiet floor,
+    /// or past it with nothing heard, joins the open batch and wakes the flusher once, and the
+    /// batch leaves by the flush the wake owes, by the next put past the batching time limit, or
+    /// by the window's end. Each case is measured
     /// against the same session's puts before it paced the window, each a write of its own.
     #[cfg(all(
         feature = "switchboard",
         feature = "held-sessions",
-        feature = "transport-batching",
+        feature = "paced-window",
         target_has_atomic = "ptr",
         not(feature = "session-slot")
     ))]
@@ -8250,7 +8272,7 @@ mod tests {
         /// at once, the link quiet, and the rest together by the one flush their wake owes, which
         /// is rung once. The same session's burst before it paced the window is a write a put.
         /// Turned red by a paced put that writes the link it found written within the floor
-        /// (`TxConduits::paced_quiet`), a burst that rings the wake for each put
+        /// (`TxConduits::paced_may_write`), a burst that rings the wake for each put
         /// (`TxConduits::owe_paced`), or a flush that writes nothing owed.
         #[test]
         fn a_burst_in_a_paced_window_leaves_in_two_writes() {
@@ -8284,11 +8306,12 @@ mod tests {
             assert_eq!(woken.load(Ordering::SeqCst), 1);
         }
 
-        /// A put made once the quiet floor has passed since the link's last write writes what the
-        /// window held with it; one a microsecond short of the floor is held. Turned red by a
-        /// floor read as passed only past it, or one read before it.
+        /// A put of a one-way stream made once the batching time limit has passed since the link's
+        /// last write writes what the window held with it; one at the quiet floor, and one a
+        /// microsecond short of the limit, are held, the link having heard nothing. Turned red by a
+        /// sender that writes at the floor alone, or a limit read as passed only past it.
         #[test]
-        fn a_put_past_the_quiet_floor_writes_what_the_window_held() {
+        fn a_put_past_the_batching_time_limit_writes_what_the_window_held() {
             static NOW: AtomicU64 = AtomicU64::new(START_US);
             let clock = Hand(&NOW);
             let runtime = CoopRuntime::try_new(clock).expect("the heap has room");
@@ -8298,17 +8321,26 @@ mod tests {
             let woken = Arc::new(AtomicUsize::new(0));
             actions.pace_link_window(counting(&woken));
 
+            let limit_us = params().tx_queue.batching_time_limit_us;
+            assert!(
+                limit_us > SENDER_QUIET_FLOOR_US,
+                "CONTROL: the limit lies past the floor"
+            );
             put(&actions, 0..1);
             assert_eq!(writes(&link), 1, "a lone put leaves at once");
-            clock.advance_us(SENDER_QUIET_FLOOR_US - 1);
+            clock.advance_us(SENDER_QUIET_FLOOR_US);
             put(&actions, 1..2);
-            assert_eq!(writes(&link), 1, "short of the floor, the put is held");
+            assert_eq!(writes(&link), 1, "at the floor, a stream's put is held");
             assert_eq!(woken.load(Ordering::SeqCst), 1);
-            clock.advance_us(1);
+            clock.advance_us(limit_us - SENDER_QUIET_FLOOR_US - 1);
             put(&actions, 2..3);
-            assert_eq!(writes(&link), 2, "at the floor, the put writes the window");
-            assert!(carries(&link, 1, &payload(1)), "with the put it held");
-            assert!(carries(&link, 1, &payload(2)));
+            assert_eq!(writes(&link), 1, "short of the limit, the put is held");
+            clock.advance_us(1);
+            put(&actions, 3..4);
+            assert_eq!(writes(&link), 2, "at the limit, the put writes the window");
+            for n in 1..4 {
+                assert!(carries(&link, 1, &payload(n)), "with put {n} it held");
+            }
             assert!(!actions.flush_paced(), "the put's write left nothing owed");
             assert_eq!(writes(&link), 2);
         }

@@ -266,6 +266,12 @@ where
 {
     type Stream = LwipTcpStream<L, RX>;
 
+    // The port a node accepts on is the image's static listener (`LwipTcpListen`), not one this
+    // dial opens.
+    wz_runtime_coop::with_heap_link_seams! {
+        type Listener = wz_runtime_coop::stream_link::NoListen<LwipTcpStream<L, RX>>;
+    }
+
     // The port's lwIP has no IPv6 (`dial` refuses that family).
     const IPV6: bool = false;
 

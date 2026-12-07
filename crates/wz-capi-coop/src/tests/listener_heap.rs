@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use wz_capi_port::{SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
+use wz_session_core::session_init_params::SESSION_FIXED_STORAGE;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::WhatAmI;
 
@@ -151,9 +152,9 @@ fn named(counts: [u64; 5]) -> String {
 /// A listening peer takes a client's puts and its close, and a second node's puts, with nothing of
 /// the heap, and takes a peer's face with no more of it than a client's: what a face's node
 /// announces itself as changes nothing of what its face holds, which lies in the memory the open
-/// reserved. A face's own coming up is compared and not held to none: in this build the world's
-/// stand-in and the host's accept allocate for a face as it comes, which no session of the
-/// library without `std` does. CONTROL: each face comes up, each put is heard and the client's
+/// reserved. A face's own coming up is compared here, and held to none where the build fixes a
+/// session's storage at its open (`a_face_accepted_after_the_open_takes_nothing_of_the_heap`).
+/// CONTROL: each face comes up, each put is heard and the client's
 /// face goes, within the counted reads, and the second client's face takes what the first's did.
 /// Turned red by a put or a close that allocates, or by a peer's face that takes more than a
 /// client's, which the message names by phase.
@@ -182,5 +183,69 @@ fn a_listener_takes_a_peers_face_and_its_puts_as_a_clients() {
             peer[3], clients[3],
             "a peer's face takes no more than a client's ({read})"
         );
+    });
+}
+
+/// A listening peer takes the face of a node that dials it after its open with nothing of the
+/// heap, the first face and the one after it alike, where the build fixes a session's storage at
+/// its open (`SESSION_FIXED_STORAGE`, as the C library's builds do): the link the port hands
+/// over, its buffers and the face lie in the memory the open reserved. A build whose sessions keep
+/// their growable storage holds a handshake's bytes on the heap by design, and is held to the
+/// CONTROL alone: [`faces_in_turn_counted`]'s, each face comes up within its counted reads.
+/// Turned red by an accept, a link or a face made of the heap, which the message names by phase.
+#[test]
+fn a_face_accepted_after_the_open_takes_nothing_of_the_heap() {
+    each_seed(|seed| {
+        let counts = faces_in_turn_counted(seed, WhatAmI::Client);
+        if SESSION_FIXED_STORAGE {
+            assert_eq!(
+                [counts[0], counts[3]],
+                [0, 0],
+                "a face accepted after the open allocates (seed {seed:#x}; {})",
+                named(counts)
+            );
+        }
+    });
+}
+
+/// A peer listening on a `udp/` port takes the face of a node that dials it after its open with
+/// nothing of the heap, where the build fixes a session's storage at its open
+/// (`SESSION_FIXED_STORAGE`): the link the port sorts out for the new source, its buffers and the
+/// face lie in the memory the open reserved. A build whose sessions keep their growable storage is
+/// held to the CONTROL alone: the port is bound and the face comes up within the counted reads.
+/// Turned red by a link, a handshake or a face of the acceptor made of the heap.
+#[cfg(feature = "udp-listen")]
+#[test]
+fn a_udp_face_accepted_after_the_open_takes_nothing_of_the_heap() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let at = SocketAddr::new(host(2), 7447);
+        let listener = sim.open_ip_on(
+            host(2),
+            CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa4),
+                listen: vec![format!("udp/{at}")],
+                ..client_config()
+            },
+        );
+        assert_eq!(
+            listener.listening().len(),
+            1,
+            "CONTROL: the udp/ port is bound"
+        );
+        let client = uncounted(|| sim.udp_stand_in_dialling(host(3), at, 0xc3, WhatAmI::Client));
+        let face = counted(|| {
+            reads_until(&sim, &listener, "CONTROL: the client's face", || {
+                listener.faces_up() == 1
+            });
+        });
+        uncounted(|| drop(client));
+        if SESSION_FIXED_STORAGE {
+            assert_eq!(
+                face, 0,
+                "a udp/ face accepted after the open allocated {face} block(s) of the heap (seed {seed:#x})"
+            );
+        }
     });
 }

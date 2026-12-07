@@ -7949,6 +7949,38 @@ zenoh = "on"
 zenoh-c = "on"
 
 [[policy]]
+id = "aggregate-filter-match"
+kind = "choice"
+kconfig = "WZ_POLICY_AGGREGATE_FILTER_MATCH"
+choices = ["intersects", "equals"]
+default = "intersects"
+upstream = "zenoh asks its peers for no aggregated answer: a publisher's and a querier's Interest are never aggregate (`zenoh/src/api/session.rs` @ `options: InterestOptions::KEYEXPRS + InterestOptions::SUBSCRIBERS,`), so a declaration counts for an entity wherever its key meets the entity's."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is none: which declarations open a filter is the session's own reading of what its
+# peers declared, and its Interest is the same under either value.
+wire = "none"
+since = 2
+help = '''
+Which of its peers' declarations open a write filter that asked them for an
+aggregated answer, as the publisher and the querier of a zenoh-pico client ask.
+`intersects`: every declaration whose key meets the filter's, as a filter that
+asks no aggregated answer counts them, so a peer that declares a wider key and
+answers no Interest opens it; an answer a router aggregated for another filter
+of the session whose key meets this one's opens it too. `equals`, as
+zenoh-pico: only a declaration on the filter's own key, which is the key a
+router's aggregated answer names. A filter that asks no aggregated answer is
+counted the same under either value.
+'''
+
+[policy.original_default]
+# zenoh-pico hands a declaration to an aggregate Interest only when its key equals the Interest's
+# (`vendor/zenoh-pico/src/session/interest.c` @
+# `? _z_keyexpr_equals(&_Z_RC_IN_VAL(intr)->_key, key)`), and a write filter's Interest is one.
+zenoh-pico = "equals"
+
+[[policy]]
 id = "multicast-declarations"
 kind = "bool"
 kconfig = "WZ_POLICY_MULTICAST_DECLARATIONS"
@@ -8788,6 +8820,7 @@ key-wire-form = "declared"
 held-publish-drop = "held-faces"
 write-filter-scope = "session"
 querier-matching-includes = "off"
+aggregate-filter-match = "intersects"
 multicast-declarations = "off"
 local-subscriber = "off"
 local-queryable = "off"
@@ -8871,6 +8904,7 @@ key-wire-form = "shared"
 held-publish-drop = "held-faces"
 write-filter-scope = "off"
 querier-matching-includes = "off"
+aggregate-filter-match = "intersects"
 multicast-declarations = "off"
 local-subscriber = "off"
 local-queryable = "off"
@@ -8951,6 +8985,7 @@ key-wire-form = "declared"
 held-publish-drop = "held-faces"
 write-filter-scope = "session"
 querier-matching-includes = "off"
+aggregate-filter-match = "intersects"
 multicast-declarations = "on"
 local-subscriber = "on"
 local-queryable = "on"

@@ -1437,6 +1437,12 @@ liveliness-get = ["codec-declare", "rx-control"]
 # Standalone gate-only (no wz-codecs forward); wz-runtime-tokio forwards
 # its same-named feature here.
 transport-batching = []
+# `paced-window`: the link's window that the session's own senders write, for an engine whose
+# links have no writer to pull what the session stages (`SessionLinkActions::pace_link_window`),
+# and the count of what each link heard that tells them when to write it. Off, which is every
+# engine with a writer per link and zenoh-pico's one executor, a send never asks whether its
+# window is paced and a receipt counts nothing.
+paced-window = ["transport-batching", "session-unicast", "alloc"]
 
 # chunk-5 (SessionLinkActions struct move) — transport-keepalive gates
 # the migrated `start_keepalive_worker` / `stop_keepalive_worker` action

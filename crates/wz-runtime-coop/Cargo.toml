@@ -417,6 +417,9 @@ accept-cookie = ["dep:wz-session-core", "wz-session-core/accept-cookie"]
 session-unicast-open = ["dep:wz-session-core", "wz-session-core/session-unicast-open"]
 transport-keepalive = ["dep:wz-session-core", "wz-session-core/transport-keepalive"]
 transport-batching = ["dep:wz-session-core", "wz-session-core/transport-batching"]
+# The link's window that the session's own senders write (`wz-session-core`'s `paced-window`),
+# for an engine that gives its links no writer of their own.
+paced-window = ["transport-batching", "wz-session-core/paced-window"]
 # transport-qos (R311y215) — forwards the per-priority SN conduit gate to the
 # no_std session core (proves the `[..; Priority::NUM]` conduit arrays
 # cross-compile no-alloc on the MCU targets; the array shape is compile-time).

@@ -408,6 +408,12 @@ impl NetState {
             .map(|end| end.local)
     }
 
+    /// The datagram address of `host` bound last: where a dial `host`'s stack just made reads.
+    #[cfg(feature = "udp-listen")]
+    fn bound_last_on(&self, host: IpAddr) -> Option<SocketAddr> {
+        self.ends.values().rev().find(|at| at.ip() == host).copied()
+    }
+
     /// The datagram address `claim` names, registered with a handle of its own; `None` when it
     /// is held, or when the dynamic range of its host is full.
     fn claim(&mut self, claim: Claim) -> Option<(usize, SocketAddr)> {
@@ -1433,6 +1439,7 @@ impl SimTcpDial {
 
 impl StreamDial for SimTcpDial {
     type Stream = SimStream;
+    type Listener = SimTcpListener;
 
     // The connections and their bytes are the world's: what they allocate is not the session's.
     fn dial(&self, to: SocketAddr) -> Result<SimStream, LinkOpenError> {
@@ -1448,10 +1455,7 @@ impl StreamDial for SimTcpDial {
 
     wz_runtime_coop::with_heap_link_seams! {
         // Port 0 is given a port of the dynamic range nobody holds, as a host's stack gives one.
-        fn listen(
-            &self,
-            at: SocketAddr,
-        ) -> Result<Box<dyn StreamListen<Stream = SimStream>>, LinkOpenError> {
+        fn listen(&self, at: SocketAddr) -> Result<SimTcpListener, LinkOpenError> {
             let net = WORLD.with(World::net);
             let claim = if at.port() == 0 {
                 Claim::Ephemeral(at.ip())
@@ -1460,7 +1464,7 @@ impl StreamDial for SimTcpDial {
             };
             let (id, local) = uncounted(|| net.state().listen(claim))
                 .ok_or(LinkOpenError::AddressInUse)?;
-            Ok(Box::new(SimTcpListener { net, id, local }))
+            Ok(SimTcpListener { net, id, local })
         }
     }
 }
@@ -2221,6 +2225,51 @@ impl Sim {
             .state()
             .dialled_from(host, to)
             .expect("the dial made a stream");
+        // Read by the stand-in's record while the session, which owns the link, runs.
+        // SAFETY: the copy is read while the link's sink, kept beside it here, lives.
+        let link = unsafe { opened.pump().reference() };
+        let session = StandInSession::start(
+            wz_runtime_coop::ip_link::opened_behind_tables(opened),
+            StandInNode {
+                zid,
+                whatami,
+                role: SessionRole::Initiator,
+                catch_all: CatchAll::None,
+            },
+            Arc::new(Mutex::new(Seen::default())),
+            SeededEntropy(self.seed ^ STAND_IN_STREAM),
+            self.clock(),
+        );
+        let seen = session.seen.clone();
+        self.hold_stand_in(
+            at,
+            StandInLink::Running(RunningStandIn::over(session, link)),
+            seen,
+        )
+    }
+
+    /// [`Self::tcp_stand_in_dialling`] over UDP: a stand-in that dials the session listening on a
+    /// `udp/` port at `to` from a datagram address of `host`'s dynamic range, its session the
+    /// initiator over the datagrams it sends there.
+    #[cfg(feature = "udp-listen")]
+    pub(super) fn udp_stand_in_dialling(
+        &self,
+        host: IpAddr,
+        to: SocketAddr,
+        zid: u8,
+        whatami: WhatAmI,
+    ) -> StandIn {
+        let batch = usize::from(super::params(whatami, zid).batch_size);
+        let links = IpLinks::<SimUdpSocket, SimTcpDial>::new(host, SimTcpDial::on(host))
+            .with_tx_buffers(ROUTER_TX_SLOTS, batch);
+        let opened =
+            <StandInLinks as SessionLinks<OneTask>>::open_initiator(&links, Locator::udp(to))
+                .expect("the stand-in binds a datagram address to dial from");
+        let at = self
+            .net
+            .state()
+            .bound_last_on(host)
+            .expect("the dial bound a datagram address");
         // Read by the stand-in's record while the session, which owns the link, runs.
         // SAFETY: the copy is read while the link's sink, kept beside it here, lives.
         let link = unsafe { opened.pump().reference() };

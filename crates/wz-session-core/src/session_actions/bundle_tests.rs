@@ -10423,3 +10423,133 @@ mod linkstate_list_send {
         assert_eq!(frames(&bytes_link), owned);
     }
 }
+
+/// A session's own senders pacing their link's window (`SessionLinkActions::pace_link_window`), on a
+/// clock the test moves.
+#[cfg(all(feature = "paced-window", target_has_atomic = "ptr"))]
+mod paced_window {
+    use super::*;
+
+    /// The test's clock, in microseconds.
+    static NOW_US: AtomicU64 = AtomicU64::new(1_000_000);
+
+    /// A clock that reads [`NOW_US`] and that only the test moves.
+    struct HandClock;
+
+    impl TimeSource for HandClock {
+        fn now_monotonic_ms(&self) -> u64 {
+            NOW_US.load(Ordering::SeqCst) / 1000
+        }
+
+        fn now_monotonic_us(&self) -> u64 {
+            NOW_US.load(Ordering::SeqCst)
+        }
+
+        fn sleep(&self, _ms: u64) -> impl Future<Output = ()> + Send + '_ {
+            core::future::ready(())
+        }
+
+        fn timeout<F>(
+            &self,
+            _ms: u64,
+            fut: F,
+        ) -> impl Future<Output = Result<F::Output, TimeoutElapsed>> + Send + '_
+        where
+            F: Future + Send + 'static,
+            F::Output: Send,
+        {
+            NeverExpires(Box::pin(fut))
+        }
+    }
+
+    fn advance_us(us: u64) {
+        NOW_US.fetch_add(us, Ordering::SeqCst);
+    }
+
+    /// The payload of the `n`th put, which no other put and no header byte repeats.
+    fn payload(n: u8) -> alloc::vec::Vec<u8> {
+        vec![0xE0 | n; 4]
+    }
+
+    /// Whether the write `at` of `link` carries the payload of put `n`.
+    fn carries(link: &CountingLink, at: usize, n: u8) -> bool {
+        let want = payload(n);
+        link.frames.lock().expect("no write panicked")[at]
+            .windows(want.len())
+            .any(|bytes| bytes == want.as_slice())
+    }
+
+    /// A sender past the quiet floor writes the paced window itself only where the link received
+    /// something since its last write, a turn of a conversation, or the batching time limit has
+    /// passed since it: a one-way stream's puts at the floor are held for the thread the wake
+    /// wakes, and leave together. Turned red by a sender that writes at the floor alone
+    /// (`TxConduits::paced_may_write`), a receipt the window does not count
+    /// (`SessionLinkActions::stamp_rx_activity_at`), or a write that does not take the count.
+    #[cfg(feature = "codec-push")]
+    #[test]
+    fn a_paced_sender_writes_for_a_turn_of_a_conversation_or_past_the_limit() {
+        let link = Arc::new(CountingLink::default());
+        let mut params = params();
+        params.tx_queue.batching = true;
+        let limit_us = params.tx_queue.batching_time_limit_us;
+        let floor_us = crate::link::SENDER_QUIET_FLOOR_US;
+        assert!(
+            limit_us > 2 * floor_us,
+            "CONTROL: the limit lies past two floors"
+        );
+        let actions = SessionLinkActions::<PlainRuntime, HandClock>::new_generic(
+            sink_of(&link),
+            params,
+            HandClock,
+        )
+        .expect("the heap has room");
+        actions.enter_established();
+        let woken = Arc::new(AtomicUsize::new(0));
+        let wake = {
+            let woken = Arc::clone(&woken);
+            Arc::new(move || {
+                woken.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        actions.pace_link_window(wake);
+        let put = |n: u8| {
+            assert_eq!(
+                actions.send_push_literal("home/paced", &payload(n), true),
+                Ok(())
+            );
+        };
+        let writes = || link.written.load(Ordering::SeqCst);
+        let before = writes();
+
+        put(0);
+        assert_eq!(writes() - before, 1, "a lone put leaves at once");
+        advance_us(floor_us);
+        put(1);
+        assert_eq!(writes() - before, 1, "at the floor, a stream's put is held");
+        assert_eq!(woken.load(Ordering::SeqCst), 1, "and owed to the wake");
+
+        actions.stamp_rx_activity_at(NOW_US.load(Ordering::SeqCst) / 1000);
+        put(2);
+        assert_eq!(
+            writes() - before,
+            2,
+            "a turn of a conversation writes the window"
+        );
+        assert!(carries(&link, before + 1, 1), "with the put it held");
+        assert!(carries(&link, before + 1, 2));
+
+        advance_us(floor_us);
+        put(3);
+        assert_eq!(writes() - before, 2, "what was heard is spent by the write");
+        advance_us(limit_us - floor_us);
+        put(4);
+        assert_eq!(
+            writes() - before,
+            3,
+            "past the limit, the put writes the window"
+        );
+        assert!(carries(&link, before + 2, 3));
+        assert!(carries(&link, before + 2, 4));
+        assert!(!actions.flush_paced(), "nothing is owed after it");
+    }
+}

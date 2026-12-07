@@ -2146,7 +2146,10 @@ fn pico_preset() -> Vec<(&'static str, usize)> {
 /// The build's limits with the pico preset selected over them, through the lowering every build
 /// these tests run in allows (`lowered`). A preset of a capacity the build fixes and no snapshot
 /// holds (a config's table, a scouting window's) sizes storage outside a session and is the build's
-/// to apply, so it is passed over here; any other preset names a limit of the session.
+/// to apply, so it is passed over here; any other preset names a limit of the session. A limit
+/// derived from others (a link's queue, from the batches) holds at least what the build's own
+/// values of those give, so a session of the preset holds that least where the build states them
+/// wider than the preset does, as the resolver derives the same limit for such a build.
 pub(super) fn pico_preset_limits() -> SessionLimits {
     lowered(|limits| {
         for (id, value) in pico_preset() {
@@ -2157,8 +2160,12 @@ pub(super) fn pico_preset_limits() -> SessionLimits {
                 );
                 continue;
             };
+            let held = entry
+                .domain()
+                .integers()
+                .map_or(value, |(least, _)| value.max(least));
             entry
-                .select(limits, LimitValue::Integer(value))
+                .select(limits, LimitValue::Integer(held))
                 .expect("the session reads the limit from its snapshot")?;
         }
         Ok(())
