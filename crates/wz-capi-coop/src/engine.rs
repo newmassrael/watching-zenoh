@@ -10271,6 +10271,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The links of the faces that are up, each with its face's place: what a put is sent over.
+    // Compiled where a walk of every face reads it; the duties of each link walk every link that
+    // is established (`Self::established_wires_at`).
+    #[cfg(any(
+        all(test, feature = "std"),
+        not(wz_face_places),
+        feature = "lease-beside-read",
+        feature = "shared-key-ids",
+        feature = "transport-stats",
+    ))]
     fn up_wires_at(&self) -> impl Iterator<Item = (usize, FaceLink<'_, C, L, Abi>)> {
         self.up_wires_on(Reach::every())
     }
