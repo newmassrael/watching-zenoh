@@ -57,6 +57,63 @@ impl LinkSlot {
     pub const fn get(self) -> u8 {
         self.0
     }
+
+    /// The slot of listener row `row`: its place among the unicast entries of the session's
+    /// listen list, in the order the config writes them. `None` past [`LISTENER_SLOTS`].
+    pub const fn listener(row: usize) -> Option<Self> {
+        Self::in_range(LISTENER_SLOTS, row)
+    }
+
+    /// The slot of the session's group `index`, in the order the session joins its groups.
+    /// `None` past [`GROUP_SLOTS`].
+    pub const fn group(index: usize) -> Option<Self> {
+        Self::in_range(GROUP_SLOTS, index)
+    }
+
+    /// The kind of link the slot numbers, read off its range.
+    pub const fn kind(self) -> SlotKind {
+        if self.0 == DIAL_SLOT.0 {
+            SlotKind::Dial
+        } else if self.0 < LISTENER_SLOTS.end {
+            SlotKind::Listener(self.0.wrapping_sub(LISTENER_SLOTS.start))
+        } else {
+            SlotKind::Group(self.0.wrapping_sub(GROUP_SLOTS.start))
+        }
+    }
+
+    /// The slot `at` places into `range`, `None` past its end.
+    const fn in_range(range: core::ops::Range<u8>, at: usize) -> Option<Self> {
+        let width = range.end.saturating_sub(range.start) as usize;
+        if at < width {
+            // `at` is below the width of a range of `u8`, so it fits a `u8` and the sum stays
+            // below the range's end.
+            Some(Self(range.start.wrapping_add(at as u8)))
+        } else {
+            None
+        }
+    }
+}
+
+/// The slot of the dialling role: one slot for every link the session dials.
+pub const DIAL_SLOT: LinkSlot = LinkSlot(0);
+
+/// The slots of the listeners: listener row `r` is slot `1 + r` ([`LinkSlot::listener`]).
+pub const LISTENER_SLOTS: core::ops::Range<u8> = 1..32;
+
+/// The slots of the multicast groups: group `k` is slot `32 + k` ([`LinkSlot::group`]). A range
+/// of their own, so a slot's number says what kind of link it is and the listeners' numbering
+/// never moves with the count of the groups.
+pub const GROUP_SLOTS: core::ops::Range<u8> = 32..LINK_SLOTS;
+
+/// What kind of link a slot numbers ([`LinkSlot::kind`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlotKind {
+    /// The dialling role.
+    Dial,
+    /// The listener of this row.
+    Listener(u8),
+    /// The group of this index.
+    Group(u8),
 }
 
 /// Why a restriction could not be built.
@@ -293,6 +350,165 @@ impl RowLinks {
     }
 }
 
+/// The most bytes a link's name holds.
+pub const LINK_NAME_BYTES: usize = 31;
+
+/// The name a program gives a link of a session, so that the doors that take a set of links can
+/// name it: 1 to [`LINK_NAME_BYTES`] bytes of ASCII letters, digits, `_` and `-`, the first a
+/// letter, compared byte for byte. A name is local to the session: no wire carries it, so two
+/// nodes may use the same names. A value of fixed size, so a table of names allocates nothing.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LinkName {
+    len: u8,
+    bytes: [u8; LINK_NAME_BYTES],
+}
+
+/// Why a text is no link name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkNameError {
+    /// The text is empty.
+    Empty,
+    /// The text is longer than [`LINK_NAME_BYTES`]: its length.
+    TooLong(usize),
+    /// The first byte is not an ASCII letter.
+    FirstNotALetter,
+    /// The byte at this place is not an ASCII letter, a digit, `_` or `-`.
+    Byte(usize),
+}
+
+impl core::fmt::Display for LinkNameError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Empty => f.write_str("a link name must not be empty"),
+            Self::TooLong(len) => write!(
+                f,
+                "a link name of {len} bytes is past the {LINK_NAME_BYTES} it may hold"
+            ),
+            Self::FirstNotALetter => f.write_str("a link name must start with an ASCII letter"),
+            Self::Byte(at) => write!(
+                f,
+                "byte {at} of a link name is not an ASCII letter, a digit, '_' or '-'"
+            ),
+        }
+    }
+}
+
+impl core::error::Error for LinkNameError {}
+
+impl LinkName {
+    /// `name` as a link name, or why it is none.
+    pub fn new(name: &str) -> Result<Self, LinkNameError> {
+        let raw = name.as_bytes();
+        let Some(first) = raw.first() else {
+            return Err(LinkNameError::Empty);
+        };
+        if !first.is_ascii_alphabetic() {
+            return Err(LinkNameError::FirstNotALetter);
+        }
+        if let Some(at) = raw
+            .iter()
+            .position(|byte| !(byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')))
+        {
+            return Err(LinkNameError::Byte(at));
+        }
+        let mut bytes = [0u8; LINK_NAME_BYTES];
+        let (Some(place), Ok(len)) = (bytes.get_mut(..raw.len()), u8::try_from(raw.len())) else {
+            return Err(LinkNameError::TooLong(raw.len()));
+        };
+        place.copy_from_slice(raw);
+        Ok(Self { len, bytes })
+    }
+
+    /// The name's text.
+    pub fn as_str(&self) -> &str {
+        // Every byte was checked to be ASCII when the name was made.
+        self.bytes
+            .get(..usize::from(self.len))
+            .and_then(|text| core::str::from_utf8(text).ok())
+            .unwrap_or_default()
+    }
+}
+
+impl core::fmt::Debug for LinkName {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_tuple("LinkName").field(&self.as_str()).finish()
+    }
+}
+
+/// Why a name could not be added to a [`LinkNames`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkNamesError {
+    /// The name is already the name of a link of the session.
+    NameTaken,
+    /// The slot already has a name.
+    SlotNamed,
+    /// The table holds as many names as it has rows.
+    Full,
+}
+
+/// The names of a session's links, each with the slot it stands for: what a door that takes a set
+/// of links by name resolves each name through. At most `N` names, held in place, so a session's
+/// table allocates nothing; a name and a slot each appear once.
+#[derive(Debug, Clone)]
+pub struct LinkNames<const N: usize> {
+    rows: heapless::Vec<(LinkName, LinkSlot), N>,
+}
+
+impl<const N: usize> Default for LinkNames<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> LinkNames<N> {
+    /// A table with no name.
+    pub const fn new() -> Self {
+        Self {
+            rows: heapless::Vec::new(),
+        }
+    }
+
+    /// Name the link of `slot` `name`. Refused, with the table as it was, when another link
+    /// has the name, the slot has one, or the table is full.
+    pub fn insert(&mut self, name: LinkName, slot: LinkSlot) -> Result<(), LinkNamesError> {
+        if self.slot_of(name.as_str()).is_some() {
+            return Err(LinkNamesError::NameTaken);
+        }
+        if self.name_of(slot).is_some() {
+            return Err(LinkNamesError::SlotNamed);
+        }
+        self.rows
+            .push((name, slot))
+            .map_err(|_| LinkNamesError::Full)
+    }
+
+    /// The slot the link named `name` has, `None` for a name no link of the session has.
+    pub fn slot_of(&self, name: &str) -> Option<LinkSlot> {
+        self.rows
+            .iter()
+            .find(|(held, _)| held.as_str() == name)
+            .map(|&(_, slot)| slot)
+    }
+
+    /// The name of the link of `slot`, `None` for an unnamed one.
+    pub fn name_of(&self, slot: LinkSlot) -> Option<&LinkName> {
+        self.rows
+            .iter()
+            .find(|&&(_, held)| held == slot)
+            .map(|(name, _)| name)
+    }
+
+    /// How many links have a name.
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Whether no link has a name.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,6 +647,85 @@ mod tests {
         );
         assert_eq!(LinkSlot::new(LINK_SLOTS), None);
         assert_eq!(LinkSlot::new(LINK_SLOTS - 1).map(LinkSlot::get), Some(63));
+    }
+
+    #[test]
+    fn the_slot_space_is_split_into_the_dial_role_the_listeners_and_the_groups() {
+        assert_eq!(DIAL_SLOT.get(), 0);
+        assert_eq!(DIAL_SLOT.kind(), SlotKind::Dial);
+        assert_eq!(LinkSlot::listener(0).map(LinkSlot::get), Some(1));
+        assert_eq!(LinkSlot::listener(30).map(LinkSlot::get), Some(31));
+        assert_eq!(LinkSlot::listener(31), None, "past the listener slots");
+        assert_eq!(LinkSlot::group(0).map(LinkSlot::get), Some(32));
+        assert_eq!(LinkSlot::group(31).map(LinkSlot::get), Some(63));
+        assert_eq!(LinkSlot::group(32), None, "past the group slots");
+        for row in 0..31usize {
+            let slot = LinkSlot::listener(row).expect("a listener slot");
+            assert_eq!(slot.kind(), SlotKind::Listener(row as u8), "row {row}");
+        }
+        for index in 0..32usize {
+            let slot = LinkSlot::group(index).expect("a group slot");
+            assert_eq!(slot.kind(), SlotKind::Group(index as u8), "group {index}");
+        }
+        assert_eq!(LISTENER_SLOTS.end, GROUP_SLOTS.start);
+        assert_eq!(GROUP_SLOTS.end, LINK_SLOTS);
+    }
+
+    #[test]
+    fn a_link_name_is_a_letter_then_letters_digits_underscores_and_dashes() {
+        for good in [
+            "a",
+            "uplink",
+            "Cell_2",
+            "site-B",
+            "x123456789012345678901234567890",
+        ] {
+            let name = LinkName::new(good).expect(good);
+            assert_eq!(name.as_str(), good);
+        }
+        assert_eq!(LinkName::new(""), Err(LinkNameError::Empty));
+        assert_eq!(
+            LinkName::new("x1234567890123456789012345678901"),
+            Err(LinkNameError::TooLong(32))
+        );
+        assert_eq!(LinkName::new("2nd"), Err(LinkNameError::FirstNotALetter));
+        assert_eq!(LinkName::new("_a"), Err(LinkNameError::FirstNotALetter));
+        assert_eq!(LinkName::new("a b"), Err(LinkNameError::Byte(1)));
+        assert_eq!(LinkName::new("ab.c"), Err(LinkNameError::Byte(2)));
+        assert_eq!(LinkName::new("a\u{e9}"), Err(LinkNameError::Byte(1)));
+    }
+
+    #[test]
+    fn a_name_table_maps_each_name_to_its_slot_and_refuses_a_second_of_either() {
+        let name = |text| LinkName::new(text).expect("a name");
+        let slot = |n| LinkSlot::new(n).expect("a slot");
+        let mut names = LinkNames::<4>::new();
+        assert!(names.is_empty());
+        names.insert(name("uplink"), DIAL_SLOT).expect("first");
+        names.insert(name("site"), slot(1)).expect("second");
+        names.insert(name("cell"), slot(32)).expect("third");
+        assert_eq!(names.len(), 3);
+        assert_eq!(names.slot_of("uplink"), Some(DIAL_SLOT));
+        assert_eq!(names.slot_of("site"), Some(slot(1)));
+        assert_eq!(names.slot_of("cell"), Some(slot(32)));
+        assert_eq!(names.slot_of("Cell"), None, "compared byte for byte");
+        assert_eq!(names.slot_of("other"), None);
+        assert_eq!(names.name_of(slot(32)).map(LinkName::as_str), Some("cell"));
+        assert_eq!(names.name_of(slot(33)), None);
+        assert_eq!(
+            names.insert(name("cell"), slot(33)),
+            Err(LinkNamesError::NameTaken)
+        );
+        assert_eq!(
+            names.insert(name("again"), slot(32)),
+            Err(LinkNamesError::SlotNamed)
+        );
+        names.insert(name("last"), slot(33)).expect("fourth");
+        assert_eq!(
+            names.insert(name("over"), slot(34)),
+            Err(LinkNamesError::Full)
+        );
+        assert_eq!(names.len(), 4, "a refused name leaves the table as it was");
     }
 
     #[test]
