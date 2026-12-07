@@ -11651,70 +11651,38 @@ layer_c1pc_capi_pico_engines() {
 
 # ─── Layer C1x — routing-routes: the route cache the forwarders compute through ─
 #
-# R2912 — this lane ran the 62/63 unit cases of the single-hop star engine
-# (`routing::RouteTable` + `routing_forward::RoutingForwarder`). No run-mode had
-# built that engine since R2886 made `--router` spell `--router-hat`, and R2912
-# retired it; its history is in the ledger (R311qc through R2906). The
-# `routing-routes` feature is now the routes the mesh forwarders compute and
-# cache (`route_cache` + the forwarders' route cores), delivered whole by
-# `routing-peer`, so this lane runs THOSE witnesses:
-#   * the cache's own contract (`route_cache::`);
-#   * each leg served until a table it reads changes, then recomputed and new:
-#     data (mesh + client), query (mesh + client), on the peer and, in the
-#     second arm, on the router hat;
-#   * the bound (an undeclared expression is never kept; a declared id is a
-#     resource, a suffix past it is not) and the relay's timeout Err naming
-#     its silent face.
-# Filters are libtest substrings, OR'ed; the counts were read off
-# `cargo test ... -- --list` with these exact filters (11 and 15), and the
-# router arm's +4 are the four `router_forward` witnesses. Written out in both
-# commands rather than in a variable, so the count gates can read them.
-# The memo behind its own reader-writer lock (`docs/router-task-per-face.md`, phase 2) added two
-# `route_cache::` witnesses to both arms: that a cache of shareable routes is `Send + Sync`, and that
-# eight threads asking for one key all get its route and it is kept once. PRINTED by each command:
-# 17 and 21.
-#
-# 17 -> 10 and 21 -> 14: the single-net peer forwarder was retired (`refactor(router)`,
-# c714ae0d6) with the seven witnesses it held, and the router arm is still the peer arm's four
-# `router_forward` witnesses more. Re-derived by running both commands on the build host: the
-# libtest summaries printed `10 passed` and `14 passed` (hosted C1x: `expected exactly 17`).
-#
-# 10 -> 14 and 14 -> 18: phase 2 of docs/router-table-snapshots.md added four `route_cache::`
-# witnesses of the memo kept at the newest inputs (the order of inputs, an older store answered
-# and not kept, an older refresh moving nothing, unordered inputs replacing). PRINTED by each
-# command on the build host.
-#
-# 14 -> 12 and 18 -> 16: section 6.8 of docs/router-table-snapshots.md made the memo part of each
-# version of the tables, so the four witnesses of a memo kept at the newest inputs went, and two
-# came: a route asked at inputs other than the memo's is not kept, and a move gives the new version
-# a memo of its own and leaves the old one whole (the memo brought to no version replaces the
-# changed-inputs witness). PRINTED by each command on pc2.
+# The routes a routing node computes and keeps (`route_cache`): a route per (source, keyexpr),
+# served until a table it was read from changes, then computed again. This lane runs:
+#   * the memo's own contract (`route_cache::`);
+#   * each leg of the router served until a table it reads changes, then recomputed and new.
+# These witnesses are the router core's (`wz-router-core`), the tables and the memo every engine
+# routes through, and they run over the host's locks (`host_router::HostRouter`), the lock family
+# the cooperative router keeps its tables under (`CoopRouter`, `wz-capi-coop/src/engine/router_role.rs`;
+# docs/design/tokio-engine-exit.md, A3 and T5). The
+# tokio engine's `routing-routes` names the same memo over its own locks and holds none of them, so
+# that engine keeps only its clippy forms here until it leaves (T9).
+# Filters are libtest substrings, OR'ed, written out in each command so the count gates read them.
 layer_c1x_cargo_test_routing_routes() {
-    # The c2 integration (route memo index): 12 -> 18. MEASURED on pc2.
-    # 18 -> 20: the two retirement tests (the reach is asked with the kept keyexpr's chunks, a move
-    # of no key keeps every route) arrived on a branch the 18 was not measured on; `route_cache.rs`
-    # holds 20 ungated tests, and the hosted run of 3148fdfc84 printed 20.
-    # 20 -> 24, counted from the source: four witnesses of a change that reaches most routes
-    # (section 6.9: more than half, half or fewer, every route, a route kept twice), ungated in
-    # `route_cache.rs`.
-    _runci_guarded_test "C1X route cache peer 24" 24 \
-        cargo test -p wz-runtime-tokio --features routing-routes --lib --quiet -- \
-        route_cache:: _route_is_served _leg_is_served _route_is_computed_every_time \
-        a_push_naming_a_declared_id timeout_err_names a_router_serves_both_mesh_legs || return 1
-    # The c2 integration (route memo index): 16 -> 22. MEASURED on pc2.
-    # 22 -> 24, counted from the source: the same two, beside the four `router_forward` tests the
-    # name filters select under `routing-router-hat` (20 + 4).
-    # 24 -> 28: the same four (24 + 4).
-    # 28 -> 29 (2026-11-22, measured by guarded_count_gate.py on a build host): one more case the name filters select, from the router changes of this day.
-    _runci_guarded_test "C1X route cache router 29" 29 \
-        cargo test -p wz-runtime-tokio --features routing-routes,routing-router-hat --lib --quiet -- \
-        route_cache:: _route_is_served _leg_is_served _route_is_computed_every_time \
-        a_push_naming_a_declared_id timeout_err_names a_router_serves_both_mesh_legs || return 1
+    # The memo's own contract, as a routing peer builds it: the ungated tests of `route_cache.rs`.
+    _runci_guarded_test "C1X route cache peer 25" 25 \
+        cargo test -p wz-router-core --features routing-peer,std --lib --quiet -- \
+        route_cache:: || return 1
+    # The same memo as the router builds it, with the router's features as C1ay runs it, and each
+    # leg served until a table it reads changes: data (mesh and client) and query (mesh and client)
+    # in `router_forward`, and an alias leg served only with the memo it was read from in
+    # `router_forward/held_route.rs` (25 + 5).
+    _runci_guarded_test "C1X route cache router 30" 30 \
+        cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive --lib --quiet -- \
+        route_cache:: _route_is_served _leg_is_served a_router_serves_both_mesh_legs || return 1
     (cd crates \
+        && cargo clippy -p wz-router-core --all-targets --features routing-peer,std --quiet -- -D warnings \
+        && cargo clippy -p wz-router-core --features routing-peer --quiet -- -D warnings \
         && cargo clippy -p wz-runtime-tokio --all-targets --features routing-routes --quiet -- -D warnings \
         && cargo clippy -p wz-runtime-tokio --all-targets --features routing-routes,routing-router-hat --quiet -- -D warnings \
         && cargo clippy -p wz-runtime-tokio --no-default-features --features routing-routes --quiet -- -D warnings)
 }
+
+
 
 # ─── Layer C1y — routing-peer: dial+accept mesh-node unit + clippy ──
 #
