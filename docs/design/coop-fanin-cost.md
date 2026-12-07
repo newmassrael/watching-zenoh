@@ -505,3 +505,85 @@ messages.
 - That arm W loses on the 1 publisher cells as well: this note reads the 4 publisher cells only.
 - Anything about the pico C ABI's one-thread builds, which have no team, no hand-over between
   reading threads and, per 4.2, the same one frame per put as zenoh-pico.
+
+## 7. The re-read after 4.2 to 4.4 (M0, 2026-12-07)
+
+`scripts/pico-compare.sh parity c-engines`, run `host-c-engines-20261207T140552-2188552`, tree
+`c7c018e604` (4.2, 4.3 and 4.4 in it), 24 boots of each arm on one Linux host, the arms of
+section 1. W / P (P = the tokio engine):
+
+| cell | W / P | verdict |
+|---|---:|---|
+| `fanin_1p_0us_8B` throughput | 0.235 | LOSS |
+| `fanin_4p_0us_8B` throughput | 0.338 | LOSS |
+| `fanin_4p_1us_8B` throughput | 0.418 | LOSS |
+| `fanin_1p_0us_8B` subscriber CPU per message | 3.77 (1,611 against 427 ns) | LOSS |
+| `fanin_4p_0us_8B` subscriber CPU per message | 0.80 | WIN |
+| `fanin_4p_1us_8B` subscriber CPU per message | 0.60 | WIN |
+| `rtt_us` | 1.19 | LOSS |
+
+The product of the two per boot reads the cores each subscriber used: arm W 0.88 (1p) and 1.00 (4p,
+both work cells), arm P 1.0 (1p) and 3.9 to 4.0 (4p). Arm W does less work per message than arm P
+with four publishers and still loses their throughput: it reads on one core where arm P reads on
+four.
+
+### 7.1 What the programs do, read off the processes
+
+The same binaries (`target/pico-compare/parity/c-engines/bin` of the run), run on one host with
+the subscriber on 4 CPUs and the publishers on 4 others, read by each thread's CPU ticks over 3 s
+and by 40 stacks of every thread taken 150 ms apart (`gdb` stopping the process; the host's
+`perf` is closed to the user, `perf_event_paranoid` 4). The host was shared, so the shares below
+are of samples, not times.
+
+- **Threads.** Arm W's subscriber has three threads: the program's, one read task and the
+  keep-alive thread (`wz-lease`); every tick of the read is on the read task, with one publisher
+  and with four. Arm P's has one face thread per publisher (`wz-capi-face`), each busy.
+- **Why one reader.** The faces go to the pool's owners only where the session admits more than one
+  reader (`CoopEngine::give_owner`, `engine/direct.rs`: `sole_reader`), which is the
+  `concurrent-reads` policy; its default is `off` (`ConcurrentReads::DEFAULT`,
+  `wz-session-core/src/policy_generated.rs`), as in the profiles `standard` and `fixed-keys` of
+  `deploy/wz-config.toml` (`on` in `extended`), and the zenoh-c ABI's open selects nothing else. So 4.3 and 4.4 are built into arm W and never reached:
+  its read is the seat's pass (`lead_read`) over every face.
+- **The subscriber's read task, one publisher** (40 stacks): `recv` 10, `poll` 9, `memcpy` 5 and
+  `memset` 3 directly in `lead_read`, the walk of the records and their delivery 13. The two copies
+  are the pass's own: `lead_read` makes its `Claims` (a `BoundedVec` of `MAX_FACE_SETS` claims,
+  inline) and `ReadyRun` anew at each pass, zeroing 48,056 bytes (`memset` of `0xbbb8`) and then
+  moving 48,048 (`memcpy` of `0xbbb0`), about 96 KB written per pass whatever it read.
+- **The publisher's put loop** (40 stacks): `send` 19, each of 21 to 77 bytes, one to five puts of
+  8 bytes; `face_table::next_held` 12, the put's walk of the face table to the faces it sends on;
+  the keep-alive thread waits on a contended lock (`lock_contended`) in 23 of its 40. The publisher's thread runs
+  at a whole CPU (arm P's at 0.8) to put about as fast as the subscriber reads.
+- **Why the batches are small.** A sender writes the paced window itself once the quiet floor
+  (8 us) has passed since the link's last write (`paced_quiet`, `wz-session-core/src/transport_tx.rs`),
+  so a publisher that puts every 2 us writes one batch per 8 us, a few puts each. The tokio
+  writer's rule asks one thing more past the floor: that the link heard something since the last
+  flush, or was quiet for the batching time limit (`a_sender_may_write`,
+  `wz-runtime-tokio/src/writer_queue.rs`); a one-way stream has neither, so its puts are the
+  writer's and leave in full batches. The paced window has the floor and not the second half.
+
+### 7.2 The replacements, largest first [estimate]
+
+- **R1, the zenoh-c preset reads its faces on the pool's owners.** Upstream reads each link on its
+  receive runtime (`io/zenoh-transport/src/unicast/universal/link.rs` @
+  `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`), so the preset's contract is concurrent
+  reads; the zenoh-c ABI's open selects `concurrent-reads` `on`, as the profile `extended` does,
+  the pico C ABI's keeps zenoh-pico's one reader. Moves the 4p cells: from one core to as many as
+  the faces and the pool's width (4 here), at 0.8 of arm P's CPU per message.
+- **R2, the paced window keeps the writer's rule whole.** A sender past the floor writes the window
+  only where the link heard something since the last write or the batching time limit passed, as
+  the tokio writer's `a_sender_may_write`; otherwise the keep-alive thread writes it at the limit
+  or when it fills. A one-way stream's batches then fill; a conversation's turn still leaves at
+  once. Moves the publisher's `send` (half its samples) to a few per thousand puts, and the
+  subscriber's `poll` and `recv` per message with it.
+- **R3, the pass keeps its claims.** `Claims` and the ready run held by the seat across passes
+  (`ReaderOwn`), cleared by length, lent by reference to the turn and the give-back, as the ready
+  run of the pump already is (`ReadyRun`, `engine/direct.rs`): no 96 KB per pass. Moves the 1p
+  CPU per message by the copies' share (8 of 40) and the round trip, which pays a pass on each side.
+- **R4, a put reaches its faces without walking the table.** The put's faces from a list of the
+  held places kept as they are taken and let go, not a walk of every place
+  (`face_table::next_held`, 12 of 40 of the put loop); or, with AP-9, from the publisher's held
+  route.
+
+R1 to R4 are each read again on the c-engines family before the next. The pico C ABI is held to its
+size and to no allocation after its open: it paces no window (its keep-alives go from the read), so
+R2 leaves it as it is; R3 and R4 run on its path, and their reports name its pico tests.
