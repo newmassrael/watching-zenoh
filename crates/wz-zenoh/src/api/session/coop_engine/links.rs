@@ -1070,7 +1070,7 @@ mod tests {
         };
         let channel = |tls: &CapiTlsConfig, dials: bool| {
             super::SecureChannel::from_config_at_link(
-                super::TcpDial,
+                super::TcpDial::DEFAULT,
                 tls,
                 1_000,
                 &super::host::clock(),

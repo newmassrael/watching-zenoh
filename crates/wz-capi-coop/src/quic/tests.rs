@@ -250,7 +250,7 @@ fn material_read_at_the_link_drops_a_dial_it_cannot_make_and_keeps_the_listener(
 
     let at_link = |config: &CapiTlsConfig, dials: bool| {
         HostTls::<PosixTcpDial, PosixClock, RustlsTls>::from_config_at_link(
-            PosixTcpDial,
+            PosixTcpDial::DEFAULT,
             config,
             1_000,
             &PosixClock,
