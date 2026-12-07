@@ -545,7 +545,8 @@ at the lowest, a text read with no build:
   the day they landed: 15 are `system` (a raw host stream, a child process, a tty pair, threads at
   once or under load), the other 40 `pending`, each with what it reaches as its reason. On
   2026-12-07 `thread::scope` joined the thread source and `wz-session-core` joined
-  `INLINE_CRATES`: nine file modules took census rows, six rows took `thread`, and each of the
+  `INLINE_CRATES`: nine file modules took a `system` row each, its reason read from the test,
+  six rows took `thread`, and each of the
   twelve inline test modules of `wz-session-core` that reach a source took a `system` row
   naming the cross-thread subject or the host clock it measures (184 such modules across every
   crate, 172 outside it, wait for their crates to join).
