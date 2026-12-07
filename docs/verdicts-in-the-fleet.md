@@ -252,14 +252,14 @@ the night takes is the second, hosted judgement on main.
 | `validate-codegen` | push | the store's integrity and the gates that read it (A to A5, C0i, U, C0b to C0g): a red there is a broken SSOT under every later landing |
 | `gate-provenance` | push | the static gates of Layer C0, this one with them |
 | `feature-gates-peel-2` | push | clippy `-D warnings` over the workspace (C2), with C4, C4b, C1i, C1bo, C1cj |
-| `release-dll-windows` | push | the x64 release DLL package built and given its regression test on Windows, and zenoh-pico's programs on it, observed, without the control (owner, 2026-12-07: the release DLL is kept ready ahead of its size and speed); the night's package rows had stood red a week |
+| `pico-dll-windows` | push | the x64 DLL packages of `host-peer-all` (every pico extension on) in both threading arms, built and given their regression test on Windows, and zenoh-pico's programs on them without the control; observed until two consecutive main runs read both packages green (owner, 2026-12-07: the Windows DLL is kept ready ahead of its size and speed); the night's package rows had stood red a week |
 | `nightly-verdict` | push | prints the nights' reds on the push run |
 | `evict-superseded` | push | waits for every saver, so it never holds a runner beside them |
 | `capture-shard` | nightly | C1cap; the other crates' tests run in C1 (`ci`) |
 | `codegen-verify` | nightly | B, B2, Bc; the generated code is built and tested with the workspace (C1) and linted (C2) |
 | `session-planes`, `session-observer` | nightly | each session feature plane (C1c to C1h, C1sb, C1g); the session crates at their defaults run in C1 and C2 |
 | `defaults-off` | nightly | C1cf; the builds at the defaults run in C1 and C2 |
-| `pico-client-only`, `pico-i686` | nightly | C1co, S, C1nh, C1p32; the pico release DLL builds on the push (`release-dll-windows`) |
+| `pico-client-only`, `pico-i686` | nightly | C1co, S, C1nh, C1p32; the pico DLL builds on the push (`pico-dll-windows`) |
 | `fuzz-regress` | nightly | Fz, the replay of the seeds and reproducers; `fuzz.yml` fuzzes once a day as well |
 | `footprint` (4 shards) | nightly | F, the codec footprint |
 | `capability-cost` (2 shards) | nightly | C1cs, the sizes of the C ABI builds; it gave its runners to the release DLL, which the owner puts ahead of size, so a size red is learned the next night |
@@ -274,8 +274,9 @@ the night takes is the second, hosted judgement on main.
 The Platform workflow (`platform.yml`: Windows, macOS and the Linux rows beside them, 23 jobs)
 runs once a night too, at 02:43 UTC, and on a manual dispatch; a push no longer starts it. The
 same `nightly-verdict` job prints its reds on the next push run, under the lane name Platform.
-One Windows question stays on the push: whether the x64 release DLL builds and passes its
-regression test, `ci.yml`'s `release-dll-windows`, by the same actions as the night's
+One Windows question stays on the push: whether the x64 DLL of `host-peer-all`, every pico
+extension on, builds in both threading arms and passes its regression test, `ci.yml`'s
+`pico-dll-windows`, by the same actions as the night's
 `package-windows` and `pico-upstream-windows` (`.github/actions/pico-windows-package`,
 `.github/actions/pico-upstream-programs`). It took `capability-cost`'s runners the day the
 push was held to six, after the night's package rows had stood red for a week with nothing on

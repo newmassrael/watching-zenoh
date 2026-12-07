@@ -253,16 +253,16 @@
     },
     {
       "workflow": ".github/workflows/ci.yml",
-      "job": "release-dll-windows",
-      "step": "zenoh-pico's programs on the release DLL x64, without the control (observed)",
+      "job": "pico-dll-windows",
+      "step": null,
       "kind": "continue-on-error",
-      "why_soft": "the same programs and scenarios as the Platform workflow's pico-upstream-windows step, on the x64 release package each push builds, without zenoh-pico as the control (the night runs the control); 35 of 69 scenarios passed on the last green night (46359901659), so the step reads the library's count on every push and gates nothing yet; the package's build and regression test before it are the job's gate",
-      "gate_when": "the Platform step it shares its action with becomes a gate (every verdict line of both widths PASS on two consecutive main runs); then this step drops continue-on-error with it",
+      "why_soft": "the x64 DLL packages of host-peer-all (every extension of the pico ABI on) in both threading arms, built and given their regression test by the action of the Platform workflow's package-windows, and zenoh-pico's programs run on each by the action of its pico-upstream-windows, without the control (the night runs the control); a new lane whose first reading is its first main run: neither build had run on a hosted Windows runner when it was declared, and a red one would cover every other red of every push run",
+      "gate_when": "both packages build and pass their regression test on two consecutive main runs; then the job loses continue-on-error, its two programs steps keep it while the Platform steps they share their action with are observed, and a package red fails the push run",
       "promote_after_green": 2,
       "allowed_consecutive_red": 2,
       "declared": "2026-12-07",
       "expires": "2027-03-06",
-      "note": "added on 2026-12-07 with no run of it read yet"
+      "note": "added on 2026-12-07 with no run of it read yet; it replaced the step-level declaration of the release package's programs on the same job before either was read"
     }
   ]
 }
