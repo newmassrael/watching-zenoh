@@ -1606,6 +1606,22 @@
 "wz-capi-coop:tests::multilink_join:::e962b14e session-extqos" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e transport-multilink" = ""
 
+# A stated publish on a face two links carry, in each form of the locks: on the face's own
+# place where the face's locks are made, under the session's one lock where they are withheld.
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:15488bee" = "wz-capi-coop|hook|tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks|"
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:15488bee admission-retry" = ""
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:15488bee atomic-tx" = ""
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:15488bee connectivity" = ""
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:15488bee listen" = ""
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:15488bee transport-multilink" = ""
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb" = "wz-capi-coop|hook|tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks|"
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb admission-retry" = ""
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb atomic-tx" = ""
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb connectivity" = ""
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb listen" = ""
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb transport-multilink" = ""
+
 # Links that run the multilink extension (`transport-multilink`) with a peer that does or not.
 "wz-capi-coop:tests::multilink_offer:::38d3bbf4" = "wz-capi-coop|hook|tests::multilink_offer::|"
 "wz-capi-coop:tests::multilink_offer:::38d3bbf4 connectivity" = ""

@@ -924,10 +924,11 @@ mod world {
 }
 
 /// The all-or-none form and a stated retry are carried by a build that takes faces on its ports
-/// whichever form its locks take: its faces' send places apart, or the session's lock their one
-/// place (a build that joins a peer's second link to its face, an image without the faces' locks,
-/// a build of one thread). Turned red by a build script that ties either to the faces' places
-/// apart (`wz_face_places`).
+/// whichever form its locks take: its faces' send places apart (where the face's locks are made,
+/// a build that joins a peer's second link to its face among them), or the session's lock their
+/// one place (an image without the faces' locks, a build they are withheld from, a build of one
+/// thread). Turned red by a build script that ties either to the faces' places apart
+/// (`wz_face_places`).
 #[test]
 fn a_listening_build_carries_the_all_or_none_form_and_a_retry_in_either_form_of_its_locks() {
     assert_eq!(

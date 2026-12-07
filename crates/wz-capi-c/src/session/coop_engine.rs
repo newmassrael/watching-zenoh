@@ -8028,9 +8028,10 @@ mod tests {
         use std::sync::atomic::Ordering::SeqCst;
 
         // The branch the all-or-none and retry legs below take is the form's: the engine carries
-        // both out on a build that listens (`peer`), whether each face has its own send place or a
-        // build that joins a peer's second link to its face (`transport_multilink` without
-        // `router-node`) sends every face under the session's one lock.
+        // both out on a build that listens (`peer`), on each face's own send place where the
+        // face's locks are made, a build that joins a peer's second link to its face
+        // (`transport_multilink` without `router-node`) among them, and under the session's one
+        // lock where they are not.
         let carried = cfg!(feature = "peer");
         assert_eq!(
             wz_capi_coop::CARRIES_ATOMIC_TX,
