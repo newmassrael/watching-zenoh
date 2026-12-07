@@ -2571,6 +2571,18 @@ abis = ["core", "c"]
 implies = []
 help = "The traffic policy a node's config states: access_control, low_pass_filter, downsampling and the qos/network overwrite, enforced on every face; a build without it refuses a config that states one, by its key."
 
+# Off in every original: no upstream installs a traffic policy on a multicast group
+# (`zenoh/src/net/routing/interceptor/access_control.rs` @ `fn new_transport_multicast`).
+[[capability]]
+id = "access-acl-multicast"
+kconfig = "WZ_CAP_ACCESS_ACL_MULTICAST"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh", "zenoh-c"]
+abis = ["core", "c"]
+implies = ["interceptors", "multicast-transport"]
+help = "The traffic policy held to a session's multicast groups too, by the link a group runs over and its keys, when the govern-multicast policy is on (wz-own). Without it a group's traffic is judged by no rule, as upstream's."
+
 [[capability]]
 id = "multicast-locator-keys"
 kconfig = "WZ_CAP_MULTICAST_LOCATOR_KEYS"
@@ -8255,6 +8267,30 @@ the wait ends. A build without the multicast-send-hold capability has only off.
 '''
 
 [[policy]]
+id = "govern-multicast"
+kind = "bool"
+kconfig = "WZ_POLICY_GOVERN_MULTICAST"
+default = "off"
+capability = "access-acl-multicast"
+upstream = "Installs no access control, downsampling, low-pass or QoS overwrite on a multicast group, in either direction (`zenoh/src/net/routing/interceptor/access_control.rs` @ `fn new_transport_multicast`), so a policy written for a node's unicast sessions leaves its groups alone."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+wire = "visible"
+since = 2
+help = '''
+Whether the session's traffic policy holds its multicast groups too. Off, as
+upstream, a group's records are handed unjudged and what the session sends to a
+group asks no rule. On, the access control, the rate and size limits and the
+QoS overwrite judge a group's traffic in both directions, with the link the
+group runs over as its subject: its protocol, and the interface its iface key
+names. A rule scoped by a zid, a user or a certificate never matches a group,
+whose members are not authenticated. A node refuses to open with it on and a
+group until its router holds group faces. A build without the
+access-acl-multicast capability has only off.
+'''
+
+[[policy]]
 id = "link-admission"
 kind = "bool"
 kconfig = "WZ_POLICY_LINK_ADMISSION"
@@ -8459,6 +8495,7 @@ listen-in-background = "off"
 accept-pending-close = "off"
 query-replies-with-final = "off"
 multicast-send-hold = "off"
+govern-multicast = "off"
 link-admission = "off"
 handshake-regions = "off"
 ext-body-rules = "off"
@@ -8537,6 +8574,7 @@ listen-in-background = "off"
 accept-pending-close = "off"
 query-replies-with-final = "off"
 multicast-send-hold = "off"
+govern-multicast = "off"
 link-admission = "off"
 handshake-regions = "off"
 ext-body-rules = "off"
@@ -8612,6 +8650,7 @@ listen-in-background = "on"
 accept-pending-close = "on"
 query-replies-with-final = "on"
 multicast-send-hold = "on"
+govern-multicast = "on"
 link-admission = "on"
 handshake-regions = "on"
 ext-body-rules = "on"

@@ -407,6 +407,15 @@ multicast-transport = [
     "wz-capi-coop?/group-host",
     "wz-capi-coop?/multicast-beside-unicast",
 ]
+# The traffic policy held to a session's multicast groups too (`govern-multicast`), beyond
+# upstream, which installs no interceptor on a multicast transport. Off, the policy has only `off`.
+access-acl-multicast = [
+    "interceptors",
+    "multicast-transport",
+    "wz-capi-core?/access-acl-multicast",
+    "wz-capi-coop?/access-acl-multicast",
+    "wz-session-core/carries-access-acl-multicast",
+]
 # A session that forwards between the faces it holds, where the registry of faces joins none: a
 # router, and a config that keeps its south apart (`gateway/south` names subregions), since only a
 # node places a remote by a subregion; without it that config is refused by the key. Both engines

@@ -1084,6 +1084,18 @@ interceptors = [
     "wz-open-plan?/interceptors",
     "wz-open-plan?/access-acl",
 ]
+# The traffic policy held to the session's multicast groups too, when its `govern-multicast`
+# policy is on (`wz-session-core`'s `carries-access-acl-multicast`): a member's record is judged by
+# the ingress rules, and what the session sends to a group by the egress rules, with the link the
+# group runs over as the subject. Upstream installs no interceptor on a multicast transport, so
+# this is wz beyond it, and the policy is off unless a session states it. Off, the policy has only
+# `off` and a group is judged by no rule.
+access-acl-multicast = [
+    "interceptors",
+    "group",
+    "wz-router-core/access-acl-multicast",
+    "wz-session-core/carries-access-acl-multicast",
+]
 # The rate limits of the traffic policy (zenoh's `downsampling`): each face's link runs the
 # ingress rules' limits with instants of its own, and each link the egress rules' in its gate, as
 # upstream makes a downsampler for each transport. Off, a plan that states one is refused.

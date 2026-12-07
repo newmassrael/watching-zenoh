@@ -1455,6 +1455,12 @@ pub struct SessionPolicy {
     /// (`vendor/zenoh-pico/src/transport/common/tx.c` @
     /// `static z_result_t _z_transport_tx_send_n_msg_inner(`).
     multicast_send_hold: MulticastSendHoldBound,
+    /// `govern-multicast`. Upstream: Installs no access control, downsampling, low-pass or
+    /// QoS overwrite on a multicast group, in either direction
+    /// (`zenoh/src/net/routing/interceptor/access_control.rs` @
+    /// `fn new_transport_multicast`), so a policy written for a node's unicast sessions
+    /// leaves its groups alone.
+    govern_multicast: GovernMulticastBound,
     /// `link-admission`. Upstream: Each link zenoh-pico's peer accepts or dials is a peer
     /// of its own (`vendor/zenoh-pico/src/transport/peer.c` @
     /// `z_result_t _z_transport_peer_unicast_add(`), so two of its peers that dial each
@@ -1546,6 +1552,7 @@ impl SessionPolicy {
             accept_pending_close: Bound::build_default(),
             query_replies_with_final: Bound::build_default(),
             multicast_send_hold: Bound::build_default(),
+            govern_multicast: Bound::build_default(),
             link_admission: Bound::build_default(),
             handshake_regions: Bound::build_default(),
             ext_body_rules: Bound::build_default(),
@@ -2375,6 +2382,20 @@ impl SessionPolicy {
         value: MulticastSendHold,
     ) -> Result<(), OutsideDomain<MulticastSendHold>> {
         self.multicast_send_hold = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `govern-multicast` as this snapshot holds it: `true` for `on`.
+    pub const fn govern_multicast(&self) -> bool {
+        self.govern_multicast.get().is_on()
+    }
+
+    /// Selects `govern-multicast`, when the build's domain holds `value`.
+    pub fn select_govern_multicast(
+        &mut self,
+        value: GovernMulticast,
+    ) -> Result<(), OutsideDomain<GovernMulticast>> {
+        self.govern_multicast = Bound::select(value)?;
         Ok(())
     }
 
@@ -8109,6 +8130,128 @@ impl PolicyField for MulticastSendHold {
     }
 }
 
+/// `govern-multicast` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GovernMulticast {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl GovernMulticast {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_GOVERN_MULTICAST");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for GovernMulticast {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<GovernMulticast> for bool {
+    fn from(value: GovernMulticast) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for GovernMulticast {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `govern-multicast` is held: in no byte when its domain is one value.
+type GovernMulticastBound = Bound<GovernMulticast, { GovernMulticast::HELD }>;
+
+impl PolicyValue for GovernMulticast {
+    const POLICY: &'static str = "govern-multicast";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "govern-multicast\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated_carried(
+        &[
+            option_env!("WZ_POLICY_GOVERN_MULTICAST_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_GOVERN_MULTICAST_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+        cfg!(feature = "carries-access-acl-multicast"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Visible;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl GovernMulticast {
+    /// The domain the build states of `govern-multicast`, read as though it carried
+    /// `carries-access-acl-multicast`: [`PolicyValue::DOMAIN`] where it does; where it does not,
+    /// that domain is the first value, upstream's, alone.
+    pub const STATED_DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_GOVERN_MULTICAST_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_GOVERN_MULTICAST_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    );
+}
+
+const _: () = assert!(
+    GovernMulticast::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<GovernMulticast>(GovernMulticast::DEFAULT as usize),
+    "the default of govern-multicast is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for GovernMulticast {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_govern_multicast(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.govern_multicast.get()
+    }
+}
+
 /// `link-admission` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkAdmission {
@@ -8733,7 +8876,7 @@ impl PolicyField for DeclareQosExt {
 
 /// Whether the build carries the capability of each policy one turns on, in the order of
 /// [`POLICIES`]: a policy it does not carry has no row there.
-const CARRIED: [bool; 25] = [
+const CARRIED: [bool; 26] = [
     cfg!(feature = "carries-multicast-declarations"),
     cfg!(feature = "carries-local-subscriber"),
     cfg!(feature = "carries-local-queryable"),
@@ -8755,6 +8898,7 @@ const CARRIED: [bool; 25] = [
     cfg!(feature = "carries-accept-pending-close"),
     cfg!(feature = "carries-query-replies-with-final"),
     cfg!(feature = "carries-multicast-send-hold"),
+    cfg!(feature = "carries-access-acl-multicast"),
     cfg!(feature = "carries-link-admission"),
     cfg!(feature = "carries-handshake-regions"),
     cfg!(feature = "carries-ext-body-rules"),
@@ -8860,6 +9004,8 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<QueryRepliesWithFinal>(),
     #[cfg(feature = "carries-multicast-send-hold")]
     PolicyEntry::of::<MulticastSendHold>(),
+    #[cfg(feature = "carries-access-acl-multicast")]
+    PolicyEntry::of::<GovernMulticast>(),
     #[cfg(feature = "carries-link-admission")]
     PolicyEntry::of::<LinkAdmission>(),
     #[cfg(feature = "carries-handshake-regions")]
@@ -8956,6 +9102,8 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("query-replies-with-final", "off"),
         #[cfg(feature = "carries-multicast-send-hold")]
         Statement::new("multicast-send-hold", "off"),
+        #[cfg(feature = "carries-access-acl-multicast")]
+        Statement::new("govern-multicast", "off"),
         #[cfg(feature = "carries-link-admission")]
         Statement::new("link-admission", "off"),
         #[cfg(feature = "carries-handshake-regions")]
@@ -9059,6 +9207,8 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("query-replies-with-final", "off"),
         #[cfg(feature = "carries-multicast-send-hold")]
         Statement::new("multicast-send-hold", "off"),
+        #[cfg(feature = "carries-access-acl-multicast")]
+        Statement::new("govern-multicast", "off"),
         #[cfg(feature = "carries-link-admission")]
         Statement::new("link-admission", "off"),
         #[cfg(feature = "carries-handshake-regions")]
@@ -9158,6 +9308,8 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("query-replies-with-final", "on"),
         #[cfg(feature = "carries-multicast-send-hold")]
         Statement::new("multicast-send-hold", "on"),
+        #[cfg(feature = "carries-access-acl-multicast")]
+        Statement::new("govern-multicast", "on"),
         #[cfg(feature = "carries-link-admission")]
         Statement::new("link-admission", "on"),
         #[cfg(feature = "carries-handshake-regions")]

@@ -133,6 +133,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("transport_compression", &["core", "c"]),
     ("auth_usrpwd", &["core", "c"]),
     ("interceptors", &["core", "c"]),
+    ("access-acl-multicast", &["core", "c"]),
     ("multicast-locator-keys", &["core", "pico"]),
     ("query-replies-with-final", &["core", "pico"]),
     ("multicast-send-hold", &["core", "pico"]),
@@ -884,6 +885,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "govern-multicast",
+        "WZ_POLICY_GOVERN_MULTICAST",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "link-admission",
         "WZ_POLICY_LINK_ADMISSION",
         &["off", "on"],
@@ -948,6 +955,7 @@ pub const CARRIED: &[(&str, &str)] = &[
         "query-replies-with-final",
     ),
     ("WZ_POLICY_MULTICAST_SEND_HOLD", "multicast-send-hold"),
+    ("WZ_POLICY_GOVERN_MULTICAST", "access-acl-multicast"),
     ("WZ_POLICY_LINK_ADMISSION", "link-admission"),
     ("WZ_POLICY_HANDSHAKE_REGIONS", "handshake-regions"),
     ("WZ_POLICY_EXT_BODY_RULES", "ext-body-rules"),
