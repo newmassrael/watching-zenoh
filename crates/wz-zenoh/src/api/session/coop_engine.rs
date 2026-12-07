@@ -197,16 +197,42 @@ impl Drop for LeaseTurns {
 #[cfg(not(unix))]
 type LeaseTurns = LeaseTask;
 
+/// Make the process's owners of faces (`read-team`) as many as the receive runtime's workers,
+/// once: upstream runs every link's receive task on that runtime, so as many callbacks run at once
+/// as it has workers, whatever the host's CPUs (`commons/zenoh-runtime/src/lib.rs` @
+/// `#[param(worker_threads = 2)]`, which `ZENOH_RUNTIME` names otherwise). On a POSIX host each
+/// owner is a task of that runtime as well, turned on its set's readiness
+/// (`wz_driver_tokio::owner_turns`), so a callback runs on one of its workers, as upstream's does;
+/// on Windows, where the reactor cannot wait on the stack's handles, the owners are the pool's
+/// threads.
+fn team_on_the_receive_runtime() {
+    static NAMED: std::sync::Once = std::sync::Once::new();
+    NAMED.call_once(|| {
+        let workers =
+            core::num::NonZeroUsize::new(zenoh_runtime::ZRuntime::RX.metrics().num_workers());
+        #[cfg(unix)]
+        let _ = wz_capi_coop::drive_read_team(workers, |owner| {
+            drop(zenoh_runtime::ZRuntime::RX.spawn(wz_driver_tokio::owner_turns(owner)));
+        });
+        #[cfg(not(unix))]
+        wz_capi_coop::name_read_team(workers);
+    });
+}
+
 /// Read the session `drive` holds by a task of the receive runtime and send its keep-alives by a
 /// task of the transmit runtime, as upstream's receive and transmit tasks run on those runtimes:
 /// the engine arms its read for the driver, which turns it on the reactor's readiness of the
 /// handles each turn names. The tasks run in the span of the caller, as upstream's spawns do,
 /// where `tracing-instrument` is on (`ZRuntime::spawn`).
+/// The session's faces go to the process's owners as each link is up (`read-team`), which turn
+/// them on tasks of the receive runtime (`team_on_the_receive_runtime`), so the callbacks of two
+/// links run at once on two of its workers as upstream's receive tasks do.
 #[cfg(unix)]
 fn start_turns(drive: &CoopDrive<links::Links, host::Clock>) -> ZResult<LeaseTurns> {
+    team_on_the_receive_runtime();
     let run = drive
         .engine_ref()
-        .arm_driven_reader()
+        .arm_driven_team()
         .map_err(|refused| zerror!("the session's read did not start: {refused:?}"))?;
     // The run ends when the driver's task does, so the read's handle is not kept: a close waits
     // for that end itself.
@@ -226,6 +252,7 @@ fn start_turns(drive: &CoopDrive<links::Links, host::Clock>) -> ZResult<LeaseTur
 /// thread beside it: Windows, where the reactor cannot wait on the stack's handles.
 #[cfg(not(unix))]
 fn start_turns(drive: &CoopDrive<links::Links, host::Clock>) -> ZResult<LeaseTurns> {
+    team_on_the_receive_runtime();
     // A session whose read task cannot start is one that could not be established; the drive
     // closes it as it drops.
     drive
@@ -1367,6 +1394,18 @@ mod tests {
     /// What a call made inside a callback answered, and how long it took.
     type Called = (Result<String, String>, Duration);
 
+    /// CONTROL of the tests of two callbacks at once: the receive runtime has upstream's two
+    /// workers whatever the host's CPUs, so the team the sessions' faces go to is two wide on a
+    /// host of one CPU too (`team_on_the_receive_runtime`). Turned red by a `ZENOH_RUNTIME` that
+    /// names the receive runtime otherwise, which these tests do not read.
+    fn receive_workers_are_upstreams() {
+        assert_eq!(
+            zenoh_runtime::ZRuntime::RX.metrics().num_workers(),
+            2,
+            "CONTROL: the receive runtime's workers, upstream's default"
+        );
+    }
+
     /// Run `act` inside the callbacks of two peers' puts that a listener reads at once, on the
     /// threads of its read team, each callback waiting until both are inside or 3 s pass; `act`
     /// is handed the listener and its subscriber, which a callback may take. Answers what each call
@@ -1386,6 +1425,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{mpsc, Arc, Mutex};
 
+        receive_workers_are_upstreams();
         let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
         let listener = crate::open(peer(&endpoint, ""))
             .wait()
@@ -1598,6 +1638,7 @@ mod tests {
             }
         }
 
+        receive_workers_are_upstreams();
         let endpoint = format!(r#""tcp/127.0.0.1:{}""#, free_port());
         let listener = crate::open(peer(&endpoint, ""))
             .wait()

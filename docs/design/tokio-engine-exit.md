@@ -292,6 +292,15 @@ transmit tasks run there (`start_turns` in `crates/wz-zenoh/src/api/session/coop
 stop or a close waits for the driver to end the run; one made from a callback of a turn waits for
 nothing. Windows keeps form B.
 
+The read team is driven too. `wz-zenoh` arms its read for the library's driver as a team
+(`arm_driven_team`): the faces the read establishes go to the process's owners as the read task's
+do, so the callbacks of two links run at once. The owners are as many as the receive runtime's
+workers (2 unless `ZENOH_RUNTIME` names them), whatever the host's CPUs. On a POSIX host each
+owner is a task of that runtime as well (`drive_read_team`, `owner_turns`), turned on its readiness
+set's descriptor, so the callbacks run on its workers as upstream's do; on Windows the owners are the
+pool's threads. A read armed for a program's own driver gives no face to the pool: the program's
+driver reads the whole session.
+
 The door for a driver of the program's own (`program-driver`, a wz-only door of `wz-zenoh`, off by
 default; it names the cooperative engine, so it turns `engine-coop` on) hands the same run to the
 program. `open(config).for_driver()` resolves to the session and its `SessionDriver`, the session
@@ -1423,6 +1432,9 @@ to it.
      T4 restates the test to the partitioned contract in the commit that builds the pool.
    - D4's blocking wait inside a callback is met when the reply arrives on another partition and
      refused with a named error otherwise (2.3).
+   - Width (2026-12-07): max(the CPUs, 2) where nothing is named, a named width as it is, because
+     upstream's receive runtime has two workers on any host, one CPU included; read-team presets only,
+     an MCU's and pico's have no pool.
 5. **A default moves only when the cooperative engine wins every measured cell** (owner, 2026-12-06,
    in place of "no worse within the tolerance"). A cell is won when the 95% bootstrap interval of the
    cooperative engine's ratio to the tokio engine over the run's alternating boots lies wholly on the
