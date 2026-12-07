@@ -223,9 +223,8 @@ mod resident {
     static SAID_WRITTEN: Recorded = Recorded::new(false);
 
     /// The rows of tables of buffers a session lends its links, none of which a link has used
-    /// while none is open: each link's slot of the pool and its reserved slot, written by nothing
-    /// until a link sends.
-    const SLOT_PARTS: [&str; 2] = ["link transmit slots", "link reserve slots"];
+    /// while none is open: each link's transmit ring, written by nothing until a link sends.
+    const SLOT_PARTS: [&str; 1] = ["link transmit slots"];
 
     /// The row of the receive pool's buffers, each behind the head that counts its holders: the
     /// open writes every head (`CountedByteCells::within`), so a page of a buffer is resident
@@ -328,8 +327,7 @@ mod resident {
             receive[0].1 <= cells * page,
             "a page of the receive pool for each head at most: {receive:?}, {cells} cells"
         );
-        let (written, _) =
-            pages_once_opened(&SAID_WRITTEN, &[SLOT_PARTS[0], SLOT_PARTS[1], RECEIVE_PART]);
+        let (written, _) = pages_once_opened(&SAID_WRITTEN, &[SLOT_PARTS[0], RECEIVE_PART]);
         assert!(
             written.iter().all(|(whole, resident)| resident == whole),
             "CONTROL: an open over memory said not zero writes them: {written:?}"

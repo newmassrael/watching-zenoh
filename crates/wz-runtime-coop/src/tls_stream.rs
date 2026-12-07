@@ -785,6 +785,10 @@ where
 {
     type Stream = TlsStream<D::Stream, P::Channel>;
 
+    // A secure listener over the listener of the dial it wraps, held by value as that one is.
+    #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+    type Listener = CountedTlsListener<D::Listener, P, A>;
+
     // The channel connects over the dial it wraps, so it reaches the families that dial does.
     const IPV6: bool = D::IPV6;
 
@@ -875,43 +879,34 @@ where
     // The trait declares the method where the runtime has its heap link layer, and this module's
     // own form of it is the typed `listen_counted`.
     crate::with_heap_link_seams! {
-        fn listen(
-            &self,
-            at: SocketAddr,
-        ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
-            Ok(alloc::boxed::Box::new(self.listen_counted(at)?))
+        fn listen(&self, at: SocketAddr) -> Result<Self::Listener, LinkOpenError> {
+            self.listen_counted(at)
         }
 
         // The port the channel listens over is its dial's, sized by the endpoint as that dial
         // sizes one.
-        fn listen_for(
-            &self,
-            at: SocketAddr,
-            endpoint: &str,
-        ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = Self::Stream>>, LinkOpenError> {
-            Ok(alloc::boxed::Box::new(self.listen_counted_for(at, endpoint)?))
+        fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<Self::Listener, LinkOpenError> {
+            self.listen_counted_for(at, endpoint)
         }
     }
 }
 
-/// The listener [`TlsDial::listen_counted`] hands out: a secure listener over the dial's own
-/// listener, kept boxed as the trait's `listen` keeps it, and typed so its counts can be read.
+/// The listener [`TlsDial::listen_counted`] hands out: a secure listener over the listener `L`
+/// of the dial it wraps, typed so its counts can be read.
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
-pub type CountedTlsListener<S, P, A> =
-    TlsListener<alloc::boxed::Box<dyn StreamListen<Stream = S>>, P, A>;
+pub type CountedTlsListener<L, P, A> = TlsListener<L, P, A>;
 
 #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
 impl<D: StreamDial, P: ChannelPolicy + Clone + 'static, A: AcceptTimer + 'static> TlsDial<D, P, A>
 where
     D::Stream: 'static,
 {
-    /// [`StreamDial::listen`] with the listener left typed, so its [`TlsListener::dropped`] and
-    /// [`TlsListener::last_drop`] can be read by the program that holds it (the boxed form of
-    /// `listen` hides them).
+    /// [`StreamDial::listen`] of this dial, named apart for a program that reads the listener's
+    /// [`TlsListener::dropped`] and [`TlsListener::last_drop`].
     pub fn listen_counted(
         &self,
         at: SocketAddr,
-    ) -> Result<CountedTlsListener<D::Stream, P, A>, LinkOpenError> {
+    ) -> Result<CountedTlsListener<D::Listener, P, A>, LinkOpenError> {
         self.listen_counted_for(at, "")
     }
 
@@ -921,7 +916,7 @@ where
         &self,
         at: SocketAddr,
         endpoint: &str,
-    ) -> Result<CountedTlsListener<D::Stream, P, A>, LinkOpenError> {
+    ) -> Result<CountedTlsListener<D::Listener, P, A>, LinkOpenError> {
         // Checked before the port is bound, so a dial that cannot accept does not take the port.
         if self.accept.is_none() {
             return Err(LinkOpenError::Unsupported);
@@ -1306,6 +1301,8 @@ mod tests {
 
     impl StreamDial for Below {
         type Stream = OverlongBelow;
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        type Listener = crate::stream_link::NoListen<OverlongBelow>;
 
         fn dial(&self, _to: SocketAddr) -> Result<OverlongBelow, LinkOpenError> {
             Err(LinkOpenError::Exhausted)
@@ -1516,6 +1513,8 @@ mod tests {
     #[cfg(feature = "link-expiry")]
     impl StreamDial for Meets {
         type Stream = Quiet;
+        #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
+        type Listener = crate::stream_link::NoListen<Quiet>;
 
         fn dial(&self, _to: SocketAddr) -> Result<Quiet, LinkOpenError> {
             Ok(Quiet::default())

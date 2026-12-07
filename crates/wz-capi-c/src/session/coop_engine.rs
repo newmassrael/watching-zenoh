@@ -1429,6 +1429,10 @@ mod tests {
     // A second link to a node the session holds, against the one transport zenoh-c holds to it.
     #[cfg(all(feature = "link-admission", not(feature = "zenoh-c-no-unstable-api")))]
     mod one_transport;
+    // A peer's lease that expires, against what zenoh-c's session puts on the wire for it: its
+    // listener is a peer's.
+    #[cfg(feature = "peer")]
+    mod lease_expiry;
 
     use wz_open_plan::open_plan::EngineBuild;
 
@@ -1569,6 +1573,82 @@ mod tests {
             "{nothing:?}"
         );
         assert_eq!(nothing.map(|refused| refused.code()), Some(Z_ENETWORK));
+    }
+
+    /// A session of the zenoh-c preset reads its faces from several threads at once, as zenoh reads
+    /// each link of a transport on a task of its own: a document that states no policy opens with
+    /// `concurrent-reads` on in a library with the feature of that name, one that states it off
+    /// keeps one reader, and a library without the feature has only the one reader: the engine is
+    /// taken without its defaults, so its reads lead and follow each other only where the library
+    /// names them. Turned red by a zenoh-c own value of the policy that is not on, a document's off
+    /// that does not reach the session, or an engine whose defaults carry the reads whatever the
+    /// library names. A library without the feature refuses a document that states the policy,
+    /// which only its build decides there.
+    #[test]
+    fn a_session_of_the_zenoh_c_preset_reads_its_faces_from_several_threads() {
+        use wz_session_core::policy::{ConcurrentReads, Original};
+        use wz_session_core::policy_binding::PolicyValue;
+
+        let client = vec![
+            ("mode", "\"client\"".to_owned()),
+            ("connect/endpoints", "[\"tcp/127.0.0.1:7447\"]".to_owned()),
+        ];
+        // The policies an open plans from a config the doors wrote `entries` into.
+        let planned = |entries: &[(&str, String)]| {
+            // SAFETY: the config and the session are locals of the closure's; the config is taken
+            // by `take_config`.
+            let cfg = unsafe {
+                let mut cfg = config_stating(entries);
+                let mut session: z_owned_session_t = std::mem::zeroed();
+                crate::session::take_config(
+                    &mut session,
+                    (&mut cfg as *mut z_owned_config_t).cast::<z_moved_config_t>(),
+                )
+                .expect("the config is taken")
+            };
+            plan_of(&cfg)
+        };
+        let carried = cfg!(feature = "concurrent-reads");
+        let unstated =
+            !ConcurrentReads::STATED && !ConcurrentReads::own_allowance_stated(Original::ZenohC);
+        if unstated {
+            assert_eq!(
+                ConcurrentReads::DOMAIN.contains(ConcurrentReads::On),
+                carried,
+                "the library carries reads that lead and follow each other with its feature alone"
+            );
+            let policy = planned(&client).expect("the document plans").session_policy;
+            assert_eq!(policy.concurrent_reads(), carried);
+        }
+        let mut one_reader = client.clone();
+        one_reader.push((
+            "zext",
+            r#"{ policies: { "concurrent-reads": "off" } }"#.to_owned(),
+        ));
+        if carried {
+            let policy = planned(&one_reader)
+                .expect("the document plans")
+                .session_policy;
+            assert!(!policy.concurrent_reads());
+        } else {
+            // A build whose domain is the one reader decides the policy itself.
+            assert!(
+                matches!(planned(&one_reader), Err(OpenRefusal::Policies)),
+                "a statement of a policy only the build decides is refused"
+            );
+        }
+    }
+
+    /// The session machine under this library's engine closes on a peer's expired lease with a
+    /// Close exactly when the library names `lease-expiry-close`: zenoh's transport ends such a link
+    /// with nothing sent, and zenoh-c's session is zenoh's. Turned red by an engine taken with
+    /// features that carry the Close whatever the library names (its defaults do).
+    #[test]
+    fn lease_expiry_closes_exactly_where_the_library_names_it() {
+        assert_eq!(
+            wz_session_core::close_reason::LEASE_EXPIRY_CLOSES,
+            cfg!(feature = "lease-expiry-close")
+        );
     }
 
     /// Only a client with no endpoint to dial looks for a node, and only where it scouts: one that

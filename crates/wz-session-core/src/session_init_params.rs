@@ -69,6 +69,14 @@ const _: () = assert!(
 /// library's cooperative presets turn on): a session there holds no handshake byte on the heap.
 #[cfg(not(feature = "session-fixed-storage"))]
 pub type SessionBytes<const N: usize> = Vec<u8>;
+
+/// Whether this build's sessions keep their storage fixed at the open
+/// (`session-fixed-storage`): a session there grows nothing on the heap after its open.
+///
+/// A constant and not only a `cfg`, as [`crate::driver_loop::RX_LENT_ONLY`] is, so a crate that
+/// counts what a session allocates after its open holds the fixed form to none and reads the
+/// growable form's count as what it is.
+pub const SESSION_FIXED_STORAGE: bool = cfg!(feature = "session-fixed-storage");
 /// See the growable form of this alias.
 #[cfg(feature = "session-fixed-storage")]
 pub type SessionBytes<const N: usize> = heapless::Vec<u8, N>;

@@ -229,7 +229,9 @@ unsafe impl Sync for Block {}
 
 impl Block {
     /// A block with room for `room` bytes of its own after its head, this its one holder; `None`
-    /// when there is no such block.
+    /// when there is no such block. Never inlined: every block a door makes is taken here, and
+    /// the pools' lock and walk inlined at each door is several times the call.
+    #[inline(never)]
     fn with_room(room: usize) -> Option<Self> {
         let (at, bytes) = take_block(HEAD.checked_add(room)?)?;
         let head = at.cast::<BlockHead>();

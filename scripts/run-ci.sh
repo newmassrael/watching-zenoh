@@ -13940,25 +13940,26 @@ layer_c1co_pico_client_dials_a_listener() {
     # as `wz_test_args` selects them): a listener presents a chain and a dial that trusts it opens
     # a session that carries a put each way, by the inline keys and by the path keys whose files
     # the library's host layer reads; a dial that trusts another certificate, or names an empty
-    # roots file or none, does not open; the server's name is checked unless a key turns it off; a
+    # roots file or none, or roots that hold no certificate, does not open; the server's name is checked unless a key turns it off; a
     # locator's own keys make its dial and its listen; a locator that names a host is resolved and
     # checked against that name; and two locators of one address, or that differ only in their
     # config, each take their own keys. `tls-mbedtls` is the cooperative engine's secure channel
-    # (Mbed TLS built from the pinned submodules); with the link left out of the stack the listener itself is refused and all twelve tests fail. 4 -> 7:
+    # (Mbed TLS built from the pinned submodules); with the link left out of the stack the listener itself is refused and all thirteen tests fail. 4 -> 7:
     # 04b0351293 and fe149a93e5 (2026-12-03) added the name check a dial states or leaves out, and
     # a locator's own tls keys on a dial and a listen; 7 -> 12: W15 added the host-name dial, the
-    # sent server name, and the keys of two locators of one address.
+    # sent server name, and the keys of two locators of one address; 12 -> 13: roots that hold no
+    # certificate, which the release library refuses as zenoh-pico's does.
     wz_test_args wz-capi-pico tls_coop_roundtrip
-    _runci_guarded_test "C1co tls os-host" 12 \
+    _runci_guarded_test "C1co tls os-host" 13 \
         cargo test -p wz-capi-pico --no-default-features \
         --features "tls-mbedtls,peer,multi-thread,link-udp,object-pool" \
         "${WZ_TEST_ARGS[@]}" || return 1
-    # The same twelve over the other secure channel the cooperative engine takes on a host, rustls
+    # The same thirteen over the other secure channel the cooperative engine takes on a host, rustls
     # (`transport-link-tls`, `wz-tls-rustls`), which links no `std` either: a dial with no roots
     # of its config's trusts the public authorities, as zenoh's tls/ link does, and none of them
     # vouches for the tests' certificates, so the refusals hold as they do over Mbed TLS.
     wz_test_args wz-capi-pico tls_coop_roundtrip
-    _runci_guarded_test "C1co tls rustls os-host" 12 \
+    _runci_guarded_test "C1co tls rustls os-host" 13 \
         cargo test -p wz-capi-pico --no-default-features \
         --features "os-host,transport-link-tls,peer,multi-thread,link-udp,object-pool" \
         "${WZ_TEST_ARGS[@]}" || return 1

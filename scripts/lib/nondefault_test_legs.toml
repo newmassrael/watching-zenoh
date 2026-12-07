@@ -478,6 +478,17 @@
 "wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa os-host" = ""
 "wz-capi-c:session::coop_engine::tests::blocked_callback:::105a79fa peer" = ""
 
+# A peer's expired lease on the cooperative engine with `lease-expiry-close` named: the session
+# tells the peer with a Close carrying the expiry, as zenoh-pico's lease task does, where the
+# library that names nothing (Layer C1cq) lets the link go with nothing on the wire, as zenoh
+# does; the library's build answers which (`lease_expiry_closes_exactly_where_the_library_names_it`).
+# MEASURED: 2 passed, 1.1 s.
+"wz-capi-c:session::coop_engine::tests::lease_expiry:526c9468" = "wz-capi-c|hook|session::coop_engine::tests::lease_expiry|"
+"wz-capi-c:session::coop_engine::tests::lease_expiry:526c9468 -default" = ""
+"wz-capi-c:session::coop_engine::tests::lease_expiry:526c9468 lease-expiry-close" = ""
+"wz-capi-c:session::coop_engine::tests::lease_expiry:526c9468 os-host" = ""
+"wz-capi-c:session::coop_engine::tests::lease_expiry:526c9468 peer" = ""
+
 # One transport to a node on the cooperative engine under the session's `link-admission`: a peer
 # that dials two ports of one listener holds one transport over one link to it, the second link
 # refused in its handshake as zenoh-c's session refuses it (`tests::one_transport::`, 1).
@@ -735,6 +746,19 @@
 "wz-capi-coop:--test=tls_provider:9e6f03b1" = "wz-capi-coop|hook|--test=tls_provider|"
 "wz-capi-coop:--test=tls_provider:9e6f03b1 event-ring" = ""
 "wz-capi-coop:--test=tls_provider:9e6f03b1 tls-mbedtls" = ""
+
+# The engine's heap counts after the open in the C library's own form (`c-library-form`, the one
+# feature `wz-capi-pico`'s `os-host` and `os-zephyr` name for their sessions, so the form tested
+# is the shipped one), with the release profile's listening (`udp-listen`,
+# `listen-in-background`) and the program's transport (`app-transport`): a port listened on
+# again, over the host's stack or the program's, a face accepted and a link dialled again after
+# the open each take nothing of the heap (`tests::*_heap`). Layer C1nh's concern, read here on
+# the engine's own sessions.
+"wz-capi-coop:_heap:::977d9828" = "wz-capi-coop|hook|_heap::|"
+"wz-capi-coop:_heap:::977d9828 app-transport" = ""
+"wz-capi-coop:_heap:::977d9828 c-library-form" = ""
+"wz-capi-coop:_heap:::977d9828 listen-in-background" = ""
+"wz-capi-coop:_heap:::977d9828 udp-listen" = ""
 
 # The open plan with the runtime admin space carried (`admin-space`): the statement reaches the
 # open, and the space's key, graphs and session rows (`admin_space::tests`).
@@ -4105,6 +4129,14 @@
 "wz-runtime-coop:stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer:446353e1" = "wz-runtime-coop|hook|stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer|"
 "wz-runtime-coop:stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer:446353e1 alloc" = ""
 "wz-runtime-coop:stream_link::tests::a_dial_that_sizes_nothing_refuses_an_endpoint_that_states_a_buffer:446353e1 stream-socket-buffers" = ""
+
+# The window a session's own senders write for a link with no writer (`paced-window`): a burst
+# leaves in two writes, a one-way stream's put at the quiet floor is held to the batching time
+# limit, and the window's end writes what it holds.
+"wz-runtime-coop:stream_link::tests::paced_window:::193715cc" = "wz-runtime-coop|hook|stream_link::tests::paced_window::|"
+"wz-runtime-coop:stream_link::tests::paced_window:::193715cc held-sessions" = ""
+"wz-runtime-coop:stream_link::tests::paced_window:::193715cc paced-window" = ""
+"wz-runtime-coop:stream_link::tests::paced_window:::193715cc switchboard" = ""
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd" = "wz-runtime-coop|hook|sync::face_place_tests::|"
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd alloc" = ""
 "wz-runtime-coop:sync::face_place_tests:::8dc40fdd session-unicast" = ""
@@ -5715,6 +5747,14 @@
 "wz-session-core:session_actions::bundle_tests::link_stamps::every_frame_handed_to_a_link_that_writes_inline_marks_its_line:c2f259c3 transport-fragmentation" = ""
 "wz-session-core:session_actions::bundle_tests::link_stamps::every_frame_handed_to_a_link_that_writes_inline_marks_its_line:c2f259c3 transport-keepalive" = ""
 "wz-session-core:session_actions::bundle_tests::link_stamps::every_frame_handed_to_a_link_that_writes_inline_marks_its_line:c2f259c3 tx-lend-only" = ""
+
+# The window a session's own senders write (`paced-window`): past the quiet floor a sender
+# writes it for a turn of a conversation, or once the batching time limit has passed.
+"wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7" = "wz-session-core|hook|session_actions::bundle_tests::paced_window::|"
+"wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7 codec-init-body" = ""
+"wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7 codec-open-body" = ""
+"wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7 codec-push" = ""
+"wz-session-core:session_actions::bundle_tests::paced_window:::1ebf77c7 paced-window" = ""
 
 # `reply-egress-gate`, the egress admission of the replies a session sends: a Response the
 # installed gate denies never reaches the link, one it admits is written, and with the gate

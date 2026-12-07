@@ -91,7 +91,10 @@ use wz_session_core::session_state::{MatchingRead, SessionState};
 use wz_session_core::session_tables::{Answering, PendingGetHandle};
 
 use wz_session_core::declare::matching::MatchingSink;
+use wz_session_core::declare::remote::KeyRule;
 use wz_session_core::link_life::{LinkRole, LinkTimes};
+use wz_session_core::policy::AggregateFilterMatch;
+use wz_session_core::policy_binding::{Bound, PolicyValue};
 use wz_session_core::session_tables::{PeerDeclarations, Plane};
 
 #[allow(unused_imports)]
@@ -924,6 +927,31 @@ impl<Rec: 'static> FaceSets for FaceTable<Rec> {
         }
     }
 
+    // Out of line, as `each` is: every reader of a verdict asks this one walk.
+    #[inline(never)]
+    fn any_declares(&self, plane: Plane, keyexpr: &str, rule: KeyRule) -> bool {
+        self.held_places()
+            .filter(|(_, place)| !place.told.departed())
+            .any(|(_, place)| face_declares(&place.row, plane, keyexpr, rule))
+    }
+
+    // Out of line, as `each` is: a declaration of a history subscriber would inline the walk.
+    #[cfg(feature = "liveliness")]
+    #[inline(never)]
+    fn next_id(&self, above: Option<FaceId>) -> Option<FaceId> {
+        let mut next: Option<FaceId> = None;
+        for (_, place) in self
+            .held_places()
+            .filter(|(_, place)| !place.told.departed())
+        {
+            let id = place.row.id;
+            if above.is_none_or(|above| id > above) && next.is_none_or(|next| id < next) {
+                next = Some(id);
+            }
+        }
+        next
+    }
+
     #[cfg(feature = "liveliness")]
     fn retracting(&self) -> bool {
         self.taken()
@@ -985,6 +1013,17 @@ pub(super) trait FaceSets {
     /// Hand `each` the set of every face the table holds, with the face's id, in the order of
     /// their places, the dial role's first.
     fn each(&self, each: &mut dyn FnMut(FaceId, &FaceRow));
+
+    /// Whether the peer of any face the table holds declared what `plane` counts on `keyexpr`, its
+    /// key read as `rule` says ([`face_declares`]): the walk a write filter's verdict reads. A
+    /// walk of its own, not a closure handed to [`Self::each`]: a closure behind `each`'s
+    /// trait object is a body of its own and a second copy behind its vtable's `call_once`.
+    fn any_declares(&self, plane: Plane, keyexpr: &str, rule: KeyRule) -> bool;
+
+    /// The lowest id of a face the table holds above `above`, or of all of them for none: a walk
+    /// of its own, as [`Self::any_declares`] is.
+    #[cfg(feature = "liveliness")]
+    fn next_id(&self, above: Option<FaceId>) -> Option<FaceId>;
 
     /// Whether a set owes the liveliness subscribers the retraction of a lost link's tokens: a
     /// held face's, or one a departed face's place keeps until every one is handed.
@@ -1270,6 +1309,10 @@ pub(super) struct Peers<'a> {
     /// listener's ([`Self::including`]); an entity's write filter never reads it.
     #[cfg(feature = "key-matching-listener")]
     includes: bool,
+    /// How a write filter that asked for an aggregated answer counts a peer's declaration
+    /// ([`Self::aggregating`]): held in no byte where the build fixes the policy, whose one value
+    /// then decides [`PeerDeclarations::declares_asked`] when the build is compiled.
+    aggregate: Bound<AggregateFilterMatch, { <AggregateFilterMatch as PolicyValue>::HELD }>,
     /// Where the tests count each search.
     #[cfg(test)]
     looks: &'a core::cell::Cell<usize>,
@@ -1290,8 +1333,24 @@ impl<'a> Peers<'a> {
             routed: None,
             #[cfg(feature = "key-matching-listener")]
             includes: false,
+            aggregate: Bound::default(),
             #[cfg(test)]
             looks: &state.delivery.counts.peer_looks,
+        }
+    }
+
+    /// These peers, a write filter that asked them for an aggregated answer counting their
+    /// declarations as the session's `aggregate-filter-match` policy says: with `Equals` only one
+    /// on the filter's own key, which is the key a router's aggregated answer names, as zenoh-pico
+    /// hands a declaration to an aggregate Interest
+    /// (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `? _z_keyexpr_equals(&_Z_RC_IN_VAL(intr)->_key, key)`); with `Intersects` every one whose
+    /// key meets the filter's, as every other filter counts them.
+    pub(super) fn aggregating(self, rule: AggregateFilterMatch) -> Self {
+        // The session's value is inside the build's domain, which its policy was selected in.
+        match Bound::select(rule) {
+            Ok(aggregate) => Self { aggregate, ..self },
+            Err(_) => self,
         }
     }
 
@@ -1325,17 +1384,28 @@ impl<'a> Peers<'a> {
             ..self
         }
     }
-}
 
-impl PeerDeclarations for Peers<'_> {
-    fn declares(&self, plane: Plane, key: &str) -> bool {
+    /// [`PeerDeclarations::declares`] with each face's declarations read by `rule`: the one body
+    /// both an ordinary filter and an aggregated one are read by. The router's own tables answer
+    /// once it speaks for the session, by its rule for any filter.
+    // In line at both of its callers, as each reader of a verdict holds the verdict in line: the
+    // read is a call of the face table's one walk (`FaceSets::any_declares`), not a body of its
+    // own between them.
+    #[inline(always)]
+    fn declares_by(&self, plane: Plane, key: &str, rule: KeyRule) -> bool {
         #[cfg(test)]
         self.looks.set(self.looks.get() + 1);
         #[cfg(feature = "router")]
         if let Some(routed) = self.routed {
             return routed.declares(plane, key);
         }
-        faces_declare(self.faces, plane, key)
+        self.faces.any_declares(plane, key, rule)
+    }
+}
+
+impl PeerDeclarations for Peers<'_> {
+    fn declares(&self, plane: Plane, key: &str) -> bool {
+        self.declares_by(plane, key, KeyRule::Meets)
     }
 
     fn declares_at(&self, plane: Plane, key: &str, node: &[u8]) -> bool {
@@ -1354,13 +1424,22 @@ impl PeerDeclarations for Peers<'_> {
         if let Some(nodes) = self.nodes {
             let mut declared = false;
             self.faces.each(&mut |id, face| {
-                declared = declared || (nodes.names(id, node) && face_declares(face, plane, key));
+                declared = declared
+                    || (nodes.names(id, node) && face_declares(face, plane, key, KeyRule::Meets));
             });
             return declared;
         }
         // No face is any node's where the engine reads no node.
         let _ = (plane, key, node);
         false
+    }
+
+    fn declares_asked(&self, plane: Plane, key: &str, aggregate: bool) -> bool {
+        let rule = match (aggregate, self.aggregate.get()) {
+            (true, AggregateFilterMatch::Equals) => KeyRule::Equals,
+            _ => KeyRule::Meets,
+        };
+        self.declares_by(plane, key, rule)
     }
 
     #[cfg(feature = "key-matching-listener")]
@@ -1410,27 +1489,17 @@ fn face_includes(face: &FaceRow, keyexpr: &str, complete_required: bool) -> bool
     }
 }
 
-/// Whether any face `faces` holds has a peer that declared what `plane` counts on `keyexpr`: a
-/// subscriber, or a queryable (a complete one where the plane requires it). Asked from the borrowed
-/// key: a poll builds no criterion.
-fn faces_declare(faces: &dyn FaceSets, plane: Plane, keyexpr: &str) -> bool {
-    let mut declared = false;
-    faces.each(&mut |_, face| {
-        declared = declared || face_declares(face, plane, keyexpr);
-    });
-    declared
-}
-
 /// Whether the peer of the face whose row is `face` declared what `plane` counts on `keyexpr`,
-/// as [`faces_declare`] asks each face.
-fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str) -> bool {
+/// its key read as `rule` says, as [`FaceSets::any_declares`] asks each face.
+fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str, rule: KeyRule) -> bool {
     match plane {
-        Plane::Subscribers => face.peer.remote_subscribers().has_matching(keyexpr),
+        Plane::Subscribers => face.peer.remote_subscribers().has_by(keyexpr, rule),
         #[cfg(any(feature = "query", feature = "queryable"))]
-        Plane::Queryables { complete_required } => face
-            .peer
-            .remote_queryables()
-            .answers_query(keyexpr, complete_required),
+        Plane::Queryables { complete_required } => {
+            face.peer
+                .remote_queryables()
+                .answers_query_by(keyexpr, complete_required, rule)
+        }
         // A build without a querier or a queryable holds no queryable a peer declared.
         #[cfg(not(any(feature = "query", feature = "queryable")))]
         Plane::Queryables { .. } => false,
@@ -2562,7 +2631,7 @@ pub(super) fn next_history_token<'a, Abi: EngineCallbacks>(
 ) -> Option<(HistoryCursor, u64, &'a str)> {
     let mut face = match cursor.face {
         Some(face) => face,
-        None => next_face_id(faces, None)?,
+        None => faces.next_id(None)?,
     };
     let mut after = cursor.after;
     // A subscriber limited to a set is handed the tokens of the faces its links admit alone.
@@ -2592,7 +2661,7 @@ pub(super) fn next_history_token<'a, Abi: EngineCallbacks>(
                 return Some((next, token, key));
             }
         }
-        face = next_face_id(faces, Some(face))?;
+        face = faces.next_id(Some(face))?;
         after = None;
     }
 }
@@ -2646,18 +2715,6 @@ pub(super) fn next_history_or_own_token<'a, Abi: EngineCallbacks>(
         after: Some(token),
     };
     Some((next, token, key))
-}
-
-/// The lowest id of a face `faces` holds above `above`, or of all of them for none.
-#[cfg(feature = "liveliness")]
-fn next_face_id(faces: &dyn FaceSets, above: Option<FaceId>) -> Option<FaceId> {
-    let mut next: Option<FaceId> = None;
-    faces.each(&mut |id, _| {
-        if above.is_none_or(|above| id > above) && next.is_none_or(|next| id < next) {
-            next = Some(id);
-        }
-    });
-    next
 }
 
 /// Drop the application's tables: the one body every drop of their hold runs, whichever crate
@@ -3101,6 +3158,25 @@ pub(super) mod test_faces {
                     each(*id, unsafe { set.assume_init_ref() });
                 }
             }
+        }
+
+        fn any_declares(&self, plane: Plane, keyexpr: &str, rule: KeyRule) -> bool {
+            let mut declared = false;
+            self.each(&mut |_, face| {
+                declared = declared || super::face_declares(face, plane, keyexpr, rule);
+            });
+            declared
+        }
+
+        #[cfg(feature = "liveliness")]
+        fn next_id(&self, above: Option<FaceId>) -> Option<FaceId> {
+            let mut next: Option<FaceId> = None;
+            self.each(&mut |id, _| {
+                if above.is_none_or(|above| id > above) && next.is_none_or(|next| id < next) {
+                    next = Some(id);
+                }
+            });
+            next
         }
 
         #[cfg(feature = "liveliness")]

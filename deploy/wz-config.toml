@@ -2848,20 +2848,24 @@ help = "Each face its own send place: a put to one peer does not wait behind a s
 [[capability]]
 id = "concurrent-reads"
 kconfig = "WZ_CAP_CONCURRENT_READS"
-default = "off"
-# Off in a build that names nothing, as in the zenoh-pico preset: zenoh-pico runs one read task a
-# session and reads its transport's buffer under no lock
+# Off in a pico build that names nothing, as in the zenoh-pico preset: zenoh-pico runs one read
+# task a session and reads its transport's buffer under no lock
 # (`vendor/zenoh-pico/src/transport/unicast/read.c` @ `z_result_t _zp_unicast_read(`), so a
 # program's read beside the task is the program's to order. It changes what a read beside another
-# answers and is off in that preset all the same, the preset's contract being zenoh-pico's. A
+# answers and is off in that preset all the same, the preset's contract being zenoh-pico's. On in a
+# zenoh-c build that names nothing: zenoh reads each link of a transport on a task of its own on
+# its receive runtime (`io/zenoh-transport/src/unicast/universal/link.rs` @
+# `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`), and zenoh-c's session is zenoh's. A
 # behaviour of the cooperative engine (wz-capi-coop's feature of the same name), decided at a read's
 # start and never on a message, which a session turns on with its policy of the same name. The tokio
 # engine's runtime reads its links on tasks of its own whatever is named.
 os_needs = []
 upstream_off = ["zenoh-pico"]
-abis = ["core", "pico"]
+upstream_on = ["zenoh", "zenoh-c"]
+abis = ["core", "pico", "c"]
+default_off_abis = ["pico"]
 implies = ["multi-thread"]
-help = "Reads of one session from several threads at once, each leading in turn: the read that leads waits on every face no other read is reading, claims the faces with input, and reads them after the next read has taken the lead, so faces are read in parallel, each by one thread at a time, for a session whose policy of the same name is on (wz-own). Off, or with the policy off, as zenoh-pico runs one read task a session, the session has one reader, the read task for its whole run or one program read at a time, and a read beside it reads nothing and answers at once."
+help = "Reads of one session from several threads at once, each leading in turn: the read that leads waits on every face no other read is reading, claims the faces with input, and reads them after the next read has taken the lead, so faces are read in parallel, each by one thread at a time, for a session whose policy of the same name is on, as zenoh reads each link of a transport on a task of its own. Off, or with the policy off, as zenoh-pico runs one read task a session, the session has one reader, the read task for its whole run or one program read at a time, and a read beside it reads nothing and answers at once."
 
 [[capability]]
 id = "reassembly-router"
@@ -5570,47 +5574,6 @@ value = 2
 reason = "zenoh-pico reads every peer of a unicast transport into the transport's one receive buffer and keeps a stream peer's batch that arrived in part in a buffer of that peer's (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `ztu->_common._zbuf = _z_zbuf_make(zbuf_size);`, `vendor/zenoh-pico/src/transport/unicast/read.c` @ `static z_result_t _z_unicast_handle_remaining_data(_z_transport_unicast_t *ztu, _z_transport_peer_unicast_t *peer,`): one buffer read into and one part held."
 
 [[limit]]
-id = "TX_POOL_SLOTS"
-kconfig = "WZ_LIMIT_TX_POOL_SLOTS"
-kind = "parameter"
-range = [1, 4294967295]
-on_heap = "quota"
-default = 4
-storage = "both"
-scope = "session"
-binding_heap = "open"
-binding_fixed = "open"
-read = "snapshot"
-# `wire` is none: a frame a link would keep past its send while the pool is short leaves at once,
-# whole, so a peer reads the same frames, sent earlier.
-wire = "none"
-help = '''
-How many spare outbound slots, each of the batch a session advertises, the links
-of a session share beyond the place each link holds of its own, when its engine
-lends their buffers from the session's memory at open: the pool is the links and
-the fewer of this and the links, as a spare slot no link can borrow is memory
-nothing uses. A link claims its place as it opens, and a session with no place
-left refuses the link. A link borrows a spare slot from the moment it encodes a
-frame until the frame is written; the rest of a frame the stream took in part
-moves into the link's place and the spare slot is given back, and the link
-borrows none until its later steps have written the rest, so a peer that reads
-slowly holds no slot the other links send from. A batch frame left open for
-later messages keeps one only while the pool keeps another free, and is sent
-with the messages it holds otherwise. A link that finds every spare slot held,
-or still owes the rest of a frame, is congested, as one whose stream takes
-nothing is: a droppable message is dropped. At least 1; a session may lower it
-and never raise it.
-'''
-
-[limit.upstream]
-zenoh = "none"
-reason = "No key of upstream's configuration states it: a zenoh transport builds each link's batches in buffers of its own, and the count of wz's shared outbound slots is wz's own."
-
-[limit.pico_preset]
-value = 2
-reason = "zenoh-pico encodes every message of a unicast transport into the transport's one write buffer and writes it to its peers before it takes the next (`vendor/zenoh-pico/src/transport/unicast/transport.c` @ `ztu->_common._wbuf = _z_wbuf_make(wbuf_size, false);`, `vendor/zenoh-pico/src/transport/common/tx.c` @ `static z_result_t _z_transport_tx_flush_buffer(`): one slot written into, and one a batch frame left open for later messages keeps, which a link keeps only while another is free, so the one written into is never waited on. The rest of a frame a stream took in part waits in its link's own place, which this count leaves out."
-
-[[limit]]
 id = "REASSEMBLY_CHAINS"
 kconfig = "WZ_LIMIT_REASSEMBLY_CHAINS"
 kind = "bound"
@@ -7947,6 +7910,38 @@ zenoh = "on"
 zenoh-c = "on"
 
 [[policy]]
+id = "aggregate-filter-match"
+kind = "choice"
+kconfig = "WZ_POLICY_AGGREGATE_FILTER_MATCH"
+choices = ["intersects", "equals"]
+default = "intersects"
+upstream = "zenoh asks its peers for no aggregated answer: a publisher's and a querier's Interest are never aggregate (`zenoh/src/api/session.rs` @ `options: InterestOptions::KEYEXPRS + InterestOptions::SUBSCRIBERS,`), so a declaration counts for an entity wherever its key meets the entity's."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+# `wire` is none: which declarations open a filter is the session's own reading of what its
+# peers declared, and its Interest is the same under either value.
+wire = "none"
+since = 2
+help = '''
+Which of its peers' declarations open a write filter that asked them for an
+aggregated answer, as the publisher and the querier of a zenoh-pico client ask.
+`intersects`: every declaration whose key meets the filter's, as a filter that
+asks no aggregated answer counts them, so a peer that declares a wider key and
+answers no Interest opens it; an answer a router aggregated for another filter
+of the session whose key meets this one's opens it too. `equals`, as
+zenoh-pico: only a declaration on the filter's own key, which is the key a
+router's aggregated answer names. A filter that asks no aggregated answer is
+counted the same under either value.
+'''
+
+[policy.original_default]
+# zenoh-pico hands a declaration to an aggregate Interest only when its key equals the Interest's
+# (`vendor/zenoh-pico/src/session/interest.c` @
+# `? _z_keyexpr_equals(&_Z_RC_IN_VAL(intr)->_key, key)`), and a write filter's Interest is one.
+zenoh-pico = "equals"
+
+[[policy]]
 id = "multicast-declarations"
 kind = "bool"
 kconfig = "WZ_POLICY_MULTICAST_DECLARATIONS"
@@ -8438,6 +8433,14 @@ reads them while the next read leads, so faces are read in parallel, each by one
 thread at a time. A build without the concurrent-reads capability has only off.
 '''
 
+[policy.original_default]
+# zenoh reads each link of a transport on a task of its own on its receive runtime
+# (`io/zenoh-transport/src/unicast/universal/link.rs` @
+# `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`), so two peers' messages are read and
+# handed on at once, and zenoh-c's session is zenoh's.
+zenoh = "on"
+zenoh-c = "on"
+
 [[policy]]
 id = "query-replies-with-final"
 kind = "bool"
@@ -8778,6 +8781,7 @@ key-wire-form = "declared"
 held-publish-drop = "held-faces"
 write-filter-scope = "session"
 querier-matching-includes = "off"
+aggregate-filter-match = "intersects"
 multicast-declarations = "off"
 local-subscriber = "off"
 local-queryable = "off"
@@ -8861,6 +8865,7 @@ key-wire-form = "shared"
 held-publish-drop = "held-faces"
 write-filter-scope = "off"
 querier-matching-includes = "off"
+aggregate-filter-match = "intersects"
 multicast-declarations = "off"
 local-subscriber = "off"
 local-queryable = "off"
@@ -8941,6 +8946,7 @@ key-wire-form = "declared"
 held-publish-drop = "held-faces"
 write-filter-scope = "session"
 querier-matching-includes = "off"
+aggregate-filter-match = "intersects"
 multicast-declarations = "on"
 local-subscriber = "on"
 local-queryable = "on"

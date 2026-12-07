@@ -1,26 +1,29 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! The transmit ring of one transport (`docs/design/link-tx-ring.md`): the bytes a session writes
-//! its batches into and its link writes to the wire from, in records of
-//! `[length: u16 LE][payload]`, the length being zenoh's stream framing
-//! ([`STREAM_BATCH_LENGTH_BYTES`]), so a stream link writes the records as they lie and a datagram
-//! link writes each payload alone.
+//! The transmit ring of one link (`docs/design/link-tx-ring.md`): the bytes a session writes its
+//! batches into and its link writes to the wire from, in records whose bounds the ring keeps beside
+//! its bytes, at most [`RING_RECORDS`] at once. A record's bytes are what the link writes: a link
+//! whose framing puts a head in front of each batch (a stream's length, a WebSocket header) seals
+//! it into the record's first bytes, and publishes the part that goes on the wire.
 //!
-//! One writer and one reader share it, on one thread or two. The writer holds at most one
-//! reservation, contiguous, at the write cursor or, where the end of the ring is too short, at its
-//! front ([`TxRing::reserve`]); it writes its batch there in place, for as many calls as the batch
-//! stays open ([`TxRing::bytes_mut`]), and publishes it ([`TxRing::commit`]). A commit has no
-//! failure path: everything that can be refused is refused at the reservation, before a byte is
-//! accepted into it. The reader takes the published bytes as one contiguous span and says how much
-//! of it the wire took ([`TxRing::take_published`], or a record whole with
-//! [`TxRing::take_record`]); what it did not take stays first, the ring's one tail.
+//! One writer and one reader share it, on one thread or two. The writer reserves a record,
+//! contiguous, behind the newest record or, where the end of the ring is too short, at its front
+//! ([`TxRing::reserve`]); it writes its batch there in place, for as many calls as the batch stays
+//! open ([`TxRing::bytes_mut`]), and publishes it ([`TxRing::commit`], [`TxRing::publish`]). It may
+//! hold several reservations, as a session holds the batch it keeps open and a frame that leaves
+//! meanwhile. A commit has no failure path: everything that can be refused is refused at the
+//! reservation, before a byte is accepted into it.
 //!
-//! The cursors are moved under a hold that each side takes for a few loads and stores and never
-//! across a call of its own; the bytes are written and read outside it, the reservation and the
-//! span the reader takes lying in parts of the ring the cursors give to one side alone.
+//! Records leave in the order they were reserved: the reader takes the first record once it is
+//! published, whole ([`TxRing::take_record`]) or as far as the wire takes it
+//! ([`TxRing::take_record_part`]), and what the wire did not take stays first, the ring's one tail.
+//! A record a datagram wire carries whole and at once is sent as it is published, out of its turn
+//! ([`TxRing::take_now`]); its bytes come back in turn.
 //!
-//! [`STREAM_BATCH_LENGTH_BYTES`]: crate::link::STREAM_BATCH_LENGTH_BYTES
+//! The bounds are moved under a hold that each side takes for a few loads and stores and never
+//! across a call of its own; the bytes are written and read outside it, a reservation and the
+//! record the reader takes lying in parts of the ring the bounds give to one side alone.
 
 use core::cell::UnsafeCell;
 use core::cmp::min;
@@ -28,84 +31,283 @@ use core::marker::PhantomData;
 use core::ptr::NonNull;
 use core::sync::atomic::Ordering;
 
-use crate::link::STREAM_BATCH_LENGTH_BYTES;
-use crate::runtime_cell::WordCell;
+use crate::byte_cells::CellFlag;
+use crate::link::SESSION_TX_SLOTS;
 
-/// The bytes of a record's length, in front of its payload.
-const LENGTH: usize = STREAM_BATCH_LENGTH_BYTES;
+/// The most records a ring holds at once: the reservations a session holds on its link at once
+/// ([`SESSION_TX_SLOTS`]), and the record a stream link owes the rest of.
+pub const RING_RECORDS: usize = SESSION_TX_SLOTS + 1;
 
-/// The most payload one record holds: what its length can say.
-pub const MAX_RECORD_PAYLOAD: usize = u16::MAX as usize;
-
-/// Where the cursors stand. Published records lie from `read` to `write`, or, once a record was
-/// committed at the front, from `read` to `wrapped_end` and then from the front to `write`.
+/// What became of a record. `Gone` first, so a book of no record is all zero bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Cursors {
-    read: usize,
-    write: usize,
-    wrapped_end: Option<usize>,
-    /// The one reservation the writer holds: where its record starts, and its payload's room.
-    reserved: Option<(usize, usize)>,
+enum State {
+    /// Sent out of turn or let go: its bytes come back once the records before it are taken.
+    Gone,
+    /// The writer's, being written.
+    Reserved,
+    /// The reader's to take, its wire bytes `from .. end` of the record.
+    Published { from: usize, end: usize },
 }
 
-impl Cursors {
-    fn is_empty(&self) -> bool {
-        self.wrapped_end.is_none() && self.read == self.write
+/// A record's place: `room` bytes from `at`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Record {
+    at: usize,
+    room: usize,
+    /// What the writer marked the record with as it published it ([`TxRing::publish_marked`]).
+    mark: u8,
+    state: State,
+}
+
+impl Record {
+    const NONE: Self = Self {
+        at: 0,
+        room: 0,
+        mark: 0,
+        state: State::Gone,
+    };
+}
+
+/// The records of the ring, oldest first, in a circle of [`RING_RECORDS`] places.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Book {
+    records: [Record; RING_RECORDS],
+    /// The place of the oldest record, always below [`RING_RECORDS`].
+    first: usize,
+    count: usize,
+    /// How many wire bytes of the first record the reader has taken.
+    part: usize,
+}
+
+/// `at` steps on from `from` round a circle of [`RING_RECORDS`] places, `from` below it and `at`
+/// at most it: a subtraction where a remainder would divide.
+fn round(from: usize, at: usize) -> usize {
+    let place = from.wrapping_add(at);
+    if place >= RING_RECORDS {
+        place.wrapping_sub(RING_RECORDS)
+    } else {
+        place
+    }
+}
+
+impl Book {
+    /// The place of the record `nth` from the oldest, `nth` at most [`RING_RECORDS`].
+    fn index(&self, nth: usize) -> usize {
+        round(self.first, nth)
     }
 
-    /// The reader past the back part goes on at the front, and a ring it emptied with no
-    /// reservation held starts over at its first byte, so a record may take every byte of it.
+    /// The record at place `index`, where it holds one now.
+    fn live(&self, index: usize) -> Option<&Record> {
+        let record = self.records.get(index)?;
+        (round(index, RING_RECORDS.wrapping_sub(self.first)) < self.count).then_some(record)
+    }
+
+    /// The record `nth` from the oldest, where there is one.
+    fn nth(&self, nth: usize) -> Option<&Record> {
+        if nth >= self.count {
+            return None;
+        }
+        self.records.get(self.index(nth))
+    }
+
+    /// Records whose bytes nothing reads any more give them back: from the oldest end, and from
+    /// the newest, which nothing lies behind.
+    #[inline(never)]
     fn settle(&mut self) {
-        if self.wrapped_end == Some(self.read) {
-            self.wrapped_end = None;
-            self.read = 0;
+        while self
+            .nth(0)
+            .is_some_and(|record| record.state == State::Gone)
+        {
+            self.first = self.index(1);
+            self.count = self.count.wrapping_sub(1);
+            self.part = 0;
         }
-        if self.reserved.is_none() && self.is_empty() {
-            self.read = 0;
-            self.write = 0;
+        while self
+            .nth(self.count.wrapping_sub(1))
+            .is_some_and(|record| record.state == State::Gone)
+        {
+            self.count = self.count.wrapping_sub(1);
+        }
+        if self.count == 0 {
+            self.first = 0;
+            self.part = 0;
         }
     }
 
-    /// The published span the reader takes next: of the back part while the ring has wrapped,
-    /// of the front after it.
-    fn span(&self) -> (usize, usize) {
-        (self.read, self.wrapped_end.unwrap_or(self.write))
+    /// Where a record of `need` bytes starts in a ring of `len` bytes: behind the newest record
+    /// where the bytes there hold it, at the front where they do not and the front holds it before
+    /// the oldest record; at the front of an empty ring; `None` otherwise, and where every place
+    /// of the book holds a record.
+    #[inline(never)]
+    fn place(&self, len: usize, need: usize) -> Option<usize> {
+        if need > len || self.count >= RING_RECORDS {
+            return None;
+        }
+        let (Some(oldest), Some(newest)) = (self.nth(0), self.nth(self.count.wrapping_sub(1)))
+        else {
+            return Some(0);
+        };
+        let tail = oldest.at;
+        let head = newest.at.checked_add(newest.room)?;
+        if newest.at >= tail {
+            if len.checked_sub(head)? >= need {
+                Some(head)
+            } else {
+                (need <= tail).then_some(0)
+            }
+        } else {
+            (tail.checked_sub(head)? >= need).then_some(head)
+        }
+    }
+
+    /// Whether a record in `state` is in the book.
+    fn any(&self, state: impl Fn(&State) -> bool) -> bool {
+        (0..self.count).any(|nth| self.nth(nth).is_some_and(|record| state(&record.state)))
+    }
+
+    /// Whether no record is published, waiting for the reader.
+    fn none_published(&self) -> bool {
+        !self.any(|state| matches!(state, State::Published { .. }))
+    }
+
+    /// Whether the writer holds a reserved record.
+    fn any_reserved(&self) -> bool {
+        self.any(|state| *state == State::Reserved)
+    }
+
+    /// Book a record of `want` bytes in a ring of `len`: its place and where it starts.
+    fn reserve(&mut self, len: usize, want: usize) -> Option<(usize, usize)> {
+        self.settle();
+        let at = self.place(len, want)?;
+        let index = self.index(self.count);
+        *self.records.get_mut(index)? = Record {
+            at,
+            room: want,
+            mark: 0,
+            state: State::Reserved,
+        };
+        self.count = self.count.wrapping_add(1);
+        Some((index, at))
+    }
+
+    /// Where the reserved record at place `index` starts and how long it is.
+    #[inline(never)]
+    fn reserved(&self, index: usize) -> Option<(usize, usize)> {
+        self.live(index)
+            .filter(|record| record.state == State::Reserved)
+            .map(|record| (record.at, record.room))
+    }
+
+    /// Whether `reservation` names a record the writer holds.
+    fn holds(&self, reservation: &Reservation) -> bool {
+        self.reserved(reservation.index) == Some((reservation.at, reservation.room))
+    }
+
+    /// Whether `reservation` is the oldest record.
+    fn leads(&mut self, reservation: &Reservation) -> bool {
+        self.settle();
+        self.count > 0 && self.first == reservation.index && self.holds(reservation)
+    }
+
+    /// Where what is left of the oldest record's wire bytes lies, how many of them the reader has
+    /// taken and its mark, where it is published.
+    #[inline(never)]
+    fn first(&mut self) -> Option<(usize, usize, usize, u8)> {
+        self.settle();
+        let part = self.part;
+        let record = self.nth(0)?;
+        match record.state {
+            State::Published { from, end } => Some((
+                record.at.saturating_add(from).saturating_add(part),
+                record.at.saturating_add(end),
+                part,
+                record.mark,
+            )),
+            _ => None,
+        }
+    }
+
+    /// `reservation` published as the wire bytes `from .. end`, marked `mark`: the bytes
+    /// published, none for a reservation the writer does not hold.
+    fn publish(&mut self, reservation: &Reservation, from: usize, end: usize, mark: u8) -> usize {
+        if !self.holds(reservation) {
+            return 0;
+        }
+        let newest = self.index(self.count.wrapping_sub(1)) == reservation.index;
+        if let Some(record) = self.records.get_mut(reservation.index) {
+            record.state = State::Published { from, end };
+            record.mark = mark;
+            if newest {
+                record.room = end;
+            }
+        }
+        end.saturating_sub(from)
+    }
+
+    /// The record of `reservation` is gone, where the writer holds it.
+    fn forget(&mut self, reservation: &Reservation) {
+        if !self.holds(reservation) {
+            return;
+        }
+        if let Some(record) = self.records.get_mut(reservation.index) {
+            record.state = State::Gone;
+        }
+        self.settle();
+    }
+
+    /// The reader took `taken` more bytes of the oldest record, `whole` where that is the rest.
+    fn took(&mut self, taken: usize, whole: bool) {
+        if whole {
+            if let Some(record) = self.records.get_mut(self.first) {
+                record.state = State::Gone;
+            }
+            self.part = 0;
+        } else {
+            self.part = self.part.saturating_add(taken);
+        }
+        self.settle();
     }
 }
 
-/// The writer's reservation ([`TxRing::reserve`]): ended by its commit or its abort, which take
-/// it. Kept across the calls a batch stays open; one at a time.
+/// A reservation of the writer's ([`TxRing::reserve`]): ended by its commit or its abort, which
+/// take it. Kept across the calls a batch stays open.
 #[derive(Debug, PartialEq, Eq)]
-#[must_use = "a reservation holds the ring's writer until it is committed or aborted"]
+#[must_use = "a reservation holds bytes of the ring until it is committed or aborted"]
 pub struct Reservation {
     /// The address of the ring's bytes, so a reservation of one ring opens nothing of another.
     ring: usize,
+    index: usize,
     at: usize,
     room: usize,
 }
 
 impl Reservation {
-    /// The payload bytes the record may hold.
+    /// The bytes the record may hold.
     pub fn room(&self) -> usize {
         self.room
+    }
+
+    /// The record's place among the ring's ([`TxRing::resume`]).
+    pub fn index(&self) -> usize {
+        self.index
     }
 }
 
 /// A bipartite ring of records over bytes lent for `'a`, shared by one writer and one reader.
-/// `W` is the word its hold is kept in: an atomic where the two sides are two threads, a cell
-/// where they are one.
-pub struct TxRing<'a, W: WordCell> {
+/// `F` is the flag its holds are kept in: an atomic where the two sides are two threads, a cell
+/// where they are one or where one lock of their holder already keeps them apart.
+pub struct TxRing<'a, F: CellFlag> {
     base: NonNull<u8>,
     len: usize,
-    cursors: UnsafeCell<Cursors>,
-    /// Whether a side is moving the cursors now.
-    held: W,
-    /// Whether a reader is taking the published span now.
-    reading: W,
+    book: UnsafeCell<Book>,
+    /// Whether a side is moving the bounds now.
+    held: F,
+    /// Whether a reader is taking a record now.
+    reading: F,
     bytes: PhantomData<&'a mut [u8]>,
 }
 
-impl<W: WordCell> core::fmt::Debug for TxRing<'_, W> {
+impl<F: CellFlag> core::fmt::Debug for TxRing<'_, F> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("TxRing")
             .field("len", &self.len)
@@ -113,29 +315,43 @@ impl<W: WordCell> core::fmt::Debug for TxRing<'_, W> {
     }
 }
 
-// SAFETY: the cursors are reached only under the hold, taken by a compare-and-swap with acquire
-// order and let go with release order, so each side sees the other's moves whole; the bytes a side
-// reaches outside the hold are the reservation (the writer's alone until its commit) and the span
-// the reader took (the reader's alone, one reader at a time by `reading`, until its consume). A
-// word that is not shared between threads (a cell) makes the ring neither `Send` nor `Sync`.
-unsafe impl<W: WordCell + Sync> Sync for TxRing<'_, W> {}
+// SAFETY: the bounds are reached only under the hold, taken with acquire order and let go with
+// release order, so each side sees the other's moves whole; the bytes a side reaches outside the
+// hold are a reservation (the writer's alone until its commit) and the record the reader takes
+// (the reader's alone, one reader at a time by `reading`, until it is taken). A flag that is not
+// shared between threads (a cell) makes the ring neither `Send` nor `Sync`.
+unsafe impl<F: CellFlag + Sync> Sync for TxRing<'_, F> {}
 // SAFETY: as above; the bytes are lent for `'a` to the ring alone.
-unsafe impl<W: WordCell + Send> Send for TxRing<'_, W> {}
+unsafe impl<F: CellFlag + Send> Send for TxRing<'_, F> {}
 
-impl<'a, W: WordCell> TxRing<'a, W> {
+impl<'a, F: CellFlag> TxRing<'a, F> {
     /// An empty ring over `bytes`.
     pub fn over(bytes: &'a mut [u8]) -> Self {
+        let len = bytes.len();
+        // SAFETY: the bytes are borrowed mutably for `'a`, so they are the ring's alone and stay
+        // where they are while it lives.
+        unsafe { Self::over_raw(NonNull::from(bytes).cast::<u8>(), len) }
+    }
+
+    /// An empty ring over the `len` bytes at `base`: what a holder of bytes it gives back itself
+    /// (a link's transmit memory, of the heap or of a table) lays its ring over.
+    ///
+    /// # Safety
+    ///
+    /// The `len` bytes at `base` are valid for reads and writes, stay where they are and are
+    /// reached by nothing but the ring for `'a`.
+    pub unsafe fn over_raw(base: NonNull<u8>, len: usize) -> Self {
         Self {
-            len: bytes.len(),
-            base: NonNull::from(bytes).cast::<u8>(),
-            cursors: UnsafeCell::new(Cursors {
-                read: 0,
-                write: 0,
-                wrapped_end: None,
-                reserved: None,
+            len,
+            base,
+            book: UnsafeCell::new(Book {
+                records: [Record::NONE; RING_RECORDS],
+                first: 0,
+                count: 0,
+                part: 0,
             }),
-            held: W::new(0),
-            reading: W::new(0),
+            held: F::new(false),
+            reading: F::new(false),
             bytes: PhantomData,
         }
     }
@@ -145,46 +361,51 @@ impl<'a, W: WordCell> TxRing<'a, W> {
         self.len
     }
 
-    /// The most payload one record of this ring holds: its bytes less a length, no more than a
-    /// length says.
+    /// The most bytes one record of this ring holds: all of them.
     pub fn max_record(&self) -> usize {
-        min(self.len.saturating_sub(LENGTH), MAX_RECORD_PAYLOAD)
+        self.len
     }
 
     /// Nothing published is left to take.
+    #[inline(never)]
     pub fn is_empty(&self) -> bool {
-        self.with_cursors(|at| at.is_empty())
+        self.with_book(|book| book.none_published())
     }
 
     /// Whether the writer holds a reservation.
+    #[inline(never)]
     pub fn holds_reservation(&self) -> bool {
-        self.with_cursors(|at| at.reserved.is_some())
+        self.with_book(|book| book.any_reserved())
+    }
+
+    /// Whether a reservation of `want` bytes would be granted now. Changes nothing.
+    #[inline(never)]
+    pub fn has_room(&self, want: usize) -> bool {
+        let len = self.len;
+        want != 0 && self.with_book(|book| book.place(len, want).is_some())
     }
 
     fn address(&self) -> usize {
         self.base.as_ptr() as usize
     }
 
-    /// Whether `reservation` is the one this ring's writer holds.
+    /// Whether `reservation` is one the writer of this ring holds.
+    #[inline(never)]
     fn holds(&self, reservation: &Reservation) -> bool {
-        let held = Some((reservation.at, reservation.room));
-        reservation.ring == self.address() && self.with_cursors(|at| at.reserved == held)
+        reservation.ring == self.address() && self.with_book(|book| book.holds(reservation))
     }
 
-    /// Move the cursors with `f`, under the hold: a side waits only for the other's few loads and
-    /// stores, never for a call.
-    fn with_cursors<R>(&self, f: impl FnOnce(&mut Cursors) -> R) -> R {
-        while self
-            .held
-            .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
+    /// Move the bounds with `f`, under the hold: a side waits only for the other's few loads and
+    /// stores, never for a call. Every operation that takes the hold is out of line, so a link
+    /// that calls it from several of its steps holds one body of the hold for each operation.
+    fn with_book<R>(&self, f: impl FnOnce(&mut Book) -> R) -> R {
+        while !self.held.take() {
             core::hint::spin_loop();
         }
         // SAFETY: the hold is this side's until the store below, so nothing else reaches the
-        // cursors, and `f` is handed no way back to the ring.
-        let answer = f(unsafe { &mut *self.cursors.get() });
-        self.held.store(0, Ordering::Release);
+        // bounds, and `f` is handed no way back to the ring.
+        let answer = f(unsafe { &mut *self.book.get() });
+        self.held.store(false, Ordering::Release);
         answer
     }
 
@@ -192,8 +413,8 @@ impl<'a, W: WordCell> TxRing<'a, W> {
     ///
     /// # Safety
     ///
-    /// No other reference to those bytes lives while the answer does: they are the writer's
-    /// reservation or the reader's span.
+    /// No other reference to those bytes lives while the answer does: they are a reservation of
+    /// the writer's or the record the reader takes.
     #[allow(clippy::mut_from_ref)]
     unsafe fn part(&self, from: usize, to: usize) -> &mut [u8] {
         if from > to || to > self.len {
@@ -206,160 +427,233 @@ impl<'a, W: WordCell> TxRing<'a, W> {
         }
     }
 
-    /// Reserve a record of up to `want` payload bytes, contiguous: at the write cursor where the
-    /// bytes behind it hold the record, at the front where they do not and the front holds it
-    /// before the bytes the reader has not taken, and refused otherwise, as it is while another
-    /// reservation is held, for a `want` of nothing and for one past [`MAX_RECORD_PAYLOAD`]. A
-    /// refusal changes nothing.
+    /// Reserve a record of `want` bytes, contiguous: behind the newest record where the bytes
+    /// there hold it, at the front where they do not and the front holds it before the oldest
+    /// record, and refused otherwise, as it is where the ring holds [`RING_RECORDS`] records
+    /// already and for a `want` of nothing. A refusal changes nothing.
+    #[inline(never)]
     pub fn reserve(&self, want: usize) -> Option<Reservation> {
-        if want == 0 || want > MAX_RECORD_PAYLOAD {
+        if want == 0 {
             return None;
         }
-        let need = want.checked_add(LENGTH)?;
         let len = self.len;
-        let base = self.address();
-        self.with_cursors(|at| {
-            if at.reserved.is_some() {
-                return None;
-            }
-            at.settle();
-            let start = match at.wrapped_end {
-                None if len.checked_sub(at.write)? >= need => at.write,
-                None if need <= at.read => 0,
-                Some(_) if at.read.checked_sub(at.write)? >= need => at.write,
-                _ => return None,
-            };
-            at.reserved = Some((start, want));
-            Some(Reservation {
-                ring: base,
-                at: start,
-                room: want,
-            })
+        let (index, at) = self.with_book(|book| book.reserve(len, want))?;
+        Some(Reservation {
+            ring: self.address(),
+            index,
+            at,
+            room: want,
         })
     }
 
-    /// The payload bytes of `reservation`, written for as many calls as the batch in it stays
-    /// open: none for a reservation this ring does not hold.
+    /// The reservation of the record at `index` ([`Reservation::index`]), where the writer
+    /// reserved it and has neither published nor let it go: what a writer that named its
+    /// reservation by its place, as a link names the slot it lent its session, takes it back by.
+    ///
+    /// # Safety
+    ///
+    /// No other [`Reservation`] of that record lives: the one the writer was given was handed
+    /// back by the name it was lent under, and is not used again.
+    #[inline(never)]
+    pub unsafe fn resume(&self, index: usize) -> Option<Reservation> {
+        let (at, room) = self.with_book(|book| book.reserved(index))?;
+        Some(Reservation {
+            ring: self.address(),
+            index,
+            at,
+            room,
+        })
+    }
+
+    /// The bytes of `reservation`, written for as many calls as the batch in it stays open: none
+    /// for a reservation this ring does not hold.
     pub fn bytes_mut<'r>(&'r self, reservation: &'r mut Reservation) -> &'r mut [u8] {
         if !self.holds(reservation) {
             return &mut [];
         }
-        let (at, room) = (reservation.at, reservation.room);
-        let from = at.saturating_add(LENGTH);
-        // SAFETY: the bytes are the ring's one reservation, which no reader span reaches until the
-        // commit, and the borrow of the reservation, which is not `Clone`, is the only way to them.
-        unsafe { self.part(from, from.saturating_add(room)) }
+        // SAFETY: the bytes are a reservation of the writer's, which no reader reaches until it is
+        // published, and the borrow of the reservation, which is not `Clone`, is the only way to
+        // them.
+        unsafe {
+            self.part(
+                reservation.at,
+                reservation.at.saturating_add(reservation.room),
+            )
+        }
     }
 
-    /// The payload bytes of `reservation` as they are written: none for a reservation this ring
-    /// does not hold.
+    /// Where the bytes of `reservation` start, for a writer that hands them on as a pointer: null
+    /// for a reservation of another ring. Reaches nothing, so it takes no hold; what is written
+    /// through it is the writer's to keep inside the reservation.
+    pub fn start(&self, reservation: &Reservation) -> *mut u8 {
+        if reservation.ring != self.address() {
+            return core::ptr::null_mut();
+        }
+        self.base.as_ptr().wrapping_add(reservation.at)
+    }
+
+    /// The bytes of `reservation` as they are written: none for a reservation this ring does not
+    /// hold.
     pub fn bytes<'r>(&'r self, reservation: &'r Reservation) -> &'r [u8] {
         if !self.holds(reservation) {
             return &[];
         }
-        let from = reservation.at.saturating_add(LENGTH);
         // SAFETY: as [`Self::bytes_mut`]'s; the reservation is borrowed shared here, so no write
         // through `bytes_mut` lives beside this read.
-        unsafe { self.part(from, from.saturating_add(reservation.room)) }
+        unsafe {
+            self.part(
+                reservation.at,
+                reservation.at.saturating_add(reservation.room),
+            )
+        }
     }
 
-    /// Publish the first `len` payload bytes of `reservation`, no more than it holds, as one
-    /// record, its length written in front: the bytes published, payload and length. A commit of
-    /// no byte publishes nothing and lets the reservation go, as [`Self::abort`] does, and so does
-    /// a reservation this ring does not hold. Never refused.
+    /// Whether `reservation` is the oldest record, which nothing reserved before it holds back: a
+    /// record published now leaves first.
+    #[inline(never)]
+    pub fn leads(&self, reservation: &Reservation) -> bool {
+        reservation.ring == self.address() && self.with_book(|book| book.leads(reservation))
+    }
+
+    /// The mark of the first record, where it is published: what its writer marked it with
+    /// ([`Self::publish_marked`]), read before it is taken.
+    #[inline(never)]
+    pub fn first_mark(&self) -> Option<u8> {
+        self.with_book(|book| book.first().map(|first| first.3))
+    }
+
+    /// Publish the first `len` bytes of `reservation`: [`Self::publish`] from its first byte.
     pub fn commit(&self, reservation: Reservation, len: usize) -> usize {
-        let (at, room) = (reservation.at, reservation.room);
-        let len = min(len, room);
-        let Ok(length) = u16::try_from(len) else {
-            self.abort(reservation);
-            return 0;
-        };
-        if len == 0 {
+        self.publish(reservation, 0, len)
+    }
+
+    /// Publish bytes `from .. end` of `reservation`, cut to what it holds, as the record's wire
+    /// bytes, to leave once the records reserved before it have: the bytes published. The newest
+    /// record gives back the room behind `end`. A span of no byte publishes nothing and lets the
+    /// reservation go, as [`Self::abort`] does, and so does a reservation this ring does not hold.
+    /// Never refused.
+    pub fn publish(&self, reservation: Reservation, from: usize, end: usize) -> usize {
+        self.publish_marked(reservation, from, end, 0)
+    }
+
+    /// [`Self::publish`], the record marked with `mark` for its reader ([`Self::first_mark`]): a
+    /// link that writes each record to a wire of its own picking (a QUIC stream per priority)
+    /// marks which.
+    #[inline(never)]
+    pub fn publish_marked(
+        &self,
+        reservation: Reservation,
+        from: usize,
+        end: usize,
+        mark: u8,
+    ) -> usize {
+        let end = min(end, reservation.room);
+        let from = min(from, end);
+        if from == end {
             self.abort(reservation);
             return 0;
         }
-        if !self.holds(&reservation) {
+        if reservation.ring != self.address() {
             return 0;
         }
-        // SAFETY: the length's bytes lie in front of the payload, inside the reservation, which is
-        // still the writer's alone.
-        unsafe { self.part(at, at.saturating_add(LENGTH)) }.copy_from_slice(&length.to_le_bytes());
-        let end = at.saturating_add(LENGTH).saturating_add(len);
-        self.with_cursors(|cursors| {
-            cursors.reserved = None;
-            // A record reserved at the front while the back part ran on wraps the ring.
-            if at != cursors.write {
-                cursors.wrapped_end = Some(cursors.write);
-            }
-            cursors.write = end;
-            cursors.settle();
-        });
-        end.saturating_sub(at)
+        self.with_book(|book| book.publish(&reservation, from, end, mark))
     }
 
     /// Let `reservation` go, publishing nothing of it.
     pub fn abort(&self, reservation: Reservation) {
+        self.forget(&reservation);
+    }
+
+    /// Hand `send` bytes `from .. end` of `reservation`, cut to what it holds, and let the record
+    /// go: a record a datagram wire carries whole and at once leaves as it is published, out of
+    /// its turn, and its bytes come back in turn. `None`, nothing sent, for a span of no byte and
+    /// a reservation this ring does not hold, which is let go either way.
+    pub fn take_now<T>(
+        &self,
+        reservation: Reservation,
+        from: usize,
+        end: usize,
+        send: impl FnOnce(&[u8]) -> T,
+    ) -> Option<T> {
+        let end = min(end, reservation.room);
+        let from = min(from, end);
+        let sent = (from < end && self.holds(&reservation)).then(|| {
+            let at = reservation.at;
+            // SAFETY: the bytes are the reservation's, the writer's alone until it lets it go
+            // below.
+            send(unsafe { self.part(at.saturating_add(from), at.saturating_add(end)) })
+        });
+        self.forget(&reservation);
+        sent
+    }
+
+    /// The record of `reservation` is gone, its bytes back once the records before it are.
+    #[inline(never)]
+    fn forget(&self, reservation: &Reservation) {
         if reservation.ring != self.address() {
             return;
         }
-        let held = Some((reservation.at, reservation.room));
-        self.with_cursors(|cursors| {
-            if cursors.reserved == held {
-                cursors.reserved = None;
-                cursors.settle();
-            }
-        });
+        self.with_book(|book| book.forget(reservation));
     }
 
-    /// Hand `write` the published bytes the reader takes next, contiguous, records whole in them
-    /// and the first perhaps begun, and consume as many as it answers it took, no more than it was
-    /// handed: what is left is first in the next span. Nothing is handed while another reader is
-    /// taking a span; the bytes taken, zero then.
-    pub fn take_published(&self, write: impl FnOnce(&[u8]) -> usize) -> usize {
-        self.take(write)
-    }
-
-    /// Hand `send` the payload of the first published record, where the reader stands at a
-    /// record's start (a reader of whole records, a datagram link's, always does), and consume
-    /// the record whole when it answers that it was sent: the bytes taken, record and length.
+    /// Hand `send` the wire bytes of the first record, where it is published and the reader has
+    /// taken none of it, and take the record when it answers that it was sent: the bytes taken.
     pub fn take_record(&self, send: impl FnOnce(&[u8]) -> bool) -> usize {
-        self.take(|span| {
-            let Some(length) = span.first_chunk::<LENGTH>() else {
-                return 0;
-            };
-            let len = usize::from(u16::from_le_bytes(*length));
-            let Some(whole) = LENGTH.checked_add(len) else {
-                return 0;
-            };
-            match span.get(LENGTH..whole) {
-                Some(payload) if send(payload) => whole,
-                _ => 0,
+        self.take_first(|rest, part| {
+            if part == 0 && send(rest) {
+                rest.len()
+            } else {
+                0
             }
         })
     }
 
-    fn take(&self, f: impl FnOnce(&[u8]) -> usize) -> usize {
-        if self
-            .reading
-            .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
+    /// Hand `write` what is left of the first record's wire bytes, where it is published, and
+    /// count as many as it answers it took, no more than it was handed: once they are taken whole,
+    /// the record is taken and the next one is first. What a stream link writes its records by, a
+    /// short write leaving the rest of one record, the ring's one tail, first. The bytes taken;
+    /// zero where the first record is not published or another reader is taking.
+    pub fn take_record_part(&self, write: impl FnOnce(&[u8]) -> usize) -> usize {
+        self.take_first(|rest, _| write(rest))
+    }
+
+    /// Hand `f` what is left of the first record's wire bytes and the reader's progress in them,
+    /// and count as many as it answers, no more than it was handed.
+    fn take_first(&self, f: impl FnOnce(&[u8], usize) -> usize) -> usize {
+        let Some((from, to, part)) = self.begin_take() else {
             return 0;
-        }
-        let (from, to) = self.with_cursors(|at| {
-            at.settle();
-            at.span()
-        });
-        // SAFETY: `from .. to` is published and not yet taken: the writer reserves none of it, and
-        // `reading` makes this the one reader until it is let go below.
-        let span: &[u8] = unsafe { self.part(from, to) };
-        let taken = min(f(span), span.len());
-        self.with_cursors(|at| {
-            at.read = at.read.saturating_add(taken);
-            at.settle();
-        });
-        self.reading.store(0, Ordering::Release);
+        };
+        // SAFETY: the record is published and the oldest: the writer reaches none of it, and
+        // `reading` makes this the one reader until `end_take` lets it go.
+        let rest: &[u8] = unsafe { self.part(from, to) };
+        let taken = min(f(rest, part), rest.len());
+        self.end_take(taken, taken == rest.len());
         taken
+    }
+
+    /// Where what is left of the first record's wire bytes lies and how many of them the reader
+    /// has taken, the reader becoming the one reader until [`Self::end_take`]: none, and no reader
+    /// held, where the first record is not published or another reader is taking.
+    #[inline(never)]
+    fn begin_take(&self) -> Option<(usize, usize, usize)> {
+        if !self.reading.take() {
+            return None;
+        }
+        let first = self
+            .with_book(|book| book.first())
+            .map(|(from, to, part, _)| (from, to, part));
+        if first.is_none() {
+            self.reading.store(false, Ordering::Release);
+        }
+        first
+    }
+
+    /// The reader took `taken` more bytes of the first record, `whole` where that is the rest,
+    /// and is no longer the one reader.
+    #[inline(never)]
+    fn end_take(&self, taken: usize, whole: bool) {
+        self.with_book(|book| book.took(taken, whole));
+        self.reading.store(false, Ordering::Release);
     }
 }
 
@@ -368,129 +662,261 @@ mod tests {
     extern crate std;
 
     use core::cell::Cell;
+    use std::vec::Vec;
 
-    use super::{TxRing, LENGTH, MAX_RECORD_PAYLOAD};
+    use super::{TxRing, RING_RECORDS};
 
-    type Ring<'a> = TxRing<'a, Cell<u64>>;
+    type Ring<'a> = TxRing<'a, Cell<bool>>;
 
     /// Reserve `payload.len()` bytes, write `payload` and commit it whole.
     fn put(ring: &Ring<'_>, payload: &[u8]) {
         let mut reserved = ring.reserve(payload.len()).expect("room for the record");
         ring.bytes_mut(&mut reserved).copy_from_slice(payload);
-        assert_eq!(ring.commit(reserved, payload.len()), payload.len() + LENGTH);
+        assert_eq!(ring.commit(reserved, payload.len()), payload.len());
     }
 
-    /// A record as it lies in the ring.
-    fn record(payload: &[u8]) -> std::vec::Vec<u8> {
-        let mut bytes = u16::try_from(payload.len())
-            .expect("a short payload")
-            .to_le_bytes()
-            .to_vec();
-        bytes.extend_from_slice(payload);
-        bytes
-    }
-
-    /// The published span the reader would take next, taking none of it.
-    fn peek(ring: &Ring<'_>) -> std::vec::Vec<u8> {
-        let mut seen = std::vec::Vec::new();
-        ring.take_published(|span| {
-            seen.extend_from_slice(span);
-            0
-        });
-        seen
-    }
-
-    /// Take the first record whole, answering its payload.
-    fn next_record(ring: &Ring<'_>) -> Option<std::vec::Vec<u8>> {
+    /// Take the first record whole, answering its bytes.
+    fn next_record(ring: &Ring<'_>) -> Option<Vec<u8>> {
         let mut seen = None;
-        ring.take_record(|payload| {
-            seen = Some(payload.to_vec());
+        ring.take_record(|bytes| {
+            seen = Some(bytes.to_vec());
             true
         });
         seen
     }
 
-    /// A record's length is its payload's, little-endian, in front of it, and a commit publishes
-    /// no more than the reservation held: a batch written short is published at its length.
-    /// Turned red by a length written big-endian, or one counting the length's own bytes.
+    /// A commit publishes the bytes written and no more than the reservation held, and the reader
+    /// takes them as they lie. Turned red by a commit that publishes the whole room.
     #[test]
-    fn a_record_is_its_payloads_length_then_the_payload() {
+    fn a_record_is_published_as_written() {
         let mut bytes = [0u8; 32];
         let ring = Ring::over(&mut bytes);
         let mut reserved = ring.reserve(8).expect("room");
         ring.bytes_mut(&mut reserved)[..3].copy_from_slice(b"abc");
-        assert_eq!(ring.commit(reserved, 3), 3 + LENGTH, "published as written");
-        assert_eq!(peek(&ring), record(b"abc"));
+        assert_eq!(ring.commit(reserved, 3), 3, "published as written");
         assert_eq!(next_record(&ring).as_deref(), Some(&b"abc"[..]));
         assert!(ring.is_empty());
     }
 
-    /// A reservation the free bytes do not hold is refused and changes nothing, as are a second
-    /// reservation while one is held, a reservation of nothing and one past what a length says.
-    /// Turned red by a reservation that runs over the bytes the reader has not taken.
+    /// A reservation the free bytes do not hold is refused and changes nothing, as are a
+    /// reservation of nothing, one past the ring and one more than the book holds records. Turned
+    /// red by a reservation that runs over the bytes the reader has not taken.
     #[test]
     fn a_reservation_past_the_free_bytes_is_refused_and_changes_nothing() {
         let mut bytes = [0u8; 16];
         let ring = Ring::over(&mut bytes);
-        put(&ring, b"0123456789");
+        put(&ring, b"0123456789ab");
         assert!(
             ring.reserve(5).is_none(),
             "4 bytes are free behind the record"
         );
-        assert_eq!(peek(&ring), record(b"0123456789"));
         assert!(!ring.holds_reservation());
         let held = ring
-            .reserve(2)
-            .expect("CONTROL: 4 bytes hold a record of 2");
-        assert!(ring.reserve(1).is_none(), "one reservation at a time");
+            .reserve(4)
+            .expect("CONTROL: 4 bytes hold a record of 4");
         ring.abort(held);
         assert!(ring.reserve(0).is_none());
-        let mut large = std::vec![0u8; MAX_RECORD_PAYLOAD + 2 * LENGTH];
-        let ring = Ring::over(&mut large);
-        assert!(ring.reserve(MAX_RECORD_PAYLOAD + 1).is_none());
-        assert!(ring.reserve(MAX_RECORD_PAYLOAD).is_some());
+        assert_eq!(next_record(&ring).as_deref(), Some(&b"0123456789ab"[..]));
+        assert!(ring.reserve(17).is_none());
+        let mut held = Vec::new();
+        for _ in 0..RING_RECORDS {
+            held.push(ring.reserve(1).expect("a place in the book"));
+        }
+        assert!(
+            ring.reserve(1).is_none(),
+            "every place of the book holds a record"
+        );
+        for reserved in held {
+            ring.abort(reserved);
+        }
+        assert!(
+            ring.reserve(16).is_some(),
+            "CONTROL: the ring is whole again"
+        );
     }
 
     /// Where the end is too short a record is reserved at the front, but only where the front
-    /// holds it before the bytes the reader has not taken; the reader takes the back part first
-    /// and the front after it. Turned red by a front reservation over untaken bytes, or a reader
-    /// that takes the front before the back.
+    /// holds it before the oldest record; the reader takes the back first and the front after.
+    /// Turned red by a front reservation over untaken bytes, or a reader that takes the front
+    /// before the back.
     #[test]
     fn a_record_wraps_to_the_front_only_where_the_front_is_free() {
-        let mut bytes = [0u8; 16];
+        let mut bytes = [0u8; 12];
         let ring = Ring::over(&mut bytes);
-        put(&ring, b"aaaa");
+        put(&ring, b"aaaaa");
         put(&ring, b"bbbb");
         assert!(
             ring.reserve(4).is_none(),
-            "4 bytes left at the end, and the front is untaken"
+            "3 bytes left at the end, and the front is untaken"
         );
-        assert_eq!(next_record(&ring).as_deref(), Some(&b"aaaa"[..]));
+        assert_eq!(next_record(&ring).as_deref(), Some(&b"aaaaa"[..]));
         put(&ring, b"cccc");
-        assert_eq!(peek(&ring), record(b"bbbb"), "the back first");
-        assert_eq!(next_record(&ring).as_deref(), Some(&b"bbbb"[..]));
-        assert_eq!(peek(&ring), record(b"cccc"), "then the front");
-        assert!(
-            ring.reserve(8).is_some(),
-            "the ten bytes behind the front record are free"
+        assert_eq!(
+            next_record(&ring).as_deref(),
+            Some(&b"bbbb"[..]),
+            "the back first"
+        );
+        assert_eq!(
+            next_record(&ring).as_deref(),
+            Some(&b"cccc"[..]),
+            "then the front"
         );
     }
 
-    /// A wire that takes part of the published bytes leaves the rest first: the ring's one tail,
-    /// written before anything published after it. Turned red by a take that drops the rest, or
-    /// one past what was handed.
+    /// Records leave in the order they were reserved, whatever order they are published in: a
+    /// record published behind one still being written waits for it. Turned red by a reader that
+    /// takes records in the order they were published.
     #[test]
-    fn a_partial_take_leaves_the_tail_first() {
+    fn records_leave_in_the_order_they_were_reserved() {
         let mut bytes = [0u8; 32];
         let ring = Ring::over(&mut bytes);
-        put(&ring, b"first");
-        assert_eq!(ring.take_published(|_| 3), 3);
+        let mut open = ring.reserve(8).expect("the open batch");
+        let mut meanwhile = ring.reserve(4).expect("a frame that leaves meanwhile");
+        ring.bytes_mut(&mut meanwhile)[..1].copy_from_slice(b"k");
+        ring.commit(meanwhile, 1);
+        assert_eq!(next_record(&ring), None, "behind the open batch");
+        ring.bytes_mut(&mut open)[..2].copy_from_slice(b"ab");
+        ring.commit(open, 2);
+        assert_eq!(next_record(&ring).as_deref(), Some(&b"ab"[..]));
+        assert_eq!(next_record(&ring).as_deref(), Some(&b"k"[..]));
+        assert!(ring.is_empty());
+    }
+
+    /// A record let go before one published behind it is passed over, and its bytes come back.
+    /// Turned red by a reader held by a record let go.
+    #[test]
+    fn a_record_let_go_is_passed_over() {
+        let mut bytes = [0u8; 16];
+        let ring = Ring::over(&mut bytes);
+        let open = ring.reserve(8).expect("room");
         put(&ring, b"next");
-        let mut expected = record(b"first")[3..].to_vec();
-        expected.extend_from_slice(&record(b"next"));
-        assert_eq!(peek(&ring), expected);
-        assert_eq!(ring.take_published(|_| usize::MAX), expected.len());
-        assert!(ring.is_empty(), "no more than handed is taken");
+        ring.abort(open);
+        assert_eq!(next_record(&ring).as_deref(), Some(&b"next"[..]));
+        assert!(ring.reserve(16).is_some(), "every byte is back");
+    }
+
+    /// A record sent at once leaves out of its turn, ahead of a record reserved before it, and
+    /// its bytes come back in turn. Turned red by a send that waits its turn, or bytes given back
+    /// while a record before them lives.
+    #[test]
+    fn a_record_sent_at_once_leaves_out_of_turn() {
+        let mut bytes = [0u8; 16];
+        let ring = Ring::over(&mut bytes);
+        let mut open = ring.reserve(8).expect("the open batch");
+        let mut datagram = ring.reserve(4).expect("a datagram");
+        let behind = ring.reserve(4).expect("a record behind it");
+        ring.bytes_mut(&mut datagram)[..3].copy_from_slice(b"dgm");
+        let mut wire = Vec::new();
+        assert_eq!(
+            ring.take_now(datagram, 1, 3, |sent| wire.extend_from_slice(sent)),
+            Some(())
+        );
+        assert_eq!(wire, b"gm");
+        assert!(!ring.has_room(1), "its bytes wait behind the open batch");
+        ring.abort(behind);
+        ring.bytes_mut(&mut open)[..1].copy_from_slice(b"o");
+        ring.commit(open, 1);
+        assert_eq!(next_record(&ring).as_deref(), Some(&b"o"[..]));
+        assert!(ring.reserve(16).is_some(), "every byte is back");
+        let nothing = Ring::over(&mut [0u8; 4]).reserve(2).expect("room");
+        assert_eq!(ring.take_now(nothing, 0, 2, |_| ()), None, "another ring's");
+    }
+
+    /// The oldest record leads, and a record reserved behind it does not until the records before
+    /// it are gone; the first record's mark is read as it was published. Turned red by a record
+    /// that leads with another before it, or a mark lost at the publish.
+    #[test]
+    fn the_oldest_record_leads_and_carries_its_mark() {
+        let mut bytes = [0u8; 16];
+        let ring = Ring::over(&mut bytes);
+        let open = ring.reserve(4).expect("room");
+        let mut next = ring.reserve(4).expect("room");
+        assert!(ring.leads(&open));
+        assert!(!ring.leads(&next), "behind the open record");
+        ring.bytes_mut(&mut next)[..1].copy_from_slice(b"n");
+        ring.abort(open);
+        assert!(ring.leads(&next));
+        assert_eq!(ring.first_mark(), None, "not published yet");
+        ring.publish_marked(next, 0, 1, 5);
+        assert_eq!(ring.first_mark(), Some(5));
+        assert_eq!(next_record(&ring).as_deref(), Some(&b"n"[..]));
+        assert_eq!(ring.first_mark(), None);
+    }
+
+    /// The reader takes the bytes published, from where the writer sealed the head of its frame to
+    /// its end. Turned red by a reader that starts at the record's first byte.
+    #[test]
+    fn a_record_is_written_from_where_it_was_sealed() {
+        let mut bytes = [0u8; 16];
+        let ring = Ring::over(&mut bytes);
+        let mut held = ring.reserve(8).expect("room");
+        ring.bytes_mut(&mut held)[..5].copy_from_slice(b"--hdr");
+        assert_eq!(ring.publish(held, 2, 5), 3);
+        assert_eq!(next_record(&ring).as_deref(), Some(&b"hdr"[..]));
+    }
+
+    /// A commit is taken whatever the ring holds, and a commit of nothing publishes nothing and
+    /// lets the reservation go. Turned red by a commit that answers a refusal or holds the bytes.
+    #[test]
+    fn a_commit_is_never_refused() {
+        let mut bytes = [0u8; 8];
+        let ring = Ring::over(&mut bytes);
+        let mut last = ring.reserve(4).expect("room");
+        put(&ring, b"full");
+        assert!(!ring.has_room(1), "nothing more is reserved");
+        ring.bytes_mut(&mut last).copy_from_slice(b"last");
+        assert_eq!(ring.commit(last, 4), 4, "taken with the ring full");
+        assert_eq!(next_record(&ring).as_deref(), Some(&b"last"[..]));
+        assert_eq!(next_record(&ring).as_deref(), Some(&b"full"[..]));
+        let empty = ring.reserve(4).expect("room");
+        assert_eq!(ring.commit(empty, 0), 0);
+        assert!(ring.is_empty());
+        assert!(!ring.holds_reservation());
+    }
+
+    /// The newest record gives back the room it did not publish, so the next one is placed right
+    /// behind it. Turned red by a record that keeps its whole reservation.
+    #[test]
+    fn the_newest_record_gives_back_what_it_did_not_publish() {
+        let mut bytes = [0u8; 16];
+        let ring = Ring::over(&mut bytes);
+        let mut batch = ring.reserve(16).expect("the whole ring");
+        ring.bytes_mut(&mut batch)[..4].copy_from_slice(b"four");
+        ring.commit(batch, 4);
+        assert!(ring.reserve(12).is_some(), "twelve bytes behind it");
+    }
+
+    /// A wire that takes part of a record keeps its place in it, and the record is taken only once
+    /// it is written whole, the next one first after it. Turned red by a part read that loses its
+    /// place, or a record taken before its end.
+    #[test]
+    fn a_record_taken_in_part_is_finished_before_the_next() {
+        let mut bytes = [0u8; 32];
+        let ring = Ring::over(&mut bytes);
+        put(&ring, b"abcdef");
+        put(&ring, b"gh");
+        let mut wire = Vec::new();
+        let mut write = |most: usize| {
+            ring.take_record_part(|rest| {
+                let n = most.min(rest.len());
+                wire.extend_from_slice(&rest[..n]);
+                n
+            })
+        };
+        assert_eq!(write(4), 4);
+        assert_eq!(write(0), 0, "a wire that takes nothing moves nothing");
+        assert_eq!(write(9), 2, "the rest of the first record, not the next");
+        assert_eq!(write(9), 2);
+        assert_eq!(write(9), 0, "nothing is left to take");
+        assert!(ring.is_empty());
+        assert_eq!(wire, b"abcdefgh");
+        put(&ring, b"ij");
+        assert_eq!(ring.take_record_part(|_| 1), 1);
+        assert_eq!(
+            ring.take_record(|_| true),
+            0,
+            "a record begun is not taken whole"
+        );
     }
 
     /// A record the wire would not take is left whole, first. Turned red by a record taken that
@@ -504,124 +930,99 @@ mod tests {
         assert_eq!(next_record(&ring).as_deref(), Some(&b"held"[..]));
     }
 
-    /// A reservation's bytes read back as written, and a record holds the ring's bytes less its
-    /// length. Turned red by a read that starts at the length rather than the payload.
+    /// The room a reservation would find is answered as the reservation would be, and asking it
+    /// reserves nothing. Turned red by an answer of room past the free bytes, or one that holds a
+    /// reservation.
     #[test]
-    fn a_reservation_reads_back_what_was_written() {
+    fn room_is_answered_as_a_reservation_would_be() {
         let mut bytes = [0u8; 16];
         let ring = Ring::over(&mut bytes);
-        assert_eq!(ring.max_record(), 16 - LENGTH);
-        let mut held = ring.reserve(4).expect("room");
-        ring.bytes_mut(&mut held).copy_from_slice(b"wxyz");
-        assert_eq!(ring.bytes(&held), b"wxyz");
-        ring.abort(held);
+        assert!(ring.has_room(16));
+        assert!(!ring.has_room(17));
+        assert!(!ring.has_room(0));
+        put(&ring, b"0123456789");
+        assert!(!ring.has_room(7), "6 bytes are free behind the record");
+        assert!(ring.has_room(6));
+        assert!(!ring.holds_reservation());
     }
 
-    /// A reservation of one ring opens, commits and aborts nothing of another, even where the
-    /// other holds one at the same place. Turned red by a reservation matched by its place alone,
-    /// which would hand two writers the same bytes.
+    /// A reservation of one ring, or one already ended, opens, publishes and lets go of nothing of
+    /// another. Turned red by a ring that takes a reservation it did not grant.
     #[test]
     fn a_reservation_of_another_ring_opens_nothing() {
-        let (mut one, mut two) = ([0u8; 16], [0u8; 16]);
-        let (one, two) = (Ring::over(&mut one), Ring::over(&mut two));
-        let mut foreign = one.reserve(4).expect("room");
-        let held = two.reserve(4).expect("room");
-        assert!(two.bytes_mut(&mut foreign).is_empty());
-        assert_eq!(two.commit(foreign, 4), 0);
-        assert!(
-            two.holds_reservation(),
-            "the other ring's reservation stays"
-        );
-        assert!(one.holds_reservation());
-        two.abort(held);
-        assert!(!two.holds_reservation());
-    }
-
-    /// A commit of no byte, and an abort, publish nothing and let the reservation go. Turned red
-    /// by an empty record published, which a datagram link would send as an empty datagram.
-    #[test]
-    fn a_commit_of_nothing_publishes_nothing() {
-        let mut bytes = [0u8; 16];
-        let ring = Ring::over(&mut bytes);
+        let mut mine = [0u8; 16];
+        let mut theirs = [0u8; 16];
+        let ring = Ring::over(&mut mine);
+        let other = Ring::over(&mut theirs);
+        let mut foreign = other.reserve(4).expect("room");
+        assert!(ring.bytes_mut(&mut foreign).is_empty());
+        assert_eq!(ring.commit(foreign, 4), 0);
+        assert!(other.holds_reservation(), "still the other ring's");
         let held = ring.reserve(4).expect("room");
-        assert_eq!(ring.commit(held, 0), 0);
-        assert!(ring.is_empty() && !ring.holds_reservation());
-        let held = ring.reserve(4).expect("room");
-        ring.abort(held);
-        assert!(ring.is_empty() && !ring.holds_reservation());
+        // SAFETY: `held` is not used again: the one taken back stands for it.
+        let again = unsafe { ring.resume(held.index()) }.expect("reserved");
+        assert_eq!(again, held);
+        assert_eq!(ring.commit(again, 4), 4);
+        // SAFETY: as above; the record is published, so nothing is taken back.
+        assert!(unsafe { ring.resume(0) }.is_none());
     }
 
-    /// A ring the reader empties starts over at its front, so a record may take every byte of
-    /// it, a ring of one batch included. Turned red by a ring that keeps its cursors where they
-    /// were, which refuses below.
-    #[test]
-    fn an_emptied_ring_starts_over_at_its_front() {
-        let mut bytes = [0u8; 16];
-        let ring = Ring::over(&mut bytes);
-        for _ in 0..3 {
-            put(&ring, &[7u8; 16 - LENGTH]);
-            assert!(ring.reserve(1).is_none(), "full");
-            assert_eq!(ring.take_published(|span| span.len()), 16);
-        }
-    }
-
-    /// A batch reserved at the front stays open while the reader takes the whole back part: its
-    /// commit publishes it at the front, and the reader goes on there. Turned red by a reader that
-    /// stays at the end of the back part, or a commit that loses the record.
-    #[test]
-    fn a_batch_open_at_the_front_while_the_back_drains_is_published_there() {
-        let mut bytes = [0u8; 16];
-        let ring = Ring::over(&mut bytes);
-        put(&ring, b"aaaa");
-        put(&ring, b"bbbb");
-        assert!(next_record(&ring).is_some());
-        let mut open = ring.reserve(4).expect("the front holds it");
-        ring.bytes_mut(&mut open).copy_from_slice(b"cccc");
-        assert!(next_record(&ring).is_some());
-        assert!(peek(&ring).is_empty(), "nothing published yet");
-        assert_eq!(ring.commit(open, 4), 4 + LENGTH);
-        assert_eq!(next_record(&ring).as_deref(), Some(&b"cccc"[..]));
-        assert!(ring.is_empty());
-    }
-
-    /// One writer and one reader on two threads: every record is taken once, whole and in the
-    /// order it was committed, through a ring a few records long that wraps many times. Turned red
-    /// by a reservation that reaches bytes the reader has not taken (a record read torn), or a
-    /// cursor moved outside the hold.
-    #[cfg(target_has_atomic = "64")]
+    /// One writer and one reader on two threads pass every record, in order, through a ring far
+    /// shorter than what passes. Turned red by a reader that reads bytes the writer still writes.
+    #[cfg(target_has_atomic = "8")]
     #[test]
     fn a_writer_and_a_reader_on_two_threads_pass_every_record_in_order() {
-        use core::sync::atomic::AtomicU64;
-        const RECORDS: u32 = 20_000;
+        use core::sync::atomic::AtomicBool;
         let mut bytes = [0u8; 64];
-        let ring = TxRing::<AtomicU64>::over(&mut bytes);
+        let ring = TxRing::<AtomicBool>::over(&mut bytes);
+        let records: u32 = 2_000;
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                for n in 0..RECORDS {
-                    let payload = n.to_le_bytes().repeat(1 + (n % 5) as usize);
-                    let mut reserved = loop {
-                        if let Some(reserved) = ring.reserve(payload.len()) {
-                            break reserved;
+                for n in 0..records {
+                    let payload = n.to_le_bytes();
+                    loop {
+                        if let Some(mut held) = ring.reserve(payload.len()) {
+                            ring.bytes_mut(&mut held).copy_from_slice(&payload);
+                            ring.commit(held, payload.len());
+                            break;
                         }
                         std::thread::yield_now();
-                    };
-                    ring.bytes_mut(&mut reserved).copy_from_slice(&payload);
-                    ring.commit(reserved, payload.len());
+                    }
                 }
             });
             let mut next = 0u32;
-            while next < RECORDS {
-                if ring.is_empty() {
-                    std::thread::yield_now();
-                }
-                ring.take_record(|payload| {
-                    let expected = next.to_le_bytes().repeat(1 + (next % 5) as usize);
-                    assert_eq!(payload, expected.as_slice(), "record {next}");
-                    next += 1;
-                    true
+            let mut wire = Vec::new();
+            while next < records {
+                ring.take_record_part(|rest| {
+                    let n = rest.len().min(3);
+                    wire.extend_from_slice(&rest[..n]);
+                    n
                 });
+                while wire.len() >= 4 {
+                    let word: [u8; 4] = wire[..4].try_into().expect("four bytes");
+                    assert_eq!(u32::from_le_bytes(word), next);
+                    wire.drain(..4);
+                    next += 1;
+                }
             }
         });
         assert!(ring.is_empty());
+    }
+
+    /// A reservation starts where its bytes lie, and a reservation of another ring starts nowhere
+    /// in this one. Turned red by a start that ignores where the record lies, or one that answers
+    /// for another ring's reservation.
+    #[test]
+    fn a_reservation_starts_where_its_bytes_lie() {
+        let mut bytes = [0u8; 16];
+        let mut others = [0u8; 16];
+        let ring = Ring::over(&mut bytes);
+        let other = Ring::over(&mut others);
+        put(&ring, b"abcd");
+        let mut reserved = ring.reserve(4).expect("room behind the record");
+        let at = ring.bytes_mut(&mut reserved).as_mut_ptr();
+        assert_eq!(ring.start(&reserved), at, "behind the first record");
+        assert!(other.start(&reserved).is_null());
+        ring.abort(reserved);
     }
 }

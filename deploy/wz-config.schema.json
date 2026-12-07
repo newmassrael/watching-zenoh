@@ -467,6 +467,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "none"
             },
+            "aggregate-filter-match": {
+              "description": "Which of its peers' declarations open a write filter that asked them for an aggregated answer, as the publisher and the querier of a zenoh-pico client ask.",
+              "enum": [
+                "intersects",
+                "equals"
+              ],
+              "default": "intersects",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "none"
+            },
             "multicast-declarations": {
               "description": "Whether a session declares on a multicast group as zenoh-pico's multicast declarations switch does.",
               "enum": [
@@ -1561,19 +1573,6 @@
             },
             "RX_POOL_BUFFERS": {
               "description": "How many receive buffers, each of the batch a session advertises, the links of a session share when its engine lends their buffers from the session's memory at open.",
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 4294967295,
-              "default": 4,
-              "x-zext-kind": "parameter",
-              "x-zext-storage": "both",
-              "x-zext-scope": "session",
-              "x-zext-binding-heap": "open",
-              "x-zext-binding-fixed": "open",
-              "x-zext-wire": "none"
-            },
-            "TX_POOL_SLOTS": {
-              "description": "How many spare outbound slots, each of the batch a session advertises, the links of a session share beyond the place each link holds of its own, when its engine lends their buffers from the session's memory at open: the pool is the links and the fewer of this and the links, as a spare slot no link can borrow is memory nothing uses.",
               "type": "integer",
               "minimum": 1,
               "maximum": 4294967295,

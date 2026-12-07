@@ -1109,6 +1109,51 @@ impl Default for WriteFilterScope {
     }
 }
 
+/// `aggregate-filter-match`: Which of its peers' declarations open a write filter that
+/// asked them for an aggregated answer, as the publisher and the querier of a zenoh-pico
+/// client ask. `intersects`: every declaration whose key meets the filter's, as a filter
+/// that asks no aggregated answer counts them, so a peer that declares a wider key and
+/// answers no Interest opens it; an answer a router aggregated for another filter of the
+/// session whose key meets this one's opens it too. `equals`, as zenoh-pico: only a
+/// declaration on the filter's own key, which is the key a router's aggregated answer
+/// names. A filter that asks no aggregated answer is counted the same under either value.
+/// Upstream: zenoh asks its peers for no aggregated answer: a publisher's and a querier's
+/// Interest are never aggregate (`zenoh/src/api/session.rs` @
+/// `options: InterestOptions::KEYEXPRS + InterestOptions::SUBSCRIBERS,`), so a declaration
+/// counts for an entity wherever its key meets the entity's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AggregateFilterMatch {
+    /// `intersects`.
+    Intersects,
+    /// `equals`.
+    Equals,
+}
+
+impl AggregateFilterMatch {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Intersects => "intersects",
+            Self::Equals => "equals",
+        }
+    }
+
+    const CHOICES: [&str; 2] = ["intersects", "equals"];
+    const ALL: [Self; 2] = [Self::Intersects, Self::Equals];
+
+    const fn stated() -> Option<Self> {
+        let stated = option_env!("WZ_POLICY_AGGREGATE_FILTER_MATCH");
+        policy_choice(stated, &Self::CHOICES, &Self::ALL, Self::Intersects)
+    }
+}
+
+impl Default for AggregateFilterMatch {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
 /// `declare-qos-ext`: How a session's Declares state their QoS. `stamped` is upstream's:
 /// every Declare the session writes carries the QoS extension of a declaration, control
 /// priority and blocking, and a Declare that arrives without one is read at the default
@@ -1183,6 +1228,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("handshake-cookie", Original::ZenohPico, "fixed"),
     ("querier-matching-includes", Original::ZenohC, "on"),
     ("querier-matching-includes", Original::Zenoh, "on"),
+    ("aggregate-filter-match", Original::ZenohPico, "equals"),
     ("local-subscriber", Original::ZenohC, "on"),
     ("local-subscriber", Original::Zenoh, "on"),
     ("local-queryable", Original::ZenohC, "on"),
@@ -1197,6 +1243,8 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("listen-in-background", Original::Zenoh, "on"),
     ("accept-pending-close", Original::ZenohC, "on"),
     ("accept-pending-close", Original::Zenoh, "on"),
+    ("concurrent-reads", Original::ZenohC, "on"),
+    ("concurrent-reads", Original::Zenoh, "on"),
     ("link-admission", Original::ZenohC, "on"),
     ("link-admission", Original::Zenoh, "on"),
     ("tls-material-at-link", Original::ZenohC, "on"),
@@ -1372,6 +1420,11 @@ pub struct SessionPolicy {
     /// one only where the querier asks for complete ones
     /// (`vendor/zenoh-pico/src/net/filtering.c` @ `(!ctx->is_complete ||`).
     querier_matching_includes: QuerierMatchingIncludesBound,
+    /// `aggregate-filter-match`. Upstream: zenoh asks its peers for no aggregated answer: a
+    /// publisher's and a querier's Interest are never aggregate (`zenoh/src/api/session.rs`
+    /// @ `options: InterestOptions::KEYEXPRS + InterestOptions::SUBSCRIBERS,`), so a
+    /// declaration counts for an entity wherever its key meets the entity's.
+    aggregate_filter_match: AggregateFilterMatchBound,
     /// `multicast-declarations`. Upstream: zenoh-pico's default build sends a multicast
     /// group no Interest and no keyexpr declaration, and its write filter holds no write
     /// back for a group (`vendor/zenoh-pico/cmake/feature_config.cmake` @
@@ -1557,6 +1610,7 @@ impl SessionPolicy {
             held_publish_drop: Bound::build_default(),
             write_filter_scope: Bound::build_default(),
             querier_matching_includes: Bound::build_default(),
+            aggregate_filter_match: Bound::build_default(),
             multicast_declarations: Bound::build_default(),
             local_subscriber: Bound::build_default(),
             local_queryable: Bound::build_default(),
@@ -1607,6 +1661,7 @@ impl SessionPolicy {
             querier_matching_includes: Bound::inside(QuerierMatchingIncludes::of_original(
                 original,
             )),
+            aggregate_filter_match: Bound::inside(AggregateFilterMatch::of_original(original)),
             local_subscriber: Bound::inside(LocalSubscriber::of_original(original)),
             local_queryable: Bound::inside(LocalQueryable::of_original(original)),
             scout_wildcard_ask: Bound::inside(ScoutWildcardAsk::of_original(original)),
@@ -1614,6 +1669,7 @@ impl SessionPolicy {
             interest_answer: Bound::inside(InterestAnswer::of_original(original)),
             listen_in_background: Bound::inside(ListenInBackground::of_original(original)),
             accept_pending_close: Bound::inside(AcceptPendingClose::of_original(original)),
+            concurrent_reads: Bound::inside(ConcurrentReads::of_original(original)),
             link_admission: Bound::inside(LinkAdmission::of_original(original)),
             tls_material_at_link: Bound::inside(TlsMaterialAtLink::of_original(original)),
             tls_empty_roots_refused: Bound::inside(TlsEmptyRootsRefused::of_original(original)),
@@ -2120,6 +2176,20 @@ impl SessionPolicy {
         value: QuerierMatchingIncludes,
     ) -> Result<(), OutsideDomain<QuerierMatchingIncludes>> {
         self.querier_matching_includes = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `aggregate-filter-match` as this snapshot holds it.
+    pub const fn aggregate_filter_match(&self) -> AggregateFilterMatch {
+        self.aggregate_filter_match.get()
+    }
+
+    /// Selects `aggregate-filter-match`, when the build's domain holds `value`.
+    pub fn select_aggregate_filter_match(
+        &mut self,
+        value: AggregateFilterMatch,
+    ) -> Result<(), OutsideDomain<AggregateFilterMatch>> {
+        self.aggregate_filter_match = Bound::select(value)?;
         Ok(())
     }
 
@@ -5325,6 +5395,93 @@ impl PolicyField for QuerierMatchingIncludes {
     }
 }
 
+/// How `aggregate-filter-match` is held: in no byte when its domain is one value.
+type AggregateFilterMatchBound = Bound<AggregateFilterMatch, { AggregateFilterMatch::HELD }>;
+
+impl PolicyValue for AggregateFilterMatch {
+    const POLICY: &'static str = "aggregate-filter-match";
+    const ALL: &'static [Self] = &[Self::Intersects, Self::Equals];
+    const IDS: &'static [&'static str] = &["intersects", "equals"];
+    const NAMES: &'static str = "aggregate-filter-match\0intersects\0equals";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_AGGREGATE_FILTER_MATCH_ALLOWS_INTERSECTS"),
+            option_env!("WZ_POLICY_AGGREGATE_FILTER_MATCH_ALLOWS_EQUALS"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_AGGREGATE_FILTER_MATCH_ALLOWS_EQUALS"),
+        Self::Equals as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(value) => value,
+        None => Self::Intersects,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::None;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl AggregateFilterMatch {
+    /// Whether the build's environment states `aggregate-filter-match` (`WZ_POLICY_AGGREGATE_FILTER_MATCH`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_AGGREGATE_FILTER_MATCH").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohPico => Self::Equals,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohPico => option_env!("WZ_POLICY_AGGREGATE_FILTER_MATCH_ALLOWS_EQUALS"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    AggregateFilterMatch::stated().is_some(),
+    "a WZ_POLICY_* value is not one of its policy's choices"
+);
+
+const _: () = assert!(
+    default_is_allowed::<AggregateFilterMatch>(AggregateFilterMatch::DEFAULT as usize),
+    "the default of aggregate-filter-match is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for AggregateFilterMatch {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_aggregate_filter_match(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.aggregate_filter_match.get()
+    }
+}
+
 /// `multicast-declarations` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MulticastDeclarations {
@@ -8046,6 +8203,20 @@ impl PolicyValue for ConcurrentReads {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
         cfg!(feature = "carries-concurrent-reads"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_CONCURRENT_READS_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh-c")
+            && cfg!(feature = "carries-concurrent-reads"),
+    )
+    .keeping(
+        option_env!("WZ_POLICY_CONCURRENT_READS_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED
+            && cfg!(feature = "original-zenoh")
+            && cfg!(feature = "carries-concurrent-reads"),
     );
     const DEFAULT: Self = match Self::stated() {
         Some(on) => Self::from_bool(on),
@@ -8074,6 +8245,39 @@ impl ConcurrentReads {
         Self::DEFAULT as usize,
         DEFAULTS_ONLY,
     );
+}
+
+impl ConcurrentReads {
+    /// Whether the build's environment states `concurrent-reads` (`WZ_POLICY_CONCURRENT_READS`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_CONCURRENT_READS").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohC => Self::On,
+            Original::Zenoh => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohC => option_env!("WZ_POLICY_CONCURRENT_READS_ALLOWS_ON"),
+            Original::Zenoh => option_env!("WZ_POLICY_CONCURRENT_READS_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
+    }
 }
 
 const _: () = assert!(
@@ -9586,7 +9790,7 @@ const fn count_set(flags: &[bool]) -> usize {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 37 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 38 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -9627,6 +9831,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<HeldPublishDrop>(),
     PolicyEntry::of::<WriteFilterScope>(),
     PolicyEntry::of::<QuerierMatchingIncludes>(),
+    PolicyEntry::of::<AggregateFilterMatch>(),
     #[cfg(feature = "carries-multicast-declarations")]
     PolicyEntry::of::<MulticastDeclarations>(),
     #[cfg(feature = "carries-local-subscriber")]
@@ -9733,6 +9938,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "session"),
         Statement::new("querier-matching-includes", "off"),
+        Statement::new("aggregate-filter-match", "intersects"),
         #[cfg(feature = "carries-multicast-declarations")]
         Statement::new("multicast-declarations", "off"),
         #[cfg(feature = "carries-local-subscriber")]
@@ -9798,7 +10004,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 37 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 38 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -9846,6 +10052,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "off"),
         Statement::new("querier-matching-includes", "off"),
+        Statement::new("aggregate-filter-match", "intersects"),
         #[cfg(feature = "carries-multicast-declarations")]
         Statement::new("multicast-declarations", "off"),
         #[cfg(feature = "carries-local-subscriber")]
@@ -9911,7 +10118,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 37 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 38 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -9955,6 +10162,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("held-publish-drop", "held-faces"),
         Statement::new("write-filter-scope", "session"),
         Statement::new("querier-matching-includes", "off"),
+        Statement::new("aggregate-filter-match", "intersects"),
         #[cfg(feature = "carries-multicast-declarations")]
         Statement::new("multicast-declarations", "on"),
         #[cfg(feature = "carries-local-subscriber")]
@@ -10020,7 +10228,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 37 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 38 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];

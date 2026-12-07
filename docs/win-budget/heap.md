@@ -106,7 +106,7 @@ for `WZ_LIMITS_ZENOH_PICO`; the counts are measurement cell M2):
 | `MAX_FACES` (accepted) | 10 (pico `Z_LISTEN_MAX_CONNECTION_NB`) | 1 | face rows, link rows |
 | `MAX_ACCEPT_PENDING` | 1 | 1 | accept row |
 | `RX_POOL_BUFFERS` | faces + 1 | 1 | read buffers |
-| `TX_POOL_SLOTS` | 2 | 1 | write buffers |
+| `TX_POOL_SLOTS` | gone: each link holds its own ring (`docs/design/link-tx-ring.md`) | - | none |
 | `MAX_SUBSCRIPTIONS` | 100 | 2 | entity slab quota |
 | `MAX_PUBLISHERS` | 100 | 2 | entity slab quota |
 | `MAX_QUERYABLES` | 100 | 1 | entity slab quota |
@@ -171,7 +171,7 @@ and the lane (section 9). "e" marks an estimate of a row size the change has not
 | row | current | pico | target formula | target | structure | files | lane |
 |---|---|---|---|---|---|---|---|
 | link receive buffers | 4,096 / 2,048; `RX_POOL_BUFFERS` x B | one zbuf per transport + a flow buffer per stream peer while a batch is partial | `RX_POOL_BUFFERS`(config) x B | 2,048 / 2,048 (1,024 with D4) | the read pool is not per face: a face's read waits for readiness holding no buffer, takes one to read, gives it back when the batch is decoded; a stream face keeps one only while a batch is partly read, as pico's flow buffer | `wz-capi-coop/src/arena.rs` (`TransportRows`), `wz-runtime-coop` link read | H3 |
-| link transmit slots | 4,096 / 2,048; `TX_POOL_SLOTS` x B | one wbuf per transport, under its tx lock | `TX_POOL_SLOTS`(config) x B | 2,048 / 2,048 (1,024 with D4) | one slot per session written under the send hold of section 8; a second only where the config asks for two concurrent writers | same | H3 |
+| link transmit slots | 4,096 / 2,048; `TX_POOL_SLOTS` x B (a ring of `LINK_TX_SLOTS` x B per link since LK2-U) | one wbuf per transport, under its tx lock | links x `LINK_TX_SLOTS` x B | 2,048 / 2,048 (1,024 with D4) | one slot per session written under the send hold of section 8; a second only where the config asks for two concurrent writers | same | H3 |
 | link places, flags | 11 / 1 + 4 | none | faces + accept | 2 / 1 | unchanged | arena.rs | H1 |
 | endpoint texts | 80 | the config's strings | stated endpoints x text | 80 / 80 | unchanged | arena.rs | none |
 | udp port rows | 0 (tcp alone) | | | 0 | unchanged | | none |
@@ -415,7 +415,7 @@ the lever of 13.2 that moves it. "e" marks an estimate (cell M4 reads it after t
 | row | section 5/6 target | reinforced | lever |
 |---|---:|---:|---|
 | link receive buffer (`RX_POOL_BUFFERS` x B) | 1,024 | 1,024 | none: a dialer's one face reads into it all the time |
-| link transmit slot (`TX_POOL_SLOTS` x B) | 1,024 | 320 e | R1 |
+| link transmit ring (`LINK_TX_SLOTS` x B per link) | 1,024 | 320 e | R1 |
 | face table, held face, link cell, link gate, link places | 384 + 32 + 96 + 32 + 5 = 549 | 400 e | R3 |
 | endpoint texts | 80 | 0 | R8 |
 | handed legs, held replies | 32 + 64 | 96 | none |

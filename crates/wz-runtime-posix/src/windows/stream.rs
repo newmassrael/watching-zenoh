@@ -280,45 +280,19 @@ impl StreamDial for WindowsTcpDial {
     }
 
     wz_runtime_coop::with_heap_link_seams! {
-        #[cfg(feature = "alloc")]
-        fn listen(
-            &self,
-            at: SocketAddr,
-        ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = WindowsTcpSocket>>, LinkOpenError>
-        {
-            listening(WindowsTcpListener::bind_sized(at, self.layer()))
+        type Listener = WindowsTcpListener;
+
+        fn listen(&self, at: SocketAddr) -> Result<WindowsTcpListener, LinkOpenError> {
+            WindowsTcpListener::bind_sized(at, self.layer()).map_err(open_refused)
         }
 
         // The port's socket is sized as the endpoint states, and a connection it accepts takes the
         // listening socket's context.
-        #[cfg(all(feature = "alloc", feature = "stream-socket-buffers"))]
-        fn listen_for(
-            &self,
-            at: SocketAddr,
-            endpoint: &str,
-        ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = WindowsTcpSocket>>, LinkOpenError>
-        {
-            listening(WindowsTcpListener::bind_sized(
-                at,
-                endpoint_buffers(endpoint)?.over(self.layer),
-            ))
+        #[cfg(feature = "stream-socket-buffers")]
+        fn listen_for(&self, at: SocketAddr, endpoint: &str) -> Result<WindowsTcpListener, LinkOpenError> {
+            WindowsTcpListener::bind_sized(at, endpoint_buffers(endpoint)?.over(self.layer))
+                .map_err(open_refused)
         }
-    }
-}
-
-wz_runtime_coop::with_heap_link_seams! {
-    /// A listener bound, as the stack's boxed port; a port taken or not the host's to bind is the
-    /// same answer a retry meets.
-    #[cfg(feature = "alloc")]
-    fn listening(
-        bound: Result<WindowsTcpListener, WindowsNetError>,
-    ) -> Result<alloc::boxed::Box<dyn StreamListen<Stream = WindowsTcpSocket>>, LinkOpenError> {
-        bound
-            .map(|listener| {
-                alloc::boxed::Box::new(listener)
-                    as alloc::boxed::Box<dyn StreamListen<Stream = WindowsTcpSocket>>
-            })
-            .map_err(open_refused)
     }
 }
 

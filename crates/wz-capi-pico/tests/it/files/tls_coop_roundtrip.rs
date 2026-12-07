@@ -15,7 +15,8 @@
 //!
 //! What is held: a dial that trusts the listener's certificate opens a session that carries a put
 //! each way, by either form of the keys; a dial that trusts another certificate does not open; a
-//! path that names an empty file or none refuses the open; a dial checks the listener's name
+//! path that names an empty file or none refuses the open, and so do roots that hold no
+//! certificate; a dial checks the listener's name
 //! unless the key turns the check off, as zenoh-pico's does; and a `tls/` locator's own keys make
 //! its dial and its listen, laid over the session's, as zenoh-pico lays them: its roots alone
 //! open a dial, its name-check key stands over the session's, and its mutual TLS keys present the
@@ -386,6 +387,38 @@ fn a_path_that_names_an_empty_file_or_none_refuses_the_open() {
         let root = scratch.file("root.pem", &cert);
         let (mut client, rc) = dial_by(port, Z_CONFIG_TLS_ROOT_CA_CERTIFICATE_KEY, &root);
         assert_eq!(rc, Z_OK, "the dial with a readable roots file opens");
+
+        close_session(&mut client);
+        close_session(&mut listener);
+    }
+}
+
+/// A dial whose roots hold no certificate does not open, as zenoh-pico's does not: it reads its
+/// roots with Mbed TLS, which makes nothing of them and fails the link
+/// (`vendor/zenoh-pico/src/link/transport/upper/tls_stream.c` @
+/// `int ret = mbedtls_x509_crt_parse_file(&ctx->_ca_cert, ca_cert_str);`). The session refuses such
+/// roots (`tls-empty-roots-refused`, on in zenoh-pico's own reading and in the release library's
+/// build), and an Mbed TLS dial, which trusts only the roots a config names, refuses them whatever
+/// the policy. The roots are the inline key's, which decodes to a bundle with no certificate in
+/// it; an empty file is refused before, as unreadable material (the test above). The CONTROL: the
+/// same dial trusting the listener's certificate opens, so the refusal is the roots'. Turned red
+/// by a dial that takes such roots for no roots named and verifies nothing.
+#[test]
+fn a_dial_whose_roots_hold_no_certificate_does_not_open() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let (cert, key) = localhost_cert_key_pem();
+        let port = free_port();
+        let mut listener = listen(port, &cert, &key);
+
+        let (_session, rc) = dial(port, "\n");
+        assert_ne!(
+            rc, Z_OK,
+            "roots that hold no certificate are refused, not taken for none named"
+        );
+
+        let (mut client, rc) = dial(port, &cert);
+        assert_eq!(rc, Z_OK, "CONTROL: the dial that trusts the listener opens");
 
         close_session(&mut client);
         close_session(&mut listener);

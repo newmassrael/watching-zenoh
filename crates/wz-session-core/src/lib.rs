@@ -1440,9 +1440,9 @@ pub mod tx_buf;
 #[cfg(feature = "storage-profile")]
 pub mod tx_lease;
 
-// The transmit ring of one transport (docs/design/link-tx-ring.md): records a session reserves,
-// writes in place and commits, and its link writes to the wire. No allocation; gated with `link`,
-// whose stream length it frames its records with.
+// The transmit ring of one link (docs/design/link-tx-ring.md): records a session reserves, writes
+// in place and commits, and its link writes to the wire. No allocation; gated with `link`, whose
+// count of the lends a session holds at once bounds its records.
 #[cfg(feature = "storage-profile")]
 pub mod tx_ring;
 
