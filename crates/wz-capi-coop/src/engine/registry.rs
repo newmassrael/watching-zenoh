@@ -91,6 +91,7 @@ use wz_session_core::session_state::{MatchingRead, SessionState};
 use wz_session_core::session_tables::{Answering, PendingGetHandle};
 
 use wz_session_core::declare::matching::MatchingSink;
+use wz_session_core::declare::remote::KeyRule;
 use wz_session_core::link_life::{LinkRole, LinkTimes};
 use wz_session_core::policy::AggregateFilterMatch;
 use wz_session_core::policy_binding::{Bound, PolicyValue};
@@ -1357,7 +1358,7 @@ impl PeerDeclarations for Peers<'_> {
         if let Some(routed) = self.routed {
             return routed.declares(plane, key);
         }
-        faces_declare(self.faces, plane, key)
+        faces_declare(self.faces, plane, key, KeyRule::Meets)
     }
 
     fn declares_at(&self, plane: Plane, key: &str, node: &[u8]) -> bool {
@@ -1376,7 +1377,8 @@ impl PeerDeclarations for Peers<'_> {
         if let Some(nodes) = self.nodes {
             let mut declared = false;
             self.faces.each(&mut |id, face| {
-                declared = declared || (nodes.names(id, node) && face_declares(face, plane, key));
+                declared = declared
+                    || (nodes.names(id, node) && face_declares(face, plane, key, KeyRule::Meets));
             });
             return declared;
         }
@@ -1396,11 +1398,7 @@ impl PeerDeclarations for Peers<'_> {
         }
         #[cfg(test)]
         self.looks.set(self.looks.get() + 1);
-        let mut declared = false;
-        self.faces.each(&mut |_, face| {
-            declared = declared || face_declares_on(face, plane, key);
-        });
-        declared
+        faces_declare(self.faces, plane, key, KeyRule::Equals)
     }
 
     #[cfg(feature = "key-matching-listener")]
@@ -1451,43 +1449,27 @@ fn face_includes(face: &FaceRow, keyexpr: &str, complete_required: bool) -> bool
 }
 
 /// Whether any face `faces` holds has a peer that declared what `plane` counts on `keyexpr`: a
-/// subscriber, or a queryable (a complete one where the plane requires it). Asked from the borrowed
-/// key: a poll builds no criterion.
-fn faces_declare(faces: &dyn FaceSets, plane: Plane, keyexpr: &str) -> bool {
+/// subscriber, or a queryable (a complete one where the plane requires it), its key read as `rule`
+/// says. Asked from the borrowed key: a poll builds no criterion.
+fn faces_declare(faces: &dyn FaceSets, plane: Plane, keyexpr: &str, rule: KeyRule) -> bool {
     let mut declared = false;
     faces.each(&mut |_, face| {
-        declared = declared || face_declares(face, plane, keyexpr);
+        declared = declared || face_declares(face, plane, keyexpr, rule);
     });
     declared
 }
 
 /// Whether the peer of the face whose row is `face` declared what `plane` counts on `keyexpr`,
-/// as [`faces_declare`] asks each face.
-fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str) -> bool {
+/// its key read as `rule` says, as [`faces_declare`] asks each face.
+fn face_declares(face: &FaceRow, plane: Plane, keyexpr: &str, rule: KeyRule) -> bool {
     match plane {
-        Plane::Subscribers => face.peer.remote_subscribers().has_matching(keyexpr),
+        Plane::Subscribers => face.peer.remote_subscribers().has_by(keyexpr, rule),
         #[cfg(any(feature = "query", feature = "queryable"))]
-        Plane::Queryables { complete_required } => face
-            .peer
-            .remote_queryables()
-            .answers_query(keyexpr, complete_required),
-        // A build without a querier or a queryable holds no queryable a peer declared.
-        #[cfg(not(any(feature = "query", feature = "queryable")))]
-        Plane::Queryables { .. } => false,
-    }
-}
-
-/// Whether the peer of the face whose row is `face` declared what `plane` counts on `keyexpr`
-/// itself, a complete queryable where the plane asks for one: what a write filter that asked for an
-/// aggregated answer counts under `aggregate-filter-match`'s `equals` ([`Peers::aggregating`]).
-fn face_declares_on(face: &FaceRow, plane: Plane, keyexpr: &str) -> bool {
-    match plane {
-        Plane::Subscribers => face.peer.remote_subscribers().has_on(keyexpr),
-        #[cfg(any(feature = "query", feature = "queryable"))]
-        Plane::Queryables { complete_required } => face
-            .peer
-            .remote_queryables()
-            .answers_query_on(keyexpr, complete_required),
+        Plane::Queryables { complete_required } => {
+            face.peer
+                .remote_queryables()
+                .answers_query_by(keyexpr, complete_required, rule)
+        }
         // A build without a querier or a queryable holds no queryable a peer declared.
         #[cfg(not(any(feature = "query", feature = "queryable")))]
         Plane::Queryables { .. } => false,

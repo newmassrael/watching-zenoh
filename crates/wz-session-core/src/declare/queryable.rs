@@ -330,13 +330,23 @@ impl<'v, P: Storage> crate::table_view::TableView<'v, RemoteQueryables<P>> {
         table.answers_query(keys, query_keyexpr, complete_required)
     }
 
-    /// Whether a queryable the peer declared lies on `query_keyexpr` itself, a complete one where
-    /// `complete_required`: what opens a querier's write filter that asked for an aggregated
+    /// Whether a queryable the peer declared answers a querier on `query_keyexpr` that admits
+    /// peers, a complete one where `complete_required`, its key read as `rule` says:
+    /// [`KeyRule::Meets`] as [`Self::answers_query`] reads it, and [`KeyRule::Equals`] on
+    /// `query_keyexpr` itself, what opens a querier's write filter that asked for an aggregated
     /// answer, read as zenoh-pico reads one.
+    ///
+    /// [`KeyRule::Meets`]: crate::declare::remote::KeyRule::Meets
+    /// [`KeyRule::Equals`]: crate::declare::remote::KeyRule::Equals
     #[cfg(feature = "storage-profile")]
-    pub fn answers_query_on(self, query_keyexpr: &str, complete_required: bool) -> bool {
+    pub fn answers_query_by(
+        self,
+        query_keyexpr: &str,
+        complete_required: bool,
+        rule: crate::declare::remote::KeyRule,
+    ) -> bool {
         let (table, keys) = self.parts();
-        table.answers_query_on(keys, query_keyexpr, complete_required)
+        table.answers_query_by(keys, query_keyexpr, complete_required, rule)
     }
 
     /// The criterion-aware consult behind `Querier::get_matching_status`: does any
@@ -480,8 +490,14 @@ impl<P: Storage> RemoteQueryables<P> {
     /// responders asks through `Self::has_matching_for`.
     #[cfg(feature = "storage-profile")]
     pub(crate) fn has_matching(&self, keys: &P::Keys, query_keyexpr: &str) -> bool {
-        self.0
-            .reaches(keys, KIND, query_keyexpr, Locality::Any, false, false)
+        self.0.reaches(
+            keys,
+            KIND,
+            query_keyexpr,
+            Locality::Any,
+            false,
+            crate::declare::remote::KeyRule::Meets,
+        )
     }
 
     /// Whether a queryable the peer declared answers a querier on `query_keyexpr` that admits
@@ -499,21 +515,27 @@ impl<P: Storage> RemoteQueryables<P> {
             query_keyexpr,
             Locality::Remote,
             complete_required,
-            false,
+            crate::declare::remote::KeyRule::Meets,
         )
     }
 
-    /// Whether a queryable the peer declared lies on `query_keyexpr` itself, a complete one where
-    /// `complete_required`.
+    /// [`Self::answers_query`], the key read as `rule` says.
     #[cfg(feature = "storage-profile")]
-    pub(crate) fn answers_query_on(
+    pub(crate) fn answers_query_by(
         &self,
         keys: &P::Keys,
         query_keyexpr: &str,
         complete_required: bool,
+        rule: crate::declare::remote::KeyRule,
     ) -> bool {
-        self.0
-            .declares_on(keys, KIND, query_keyexpr, complete_required)
+        self.0.reaches(
+            keys,
+            KIND,
+            query_keyexpr,
+            Locality::Remote,
+            complete_required,
+            rule,
+        )
     }
 
     /// The criterion-aware consult behind `Querier::get_matching_status`: does any
@@ -526,7 +548,7 @@ impl<P: Storage> RemoteQueryables<P> {
             &criterion.keyexpr,
             criterion.locality,
             criterion.complete_required,
-            criterion.remote_includes,
+            crate::declare::remote::KeyRule::including(criterion.remote_includes),
         )
     }
 
@@ -547,7 +569,7 @@ impl<P: Storage> RemoteQueryables<P> {
             keyexpr,
             locality,
             complete_required,
-            remote_includes,
+            crate::declare::remote::KeyRule::including(remote_includes),
         )
     }
 
@@ -1825,13 +1847,14 @@ mod tests {
     }
 
     /// A queryable lies on a key only where its key is that key, and a complete one is asked for
-    /// only where it is complete (`answers_query_on`): a wider complete queryable answers a query
-    /// on the key and lies on another. The CONTROL is `answers_query` over the same registry,
-    /// which the wider key answers. Turned red by an `answers_query_on` that reads the keys as
-    /// `answers_query` does, or that waives completeness (`on_key_of`).
+    /// only where it is complete (`answers_query_by` under `KeyRule::Equals`): a wider complete
+    /// queryable answers a query on the key and lies on another. The CONTROL is `answers_query`
+    /// over the same registry, which the wider key answers. Turned red by an `Equals` arm of
+    /// `reach_of` that reads the keys as `answers_query` does, or that waives completeness.
     #[cfg(all(feature = "keyexpr-wildcard-double", feature = "keyexpr-includes"))]
     #[test]
     fn a_queryable_lies_on_a_key_only_where_its_key_is_that_key() {
+        use crate::declare::remote::KeyRule;
         let mut reg = RemoteQueryableRegistry::new();
         reg.dispatch_declare(
             &decl_queryable_complete(1, "home/**", true),
@@ -1846,16 +1869,21 @@ mod tests {
             "CONTROL: the wider key answers it"
         );
         assert!(
-            !reg.peer().answers_query_on("home/temp", false),
+            !reg.peer()
+                .answers_query_by("home/temp", false, KeyRule::Equals),
             "and lies on another"
         );
         assert!(
-            reg.peer().answers_query_on("home/**", true),
+            reg.peer()
+                .answers_query_by("home/**", true, KeyRule::Equals),
             "a complete one on its own key"
         );
-        assert!(reg.peer().answers_query_on("home/door", false));
+        assert!(reg
+            .peer()
+            .answers_query_by("home/door", false, KeyRule::Equals));
         assert!(
-            !reg.peer().answers_query_on("home/door", true),
+            !reg.peer()
+                .answers_query_by("home/door", true, KeyRule::Equals),
             "an incomplete one is not asked for where a complete one is"
         );
     }
