@@ -1093,6 +1093,19 @@ impl StreamFraming {
         }
     }
 
+    /// The bytes a batch of `batch` bytes takes behind the headroom where it is sealed
+    /// ([`Self::seal`]): the batch itself, which a head in front of it leaves where it lies, and
+    /// for a serial line the frame its stuffing writes over the batch, which grows with it.
+    fn sealed_room(&self, batch: usize) -> usize {
+        match self {
+            Self::LengthPrefix => batch,
+            #[cfg(feature = "ws")]
+            Self::Ws(_) => batch,
+            #[cfg(feature = "serial")]
+            Self::Serial(_) => crate::serial_link::SerialFraming::frame_room(batch),
+        }
+    }
+
     /// The room a send asks the session to leave in front of a batch.
     fn headroom(&self) -> usize {
         match self {
@@ -2268,6 +2281,17 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         self.framing.rest(part)
     }
 
+    /// [`StreamFraming::sealed_room`], at the lean transport's, which seals a batch where it
+    /// lies, once the link frames as it does.
+    #[inline(always)]
+    fn sealed_room(&self, batch: usize) -> usize {
+        #[cfg(feature = "transport-lowlatency")]
+        if self.is_lean() {
+            return batch;
+        }
+        self.framing.sealed_room(batch)
+    }
+
     /// [`StreamFraming::seal`], at the lean transport's length once the link frames as it does.
     #[inline(always)]
     fn seal(&self, slot: &mut [u8], start: usize, end: usize) -> Option<(usize, usize)> {
@@ -2487,11 +2511,13 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     // record, written from the ring, and no buffer is allocated for either. A link whose ring has
     // no room writes what it has published first, as far as the stream takes it without waiting,
     // and lends the room that frees; one the stream frees none for is refused, before the session
-    // numbers or writes anything of the frame.
+    // numbers or writes anything of the frame. The room reserved is what the batch is sealed in,
+    // so a framing whose unit grows over the batch (a serial line's) has it to grow into.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn tx_lend(&self, want: usize, _priority: Priority) -> Option<TxLent> {
         let tx = self.tx.hold();
         let headroom = self.headroom();
+        let want = self.sealed_room(want);
         if let Some(lent) = tx.region().lend(want, headroom) {
             return Some(lent);
         }
