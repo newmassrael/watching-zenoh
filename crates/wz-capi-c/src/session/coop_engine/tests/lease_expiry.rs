@@ -2,15 +2,18 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What a session puts on the wire when its peer's lease expires. zenoh's receive task ends the
-//! link with nothing sent: the lease's tracker fails the task
-//! (`io/zenoh-transport/src/unicast/universal/link.rs` @ `bail!("{link}: expired after {}
-//! milliseconds", lease_tracker.timeout().as_millis());`), the task's error deletes the link
-//! (same file @ `.del_link(Link::new_unicast(&rx.link, priorities, reliability))`), and the link
-//! is closed with no reason (same file @ `self.link.close(None).await`), for which no Close is
-//! sent (`io/zenoh-transport/src/unicast/link.rs` @ `if let Some(reason) = reason {`). zenoh-c's
-//! session is zenoh's, so this library's build that does not name `lease-expiry-close` does the
-//! same; one that names it tells the peer with a Close carrying the expiry first, as zenoh-pico's
-//! lease task does.
+//! link with nothing sent. The lease's tracker fails the task:
+//! `io/zenoh-transport/src/unicast/universal/link.rs` @
+//! `lease_tracker.timeout().as_millis());`. The task's error deletes the link:
+//! `io/zenoh-transport/src/unicast/universal/link.rs` @
+//! `.del_link(Link::new_unicast(&rx.link, priorities, reliability))`. The link is closed with no
+//! reason: `io/zenoh-transport/src/unicast/universal/link.rs` @ `self.link.close(None).await`.
+//! No Close is sent without one: `io/zenoh-transport/src/unicast/link.rs` @
+//! `if let Some(reason) = reason {`. zenoh-c's session is zenoh's, so this library's build that
+//! does not name `lease-expiry-close` does the same. One that names it first tells the peer with a
+//! Close carrying the expiry, as zenoh-pico's lease task does:
+//! `vendor/zenoh-pico/src/transport/unicast/lease.c` @
+//! `_z_unicast_transport_close(ztu, _Z_CLOSE_EXPIRED);`.
 //!
 //! The session under test listens; a client of this engine dials it through a relay that passes
 //! both ways until it is frozen, from when it drops what the client sends and keeps passing what
