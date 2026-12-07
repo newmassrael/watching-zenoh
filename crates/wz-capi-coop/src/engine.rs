@@ -6163,34 +6163,35 @@ impl<Abi: EngineCallbacks> RowOrder<'_, Abi> {
         }
     }
 
-    /// The key of an entity's order as the wire names it, `None` for a write filter's, which the
-    /// program may lend.
-    fn entity_wire(&mut self) -> Option<&mut WireKey> {
+    /// The key of the order as the wire names it, where the order made it: `None` for a write
+    /// filter's key the program lent, which names itself.
+    fn made_wire(&mut self) -> Option<&mut WireKey> {
         match self {
             Self::Subscriber { wire, .. } => Some(wire),
             #[cfg(feature = "queryable")]
             Self::Queryable { wire, .. } => Some(wire),
             #[cfg(feature = "liveliness")]
             Self::Token { wire } | Self::LivelinessSubscriber { wire, .. } => Some(wire),
+            Self::WriteFilter {
+                wire: LinkKey::Made(wire),
+                ..
+            } => Some(wire),
             Self::WriteFilter { .. } => None,
         }
     }
 
     /// Name the key by `own`, the declaration of the entity's own key the key step made or
     /// found: on the key the order is announced on where `announced`, else on that declaration,
-    /// stating it as the entity's own either way. A write filter is announced on its declaration.
+    /// stating it as the entity's own either way, where the key lies. A write filter is announced
+    /// on its declaration.
     fn named_by(&mut self, own: &wz_capi_port::OwnDeclaration<'_>, announced: bool) {
-        // One naming whatever the kind: each kind's own would carry the naming inlined.
-        let on = match self.entity_wire() {
-            Some(wire) if announced => core::mem::take(wire),
-            _ => own.wire(),
+        let Some(wire) = self.made_wire() else {
+            return;
         };
-        let named = own.owning_in(on);
-        if let Self::WriteFilter { wire, .. } = self {
-            *wire = LinkKey::Made(named);
-        } else if let Some(wire) = self.entity_wire() {
-            *wire = named;
+        if !announced {
+            *wire = own.wire();
         }
+        own.own_in(wire);
     }
 }
 

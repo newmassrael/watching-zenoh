@@ -424,12 +424,15 @@ impl OwnDeclaration<'_> {
     /// `wire`, stating this declaration as the entity's own at its row: handing the entity's row
     /// the hold the key step took, or naming the caller's, of which the row takes a hold of its
     /// own.
-    pub fn owning_in(&self, wire: WireKey) -> WireKey {
-        if self.handed {
-            wire.handing_own_at(self.declaration)
-        } else {
-            wire.with_own(self.declaration)
-        }
+    pub fn owning_in(&self, mut wire: WireKey) -> WireKey {
+        self.own_in(&mut wire);
+        wire
+    }
+
+    /// State this declaration as the entity's own in `wire`, where it lies, as
+    /// [`Self::owning_in`] does.
+    pub fn own_in(&self, wire: &mut WireKey) {
+        wire.own_in_place(self.declaration, self.handed);
     }
 
     /// zenoh-pico's `_z_declared_keyexpr_alias_to_wire` of the entity's own key: the
