@@ -383,7 +383,8 @@ session another group's datagrams, the preset does not.
   each group face holds is what the per-entity lane reads once it lifts that.
 
 **Build.** A pico capability `session-groups` (implies `unstable-api`, `multicast-transport` and
-`multicast-beside-unicast`), on in the release profiles, off at the zenoh-pico preset; a session
+`multicast-beside-unicast`), off in every profile, so a package that does not name it does not
+grow by it, and off at the zenoh-pico preset; a session
 whose config states no row joins what it joined before. Without it `zext_config_group` and
 `zext_group_options_default` are not exported, a document that states `zext/groups` is refused
 with `Z_ERR_CONFIG_INVALID_VALUE`, as a member the build does not read is, and so is a
