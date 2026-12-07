@@ -2816,11 +2816,12 @@ def header_policy_value(pol: dict, features: list[str]) -> str:
     capability on and nothing in the build selects the policies after it
     (`POLICY_SELECTION_CAPS`), as zenoh-pico built with that switch behaves and as the Kconfig
     resolves the same choices (`policy_kconfig`); every other policy is zenoh-pico's own
-    (`original_policy_default`)."""
+    (`original_policy_default`), except a carried one whose capability the header leaves off,
+    which a build without its code runs at its default (`own_build_policy_value`)."""
     cap = pol.get("capability")
     if cap is not None and cap in features and not set(POLICY_SELECTION_CAPS) & set(features):
         return "on"
-    return original_policy_default(pol, "zenoh-pico")
+    return own_build_policy_value(pol, "zenoh-pico", set(features))
 
 
 def policy_defaults_only(env: dict[str, str], no_os: bool, selects: bool = True) -> bool:
@@ -6517,6 +6518,11 @@ def emit_defconfig(decl: dict, original: str) -> str:
         out.append(f"CONFIG_{option['kconfig']}=y")
     values = original_values(decl, original)
     for cid in decl["order"]:
+        # A capability a provider brings is the Kconfig's `select` of its providers, so the
+        # defconfig names the providers alone: a line of its own would pin it where a preset
+        # merged after turns every provider off, and the strict merge refuses that line.
+        if decl["caps"][cid].get("provided_by"):
+            continue
         if cid in values and values[cid] != kconfig_default_on(decl["caps"][cid]):
             out.append(f"CONFIG_{decl['caps'][cid]['kconfig']}={'y' if values[cid] else 'n'}")
     holds_presets = original == LIMIT_PRESET_ORIGINAL
@@ -7285,8 +7291,10 @@ def conformance_statement(decl: dict, abi: str, features: list[str], limits: dic
                          if abi in decl["caps"][cid]["abis"]],
         "limits": [{"id": lim["id"], "value": limits[lim["id"]], "default": lim["default"]}
                    for lim in decl["limits"]],
+        # What the original's own build with this build's capabilities runs: its own value, or
+        # the default of a policy whose capability the build lacks (`own_build_policy_value`).
         "policies": [{"id": pol["id"], "value": policies[pol["id"]],
-                      "upstream": original_policy_default(pol, ORIGINAL_OF_ABI[abi])}
+                      "upstream": own_build_policy_value(pol, ORIGINAL_OF_ABI[abi], have)}
                      for pol in decl["policies"]],
     }
     # The ABI's protocol facts: fixed by the ABI and the catalogue version, which the digest
@@ -8853,6 +8861,12 @@ def cmd_selftest() -> int:
            and header_policy_value(carried_bool, []) == "off"
            and header_policy_value({"kind": "choice", "choices": ["x", "y"], "default": "x",
                                     "original_default": {"zenoh-pico": "y"}}, ["a"]) == "y")
+    owned_bool = {**carried_bool, "original_default": {"zenoh-pico": "on"}}
+    expect("a header's carried policy with zenoh-pico's own value on runs it where the build has "
+           "the capability, and its default where the header leaves the capability off",
+           header_policy_value(owned_bool, ["a", *POLICY_SELECTION_CAPS]) == "on"
+           and header_policy_value(owned_bool, [*POLICY_SELECTION_CAPS]) == "off"
+           and header_policy_value(owned_bool, []) == "off")
     expect("a Kconfig result is not read as a pico header",
            pico_header_statement(decl, "CONFIG_WZ_CAP_QUERY=y\n", identity_macros, ".config")[0]
            is None)
