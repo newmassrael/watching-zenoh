@@ -1943,7 +1943,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         // A link whose end awaits the answer to its opening request reads it first, where its
         // frames will lie; nothing is handed over until it upgraded the connection.
         #[cfg(feature = "ws")]
-        if self.framing.opening() && !self.open(bytes, &mut held) {
+        if self.framing.opening() && !self.open(bytes, &mut held, pooled) {
             self.rx.held.set(held);
             return false;
         }
@@ -2082,10 +2082,12 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     /// connection, what followed its head moved to the front and counted in `held`, and what the
     /// link owes written behind it. An answer that refuses the upgrade or does not fit the buffer,
     /// and a stream that ended or failed, end the link. Nothing was spent before the answer, so it
-    /// lies at the front, and a read posted into the room behind it is handed the same room again.
+    /// lies at the front, and a read posted into the room behind it is handed the same room again;
+    /// a buffer of a pool (`pooled`) is read in the call, as the rest of a batch is
+    /// (`Self::read_room`).
     #[cfg(feature = "ws")]
     #[inline(never)]
-    fn open(&self, bytes: &mut [u8], held: &mut usize) -> bool {
+    fn open(&self, bytes: &mut [u8], held: &mut usize, pooled: bool) -> bool {
         loop {
             match self.framing.open(bytes.get(..*held).unwrap_or_default()) {
                 Some(Ok(head_len)) => {
@@ -2111,7 +2113,7 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
                 self.end(LostCause::PeerClosed);
                 return false;
             }
-            match self.read_room(room) {
+            match self.read_room(room, pooled) {
                 Ok(Some(0)) => {
                     self.end(LostCause::PeerClosed);
                     return false;
