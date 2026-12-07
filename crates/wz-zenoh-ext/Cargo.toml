@@ -9,7 +9,8 @@
 # zenoh-ext -- the ecosystem crate of the pinned zenoh, over the zenoh crate of this family: its
 # advanced entities hosted on the session's own engine by `wz-ext-pubsub`, the hosts the C ABIs
 # run, so no rule of them is written a second time
-# (docs/design/zenoh-ext-on-the-session-engine.md). Named and versioned as the pinned zenoh-ext,
+# (docs/design/zenoh-ext-on-the-session-engine.md); the entities upstream deprecates for them are
+# upstream's files over the zenoh crate's session API. Named and versioned as the pinned zenoh-ext,
 # as every crate of the family is (`../wz-zenoh-result/Cargo.toml` says why the name is the
 # mechanism). What it does not carry yet is listed in that note, section 5.
 
@@ -45,6 +46,8 @@ unstable = [
     "dep:wz-ext-pubsub",
     "dep:wz-session-core",
     "dep:tracing",
+    "dep:futures",
+    "dep:tokio",
     "wz-ext-pubsub/publisher-host",
     "wz-ext-pubsub/engine-host",
     "wz-ext-pubsub/contract-zenoh",
@@ -62,6 +65,11 @@ wz-ext-pubsub = { path = "../wz-ext-pubsub", optional = true }
 wz-session-core = { path = "../wz-session-core", optional = true, default-features = false, features = ["alloc"] }
 # What a sample a hosted subscriber could not read is reported by, as the plain subscriber's.
 tracing = { version = "0.1.41", optional = true }
+# The stream and the sink of `SubscriberForward`, whose `Output` names futures' types as upstream's.
+futures = { version = "0.3.31", optional = true }
+# The publication cache's task waits on its two channels and its cancellation at once, as
+# upstream's (`zenoh-ext/src/publication_cache.rs:289`); the task itself is `zenoh-task`'s.
+tokio = { version = "1.47.1", default-features = false, features = ["macros"], optional = true }
 
 [dev-dependencies]
 # A port the tests' sessions listen on, which no other socket was handed.

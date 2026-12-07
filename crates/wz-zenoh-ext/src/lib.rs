@@ -14,9 +14,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 // Modified by newmassrael in 2026 for watching-zenoh. Derived from zenoh-ext 1.10.2, file
 // src/lib.rs (https://github.com/eclipse-zenoh/zenoh, tag 1.10.2). This is a partial derivative and
-// a modified one. What is here is the crate's documentation, the serialization and the advanced
-// publisher's and subscriber's items; upstream's group and the entities upstream deprecates are not
-// carried yet (docs/design/zenoh-ext-on-the-session-engine.md, section 5).
+// a modified one. What is here is the crate's documentation, the serialization, the advanced
+// publisher's and subscriber's items and the entities upstream deprecates for them; upstream's
+// group is not carried yet (docs/design/zenoh-ext-on-the-session-engine.md, section 5).
 
 //! [Zenoh](https://zenoh.io) /zeno/ is a stack that unifies data in motion, data at
 //! rest, and computations. It elegantly blends traditional pub/sub with geo-distributed
@@ -49,8 +49,14 @@ mod advanced_publisher;
 #[cfg(feature = "unstable")]
 mod advanced_subscriber;
 #[cfg(feature = "unstable")]
+mod publication_cache;
+#[cfg(feature = "unstable")]
 mod publisher_ext;
+#[cfg(feature = "unstable")]
+mod querying_subscriber;
 mod serialization;
+#[cfg(feature = "unstable")]
+mod session_ext;
 #[cfg(feature = "unstable")]
 mod subscriber_ext;
 
@@ -61,6 +67,7 @@ pub use crate::serialization::{
     ZReadIter, ZSerializer,
 };
 #[cfg(feature = "unstable")]
+#[allow(deprecated)]
 pub use crate::{
     advanced_cache::{CacheConfig, RepliesConfig},
     advanced_publisher::{
@@ -71,6 +78,12 @@ pub use crate::{
         AdvancedSubscriber, AdvancedSubscriberBuilder, HistoryConfig, Miss, RecoveryConfig,
         SampleMissHandlerUndeclaration, SampleMissListener, SampleMissListenerBuilder,
     },
+    publication_cache::{PublicationCache, PublicationCacheBuilder},
     publisher_ext::AdvancedPublisherBuilderExt,
-    subscriber_ext::AdvancedSubscriberBuilderExt,
+    querying_subscriber::{
+        ExtractSample, FetchingSubscriber, FetchingSubscriberBuilder, KeySpace, LivelinessSpace,
+        QueryingSubscriberBuilder, UserSpace,
+    },
+    session_ext::SessionExt,
+    subscriber_ext::{AdvancedSubscriberBuilderExt, SubscriberBuilderExt, SubscriberForward},
 };
