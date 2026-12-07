@@ -947,6 +947,10 @@ DEFERRED: dict[str, dict[str, str]] = {
                 # `all(alloc, heap-tables-refused)`, and it appears otherwise only as `cfg!` in
                 # the constant `slot_map::HEAP_TABLES_REFUSED`, which exists in every build.
                 "heap-tables-refused",
+                # `paced-window` gates the window a session's own senders write: its public sites
+                # are the methods `pace_link_window`, `end_paced_window` and `flush_paced` of
+                # `SessionLinkActions`, each behind `all(paced-window, target_has_atomic = "ptr")`.
+                "paced-window",
                 #
                 # `pubsub-delete` and `pubsub-put` were moved here from
                 # `NO_PUBLIC_PATH` (see the note there): the

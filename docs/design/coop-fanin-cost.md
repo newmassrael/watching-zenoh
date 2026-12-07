@@ -579,7 +579,12 @@ are of samples, not times.
   the tokio writer's `a_sender_may_write`; otherwise the keep-alive thread writes it at the limit
   or when it fills. A one-way stream's batches then fill; a conversation's turn still leaves at
   once. Moves the publisher's `send` (half its samples) to a few per thousand puts, and the
-  subscriber's `poll` and `recv` per message with it.
+  subscriber's `poll` and `recv` per message with it. Made so in `TxConduits::paced_may_write`
+  (`wz-session-core`), which reads a count of the transport messages the link received
+  (`SessionLinkActions::stamp_rx_activity`) against the count the last write took, and the limit
+  from the session's queue. The window, its count and every send's question whether it is paced
+  are the feature `paced-window`'s, which only the coop engine's `lease-beside-read` carries, so
+  a pico build holds none of them.
 - **R3, the pass keeps its claims.** `Claims` and the ready run held by the seat across passes
   (`ReaderOwn`), cleared by length, lent by reference to the turn and the give-back, as the ready
   run of the pump already is (`ReadyRun`, `engine/direct.rs`): no 96 KB per pass. Moves the 1p
@@ -590,5 +595,5 @@ are of samples, not times.
   route.
 
 R1 to R4 are each read again on the c-engines family before the next. The pico C ABI is held to its
-size and to no allocation after its open: it paces no window (its keep-alives go from the read), so
-R2 leaves it as it is; R3 and R4 run on its path, and their reports name its pico tests.
+size and to no allocation after its open: it paces no window (its keep-alives go from the read), and
+since R2 its build carries none (`paced-window` off), so R2 only takes code out of it; R3 and R4 run on its path, and their reports name its pico tests.
