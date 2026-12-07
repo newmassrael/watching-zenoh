@@ -3550,17 +3550,16 @@ fn a_link_comes_up_while_every_owners_callback_is_blocked() {
     });
 }
 
-/// A periodic job whose run blocks holds up no connection: where the faces go to the pool's owners
-/// the seat makes no program call, and an owner runs the jobs that come due
-/// (`CoopEngine::give_calls`), as upstream runs a timer's work on a runtime of its own beside its
-/// acceptor. CONTROL: the job is inside its run when the client dials. Turned red by a seat that
-/// runs the due jobs itself (`CoopEngine::make_seat_calls`), whose accept then waits for the run.
+/// A periodic job started on `listener` whose runs block, each until the test lets them go: the
+/// runs inside one now, the flag that lets them go, and the job.
 #[cfg(all(wz_owners, feature = "ticker"))]
-#[test]
-fn a_link_comes_up_while_a_due_job_blocks() {
-    let (listener, endpoint) = listening_to_own(|config| {
-        config.lease_ms = 60_000;
-    });
+fn blocking_job(
+    listener: &Engine,
+) -> (
+    Arc<AtomicUsize>,
+    Arc<std::sync::atomic::AtomicBool>,
+    wz_capi_port::TickerId,
+) {
     let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let inside = Arc::new(AtomicUsize::new(0));
     let (release, calls) = (released.clone(), inside.clone());
@@ -3579,12 +3578,20 @@ fn a_link_comes_up_while_a_due_job_blocks() {
             }),
         )
         .expect("the listener runs periodic jobs");
+    (inside, released, id)
+}
+
+/// Dial `endpoint` while a run of `listener`'s blocking job (`blocking_job`) is inside its
+/// call, and wait for the link to come up on both sides before the run returns.
+#[cfg(all(wz_owners, feature = "ticker"))]
+fn a_link_comes_up_while_its_job_blocks(listener: &Engine, endpoint: &str) {
+    let (inside, released, id) = blocking_job(listener);
     // Let go of by the guard before the session closes, so no close waits on the blocked run.
     let _let_go = Ending(&released);
     until("CONTROL: the job inside its run", || {
         inside.load(Ordering::SeqCst) == 1
     });
-    let peer = client(&endpoint, 0xc1);
+    let peer = client(endpoint, 0xc1);
     until("the client's link up on both sides", || {
         listener.faces_up() == 1 && peer.faces_up() == 1
     });
@@ -3598,6 +3605,47 @@ fn a_link_comes_up_while_a_due_job_blocks() {
         inside.load(Ordering::SeqCst) == 0
     });
     listener.stop_ticker(id);
+}
+
+/// A periodic job whose run blocks holds up no connection: where the faces go to the pool's owners
+/// the seat makes no program call, and an owner runs the jobs that come due
+/// (`CoopEngine::give_calls`), as upstream runs a timer's work on a runtime of its own beside its
+/// acceptor. CONTROL: the job is inside its run when the client dials. Turned red by a seat that
+/// runs the due jobs itself (`CoopEngine::make_seat_calls`), whose accept then waits for the run.
+#[cfg(all(wz_owners, feature = "ticker"))]
+#[test]
+fn a_link_comes_up_while_a_due_job_blocks() {
+    let (listener, endpoint) = listening_to_own(|config| {
+        config.lease_ms = 60_000;
+    });
+    a_link_comes_up_while_its_job_blocks(&listener, &endpoint);
+}
+
+/// Where the read team's reads lead and follow each other (a stack that makes no readiness set;
+/// here the test has the listener's make none), a periodic job whose run blocks holds up no
+/// connection: the read that led the pass runs it once it stood up (`CoopEngine::lead_read`),
+/// and the team's other thread leads the next pass and takes the connection. CONTROL: the job is
+/// inside its run when the client dials, and the team owned no face. Turned red by a read that
+/// runs the due jobs in the seat (`CoopEngine::session_turn`), where the other thread waits for
+/// the seat.
+#[cfg(all(wz_owners, feature = "ticker"))]
+#[test]
+fn a_link_comes_up_while_the_leader_runs_a_due_job() {
+    let engine = open_with_policy(
+        listener_config(|config| {
+            config.lease_ms = 60_000;
+        }),
+        reading_concurrently(),
+    );
+    engine.takes.no_owner_sets.store(true, Ordering::SeqCst);
+    let endpoint = engine.listening().pop().expect("one port is bound");
+    let listener = Stepped::new(engine);
+    a_link_comes_up_while_its_job_blocks(&listener, &endpoint);
+    assert_eq!(
+        listener.takes.faces_owned.load(Ordering::SeqCst),
+        0,
+        "CONTROL: the team owned no face"
+    );
 }
 
 /// Where the faces go to the pool's owners the seat makes no program call: the periodic jobs that

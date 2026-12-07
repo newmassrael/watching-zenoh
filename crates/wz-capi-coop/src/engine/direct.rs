@@ -6096,7 +6096,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// read steps now, the faces the pass owes a turn claimed, the groups turned and the session's
     /// own entry served. It stands up, so the next read leads the next pass while this one turns
     /// the faces it claimed (`Self::step_lent`) and hands out what they read, then gives their rows
-    /// back (`Self::give_back`). The read task's reads are `task`'s: one leads another pass where
+    /// back (`Self::give_back`) and makes the calls the pass's own entry left
+    /// (`Self::make_seat_calls`). The read task's reads are `task`'s: one leads another pass where
     /// the last left the kept set steady and its run goes on (`Self::settle_kept`), as the read
     /// task of a session with one reader passes again on its kept set (`Self::turn_rows`); any
     /// other read returns once its pass is done, as zenoh-pico's `zp_read` does.
@@ -6116,6 +6117,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // each pass clearing them.
         let mut ready = ReadyRun::new_static();
         let mut claims = Claims::new(&self.claim_room);
+        // What each pass's own entry left to call (`Self::session_turn`).
+        let mut left = SeatCalls::default();
         loop {
             let led = {
                 let Some(mut seat) = self.sit_to_read(most_ms) else {
@@ -6132,7 +6135,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     task,
                     resumes,
                 };
-                self.lead(&mut seat, lead, &mut ready, &mut claims)
+                self.lead(&mut seat, lead, &mut ready, &mut claims, &mut left)
             };
             resumes = false;
             let (read, again) = match led {
@@ -6143,6 +6146,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 }
                 ControlFlow::Break(read) => (read, false),
             };
+            // Made once the read stood up and gave its claims back, so the next read leads while a
+            // callback runs: a connection is taken whatever a callback does, as upstream's
+            // acceptor runs beside the runtimes that make the calls.
+            if let Some(started_ms) = self.make_seat_calls(core::mem::take(&mut left)) {
+                self.run_due_tickers(started_ms);
+            }
             if read.is_err() || !again {
                 return self.read_ends(None, read);
             }
@@ -6171,6 +6180,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         lead: Lead,
         ready: &mut ReadyRun,
         claims: &mut Claims<'s, L, C, Abi>,
+        left: &mut SeatCalls,
     ) -> ControlFlow<Result<(), SessionClosed>, (PassReading, LedPass, bool)> {
         let Lead {
             most_ms,
@@ -6314,7 +6324,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         };
         // A port's refusal that ends the session closes it, which the read answers as it ends
         // (`Self::read_ends`), the faces claimed turned and given back first.
-        let _ = self.end_pass(&mut own.room, wait, false, None, &own.kept, Some(&pass));
+        let _ = self.end_pass(
+            &mut own.room,
+            wait,
+            false,
+            None,
+            &own.kept,
+            Some(&pass),
+            left,
+        );
         let led = LedPass {
             number: own.kept.passes,
             now_us: pass.now_us,
@@ -7851,6 +7869,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))] pass: Option<
             &QuietPass<'_>,
         >,
+        #[cfg(wz_leaders)] left: &mut SeatCalls,
     ) -> Result<(), SessionClosed> {
         let back = wait.filter(|wait| matches!(wait, IdleWait::Input { .. }));
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
@@ -7868,6 +7887,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     told,
                     kept_found,
                     read_us.or(pass.map(|pass| pass.now_us)),
+                    #[cfg(wz_leaders)]
+                    left,
                 );
             }
             if let Some(back) = back {
@@ -7876,7 +7897,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(())
         }
         #[cfg(not(all(feature = "threads", any(feature = "listen", feature = "group"))))]
-        self.session_turn(room, back, told, read_us)
+        self.session_turn(
+            room,
+            back,
+            told,
+            read_us,
+            #[cfg(wz_leaders)]
+            left,
+        )
     }
 
     /// Whether the engine's router holds back the read of any face now (`CoopEngine::gate_face`):
@@ -7933,6 +7961,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         kept_found: Option<&IdleWait>,
         now_us: Option<u64>,
+        #[cfg(wz_leaders)] left: &mut SeatCalls,
     ) -> Result<(), SessionClosed> {
         #[cfg(test)]
         self.takes.session_turns.fetch_add(1, Ordering::Relaxed);
@@ -7957,7 +7986,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if let Some(wait) = back {
             room.put_back(wait);
         }
-        let jobs_due_ms = self.make_seat_calls(SeatCalls::of(&served));
+        let calls = SeatCalls::of(&served);
+        // A read that leads makes them once it stood up (`Self::lead_read`), so the next read
+        // leads while a callback runs; the one reader of a session makes them here.
+        #[cfg(not(wz_leaders))]
+        let jobs_due_ms = self.make_seat_calls(calls);
         // Taken with no face's slot held: each connection's face is made in its row's place,
         // which is taken before the session's lock as every read of a face takes them.
         #[cfg(feature = "listen")]
@@ -7984,8 +8017,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // writes of a face's records' legs take each face's send place.
         #[cfg(feature = "router")]
         self.carry_router(served.router);
+        #[cfg(not(wz_leaders))]
         if let (Some(started_ms), true) = (jobs_due_ms, read.is_ok()) {
             self.run_due_tickers(started_ms);
+        }
+        #[cfg(wz_leaders)]
+        {
+            *left = SeatCalls {
+                jobs_due_ms: calls.jobs_due_ms.filter(|_| read.is_ok()),
+                ..calls
+            };
         }
         read
     }
