@@ -2936,6 +2936,7 @@ pub(crate) struct Takes {
     pub(crate) spins: core::sync::atomic::AtomicUsize,
     /// The faces a send that may not be dropped passed over in a pass for another send's wait for
     /// their room, which stands ahead of it.
+    #[cfg(wz_behind_waiters)]
     pub(crate) passed_behind: core::sync::atomic::AtomicUsize,
     /// The next reads that count a reach of the faces as they gather their wait, which changes
     /// nothing: a test stands it for a change of the links a read's own hold makes between the
@@ -6587,14 +6588,9 @@ pub struct BlockedOwner {
 
 impl BlockedOwner {
     /// Whether the mark holds an owner blocked.
-    #[cfg(test)]
+    #[cfg(all(test, wz_owners))]
     pub(crate) fn holds(&self) -> bool {
-        #[cfg(wz_owners)]
-        {
-            self._held.is_some()
-        }
-        #[cfg(not(wz_owners))]
-        false
+        self._held.is_some()
     }
 }
 
