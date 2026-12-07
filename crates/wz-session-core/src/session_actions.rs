@@ -12920,6 +12920,35 @@ impl<R: SessionRuntime, T: TimeSource> SessionLinkActions<R, T> {
             }))
     }
 
+    /// `msg` as the link's egress gate leaves it, asked as `ask` says, with the express flag and
+    /// the band it then leaves with, for a sender that asks the link for room before it sends
+    /// (`Self::try_reserve_wire_frames`): the send under that room asks the gate nothing
+    /// ([`Self::send_network_message_reserved_chain`]), so the room is asked for the message as
+    /// the gate leaves it and on the band the gate names. `None` where the gate refuses it, or the
+    /// refusal its sender is told; the message as it came where the build has no gate or the link
+    /// none installed.
+    #[cfg(feature = "codec-push")]
+    #[cfg(feature = "alloc")]
+    pub fn egress_judged_for_room(
+        &self,
+        msg: crate::network_message::NetworkMessage,
+        reliable: bool,
+        express: bool,
+        priority: Priority,
+        ask: EgressAsk,
+    ) -> Result<Option<(crate::network_message::NetworkMessage, bool, Priority)>, SendWireError>
+    {
+        #[cfg(wz_egress_gate)]
+        {
+            self.egress_judged_message(msg, reliable, express, priority, ask)
+        }
+        #[cfg(not(wz_egress_gate))]
+        {
+            let _ = (reliable, ask);
+            Ok(Some((msg, express, priority)))
+        }
+    }
+
     /// [`Self::send_network_message_reserved`] for a sender whose `room` covers every frame the
     /// message leaves in ([`Self::try_reserve_wire_frames`] of [`Self::wire_frames_of`]): the
     /// fragments after the first ask for no room either, so the chain never waits for room its

@@ -492,6 +492,31 @@
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:b1370bcf peer" = ""
 "wz-capi-c:session::coop_engine::tests::the_scheme_door_lists_what_the_sessions_links_open:b1370bcf transport_unixpipe" = ""
 
+# The switch doors' statements on the cooperative engine (`switch-doors`): a build that does
+# not listen refuses the all-or-none form and a retry by name.
+"wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:47a032db" = "wz-capi-c|hook|session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on|"
+"wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:47a032db -default" = ""
+"wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:47a032db os-host" = ""
+"wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:47a032db switch-doors" = ""
+
+# The same on a peer that judges its sends by the interceptors' egress gate: both forms carried,
+# each face's Push asked of the gate before its room.
+"wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:702f2ad3" = "wz-capi-c|hook|session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on|"
+"wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:702f2ad3 -default" = ""
+"wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:702f2ad3 interceptors" = ""
+"wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:702f2ad3 os-host" = ""
+"wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:702f2ad3 peer" = ""
+"wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:702f2ad3 switch-doors" = ""
+
+# The same on a peer that joins a second link to a face (`transport_multilink`): both forms
+# carried on the face's own send place.
+"wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:a62e343c" = "wz-capi-c|hook|session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on|"
+"wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:a62e343c -default" = ""
+"wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:a62e343c os-host" = ""
+"wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:a62e343c peer" = ""
+"wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:a62e343c switch-doors" = ""
+"wz-capi-c:session::coop_engine::tests::the_switch_doors_statements_are_carried_where_their_policies_are_on:a62e343c transport_multilink" = ""
+
 # A peer's gossip on the cooperative engine (`gossip`): two peers that each dial a third come
 # to hold a face to each other; a leaf that listens nowhere is introduced to one that listens
 # and dials it; with the hub's gossip off no leaf is introduced (the control).
@@ -1152,6 +1177,23 @@
 "wz-capi-coop:tests::atomic_tx:::dcea87c0 atomic-tx" = ""
 "wz-capi-coop:tests::atomic_tx:::dcea87c0 listen" = ""
 
+# The same publish on a build whose links carry an egress gate (`interceptors`, here under
+# `access-qos-overwrite`): a face the access rules refuse takes no part and the others are sent
+# it, and a Push the QoS overwrite governs is promised and sent as the gate leaves it.
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::faa360cf" = "wz-capi-coop|hook|tests::atomic_tx::through_the_gate::|"
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::faa360cf access-qos-overwrite" = ""
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::faa360cf atomic-tx" = ""
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::faa360cf connectivity" = ""
+"wz-capi-coop:tests::atomic_tx::through_the_gate:::faa360cf listen" = ""
+
+# An all-or-none put above an egress size limit (`access-quota`) leaves on no link
+# (`tests::atomic_tx::through_the_gate::size::`).
+"wz-capi-coop:tests::atomic_tx::through_the_gate::size:::639d2281" = "wz-capi-coop|hook|tests::atomic_tx::through_the_gate::size::|"
+"wz-capi-coop:tests::atomic_tx::through_the_gate::size:::639d2281 access-quota" = ""
+"wz-capi-coop:tests::atomic_tx::through_the_gate::size:::639d2281 atomic-tx" = ""
+"wz-capi-coop:tests::atomic_tx::through_the_gate::size:::639d2281 connectivity" = ""
+"wz-capi-coop:tests::atomic_tx::through_the_gate::size:::639d2281 listen" = ""
+
 # The batch compression (`transport-compression`): a link both ends of which offered it writes
 # each batch behind its header, and one whose ends did not both offer it runs bare.
 "wz-capi-coop:tests::compression:::259c0c9b" = "wz-capi-coop|hook|tests::compression::|"
@@ -1596,6 +1638,22 @@
 "wz-capi-coop:tests::multilink_join:::e962b14e listen" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e session-extqos" = ""
 "wz-capi-coop:tests::multilink_join:::e962b14e transport-multilink" = ""
+
+# A stated publish on a face two links carry, in each form of the locks: on the face's own
+# place where the face's locks are made, under the session's one lock where they are withheld.
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:15488bee" = "wz-capi-coop|hook|tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks|"
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:15488bee admission-retry" = ""
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:15488bee atomic-tx" = ""
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:15488bee connectivity" = ""
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:15488bee listen" = ""
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:15488bee transport-multilink" = ""
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb" = "wz-capi-coop|hook|tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks|"
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb @env:WZ_COOP_VALUE_LOCKS=off" = ""
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb admission-retry" = ""
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb atomic-tx" = ""
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb connectivity" = ""
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb listen" = ""
+"wz-capi-coop:tests::multilink_join::a_face_two_links_carry_takes_a_stated_publish_in_the_form_of_its_locks:be8f31cb transport-multilink" = ""
 
 # Links that run the multilink extension (`transport-multilink`) with a peer that does or not.
 "wz-capi-coop:tests::multilink_offer:::38d3bbf4" = "wz-capi-coop|hook|tests::multilink_offer::|"

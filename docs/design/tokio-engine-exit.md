@@ -1106,12 +1106,43 @@ which another lane takes in parallel (`scripts/lib/doc_rows.py`).
 | 16 | compression (`transport/unicast/compression/enabled`) | refused at the open, naming `transport-compression` (`wz-capi-coop`'s `PlannedOpen::of`) | this lane | done: `engine-coop` turns on `wz-capi-coop`'s `transport-compression`; `api::session::coop_engine::tests::compression::` holds a put across a link that one or both ends compress |
 | 17 | multilink (`transport/unicast/max_links` above one) | refused at the open, naming `transport-multilink` (`wz-capi-coop`'s `PlannedOpen::of`) | this lane | waits for 4.1 (a950): after its lock structure, in a form whose join does not make the session's lock hold every face (`wz_face_joins` makes a threads build `wz_one_lock` today, `wz-capi-coop/build.rs`); a session that admits one link to a node already keeps one transport to it, by its `link-admission` policy, which the zenoh and zenoh-c originals turn on |
 | 18 | gossip (`scouting/gossip`) | a document that states it is refused (`OpenRefusal::GossipNotInBuild`); decision Q7 makes it an opt-in the engine starts | a651 | done: `engine-coop` turns on `wz-capi-coop`'s `gossip`; `api::session::coop_engine::tests::gossip::` holds two peers of one hub introduced by it, none with the hub's gossip off, and a target that names clients refused in upstream's words |
-| 19 | the interceptors: access control, downsampling, quota and the QoS overwrite of `qos/network` | a document that states a traffic policy is refused (`EngineCarries::interceptors`) | unassigned | |
+| 19 | the interceptors: access control, downsampling, quota and the QoS overwrite of `qos/network` | a document that states a traffic policy is refused (`EngineCarries::interceptors`) | af70 | carried: `engine-coop` turns on `wz-capi-coop`'s `interceptors`, `access-downsampling`, `access-quota` and `access-qos-overwrite` (`crates/wz-zenoh/Cargo.toml`), one test of each against upstream's behaviour (`coop_engine/tests/interceptors.rs`); the all-or-none promise is made through each face's egress gate (below), so the interceptors no longer take `wz_atomic_tx` out of a build (`crates/wz-capi-coop/build.rs` @ `if set("CARGO_FEATURE_ATOMIC_TX") && face_places && set("CARGO_FEATURE_LISTEN") {`); the lock form does not move |
 | 21 | the NICs a link's local address sits on (`LinkSubject::interfaces`), which a rule narrowed by `interfaces` and a link's facts read | `None` on every link, and no group subject: a rule narrowed to one NIC applies on all of them | this lane | designed: `docs/design/coop-link-interfaces.md` (the socket answers its NICs, the link keeps its subject from its making, the addressless families state upstream's answers) |
 | 22 | the socket keys of an endpoint and of a link kind (`tcp/...#so_sndbuf=...;so_rcvbuf=...`, which `DEFAULT_CONFIG.json5` documents; `transport/link/tcp/so_sndbuf`) | the endpoint is refused by its `#config` part, and the document's keys are read and applied nowhere | the socket keys lane | designed, 3.10: the two buffers of a `tcp/` and a `tls/` link in steps r1 to r4; `iface`, `bind`, `dscp` and the QUIC keys are rows of its table |
 | 23 | zenoh-ext's advanced publisher and subscriber (the `zenoh-ext` crate) | `crates/wz-zenoh-ext` carries both over this arm, re-exported as `wz::zenoh_family::zenoh_ext` (`zenoh-ext-advanced`), and the demo's `advanced_publish` and `advanced_subscribe` play on it | af33 | done but for the items section 5 of `docs/design/zenoh-ext-on-the-session-engine.md` leaves out |
 | 24 | the `ws`, `serial` and `unixpipe` links | the host links carry `tcp` and, with `transport_udp`, `udp` (`api::session::coop_engine`, `mod host`) | af70 | the seam row 2 opens for TLS and QUIC |
 | 25 | a multicast group session, and zenoh-ext's group | refused at the open | a6f3 | |
+
+**Row 19, the all-or-none promise through the egress gate.** Upstream has no all-or-none
+publish (`crates/wz-capi-coop/src/engine/atomic.rs`: the form is wz's, under the policy
+`multi-route-atomic-tx`), so no upstream line counts a face an interceptor refused inside such a
+promise. What upstream fixes is how a refusal stands beside the other faces. Each face's egress
+interceptors are asked before its transport takes the message, and a face they refuse is not
+scheduled, while the route goes on to the next face (`zenoh/src/net/primitives/mux.rs` @
+`self.can_schedule(&mut msg) && self.handler.schedule(msg).unwrap_or(false)`, called for each face
+from `zenoh/src/net/routing/dispatcher/pubsub.rs` @
+`if dst_face.primitives.send_push(msg, reliability) {`). A rule that keeps state counts the message
+when it admits it, whether or not the transport then takes it (`zenoh/src/net/routing/interceptor/downsampling.rs` @
+`*latest_message_timestamp = timestamp;`). The engine follows both points:
+
+- In phase one, each face's Push is asked of the face's gate first, as a first offer
+  (`EgressAsk::Admission`), and only then asked for room.
+  - A face the gate admits is asked for room for the Push as the gate leaves it. If the gate
+    gives the Push a QoS of its own, the room is asked on that QoS's band, and the Push is later
+    sent with that QoS and its express flag.
+  - A face the gate refuses takes no part in the promise (`LegRoom::Absent`), as a face that is
+    down takes none. It is not short of room, so it neither aborts the publish nor counts as a
+    face the publish reached.
+  - A refusal the sender is told (`SendWireError::EgressRefused`) ends the publish with it, as
+    any refused send does.
+- A further pass of a stated retry does not ask the gate whether the Push leaves. The faces it
+  refused stay out. The faces it admitted are asked their QoS alone (`EgressAsk::Qos`), as a send
+  that offers a message again after the link had no room for it is.
+- In phase two, the Push goes under each face's promise as the gate left it, and nothing asks the
+  gate again.
+- A pass that ends short of room gives every promise back. A rate limit that admitted the Push
+  has counted it all the same, as upstream's downsampler counts a message the transport then
+  drops.
 
 Debts the rows above found and left unassigned:
 

@@ -1342,6 +1342,7 @@ mod tests {
     mod auth;
     mod compression;
     mod gossip;
+    mod interceptors;
     #[cfg(feature = "unstable")]
     mod links;
 
