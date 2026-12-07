@@ -21,7 +21,8 @@ use wz_app_frame::e2e_profile::Profile;
 use wz_capi_pico::e2e_receiver::*;
 use wz_capi_pico::e2e_sender::*;
 use wz_capi_pico::result::{
-    ZResult, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL, Z_ERR_OVERFLOW, Z_OK,
+    ZResult, ZEXT_ERR_UNSUPPORTED, Z_EINVAL, Z_ERR_CONFIG_INVALID_VALUE, Z_ERR_NULL,
+    Z_ERR_OVERFLOW, Z_OK,
 };
 use wz_capi_pico::{
     z_internal_string_check, z_owned_string_t, z_string_data, z_string_drop, z_string_len,
@@ -177,6 +178,41 @@ unsafe fn protect(
     (rc, out, counter, text)
 }
 
+/// Protect `payload` on `stream` with the message cell `cell` states, into a buffer of
+/// `capacity`: the code, the frame, its counter and the refusal.
+unsafe fn protect_cell(
+    tx: &zext_owned_e2e_sender_t,
+    stream: usize,
+    cell: *const zext_e2e_cell_t,
+    payload: &[u8],
+    capacity: usize,
+) -> (ZResult, Vec<u8>, u64, String) {
+    let mut out = vec![0u8; capacity];
+    let mut written = usize::MAX;
+    let mut counter = u64::MAX;
+    let mut refusal: z_owned_string_t = std::mem::zeroed();
+    let rc = zext_e2e_sender_protect_cell(
+        zext_e2e_sender_loan(tx),
+        stream,
+        cell,
+        payload.as_ptr(),
+        payload.len(),
+        out.as_mut_ptr(),
+        capacity,
+        &mut written,
+        &mut counter,
+        &mut refusal,
+    );
+    let text = take(&mut refusal);
+    if rc == Z_OK {
+        out.truncate(written);
+    } else {
+        assert_eq!(written, 0, "a refused frame writes no length");
+        out.clear();
+    }
+    (rc, out, counter, text)
+}
+
 unsafe fn judge(
     rx: &zext_owned_e2e_receiver_t,
     stream: usize,
@@ -300,6 +336,86 @@ fn a_round_trip_through_the_doors_is_the_reference_frame_judged_in_order() {
         // A second drop does nothing.
         zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
         zext_e2e_receiver_drop(zext_e2e_receiver_move(&mut rx));
+    }
+}
+
+/// The reference frame of the sender made from `values_text(address)` whose cell states `kind`.
+fn reference_of_kind(address: u64, kind: u64, counter: u64, payload: &[u8]) -> Vec<u8> {
+    let profile = Profile::parse(PROFILE).expect("valid");
+    let text = format!(
+        r#"{{"ident": {{"app": 801, "msg": 99}}, "cell": {{"kind": {kind}}}, "@address": {address}}}"#
+    );
+    let values = Values::parse(&text)
+        .expect("valid")
+        .whole("counter", counter);
+    build(&profile, &values, payload).expect("builds").bytes
+}
+
+/// One sender answers two peers on one counter: each answer states its own kind in the message
+/// cell and takes the stream's next value, a flag that is clear states nothing, and a part the
+/// frame cannot state is a code and a reason that consume nothing. Turned red by a door that does
+/// not hand the cell to the stream's counter, reads a value whose flag is clear, or writes a part
+/// the profile derives.
+#[test]
+fn frames_that_state_their_cell_share_the_streams_one_counter() {
+    let _program = crate::programs::admit();
+    unsafe {
+        let mut tx = sender(PROFILE, &values_text(ADDRESS_A), None).expect("made");
+        let kind = |value| zext_e2e_cell_t {
+            kind: value,
+            states_kind: true,
+            ..zext_e2e_cell_t::default()
+        };
+        let (rc, a, first, text) = protect_cell(&tx, 0, &kind(3), b"answer", 64);
+        assert_eq!(rc, Z_OK, "{text}");
+        let (rc, b, second, text) = protect_cell(&tx, 0, &kind(9), b"answer", 64);
+        assert_eq!(rc, Z_OK, "{text}");
+        assert_eq!((first, second), (0, 1), "one counter for both answers");
+        assert_eq!(a, reference_of_kind(ADDRESS_A, 3, 0, b"answer"));
+        assert_eq!(b, reference_of_kind(ADDRESS_A, 9, 1, b"answer"));
+        // A clear flag states nothing: the made kind, 5, whatever the value beside it.
+        let unstated = zext_e2e_cell_t {
+            kind: 15,
+            ..zext_e2e_cell_t::default()
+        };
+        let (rc, c, third, _) = protect_cell(&tx, 0, &unstated, b"answer", 64);
+        assert_eq!((rc, third), (Z_OK, 2));
+        assert_eq!(c, reference(ADDRESS_A, 2, b"answer"));
+
+        // The sender part is derived from the address, and the kind part is four bits wide.
+        let sender_part = zext_e2e_cell_t {
+            sender: 1,
+            states_sender: true,
+            ..zext_e2e_cell_t::default()
+        };
+        let (rc, _, _, text) = protect_cell(&tx, 0, &sender_part, b"x", 64);
+        assert_eq!(rc, Z_EINVAL);
+        assert!(text.contains("derived"), "{text}");
+        let (rc, _, _, text) = protect_cell(&tx, 0, &kind(16), b"x", 64);
+        assert_eq!(rc, Z_EINVAL);
+        assert!(text.contains("does not fit"), "{text}");
+        // A null cell, a cell short of its struct, and a reserved byte set.
+        assert_eq!(
+            protect_cell(&tx, 0, std::ptr::null(), b"x", 64).0,
+            Z_ERR_NULL
+        );
+        let mut short = kind(1);
+        short.struct_size -= 1;
+        assert_eq!(protect_cell(&tx, 0, &short, b"x", 64).0, Z_EINVAL);
+        let mut reserved = kind(1);
+        reserved.reserved[4] = 1;
+        assert_eq!(
+            protect_cell(&tx, 0, &reserved, b"x", 64).0,
+            ZEXT_ERR_UNSUPPORTED
+        );
+        let mut next = u64::MAX;
+        assert!(zext_e2e_sender_get_next(
+            zext_e2e_sender_loan(&tx),
+            0,
+            &mut next
+        ));
+        assert_eq!(next, 3, "no refusal consumed a value");
+        zext_e2e_sender_drop(zext_e2e_sender_move(&mut tx));
     }
 }
 

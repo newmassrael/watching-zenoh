@@ -9,8 +9,23 @@
 //! counter. A node that repeats a message, and sends it on several streams (the
 //! instances of one message), keeps a counter per stream; a [`StreamSender`] is
 //! that rule written once. Its header values are fixed when it is made, the
-//! counter field excepted: a message whose header values change is another
-//! sender.
+//! counter field excepted, and the parts of the profile's message cell, which a
+//! frame may state for itself ([`CellValues`]).
+//!
+//! # A cell stated per frame
+//!
+//! A node that answers several peers on one message keeps ONE counter for all
+//! of its answers, while each answer names its own peer, kind and result in the
+//! message cell. Two senders made with two sets of values would keep two
+//! counters, and the second peer's first answer would carry the first value of
+//! its own counter rather than the next value of the message's. So the kind,
+//! the result and the sender identity may be given with each frame
+//! ([`StreamSender::protect_cell_into`]): the frame carries them in place of
+//! the fixed values, and the stream's counter moves on as for any frame. A part
+//! the profile derives from the node's address is the node's, and is refused,
+//! as a value that does not fit its part is; a refusal consumes no counter
+//! value. A frame that states no part is the frame [`StreamSender::protect_into`]
+//! builds.
 //!
 //! # The counter
 //!
@@ -45,7 +60,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 use crate::e2e_crc::Digest;
-use crate::e2e_frame::{build, crc_over, feed, write_be, BuildError, Values};
+use crate::e2e_frame::{build, crc_over, feed, read_be, write_be, BuildError, Values};
 use crate::e2e_profile::{Cover, Profile};
 
 /// What a stream does after the frame that carried the largest counter value.
@@ -123,6 +138,26 @@ pub enum SendError {
         /// The value it last sent.
         max: u64,
     },
+    /// A frame states a part of the message cell the profile's cell does not name, or the
+    /// profile names no cell.
+    NoCellPart {
+        /// `kind`, `result` or `sender`.
+        part: &'static str,
+    },
+    /// A frame states a part of the message cell the profile derives from the node's address.
+    CellPartDerived {
+        /// `kind`, `result` or `sender`.
+        part: &'static str,
+    },
+    /// A frame states a value of the message cell that does not fit its part.
+    CellValueDoesNotFit {
+        /// `kind`, `result` or `sender`.
+        part: &'static str,
+        /// The value given.
+        value: u64,
+        /// The largest the part holds.
+        max: u64,
+    },
 }
 
 impl core::fmt::Display for SendError {
@@ -151,6 +186,19 @@ impl core::fmt::Display for SendError {
                 f,
                 "stream {stream} has sent its largest counter value, {max}, and this sender \
                  does not wrap: no frame is built"
+            ),
+            Self::NoCellPart { part } => write!(
+                f,
+                "the profile's message cell names no {part} part, so a frame cannot state one"
+            ),
+            Self::CellPartDerived { part } => write!(
+                f,
+                "the {part} part of the message cell is derived from the node's address, so a \
+                 frame cannot state it"
+            ),
+            Self::CellValueDoesNotFit { part, value, max } => write!(
+                f,
+                "the {part} value {value} does not fit its part of the message cell (largest {max})"
             ),
         }
     }
@@ -183,6 +231,21 @@ pub struct Written {
     pub from_cache: bool,
 }
 
+/// The parts of the profile's message cell one frame states for itself, in place of the values
+/// the sender was made with: `None` keeps the made value. The default states none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CellValues {
+    /// The value of the cell's kind part.
+    pub kind: Option<u64>,
+    /// The value of the cell's result part.
+    pub result: Option<u64>,
+    /// The value of the cell's sender identity part.
+    pub sender: Option<u64>,
+}
+
+/// The words of the cell's parts, in the order [`CellValues`] holds them, as a refusal names them.
+const CELL_PARTS: [&str; 3] = ["kind", "result", "sender"];
+
 /// A frame the sender built.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Protected {
@@ -201,7 +264,8 @@ pub struct StreamSender {
     /// hands one to every sender and receiver of its message.
     profile: Arc<Profile>,
     /// The header every frame starts from, made when the sender is: each field written from the
-    /// values, the counter, the length and the CRC written again for each frame.
+    /// values, the counter, the length and the CRC written again for each frame, and the message
+    /// cell for a frame that states its own.
     header: Vec<u8>,
     counter_field: usize,
     max: u64,
@@ -335,8 +399,19 @@ impl StreamSender {
     /// the counter moved on. A refusal consumes no counter value. [`Self::protect_into`] into a
     /// buffer made here.
     pub fn protect(&mut self, stream: usize, payload: &[u8]) -> Result<Protected, SendError> {
+        self.protect_cell(stream, &CellValues::default(), payload)
+    }
+
+    /// [`Self::protect`] of a frame that states the parts of the message cell `cell` gives, on
+    /// the stream's one counter: [`Self::protect_cell_into`] into a buffer made here.
+    pub fn protect_cell(
+        &mut self,
+        stream: usize,
+        cell: &CellValues,
+        payload: &[u8],
+    ) -> Result<Protected, SendError> {
         let mut bytes = alloc::vec![0u8; self.frame_bytes(payload.len())];
-        let written = self.protect_into(stream, payload, &mut bytes)?;
+        let written = self.protect_cell_into(stream, cell, payload, &mut bytes)?;
         Ok(Protected {
             bytes,
             counter: written.counter,
@@ -355,22 +430,40 @@ impl StreamSender {
         payload: &[u8],
         out: &mut [u8],
     ) -> Result<Written, SendError> {
+        self.protect_cell_into(stream, &CellValues::default(), payload, out)
+    }
+
+    /// [`Self::protect_into`] of a frame that states the parts of the message cell `cell` gives,
+    /// in place of the values the sender was made with. The frame takes the stream's next counter
+    /// value, as every frame of the stream does, whichever cell it carries. A part the profile's
+    /// cell does not name, a part derived from the node's address and a value that does not fit
+    /// its part are refused, and consume no counter value.
+    pub fn protect_cell_into(
+        &mut self,
+        stream: usize,
+        cell: &CellValues,
+        payload: &[u8],
+        out: &mut [u8],
+    ) -> Result<Written, SendError> {
         let Some(counter) = self.stream(stream)?.next else {
             return Err(SendError::Spent {
                 stream,
                 max: self.max,
             });
         };
+        let cell = self.cell_raw(cell)?;
         let len = self.frame_bytes(payload.len());
         let have = out.len();
         let Some(out) = out.get_mut(..len) else {
             return Err(SendError::Capacity { need: len, have });
         };
         let header = self.header.len();
+        // A kept frame serves only a frame of the same payload and the same cell: the cell may be
+        // covered before the counter, where the kept register holds it.
         let hit = self.streams[stream]
             .cached
             .as_ref()
-            .filter(|c| c.frame[header..] == *payload);
+            .filter(|c| c.frame[header..] == *payload && self.carries(&c.frame, cell));
         let from_cache = match hit {
             Some(cached) => {
                 out.copy_from_slice(&cached.frame);
@@ -378,7 +471,7 @@ impl StreamSender {
                 true
             }
             None => {
-                self.full(stream, counter, payload, out)?;
+                self.full(stream, counter, cell, payload, out)?;
                 false
             }
         };
@@ -397,6 +490,7 @@ impl StreamSender {
         &mut self,
         stream: usize,
         counter: u64,
+        cell: Option<(usize, u64)>,
         payload: &[u8],
         out: &mut [u8],
     ) -> Result<(), SendError> {
@@ -420,6 +514,9 @@ impl StreamSender {
             write_be(&mut out[field.offset..field.offset + field.bytes], raw);
         };
         write(out, self.profile.length().field, length ^ length_field.xor);
+        if let Some((index, raw)) = cell {
+            write(out, index, raw);
+        }
         let counter_field = &fields[self.counter_field];
         write(out, self.counter_field, counter ^ counter_field.xor);
         // As `build` writes it: the CRC field holds its `xor` while the CRC is computed.
@@ -470,6 +567,49 @@ impl StreamSender {
             &mut out[crc_field.offset..crc_field.offset + crc_field.bytes],
             value,
         );
+    }
+
+    /// The message cell this frame carries, as its field index and its integer on the wire: the
+    /// made header's, with each part `cell` states written in; `None` when the profile names no
+    /// cell. Refused for a part the cell does not name or derives, and a value that does not fit.
+    fn cell_raw(&self, cell: &CellValues) -> Result<Option<(usize, u64)>, SendError> {
+        let given = [cell.kind, cell.result, cell.sender];
+        let Some(spec) = self.profile.cell() else {
+            return match CELL_PARTS.into_iter().zip(given).find(|(_, v)| v.is_some()) {
+                Some((part, _)) => Err(SendError::NoCellPart { part }),
+                None => Ok(None),
+            };
+        };
+        let field = &self.profile.fields()[spec.field];
+        let mut logical =
+            read_be(&self.header[field.offset..field.offset + field.bytes]) ^ field.xor;
+        let named = [spec.kind, spec.result, spec.sender];
+        for ((part, value), at) in CELL_PARTS.into_iter().zip(given).zip(named) {
+            let Some(value) = value else {
+                continue;
+            };
+            let Some(at) = at else {
+                return Err(SendError::NoCellPart { part });
+            };
+            let rule = &field.parts[at];
+            if rule.derive.is_some() {
+                return Err(SendError::CellPartDerived { part });
+            }
+            let max = rule.max_value();
+            if value > max {
+                return Err(SendError::CellValueDoesNotFit { part, value, max });
+            }
+            logical = (logical & !(max << rule.lsb)) | (value << rule.lsb);
+        }
+        Ok(Some((spec.field, logical ^ field.xor)))
+    }
+
+    /// Whether `frame`, a frame the stream kept, carries the message cell `cell` gives.
+    fn carries(&self, frame: &[u8], cell: Option<(usize, u64)>) -> bool {
+        cell.is_none_or(|(index, raw)| {
+            let field = &self.profile.fields()[index];
+            read_be(&frame[field.offset..field.offset + field.bytes]) == raw
+        })
     }
 
     /// The value after `sent`, which a frame has just carried: the next one below the field's
