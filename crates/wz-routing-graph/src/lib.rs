@@ -157,6 +157,32 @@ const OPT_G: u8 = 0x10;
 /// fraction so Bellman-Ford breaks ties deterministically.
 const JITTER_FRACTION: f64 = 0.01;
 
+/// The cost of the edge between `zid1` and `zid2` of the weight `weight`: the weight and a
+/// deterministic sub-1% jitter derived from the ordered zid pair, so equal-cost paths break ties
+/// identically on EVERY peer, including a zenohd peer (zenoh `update_edge`,
+/// `network.rs:424-455`). The jitter hashes the fixed 16-byte zero-padded zid (zenoh's
+/// `ZenohIdProto::to_le_bytes()`, `network.rs:430-434`), NOT the trimmed wire bytes, so a
+/// sub-16-byte zid produces the byte-identical jitter zenohd computes; otherwise a mixed
+/// wz/zenohd mesh could pick different equal-cost next hops and loop. Cross-process
+/// reproducibility relies on `DefaultHasher::new()` being fixed-seed (std's SipHash-1-3 with zero
+/// keys), the same implementation detail zenoh depends on. The hasher here is that one without
+/// `std` (`siphasher`'s `SipHasher13` under zero keys);
+/// `edge_jitter_hashes_16_byte_padded_zid` holds it to std's `DefaultHasher`.
+pub fn edge_cost(zid1: &Zid, zid2: &Zid, weight: u16) -> f64 {
+    use core::hash::Hasher;
+
+    let (low, high) = if zid1 > zid2 {
+        (zid2, zid1)
+    } else {
+        (zid1, zid2)
+    };
+    let mut hasher = siphasher::sip::SipHasher13::new_with_keys(0, 0);
+    hasher.write(&low.le16());
+    hasher.write(&high.le16());
+    let jitter = 1.0 + JITTER_FRACTION * ((hasher.finish() as u32) as f64 / u32::MAX as f64);
+    f64::from(weight) * jitter
+}
+
 /// The wire `psid` for a local node — its petgraph `NodeIndex` as the
 /// compact integer a peer references the node by (zenoh `idx.index()`).
 /// Named once so the TX build does not re-spell the `as u64` cast.
@@ -2358,34 +2384,11 @@ impl LinkstateNetwork {
 
     /// Set the petgraph edge weight between two mutually-linked nodes. The
     /// weight is the stronger of the two advertised directions (or the
-    /// default when neither is explicit), plus a deterministic sub-1%
-    /// jitter derived from the ordered zid pair so equal-cost paths break
-    /// ties identically on EVERY peer — including a zenohd peer. Mirrors
-    /// zenoh `update_edge` (`network.rs:424-455`); the jitter hashes the
-    /// fixed 16-byte zero-padded zid (zenoh's `ZenohIdProto::to_le_bytes()`,
-    /// `network.rs:430-434`), NOT the trimmed wire bytes, so a sub-16-byte
-    /// zid produces the byte-identical jitter zenohd computes — otherwise
-    /// a mixed wz/zenohd mesh could pick different equal-cost next hops and
-    /// loop. Cross-process reproducibility relies on `DefaultHasher::new()`
-    /// being fixed-seed (std's SipHash-1-3 with zero keys) — the same
-    /// implementation detail zenoh depends on, so wz and zenohd agree. The
-    /// hasher here is that one without `std` (`siphasher`'s `SipHasher13`
-    /// under zero keys); `edge_jitter_hashes_16_byte_padded_zid` holds it to
-    /// std's `DefaultHasher`.
+    /// default when neither is explicit), at the cost [`edge_cost`] gives it.
+    /// Mirrors zenoh `update_edge` (`network.rs:424-455`).
     fn update_edge(&mut self, idx1: NodeIndex, idx2: NodeIndex) {
-        use core::hash::Hasher;
-
         let zid1 = self.graph[idx1].zid;
         let zid2 = self.graph[idx2].zid;
-
-        let mut hasher = siphasher::sip::SipHasher13::new_with_keys(0, 0);
-        if zid1 > zid2 {
-            hasher.write(&zid2.le16());
-            hasher.write(&zid1.le16());
-        } else {
-            hasher.write(&zid1.le16());
-            hasher.write(&zid2.le16());
-        }
 
         let w1 = self.graph[idx1]
             .links
@@ -2404,8 +2407,8 @@ impl LinkstateNetwork {
             (Some(a), Some(b)) => a.max(b),
         };
 
-        let jitter = 1.0 + JITTER_FRACTION * ((hasher.finish() as u32) as f64 / u32::MAX as f64);
-        self.graph.update_edge(idx1, idx2, w as f64 * jitter);
+        self.graph
+            .update_edge(idx1, idx2, edge_cost(&zid1, &zid2, w));
     }
 
     /// Recompute the per-root spanning trees and this peer's shortest-path

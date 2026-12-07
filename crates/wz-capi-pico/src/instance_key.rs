@@ -21,13 +21,12 @@
 //! judging and protecting doors hold the keyer's lock and then the receiver's or the sender's, and
 //! no door takes them the other way round.
 
-use alloc::format;
-use alloc::string::ToString;
 use core::ffi::{c_char, c_void};
 use core::ptr::NonNull;
 
 use wz_app_frame::instance_key::{Dropped, Keyer, LastValues, Limits, NewError, Refusal, Report};
 use wz_app_frame::proto_decode::SchemaSet;
+use wz_session_core::sentence;
 
 use crate::abi::z_owned_string_t;
 use crate::e2e::{
@@ -376,7 +375,7 @@ unsafe fn adopt_keyer(
     let keyer = match made {
         Ok(keyer) => keyer,
         Err(why) => {
-            write_refusal(refusal, &why.to_string());
+            write_refusal(refusal, &sentence![why]);
             return Z_ERR_CONFIG_INVALID_VALUE;
         }
     };
@@ -393,7 +392,7 @@ unsafe fn adopt_keyer(
         match LastValues::new(storage, keyer.instances(), options.value_capacity) {
             Ok(last) => Some(last),
             Err(why) => {
-                write_refusal(refusal, &format!("storage: {why}"));
+                write_refusal(refusal, &sentence!["storage: ", why]);
                 return Z_ERR_CONFIG_INVALID_VALUE;
             }
         }

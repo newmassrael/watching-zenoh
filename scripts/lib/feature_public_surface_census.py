@@ -507,6 +507,7 @@ TEST_ONLY_REACH: dict[str, frozenset[str]] = {
 #     is worse than prose that admits what it is.
 #: package -> the features of its `OFF_AXIS` row that are test-only
 TEST_ONLY_FEATURE: dict[str, frozenset[str]] = {
+    "wz-quic": frozenset({"conformance"}),
     "wz-tls-record": frozenset({"fixtures"}),
 }
 
