@@ -16,8 +16,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use wz_capi_port::{
-    DeclareRequest, EntityOrder, FilterPlane, FilteredPut, FilteredRequest, InterestRule,
-    OwnPrefix, SessionApi, SessionDrive, SubscriberSink, WireKey,
+    DeclareRequest, EntityOrder, FanoutError, FilterPlane, FilteredPut, FilteredRequest,
+    InterestRule, OwnPrefix, SessionApi, SessionDrive, SubscriberSink, WireKey,
 };
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
@@ -36,6 +36,9 @@ const ROUNDS: usize = 20;
 /// The sessions of a run whose answers come at once: each session's first put is the one that
 /// names its key and plans the puts after it, and the longest to return.
 const SESSIONS: usize = 20;
+/// The rounds of the one session of a long run: a program's ping makes thousands in its warm-up,
+/// each of them the two threads' meeting again.
+const LONG: usize = 20_000;
 /// How long a step of a round may take before the run is given up.
 const WITHIN: Duration = Duration::from_secs(5);
 
@@ -147,8 +150,9 @@ fn declare(engine: &Engine) -> Ping {
 /// the router's answer on the id the client declared for [`PONG`]; and the program's wait, a
 /// spin on the count with no call into the engine, as a program that counts in its callback
 /// waits, which ends only on the round's exact count. The next round's put follows the count at
-/// once.
-fn rounds(told: Told, answers: Answers) {
+/// once. A put the engine refuses behind a send it found in flight is put again, as the program
+/// puts again one that failed. How many puts were so refused.
+fn rounds(told: Told, answers: Answers, count: usize) -> usize {
     let router = Router::start(CatchAll::None);
     match told {
         Told::Unasked => {}
@@ -185,12 +189,15 @@ fn rounds(told: Told, answers: Answers) {
     within("the publisher's write filter to open", || {
         !engine.write_filter_active(client.filter)
     });
-    for round in 1..=ROUNDS {
-        let put = engine.publish_filtered(client.filter, b"ping", bare());
-        assert!(
-            matches!(put, FilteredPut::Sent(Ok(_))),
-            "round {round}: the put is answered as sent: {put:?}"
-        );
+    let mut refused = 0;
+    for round in 1..=count {
+        loop {
+            match engine.publish_filtered(client.filter, b"ping", bare()) {
+                FilteredPut::Sent(Ok(_)) => break,
+                FilteredPut::Sent(Err(FanoutError::HeldConduit)) => refused += 1,
+                put => panic!("round {round}: the put is answered as sent or refused: {put:?}"),
+            }
+        }
         if matches!(answers, Answers::OnceHeard) {
             let deadline = Instant::now() + WITHIN;
             while router.seen(|s| s.pushes) != round && Instant::now() < deadline {
@@ -211,16 +218,18 @@ fn rounds(told: Told, answers: Answers) {
         assert_eq!(
             client.heard.load(Ordering::SeqCst),
             round,
-            "round {round}: the callback heard this many answers; the router heard {} puts",
+            "round {round}: the callback heard this many answers; the router heard {} puts, \
+             and {refused} put(s) were refused and put again",
             router.seen(|s| s.pushes),
         );
     }
     assert_eq!(
         router.seen(|s| s.pushes),
-        ROUNDS,
+        count,
         "the router heard each round's put once"
     );
     SessionDrive::close(&*engine);
+    refused
 }
 
 /// Turned red by a put of the program's thread that is answered as sent and does not reach the
@@ -228,7 +237,7 @@ fn rounds(told: Told, answers: Answers) {
 /// its callback, or hands it twice.
 #[test]
 fn a_client_puts_each_round_once_its_read_task_counted_the_last_answer() {
-    rounds(Told::Unasked, Answers::OnceHeard);
+    assert_eq!(rounds(Told::Unasked, Answers::OnceHeard, ROUNDS), 0);
 }
 
 /// The same rounds where the publisher's write filter was opened by the answer a zenoh router
@@ -237,7 +246,7 @@ fn a_client_puts_each_round_once_its_read_task_counted_the_last_answer() {
 #[cfg(feature = "liveliness-get")]
 #[test]
 fn a_client_puts_each_round_through_the_filter_its_routers_answer_opened() {
-    rounds(Told::Answered, Answers::OnceHeard);
+    assert_eq!(rounds(Told::Answered, Answers::OnceHeard, ROUNDS), 0);
 }
 
 /// The rounds where each answer comes in the turn the router read the put in, session after
@@ -249,7 +258,7 @@ fn a_client_puts_each_round_through_the_filter_its_routers_answer_opened() {
 #[test]
 fn a_client_puts_each_round_whose_answer_came_before_its_put_returned() {
     for _ in 0..SESSIONS {
-        rounds(Told::Unasked, Answers::AtOnce);
+        assert_eq!(rounds(Told::Unasked, Answers::AtOnce, ROUNDS), 0);
     }
 }
 
@@ -258,6 +267,20 @@ fn a_client_puts_each_round_whose_answer_came_before_its_put_returned() {
 #[test]
 fn a_client_puts_each_round_answered_at_once_through_the_filter_its_router_opened() {
     for _ in 0..SESSIONS {
-        rounds(Told::Answered, Answers::AtOnce);
+        assert_eq!(rounds(Told::Answered, Answers::AtOnce, ROUNDS), 0);
     }
+}
+
+/// One session's long run of rounds answered at once, as a program's warm-up makes them: the
+/// program's thread and the read task meet anew in each. Turned red by a round in thousands
+/// whose put is answered as sent and written nowhere, or whose answer is read and not handed to
+/// the callback; and by a put refused where the session's one other thread, its read task, is
+/// in no send.
+#[test]
+fn a_client_puts_thousands_of_rounds_each_answered_at_once() {
+    assert_eq!(
+        rounds(Told::Unasked, Answers::AtOnce, LONG),
+        0,
+        "no put found a send in flight: the read task sends nothing in these rounds"
+    );
 }
