@@ -695,6 +695,18 @@
               "x-zext-mutability": "fixed",
               "x-zext-wire": "timing"
             },
+            "concurrent-reads": {
+              "description": "Whether reads of the session from several threads lead and follow each other.",
+              "enum": [
+                "off",
+                "on"
+              ],
+              "default": "off",
+              "x-zext-scope": "session",
+              "x-zext-binding": "open",
+              "x-zext-mutability": "fixed",
+              "x-zext-wire": "timing"
+            },
             "query-replies-with-final": {
               "description": "Whether the replies a queryable's callbacks make leave with the query's Final.",
               "enum": [

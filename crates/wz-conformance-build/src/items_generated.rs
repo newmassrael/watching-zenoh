@@ -858,6 +858,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "concurrent-reads",
+        "WZ_POLICY_CONCURRENT_READS",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "query-replies-with-final",
         "WZ_POLICY_QUERY_REPLIES_WITH_FINAL",
         &["off", "on"],
@@ -923,6 +929,7 @@ pub const CARRIED: &[(&str, &str)] = &[
     ("WZ_POLICY_INTEREST_ANSWER", "interest-answer"),
     ("WZ_POLICY_LISTEN_IN_BACKGROUND", "listen-in-background"),
     ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "accept-pending-close"),
+    ("WZ_POLICY_CONCURRENT_READS", "concurrent-reads"),
     (
         "WZ_POLICY_QUERY_REPLIES_WITH_FINAL",
         "query-replies-with-final",
