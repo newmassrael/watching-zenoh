@@ -171,8 +171,9 @@ Where it is judged, each at the point a unicast face already has:
   for a governed group as for a link, and `GroupReplies::ingress_peer` lends a peer whose zid
   and user are none and whose link subject is the group's. The key is resolved over the group
   face's tables (`governed_key`); one that does not resolve is denied, as on a link.
-- Rate limits: one chain for the group, kept in its row, and not one per member: a sender that
-  states a new zid is a new member, so a limit per member would be one its sender chooses.
+- Rate limits: one chain for the group, kept in its row, and not one per member. Upstream's
+  group transport is one face and keeps no state per member; a table per member is one that
+  grows with every zid a sender states, and a limit per member would be one its sender chooses.
 - Egress: the group's send part (`GroupTx`) is given a chain of the egress rules at the join,
   as each link is given its gate at its making (`LinkMaking::tell_made`, `egress::gate`), and
   every send it writes asks it before it reaches the stage: a put (`GroupTx::publish`), a query
@@ -181,9 +182,9 @@ Where it is judged, each at the point a unicast face already has:
   and is answered as a link's gate refusal is.
 - A node: its router holds no group face yet (`engine/router_role.rs` @
   `type GroupTx = Infallible;`, `docs/design/t5-router-on-coop.md` section 2), so no point
-  judges its groups. An open of a node that states the policy on and joins a group is refused,
-  until the router holds group faces, rather than opening a node that enforces nothing where it
-  was told to.
+  judges its groups. An open of a node that states the policy on and joins a group is refused by
+  the policy's name, rather than opening a node that enforces nothing where it was told to. The
+  refusal goes when the router holds group faces (T4), whose chains then read the same policy.
 
 ### 5.3 The policy
 
@@ -200,11 +201,13 @@ Off, a group's records are handed unjudged and its sends ask nothing, as today. 
 session's traffic policy holds its groups by the subject of 5.2; on with no rule stated, there
 is nothing to judge and no chain is made.
 
-The cooperative engine reads one value, the session policy (`SessionPolicy::govern_multicast`),
-stated where every catalogue policy is: the document's policies, the image's Kconfig, the ABI's
-config. `InterceptorConfig::govern_multicast` stays the tokio engine's field until T9 removes
-that engine; an open on the cooperative engine whose traffic policy sets it while the session
-policy is off is refused, so one statement is not read by one engine and dropped by the other.
+The policy is the one holder of the fact: `SessionPolicy::govern_multicast`, stated where every
+catalogue policy is (the document's policies, the image's Kconfig, the ABI's config). The field
+`InterceptorConfig::govern_multicast` goes, and whatever builds a group's chains reads the session
+policy instead: the cooperative engine's group (5.2), and on the tokio engine its session's install
+and its router's `mcast_governed`. A traffic policy then holds only rules, so no statement can be
+read by one engine and dropped by another, and no open has two values to reconcile. The demo's
+`access.govern_multicast` key (`wz-ap-demo/src/sessions_access.rs`) states the policy.
 A session that states rules and joins a group it does not govern says so once at its open
 (`diag_warn!`), from the decision the tokio engine prints (`group_policy_notice`,
 `wz-router-core/src/interceptor/mod.rs`), with the policy's name in its text.
@@ -221,7 +224,7 @@ Everything it adds is under that feature, so a build without it compiles none of
 | g2 | the group subject: `GroupTransport::interfaces_of`, its host and netif answers, the row keeping the subject of each join | `a_group_joined_on_a_named_nic_is_judged_on_that_nic` (`#iface=lo`); `a_group_joined_on_an_address_is_judged_on_the_nics_that_hold_it`; `a_group_joined_without_an_iface_is_on_an_undetermined_nic` (`None`); `a_transport_that_cannot_answer_leaves_an_address_undetermined`; i5's member snapshot test unchanged |
 | g3 | ingress: `judges`, `ingress_peer`, the group's rate chain | over a loopback group: `a_policy_does_not_govern_a_group_unless_the_session_asks`; `a_governed_group_drops_a_denied_inbound_key` (an allowed key still heard); `a_rule_scoped_to_udp_governs_the_group_and_one_scoped_to_tcp_does_not`; `a_rule_narrowed_to_the_groups_nic_governs_it_and_one_narrowed_to_another_does_not`; `a_rule_naming_a_members_zid_never_matches_the_group`; `a_governed_groups_rate_limit_is_the_groups_not_each_members`; `a_unicast_face_beside_a_governed_group_is_judged_as_before` |
 | g4 | egress: the chain of `GroupTx` | `a_governed_group_is_not_sent_a_denied_key`; `a_governed_group_is_not_asked_a_denied_query`; `a_reply_on_a_denied_key_is_not_sent_to_the_group`; `a_denied_declaration_is_not_told_to_the_group` (under `multicast-declarations` on); `an_ungoverned_group_is_sent_what_the_egress_rules_deny`; with `access-qos-overwrite`, `a_put_the_overwrite_governs_leaves_on_the_group_with_the_qos_it_gives` |
-| g5 | the open: refusals and the notice | `a_node_that_governs_its_groups_is_refused_until_its_router_holds_them`; `a_traffic_policy_that_governs_groups_under_a_session_policy_that_does_not_is_refused`; `a_policy_left_off_beside_a_group_is_said_once` (the decision, by its inputs) |
+| g5 | the open: the node's refusal and the notice; the config field removed, its readers on the policy | `a_node_that_governs_its_groups_is_refused_until_its_router_holds_them` (refused by the policy's name); `a_policy_left_off_beside_a_group_is_said_once` (the decision, by its inputs); the tokio engine's group tests read the policy where they set the field (`a_policy_does_not_govern_a_group_unless_the_host_asks` and the rest of `multicast_glue.rs`) |
 
 g1 comes first since every other step reads the policy; g2 before g3 and g4, which read the
 subject; g5 last. g3 and g4 run in the forms `interceptors` with and without
