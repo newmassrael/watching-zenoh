@@ -9521,6 +9521,124 @@ mod tests {
         }
     }
 
+    /// The dial role's life in its handshake at the session's last endpoint, the first refused,
+    /// its open retried as `open_retry` says.
+    #[cfg(feature = "listen")]
+    fn handshaking_at_the_last(open_retry: wz_session_core::link_life::OpenRetry) -> UnicastLink {
+        life_as(
+            LinkRole::Dial,
+            open_retry,
+            &[
+                LinkInput::Open,
+                LinkInput::DialRefused,
+                LinkInput::DialMade,
+                LinkInput::HandshakeBegun,
+            ],
+        )
+    }
+
+    /// A face taken for a link `node` dialled, still in its handshake.
+    #[cfg(feature = "listen")]
+    fn taken_in_its_handshake(local: &CoopLocalSet<Still>, node: &[u8]) -> TestFace {
+        TestFace {
+            id: 1,
+            link: Link::Placed(wire(local, session(false, Some(node)), false, false)),
+            life: life_as(
+                LinkRole::Taken,
+                wz_session_core::link_life::OpenRetry::Once,
+                &[LinkInput::Taken],
+            ),
+        }
+    }
+
+    /// The dial role's handshake that is cut at a node whose own link to this session is still
+    /// in its handshake stands by for it, as it does for a link up: of two nodes that dialled
+    /// each other at once, the link one of them loses is closed while the one kept is still in
+    /// its handshake (`link_admission::LinkBook`), and read as an end the cut would end a session
+    /// whose open is tried once while that link comes up. The stand-by holds once that link is
+    /// up, the open that waits for the dial role waits no more, and the session's
+    /// `link-admission` policy changes none of it. CONTROL: the same life told its handshake
+    /// ended ends the session. Turned red by a reading that stands the dial role by only for a
+    /// link that is up (`LinkSupervisor::read_node`).
+    #[cfg(feature = "listen")]
+    #[test]
+    fn the_dial_role_cut_beside_a_link_in_its_handshake_stands_by_for_it() {
+        use wz_session_core::link_life::OpenRetry;
+
+        let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
+        let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
+        let node = [7u8, 1];
+        let handshaking = LinkPhase::Handshaking {
+            row: 0,
+            deadline_us: 0,
+        };
+        assert!(
+            handshaking_at_the_last(OpenRetry::Once)
+                .input(LinkInput::Ended, 0)
+                .ends_session(),
+            "CONTROL: read as an end, the cut ends a session whose open is tried once"
+        );
+
+        for admits in [None, Some(true), Some(false)] {
+            let mut faces = supervisor(
+                Link::Placed(wire(
+                    &local,
+                    dialled(session(false, Some(&node))),
+                    false,
+                    true,
+                )),
+                2,
+            );
+            set_life(&mut faces, handshaking_at_the_last(OpenRetry::Once));
+            if let Some(admits) = admits {
+                faces.links.admit_links(admits);
+            }
+            assert!(faces
+                .place_face(1, taken_in_its_handshake(&local, &node))
+                .is_ok());
+
+            let read = faces.read_face(&(), 0, 100, 0, &mut None, &mut None);
+            assert_eq!(
+                read.input,
+                LinkInput::HeldElsewhere,
+                "admitting {admits:?}: cut beside a link in its handshake"
+            );
+            let face = faces.face_mut(0).expect("the dial role's face");
+            let held = face.life.input(read.input, 0);
+            assert_eq!(
+                held.end_handshake(),
+                Some(1),
+                "admitting {admits:?}: the handshake cut is ended"
+            );
+            assert!(
+                !held.ends_session() && held.dial().is_none(),
+                "admitting {admits:?}: no session ends and nothing is dialled"
+            );
+            assert_eq!(face.life.phase(), LinkPhase::Held);
+            assert!(
+                face.life.open_settled(),
+                "admitting {admits:?}: an open waits for the dial role no more"
+            );
+            faces.put_link(0, Link::Idle);
+
+            assert_eq!(
+                faces.read_dial_node(&(), 1, 1, handshaking, LinkInput::Established, false),
+                LinkInput::Established,
+                "admitting {admits:?}: the node's own link comes up"
+            );
+            let _ = faces
+                .face_mut(1)
+                .expect("the taken face")
+                .life
+                .input(LinkInput::Established, 0);
+            assert_eq!(
+                faces.read_face(&(), 0, 100, 0, &mut None, &mut None).input,
+                LinkInput::Tick,
+                "admitting {admits:?}: the dial role stands by while that link is up"
+            );
+        }
+    }
+
     /// A handshake that ended names the Close this end staged, else the end of its task, else
     /// the deadline it is given up at; ending the link's task is what makes it the second.
     #[test]
