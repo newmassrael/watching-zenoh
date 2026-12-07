@@ -84,6 +84,29 @@ use wz_session_core::runtime_cell::FlagCell;
 /// the batch behind it.
 pub const STREAM_RX_CAPACITY: usize = u16::MAX as usize + STREAM_BATCH_LENGTH_BYTES;
 
+/// A wall clock: the seconds and nanoseconds since the Unix epoch, `None` when it reads no time.
+/// What a stream that closes at a date reads the date against ([`StreamSocket::expiry_left_ms`]):
+/// the clock its certificates' dates were verified on, which is not the session's, a monotonic
+/// one that a date set on the host does not move.
+pub type WallClock = fn() -> Option<(u64, u32)>;
+
+/// How long, in milliseconds, until `wall` reads the Unix second `at_unix`: 0 once it does, so
+/// the instant itself is past, as upstream zenoh judges a chain expired
+/// (`io/zenoh-link-commons/src/tls.rs` @ `if wakeup_time <= now {`). Never less than what is
+/// left: the clock's reading is cut to its millisecond. A clock that reads no time answers
+/// `u64::MAX`, which whoever asks reads as "ask again".
+pub fn ms_until_unix(at_unix: u64, wall: WallClock) -> u64 {
+    match wall() {
+        Some((secs, nanos)) => {
+            let now_ms = secs
+                .saturating_mul(1_000)
+                .saturating_add(u64::from(nanos / 1_000_000));
+            at_unix.saturating_mul(1_000).saturating_sub(now_ms)
+        }
+        None => u64::MAX,
+    }
+}
+
 /// One connected byte stream, IPv4 or IPv6: a platform's TCP socket, or a channel over one. A
 /// link's read and a send on it may reach the stream from two threads at once (a session's read
 /// task beside a thread that publishes), and each half is serialized: [`Self::try_read`] is made
@@ -287,6 +310,17 @@ pub trait StreamSocket: Sized {
     /// The zid of the key the peer proved when the stream was opened, for a stream that is a
     /// secure channel (decision D1); `None` for a plain connection, which proves nobody.
     fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
+        None
+    }
+
+    /// How long, in milliseconds, until the certificate chain the peer presented is no longer
+    /// valid, on the wall clock the stream was given to read that date against
+    /// ([`ms_until_unix`]): 0 once it has expired. `None`, the provided form, for a stream that
+    /// closes at no date: a plain connection, a secure channel that was not told to close at its
+    /// peer's expiry, and one whose peer presented no chain. The session of a link over the
+    /// stream asks it when the last answer has run out, never more than
+    /// `session_drive::EXPIRY_LOOK_MAX_MS` apart, and ends the link at 0.
+    fn expiry_left_ms(&self) -> Option<u64> {
         None
     }
 
@@ -3179,6 +3213,11 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         self.socket.step_due_ms()
     }
 
+    #[cfg(all(feature = "link-expiry", not(feature = "session-slot")))]
+    pub(crate) fn expiry_left_ms(&self) -> Option<u64> {
+        self.socket.expiry_left_ms()
+    }
+
     // Whoever waits for input, room is the socket's alone: the driver queues nothing of its own
     // ahead of it (`wait_for_room` asks the socket too, unless the last write already said the
     // stream had room), so a wait on the socket from outside answers what the session's own wait
@@ -3802,6 +3841,37 @@ mod tests {
             }),
             Some(Vec::from([String::from("vsock")]))
         );
+    }
+
+    /// The time left until a Unix second is what the wall clock it is read on has not yet counted
+    /// of it, the clock's reading cut to its millisecond so the answer is never less than what is
+    /// left, and 0 from the second itself on; a clock that reads no time answers the longest
+    /// time, which whoever asks reads as "ask again". CONTROL: a clock before the second.
+    /// Turned red by a reading rounded up, by an instant counted as still ahead, and by a clock
+    /// with no time read as the epoch.
+    #[test]
+    fn the_time_left_until_a_unix_second_is_read_on_the_wall_clock_it_is_given() {
+        fn before() -> Option<(u64, u32)> {
+            Some((10, 500_999_999))
+        }
+        fn at_it() -> Option<(u64, u32)> {
+            Some((12, 0))
+        }
+        fn after() -> Option<(u64, u32)> {
+            Some((13, 1))
+        }
+        fn at_the_end() -> Option<(u64, u32)> {
+            Some((u64::MAX, 999_999_999))
+        }
+        fn unset() -> Option<(u64, u32)> {
+            None
+        }
+        assert_eq!(ms_until_unix(12, before), 1_500, "CONTROL: a date ahead");
+        assert_eq!(ms_until_unix(12, at_it), 0, "the instant itself is past");
+        assert_eq!(ms_until_unix(12, after), 0);
+        assert_eq!(ms_until_unix(12, at_the_end), 0, "no time overflows");
+        assert_eq!(ms_until_unix(u64::MAX, before), u64::MAX - 10_500);
+        assert_eq!(ms_until_unix(12, unset), u64::MAX);
     }
 
     /// A link its owner waits for, over a stream that holds input of its own unread (a secure

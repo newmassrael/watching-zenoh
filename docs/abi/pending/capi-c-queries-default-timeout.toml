@@ -1,0 +1,13 @@
+summary = '''
+A get, a querier's get and a liveliness get that state no timeout (`timeout_ms` 0, or no
+options) wait the session's query timeout, the configuration's `queries_default_timeout`
+(10 s when it is not stated), where they waited a fixed 10 s whatever the configuration said.
+'''
+change = "meaning"
+family = "capi-c"
+reason = '''
+Preset parity with zenoh-c, whose get and querier leave the session's timeout in place when the
+options state none: zenoh-c src/get.rs:385 @ "if options.timeout_ms != 0 {" and
+src/querier.rs:114 @ "if options.timeout_ms != 0 {". No signature, value or layout changes.
+'''
+approved_by = "coordinator under owner delegation 2026-12-05 (preset parity)"
