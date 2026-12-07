@@ -856,7 +856,6 @@ dependencies = [
  "wz-capi-port",
  "wz-codecs",
  "wz-conformance-build",
- "wz-msvc-runtime",
  "wz-platform",
  "wz-session-core",
 ]
@@ -936,10 +935,6 @@ dependencies = [
  "wz-session-core",
  "wz-session-wire-fixtures",
 ]
-
-[[package]]
-name = "wz-msvc-runtime"
-version = "0.1.0"
 
 [[package]]
 name = "wz-node-time"

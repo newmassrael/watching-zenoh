@@ -452,7 +452,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-pico/src/option_fields.rs` | S12 | |
 | `crates/wz-capi-pico/src/os/arith.rs` | S12 | |
 | `crates/wz-capi-pico/src/os/mod.rs` | S7 | |
-| `crates/wz-capi-pico/src/os/no_std_host.rs` | S7 | |
 | `crates/wz-capi-pico/src/os/unix.rs` | S7 | |
 | `crates/wz-capi-pico/src/os/windows.rs` | S7 | |
 | `crates/wz-capi-pico/src/os/zephyr.rs` | S7 | |
@@ -525,6 +524,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-port/src/query.rs` | S7 | |
 | `crates/wz-capi-port/src/refusal.rs` | S7 | |
 | `crates/wz-capi-port/src/scout_ask.rs` | S7 | |
+| `crates/wz-cdylib-runtime/src/lib.rs` | S7 | |
 | `crates/wz-codecs/src/encoding_ids.rs` | S9 | |
 | `crates/wz-codecs/src/lib.rs` | S9 | |
 | `crates/wz-codecs/src/vle.rs` | S9 | |

@@ -4042,12 +4042,12 @@ dependencies = [
  "wz-app-frame",
  "wz-capi-coop",
  "wz-capi-port",
+ "wz-cdylib-runtime",
  "wz-codecs",
  "wz-codegen-build",
  "wz-conformance-build",
  "wz-ext-pubsub",
  "wz-host-sync",
- "wz-msvc-runtime",
  "wz-node-time",
  "wz-platform",
  "wz-router-core",
@@ -4109,6 +4109,15 @@ dependencies = [
 [[package]]
 name = "wz-cdylib-build"
 version = "0.1.0"
+
+[[package]]
+name = "wz-cdylib-runtime"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+ "wz-msvc-runtime",
+]
 
 [[package]]
 name = "wz-codecs"

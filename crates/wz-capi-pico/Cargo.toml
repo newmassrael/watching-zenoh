@@ -206,6 +206,7 @@ os-zephyr = [
 # the heap, as zenoh-pico's does not.
 os-host = [
     "dep:wz-capi-coop",
+    "dep:wz-cdylib-runtime",
     "dep:wz-host-sync",
     "dep:wz-runtime-posix",
     "wz-capi-coop/host-sys",
@@ -443,12 +444,13 @@ resource-snapshot = [
 # read what the engine is opened with, and nothing of it is linked into a build without it.
 session-memory = ["unstable-api"]
 # `panic-report-formatted`: the report the library's panic handler on a host writes before it ends
-# the process (`src/os/no_std_host.rs`, `panicked`) carries the panic's message formatted with its
+# the process (`wz-cdylib-runtime`, `panicked`) carries the panic's message formatted with its
 # arguments by `core::fmt`, for a debug build. Off, the report is the place the panic was raised
 # alone, written by the handler's own digit writer: the handler reads no message, so the arguments
 # of no panic of the image are formatted and no formatting is linked for them. wz's own, off as zenoh-pico's reference build
-# is. Only the handler `os-host` defines reads it; a Zephyr image's is its board's.
-panic-report-formatted = []
+# is. Only the handler `os-host` defines reads it, so it is that crate's feature of this name where
+# the build has it; a Zephyr image's handler is its board's.
+panic-report-formatted = ["wz-cdylib-runtime?/panic-report-formatted"]
 # `segment-sender`: the sending side of a declared segment profile and the doors that drive it
 # (`zext_segment_sender_*`): one message of the application's own cut into the pieces the
 # profile's header describes, put on a publisher or handed to a callback. wz's own, which zenoh-pico
@@ -1298,8 +1300,9 @@ transport-link-quic = ["dep:wz-tls-pem", "wz-capi-coop?/quic"]
 # runtime are `std`'s (`c_library_runtime!` names none), so a link whose code links `std`
 # (`transport-link-quic`) can be built into it. The library a release ships has no `std`
 # (docs/win-budget/std-heap.md, S1), so no release profile names this or what needs it
-# (`wz_config.py`, the release libraries' guard): it is a host build's explicit opt-in.
-host-std = ["os-host"]
+# (`wz_config.py`, the release libraries' guard): it is a host build's explicit opt-in. The
+# runtime crate is told, so it loads no C runtime of an MSVC target beside `std`'s.
+host-std = ["os-host", "wz-cdylib-runtime/host-std"]
 # R311y534 — the `tls/` link, dial AND accept, sealed by rustls as zenoh's own TLS link is. Unlike
 # unixpipe this is zenoh-pico-native on BOTH sides (its `z_pub_tls.c` / `z_sub_tls.c` each take
 # `-e tls/...` and `-l tls/...`), and it is what the §5.27 api-compat-pico drop-in legs for those
@@ -1645,6 +1648,13 @@ wz-platform = { path = "../wz-platform", default-features = false }
 # byte zid per session when the config carries no explicit one
 # (`~/zenoh-pico/src/api/api.c:846-855`).
 getrandom = "0.2"
+# What the library's last crate defines in `std`'s place on a host (the global allocator over the
+# host's heap, the panic handler, the personality routine), named by `c_library_runtime!`, and on
+# an MSVC target the C runtime the library links in Visual Studio's place, which that crate loads
+# in the build that does not unwind: so the library's last crate links both by naming this crate,
+# and a build with `std` (`host-std`) loads no second C runtime. A crate of its own, since the
+# library of the additional doors defines the same for itself (`wz-capi-pico-ext`).
+wz-cdylib-runtime = { path = "../wz-cdylib-runtime", optional = true }
 
 # R311y478 — the pico PLATFORM surface (z_malloc / z_free / z_clock_* ) forwards
 # to libc rather than reimplementing it. `z_malloc` and `z_free` MUST be the C
@@ -1667,17 +1677,9 @@ libc = "0.2"
 # below is one namespace the file calls into, and nothing else is enabled.
 # `Storage_FileSystem` and `System_IO` open and read the PEM files a `tls/` config names
 # (`read_file`), as the C runtime's `fopen` that zenoh-pico's Mbed TLS reads them with.
-# `System_Memory` is the process heap the library's own memory comes from in a build
-# without `std` (`os-host` on Windows, `src/os/no_std_host.rs`), `Security_Cryptography`
-# the process's random number generator `random_fill` draws from (`ProcessPrng`).
-# The C runtime of an MSVC target, in Visual Studio's place, for the library without `std`: so it
-# links with the toolchain's own linker and the DLL imports no C runtime DLL. Loaded by
-# `src/os/no_std_host.rs` in the build that does not unwind and has the host engine alone, so the
-# library's last crate links it by naming this crate, and a build with `std`, which links Visual
-# Studio's C runtime, never loads it.
-[target.'cfg(all(windows, target_env = "msvc"))'.dependencies]
-wz-msvc-runtime = { path = "../wz-msvc-runtime" }
-
+# `Security_Cryptography` is the process's random number generator `random_fill` draws from
+# (`ProcessPrng`). The process heap, standard error and the debugger's line are the runtime
+# crate's calls (`wz-cdylib-runtime`), which names their namespaces itself.
 [target.'cfg(windows)'.dependencies.windows-sys]
 version = "0.61"
 features = [
@@ -1685,10 +1687,7 @@ features = [
     "Win32_Security",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
-    "Win32_System_Console",
-    "Win32_System_Diagnostics_Debug",
     "Win32_System_IO",
-    "Win32_System_Memory",
     "Win32_System_Performance",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",

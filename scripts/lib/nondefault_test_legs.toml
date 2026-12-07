@@ -2806,11 +2806,6 @@
 "wz-capi-pico:os::tests::the_single_threaded_arm_starts_no_thread_of_the_host:434cf65a os-host" = ""
 "wz-capi-pico:os::tests::the_single_threaded_arm_starts_no_thread_of_the_host:434cf65a single-thread" = ""
 
-# The report a panic of the host's library writes, formatted whole (`panic-report-formatted`):
-# the formatted form's tests beside the literal form's, which the default build runs.
-"wz-capi-pico:panic_report_tests:::cc4a4475" = "wz-capi-pico|hook|panic_report_tests::|"
-"wz-capi-pico:panic_report_tests:::cc4a4475 panic-report-formatted" = ""
-
 # The channels a program places in its own memory (`zext_channel_*`, behind `placed-channels`,
 # which no preset turns on): the tests of the doors, and the file that feeds them from two
 # sessions over loopback TCP. Nothing leaves the host.
@@ -3014,6 +3009,12 @@
 # (`proto_encode_tests::`): its one test needs `message-payload`, which no row above builds.
 "wz-capture:proto_encode_tests:::9c8c02ac" = "wz-capture|hook|proto_encode_tests::|"
 "wz-capture:proto_encode_tests:::9c8c02ac message-payload" = ""
+
+# The report a panic of a host's library writes, formatted whole (`panic-report-formatted`):
+# the formatted form's tests beside the literal form's, which the default build runs. The pico
+# ABI's feature of that name is a forward to this one.
+"wz-cdylib-runtime:panic_report_tests:::cc4a4475" = "wz-cdylib-runtime|hook|panic_report_tests::|"
+"wz-cdylib-runtime:panic_report_tests:::cc4a4475 panic-report-formatted" = ""
 
 # The rules of the advanced plane that no runtime owns (the `@adv` grammar, the `_time` selector,
 # the cache ring and its answer, the publisher's composite). `transport-shm` makes a cached

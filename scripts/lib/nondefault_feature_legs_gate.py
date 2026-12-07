@@ -146,6 +146,13 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
         "feature of the same name and the session core's policy domain; the engine's legs run the "
         "tests that read it",
     ),
+    ("wz-capi-pico", "panic-report-formatted"): Exemption(
+        "forward",
+        "the report a panic of the host's library writes with its message formatted, the runtime "
+        "crate's feature of the same name, where the handler and its report are (a crate of its "
+        "own, which the library of the additional doors links too); that crate's leg with it runs "
+        "the formatted report's tests",
+    ),
     ("wz-capi-pico", "pinning-lock"): Exemption(
         "lane",
         "never built: every feature of the crate, which a pinning repository's lock feature names so "

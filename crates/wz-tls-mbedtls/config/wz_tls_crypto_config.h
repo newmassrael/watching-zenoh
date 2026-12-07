@@ -103,7 +103,7 @@ void wz_tls_no_free(void *ptr);
  * other fault the library cannot continue past ends it: not by the C runtime's `exit`, which would
  * run the program's exit handlers from inside a library call, and which the pico C library without
  * `std` on Windows does not have. With MSVC, the fast fail the library's own abort is
- * (`FAST_FAIL_FATAL_APP_EXIT`, wz-capi-pico `src/os/no_std_host.rs`); elsewhere the C library's
+ * (`FAST_FAIL_FATAL_APP_EXIT`, wz-cdylib-runtime `src/lib.rs`); elsewhere the C library's
  * `abort`. */
 #if defined(_MSC_VER)
 #include <intrin.h>

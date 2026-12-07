@@ -986,9 +986,9 @@ jobs:
           [ "$host" = PASS ] || overall=FAIL
           # The library without `std` stands on these: the host's lock, condition variable, parker,
           # threads and clocks (`wz-host-sync`: pthreads, or Win32 on Windows), and its global
-          # allocator (`src/os/no_std_host.rs`: the C library's heap, or the process heap on
-          # Windows), whose tests are compiled in every test build of the library. A filter that
-          # runs no test is not a pass, so the allocator's count is read from the harness's line.
+          # allocator (`wz-cdylib-runtime`: the C library's heap, or the process heap on
+          # Windows), beside the report its panic handler writes. A run of no test is not a pass,
+          # so the count is read from the harness's line.
           # Its `std` build is the lock every C ABI crate holds with `std` (`std`'s where it lies in
           # its own bytes, the in-place one on macOS), whose tests count what a first take
           # allocates and read a panicked holder's lock as poisoned.
@@ -999,12 +999,12 @@ jobs:
           [ "$sync" = PASS ] || overall=FAIL
           heap=FAIL
           heap_log="$(mktemp)"
-          if (cd crates && cargo test -p wz-capi-pico --lib os::no_std_host::) > "$heap_log" 2>&1 \
+          if (cd crates && cargo test -p wz-cdylib-runtime --lib) > "$heap_log" 2>&1 \
               && grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$heap_log"; then
             heap=PASS
           fi
           cat "$heap_log"
-          verdict "the global allocator of the library without std (os::no_std_host):" "$heap"
+          verdict "the global allocator of the library without std (wz-cdylib-runtime):" "$heap"
           [ "$heap" = PASS ] || overall=FAIL
           for features in os-host os-host,app-transport; do
             built=FAIL

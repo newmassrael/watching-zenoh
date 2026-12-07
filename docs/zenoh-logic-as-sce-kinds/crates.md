@@ -37,6 +37,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-capi-replay` | excluded: analyzer | The C ABI of capture replay; follows `wz-replay`. |
 | `wz-capture` | excluded: analyzer | The analyzer (pcap reading, dissection, flow verdicts); its place in the migration is the open point of section 8. |
 | `wz-cdylib-build` | excluded: build | Build-script helper that links the C ABI libraries. |
+| `wz-cdylib-runtime` | S7 | |
 | `wz-codecs` | S9 | |
 | `wz-command-seal` | S6 | |
 | `wz-codecs-test-support` | excluded: test | Helpers for the generated codecs' tests. |

@@ -1018,7 +1018,6 @@ dependencies = [
  "wz-capi-port",
  "wz-codecs",
  "wz-conformance-build",
- "wz-msvc-runtime",
  "wz-platform",
  "wz-session-core",
 ]
@@ -1121,10 +1120,6 @@ dependencies = [
 
 [[package]]
 name = "wz-mcu-stack"
-version = "0.1.0"
-
-[[package]]
-name = "wz-msvc-runtime"
 version = "0.1.0"
 
 [[package]]
