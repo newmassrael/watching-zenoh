@@ -56,7 +56,7 @@ use crate::get::{z_moved_closure_reply_t, GetFacts, GetFrom, GetShape, GetSource
 use crate::get::{z_query_consolidation_t, z_query_target_t};
 use crate::keyexpr::declared_of;
 use crate::matching::{
-    declare_on_filter, z_matching_status_t, z_moved_closure_matching_status_t,
+    declare_on_filter, status_on_filter, z_matching_status_t, z_moved_closure_matching_status_t,
     z_owned_matching_listener_t,
 };
 use crate::option_defaults::{write_defaults, Defaults};
@@ -634,16 +634,7 @@ pub unsafe extern "C" fn z_querier_get_matching_status(
     querier: *const z_loaned_querier_t,
     matching_status: *mut z_matching_status_t,
 ) -> ZResult {
-    guarded(|| {
-        if matching_status.is_null() {
-            return Z_ERR_NULL;
-        }
-        let Some(filter) = querier_filter(querier) else {
-            return Z_ERR_NULL;
-        };
-        (*matching_status).matching = filter.matches();
-        Z_OK
-    })
+    guarded(|| status_on_filter(querier_filter(querier), matching_status))
 }
 
 /// Declare a querier matching listener, handing back a handle (pico

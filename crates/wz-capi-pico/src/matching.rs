@@ -327,16 +327,7 @@ pub unsafe extern "C" fn z_publisher_get_matching_status(
     publisher: *const z_loaned_publisher_t,
     matching_status: *mut z_matching_status_t,
 ) -> ZResult {
-    guarded(|| {
-        if matching_status.is_null() {
-            return Z_ERR_NULL;
-        }
-        let Some(filter) = publisher_filter(publisher) else {
-            return Z_ERR_NULL;
-        };
-        (*matching_status).matching = filter.matches();
-        Z_OK
-    })
+    guarded(|| status_on_filter(publisher_filter(publisher), matching_status))
 }
 
 /// Declare a matching listener, handing back a handle (pico
@@ -372,6 +363,33 @@ crate::abi::retire_doors! {
     /// A gravestone is answered `Z_OK`, as pico's undeclare answers every listener.
     z_undeclare_matching_listener(z_moved_matching_listener_t => z_owned_matching_listener_t)
         -> ZResult, vacant Z_OK;
+}
+
+/// The one body of every matching status door, a publisher's, an advanced publisher's and a
+/// querier's: whether what the entity's write filter counts has a match ([`FilterOn::matches`]),
+/// written into `matching_status`.
+///
+/// `filter` is the entity's, with the engine its owner reaches, `None` when the entity's handle
+/// was not a live one. Refused with `Z_ERR_NULL` and nothing written: a null `matching_status`,
+/// and no entity.
+///
+/// # Safety
+/// `matching_status` must be null or valid and writable.
+// Out of line: each status door would inline the refusals and the read.
+#[inline(never)]
+pub(crate) unsafe fn status_on_filter(
+    filter: Option<FilterOn<'_>>,
+    matching_status: *mut z_matching_status_t,
+) -> ZResult {
+    if matching_status.is_null() {
+        return Z_ERR_NULL;
+    }
+    let Some(filter) = filter else {
+        return Z_ERR_NULL;
+    };
+    // SAFETY: the caller's: a valid, writable status.
+    unsafe { (*matching_status).matching = filter.matches() };
+    Z_OK
 }
 
 /// The one body of every matching listener declare — a publisher's, an advanced
@@ -442,6 +460,37 @@ pub(crate) unsafe fn declare_on_filter(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A status asked of no entity, or into no status, is refused with `Z_ERR_NULL` and nothing is
+    /// written, through the one body and through the publisher's and the querier's doors that
+    /// call it. Turned red by a body that writes a status for no entity or through a null
+    /// pointer, or a door that answers a null loan with another code or writes for it.
+    #[test]
+    fn a_status_asked_of_no_filter_or_into_nothing_is_refused() {
+        let mut status = z_matching_status_t { matching: true };
+        // SAFETY: a live status of this frame, and none.
+        unsafe {
+            assert_eq!(status_on_filter(None, &mut status), Z_ERR_NULL);
+            assert_eq!(status_on_filter(None, core::ptr::null_mut()), Z_ERR_NULL);
+        }
+        assert!(status.matching, "no entity writes no status");
+        // SAFETY: null loans, which name no entity, and a live status.
+        unsafe {
+            assert_eq!(
+                z_publisher_get_matching_status(core::ptr::null(), &mut status),
+                Z_ERR_NULL
+            );
+        }
+        #[cfg(feature = "query")]
+        {
+            // SAFETY: as above.
+            let code = unsafe {
+                crate::querier::z_querier_get_matching_status(core::ptr::null(), &mut status)
+            };
+            assert_eq!(code, Z_ERR_NULL);
+        }
+        assert!(status.matching, "a null loan writes no status");
+    }
 
     /// The ABI sizes a C program stack-allocates through pico's own header,
     /// measured against the vendored headers and pinned here so padding drift
