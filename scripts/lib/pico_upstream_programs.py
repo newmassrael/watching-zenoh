@@ -100,10 +100,14 @@ runs on a hosted runner that holds nothing but this run.
 THE CONTROL runs first: each scenario is run with zenoh-pico in the place of the library too, and a
 scenario the control cannot pass is NOT-MEASURED (the host cannot carry it): never a pass, and never
 a red of the library. What a host is known not to carry is declared (`HOST_CANNOT_CARRY`, each row
-with its reason): with the control, such a scenario whose control fails is NOT-CARRIED, and one whose
-control passes FAILs until its row is dropped. `--no-control` skips the control, for a narrowed run by
-hand and for a push, which then does not play a declared scenario (NOT-CARRIED) rather than read the
-host's failure as the library's.
+with its reason), and with the control such a scenario is judged on rates, not on one play: the
+control and the library play it in alternate pairs, read by Wald's sequential test on failure rates
+(`sequential_rates`, `Runner.pairs`). The library failing it more often than the control FAILs; the
+control failing it as seldom as on a host that carries it FAILs until the row is dropped; the control
+failing it as often as on a host that does not is NOT-CARRIED; neither decided is NOT-MEASURED. Its
+first pair plays in its turn, its further pairs after every other scenario in the time the deadline
+leaves. `--no-control` skips the control, for a narrowed run by hand and for a push, which then does
+not play a declared scenario (NOT-CARRIED) rather than read the host's failure as the library's.
 
 THE DEADLINE (`--until`, seconds since the epoch) is the caller's own limit: a scenario whose plays
 could outlast it is not started and is NOT-MEASURED with the reason, so the limit never cuts a play
@@ -175,6 +179,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import pico_windows_package as pwp  # noqa: E402  the package's reader and compiler, the library's build pieces
 from artifact_root import artifact  # noqa: E402  where the checkout's products are
 import wz_config  # noqa: E402  the declaration, the feature table and the reference's switches
+import sequential_rates  # noqa: E402  Wald's test on failure rates, for a scenario a host does not carry
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 CRATES = ROOT / "crates"
@@ -1386,12 +1391,25 @@ SCRIPTS_NOT_PLAYED = {
 
 # The scenarios a host cannot carry: zenoh-pico itself, in the library's place, fails them there
 # (read on both widths by Platform run 47994178989's `pico-upstream-windows`, x64 and x86).
-# A run with the control plays each and reads its control: a failure is the expected NOT-CARRIED,
-# and a pass makes the scenario FAIL until its row is dropped, so a row outlives no fix of the host.
-# A run without it (ci.yml's push) does not play them, since its failure there would read as the
-# library's.
-_PERF_END = ("zenoh-pico's z_perf_rx never prints that its test ended: the sender's last packet does not "
-             "reach it within the bound on this host, with zenoh-pico on both sides")
+# A run with the control plays each in alternate pairs with the library until Wald's test decides
+# (`Runner.pairs`): a control failing at the rate of a host that does not carry it is the expected
+# NOT-CARRIED, one failing at the rate of a host that does makes the scenario FAIL until its row is
+# dropped, so a row outlives no fix of the host, and a library failing more often than the control
+# FAILs. A run without it (ci.yml's push) does not play them, since its failure there would read as
+# the library's.
+_PERF_END = ("zenoh-pico's z_perf_rx mostly does not print that its test ended: the samples stop reaching it "
+             "before the sender's last packet, with zenoh-pico on both sides (11 of 12 control plays of "
+             "Platform runs 47994178989, 48069704321 and 48121151063)")
+# The scenarios above are judged on samples, at the error rates and on at most the pairs of the
+# classification of a failing lane (docs/rfc/0001-a-lane-lands-alone-and-a-verdict-is-keyed-by-what-it-read.md,
+# section 8.2, step 3; `sequential_rates`).
+SEQUENTIAL_PAIRS = 60
+# The control's failure rate on a host that carries the scenario, and on one that does not.
+HOST_CARRIES = 0.05
+HOST_CANNOT = 0.25
+# Where only one play of a pair fails, the chance it is the library's when the library's odds of
+# failing are nine times the control's.
+LIBRARY_WORSE = 0.9
 _MSVC_C_INIT = ("{path} initializes a file-scope pointer from another, which C does not take as a "
                 "constant and MSVC's cl refuses (C2099), whatever header it is compiled against")
 HOST_CANNOT_CARRY = {
@@ -3487,6 +3505,40 @@ class Built:
     said: str = ""
 
 
+@dataclass
+class Paired:
+    """The samples of a scenario its host is declared not to carry, on a run with the control: the
+    control and the library played in alternate pairs (`Runner.pairs`), read by two tests, whether the
+    control's failure rate is a carrying host's or not (`host`), and whether the library fails more
+    often than the control (`rates`)."""
+
+    sc: Scenario | ScriptCase
+    uncarried: str
+    host: sequential_rates.RateTest = field(
+        default_factory=lambda: sequential_rates.RateTest(HOST_CARRIES, HOST_CANNOT))
+    rates: sequential_rates.PairTest = field(default_factory=lambda: sequential_rates.PairTest(LIBRARY_WORSE))
+    pairs: int = 0
+    library_failed: int = 0
+    control_failed: int = 0
+    last_library: str = ""
+    last_control: str = ""
+    shown_library: str = ""
+    shown_control: str = ""
+    unmeasured: str = ""
+
+    def decided(self) -> bool:
+        """Whether no further pair can change the verdict: the library failing more often FAILs whatever
+        the host's rate, a carrying host's rate FAILs the row whatever the library's, and NOT-CARRIED
+        takes both the rate of a host that does not carry it and a library that fails no more often."""
+        if self.unmeasured or self.rates.verdict() == sequential_rates.H1 or self.host.verdict() == sequential_rates.H0:
+            return True
+        return self.rates.verdict() == sequential_rates.H0 and self.host.verdict() == sequential_rates.H1
+
+    def counts(self) -> str:
+        return (f"in {self.pairs} alternate pair(s) of plays the library failed {self.library_failed} "
+                f"and zenoh-pico in its place {self.control_failed}")
+
+
 class Runner:
     def __init__(self, host, subject: Library, reference: Library, zenohd: pathlib.Path, scratch: pathlib.Path,
                  control: bool, network: Network | None = None, group_batch: int | None = None,
@@ -3594,10 +3646,12 @@ class Runner:
         why = played.findings
         return "; ".join(why), True, diagnostics(case, tag, played.records, played.router_log) if why else ""
 
-    def scenario(self, sc: Scenario | ScriptCase) -> str:
-        """PASS, FAIL or NOT-MEASURED for the scenario or script case on the library under test; under a
-        line that is not a pass, the tails of what its processes printed. A script case that runs its
-        programs under a host tool this host lacks measures nothing, on either library."""
+    def scenario(self, sc: Scenario | ScriptCase, opened: list[Paired] | None = None) -> str | None:
+        """PASS, FAIL, NOT-MEASURED or NOT-CARRIED for the scenario or script case on the library under
+        test; under a line that is not a pass, the tails of what its processes printed. A script case
+        that runs its programs under a host tool this host lacks measures nothing, on either library.
+        A scenario judged on pairs (`pairs`) that its first pair does not decide is put on `opened`,
+        when one is given, for its caller to play on later, and has no verdict yet (None)."""
         reference, subject = self.libs[REFERENCE], self.libs[LIBRARY]
         tool = sc.tool if isinstance(sc, ScriptCase) else ()
         if tool and shutil.which(tool[0]) is None:
@@ -3622,37 +3676,98 @@ class Runner:
             self.line(sc, subject, f"NOT-MEASURED: the run's deadline leaves {max(left, 0.0):.0f} s, less than the "
                                    f"{need:.0f} s its plays can take")
             return "NOT-MEASURED"
-        stale = ""
         if self.control and uncontrolled:
             self.line(sc, reference, f"NOT-MEASURED: {uncontrolled}")
+        elif self.control and uncarried is not None:
+            paired = Paired(sc, uncarried)
+            self.pair(paired)
+            if opened is None or paired.decided():
+                return self.pairs(paired, 1)
+            opened.append(paired)
+            return None
         elif self.control:
             why, _, shown = self.attempt(sc, {"subject": REFERENCE, "peer": REFERENCE}, "control")
             self.line(sc, reference, "PASS" if not why else f"FAIL: {why}")
-            if why and uncarried is not None:
-                self.line(sc, subject, f"NOT-CARRIED: the control did not pass, as this host is declared not to "
-                                       f"carry it ({uncarried})")
-                print(shown, flush=True)
-                return "NOT-CARRIED"
             if why:
                 self.line(sc, subject, f"NOT-MEASURED: the control did not pass, so the host cannot carry it ({why}); "
                                        "HOST_CANNOT_CARRY does not declare it")
                 print(shown, flush=True)
                 return "NOT-MEASURED"
-            if uncarried is not None:
-                stale = (f"HOST_CANNOT_CARRY declares that this host cannot carry it ({uncarried}), and the control "
-                         "passed, so the declaration is to be dropped")
         why, measured, shown = self.attempt(sc, {"subject": LIBRARY, "peer": REFERENCE}, "subject")
-        if stale:
-            self.line(sc, subject, f"FAIL: {stale}" + (f"; the library: {why}" if why else ""))
-            if why:
-                print(shown, flush=True)
-            return "FAIL"
         if not why:
             self.line(sc, subject, "PASS")
             return "PASS"
         verdict = "NOT-MEASURED" if not measured else "FAIL"
         self.line(sc, subject, f"{verdict}: {why}")
         print(shown, flush=True)
+        return verdict
+
+    def pair(self, paired: Paired) -> None:
+        """One more pair of plays of a scenario judged on pairs, the control's and then the library's,
+        added to both tests. A library's play that measured nothing ends the sampling."""
+        n = paired.pairs + 1
+        sc = paired.sc
+        control_why, _, control_shown = self.attempt(sc, {"subject": REFERENCE, "peer": REFERENCE}, f"control-{n}")
+        why, measured, shown = self.attempt(sc, {"subject": LIBRARY, "peer": REFERENCE}, f"subject-{n}")
+        if why and not measured:
+            paired.unmeasured, paired.shown_library = why, shown
+            return
+        paired.pairs = n
+        if control_why:
+            paired.control_failed += 1
+            paired.last_control, paired.shown_control = control_why, control_shown
+        if why:
+            paired.library_failed += 1
+            paired.last_library, paired.shown_library = why, shown
+        paired.host.add(bool(control_why))
+        paired.rates.add(bool(why), bool(control_why))
+
+    def pairs(self, paired: Paired, share: int) -> str:
+        """The verdict of a scenario its host is declared not to carry, on a run with the control: pairs
+        are played until the two tests decide it (`Paired.decided`), `SEQUENTIAL_PAIRS` are played, or
+        the scenario's share of the time the run's deadline leaves (one part in `share`) is less than
+        a pair's plays can take."""
+        need = self.need_s(paired.sc, False)
+        left = self.left_s()
+        stop_at = None if left is None else time.time() + max(left, 0.0) / max(share, 1)
+        while not paired.decided() and paired.pairs < SEQUENTIAL_PAIRS:
+            if stop_at is not None and stop_at - time.time() < need:
+                break
+            self.pair(paired)
+        return self.paired_verdict(paired)
+
+    def paired_verdict(self, paired: Paired) -> str:
+        """The lines and the verdict of a scenario judged on pairs, from what its two tests read: the
+        library failing more often FAILs; else the control failing at a carrying host's rate FAILs the
+        row; else the control failing at the rate of a host that does not carry it is NOT-CARRIED;
+        else NOT-MEASURED, with the counts."""
+        reference, subject = self.libs[REFERENCE], self.libs[LIBRARY]
+        sc, counts = paired.sc, paired.counts()
+        if paired.pairs:
+            self.line(sc, reference, f"FAIL: it failed {paired.control_failed} of {paired.pairs} plays; the last: "
+                                     f"{paired.last_control}" if paired.control_failed
+                      else f"PASS: it passed {paired.pairs} of {paired.pairs} plays")
+        rates, host = paired.rates.verdict(), paired.host.verdict()
+        if paired.unmeasured:
+            verdict, why = "NOT-MEASURED", paired.unmeasured + (f" ({counts} before)" if paired.pairs else "")
+        elif rates == sequential_rates.H1:
+            verdict, why = "FAIL", (f"the library fails it more often than zenoh-pico in its place on this host "
+                                    f"({counts}); the last: {paired.last_library}")
+        elif host == sequential_rates.H0:
+            verdict, why = "FAIL", (f"HOST_CANNOT_CARRY declares that this host cannot carry it ({paired.uncarried}), "
+                                    f"and zenoh-pico in the library's place fails it at {HOST_CARRIES:.0%} or less "
+                                    f"({counts}), so the declaration is to be dropped")
+        elif host == sequential_rates.H1:
+            verdict, why = "NOT-CARRIED", (f"zenoh-pico in the library's place fails it at {HOST_CANNOT:.0%} or more "
+                                           f"on this host, as declared ({paired.uncarried}); {counts}; "
+                                           + ("the library fails it no more often" if rates == sequential_rates.H0
+                                              else "whether the library fails it more often is not decided"))
+        else:
+            verdict, why = "NOT-MEASURED", f"whether this host carries it is not decided ({counts})"
+        self.line(sc, subject, f"{verdict}: {why}")
+        shown = paired.shown_library or paired.shown_control
+        if shown:
+            print(shown, flush=True)
         return verdict
 
     def need_s(self, sc: Scenario | ScriptCase, uncontrolled: bool) -> float:
@@ -3680,10 +3795,17 @@ class Runner:
 
     def tally(self, scenarios: list[Scenario | ScriptCase]) -> dict[str, int]:
         """How many of the scenarios pass, fail, are not measured and are not carried by this host as
-        declared, on the library under test, played in the order `by_need` gives."""
+        declared, on the library under test, played in the order `by_need` gives. A scenario judged
+        on pairs (`pairs`) plays its first pair in that order and the pairs that decide it after every
+        other scenario, each in an even share of the time the deadline leaves."""
         tally = {"PASS": 0, "FAIL": 0, "NOT-MEASURED": 0, "NOT-CARRIED": 0}
+        opened: list[Paired] = []
         for sc in self.by_need(scenarios):
-            tally[self.scenario(sc)] += 1
+            verdict = self.scenario(sc, opened)
+            if verdict is not None:
+                tally[verdict] += 1
+        for i, paired in enumerate(opened):
+            tally[self.pairs(paired, len(opened) - i)] += 1
         return tally
 
     def by_need(self, scenarios: list[Scenario | ScriptCase]) -> list[Scenario | ScriptCase]:
@@ -3859,17 +3981,24 @@ def selftest() -> int:
                and len(why) > 40, (host, sc_id))
 
     class Played(Runner):
-        """A runner on a Windows host whose plays give the verdicts `results` names by tag."""
+        """A runner on a Windows host whose plays give the verdicts `results` names by the tag's first
+        word: one verdict for every play, or a list the plays take in turn. A play of a word in
+        `unmeasured` measured nothing."""
 
-        def __init__(self, control: bool, results: dict[str, str], until: float | None = None):
+        def __init__(self, control: bool, results: dict[str, str | list[str]], until: float | None = None,
+                     unmeasured: tuple[str, ...] = ()):
             super().__init__(types.SimpleNamespace(name="windows", width="x64"),
                              Library(LIBRARY, "w", [], [], []), Library(REFERENCE, "p", [], [], []),
                              pathlib.Path("zenohd"), pathlib.Path("."), control, until=until)
-            self.results, self.played, self.lines = results, [], []
+            self.results, self.played, self.lines, self.unmeasured = results, [], [], unmeasured
 
         def attempt(self, sc, letters, tag):
+            word = tag.split("-")[0]
+            turn = sum(1 for t in self.played if t.split("-")[0] == word)
             self.played.append(tag)
-            return self.results[tag], True, ""
+            given = self.results[word]
+            why = given if isinstance(given, str) else given[turn % len(given)]
+            return why, word not in self.unmeasured, ""
 
         def line(self, sc, lib, verdict):
             self.lines.append(verdict)
@@ -3880,12 +4009,50 @@ def selftest() -> int:
         alone = Played(False, {"subject": "the peer did not end"})
         expect("a run without the control plays no scenario its host is declared not to carry",
                alone.scenario(uncarried) == "NOT-CARRIED" and alone.played == [], alone.played)
+        pairs_of = lambda n: [f"{word}-{i}" for i in range(1, n + 1) for word in ("control", "subject")]  # noqa: E731
         ruled = Played(True, {"control": "the peer did not end", "subject": ""})
-        expect("a declared scenario whose control fails is not carried, and the library is not played",
-               ruled.scenario(uncarried) == "NOT-CARRIED" and ruled.played == ["control"], ruled.played)
+        expect("a declared scenario whose control fails and whose library passes is not carried, after the three "
+               "pairs that put the control's rate at a host's that cannot carry it and the library's no higher",
+               ruled.scenario(uncarried) == "NOT-CARRIED" and ruled.played == pairs_of(3)
+               and "no more often" in ruled.lines[-1], (ruled.played, ruled.lines))
+        both = Played(True, {"control": "the peer did not end", "subject": "the peer did not end"})
+        expect("a declared scenario both fail every time is not carried, the library's rate undecided after the "
+               "most pairs", both.scenario(uncarried) == "NOT-CARRIED" and both.played == pairs_of(SEQUENTIAL_PAIRS)
+               and "not decided" in both.lines[-1], (len(both.played), both.lines))
         stale = Played(True, {"control": "", "subject": ""})
-        expect("a declared scenario whose control passes fails, whatever the library does, so its row is dropped",
-               stale.scenario(uncarried) == "FAIL" and "HOST_CANNOT_CARRY" in stale.lines[-1], stale.lines)
+        expect("a declared scenario whose control passes the twenty pairs that put its rate at a carrying host's "
+               "fails, so its row is dropped", stale.scenario(uncarried) == "FAIL" and stale.played == pairs_of(20)
+               and "HOST_CANNOT_CARRY" in stale.lines[-1], (len(stale.played), stale.lines))
+        once = Played(True, {"control": ["", "the peer did not end", "the peer did not end", "the peer did not end"],
+                             "subject": ""})
+        expect("one pass of the control among failures does not drop the row",
+               once.scenario(uncarried) == "NOT-CARRIED" and once.played == pairs_of(6), (once.played, once.lines))
+        worse = Played(True, {"control": ["the peer did not end", ""], "subject": "the subject did not end"})
+        expect("a library that fails each pair the control passes fails after the eight such pairs that decide it "
+               "fails more often", worse.scenario(uncarried) == "FAIL" and worse.played == pairs_of(16)
+               and "more often" in worse.lines[-1], (len(worse.played), worse.lines))
+        lost = Played(True, {"control": "the peer did not end", "subject": "the router did not come up"},
+                      unmeasured=("subject",))
+        expect("a library's play that measured nothing ends the pairs, not measured",
+               lost.scenario(uncarried) == "NOT-MEASURED" and lost.played == pairs_of(1)
+               and "router" in lost.lines[-1], (lost.played, lost.lines))
+        pair_s = Played(True, {}).need_s(uncarried, False)
+        shared = Played(True, {"control": "the peer did not end", "subject": "the peer did not end"},
+                        until=time.time() + 1.5 * pair_s)
+        opened: list[Paired] = []
+        first = shared.scenario(uncarried, opened)
+        expect("a declared scenario its first pair does not decide waits on the run's list, without a verdict yet",
+               first is None and len(opened) == 1 and shared.played == pairs_of(1), shared.played)
+        expect("its further pairs stop when its share of the time the deadline leaves is less than a pair needs",
+               shared.pairs(opened[0], 2) == "NOT-MEASURED" and shared.played == pairs_of(1)
+               and "not decided" in shared.lines[-1], (shared.played, shared.lines))
+        mixed = Played(True, {"control": "", "subject": ""})
+        mixed_tally = mixed.tally([by_id["c11/z_sub"], uncarried])
+        expect("a run plays a declared scenario's first pair in its turn and the pairs that decide it after the rest",
+               mixed.played[:4] == ["control-1", "subject-1", "control", "subject"]
+               and mixed.played[4:] == pairs_of(20)[2:]
+               and mixed_tally == {"PASS": 1, "FAIL": 1, "NOT-MEASURED": 0, "NOT-CARRIED": 0},
+               (mixed.played[:6], mixed_tally))
         unruled = Played(True, {"control": "it exited 1", "subject": ""})
         expect("a control that fails a scenario no row declares leaves it not measured, and says it is undeclared",
                unruled.scenario(carried) == "NOT-MEASURED" and "does not declare it" in unruled.lines[-1],
