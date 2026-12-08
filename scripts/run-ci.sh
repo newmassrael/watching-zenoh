@@ -7367,7 +7367,7 @@ layer_c1cap_capture_shard() {
     # turn on: a dev-dependency feature in its place made the partition leg red (wz-app-frame
     # resolved with `message-payload` only when wz-capture was in the selection).
     _c1cap_message_payload() {
-        _runci_guarded_test "C1cap message-payload 1" \
+        _runci_guarded_test "C1cap message-payload" \
             cargo test -p wz-capture --features "$feats,message-payload" --lib --quiet -- \
             proto_encode_tests::the_json_writer_and_a_programs_payload_write_one_message_alike
     }
@@ -8173,27 +8173,27 @@ layer_c1ae_cargo_test_compression() {
 #      face alone, what it routes between two faces keeping the keys they named
 #      (`tests::router_role::routed_namespace`).
 layer_c1ax_cargo_test_routing_namespace() {
-    _runci_guarded_test "C1AX namespace 29" \
+    _runci_guarded_test "C1AX namespace" \
         cargo test -p wz-session-core --features routing-namespace,session-unicast,codec-push,codec-request,codec-response,codec-response-final,codec-declare,reassembly --lib namespace --quiet || return 1
     wz_test_args wz-runtime-tokio namespace_e2e
-    _runci_guarded_test "C1AX namespace_e2e 4" \
+    _runci_guarded_test "C1AX namespace_e2e" \
         cargo test -p wz-runtime-tokio --features routing-namespace "${WZ_TEST_ARGS[@]}" --quiet || return 1
     wz_test_args wz-runtime-tokio namespace_query_e2e
-    _runci_guarded_test "C1AX namespace_query_e2e 1" \
+    _runci_guarded_test "C1AX namespace_query_e2e" \
         cargo test -p wz-runtime-tokio --features routing-namespace "${WZ_TEST_ARGS[@]}" --quiet || return 1
     wz_test_args wz-runtime-tokio namespace_matching_e2e
-    _runci_guarded_test "C1AX namespace_matching_e2e 2" \
+    _runci_guarded_test "C1AX namespace_matching_e2e" \
         cargo test -p wz-runtime-tokio --features routing-namespace "${WZ_TEST_ARGS[@]}" --quiet || return 1
     wz_test_args wz-runtime-tokio namespace_alias_e2e
-    _runci_guarded_test "C1AX namespace_alias_e2e 1" \
+    _runci_guarded_test "C1AX namespace_alias_e2e" \
         cargo test -p wz-runtime-tokio --features routing-namespace "${WZ_TEST_ARGS[@]}" --quiet || return 1
     wz_test_args wz-runtime-tokio namespace_reassembly_e2e
-    _runci_guarded_test "C1AX namespace_reassembly_e2e 1" \
+    _runci_guarded_test "C1AX namespace_reassembly_e2e" \
         cargo test -p wz-runtime-tokio --features routing-namespace,transport-fragmentation "${WZ_TEST_ARGS[@]}" --quiet || return 1
     wz_test_args wz-runtime-tokio namespace_reconnect_e2e
-    _runci_guarded_test "C1AX namespace_reconnect_e2e 1" \
+    _runci_guarded_test "C1AX namespace_reconnect_e2e" \
         cargo test -p wz-runtime-tokio --features routing-namespace,session-reconnect "${WZ_TEST_ARGS[@]}" --quiet || return 1
-    _runci_guarded_test "C1AX session-multicast 32" \
+    _runci_guarded_test "C1AX session-multicast" \
         cargo test -p wz-session-core --no-default-features --features routing-namespace,session-multicast,codec-join,codec-frame,codec-close,codec-push,codec-declare,codec-response,codec-response-final,liveliness-token,query-queryable,reassembly,pubsub-put --lib namespace --quiet || return 1
     # So the prescription is restated as a MECHANICAL one rather than an
     # exhortation, because the exhortation demonstrably does not survive
@@ -8203,7 +8203,7 @@ layer_c1ax_cargo_test_routing_namespace() {
     # says "remember to check" has now failed twice; a command that prints the
     # call sites has not been tried.
     #
-    _runci_guarded_test "C1AX multicast_glue 47" \
+    _runci_guarded_test "C1AX multicast_glue" \
         cargo test -p wz-runtime-tokio --features transport-multicast,routing-namespace --lib multicast_glue --quiet || return 1
     # Item 900 follow-up — the `--sessions` group session's RE-JOIN loop, which
     # shares the router face's schedule and wait above. The demo compiles it
@@ -8211,11 +8211,11 @@ layer_c1ax_cargo_test_routing_namespace() {
     # with: a group lost three times re-joins on the 1000 / 2000 / 4000 ms
     # schedule and re-admits its member, a stop while down closes at the
     # signal, and the endpoint split.
-    _runci_guarded_test "C1AX sessions_run group 8" \
+    _runci_guarded_test "C1AX sessions_run group" \
         cargo test -p wz-ap-demo --features transport-multicast --bin wz-ap-demo sessions_run --quiet || return 1
-    _runci_guarded_test "C1AX coop namespace 6" \
+    _runci_guarded_test "C1AX coop namespace" \
         cargo test -p wz-capi-coop --features routing-namespace,liveliness,query,queryable --lib tests::namespace:: --quiet || return 1
-    _runci_guarded_test "C1AX coop routed namespace 2" \
+    _runci_guarded_test "C1AX coop routed namespace" \
         cargo test -p wz-capi-coop --features router,routing-namespace,query,queryable --lib tests::router_role::routed_namespace:: --quiet || return 1
     (cd crates \
         && cargo clippy -p wz-session-core --features routing-namespace,session-unicast,codec-push,codec-request,codec-response,codec-response-final,codec-declare,reassembly --all-targets --quiet -- -D warnings \
@@ -8318,9 +8318,9 @@ layer_c1ay_cargo_test_router_hat() {
     # arm pulls.
     # The router and its tests are `wz-router-core`'s (`router`), run with the router features this
     # engine's set turns on.
-    _runci_guarded_test "C1AY router_forward 374" \
+    _runci_guarded_test "C1AY router_forward" \
         cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward --quiet || return 1
-    _runci_guarded_test "C1AY router_forward qos 379" \
+    _runci_guarded_test "C1AY router_forward qos" \
         cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive,transport-qos --lib router_forward --quiet || return 1
     # The router's counts (`counter`): four UNGATED witnesses of the atomic count (it rises by one,
     # by n and to a peak; many threads lose none; a peak taken from many threads is the greatest
@@ -8328,7 +8328,7 @@ layer_c1ay_cargo_test_router_hat() {
     # started). The leg builds `routing-router-hat`: `routing-peer` alone is no longer a
     # configuration of the runtime crate that stands by itself, since the peer node is the
     # region-hat forwarder (item 751 step 7).
-    _runci_guarded_test "C1AY counter 4" \
+    _runci_guarded_test "C1AY counter" \
         cargo test -p wz-runtime-tokio --features routing-router-hat --lib counter:: --quiet || return 1
     # The router's uncongested data path in heap allocations and bytes a forward
     # (docs/router-task-per-face.md, Step 6): the same number on every host and in
@@ -8346,9 +8346,9 @@ layer_c1ay_cargo_test_router_hat() {
     # resolves to `FaceForwarder`'s no-op default. No arm here pulled the atom's
     # own feature, so the witness would have existed while no lane ran it --
     # "a test exists" and "a lane runs it" being different facts.
-    _runci_guarded_test "C1AY router_forward mcast-faces 403" \
+    _runci_guarded_test "C1AY router_forward mcast-faces" \
         cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,router-multicast-faces,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward --quiet || return 1
-    _runci_guarded_test "C1AY router_forward 381" \
+    _runci_guarded_test "C1AY router_forward access-acl" \
         cargo test -p wz-router-core --features router,access-acl,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward --quiet || return 1
     # R2348 — a NEW arm, and it exists because without it this round's central tests
     # would have been compiled out while the lane stayed green. The router
@@ -8363,15 +8363,15 @@ layer_c1ay_cargo_test_router_hat() {
     # `access-acl` is not optional here either: an EMPTY chain short-circuits before the cache
     # is consulted (the same vacuity that made R311y508's first cross-impl leg prove nothing),
     # so a cache test with no policy installed tests nothing.
-    _runci_guarded_test "C1AY router_forward hotreload 384" \
+    _runci_guarded_test "C1AY router_forward hotreload" \
         cargo test -p wz-router-core --features router,access-acl,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,routing-interceptor-hotreload,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward --quiet || return 1
-    _runci_guarded_test "C1AY router_forward 436" \
+    _runci_guarded_test "C1AY router_forward token-tables" \
         cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,routing-token-tables,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward --quiet || return 1
     # No `transport-multicast` arm: it turns on none of `wz-router-core`'s features (the group faces
     # are `router-multicast-faces`, the arm above), so its run would be the first arm's again.
-    _runci_guarded_test "C1AY router_forward engine 6" \
+    _runci_guarded_test "C1AY router_forward engine" \
         cargo test -p wz-runtime-tokio --features routing-router-hat --lib router_forward --quiet || return 1
-    _runci_guarded_test "C1AY router_forward linkstate 379" \
+    _runci_guarded_test "C1AY router_forward linkstate" \
         cargo test -p wz-router-core --features router,adminspace-router-linkstate,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward --quiet || return 1
     # Item 751 step 7c — the peer node's FROZEN scenes (`router_forward/peer_scenes/*.txt`,
     # `peer_differential_tests::frozen`). A transcript names the lines of every plane the node
@@ -8379,9 +8379,9 @@ layer_c1ay_cargo_test_router_hat() {
     # handlers and the peers link view all built, and no arm above builds all four. Two tests,
     # one for each mode, found by NAME so that an unrelated test landing in the filter cannot
     # absorb a rename.
-    _runci_guarded_test "C1AY router_forward interest broker 388" \
+    _runci_guarded_test "C1AY router_forward interest-pending-gc" \
         cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,routing-interest-pending-gc,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward --quiet || return 1
-    _runci_guarded_test "C1AY peer scenes frozen 2" \
+    _runci_guarded_test "C1AY peer scenes frozen" \
         cargo test -p wz-router-core --features router,adminspace-introspection-handlers,adminspace-router-linkstate,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,routing-token-tables,transport-batching,transport-fragmentation,transport-keepalive --lib router_forward::peer_differential_tests::frozen --quiet || return 1
     # R311y786 (§5.21 router-connect-reconcile) — the re-dial BACKOFF. Until y786
     # the loop slept a `const RECONNECT_BACKOFF_MS = 1000`, so an unreachable
@@ -8406,21 +8406,21 @@ layer_c1ay_cargo_test_router_hat() {
     # re-exports it). The filter is the module path, `retry_period::`, because
     # the bare word also names a locator test in that crate
     # (`a_retry_period_that_is_not_a_number_is_refused`) and would read 9.
-    _runci_guarded_test "C1AY retry_period 16" \
+    _runci_guarded_test "C1AY retry_period" \
         cargo test -p wz-session-core --lib retry_period:: --quiet || return 1
-    _runci_guarded_test "C1AY redial_schedule 5" \
+    _runci_guarded_test "C1AY redial_schedule" \
         cargo test -p wz-runtime-tokio --features routing-router-hat,router-connect-reconcile --lib --quiet -- \
         the_redial_wait_grows_per_address two_addresses_do_not_share_a_wait \
         forget_returns_an_address_to_the_initial_wait a_recovered_address_leaves_no_entry_behind \
         a_constant_policy_reproduces_the_fixed_backoff || return 1
     wz_test_args wz-runtime-tokio router_redial_backoff_e2e
-    _runci_guarded_test "C1AY redial_backoff_e2e 3" \
+    _runci_guarded_test "C1AY redial_backoff_e2e" \
         cargo test -p wz-runtime-tokio --features routing-router-hat,router-connect-reconcile "${WZ_TEST_ARGS[@]}" --quiet || return 1
     # Item 751 — the LOOP-level witness that a partitioned router's sessions,
     # accepted and dialled, announce the bound its partition gives the far end
     # (two claims and the auto-preset control).
     wz_test_args wz-runtime-tokio router_partition_open_bound_e2e
-    _runci_guarded_test "C1AY partition_open_bound_e2e 3" \
+    _runci_guarded_test "C1AY partition_open_bound_e2e" \
         cargo test -p wz-runtime-tokio --features routing-router-hat "${WZ_TEST_ARGS[@]}" --quiet || return 1
     # R311y786 — and the CLI surface that reaches it: `--connect-retry
     # <init>,<max>,<factor>` must REFUSE a malformed schedule rather than degrade
@@ -8429,23 +8429,23 @@ layer_c1ay_cargo_test_router_hat() {
     # operator did not ask for. The parser returns Result (not process::exit) for
     # exactly this reason — an exiting parser cannot be tested, and the
     # accept/reject SET is its whole content.
-    _runci_guarded_test "C1AY connect_retry_args 5" \
+    _runci_guarded_test "C1AY connect_retry_args" \
         cargo test -p wz-ap-demo --features router-hat-router,router-connect-reconcile connect_retry_tests --quiet || return 1
     # Item 751 — `--gateway-south <partition>` hands its text to the config
     # reader's `gateway/south` reader, so it needs both features; a build
     # without `zenoh-config` refuses the flag.
-    _runci_guarded_test "C1AY gateway_south_flag 3" \
+    _runci_guarded_test "C1AY gateway_south_flag" \
         cargo test -p wz-ap-demo --features router-hat-router,zenoh-config gateway_south_flag_tests --quiet || return 1
     # Item 751 step 7d -- the flag reaches a PEER at the binary: a run mode with no partition
     # refuses it by name, and `--peer` is not refused by that rule but by the value's own parse.
     wz_test_args wz-ap-demo peer_gateway_south_binary
-    _runci_guarded_test "C1AY peer_gateway_south_binary 2" \
+    _runci_guarded_test "C1AY peer_gateway_south_binary" \
         cargo test -p wz-ap-demo --features routing-peer,zenoh-config "${WZ_TEST_ARGS[@]}" --quiet || return 1
     # `--client-node`, the client that listens and dials (upstream's `start_client` binds its
     # listen endpoints before it connects): refused without a router to dial and beside `--peer`,
     # and bound when it has one.
     wz_test_args wz-ap-demo client_node_binary
-    _runci_guarded_test "C1AY client_node_binary 3" \
+    _runci_guarded_test "C1AY client_node_binary" \
         cargo test -p wz-ap-demo --features routing-peer "${WZ_TEST_ARGS[@]}" --quiet || return 1
     # R311y842 — the stock-zenoh config -> argv expansion, for the same reason
     # the parser above states: it returns Result rather than exiting, precisely
@@ -8454,7 +8454,7 @@ layer_c1ay_cargo_test_router_hat() {
     # The module is where `--help` is adjudicated, so a usage gate belongs here
     # and not in a module of its own: every demo test invocation in this file
     # filters by module, so a new module would be a gate no lane runs.
-    _runci_guarded_test "C1AY stock_config_tests 61" \
+    _runci_guarded_test "C1AY stock_config_tests" \
         cargo test -p wz-ap-demo --features zenoh-config stock_config_tests --quiet || return 1
     # R2139 (unregistered open-debt item 227) — THE SAME MODULE WITH THE SINKS
     # PRESENT, and it is not a duplicate of the leg above.
@@ -8485,7 +8485,7 @@ layer_c1ay_cargo_test_router_hat() {
     # 11 rule(s) / 34 check(s) without the feature and the rule SKIPPED,
     # 11 rule(s) / 37 check(s) with it and the rule CHECKED. A skip reads like
     # coverage, which is the one thing this gate must not do.
-    _runci_guarded_test "C1AY stock_config_tests role-parity 67" \
+    _runci_guarded_test "C1AY stock_config_tests role-parity" \
         cargo test -p wz-ap-demo \
         --features zenoh-config,scouting-responder,routing-peer,router-hat-router,scouting-active \
         stock_config_tests --quiet || return 1
@@ -8496,7 +8496,7 @@ layer_c1ay_cargo_test_router_hat() {
     # because it is its own test TARGET — the module filter above selects by
     # name and would never reach it.
     wz_test_args wz-ap-demo check_topology_binary
-    _runci_guarded_test "C1AY check_topology_binary 4" \
+    _runci_guarded_test "C1AY check_topology_binary" \
         cargo test -p wz-ap-demo --features zenoh-config "${WZ_TEST_ARGS[@]}" --quiet || return 1
     # `--check-sessions`: the verdict `--sessions` would give on a document, for
     # this build, with nothing started. The same argv -> exit status seam as the
@@ -8506,7 +8506,7 @@ layer_c1ay_cargo_test_router_hat() {
     # the check (`device_requires_answers_an_accepted_document_and_refuses_as_the_check`),
     # pinned so a test that stops being compiled leaves no green run behind it.
     wz_test_args wz-ap-demo check_sessions_binary
-    _runci_guarded_test "C1AY check_sessions_binary 5" \
+    _runci_guarded_test "C1AY check_sessions_binary" \
         cargo test -p wz-ap-demo "${WZ_TEST_ARGS[@]}" --quiet || return 1
     # The `driver` key of a `--sessions` session: roles that run on the session the document names,
     # over a real loopback link (a listener holding a subscriber and a queryable, a client that
@@ -8518,29 +8518,29 @@ layer_c1ay_cargo_test_router_hat() {
     # counted at the length sent), and `--driver-vocabulary` is the role table. A seventh: a Poisson
     # stream and a stream of bursts reach the listener in full.
     wz_test_args wz-ap-demo sessions_driver_binary
-    _runci_guarded_test "C1AY sessions_driver_binary 7" \
+    _runci_guarded_test "C1AY sessions_driver_binary" \
         cargo test -p wz-ap-demo "${WZ_TEST_ARGS[@]}" --quiet || return 1
     # The other driver roles, one target per family, each over real `--sessions`
     # processes and each with its count pinned: liveliness (a token seen to appear
     # and go, its history, a liveliness get), and the declared querier, the
     # forwarder and the pulled subscriber. Both are in the default build.
     wz_test_args wz-ap-demo sessions_driver_liveliness_binary
-    _runci_guarded_test "C1AY sessions_driver_liveliness_binary 3" \
+    _runci_guarded_test "C1AY sessions_driver_liveliness_binary" \
         cargo test -p wz-ap-demo "${WZ_TEST_ARGS[@]}" --quiet || return 1
     # The querier's fourth case is the closed loop (`think_ms`): each question after the last
     # one's final.
     wz_test_args wz-ap-demo sessions_driver_query_binary
-    _runci_guarded_test "C1AY sessions_driver_query_binary 4" \
+    _runci_guarded_test "C1AY sessions_driver_query_binary" \
         cargo test -p wz-ap-demo "${WZ_TEST_ARGS[@]}" --quiet || return 1
     # The roles behind a build feature: the advanced publisher and subscriber
     # (`advanced`) and the group member and viewer (`group`). Each target is
     # `#![cfg(.. feature ..)]`, so a build that lost the feature would compile an
     # empty target and `cargo test` would exit 0 having run nothing.
     wz_test_args wz-ap-demo sessions_driver_advanced_binary
-    _runci_guarded_test "C1AY sessions_driver_advanced_binary 2" \
+    _runci_guarded_test "C1AY sessions_driver_advanced_binary" \
         cargo test -p wz-ap-demo --features advanced "${WZ_TEST_ARGS[@]}" --quiet || return 1
     wz_test_args wz-ap-demo sessions_driver_group_binary
-    _runci_guarded_test "C1AY sessions_driver_group_binary 2" \
+    _runci_guarded_test "C1AY sessions_driver_group_binary" \
         cargo test -p wz-ap-demo --features group "${WZ_TEST_ARGS[@]}" --quiet || return 1
     # R2087 (open-debt item 506) — the same argv -> exit status seam, for the qos
     # x lowlatency exclusivity that wiring `--qos` into `initiator_offer` made
@@ -8551,7 +8551,7 @@ layer_c1ay_cargo_test_router_hat() {
     # negotiate both. The DEFAULT-feature build is covered too, by `pre-push`
     # over the changed crate.
     wz_test_args wz-ap-demo exclusive_transport_modes_binary
-    _runci_guarded_test "C1AY exclusive_transport_modes_binary 3" \
+    _runci_guarded_test "C1AY exclusive_transport_modes_binary" \
         cargo test -p wz-ap-demo --features transport-qos,transport-lowlatency \
         "${WZ_TEST_ARGS[@]}" --quiet || return 1
     # R2096 (open-debt item 516) — the INVERSE of the arm above: every capability
@@ -8572,7 +8572,7 @@ layer_c1ay_cargo_test_router_hat() {
     # ARMS table asks about — a flag whose atom is absent is dropped correctly
     # and would prove nothing.
     wz_test_args wz-ap-demo mesh_offer_multilink_binary
-    _runci_guarded_test "C1AY mesh_offer_multilink_binary 1" \
+    _runci_guarded_test "C1AY mesh_offer_multilink_binary" \
         cargo test -p wz-ap-demo \
         --features transport-multilink,routing-peer,transport-lowlatency,transport-qos,session-extcompression,session-extshm \
         "${WZ_TEST_ARGS[@]}" --quiet || return 1
@@ -8591,7 +8591,7 @@ layer_c1ay_cargo_test_router_hat() {
     # hosts (`run_peer_until` / `run_router_hat_until`) wrote their own bind and
     # a fix to one would leave the other exactly as item 512 found it.
     wz_test_args wz-ap-demo config_listen_endpoints_binary
-    _runci_guarded_test "C1AY config_listen_endpoints_binary 2" \
+    _runci_guarded_test "C1AY config_listen_endpoints_binary" \
         cargo test -p wz-ap-demo \
         --features zenoh-config,routing-peer,router-hat-router,scouting-responder \
         "${WZ_TEST_ARGS[@]}" --quiet || return 1
@@ -8613,7 +8613,7 @@ layer_c1ay_cargo_test_router_hat() {
     # arms compile without it too and run under `pre-push`'s changed-crate
     # tests; the two `--config` arms are what this lane adds.
     wz_test_args wz-ap-demo reconnect_retry_schedule_binary
-    _runci_guarded_test "C1AY reconnect_retry_schedule_binary 4" \
+    _runci_guarded_test "C1AY reconnect_retry_schedule_binary" \
         cargo test -p wz-ap-demo --features zenoh-config \
         "${WZ_TEST_ARGS[@]}" --quiet || return 1
     # R2159 (unregistered open-debt item 229) — the connection-retry LIFECYCLE:
@@ -8642,7 +8642,7 @@ layer_c1ay_cargo_test_router_hat() {
     # a listen address built from a port that was learned and released. The
     # other arms cannot see that defect, which failed only under a race.
     wz_test_args wz-ap-demo startup_phase_lifecycle_binary
-    _runci_guarded_test "C1AY startup_phase_lifecycle_binary 8" \
+    _runci_guarded_test "C1AY startup_phase_lifecycle_binary" \
         cargo test -p wz-ap-demo --features zenoh-config,routing-peer \
         "${WZ_TEST_ARGS[@]}" --quiet || return 1
     (cd crates \
@@ -9399,15 +9399,15 @@ layer_c1ba_cargo_clippy_transport_multilink() {
 # two self-sufficiency fixes that the slim build surfaced (the session/mod.rs
 # unused-ResponseSink import + the test-module dead-code re-gating).
 layer_c1am_cargo_test_adminspace() {
-    _runci_guarded_test "C1AM adminspace 62" \
+    _runci_guarded_test "C1AM adminspace metrics" \
         cargo test -p wz-admin --features adminspace-metrics --lib adminspace --quiet || return 1
-    _runci_guarded_test "C1AM zid_hex 11" \
+    _runci_guarded_test "C1AM zid_hex" \
         cargo test -p wz-session-core --lib zid_hex --quiet || return 1
     # The one `zid_to_zenoh_hex` test is the replication digest's, which is the wz-storage
     # crate's since the server-layer split (step 4).
-    _runci_guarded_test "C1AM zid_to_zenoh_hex 1" \
+    _runci_guarded_test "C1AM zid_to_zenoh_hex" \
         cargo test -p wz-storage --features storage-replication --lib zid_to_zenoh_hex --quiet || return 1
-    _runci_guarded_test "C1AM declare_adminspace 6" \
+    _runci_guarded_test "C1AM declare_adminspace core" \
         cargo test -p wz-runtime-tokio --features adminspace-core,query-get --lib declare_adminspace --quiet || return 1
     # R2827 — the `adminspace-core`-only `admin_write_permit` leg is GONE, not
     # renumbered. It pinned the compiled-out arm (the resolver returning `true`
@@ -9415,11 +9415,11 @@ layer_c1am_cargo_test_adminspace() {
     # test module now exist only under `adminspace-write`, so this build selects
     # no test, which is how hosted run 35951692857 redded here. The gated arm
     # is still pinned by the `adminspace-write,query-get` leg below.
-    _runci_guarded_test "C1AM declare_adminspace 8" \
+    _runci_guarded_test "C1AM declare_adminspace metrics" \
         cargo test -p wz-runtime-tokio --features adminspace-metrics,query-get --lib declare_adminspace --quiet || return 1
-    _runci_guarded_test "C1AM declare_adminspace 10" \
+    _runci_guarded_test "C1AM declare_adminspace read" \
         cargo test -p wz-runtime-tokio --features adminspace-read,adminspace-metrics,query-get --lib declare_adminspace --quiet || return 1
-    _runci_guarded_test "C1AM admin_write_permit 1" \
+    _runci_guarded_test "C1AM admin_write_permit" \
         cargo test -p wz-runtime-tokio --features adminspace-write,query-get --lib admin_write_permit --quiet || return 1
     # R2824 — the MCU's config-write surface for `connect/endpoints` and the
     # JSON5 lexer it reads with, built the way an MCU builds them: NO `alloc`,
@@ -9431,46 +9431,46 @@ layer_c1am_cargo_test_adminspace() {
     # feature of that name composed, so the build is the same one. The lexer is the
     # core's and needs no feature at all: `--no-default-features` is the build with
     # no allocator.
-    _runci_guarded_test "C1AM admin_connect no-alloc 12" \
+    _runci_guarded_test "C1AM admin_connect no-alloc" \
         cargo test -p wz-admin --no-default-features --features adminspace-write --lib admin_connect --quiet || return 1
-    _runci_guarded_test "C1AM json5_lex no-alloc 4" \
+    _runci_guarded_test "C1AM json5_lex no-alloc" \
         cargo test -p wz-session-core --no-default-features --lib json5_lex --quiet || return 1
     # The read-side resolver had NO guarded filter at all (only the write side did),
     # so `admin_read_permit_tests` was running in no lane — a population-0 hole on
     # the cfg site both admin GET hosts now resolve through. Pinned here.
-    _runci_guarded_test "C1AM admin_read_permit 1" \
+    _runci_guarded_test "C1AM admin_read_permit" \
         cargo test -p wz-runtime-tokio --features adminspace-read,query-get --lib admin_read_permit --quiet || return 1
     # The config half of the live gate: the WzConfig admin-permission slice is
     # readable per call and mutable at runtime, asserted through BOTH resolvers and
     # in BOTH directions (a one-way assertion would pass on a latch).
-    _runci_guarded_test "C1AM admin_permissions 1" \
+    _runci_guarded_test "C1AM admin_permissions" \
         cargo test -p wz-runtime-tokio --features adminspace-read,adminspace-write,query-get --lib admin_permissions --quiet || return 1
-    _runci_guarded_test "C1AM adminspace introspection 59" \
+    _runci_guarded_test "C1AM adminspace introspection" \
         cargo test -p wz-admin --features adminspace-introspection-handlers --lib adminspace --quiet || return 1
-    _runci_guarded_test "C1AM adminspace 60" \
+    _runci_guarded_test "C1AM adminspace linkstate" \
         cargo test -p wz-admin --features adminspace-router-linkstate --lib adminspace --quiet || return 1
     # The storage_manager status sub-tree runs here and not on the hotreload leg
     # below: `wz-admin`'s own `adminspace-config-hotreload` does not compose
     # `adminspace-plugins-handlers` (the runtime crate's does), so
     # `tests::plugins` is absent from that build.
-    _runci_guarded_test "C1AM adminspace 67" \
+    _runci_guarded_test "C1AM adminspace plugins" \
         cargo test -p wz-admin --features adminspace-plugins-handlers --lib adminspace --quiet || return 1
-    _runci_guarded_test "C1AM declare_adminspace 6" \
+    _runci_guarded_test "C1AM declare_adminspace plugins" \
         cargo test -p wz-runtime-tokio --features adminspace-plugins-handlers,query-get --lib declare_adminspace --quiet || return 1
-    _runci_guarded_test "C1AM compiled_plugins 1" \
+    _runci_guarded_test "C1AM compiled_plugins" \
         cargo test -p wz-runtime-tokio --features adminspace-plugins-handlers,query-get --lib compiled_plugins --quiet || return 1
-    _runci_guarded_test "C1AM compiled_plugins 1" \
+    _runci_guarded_test "C1AM compiled_plugins storage-backend" \
         cargo test -p wz-runtime-tokio --features adminspace-plugins-handlers,storage-backend,query-get --lib compiled_plugins --quiet || return 1
-    _runci_guarded_test "C1AM adminspace 75" \
+    _runci_guarded_test "C1AM adminspace config-hotreload" \
         cargo test -p wz-admin --features adminspace-config-hotreload --lib adminspace --quiet || return 1
-    _runci_guarded_test "C1AM storage_manager_service 20" \
+    _runci_guarded_test "C1AM storage_manager_service" \
         cargo test -p wz-runtime-tokio --features adminspace-config-hotreload --lib storage_manager_service --quiet || return 1
     # R2786 — the `plugins` section: upstream's merging insert and walking
     # remove, the validator asked before a change lands and the notification
     # plane told after.
-    _runci_guarded_test "C1AM plugins_config 9" \
+    _runci_guarded_test "C1AM plugins_config" \
         cargo test -p wz-runtime-tokio --features adminspace-config-hotreload --lib plugins_config --quiet || return 1
-    _runci_guarded_test "C1AM config plugins_section 3" \
+    _runci_guarded_test "C1AM config plugins_section" \
         cargo test -p wz-runtime-tokio --features zenoh-config,adminspace-config-hotreload --lib plugins_section --quiet || return 1
     # R2693 — the PEER's introspection tests had no running lane IN THIS LAYER. The
     # feature set `routing-peer,adminspace-introspection-handlers` occurs here only
@@ -9487,7 +9487,7 @@ layer_c1am_cargo_test_adminspace() {
     # excuses an `admin_` test. Its scope is `lane`: pre-push does not run it,
     # Layer C1cn does on every hosted push. The true statement is the narrow one
     # — no LOCAL gate runs them — and that is what these two guards add.
-    _runci_guarded_test "C1AM router introspection admin_ 14" \
+    _runci_guarded_test "C1AM router introspection admin_" \
         cargo test -p wz-runtime-tokio --features routing-router-hat,adminspace-introspection-handlers --lib admin_ --quiet || return 1
     # Server-layer split, step 7: the admin space is the wz-admin crate's, so its every leg is
     # linted there, with every admin feature on (the MCU write surface among them).
@@ -9534,21 +9534,21 @@ layer_c1am_cargo_test_adminspace() {
 #      consumers), both of which only surface WITHOUT the full default codec set.
 layer_c1an_cargo_test_adminspace_nodefault() {
     # R2859 — both +2, as the C1AM guards (see there).
-    _runci_guarded_test "C1AN adminspace 54" \
+    _runci_guarded_test "C1AN adminspace core" \
         cargo test -p wz-admin --no-default-features --features adminspace-core --lib adminspace --quiet || return 1
     # The one more `adminspace` test the lib gained is in each of these four commands (C1AM 51
     # and 59 above, C1AN 46 and 51), re-derived on the build host.
-    _runci_guarded_test "C1AN adminspace 60" \
+    _runci_guarded_test "C1AN adminspace linkstate" \
         cargo test -p wz-admin --no-default-features --features adminspace-router-linkstate --lib adminspace --quiet || return 1
     # The other of C1AM's two (its queryable announced on the wire) needs `declare-queryable`, which
     # none of these builds selects. `local-queryable` puts `on` in the domain of its policy: without
     # it a session the tests open as zenoh's asks none of its own queryables, the admin space's
     # among them, as zenoh-pico's default build does, which no leg here is about.
-    _runci_guarded_test "C1AN declare_adminspace 5" \
+    _runci_guarded_test "C1AN declare_adminspace core" \
         cargo test -p wz-runtime-tokio --no-default-features --features adminspace-core,query-get,local-queryable --lib declare_adminspace --quiet || return 1
-    _runci_guarded_test "C1AN declare_adminspace 7" \
+    _runci_guarded_test "C1AN declare_adminspace metrics" \
         cargo test -p wz-runtime-tokio --no-default-features --features adminspace-metrics,query-get,local-queryable --lib declare_adminspace --quiet || return 1
-    _runci_guarded_test "C1AN declare_adminspace 9" \
+    _runci_guarded_test "C1AN declare_adminspace read" \
         cargo test -p wz-runtime-tokio --no-default-features --features adminspace-read,adminspace-metrics,query-get,local-queryable --lib declare_adminspace --quiet || return 1
     (cd crates \
         && cargo clippy -p wz-admin --no-default-features --features adminspace-core --all-targets --quiet -- -D warnings \
@@ -9593,18 +9593,18 @@ layer_c1ao_cargo_test_config_mutate_runtime() {
     # The three commands below name `routing-router-hat` for the reason the next one does: the
     # tests live in `router_forward.rs`, which only that feature compiles, and with the feature
     # missing they selected none.
-    _runci_guarded_test "C1AO wzconfig_ 4" \
+    _runci_guarded_test "C1AO wzconfig_" \
         cargo test -p wz-runtime-tokio --features config-mutate-runtime,access-acl,routing-router-hat --lib wzconfig_ --quiet || return 1
-    _runci_guarded_test "C1AO to_admin_json 3" \
+    _runci_guarded_test "C1AO to_admin_json acl" \
         cargo test -p wz-runtime-tokio --features config-mutate-runtime,access-acl,routing-router-hat --lib to_admin_json --quiet || return 1
-    _runci_guarded_test "C1AO to_admin_json 4" \
+    _runci_guarded_test "C1AO to_admin_json acl downsampling quota" \
         cargo test -p wz-runtime-tokio --features config-mutate-runtime,access-acl,access-downsampling,access-quota,routing-router-hat --lib to_admin_json --quiet || return 1
     # R2702 — `routing-peer` NAMED here, where it used to arrive for free; item 751 step 7c
     # names `routing-router-hat`, the forwarder the test now drives (it lives in
     # `router_forward.rs` since the single-net peer forwarder retired). This test drives a
     # FORWARDER as the `InterceptorSink`, so it genuinely needs a routing build; it was
     # selected only because `access-acl` implied one.
-    _runci_guarded_test "C1AO wzconfig_reconfigure_is_inert 1" \
+    _runci_guarded_test "C1AO wzconfig_reconfigure_is_inert" \
         cargo test -p wz-runtime-tokio --features routing-router-hat,access-acl --lib wzconfig_reconfigure_is_inert --quiet || return 1
     # R2702 — the §5.16 CLIENT-TRANSPORT arm, and its feature list is the claim:
     # `--no-default-features --features access-acl` enables NO routing feature at
@@ -9614,14 +9614,14 @@ layer_c1ao_cargo_test_config_mutate_runtime() {
     # into it. The two tests are a pair — a governed keyexpr withheld and an
     # ungoverned one still emitted — so a chain that denied everything reds here
     # as loudly as one that enforced nothing.
-    _runci_guarded_test "C1AO session egress acl 2" \
+    _runci_guarded_test "C1AO session egress acl" \
         cargo test -p wz-runtime-tokio --no-default-features --features access-acl --lib session::tests::session_egress_acl --quiet || return 1
     # The INGRESS half, on the same no-routing feature list. Two tests again and
     # the second is the DISCRIMINATOR rather than a restatement: under an
     # identical rule whose only difference is `flow: Egress`, nothing is dropped.
     # Pointing this session's ingress decorator at its egress chain reds BOTH,
     # in opposite directions, which is what says the two chains are two slots.
-    _runci_guarded_test "C1AO session ingress acl 2" \
+    _runci_guarded_test "C1AO session ingress acl" \
         cargo test -p wz-runtime-tokio --no-default-features --features access-acl --lib session::tests::session_ingress_acl --quiet || return 1
     # R2702 — the JOIN. The two above pin the ends (the decorator drops what the
     # policy denies; the loop calls whatever decorator it is handed) and say
@@ -9632,7 +9632,7 @@ layer_c1ao_cargo_test_config_mutate_runtime() {
     # load-bearing: it already caught this test passing while the frame was
     # being dropped for an unrelated reason. Still no routing feature.
     wz_test_args wz-runtime-tokio session_ingress_acl_e2e
-    _runci_guarded_test "C1AO session ingress acl e2e 2" \
+    _runci_guarded_test "C1AO session ingress acl e2e" \
         cargo test -p wz-runtime-tokio --no-default-features --features access-acl,declare-subscriber,pubsub-put "${WZ_TEST_ARGS[@]}" --quiet || return 1
     (cd crates \
         && cargo clippy -p wz-runtime-tokio --features config-mutate-runtime,access-acl --quiet -- -D warnings \
@@ -10047,9 +10047,9 @@ layer_c1w_cargo_test_routing_accept() {
         || return 1
     _runci_guarded_test C1w cargo test -p wz-runtime-tokio --features routing-accept,transport-link-quic-datagram --lib boundlistener_quic_datagram_is_mesh_capable --quiet \
         || return 1
-    _runci_guarded_test "C1w coop router links 2" \
+    _runci_guarded_test "C1w coop router links" \
         cargo test -p wz-capi-coop --features router --lib tests::router_links:: --quiet || return 1
-    _runci_guarded_test "C1w coop router opt-in links 5" \
+    _runci_guarded_test "C1w coop router opt-in links" \
         cargo test -p wz-capi-coop --features router,udp-listen,quic-datagram --lib tests::router_links:: --quiet || return 1
     (cd crates \
         && cargo clippy -p wz-runtime-tokio --all-targets --features routing-accept --quiet -- -D warnings \
@@ -10116,29 +10116,29 @@ layer_c1w_cargo_test_routing_accept() {
 # `routing-router` pulls `router-hat-router`, which compiles these. Each still
 # counts one.
 layer_c1bl_cargo_test_router_failfast() {
-    _runci_guarded_test "C1BL unixpipe_listen 1" \
+    _runci_guarded_test "C1BL unixpipe_listen" \
         cargo test -p wz-ap-demo --features routing-router,transport-link-unixpipe \
         run_router_hat_without_zid_on_a_unixpipe_listen_serves --quiet || return 1
     (cd crates && cargo clippy -p wz-ap-demo --all-targets \
         --features routing-router,transport-link-unixpipe --quiet -- -D warnings) || return 1
-    _runci_guarded_test "C1BL router_quic_listen 1" \
+    _runci_guarded_test "C1BL router_quic_listen" \
         cargo test -p wz-ap-demo --features routing-router,quic \
         run_router_hat_admits_a_quic_listen_with_cert_at_bind --quiet || return 1
     # R2886 — the R2723 serial admit witness, moved onto the router hat with
     # `--router`. It was a test no lane ran: nothing here or in the workflows
     # built `wz-ap-demo` with `transport-link-serial`, so its cfg compiled it
     # out of every run. Guarded like its two siblings above.
-    _runci_guarded_test "C1BL router_serial_listen 1" \
+    _runci_guarded_test "C1BL router_serial_listen" \
         cargo test -p wz-ap-demo --features routing-router,transport-link-serial \
         run_router_accepts_a_serial_listen_at_bind --quiet || return 1
     (cd crates && cargo clippy -p wz-ap-demo --all-targets \
         --features routing-router,quic --quiet -- -D warnings) || return 1
-    _runci_guarded_test "C1BL peer_quic_listen 1" \
+    _runci_guarded_test "C1BL peer_quic_listen" \
         cargo test -p wz-ap-demo --features routing-peer,quic \
         run_peer_admits_a_quic_listen_with_cert_at_bind --quiet || return 1
     (cd crates && cargo clippy -p wz-ap-demo --all-targets \
         --features routing-peer,quic --quiet -- -D warnings) || return 1
-    _runci_guarded_test "C1BL router_hat_quic_listen 1" \
+    _runci_guarded_test "C1BL router_hat_quic_listen" \
         cargo test -p wz-ap-demo --features router-hat-router,quic \
         run_router_hat_admits_a_quic_listen_with_cert_at_bind --quiet || return 1
     (cd crates && cargo clippy -p wz-ap-demo --all-targets \
@@ -10148,9 +10148,9 @@ layer_c1bl_cargo_test_router_failfast() {
     # startup. Run under each mesh feature ALONE, not only together, because the
     # helper is `cfg(any(..))` and a build with one of the two must still compile
     # and still resolve; a single combined run would not distinguish them.
-    _runci_guarded_test "C1BL mesh_dial_target peer 4" \
+    _runci_guarded_test "C1BL mesh_dial_target peer" \
         cargo test -p wz-ap-demo --features routing-peer mesh_dial_target --quiet || return 1
-    _runci_guarded_test "C1BL mesh_dial_target router-hat 4" \
+    _runci_guarded_test "C1BL mesh_dial_target router-hat" \
         cargo test -p wz-ap-demo --features router-hat-router mesh_dial_target --quiet || return 1
 }
 
@@ -10443,14 +10443,14 @@ layer_c1pd_pico_windows_release_dll() {
 # substrings, OR'ed, written out in each command.
 layer_c1x_cargo_test_routing_routes() {
     # The memo's own contract, as a routing peer builds it: the ungated tests of `route_cache.rs`.
-    _runci_guarded_test "C1X route cache peer 25" \
+    _runci_guarded_test "C1X route cache peer" \
         cargo test -p wz-router-core --features routing-peer,std --lib --quiet -- \
         route_cache:: || return 1
     # The same memo as the router builds it, with the router's features as C1ay runs it, and each
     # leg served until a table it reads changes: data (mesh and client) and query (mesh and client)
     # in `router_forward`, and an alias leg served only with the memo it was read from in
     # `router_forward/held_route.rs` (25 + 5).
-    _runci_guarded_test "C1X route cache router 30" \
+    _runci_guarded_test "C1X route cache router" \
         cargo test -p wz-router-core --features router,codec-close,codec-response-final,interceptor-rules,pubsub-delete,pubsub-put,pubsub-timestamp,route-instruments,transport-batching,transport-fragmentation,transport-keepalive --lib --quiet -- \
         route_cache:: _route_is_served _leg_is_served a_router_serves_both_mesh_legs || return 1
     (cd crates \
@@ -24786,7 +24786,7 @@ layer_e7u_router_hat_unixpipe_forward() {
     # R2074 — was a bare `| tee | grep -q` over an UNCONSTRAINED `cargo test -p
     # wz-ap-demo`; see the note on Layer C1bl for why that form dies with an
     # unattributable rc=101 once the package has a second test target.
-    _runci_guarded_test "E7U router_hat_no_zid 1" \
+    _runci_guarded_test "E7U router_hat_no_zid" \
         cargo test -p wz-ap-demo \
         --features router-hat-router,transport-link-unixpipe \
         run_router_hat_without_zid_on_a_unixpipe_listen_serves \
@@ -24827,7 +24827,7 @@ layer_e6u_peer_unixpipe_forward() {
     # R2883 exactly as Layer E7u's twin above: the R311y397 refusal is gone and
     # the unit asserts the peer SERVES with a random zid.
     # R2074 — same conversion as Layer E7u's twin above, for the same reason.
-    _runci_guarded_test "E6U peer_no_zid 1" \
+    _runci_guarded_test "E6U peer_no_zid" \
         cargo test -p wz-ap-demo \
         --features routing-peer,transport-link-unixpipe \
         run_peer_without_zid_on_a_unixpipe_listen_serves \
