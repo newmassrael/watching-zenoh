@@ -98,7 +98,7 @@ queues for hours, every landing behind it waits in its concurrency group and is
 replaced with no job run, and main goes ungraded: run 47711311365 made 42 jobs, and
 70 minutes after it started 32 of them still waited. PUSH_JOBS counts the jobs of
 every workflow a push to main starts, a matrix row as a job, leaving out a job whose
-`if` names the scheduled run alone (in the words `lanes_gate.py` holds such a
+`if` names the night alone (in the words `lanes_gate.py` holds such a
 workflow's jobs to), and takes the most of them that no `needs` orders: two jobs
 of which one waits for the other never hold runners together. That is the width of
 the order, which Dilworth's theorem gives as the jobs less a largest matching of
@@ -171,13 +171,12 @@ PUSH_JOB_CEILING = 6
 PUSH_MINUTES_CEILING = 60
 #: GitHub's `timeout-minutes` of a job that declares none.
 DEFAULT_JOB_MINUTES = 360
-#: How a job's `if` names its run in a workflow a push and a schedule both start, in the words
-#: `lanes_gate.py` (CADENCE) holds it to: a push job, a push-only job, a job of the night. The
-#: same text as there, which the selftest holds.
-NIGHTLY_CRON = "13 12 * * *"
-PUSH_RUN = "(github.event_name != 'schedule')"
+#: How a job's `if` names its run in a workflow a push starts that has a night (a dispatch with
+#: the `night` input), in the words `lanes_gate.py` (CADENCE) holds it to: a push job, a
+#: push-only job, a job of the night. The same text as there, which the selftest holds.
+PUSH_RUN = "(github.event_name != 'workflow_dispatch' || !inputs.night)"
 PUSH_ONLY = "github.event_name == 'push'"
-NIGHTLY_RUN = f"(github.event.schedule == '{NIGHTLY_CRON}' || github.event_name == 'workflow_dispatch')"
+NIGHTLY_RUN = "(github.event_name == 'workflow_dispatch' && inputs.night)"
 SOON_DAYS = 14
 MIN_PROSE = 20
 GH_TIMEOUT_S = 120
@@ -817,11 +816,9 @@ def starts_on_push_to_main(doc) -> bool:
     return "tags" not in push
 
 
-def on_push_run(triggers: dict, job: dict) -> bool:
-    """Whether a push runs the job. In a workflow a schedule starts too, a job whose `if` names
-    the scheduled run alone does not; one that names neither run, or both, is counted."""
-    if "schedule" not in triggers:
-        return True
+def on_push_run(job: dict) -> bool:
+    """Whether a push runs the job: a job whose `if` names the night alone does not; one that
+    names neither run, or both, is counted."""
     cond = str(job.get("if") or "")
     return not (NIGHTLY_RUN in cond and PUSH_RUN not in cond and PUSH_ONLY not in cond)
 
@@ -935,7 +932,7 @@ def push_load(texts: dict) -> tuple:
         if isinstance(raw, dict):
             jobs = {str(k): v for k, v in raw.items() if isinstance(v, dict)}
         triggers = _triggers(doc)
-        pushed = {key for key, job in jobs.items() if on_push_run(triggers, job)}
+        pushed = {key for key, job in jobs.items() if on_push_run(job)}
         rows: dict = {}
         for key in sorted(pushed):
             combos = matrix_rows(jobs[key])
@@ -969,7 +966,7 @@ def push_load(texts: dict) -> tuple:
         each = ", ".join(f"{rel} {width}" for rel, width in widths)
         problems.append(
             f"PUSH_JOBS a push to main can hold {runners} runners at once ({each}), over the "
-            f"ceiling of {PUSH_JOB_CEILING}; move the jobs whose lanes can wait to the scheduled run"
+            f"ceiling of {PUSH_JOB_CEILING}; move the jobs whose lanes can wait to the night"
         )
     return problems, runners, minutes
 
@@ -1337,15 +1334,13 @@ MAIN_EVENTS = ("push", "schedule")
 
 
 def main_events(doc) -> tuple:
-    """The events whose runs on main are the workflow's main runs. A dispatch that takes no input
-    runs the whole workflow, as its push or schedule does (nightly.yml's night is dispatched once
-    main moved, docs/design/hosted-verdict-flow.md 2.4), so its runs are main runs too; one that
-    takes inputs may narrow its run, and a narrowed run would read as jobs that did not run."""
+    """The events whose runs on main are the workflow's main runs: its push and scheduled runs,
+    and its dispatched ones when a dispatch starts it. The nights are dispatched once main moved
+    (night-dispatch.yml, docs/design/hosted-verdict-flow.md 2.4). A dispatch whose inputs narrow
+    its run (ci.yml's night, platform.yml's `host`) starts fewer jobs, and a job a run did not
+    start reads as not run (`read_site`), which no judgement counts."""
     triggers = _triggers(doc) if isinstance(doc, dict) else {}
     if "workflow_dispatch" not in triggers:
-        return MAIN_EVENTS
-    filters = triggers["workflow_dispatch"]
-    if isinstance(filters, dict) and filters.get("inputs"):
         return MAIN_EVENTS
     return (*MAIN_EVENTS, "workflow_dispatch")
 
@@ -1731,12 +1726,12 @@ def _selftest_static(say) -> None:
     )
     import lanes_gate  # the words of a run a job's `if` holds are lanes_gate's (CADENCE)
 
-    say("the words of each run are lanes_gate's, its crons too",
-        (PUSH_RUN, PUSH_ONLY, NIGHTLY_RUN, NIGHTLY_CRON)
-        == (lanes_gate.PUSH_RUN, lanes_gate.PUSH_ONLY, lanes_gate.NIGHTLY_RUN, lanes_gate.NIGHTLY_CRON))
-    nightly_too = "  push:\n    branches: [main]\n  schedule:\n    - cron: \"13 12 * * *\"\n"
+    say("the words of each run are lanes_gate's",
+        (PUSH_RUN, PUSH_ONLY, NIGHTLY_RUN) == (lanes_gate.PUSH_RUN, lanes_gate.PUSH_ONLY, lanes_gate.NIGHTLY_RUN))
+    nightly_too = ("  push:\n    branches: [main]\n  workflow_dispatch:\n    inputs:\n      night:\n"
+                   "        type: boolean\n")
     got = push_load({px: _push_wf(base + [_push_job("h", 30, cond=NIGHTLY_RUN)], on=nightly_too)})
-    say("control: a job of the scheduled run alone is not counted", got == ([], 6, 40), got)
+    say("control: a job of the night alone is not counted", got == ([], 6, 40), got)
     got = push_load({px: _push_wf(base + [_push_job("h", 30)], on=nightly_too)})
     say(
         "PUSH_JOBS: a job that names neither run is counted",
@@ -1849,8 +1844,9 @@ def _selftest_hosted(say) -> None:
     # Red if a dispatch that narrows its run is read as a main run, or a whole one is not.
     say("main events: a dispatch with no input is a main run",
         main_events({"on": {"workflow_dispatch": None}}) == (*MAIN_EVENTS, "workflow_dispatch"))
-    say("main events: a dispatch with inputs may narrow its run and is not read",
-        main_events({"on": {"schedule": [], "workflow_dispatch": {"inputs": {"only": {}}}}}) == MAIN_EVENTS)
+    say("main events: a dispatch with inputs is read too, the jobs it did not start as not run",
+        main_events({"on": {"schedule": [], "workflow_dispatch": {"inputs": {"only": {}}}}})
+        == (*MAIN_EVENTS, "workflow_dispatch"))
     say("main events: a workflow with no dispatch reads its push and scheduled runs",
         main_events({"on": {"push": None}}) == MAIN_EVENTS)
 

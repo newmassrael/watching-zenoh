@@ -80,12 +80,12 @@ const PUSH_JOB_CEILING: usize = 6;
 const PUSH_MINUTES_CEILING: i64 = 60;
 /// GitHub's `timeout-minutes` of a job that declares none.
 const DEFAULT_JOB_MINUTES: i64 = 360;
-/// How a job's `if` names its run in a workflow a push and a schedule both start, in the words
-/// `lanes_gate.py` (CADENCE) holds it to: a push job, a push-only job, a job of the scheduled run.
-const PUSH_RUN: &str = "github.event_name != 'schedule'";
+/// How a job's `if` names its run in a workflow a push starts that has a night (a dispatch with
+/// the `night` input), in the words `lanes_gate.py` (CADENCE) holds it to: a push job, a
+/// push-only job, a job of the night.
+const PUSH_RUN: &str = "(github.event_name != 'workflow_dispatch' || !inputs.night)";
 const PUSH_ONLY: &str = "github.event_name == 'push'";
-const NIGHTLY_RUN: &str =
-    "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')";
+const NIGHTLY_RUN: &str = "(github.event_name == 'workflow_dispatch' && inputs.night)";
 const SOON_DAYS: i64 = 14;
 const MIN_PROSE: usize = 20;
 
@@ -1242,12 +1242,9 @@ pub fn starts_on_push_to_main(doc: &Y) -> bool {
     push.get("tags").is_none()
 }
 
-/// `on_push_run`: whether a push runs the job. In a workflow a schedule starts too, a job whose
-/// `if` names the scheduled run alone does not; one that names neither run, or both, is counted.
-fn on_push_run(scheduled: bool, job: &Y) -> bool {
-    if !scheduled {
-        return true;
-    }
+/// `on_push_run`: whether a push runs the job: a job whose `if` names the night alone does
+/// not; one that names neither run, or both, is counted.
+fn on_push_run(job: &Y) -> bool {
     let cond = match job.get("if") {
         Some(value) if value.truthy() => value.py_str(),
         _ => String::new(),
@@ -1434,10 +1431,9 @@ pub fn push_load(texts: &BTreeMap<String, String>) -> (Vec<String>, usize, i64) 
                 }
             }
         }
-        let scheduled = triggers(&doc).iter().any(|(event, _)| event == "schedule");
         let pushed: BTreeSet<String> = jobs
             .iter()
-            .filter(|(_, job)| on_push_run(scheduled, job))
+            .filter(|(_, job)| on_push_run(job))
             .map(|(key, _)| key.clone())
             .collect();
         let mut rows = BTreeMap::new();
@@ -1487,7 +1483,7 @@ pub fn push_load(texts: &BTreeMap<String, String>) -> (Vec<String>, usize, i64) 
             .collect();
         problems.push(format!(
             "PUSH_JOBS a push to main can hold {runners} runners at once ({}), over the ceiling \
-             of {PUSH_JOB_CEILING}; move the jobs whose lanes can wait to the scheduled run",
+             of {PUSH_JOB_CEILING}; move the jobs whose lanes can wait to the night",
             each.join(", ")
         ));
     }
@@ -2459,14 +2455,16 @@ fn selftest_static(arms: &mut Arms) {
         got == (Vec::new(), 6, 60),
         &got,
     );
-    let nightly_too = "  push:\n    branches: [main]\n  schedule:\n    - cron: \"13 12 * * *\"\n";
+    let nightly_too =
+        "  push:\n    branches: [main]\n  workflow_dispatch:\n    inputs:\n      night:\n        \
+                       type: boolean\n";
     let got = push_load(&one(push_wf(
         &with(push_job("h", Some(30), None, Some(NIGHTLY_RUN), None)),
         nightly_too,
     )));
     arm(
         arms,
-        "control: a job of the scheduled run alone is not counted",
+        "control: a job of the night alone is not counted",
         got == (Vec::new(), 6, 40),
         &got,
     );
