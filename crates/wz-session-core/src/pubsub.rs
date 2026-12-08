@@ -108,6 +108,7 @@ use crate::caps;
     all(feature = "declare-subscriber", feature = "interest-answer")
 ))]
 use crate::declare_reply_sink::DeclareReplySink;
+use crate::entity_ids::{EntityIdSource, OwnEntityIds};
 #[cfg(feature = "storage-profile")]
 #[allow(unused_imports)]
 use crate::held_list::HeldList;
@@ -311,7 +312,7 @@ pub use crate::keyexpr_match::{keyexpr_intersects, keyexpr_matches};
 /// See module-level docs for scope (Push + DECLARE resolver, R121d).
 /// `!Sync` by construction (no shared mutable state); callers that
 /// need cross-task sharing wrap in `Arc<Mutex<…>>`.
-pub struct SubscriberTable<C, P: Storage = Profile> {
+pub struct SubscriberTable<C, P: Storage = Profile, I = OwnEntityIds> {
     subscribers: BoundedVec<Subscriber<C, P>, { caps::MAX_SUBSCRIPTIONS }, P>,
     /// The most subscriptions the table admits (`MAX_SUBSCRIPTIONS`): what the creator of the
     /// table resolved ([`Self::limit_to`]), the build's value until it does. A growable table
@@ -323,11 +324,11 @@ pub struct SubscriberTable<C, P: Storage = Profile> {
     /// ([`Self::limit_keys_to`]), the build's value until it does. Where the build fixes the
     /// bound to the rows' capacity it is held in no byte and the rows refuse alone.
     key_quota: crate::limits::MaxKeyexprBytesHeld,
-    /// The declaration id the next subscription or aggregate reply takes. It
-    /// starts at 1, as upstream's counter does (0 is the routing core's), and
-    /// it is a `u64` only so that it can stand one past `u32::MAX`, which is
-    /// how the table knows every id has been handed out (`next_entity_id`).
-    next_id: u64,
+    /// Where a subscription and an aggregate reply take the id they are declared under
+    /// ([`EntityIdSource`]): the table's own count, from 1 as upstream's is (0 is the routing
+    /// core's), or a count the table shares with the other tables of its session or its node, so
+    /// that none of them declares under an id another holds.
+    ids: I,
     /// How many times a subscription was registered or retired since this was
     /// built. A session that writes announcements from the subscription table
     /// (`SubscriberPeer::reconcile`) compares it with the epoch it last saw, so
@@ -908,32 +909,40 @@ pub struct SubInterestAsk<'p> {
 /// `session-slot`'s ([`SubscriberTable`] once per process, a [`SubscriberPeer`] in
 /// each session slot); it uses this type for nothing but the single-session case
 /// and for tests.
-pub struct SubscriberRegistry<C, P: Storage = Profile> {
-    table: SubscriberTable<C, P>,
+pub struct SubscriberRegistry<C, P: Storage = Profile, I = OwnEntityIds> {
+    table: SubscriberTable<C, P, I>,
     peer: SubscriberPeer<P>,
     /// Where the peer's side keeps its keys ([`Storage::Keys`]): the registry's one handle, lent
     /// to the side on every call that reaches its rows.
     keys: P::Keys,
 }
 
-impl<C, P: Storage> core::ops::Deref for SubscriberRegistry<C, P> {
-    type Target = SubscriberTable<C, P>;
+impl<C, P: Storage, I> core::ops::Deref for SubscriberRegistry<C, P, I> {
+    type Target = SubscriberTable<C, P, I>;
 
-    fn deref(&self) -> &SubscriberTable<C, P> {
+    fn deref(&self) -> &SubscriberTable<C, P, I> {
         &self.table
     }
 }
 
-impl<C, P: Storage> core::ops::DerefMut for SubscriberRegistry<C, P> {
-    fn deref_mut(&mut self) -> &mut SubscriberTable<C, P> {
+impl<C, P: Storage, I> core::ops::DerefMut for SubscriberRegistry<C, P, I> {
+    fn deref_mut(&mut self) -> &mut SubscriberTable<C, P, I> {
         &mut self.table
     }
 }
 
-impl<C, P: Storage> Default for SubscriberRegistry<C, P> {
+impl<C, P: Storage, I: Default> Default for SubscriberRegistry<C, P, I> {
     fn default() -> Self {
+        Self::numbered_by(I::default())
+    }
+}
+
+impl<C, P: Storage, I> SubscriberRegistry<C, P, I> {
+    /// New empty registry whose table numbers what it declares from `ids`
+    /// ([`SubscriberTable::numbered_by`]).
+    pub fn numbered_by(ids: I) -> Self {
         Self {
-            table: SubscriberTable::default(),
+            table: SubscriberTable::numbered_by(ids),
             peer: SubscriberPeer::default(),
             keys: Default::default(),
         }
@@ -942,7 +951,7 @@ impl<C, P: Storage> Default for SubscriberRegistry<C, P> {
 
 /// The side's rows lent through the registry's keys go back through them.
 #[cfg(feature = "storage-profile")]
-impl<C, P: Storage> Drop for SubscriberRegistry<C, P> {
+impl<C, P: Storage, I> Drop for SubscriberRegistry<C, P, I> {
     fn drop(&mut self) {
         self.peer.release(&self.keys);
     }
@@ -959,13 +968,22 @@ impl<C> SubscriberTable<C, Profile> {
     }
 }
 
-impl<C, P: Storage> Default for SubscriberTable<C, P> {
+impl<C, P: Storage, I: Default> Default for SubscriberTable<C, P, I> {
     fn default() -> Self {
+        Self::numbered_by(I::default())
+    }
+}
+
+impl<C, P: Storage, I> SubscriberTable<C, P, I> {
+    /// New empty table that declares its subscriptions and its aggregate replies under the ids
+    /// `ids` hands out ([`EntityIdSource`]): a count the table shares with the other tables of
+    /// its session or its node, so that none of them declares under an id another holds.
+    pub fn numbered_by(ids: I) -> Self {
         Self {
             subscribers: BoundedVec::default(),
             quota: Default::default(),
             key_quota: Default::default(),
-            next_id: 1,
+            ids,
             epoch: 0,
             #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
             local_live: alloc::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0)),
@@ -980,7 +998,7 @@ impl<C, P: Storage> Default for SubscriberTable<C, P> {
     }
 }
 
-impl<C, P: Storage> SubscriberTable<C, P> {
+impl<C, P: Storage, I: EntityIdSource> SubscriberTable<C, P, I> {
     /// The bytes one subscription takes in the table's storage: its pattern's text with it where
     /// the storage policy keeps the text in the row, and its sink as the table holds it.
     pub const ROW_BYTES: usize = core::mem::size_of::<Subscriber<C, P>>();
@@ -1057,19 +1075,17 @@ impl<C, P: Storage> SubscriberTable<C, P> {
         admit_from_peer(&mut self.key_gate, keyexpr, class)
     }
 
-    /// The declaration id the next subscription or aggregate reply takes, or
-    /// `None` once every `u32` id has been handed out. Upstream's counter wraps
-    /// (`zenoh/src/net/runtime/mod.rs` @ `self.next_id.fetch_add(1, Ordering::SeqCst)`)
-    /// and would hand out an id a live declaration may still hold; this one
-    /// stops instead, and the id is taken only by [`Self::consume_entity_id`].
-    fn next_entity_id(&self) -> Option<u32> {
-        u32::try_from(self.next_id).ok()
-    }
-
-    /// Take the id [`Self::next_entity_id`] returned. Called only after it
-    /// returned one, so the counter stops one past `u32::MAX`.
-    fn consume_entity_id(&mut self) {
-        self.next_id = self.next_id.saturating_add(1);
+    /// Number every subscription and aggregate reply from here on from `ids`: what a holder
+    /// whose tables share one count gives each of them. A table numbered from a count it took
+    /// none of its earlier ids from may declare under an id it declared under already, so the
+    /// holder gives the table its count before the table declares anything.
+    pub fn number_from(&mut self, ids: I) {
+        debug_assert_eq!(
+            self.subscribers.len(),
+            0,
+            "a table is given its count before it declares anything"
+        );
+        self.ids = ids;
     }
 
     /// R311gb-2b — register an explicit [`SampleSink`] for a keyexpr
@@ -1177,22 +1193,26 @@ impl<C, P: Storage> SubscriberTable<C, P> {
             .key_gate
             .admit_entity(&pattern, EntityKind::Subscriber)
             .map_err(|_| RegisterError::KeyNotInSet)?;
-        let id = SubscriptionId(self.next_entity_id().ok_or(RegisterError::IdsExhausted)?);
+        // Upstream's count wraps (`zenoh/src/net/runtime/mod.rs` @
+        // `self.next_id.fetch_add(1, Ordering::SeqCst)`) onto an id a live declaration may
+        // hold; a spent source refuses instead.
+        let id = SubscriptionId(self.ids.take().ok_or(RegisterError::IdsExhausted)?);
         let pattern_facts = KeyFacts::of(&pattern);
-        // Push first; only consume the id counter on success so a
-        // rejected (table-full) registration leaves no id gap.
-        self.subscribers
-            .push(Subscriber {
-                id,
-                pattern: key,
-                pattern_facts,
-                allowed_origin,
-                links,
-                entity,
-                sink,
-            })
-            .map_err(|_| RegisterError::TableFull)?;
-        self.consume_entity_id();
+        // A row the table has no room for gives its id back, so a refused registration spends
+        // none.
+        let stored = self.subscribers.push(Subscriber {
+            id,
+            pattern: key,
+            pattern_facts,
+            allowed_origin,
+            links,
+            entity,
+            sink,
+        });
+        if stored.is_err() {
+            self.ids.give_back(id.0);
+            return Err(RegisterError::TableFull);
+        }
         self.epoch = self.epoch.saturating_add(1);
         #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
         if allowed_origin.allows_local() {
@@ -3119,7 +3139,7 @@ std::thread_local! {
     pub(crate) static MEMO_HASHES: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
-impl<C, P: Storage> SubscriberTable<C, P> {
+impl<C, P: Storage, I: EntityIdSource> SubscriberTable<C, P, I> {
     /// R311y788 — the SESSION-LOCAL half of a publisher's matching
     /// status: `true` iff at least one subscriber registered on THIS
     /// session would receive a local publish on `publish_keyexpr`.
@@ -4591,8 +4611,8 @@ impl<P: Storage> InterestSide<P> {
         // (`zenoh/src/net/routing/hat/broker/interests.rs`
         // @ `local_subs.insert_aggregated_resource`, 1.10.0).
         //
-        // The id is consumed only when the row is stored, the same rule
-        // `register_sink` keeps, so a refused row leaves no gap. A table
+        // A row that is not stored gives its id back, the rule
+        // `register_sink` keeps, so a refused row spends no id. A table
         // that has handed out every id stores no row, as a full one does,
         // and so does a side at the quota the creator stated.
         //
@@ -4603,10 +4623,10 @@ impl<P: Storage> InterestSide<P> {
         // The count is read in a statement of its own: the lent view it is read through would
         // otherwise be held to the end of the one below, across the push.
         let held = self.rows_ref(keys).len();
-        let Some(decl_id) = subs
-            .next_entity_id()
-            .filter(|_| self.quota.admits(held.saturating_add(1)))
-        else {
+        if !self.quota.admits(held.saturating_add(1)) {
+            return Err(Unkept::Full);
+        }
+        let Some(decl_id) = subs.take_entity_id() else {
             return Err(Unkept::Full);
         };
         let stored = Self::rows_mut(&mut self.rows, keys)
@@ -4622,9 +4642,9 @@ impl<P: Storage> InterestSide<P> {
             })
             .is_ok();
         if !stored {
+            subs.give_back_entity_id(decl_id);
             return Err(Unkept::Full);
         }
-        subs.consume_entity_id();
         Ok(decl_id)
     }
 
@@ -5241,13 +5261,13 @@ pub trait LocalSubscribers {
     /// The pattern of subscription `id`.
     fn pattern_of(&self, id: u64) -> Option<&str>;
 
-    /// The entity id the next declaration of the session takes (a subscription, or the aggregate
-    /// declaration an interest is answered with), `None` once every one has been handed out. Not
-    /// taken until [`Self::consume_entity_id`].
-    fn next_entity_id(&self) -> Option<u32>;
+    /// The entity id a declaration of the session takes (a subscription, or the aggregate
+    /// declaration an interest is answered with), now handed out; `None` once every one has been.
+    fn take_entity_id(&mut self) -> Option<u32>;
 
-    /// Take the id [`Self::next_entity_id`] returned. Called only after it returned one.
-    fn consume_entity_id(&mut self);
+    /// Give back `id`, the last entity id [`Self::take_entity_id`] handed out, for a declaration
+    /// refused after it was numbered, so the refusal spends no id where none was taken since.
+    fn give_back_entity_id(&mut self, id: u32);
 
     /// Whether a subscription that hears what the session itself publishes intersects `key`.
     fn has_local_matching(&self, key: &str) -> bool;
@@ -5370,7 +5390,7 @@ pub struct PeerDelivery {
     pub face: FaceLink,
 }
 
-impl<C, P: Storage> LocalSubscribers for SubscriberTable<C, P> {
+impl<C, P: Storage, I: EntityIdSource> LocalSubscribers for SubscriberTable<C, P, I> {
     type Sink = C;
     type RowId = SubscriptionId;
     type OwnPolicy = P;
@@ -5380,7 +5400,10 @@ impl<C, P: Storage> LocalSubscribers for SubscriberTable<C, P> {
     }
 
     fn next_subscription_id(&self) -> u64 {
-        self.next_id
+        // A spent source hands out no id, so no subscription is at or past one past the last.
+        self.ids
+            .next()
+            .map_or(u64::from(u32::MAX).saturating_add(1), u64::from)
     }
 
     fn for_each_subscription(
@@ -5419,12 +5442,12 @@ impl<C, P: Storage> LocalSubscribers for SubscriberTable<C, P> {
             .map(|subscriber| &*subscriber.pattern)
     }
 
-    fn next_entity_id(&self) -> Option<u32> {
-        SubscriberTable::next_entity_id(self)
+    fn take_entity_id(&mut self) -> Option<u32> {
+        self.ids.take()
     }
 
-    fn consume_entity_id(&mut self) {
-        SubscriberTable::consume_entity_id(self)
+    fn give_back_entity_id(&mut self, id: u32) {
+        self.ids.give_back(id);
     }
 
     fn has_local_matching(&self, key: &str) -> bool {
@@ -5521,7 +5544,7 @@ impl<C> SubscriberRegistry<C, Profile> {
     }
 }
 
-impl<C, P: Storage> SubscriberRegistry<C, P> {
+impl<C, P: Storage, I: EntityIdSource> SubscriberRegistry<C, P, I> {
     /// The peer's side of this registry, for a caller that wants its counters or
     /// its tables by name.
     pub fn peer(&self) -> crate::table_view::TableView<'_, SubscriberPeer<P>> {
@@ -5534,7 +5557,7 @@ impl<C, P: Storage> SubscriberRegistry<C, P> {
     pub fn split_mut(
         &mut self,
     ) -> (
-        &mut SubscriberTable<C, P>,
+        &mut SubscriberTable<C, P, I>,
         crate::table_view::TableViewMut<'_, SubscriberPeer<P>>,
     ) {
         (
@@ -5547,7 +5570,7 @@ impl<C, P: Storage> SubscriberRegistry<C, P> {
     pub fn split(
         &self,
     ) -> (
-        &SubscriberTable<C, P>,
+        &SubscriberTable<C, P, I>,
         crate::table_view::TableView<'_, SubscriberPeer<P>>,
     ) {
         (
@@ -5806,7 +5829,12 @@ impl SubscriberTable<BoxedSink> {
     pub fn new() -> Self {
         Self::with_sink_backing()
     }
+}
 
+/// The closure-taking registrations of a table of heap-boxed closures, whatever count it numbers
+/// its subscriptions from.
+#[cfg(feature = "alloc")]
+impl<I: EntityIdSource> SubscriberTable<BoxedSink, Profile, I> {
     /// [`SubscriberRegistry::register`] for a table: the closure is boxed and
     /// registered under [`Locality::Any`](crate::locality::Locality). It refuses
     /// as [`register_sink`](Self::register_sink) does, for the reason
@@ -10476,7 +10504,7 @@ mod entity_id_space_tests {
     #[test]
     fn the_last_u32_id_is_handed_out_and_the_next_registration_is_refused() {
         let mut table = SubscriberTable::new();
-        table.next_id = u64::from(u32::MAX);
+        table.ids = OwnEntityIds::from_next(Some(u32::MAX));
 
         let last = table
             .register_sink("topic/a", Locality::Any, BoxedSink::new(|_| {}))
@@ -10629,7 +10657,7 @@ mod entity_id_space_tests {
         );
 
         let mut spent = SubscriberRegistry::new();
-        spent.table.next_id = u64::from(u32::MAX);
+        spent.table.ids = OwnEntityIds::from_next(Some(u32::MAX));
         spent
             .register_sink("topic/a", Locality::Any, BoxedSink::new(|_| {}))
             .expect("the last id is free");
@@ -10641,6 +10669,92 @@ mod entity_id_space_tests {
         assert!(
             written.take().is_empty(),
             "no bare Final for a chain that could not be answered"
+        );
+    }
+
+    /// A session whose subscriber table and queryable registry number from one count declares a
+    /// subscriber, a queryable and the aggregate reply of a peer's Interest under three ids, none
+    /// of them another's, and leaves the count past all three; a table and a registry of their
+    /// own counts, the control, each declare under 1. Red on a registry that numbers from a count
+    /// of its own while it is given one, or on an aggregate reply that does not take its id from
+    /// its table's source.
+    #[cfg(all(
+        feature = "declare-subscriber",
+        feature = "interest-future",
+        target_has_atomic = "64"
+    ))]
+    #[test]
+    fn a_sessions_subscriber_queryable_and_aggregate_reply_take_three_ids() {
+        use crate::declare_reply_sink::Recorder;
+        use crate::entity_ids::NodeIds;
+        use crate::query::QueryableRegistry;
+        use crate::query_sink::BoxedQuerySink;
+        let ask = SubInterestAsk {
+            interest_id: 7,
+            pattern: Some("topic/a"),
+            aggregate: true,
+            current: true,
+            future: false,
+        };
+
+        let mut own_subscribers = SubscriberRegistry::new();
+        let mut own_queryables = QueryableRegistry::new();
+        let own = (
+            own_subscribers
+                .register_sink("topic/a", Locality::Any, BoxedSink::new(|_| {}))
+                .expect("registers")
+                .entity_id(),
+            own_queryables
+                .register_sink(
+                    "topic/a",
+                    Locality::Any,
+                    false,
+                    BoxedQuerySink::new(|_, _| {}),
+                )
+                .expect("registers")
+                .entity_id(),
+        );
+        assert_eq!(own, (1, 1), "two counts of their own each hand out 1");
+
+        let session = NodeIds::new();
+        let mut subscribers =
+            SubscriberRegistry::<BoxedSink, Profile, &NodeIds>::numbered_by(&session);
+        let mut queryables =
+            QueryableRegistry::<BoxedQuerySink, Profile, &NodeIds>::numbered_by(&session);
+        let subscriber = subscribers
+            .register_sink("topic/a", Locality::Any, BoxedSink::new(|_| {}))
+            .expect("registers");
+        let queryable = queryables
+            .register_sink(
+                "topic/a",
+                Locality::Any,
+                false,
+                BoxedQuerySink::new(|_, _| {}),
+            )
+            .expect("registers");
+        let written = Recorder::default();
+        assert_eq!(
+            subscribers.respond_to_subscriber_interest_borrowed(ask, &written),
+            1,
+            "the aggregate interest is answered"
+        );
+        assert_eq!(
+            (subscriber.entity_id(), queryable.entity_id()),
+            (1, 2),
+            "the queryable takes the id after the subscriber's"
+        );
+        assert_eq!(
+            written.take(),
+            [
+                alloc::string::String::from("decl 3 topic/a 7"),
+                alloc::string::String::from("final 7")
+            ],
+            "the aggregate reply takes the id after the queryable's"
+        );
+        assert_eq!(
+            session.next(),
+            Some(4),
+            "the one count stands past all three"
         );
     }
 }

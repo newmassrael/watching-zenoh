@@ -4151,6 +4151,11 @@ layer_c0_test_discipline() {
     # files, the catalog and the token @abi-revision agree. No compiler.
     _runci_leg abi_register.selftest -- python3 scripts/lib/abi_register.py --selftest >/dev/null
     _runci_leg abi_register --after abi_register.selftest -- python3 scripts/lib/abi_register.py --check
+    # The pico library's manual (crates/wz-capi-pico/package/manual) against the headers it
+    # documents, the register and the examples: every public declaration commented, every name
+    # a page cites known, every link resolved, and each arm's page rendered. No compiler.
+    _runci_leg capi_manual.selftest -- python3 scripts/lib/capi_manual.py --selftest >/dev/null
+    _runci_leg capi_manual --after capi_manual.selftest -- python3 scripts/lib/capi_manual.py --check
     # R2213 (open-debt item 566) — and the same question asked of EVERY gate,
     # not only of the one that learned to ask it.
     #
@@ -21094,7 +21099,10 @@ layer_e_ap_demo_round_trip() {
         # hosted lane that can SKIP green on a missing wz binary would make the number lie.
         # The workflow still builds the demo explicitly before this lane; that step is now a
         # belt to this brace rather than the only thing standing between CI and a silent SKIP.
-        (cd crates && cargo build -p wz-ap-demo --quiet) || return 1
+        # With `engine-coop`, which keeps the tokio run the demo's default and adds
+        # `--coop-engine`: the sweep runs each leg's tokio form and its cooperative form on
+        # this one binary (docs/design/tokio-engine-exit.md, T9, demo-legs-coop).
+        (cd crates && cargo build -p wz-ap-demo --features engine-coop --quiet) || return 1
         # R311y338 — the query-timeout e2e's peer is `wz-e2e-silent-peer`, the test
         # double whose only job is to never answer (its predecessor borrowed its
         # silence from R311y337's defect and inverted when that was fixed). Built
@@ -21336,13 +21344,29 @@ layer_e_ap_demo_round_trip() {
         # `link_policy`, the measurement of `pico_link_policy_effects.rs`: it times stalls and cuts of
         # a link for minutes a library and judges nothing of wz; scripts/measure-link-policies.sh runs
         # it once per policy row, with the library of that row.
-        (cd crates && cargo test -p wz-integration-tests --quiet -- --ignored \
+        # The cooperative form of a leg (`coop_engine` in its fn name) runs beside its tokio form,
+        # on this sweep's binary, which carries `engine-coop`: a leg stands on both engines until
+        # the tokio run is deleted, and the two forms read one verdict, the same demo against the
+        # same peers. Those forms are counted: the number the sweep selects is derived by the one
+        # reader of the `--skip` list below (`layer_e_oracle_scope_gate.py --selected`), which
+        # refuses a family it selects none of, and the sweep must pass exactly that many, so a
+        # renamed form or a feature that compiles the forms out is a failure and not a smaller pass.
+        # libtest names each test it runs only when it is not quiet, so the sweep is not.
+        local coop_legs out coop_ran
+        coop_legs="$(python3 scripts/lib/layer_e_oracle_scope_gate.py --selected coop_engine)" || return 1
+        out="$( (cd crates && cargo test -p wz-integration-tests -- --ignored \
             --skip wz_e2e_ --skip multicast --skip zenohd --skip wz_router --skip wz_peer \
             --skip wz_storage_host --skip zenoh_ext --skip inert --skip apfull \
             --skip wz_plugin --skip capi_c --skip analyzer --skip zenoh_zget \
             --skip fs_shared_dir --skip sce_b6 --skip from_a_config_file --skip held_listener \
             --skip wz_dialer --skip netns --skip resets_the_router_it_holds --skip zenoh_c_ \
-            --skip link_qos --skip link_policy --skip pico_c_examples_on_wz_capi_dropin) || return 1
+            --skip link_qos --skip link_policy --skip pico_c_examples_on_wz_capi_dropin) 2>&1 \
+            | tee /dev/stderr )" || return 1
+        coop_ran="$(awk '/^test [^ ]*coop_engine[^ ]* \.\.\. ok$/ { n++ } END { print n + 0 }' <<<"$out")"
+        if [[ "$coop_ran" != "$coop_legs" ]]; then
+            echo "  E FAIL: the sweep passed ${coop_ran} cooperative form(s) of a leg, and the gate that reads its --skip list derives ${coop_legs}"
+            return 1
+        fi
     }
     # The upstream C programs against the pico C library (`docs/capi-pico-on-coop-engine.md`,
     # step L4): `tests/pico_c_examples_on_wz_capi_dropin.rs` compiles each upstream zenoh-pico
@@ -23051,7 +23075,7 @@ layer_s_pico_stability() {
     # is held to a named error at every point and to traffic that allocates nothing. One test at a
     # time: each sweep runs its own processes in parallel. Count-guarded: every test is `#[ignore]`.
     wz_test_args wz-capi-pico allocation_faults
-    _runci_guarded_test "S allocation faults, cooperative engine" 10 \
+    _runci_guarded_test "S allocation faults, cooperative engine" 9 \
         cargo test -p wz-capi-pico --no-default-features \
         --features os-host,app-transport,peer,query,queryable,multi-thread \
         "${WZ_TEST_ARGS[@]}" -- --ignored --nocapture --test-threads=1 || return 1

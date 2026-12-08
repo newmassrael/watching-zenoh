@@ -689,6 +689,20 @@ pub mod matching {
     };
 }
 
+/// # What the peers of a session's links declare and retract
+///
+/// A watch told each declaration of one kind that the peers make and retract, with the id it was
+/// declared under, its key and the peer
+/// ([`Session::declare_declaration_watch`](crate::Session::declare_declaration_watch)). wz's own,
+/// not upstream's: a program that names it is not portable to zenoh.
+#[cfg(feature = "declaration-watch")]
+pub mod declaration_watch {
+    pub use crate::api::declaration_watch::{
+        DeclarationEvent, DeclarationKind, DeclarationWatch, DeclarationWatchBuilder,
+        DeclarationWatchUndeclaration,
+    };
+}
+
 /// # Publish/subscribe primitives
 ///
 /// The builders of a publication and of a publisher, the publisher and the subscriber.

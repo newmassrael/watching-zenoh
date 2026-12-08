@@ -39,6 +39,9 @@ pub(crate) mod bytes;
 // docs/zenoh-api-on-the-engine.md; until they land the helpers upstream calls from there are unused.
 #[allow(dead_code)]
 pub(crate) mod cancellation;
+// What the peers of a session's links declare and retract, wz's own door.
+#[cfg(feature = "declaration-watch")]
+pub(crate) mod declaration_watch;
 // R3688: the notifier's user, `Session::config`, is slice Z1 of docs/zenoh-api-on-the-engine.md;
 // until it lands a build without `unstable`, which exports the notifier, holds it unused.
 #[allow(dead_code)]

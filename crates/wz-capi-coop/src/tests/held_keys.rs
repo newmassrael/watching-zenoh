@@ -581,9 +581,13 @@ fn a_queryables_row_is_the_one_holder_of_the_declaration_its_key_is_named_by() {
         let dropped = Arc::new(AtomicUsize::new(0));
         let sink = || -> QueryableSink {
             let guard = Dropped(dropped.clone());
-            QueryableSink::shared(move |_query: &QueryRef<'_>, _row: wz_capi_port::QueryRow| {
-                let _held = &guard;
-            })
+            QueryableSink::shared(
+                move |_query: &QueryRef<'_>,
+                      _row: wz_capi_port::QueryRow,
+                      _queryable: wz_capi_port::QblId| {
+                    let _held = &guard;
+                },
+            )
         };
         let declare = |rest: &str| {
             engine
@@ -1212,7 +1216,9 @@ fn a_queryables_request_declares_its_non_wild_prefix() {
                     complete: false,
                     allowed_origin: Locality::Any,
                     sink: QueryableSink::shared(
-                        |_query: &QueryRef<'_>, _row: wz_capi_port::QueryRow| {},
+                        |_query: &QueryRef<'_>,
+                         _row: wz_capi_port::QueryRow,
+                         _queryable: wz_capi_port::QblId| {},
                     ),
                 },
             })

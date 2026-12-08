@@ -1386,7 +1386,7 @@ mod routed_queries {
                     complete: false,
                     history: false,
                     allowed_origin: Locality::Any,
-                    sink: QueryableSink::shared(move |_query, row| {
+                    sink: QueryableSink::shared(move |_query, row, _queryable| {
                         let engine = session.upgrade().expect("the session answering its query");
                         *slot.lock().unwrap() =
                             engine.keep_query(row).expect("room to keep the query");
@@ -1658,7 +1658,7 @@ mod routed_queries {
                     complete: false,
                     history: false,
                     allowed_origin: Locality::Any,
-                    sink: QueryableSink::shared(move |_query, row| {
+                    sink: QueryableSink::shared(move |_query, row, _queryable| {
                         let engine = reach.upgrade().expect("the session answering its query");
                         if let Some(row) = engine.keep_query(row).expect("room to keep the query") {
                             slot.lock().unwrap().push(row);
@@ -2076,7 +2076,9 @@ mod routed_entities {
                     history: false,
                     allowed_origin: Locality::Any,
                     sink: wz_capi_port::QueryableSink::shared(
-                        |_: &QueryRef<'_>, _: wz_capi_port::QueryRow| {},
+                        |_: &QueryRef<'_>,
+                         _: wz_capi_port::QueryRow,
+                         _queryable: wz_capi_port::QblId| {},
                     ),
                 },
             )
@@ -2883,7 +2885,9 @@ mod routed_shared_memory {
                 complete: false,
                 allowed_origin: Locality::Any,
                 sink: wz_capi_port::QueryableSink::shared(
-                    move |query: &wz_session_core::query_sink::QueryRef<'_>, _| {
+                    move |query: &wz_session_core::query_sink::QueryRef<'_>,
+                          _,
+                          _queryable: wz_capi_port::QblId| {
                         into.lock().unwrap().push((
                             query.payload.unwrap_or_default().to_vec(),
                             query.payload_shared.cloned(),
@@ -3337,14 +3341,17 @@ mod routed_shared_memory {
                         complete: false,
                         history: false,
                         allowed_origin: Locality::Any,
-                        sink: wz_capi_port::QueryableSink::shared(move |_query, row| {
-                            let engine = reach.upgrade().expect("the session answering its query");
-                            if let Some(row) =
-                                engine.keep_query(row).expect("room to keep the query")
-                            {
-                                slot.lock().unwrap().push(row);
-                            }
-                        }),
+                        sink: wz_capi_port::QueryableSink::shared(
+                            move |_query, row, _queryable| {
+                                let engine =
+                                    reach.upgrade().expect("the session answering its query");
+                                if let Some(row) =
+                                    engine.keep_query(row).expect("room to keep the query")
+                                {
+                                    slot.lock().unwrap().push(row);
+                                }
+                            },
+                        ),
                     },
                 )
                 .expect("the session declares");

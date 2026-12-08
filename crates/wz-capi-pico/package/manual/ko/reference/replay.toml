@@ -1,0 +1,271 @@
+[[entry]]
+id = "intro"
+source = "d433c83470a7da22"
+text = '''
+zext/replay.h 는 재생 캐시를 선언합니다: 나중에 도착하는 구독자를 위해, 메시지의 각 발행자가 마지막으로 보낸 것입니다.
+
+zext.h 의 일부입니다. zext.h 의 첫 주석이 여기 있는 모든 선언이 따르는 규칙을 밝힙니다. 프로그램은 zenoh-pico.h 다음에 zext.h 를 포함합니다.
+'''
+
+[[entry]]
+id = "section:constants"
+source = "971d002ec2b36f8d"
+title = '''상수'''
+text = '''
+
+'''
+
+[[entry]]
+id = "zext_replay_kind_t"
+source = "7b528d41729408cc"
+text = '''
+발행자가 put 하는 프레임의 종류입니다(zext_replay_publisher_put 의 kind).
+'''
+
+[[entry]]
+id = "zext_replay_dispatch_t"
+source = "8c963447975132ad"
+text = '''
+put 이 한 일입니다(zext_replay_publisher_put 의 dispatch).
+'''
+
+[[entry]]
+id = "ZEXT_REPLAY_HELD_REPLACED"
+source = "c1b61a2cb58b1d91"
+text = '''
+인스턴스의 앞서 보류한 프레임은 나가지 않습니다
+'''
+
+[[entry]]
+id = "ZEXT_REPLAY_DEFERRED_OVERWROTE"
+source = "46ece0d45241f6f3"
+text = '''
+큐가 가장 오래된 프레임을 포기했습니다
+'''
+
+[[entry]]
+id = "zext_replay_phase_t"
+source = "3e73e2873d92ff65"
+text = '''
+발행자 캐시나 구독자 라운드의 진행 단계입니다(zext_replay_publisher_get_phase, zext_replay_subscriber_get_phase).
+'''
+
+[[entry]]
+id = "ZEXT_REPLAY_NO_CACHE"
+source = "71ede43888395c9e"
+text = '''
+NULL 이거나 drop 된 발행자
+'''
+
+[[entry]]
+id = "ZEXT_REPLAY_NO_SUBSCRIBER"
+source = "ce98cd1d20574842"
+text = '''
+NULL 이거나 drop 된 구독자
+'''
+
+[[entry]]
+id = "zext_replay_shape_kind_t"
+source = "716053dc03a858b7"
+text = '''
+세션이 재생 질의에 응답하는 방식으로, 세션의 replay-reply-shape 정책입니다.
+'''
+
+[[entry]]
+id = "ZEXT_REPLAY_SHAPE_FRAME_PER_SAMPLE"
+source = "78bbafce20e4aac5"
+text = '''
+프레임마다 응답 하나
+'''
+
+[[entry]]
+id = "ZEXT_REPLAY_SHAPE_SEGMENTED"
+source = "cd23eff10ac29d05"
+text = '''
+프레임을 조각으로
+'''
+
+[[entry]]
+id = "zext_replay_live_t"
+source = "4e96721797192833"
+text = '''
+구독자가 첫 라운드가 끝나기 전의 실시간 샘플을 다루는 방식으로, 세션의 replay-live-before-answer 정책입니다.
+'''
+
+[[entry]]
+id = "ZEXT_REPLAY_LIVE_DELIVER"
+source = "83f235f74867a17c"
+text = '''
+실시간 샘플을 도착하는 대로
+'''
+
+[[entry]]
+id = "ZEXT_REPLAY_LIVE_HOLD_BACK"
+source = "85d1989fbd6f5c37"
+text = '''
+첫 라운드 뒤에
+'''
+
+[[entry]]
+id = "section:the-replay-cache"
+source = "4a49c5adce1cc5b7"
+title = '''재생 캐시'''
+text = '''
+나중에 도착하는 구독자를 위해, 메시지의 각 발행자가 마지막으로 보낸 것입니다. 불안정 표면에 속하며, replay-cache 기능이 있는 빌드에만 있습니다.
+
+발행자(THE PUBLISHER)는 메시지의 인스턴스마다 depth 개 프레임의 링을 프로그램의 저장소에 두며, 각 프레임은 보낸 그대로(보호 헤더 포함) put 하기 전에, put 의 성공 여부와 상관없이 기록됩니다. serve 는 메시지의 키 뒤에 프로그램의 접미사를 이은 키에 queryable 을 선언하며, 이 queryable 은 응답을 시작할 때 찍은 스냅샷에서 모든 링의 모든 프레임을 (시간, 인스턴스, 시퀀스) 오름차순으로 응답한 뒤 final 을 보냅니다. 빈 캐시는 final 만 응답합니다. 세션의 replay-reply-shape 정책이 segmented 이면 각 프레임은 분할 프로필의 조각으로 응답하며, 프레임마다 다음 전달 번호를 씁니다. replay-serve-holds-sends 가 켜져 있으면 응답을 보내는 동안의 put 은 보류됩니다. 주기 프레임은 그 인스턴스의 최신 프레임으로, 이벤트는 가장 오래된 것을 포기하는 max(1, depth/2) 크기의 큐에 보류되며, 마지막 응답이 끝나면 이후의 어떤 put 보다 먼저, 오래된 것부터 나갑니다.
+
+구독자(THE SUBSCRIBER)는 키를 구독하고, 접미사를 이은 키에 선언된 queryable 을 세션의 피어에서 감시하며, 그런 발행자가 나타날 때마다 한 번 질의합니다(targeted-query 정책 아래에서는 그 발행자에게, 그렇지 않으면 키에 응답하는 모든 노드에게). 동시에 최대 max_in_flight 개까지 질의합니다. 응답은 실시간 샘플의 수신 경로로 들어갑니다. 구독자가 받은 수신 판정기 하나가 둘 다 판정하며, 판정기의 기준 프레임을 반복하거나 기준보다 depth 미만만큼 뒤처진 응답은 버려집니다. 라운드는 모든 질의가 끝나면 끝나고, 진행 기한(마지막 응답부터)이나 라운드 기한이 지나면 포기됩니다. replay-live-before-answer 가 hold-back 이면 첫 라운드가 끝나기 전에 도착한 실시간 샘플은 프로그램의 저장소에 보류되었다가 라운드의 응답 뒤에 넘겨지고, deliver 이면 도착하는 대로 넘겨집니다. 구독자를 만들기 전에 링크가 queryable 을 보유한 발행자에게도 마찬가지로 질의합니다. 선언 감시가 각 피어가 보유한 것을 먼저 알려 주기 때문입니다.
+
+시간(TIME)은 밀리초입니다. 발행자의 프레임에서는 프로그램 자신의 시간이며(응답의 순서를 정함), 구독자에서는 순환하는 32비트 값으로, 라이브러리가 옵션에 준 시간 기준(zext/node.h)에서 얻거나, 시간 기준이 없으면 자체 단조 시계에서 읽습니다. 기한은 zext_replay_subscriber_poll 이 판정합니다.
+
+스레드(THREADS). 각 확장 함수는 객체의 잠금 아래에서 실행됩니다. 구독자의 클로저는 그 잠금 안에서, 판정기가 본 순서대로 한 번에 샘플 하나씩, 세션이 샘플을 넘기는 스레드나 poll 하는 스레드에서 실행되므로, 자기 구독자의 확장 함수를 불러서는 안 됩니다. 객체가 drop 될 때까지 세션(그리고 발행자의 publisher)을 유지하십시오.
+'''
+
+[[entry]]
+id = "zext_replay_shape_t"
+source = "3dc10fa8081fe680"
+text = '''
+발행자 캐시의 모양으로, SIZED STRUCTS(zext.h)에 따라 읽습니다: 보관하는 프레임의 최대 길이, 인스턴스마다 보관하는 프레임의 개수, 그리고 인스턴스의 개수입니다.
+'''
+
+[[entry]]
+id = "zext_replay_publisher_counts_t"
+source = "d215b31e82f07151"
+text = '''
+발행자 캐시가 한 일로, zext_replay_publisher_get_counts 가 씁니다.
+'''
+
+[[entry]]
+id = "zext_replay_serve_options_t"
+source = "aa3b7f29120755f5"
+text = '''
+segmented 에서: 분할 프로필과 그 필드의 프로그램 값(JSON, 호출 동안 빌림(BORROWED)), 첫 전달 번호, 조각의 청크 크기입니다. frame-per-sample 에서는 읽지 않습니다. 같은 응답이든 이후 응답이든 첫 프레임 다음에 응답하는 모든 프레임은 다음 번호를 담습니다. 응답 사이에서도 번호는 이어지며, 필드가 담을 수 있는 가장 큰 번호를 넘을 때만 first_transfer 로 돌아갑니다.
+'''
+
+[[entry]]
+id = "zext_replay_publisher_storage_size"
+source = "f3ad695d272c9160"
+text = '''
+shape 의 캐시가 차지하는 저장소를 out 에 씁니다(오류가 나면 언제나 0). Z_OK; shape 나 out 이 NULL 이면 ZEXT_ERR_NULL; struct_size 가 구조체보다 작거나, depth, 인스턴스, 프레임 공간이 없는 shape 이면 Z_EINVAL; 이 라이브러리에 없는 멤버를 가진 더 긴 shape 이면 ZEXT_ERR_UNSUPPORTED; 객체가 차지할 수 있는 크기를 넘으면 ZEXT_ERR_SYSTEM_OUT_OF_MEMORY.
+'''
+
+[[entry]]
+id = "zext_replay_publisher_new"
+source = "0215d70a7fa75d0d"
+text = '''
+storage 위에 shape 의 캐시를 session 에서(세션의 정책과 REPLAY_DEPTH_MAX 를 한 번 읽음) 만들며, 메시지를 publisher 에 put 합니다. 오류가 나면 언제나 this_ 는 null 상태이며, refusal 은 NULL 이어도 됩니다. Z_OK; 인자가 NULL 이면 ZEXT_ERR_NULL; ZEXT_ERR_SESSION_CLOSED; 범위를 넘는 shape(세션의 REPLAY_DEPTH_MAX 를 넘는 depth 포함)이거나 저장소가 너무 짧으면 ZEXT_ERR_CONFIG_INVALID_VALUE(-89)이며 refusal 이 이유를 밝힘.
+'''
+
+[[entry]]
+id = "zext_replay_publisher_record"
+source = "3d2bff4a7a9caa59"
+text = '''
+instance 에서 time_ms 에 보낸 프레임을 put 하지 않고 기록합니다. Z_OK; 그런 인스턴스가 없거나 프레임이 frame_max 를 넘으면 Z_EINVAL(-75)(아무것도 기록하지 않음); ZEXT_ERR_NULL.
+'''
+
+[[entry]]
+id = "zext_replay_publisher_put"
+source = "390cc72a6ee65b83"
+text = '''
+프레임을 기록하고 put 하거나, replay-serve-holds-sends 아래에서 응답을 보내는 동안이면 보류합니다. dispatch(NULL 이어도 됨)가 어느 쪽인지 밝힙니다. segmented 에서는 프레임이 serve 확장 함수의 프로필 조각으로 나가므로, 그런 캐시는 serve 전에는 아무것도 put 하지 않습니다. put 하거나 보류했으면 Z_OK; put 이 실패하면 put 의 코드(프레임은 기록됨); 그런 인스턴스가 없거나, 프레임이 frame_max 를 넘거나, 알 수 없는 kind 이거나, 아직 serve 하지 않는 segmented 캐시이면 Z_EINVAL(아무것도 기록하지 않음); ZEXT_ERR_NULL.
+'''
+
+[[entry]]
+id = "zext_replay_serve_options_default"
+source = "61c100e9a76acf45"
+text = '''
+분할 프로필 없음, 청크 0 바이트.
+'''
+
+[[entry]]
+id = "zext_replay_publisher_serve"
+source = "8a2dfe62dc27be26"
+text = '''
+캐시의 queryable 을 keyexpr 뒤에 suffix 를 이은 키에 선언합니다. frame-per-sample 에서는 options 가 NULL 이어도 됩니다. Z_OK; ZEXT_ERR_NULL; UTF-8 이 아닌 텍스트이거나, 이미 serve 하는 캐시이거나, segmented 에서 청크가 0 이면 Z_EINVAL; 접미사를 이은 키가 키 표현식이 아니면 Z_EINVAL; 분할 프로필이나 값이 거부되면 ZEXT_ERR_CONFIG_INVALID_VALUE; 그 밖에는 z_declare_queryable 이 돌려주는 값.
+'''
+
+[[entry]]
+id = "zext_replay_publisher_get_phase"
+source = "6505564c5ee86da7"
+text = '''
+ZEXT_REPLAY_SERVING_* 중 하나, 또는 ZEXT_REPLAY_NO_CACHE.
+'''
+
+[[entry]]
+id = "zext_replay_publisher_drop"
+source = "8f022b9dd0d967a1"
+text = '''
+queryable 의 선언을 해제합니다. 호출이 돌아오면 저장소는 다시 프로그램의 것입니다.
+'''
+
+[[entry]]
+id = "zext_replay_publisher_slot_t"
+source = "3bbca0be8787095b"
+text = '''
+구독자가 두는 발행자 표의 행 하나입니다. zext_stream_slot_t 처럼 크기는 이 헤더에서 고정됩니다.
+'''
+
+[[entry]]
+id = "zext_replay_sample_t"
+source = "b7d5e6436dc01f2d"
+text = '''
+프로그램에 넘기는 샘플 하나로, 64비트 대상에서 136 바이트입니다. 이 구조체와 가리키는 프레임은 호출 동안만 유효하며, struct_size 는 라이브러리가 채운 바이트를 밝힙니다(routing.h 의 zext_declaration_event_t 에 있는 THE STRUCTS A CALLBACK IS HANDED).
+'''
+
+[[entry]]
+id = "zext_replay_subscriber_options_t"
+source = "1802eccdd7d9a4ec"
+text = '''
+구독자의 옵션으로, zext_replay_subscriber_new 가 SIZED STRUCTS(zext.h)에 따라 읽습니다. 프로그램은 zext_replay_subscriber_options_default 에서 기본값을 받고 나머지를 밝힙니다.
+'''
+
+[[entry]]
+id = "zext_replay_subscriber_counts_t"
+source = "bd6c31a05de95c36"
+text = '''
+구독자가 넘겨받은 응답과 샘플로 한 일로, zext_replay_subscriber_get_counts 가 씁니다.
+'''
+
+[[entry]]
+id = "zext_replay_subscriber_options_default"
+source = "2c937ac6c93e676e"
+text = '''
+저장소 없음, depth 1, querier 의 상한, 스트림 0, 라이브러리의 시계, 기한 없음.
+'''
+
+[[entry]]
+id = "zext_replay_subscriber_new"
+source = "2aa393c6056f5a5a"
+text = '''
+session 에서 keyexpr 의 재생 구독자를 만들며, keyexpr 뒤에 suffix 를 이은 키를 감시하고, receiver(받아들임)로 판정하고, 각 샘플을 callback 에 넘깁니다. receiver 와 클로저는 모든 경로에서 받아들이며, 거부되면 이 호출이 돌아오기 전에 둘 다 drop 됩니다. Z_OK; ZEXT_ERR_NULL(클로저가 NULL 이거나, 호출 함수가 없는 클로저이거나, 시간 기준이 drop 되었을 때도); 시간 기준 확장 함수가 없는 빌드에서 시간 기준을 주면 ZEXT_ERR_UNSUPPORTED; ZEXT_ERR_SESSION_CLOSED; 범위를 넘는 옵션이면 Z_EINVAL(-75); 접미사를 이은 키가 키 표현식이 아니면 Z_EINVAL; replay-reply-shape 가 segmented 일 때 segment_profile 이 없으면 ZEXT_ERR_NULL, 거부되면 ZEXT_ERR_CONFIG_INVALID_VALUE; 그 밖에는 구독이나 감시의 선언이 돌려주는 값. segmented 에서는 실시간이든 응답이든 모든 페이로드를 판정하기 전에 조각에서 합치며, 조각이 빠진 프레임은 포기되고 집계됩니다. 각 질의의 응답은 다른 모든 질의의 응답과 따로 합치므로, 발행자는 각 응답의 전달 번호를 같은 첫 번호부터 매기거나 마지막 응답에 이어 매길 수 있습니다. 두 방식 모두 똑같이 합쳐지며, 두 응답이 담은 같은 프레임은 전달 번호가 아니라 카운터로 구별합니다.
+'''
+
+[[entry]]
+id = "zext_replay_subscriber_poll"
+source = "f16b11ca3da3bb18"
+text = '''
+지금 기한을 판정하고, 끝난 라운드가 풀어 준 것을 넘깁니다.
+'''
+
+[[entry]]
+id = "zext_replay_subscriber_get_phase"
+source = "e5797683d049cb96"
+text = '''
+ZEXT_REPLAY_ROUND_* 중 하나, 또는 ZEXT_REPLAY_NO_SUBSCRIBER.
+'''
+
+[[entry]]
+id = "zext_replay_subscriber_drop"
+source = "1e3297be458a6566"
+text = '''
+이 호출이 돌아온 뒤에는 아무것도 넘기지 않으며, 클로저의 drop 은 이미 실행되었습니다.
+'''
+
+[[entry]]
+id = "section:pointer-types-of-the-doors-rule-d1"
+source = "24133a4abac7b9d1"
+title = '''확장 함수의 포인터 타입(규칙 D1)'''
+text = '''
+
+'''

@@ -410,6 +410,8 @@ engine-coop = [
     "wz/zenoh-ext-advanced",
     "wz/zenoh-storage-host",
     "wz/zenoh-unstable",
+    # `--on-remote-*-log`: what the peers declare and retract, which upstream's API does not tell.
+    "wz/zenoh-declaration-watch",
     "wz-ap-demo-app?/session",
 ]
 # R311pk/R311pp — opt-in WebSocket transport. Forwards the wz facade's

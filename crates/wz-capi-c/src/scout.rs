@@ -134,7 +134,7 @@ mod tokio_window {
 /// scout on the host's sockets and clock, whose config names no time base.
 #[cfg(feature = "os-host")]
 mod coop_window {
-    use wz_capi_coop::scout::lookup::sockets_of;
+    use wz_capi_coop::scout::sockets_of;
     use wz_capi_port::ScoutAsk;
     use wz_open_plan::scouting_plan::ScoutingPlan;
     use wz_session_core::policy::SessionPolicy;

@@ -225,7 +225,9 @@ impl Sends {
                         complete: false,
                         allowed_origin: Locality::Any,
                         sink: wz_capi_port::QueryableSink::shared(
-                            move |query: &wz_session_core::query_sink::QueryRef<'_>, _| {
+                            move |query: &wz_session_core::query_sink::QueryRef<'_>,
+                                  _,
+                                  _queryable: wz_capi_port::QblId| {
                                 into.lock().unwrap().push((
                                     query.payload.unwrap_or_default().to_vec(),
                                     query.payload_shared.cloned(),

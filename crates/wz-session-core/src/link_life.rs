@@ -654,6 +654,9 @@ struct LinkData {
     /// Whether the session goes on without the link when no endpoint answered its open
     /// ([`UnicastLink::rest_when_unreached`]).
     rests_unreached: bool,
+    /// Whether the session goes on without the link once it was up and is lost with no endpoint
+    /// to dial again ([`UnicastLink::rest_when_lost`]).
+    rests_lost: bool,
 }
 
 impl LinkData {
@@ -757,6 +760,7 @@ impl UnicastLink {
                 #[cfg(feature = "retry-schedule")]
                 redial_next_ms: None,
                 rests_unreached: false,
+                rests_lost: false,
             });
             let engine = &mut *addr_of_mut!((*at).engine)
                 .cast::<MaybeUninit<UnicastLinkMachine<LinkBinding>>>();
@@ -811,6 +815,45 @@ impl UnicastLink {
     pub fn end_when_unreached(&mut self) -> bool {
         self.data.rests_unreached = false;
         !matches!(self.engine.get_current_state(), UnicastLinkState::Closed)
+    }
+
+    /// Have the session go on without this link once it was up and is lost where it dials no
+    /// endpoint again: its life rests ([`Effects::rests`]) where it would end the session. What a
+    /// client that looked its node up asks where it does not look again after a loss, as zenoh's
+    /// client stays open without the node it scouted (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `pub(super) fn closed_session(session: &RuntimeSession) {`). Asked before the open.
+    pub fn rest_when_lost(&mut self) {
+        self.data.rests_lost = true;
+    }
+
+    /// Have the walk go over the first `rows` of the session's endpoints from its next step on:
+    /// what a dial role whose endpoints a lookup writes asks each time the lookup wrote them, so
+    /// the walk dials where the node it found answered and no row past those. The row dialled now
+    /// keeps its place, and its dial under way, which was the lookup, is owed a report again: the
+    /// dial the owner begins there in the lookup's place is given the open's timeout from its
+    /// report, not what is left of the lookup's.
+    pub fn walk_over(&mut self, rows: usize) {
+        self.data.endpoints = rows;
+        if self.dial_under_way() {
+            self.data.stage = DialStage::Owed;
+        }
+    }
+
+    /// Have the dial under way given up at `deadline_us` rather than the open's timeout from its
+    /// report: a dial that is a lookup runs for the lookup's budget, as zenoh-pico's open scouts
+    /// for its scouting timeout before it opens (`vendor/zenoh-pico/src/net/session.c` @
+    /// `_z_hello_slist_t *hellos = _z_scout_inner(what, *zid, &mcast_locator, timeout, true);`).
+    /// Nothing for a link with no dial under way.
+    pub fn hold_dial_until(&mut self, deadline_us: u64) {
+        if self.dial_under_way() {
+            self.data.deadline_us = deadline_us;
+        }
+    }
+
+    /// Whether a dial is under way: asked for, reported pending, and not answered yet.
+    fn dial_under_way(&self) -> bool {
+        self.data.stage == DialStage::Pending
+            && matches!(self.engine.get_current_state(), UnicastLinkState::Dialing)
     }
 
     /// Whether an open that waits for this link waits no more: its link up, or standing by while
@@ -1140,6 +1183,10 @@ impl UnicastLink {
             return UnicastLinkEvent::LinkGone;
         }
         if !(self.data.redials() && self.data.endpoints > 0) {
+            // The rest of a face that stays: its link let go of, no session ended.
+            if self.data.rests_lost {
+                return UnicastLinkEvent::LinkGone;
+            }
             return UnicastLinkEvent::LinkEnded;
         }
         // Without held departures `link.lost` enters `Dialing`, which dials the row readied here.
@@ -2161,6 +2208,104 @@ mod tests {
         assert!(lost.ends_session());
         assert_eq!(lost.dial(), None);
         assert_eq!(link.phase(), LinkPhase::Closed);
+    }
+
+    /// A link told to rest once lost goes on without its node where it dials none again: the
+    /// lost link is let go of and its life rests, no session ended and nothing dialled, where the
+    /// CONTROL, a link not told so, ends the session. Turned red by `lost` ending the session past
+    /// `rests_lost`, or resting a link not told to.
+    #[test]
+    fn a_link_told_to_rest_once_lost_goes_on_without_it() {
+        let times = LinkTimes {
+            redial_ms: None,
+            ..TIMES
+        };
+        for rests in [false, true] {
+            let mut slot = MaybeUninit::uninit();
+            let link = made(&mut slot, times, 1);
+            if rests {
+                link.rest_when_lost();
+            }
+            bring_up(link, 0);
+            let lost = link.input(LinkInput::Ended, 9);
+            assert!(lost.lose(), "rests {rests}");
+            assert_eq!(lost.ends_session(), !rests, "rests {rests}");
+            assert_eq!(lost.rests(), rests);
+            assert!(!lost.removes(), "the dial role's face stays");
+            assert_eq!(lost.dial(), None);
+            assert_eq!(link.phase(), LinkPhase::Closed);
+        }
+    }
+
+    /// A walk told to go over more rows dials each of them before it ends, and one left at its
+    /// first count (the CONTROL) ends past it: what a dial role whose endpoints a lookup writes
+    /// reads. Turned red by `walk` reading the count the link was built with.
+    #[test]
+    fn a_walk_goes_over_the_rows_it_was_last_told() {
+        let times = LinkTimes {
+            redial_ms: None,
+            ..TIMES
+        };
+        let mut slot = MaybeUninit::uninit();
+        let control = made(&mut slot, times, 1);
+        assert_eq!(control.input(LinkInput::Open, 0).dial(), Some(0));
+        assert!(
+            control.input(LinkInput::DialRefused, 1).ends_session(),
+            "CONTROL: one row"
+        );
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, times, 1);
+        assert_eq!(link.input(LinkInput::Open, 0).dial(), Some(0));
+        link.walk_over(3);
+        assert_eq!(link.input(LinkInput::DialRefused, 1).dial(), Some(1));
+        assert_eq!(link.input(LinkInput::DialRefused, 2).dial(), Some(2));
+        let past = link.input(LinkInput::DialRefused, 3);
+        assert_eq!(past.dial(), None);
+        assert!(past.ends_session(), "past the third row");
+    }
+
+    /// A dial under way held to a later deadline is given up there and not at the open's
+    /// timeout, and once the walk is told its rows the dial begun in its place is given the open's
+    /// timeout from its own report. Turned red by `hold_dial_until` moving nothing, or by
+    /// `walk_over` leaving the dial's stage as it was.
+    #[test]
+    fn a_dial_held_to_a_lookups_budget_is_given_up_there_and_its_successor_has_its_own() {
+        let times = LinkTimes {
+            redial_ms: None,
+            ..TIMES
+        };
+        let mut slot = MaybeUninit::uninit();
+        let control = made(&mut slot, times, 1);
+        control.input(LinkInput::Open, 0);
+        assert!(control.input(LinkInput::DialPending, 0).is_empty());
+        assert_eq!(
+            control.input(LinkInput::Tick, 1000 * MS).gives_up_dial(),
+            Some(0),
+            "CONTROL: given up at the open's timeout"
+        );
+        let mut slot = MaybeUninit::uninit();
+        let link = made(&mut slot, times, 1);
+        link.input(LinkInput::Open, 0);
+        assert!(link.input(LinkInput::DialPending, 0).is_empty());
+        link.hold_dial_until(3000 * MS);
+        assert_eq!(link.wake_at(2999 * MS), Some(2999 * MS + MS));
+        assert!(link.input(LinkInput::Tick, 2000 * MS).is_empty());
+        link.walk_over(2);
+        assert_eq!(link.wake_at(2000 * MS), Some(2000 * MS), "owed a report");
+        assert!(link.input(LinkInput::DialPending, 2000 * MS).is_empty());
+        assert!(
+            link.input(LinkInput::Tick, 2999 * MS).is_empty(),
+            "the dial in the lookup's place is not held to the lookup's budget"
+        );
+        assert_eq!(
+            link.input(LinkInput::Tick, 3000 * MS).gives_up_dial(),
+            Some(0),
+            "the open's timeout from its report"
+        );
+        let mut slot = MaybeUninit::uninit();
+        let idle = made(&mut slot, times, 1);
+        idle.hold_dial_until(1);
+        assert_eq!(idle.wake_at(0), None, "no dial under way, nothing held");
     }
 
     /// A handshake over at the last endpoint ends its task and backs off once the link has been

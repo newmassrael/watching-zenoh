@@ -126,6 +126,6 @@ fn a_link_over_loopback_lists_the_nics_its_stack_names() {
             .wait()
             .map(|link| link.interfaces().to_vec())
             .collect();
-        assert_eq!(listed, [loopback.clone()], "{end}");
+        assert_eq!(listed, std::slice::from_ref(&loopback), "{end}");
     }
 }

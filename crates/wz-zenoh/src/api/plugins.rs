@@ -40,13 +40,16 @@
 //! plugin of that name answers ([`RunningPluginTrait::adminspace_getter`]), as upstream's handler
 //! asks it at each query.
 
+#[cfg(wz_engine)]
+use std::panic::AssertUnwindSafe;
 use std::{
     collections::BTreeMap,
-    panic::AssertUnwindSafe,
     sync::{Arc, Mutex},
 };
 
+#[cfg(wz_engine)]
 use wz_admin::adminspace::{AdminPlugin, AdminPluginState, AdminPluginStatusLeaf};
+#[cfg(wz_engine)]
 use zenoh_keyexpr::keyexpr;
 use zenoh_result::{bail, ZResult};
 use zenoh_util::ffi::{JsonKeyValueMap, JsonValue};
@@ -181,7 +184,9 @@ impl StartedPlugins {
     }
 
     /// Put every later change of a plugin's document in `config` to the plugin of that name. The
-    /// configuration holds the check weakly; the node holds it for as long as it lives.
+    /// configuration holds the check weakly; the node holds it for as long as it lives. A build
+    /// with no engine opens no node to hang it on.
+    #[cfg(any(wz_engine, test))]
     pub(crate) fn check_changes_of(
         &self,
         config: &crate::api::config::Notifier<zenoh_config::ExpandedConfig>,
@@ -190,6 +195,7 @@ impl StartedPlugins {
     }
 
     /// The plugins' part of the admin space of the node `zid` runs as `whatami`.
+    #[cfg(wz_engine)]
     pub(crate) fn admin_status(&self, zid: &str, whatami: &str) -> PluginsStatus {
         PluginsStatus {
             plugins: self.clone(),
@@ -199,12 +205,15 @@ impl StartedPlugins {
 }
 
 /// The started plugins as a node's admin space lists them, and the key their own parts hang off.
+/// The admin space is a node's, so a build with no engine has none.
+#[cfg(wz_engine)]
 #[derive(Clone)]
 pub(crate) struct PluginsStatus {
     plugins: StartedPlugins,
     root: String,
 }
 
+#[cfg(wz_engine)]
 impl PluginsStatus {
     /// The record of each started plugin at a query of `query`, with the leaves of the plugin's own
     /// part of the space the plugin answers (upstream's `plugins_status`,
@@ -780,11 +789,14 @@ mod tests {
             "the close of a runtime stops the plugins of its node"
         );
     }
+
     /// A plugin that answers its part of the admin space: two leaves of its own, each only to a
     /// query it reaches, and always one under a key beside its own; it counts the queries it is
     /// asked.
+    #[cfg(wz_engine)]
     struct Reporter(Arc<std::sync::atomic::AtomicUsize>);
 
+    #[cfg(wz_engine)]
     impl RunningPluginTrait for Reporter {
         fn plugin_version(&self) -> &'static str {
             "1.2.3"
@@ -827,8 +839,10 @@ mod tests {
     }
 
     /// A plugin whose part of the admin space fails.
+    #[cfg(wz_engine)]
     struct Bailing;
 
+    #[cfg(wz_engine)]
     impl RunningPluginTrait for Bailing {
         fn plugin_version(&self) -> &'static str {
             "0.0.1"

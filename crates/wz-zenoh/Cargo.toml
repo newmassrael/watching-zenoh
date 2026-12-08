@@ -219,6 +219,17 @@ atomic-publish = ["wz-capi-coop?/atomic-tx"]
 # writes stays in upstream's form. It is off by default for the reason `link-restriction` is;
 # `wz::ext::storage_host` turns it on.
 storage-placement = ["plugins"]
+# A wz-only door, not upstream's: `Session::declare_declaration_watch`, which tells a program each
+# declaration the peers of the session's links make and retract, with the id it was declared under,
+# its key and the peer (`declaration_watch`). Upstream's API tells none of it: a liveliness
+# subscriber names a token's key alone, a matching listener whether anything matches, and the admin
+# space lists what a node holds when asked. It is off by default for the reason `link-restriction`
+# is. Both engines watch through the port's one door, each event naming its peer
+# (`remote-declaration-watch`), and a build with no engine refuses it (`build.rs`).
+declaration-watch = [
+    "wz-capi-core?/remote-declaration-watch",
+    "wz-capi-coop?/remote-declaration-watch",
+]
 # A wz-only door, not upstream's: `Config::state_policy` and `Config::state_profile`, the open's
 # own layer of policies over the document's `wz` member, and `Session::resolved_policies`, the
 # snapshot an open resolved with the layer each value came from (`Origin`, in `config`). It is off

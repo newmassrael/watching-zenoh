@@ -228,17 +228,10 @@ mod scouting {
     pub(crate) fn scout_window<C: wz_capi_coop::ClockSource>(
         clock: &C,
         ask: ScoutAsk,
-        exit_on_first: bool,
         table: &mut HelloTable,
         buffer: &mut [u8],
     ) {
-        wz_capi_coop::scout_datagram::scout_window::<Datagram, _>(
-            clock,
-            ask,
-            exit_on_first,
-            table,
-            buffer,
-        )
+        wz_capi_coop::scout_datagram::scout_window::<Datagram, _>(clock, ask, table, buffer)
     }
 }
 #[cfg(all(feature = "scout-mcu", not(feature = "scout")))]

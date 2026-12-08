@@ -127,12 +127,14 @@ where
     // hold would keep it standing through its own declaration.
     let answer = store.query_handler(wz_node_time::timestamp_source::wall_clock_ntp64);
     let reach = H::downgrade(engine);
-    let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
-        // An engine that is gone answers nothing.
-        if let Some(engine) = H::upgrade(&reach) {
-            let _ = engine.answer_query(row, query.keyexpr, &mut |out| answer(query, out));
-        }
-    });
+    let sink = QueryableSink::shared(
+        move |query: &QueryRef<'_>, row: QueryRow, _queryable: wz_capi_port::QblId| {
+            // An engine that is gone answers nothing.
+            if let Some(engine) = H::upgrade(&reach) {
+                let _ = engine.answer_query(row, query.keyexpr, &mut |out| answer(query, out));
+            }
+        },
+    );
     engine
         .declare_entity_on_wire(
             keyexpr,
