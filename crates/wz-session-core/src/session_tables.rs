@@ -4688,16 +4688,20 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         apart: bool,
         usable: impl Fn(ExprId) -> bool,
     ) -> Result<KeyexprDeclared, RegisterError> {
+        // The key is kept first, and the declaration found by it: where the policy's keys are
+        // shared ones that is the key the text is kept as already, taking no room, and a row of the
+        // text holds that one key. Its refusal waits for the refusals that come before it.
+        let kept = KeyMaker::key(&self.keys, key);
         // The row's count is read once, by the hold taken of it: a row stands with a holder, since
         // a holder at its address never lets go of the last hold (`KeyexprCount::release_shared`)
         // and a retraction removes the row it emptied, and a count that holds none even so takes no
         // hold, so the key is declared apart.
-        let found = if apart {
-            None
-        } else {
-            self.keyexpr_rows()
-                .find(|(_, row)| text(&row.key) == key && row.links() == links)
-                .map(|(handle, row)| (handle, row, row.head.count().retain(handle)))
+        let found = match &kept {
+            Ok(kept) if !apart => self
+                .keyexpr_rows()
+                .find(|(_, row)| row.key == *kept && row.links() == links)
+                .map(|(handle, row)| (handle, row, row.head.count().retain(handle))),
+            _ => None,
         };
         match found {
             Some((handle, row, Ok(()))) => {
@@ -4718,7 +4722,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         let key_len =
             <P::KeyLen as KeyLength>::of(key.len()).ok_or(RegisterError::KeyexprTooLong)?;
         let table = self.address();
-        let kept = KeyMaker::key(&self.keys, key).map_err(unkept)?;
+        let kept = kept.map_err(unkept)?;
         let id = self.mint_expr(usable).ok_or(RegisterError::IdsExhausted)?;
         // The first hold is taken on the row where it is put, with no second look at the table.
         let (handle, row) = self

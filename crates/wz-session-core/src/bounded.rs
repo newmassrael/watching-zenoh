@@ -753,8 +753,9 @@ pub trait ByteBacking: fmt::Debug {
 }
 
 /// The operations a row needs of the key a [`Storage`] policy keeps ([`Storage::Key`]): it reads
-/// as its text, and a clone of it is the same key for another row.
-pub trait KeyBacking: Clone + fmt::Debug + Deref<Target = str> + AsRef<str> {
+/// as its text, a clone of it is the same key for another row, and two keys are equal exactly when
+/// their texts are: where the policy's keys are shared ones, by being one key.
+pub trait KeyBacking: Clone + fmt::Debug + Deref<Target = str> + AsRef<str> + PartialEq {
     /// The bytes the key is a view of, as the policy holds them.
     type Bytes: ByteBacking;
 
