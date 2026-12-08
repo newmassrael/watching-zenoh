@@ -259,7 +259,8 @@ fn reply_code(staged: Result<(), wz_session_core::query_sink::ReplyError>) -> ZR
         Ok(()) => Z_OK,
         Err(wz_session_core::query_sink::ReplyError::KeyExprNotMatch) => Z_ERR_KEYEXPR_NOT_MATCH,
         // A reply the thread that reads the links made with no room on the query's link, which it
-        // may not wait for: told as pico's put tells a send its held transmit lock dropped.
+        // may not wait for, past the replies the session holds for that link: told as pico's put
+        // tells a send its held transmit lock dropped.
         Err(wz_session_core::query_sink::ReplyError::NoRoom) => Z_ERR_TRANSPORT_TX_FAILED,
         Err(refused) => {
             debug_assert!(false, "the session's responder refused a reply: {refused}");
@@ -1906,6 +1907,13 @@ pub unsafe extern "C" fn z_query_attachment(
 /// Enforces zenoh's `reply ⊆ query` contract as pico does, by the verdict of the session's
 /// responder, which reads the query's acceptance in zenoh-pico's dialect (`reply_code`). The
 /// reply goes to the query's responder as it is asked for (see the module doc).
+///
+/// Inside the callback, on the thread that reads the session's links, a reply its link has no
+/// room for is held for that link, and the read of the link stops until it left, the query's
+/// Final after it. The session holds at most `MAX_PENDING_REPLIES` such replies, each of at most
+/// `MAX_REPLY_PAYLOAD_BYTES`: one past them is not sent and is answered
+/// `_Z_ERR_TRANSPORT_TX_FAILED`. To answer more than that from the reader's context, keep the
+/// query (`z_query_clone`) and reply outside the callback, where a reply waits for its link's room.
 ///
 /// R311y562 — of `options`, `attachment`, `encoding`, `timestamp` AND
 /// `source_info` are all honoured now. `congestion_control` / `priority` are

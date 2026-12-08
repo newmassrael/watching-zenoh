@@ -334,6 +334,13 @@ pub trait FaceWire: FaceSession {
     /// buffer back.
     fn waits_for_buffer(&self) -> bool;
 
+    /// Whether the read of the link stopped until the link has room for what its reader owes its
+    /// peer: its input is left where it lies, and it is waited on for its room alone. The provided
+    /// form is a link whose read never stops so.
+    fn waits_for_room(&self) -> bool {
+        false
+    }
+
     /// What a wait for the link's input waits on, when its stack gives one.
     fn input_wait(&self) -> Option<WaitOn>;
 
@@ -359,6 +366,8 @@ pub trait FaceWire: FaceSession {
             WireLook::HoldsInput
         } else if self.waits_for_buffer() {
             WireLook::WaitsForBuffer
+        } else if self.waits_for_room() {
+            WireLook::WaitsForRoom
         } else if self.owes_write() {
             WireLook::OwesWrite
         } else {
@@ -399,6 +408,8 @@ pub enum WireLook {
     HoldsInput,
     /// Its stack holds input it cannot read until another link gives a receive buffer back.
     WaitsForBuffer,
+    /// Its read stopped until it has room for what its reader owes: waited on for its room alone.
+    WaitsForRoom,
     /// It owes its stack the rest of a frame: waited on for its room as well as its input.
     OwesWrite,
     /// None of these: waited on for its input alone.
@@ -1130,6 +1141,9 @@ pub struct ReadFacts {
     /// Whether the link's stack holds input it cannot read until another link gives a receive
     /// buffer back ([`FaceWire::waits_for_buffer`]).
     pub waits_for_buffer: bool,
+    /// Whether the read of the link stopped until it has room for what its reader owes
+    /// ([`FaceWire::waits_for_room`]).
+    pub waits_for_room: bool,
     /// The Close the link's session staged ([`FaceSession::close_reason`]), as the session's word
     /// of it (`CloseReason::word_of`), zero for none: carried on as the word, and read as a reason
     /// only where it is read ([`Self::close_reason`]).
@@ -1143,6 +1157,8 @@ const READ_HOLDS_INPUT: u32 = 1 << 1;
 /// The bit of a read's word that is its link's wait for a buffer
 /// ([`ReadFacts::waits_for_buffer`]).
 const READ_WAITS_FOR_BUFFER: u32 = 1 << 2;
+/// The bit of a read's word that is its link's wait for room ([`ReadFacts::waits_for_room`]).
+const READ_WAITS_FOR_ROOM: u32 = 1 << 3;
 /// Where a read's word holds its link's Close: the session's word of it, in the byte here.
 const READ_CLOSE_SHIFT: u32 = 8;
 /// The byte of a read's word its link's Close is held in.
@@ -1161,6 +1177,7 @@ impl ReadFacts {
             established,
             holds_input: link.holds_input(),
             waits_for_buffer: waits_for_buffer(link),
+            waits_for_room: false,
             close_word,
         }
     }
@@ -1194,6 +1211,9 @@ impl ReadFacts {
         if self.waits_for_buffer {
             word |= READ_WAITS_FOR_BUFFER;
         }
+        if self.waits_for_room {
+            word |= READ_WAITS_FOR_ROOM;
+        }
         // The session's words of its reasons fit the byte; one that did not would read as none.
         word |= u32::try_from(self.close_word & READ_CLOSE_MASK).unwrap_or(0) << READ_CLOSE_SHIFT;
         word
@@ -1205,6 +1225,7 @@ impl ReadFacts {
             established: word & READ_ESTABLISHED != 0,
             holds_input: word & READ_HOLDS_INPUT != 0,
             waits_for_buffer: word & READ_WAITS_FOR_BUFFER != 0,
+            waits_for_room: word & READ_WAITS_FOR_ROOM != 0,
             close_word: u64::from(word >> READ_CLOSE_SHIFT) & READ_CLOSE_MASK,
         }
     }
@@ -1822,6 +1843,10 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
         self.facts().waits_for_buffer
     }
 
+    fn waits_for_room(&self) -> bool {
+        self.facts().waits_for_room
+    }
+
     fn input_wait(&self) -> Option<WaitOn> {
         self.placed.input
     }
@@ -1878,6 +1903,8 @@ impl<R: SiteRow> FaceWire for SiteWire<'_, R> {
             WireLook::HoldsInput
         } else if facts.waits_for_buffer {
             WireLook::WaitsForBuffer
+        } else if facts.waits_for_room {
+            WireLook::WaitsForRoom
         } else if self.owes_write() {
             WireLook::OwesWrite
         } else {
@@ -4521,6 +4548,11 @@ impl<L: SessionLinks<N>, F: FaceRecord<N, Pump = L::Pump, Dial = L::Dial>, N: Co
                     // Its input waits in the stack until another link gives a receive buffer
                     // back, which that link's own input wakes the read for.
                     WireLook::WaitsForBuffer => {}
+                    // Its read waits for room, not for the input it leaves where it lies.
+                    WireLook::WaitsForRoom => match wire.room_wait() {
+                        Some(on) => look_again |= !put_wait(&mut waits, LinkWait::room(on)),
+                        None => own_loop = true,
+                    },
                     look => match wire.input_wait() {
                         Some(on) => {
                             // A link whose stack has a timer of its own is stepped when it falls
@@ -5424,6 +5456,10 @@ mod tests {
 
         fn waits_for_buffer(&self) -> bool {
             (**self).waits_for_buffer()
+        }
+
+        fn waits_for_room(&self) -> bool {
+            (**self).waits_for_room()
         }
 
         fn input_wait(&self) -> Option<WaitOn> {
@@ -7965,6 +8001,7 @@ mod tests {
             established: true,
             holds_input: true,
             waits_for_buffer: false,
+            waits_for_room: false,
             close_word: CloseReason::word_of(Some(CloseReason::Expired)),
         });
         site.facts().tell_node(&node, false);
@@ -8069,6 +8106,25 @@ mod tests {
             ..ReadFacts::default()
         });
         assert_eq!(at.look(), WireLook::HoldsInput, "held input ahead of both");
+        facts.tell(ReadFacts {
+            waits_for_room: true,
+            ..ReadFacts::default()
+        });
+        assert_eq!(
+            at.look(),
+            WireLook::WaitsForRoom,
+            "a read stopped for room ahead of an owed write"
+        );
+        facts.tell(ReadFacts {
+            waits_for_buffer: true,
+            waits_for_room: true,
+            ..ReadFacts::default()
+        });
+        assert_eq!(
+            at.look(),
+            WireLook::WaitsForBuffer,
+            "a wait for a buffer ahead of a wait for room"
+        );
         facts.wrote(facts.write_mark(), false);
         facts.tell(ReadFacts::default());
         assert_eq!(
@@ -8091,11 +8147,12 @@ mod tests {
         for close_word in 0..=8u64 {
             let reason = CloseReason::of_word(close_word);
             assert_eq!(reason.is_some(), close_word != 0, "word {close_word}");
-            for bits in 0..8u32 {
+            for bits in 0..16u32 {
                 let told = ReadFacts {
                     established: bits & 1 != 0,
                     holds_input: bits & 2 != 0,
                     waits_for_buffer: bits & 4 != 0,
+                    waits_for_room: bits & 8 != 0,
                     close_word,
                 };
                 facts.tell(told);
@@ -8124,6 +8181,7 @@ mod tests {
             established: true,
             holds_input: true,
             waits_for_buffer: true,
+            waits_for_room: true,
             close_word: CloseReason::word_of(Some(CloseReason::Generic)),
         };
         assert_eq!(

@@ -2527,7 +2527,7 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
     /// Offer the Final of `rid`, of `qos`, at once: whether it left its query's row, taken by the
     /// group or refused by its codec, which an offer again would refuse the same. One the socket
     /// had no room for stays in that row, as a link's Final its link had no room for does
-    /// (`CoopEngine::send_finals_owed`), and is counted nowhere.
+    /// (`CoopEngine::send_answers_owed`), and is counted nowhere.
     #[cfg(wz_finals_kept)]
     pub(super) fn offer_final(
         &self,
@@ -4040,7 +4040,7 @@ pub(super) trait GroupRowPlace<K: ?Sized + DynSink, C: ClockSource, G: SplitGrou
 /// steps it itself, which may not wait for the group's row's send place: tried through that
 /// place, and dropped and counted as the replies' drop while another holder has it. A Final the
 /// build keeps in its query's row (`wz_finals_kept`) and a member's answer wait for the place
-/// instead, with the session's lock not held (`CoopEngine::send_finals_owed`,
+/// instead, with the session's lock not held (`CoopEngine::send_answers_owed`,
 /// `GroupNotes::answer_member`).
 pub(super) struct RowReplies<
     K: ?Sized + DynSink,

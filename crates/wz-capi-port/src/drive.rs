@@ -177,6 +177,12 @@ pub enum DriveHandle {
         /// Whether room on it ends the wait as well as its input.
         room: bool,
     },
+    /// A socket of the stack's waited on for room alone: a link whose read stopped until it has
+    /// room for what its reader owes, whose input is left where it lies until then.
+    Room {
+        /// The stack's number for it.
+        handle: usize,
+    },
     /// The session's wake, which a stop, a close or another thread's word makes ready (a POSIX
     /// stack's: the read end of its pipe): waited on for its input. The turn after the wait makes
     /// it quiet again; the driver reads nothing of it.
