@@ -64,8 +64,8 @@ use crate::prelude::*;
 use wz_session_core::caps;
 use wz_session_core::scouting_host::hello_table::TableHello;
 use wz_session_core::scouting_host::{
-    parse_multicast_locator, MULTICAST_LOCATOR_DEFAULT, SCOUTING_TIMEOUT_DEFAULT_MS,
-    SCOUTING_WHAT_DEFAULT,
+    parse_multicast_locator, ScoutingLocator, MULTICAST_LOCATOR_DEFAULT,
+    SCOUTING_TIMEOUT_DEFAULT_MS, SCOUTING_WHAT_DEFAULT,
 };
 
 use wz_session_core::limits::SessionLimits;
@@ -995,6 +995,15 @@ pub(crate) static LOOKUP: wz_capi_coop::look_up::LookupPort =
 pub(crate) const LOOKUP_PLACE: core::alloc::Layout =
     wz_capi_coop::look_up::LookupPort::of::<LookupSockets>().layout();
 
+/// The group and the interface a scout's `locator` names, or `Z_EINVAL` for one the scout refuses,
+/// the refusal named in the log (`wz_session_core::scouting_host::parse_multicast_locator`).
+fn scouting_locator(locator: &str) -> Result<ScoutingLocator<'_>, ZResult> {
+    parse_multicast_locator(locator).map_err(|refused| {
+        wz_session_core::diag_warn!("scout: the locator {locator} is refused: {refused:?}");
+        crate::result::Z_EINVAL
+    })
+}
+
 /// The lookup a `z_open` whose config names no locator runs as the first dial of its walk:
 /// pico's `_z_locators_by_scout`, which scouts with the config's `what`, group and budget in one
 /// window, stops at the first Hello, and dials that node's locators
@@ -1009,9 +1018,7 @@ pub(crate) fn look_ask(
     policy: &SessionPolicy,
 ) -> Result<wz_capi_coop::look_up::LookAsk, ZResult> {
     let read = ScoutConfig::read(Some(cfg))?;
-    let Some(locator) = parse_multicast_locator(read.locator) else {
-        return Err(crate::result::Z_EINVAL);
-    };
+    let locator = scouting_locator(read.locator)?;
     Ok(wz_capi_coop::look_up::LookAsk {
         port: &LOOKUP,
         scout: ScoutAsk::under(locator.group, read.what, None, read.budget_ms, policy),
@@ -1129,8 +1136,9 @@ unsafe fn scout_for(
         None => (read.what, read.budget_ms),
     };
     let ScoutConfig { locator, zid, .. } = read;
-    let Some(scouting) = parse_multicast_locator(locator) else {
-        return crate::result::Z_EINVAL;
+    let scouting = match scouting_locator(locator) {
+        Ok(scouting) => scouting,
+        Err(code) => return code,
     };
     let ask = ScoutAsk::under(scouting.group, what, zid, budget_ms, &policy);
     let leaving = window::leaving(scouting.iface, &policy);
@@ -1205,6 +1213,24 @@ mod tests {
     use crate::string_array::{z_string_array_get, z_string_array_len};
     use wz_session_core::ext_admit::ScoutingExtRule;
     use wz_session_core::scouting_host::{hello_table::HelloTable, window::HelloRecord};
+
+    /// A scout takes the locator keys zenoh-pico's link reads, `tout` and `join` beside `iface`,
+    /// and answers a key it does not read with `Z_EINVAL`, as it answers a group it cannot scout
+    /// on. Turned red by a scout that refuses one of zenoh-pico's keys or reads past another.
+    #[test]
+    fn a_scout_takes_picos_locator_keys_and_refuses_any_other() {
+        let iface = |locator| scouting_locator(locator).map(|read| read.iface);
+        assert_eq!(
+            iface("udp/224.0.0.224:7446#iface=lo;tout=100;join=224.0.0.225"),
+            Ok(Some("lo"))
+        );
+        assert_eq!(iface("udp/224.0.0.224:7446#tout=100"), Ok(None));
+        assert_eq!(
+            iface("udp/224.0.0.224:7446#iface=lo;ttl=1"),
+            Err(crate::result::Z_EINVAL)
+        );
+        assert_eq!(iface("tcp/224.0.0.224:7446"), Err(crate::result::Z_EINVAL));
+    }
 
     /// The scout's default is written by its own row through the one writer: the configuration's
     /// timeout and what it scouts for. Turned red by a default door that writes its struct itself
