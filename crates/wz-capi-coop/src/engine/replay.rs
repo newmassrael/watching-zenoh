@@ -579,6 +579,77 @@ impl Replay {
     pub(super) fn turn_due(&self, now_ms: u64) -> bool {
         self.next_turn_ms().is_some_and(|due_ms| now_ms >= due_ms)
     }
+
+    /// Set the replay to tell its peer, from `now_ms` on, the `owed` declarations the session
+    /// holds, its first turn due at once. A build that reaches no pace, whose replay is one lap and
+    /// keeps no cursor, marks the lap owed: what is declared or retracted before it runs is the
+    /// lap's to tell, not the operation's.
+    fn start(&mut self, owed: usize, now_ms: u64) {
+        if !ReplayPacing::REACHABLE {
+            self.lap_owed = true;
+            return;
+        }
+        self.begin(owed, now_ms);
+    }
+
+    /// Whether this replay is past the declaration at `place`, so its face, whose link is `link`,
+    /// is told it now: in a build that reaches no pace, once the lap its link came up with ran. A
+    /// face the declaration's links (`links`) do not admit is told nothing of it, now or in its
+    /// replay. The cursor is read as a declaration inserted at `place` would move it, which for one
+    /// standing there is whether the replay already passed it.
+    fn emits_now(&self, place: usize, link: FaceLink, links: RowLinks) -> bool {
+        if !links.admits(link) {
+            return false;
+        }
+        if !ReplayPacing::REACHABLE {
+            return !self.lap_owed;
+        }
+        let mut cursor = self.cursor;
+        cursor.inserted(place) == Insertion::EmitNow
+    }
+
+    /// A change at `place` reached the face of this replay, whose link is `link`, the change's
+    /// `links` naming the links it is for: whether the face is told it now. The cursor moves by the
+    /// change whether or not it is: past a declaration made behind it, back over one that went
+    /// before it. A face whose replay has not reached the place tells the declaration in its turn,
+    /// and was never told one that went before it; in a build that reaches no pace, the replay is
+    /// the one lap its link came up with, past everything once it ran. A face that left the view,
+    /// or that the change's links do not admit, is told nothing.
+    fn meets(&mut self, place: Place, link: FaceLink, links: RowLinks) -> bool {
+        let synced = if ReplayPacing::REACHABLE {
+            match place {
+                Place::Made(made_at, _) => self.cursor.inserted(made_at) == Insertion::EmitNow,
+                Place::Gone(gone_at) => self.cursor.removed(gone_at) == Removal::Retract,
+            }
+        } else {
+            !self.lap_owed
+        };
+        synced && self.admits_changes() && links.admits(link)
+    }
+
+    /// The face's link answered the change at `place` it was told as `took` says
+    /// ([`Legs::tell`]): a declaration it did not take, refused or with no room in a plan, puts the
+    /// replay back to the declaration's place, so its next turn tells it and what follows it.
+    /// Whether the face leaves the view for a refusal ([`exclude_refusing`]): where a refusal
+    /// excludes (`declaration-refusal-excludes`), unless it fails the change whole
+    /// (`refusal_fails_whole`, a client's declaration), which then goes back, so the face missed
+    /// nothing that stands.
+    fn answered(&mut self, place: Place, took: Option<bool>, refusal_fails_whole: bool) -> bool {
+        if let Place::Made(made, _) = place {
+            if ReplayPacing::REACHABLE && took != Some(true) {
+                self.cursor.refused(made);
+            }
+        }
+        #[cfg(feature = "declaration-refusal-excludes")]
+        {
+            took == Some(false) && !refusal_fails_whole
+        }
+        #[cfg(not(feature = "declaration-refusal-excludes"))]
+        {
+            let _ = (took, refusal_fails_whole);
+            false
+        }
+    }
 }
 
 /// What a face is told the session holds: the transfer of its declarations at the session's pace,
@@ -797,29 +868,16 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     Replays<L, C, Abi> for EngineState<L, C, Abi>
 {
     fn place(&self, table: DeclaredTable, rank: usize) -> usize {
-        if !ReplayPacing::REACHABLE {
-            return 0;
-        }
-        held_before(super::tables(&self.app), Some(lap_of(table))).saturating_add(rank)
+        place_in(super::tables(&self.app), table, rank)
     }
 
-    // Out of line: every kind's declaration, and the retraction of a key expression, read it.
-    #[inline(never)]
     fn place_of(&self, declared: DeclaredRow) -> usize {
-        if !ReplayPacing::REACHABLE {
-            return 0;
-        }
-        let tables = super::tables(&self.app);
-        let slots = tables.slots_of(declared.table);
-        let rank = slots.rank_of(declared.row).unwrap_or(slots.len());
-        held_before(tables, Some(lap_of(declared.table))).saturating_add(rank)
+        place_of_row(super::tables(&self.app), declared)
     }
 
     #[cfg(wz_plans)]
     fn held_place(&self, declared: DeclaredRow) -> Option<usize> {
-        let tables = super::tables(&self.app);
-        let rank = tables.slots_of(declared.table).rank_of(declared.row)?;
-        Some(held_before(tables, Some(lap_of(declared.table))).saturating_add(rank))
+        held_place_of(super::tables(&self.app), declared)
     }
 
     #[cfg(wz_plans)]
@@ -917,7 +975,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     // Out of line: every kind's declaration announces through it, and the message of each kind is
-    // built by the one send of a change (`Delta`'s `send_to`).
+    // built by the one write of a message (`ControlMsg`'s `send_to`).
     #[inline(never)]
     fn announce(
         &mut self,
@@ -996,7 +1054,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .placed()
             .filter(|(at, held)| {
                 held.face.up_wire(held.row).is_some_and(|wire| {
-                    emits_now(held.face, held.row, place, links)
+                    held.face
+                        .up
+                        .replay
+                        .emits_now(place, link_sets::face_link(held.row), links)
                         && legs.tell(*at, &wire, Some(declared), &value, &mut entry) == Some(true)
                 })
             })
@@ -1007,11 +1068,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Ok(faces
                 .placed_mut()
                 .map(|(at, held)| {
-                    let Some(wire) = held
-                        .face
-                        .up_wire(held.row)
-                        .filter(|_| emits_now(held.face, held.row, place, links))
-                    else {
+                    let Some(wire) = held.face.up_wire(held.row).filter(|_| {
+                        held.face.up.replay.emits_now(
+                            place,
+                            link_sets::face_link(&*held.row),
+                            links,
+                        )
+                    }) else {
                         return false;
                     };
                     let asked = asked_by(asks, held.face.up.facts.as_ref(), held.row);
@@ -1168,15 +1231,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         if !self.engine.speaks_on_faces() {
             return;
         }
-        if !ReplayPacing::REACHABLE {
-            if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
-                face.up.replay.lap_owed = true;
-            }
-            return;
-        }
-        let owed = self.sequence_len();
+        // A build that reaches no pace owes the one lap, whatever its length.
+        let owed = if ReplayPacing::REACHABLE {
+            self.sequence_len()
+        } else {
+            0
+        };
         if let Some(face) = self.engine.transport.links.face_mut(&mut self.faces, at) {
-            face.up.replay.begin(owed, now_ms);
+            face.up.replay.start(owed, now_ms);
         }
     }
 
@@ -1295,6 +1357,47 @@ fn held_before<Abi: EngineCallbacks>(
         .take_while(|&&table| Some(table) != end)
         .map(|&table| tables.slots_of(table).len())
         .fold(0, usize::saturating_add)
+}
+
+/// The place in the replay's order of the declaration at `rank` of `table`'s slot order. Only a
+/// replay's cursor reads a place, so a build that reaches no pace reads none.
+fn place_in<Abi: EngineCallbacks>(
+    tables: &super::CoopTables<Abi>,
+    table: DeclaredTable,
+    rank: usize,
+) -> usize {
+    if !ReplayPacing::REACHABLE {
+        return 0;
+    }
+    held_before(tables, Some(lap_of(table))).saturating_add(rank)
+}
+
+/// The place in the replay's order of the declaration `declared` names, the one past the last of
+/// its table for a row that names none: its rank in its table's slot order, which the replay tells
+/// them in.
+// Out of line: every kind's declaration, and the retraction of a key expression, read it.
+#[inline(never)]
+fn place_of_row<Abi: EngineCallbacks>(
+    tables: &super::CoopTables<Abi>,
+    declared: DeclaredRow,
+) -> usize {
+    if !ReplayPacing::REACHABLE {
+        return 0;
+    }
+    let slots = tables.slots_of(declared.table);
+    let rank = slots.rank_of(declared.row).unwrap_or(slots.len());
+    held_before(tables, Some(lap_of(declared.table))).saturating_add(rank)
+}
+
+/// The place in the replay's order of the declaration `declared` names while its table holds it:
+/// `None` for a row that went, which a replay tells no more.
+#[cfg(wz_plans)]
+fn held_place_of<Abi: EngineCallbacks>(
+    tables: &super::CoopTables<Abi>,
+    declared: DeclaredRow,
+) -> Option<usize> {
+    let rank = tables.slots_of(declared.table).rank_of(declared.row)?;
+    Some(held_before(tables, Some(lap_of(declared.table))).saturating_add(rank))
 }
 
 /// The tables of declarations read in [`ORDER`] at rising places, each table found once as the
@@ -2195,8 +2298,6 @@ fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallback
     through: ToldThrough<'_, '_, C, L, Abi>,
 ) -> bool {
     let ToldThrough { legs, entry } = through;
-    #[cfg(not(feature = "declaration-refusal-excludes"))]
-    let _ = refusal_fails_whole;
     // Nothing is sent through a hold that lends no link, and a walk with nothing to send only moves
     // the replays' cursors, of which a build that reaches no pace keeps none.
     let delta = delta.filter(|_| !legs.lends_no_link());
@@ -2205,9 +2306,9 @@ fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallback
     if delta.is_none() && !ReplayPacing::REACHABLE {
         return false;
     }
-    let (row, made) = match place {
-        Place::Made(at, row) => (Some(row), Some(at)),
-        Place::Gone(_) => (None, None),
+    let row = match place {
+        Place::Made(_, row) => Some(row),
+        Place::Gone(_) => None,
     };
     let mut refused = false;
     for (at, held) in faces.placed_mut() {
@@ -2220,19 +2321,11 @@ fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallback
         let Some(wire) = face.link.wire() else {
             continue;
         };
-        let synced = if ReplayPacing::REACHABLE {
-            match place {
-                Place::Made(made_at, _) => {
-                    face.up.replay.cursor.inserted(made_at) == Insertion::EmitNow
-                }
-                Place::Gone(gone_at) => face.up.replay.cursor.removed(gone_at) == Removal::Retract,
-            }
-        } else {
-            !face.up.replay.lap_owed
-        };
-        let admitted =
-            face.up.replay.admits_changes() && links.admits(link_sets::face_link(&*held.row));
-        let Some(delta) = delta.filter(|_| synced && admitted) else {
+        let meets = face
+            .up
+            .replay
+            .meets(place, link_sets::face_link(&*held.row), links);
+        let Some(delta) = delta.filter(|_| meets) else {
             continue;
         };
         #[cfg(feature = "interest-answer")]
@@ -2250,16 +2343,14 @@ fn fan_out<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallback
         .took();
         #[cfg(not(feature = "interest-answer"))]
         let took = legs.tell(at, &wire, row, delta, entry);
-        if took == Some(false) {
-            refused = true;
-            #[cfg(feature = "declaration-refusal-excludes")]
-            if !refusal_fails_whole {
-                exclude_refusing(&mut face.up.replay, &wire);
-            }
+        refused |= took == Some(false);
+        let leaves = face.up.replay.answered(place, took, refusal_fails_whole);
+        #[cfg(feature = "declaration-refusal-excludes")]
+        if leaves {
+            exclude_refusing(&mut face.up.replay, &wire);
         }
-        if let Some(made) = made.filter(|_| ReplayPacing::REACHABLE && took != Some(true)) {
-            face.up.replay.cursor.refused(made);
-        }
+        #[cfg(not(feature = "declaration-refusal-excludes"))]
+        let _ = leaves;
     }
     refused
 }
@@ -2772,27 +2863,6 @@ impl Told {
             None => own.is_none_or(|own| own.send_to(actions)),
         }
     }
-}
-
-/// Whether the replay of `face` is past the declaration at `place`, so its link is told it now:
-/// in a build that reaches no pace, once the lap its link came up with ran. A face the
-/// declaration's links (`links`) do not admit is told nothing of it, now or in its replay. The
-/// cursor is read as a declaration inserted at `place` would move it, which for one standing
-/// there is whether the replay already passed it.
-fn emits_now<C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>(
-    face: &Face<C, L, Abi>,
-    row: &super::registry::RowHold,
-    place: usize,
-    links: RowLinks,
-) -> bool {
-    if !links.admits(link_sets::face_link(row)) {
-        return false;
-    }
-    if !ReplayPacing::REACHABLE {
-        return !face.up.replay.lap_owed;
-    }
-    let mut cursor = face.up.replay.cursor;
-    cursor.inserted(place) == Insertion::EmitNow
 }
 
 #[cfg(test)]
@@ -3588,6 +3658,88 @@ mod tests {
                 "a row the tables hold no more names no declaration"
             );
         });
+    }
+
+    /// A change meets a face as its replay stands: a declaration made behind the cursor is told now
+    /// and one ahead of it in its turn, a retraction of what was told is told and of what was not
+    /// is not; a declaration the link did not take puts the cursor back to its place; and a face
+    /// whose link the change's links do not admit is told nothing. In a build that reaches no pace
+    /// the lap owed holds every change back until it ran, and nothing moves back. Turned red by
+    /// `Replay::meets` reading the cursor the wrong way or telling a face its links do not admit,
+    /// or by `Replay::answered` leaving the cursor past a declaration not taken.
+    #[test]
+    fn a_change_meets_a_face_as_its_replay_stands_and_a_refusal_puts_it_back() {
+        let link = FaceLink::UNNAMED;
+        let any = RowLinks::ANY;
+        let made = |at| {
+            Place::Made(
+                at,
+                DeclaredRow {
+                    table: DeclaredTable::Keyexprs,
+                    row: core::num::NonZeroU32::MIN,
+                },
+            )
+        };
+        let mut replay = Replay::idle();
+        replay.start(4, 0);
+        if !ReplayPacing::REACHABLE {
+            assert!(!replay.meets(made(0), link, any), "the lap owed tells it");
+            assert!(!replay.emits_now(0, link, any));
+            replay.lap_owed = false;
+            assert!(replay.meets(made(0), link, any), "once the lap ran");
+            assert!(!replay.answered(made(0), Some(false), true));
+            return;
+        }
+        // The first two places told: the cursor stands at 2 of 4.
+        assert_eq!(replay.cursor.turn(2), 0..2);
+        assert!(
+            replay.emits_now(1, link, any),
+            "a place behind the cursor is told"
+        );
+        assert!(
+            !replay.emits_now(2, link, any),
+            "the cursor's own place is its turn's"
+        );
+        assert!(
+            replay.meets(made(1), link, any),
+            "made behind the cursor: told now"
+        );
+        assert_eq!(replay.cursor.next(), 3, "and the cursor moves over it");
+        assert!(
+            !replay.meets(made(4), link, any),
+            "made ahead: told in its turn"
+        );
+        assert!(
+            replay.meets(Place::Gone(0), link, any),
+            "what was told is retracted"
+        );
+        assert!(
+            !replay.meets(Place::Gone(3), link, any),
+            "what was not is not"
+        );
+        assert_eq!(replay.cursor.next(), 2);
+        let refuses_whole = false;
+        let _ = replay.answered(made(1), Some(false), refuses_whole);
+        assert_eq!(
+            replay.cursor.next(),
+            1,
+            "a refused declaration is told again"
+        );
+        let _ = replay.answered(made(0), None, refuses_whole);
+        assert_eq!(replay.cursor.next(), 0, "and one with no room");
+        let _ = replay.answered(made(2), Some(true), refuses_whole);
+        assert_eq!(replay.cursor.next(), 0, "a taken one moves nothing back");
+        #[cfg(feature = "link-sets")]
+        {
+            let elsewhere = RowLinks::of(
+                wz_session_core::link_restriction::LinkRestriction::of_mask(1)
+                    .expect("a mask of the dial's slot"),
+            );
+            assert!(
+                !replay.emits_now(0, link, elsewhere),
+                "links that do not admit it"
+            );
+        }
     }
 
     /// A turn's walk hands out each declaration of its places in the replay's order, then its end,
