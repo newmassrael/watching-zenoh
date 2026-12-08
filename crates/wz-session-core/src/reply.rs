@@ -4683,6 +4683,7 @@ mod tests {
                         finals_cb.fetch_add(1, Ordering::SeqCst);
                     },
                 ),
+                crate::policy::HeldRepliesAtDeadline::Deliver,
             ),
         )
         .expect("the alloc backing never rejects");

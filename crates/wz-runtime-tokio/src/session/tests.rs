@@ -20780,6 +20780,86 @@ fn a_query_tells_its_deadline_as_its_options_say() {
     }
 }
 
+/// A get that asks for the latest reply of each key hands what it held when its deadline ends it
+/// as the session's `held-replies-at-deadline` policy says, whichever value the build holds by
+/// default: `deliver` hands the held reply ahead of the timeout, `discard` lets it go unread.
+/// The reply held is the session's own queryable's, and the deadline is the wire leg's, whose
+/// final never comes. Red on a query sink built over the build's value.
+#[cfg(all(
+    feature = "query-get",
+    feature = "query-timeout",
+    feature = "query-queryable",
+    feature = "query-consolidation"
+))]
+#[test]
+fn a_latest_query_hands_what_it_held_at_its_deadline_as_the_sessions_policy_says() {
+    use wz_session_core::policy::HeldRepliesAtDeadline;
+    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+    for (value, told) in [
+        (
+            HeldRepliesAtDeadline::Deliver,
+            vec![
+                (ReplyKind::Put, b"22.5".to_vec()),
+                (ReplyKind::Err, b"Timeout".to_vec()),
+            ],
+        ),
+        (
+            HeldRepliesAtDeadline::Discard,
+            vec![(ReplyKind::Err, b"Timeout".to_vec())],
+        ),
+    ] {
+        let mut params = fixture_session_init_params();
+        if params
+            .policy
+            .select_held_replies_at_deadline(value)
+            .is_err()
+        {
+            continue;
+        }
+        let (actions, _driver) = recording_actions_with_params(params);
+        let observer = Arc::new(crate::sync::PlainMutex::new(ApplicationLayerObserver::new()));
+        let session = TokioSession::new(actions, observer, Arc::new(TokioTime::new()));
+        session.observer().lock().unwrap().with_app(|app_half| {
+            app_half
+                .queryables
+                .register("home/temp", |_q, responder| {
+                    let _ = responder.send(AnswerParts::put(b"22.5"));
+                })
+                .expect("no quota is stated on this table")
+        });
+        let (replies, finals): DeadlineSeen = (
+            Arc::new(std::sync::Mutex::new(Vec::new())),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let seen = Arc::clone(&replies);
+        let ended = Arc::clone(&finals);
+        session
+            .query(
+                "home/temp",
+                QueryOptions::get()
+                    .with_consolidation(ConsolidationMode::Latest)
+                    .with_timeout_ms(60_000)
+                    .with_deadline_told(DeadlineTold::Reply),
+                move |reply: &ReplyRef<'_>| {
+                    let reply = (reply.kind, reply.payload.to_vec());
+                    seen.lock().unwrap().push(reply);
+                },
+                move |_| {
+                    ended.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+            .expect("query-get feature is ON in this test build");
+        session.drain_deferred_fires();
+        assert!(replies.lock().unwrap().is_empty(), "{value:?}: held");
+        let due = session
+            .next_reply_deadline_ms()
+            .expect("the query waits on its wire leg's deadline");
+        assert_eq!(session.sweep_expired_queries_at(due), 1, "{value:?}");
+        assert_eq!(*replies.lock().unwrap(), told, "{value:?}");
+        assert_eq!(finals.load(Ordering::SeqCst), 1, "{value:?}: one final");
+    }
+}
+
 /// A liveliness get tells its deadline as its options say, as a query does, swept as of its
 /// deadline as the query is. Turned red by the snapshot's deferred sink made without the options'
 /// `deadline_told`.
