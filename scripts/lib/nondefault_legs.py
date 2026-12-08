@@ -54,8 +54,11 @@ has run, and the key after it waits for it the same way.
 A leg is run by its own `cargo test` (`leg_argv`, the cargo driver), which finds every unit of its key
 current and runs. A key whose build fails does not fail its legs by itself: each leg then runs its
 own `cargo test` through `artifact_reap.py run-tests`, as before this module, so a leg whose own target
-builds is judged as it was. A leg is judged as the gate judged it: a non-zero exit, or a run that
-reports no passed test, is a FAIL; a leg that never ran because the run stopped is a FAIL too.
+builds is judged as it was. A leg is judged by the names its harness lists (`scripts/lib/test_legs.py`,
+`judge`): each command it runs is run once listing (`--list`) and once running, both with
+`--format pretty`, and it passes when every test listed ran and passed, nothing ran that was not
+listed, and at least one test is listed and passed. A non-zero exit is a FAIL, and a leg that never
+ran because the run stopped is a FAIL too.
 
 ## Two drivers
 
@@ -67,7 +70,7 @@ them, through `cargo test --doc` run by the BUILDER right after the key's build 
 the runner takes no lock of cargo. `cargo` runs the leg's own `cargo test`, which takes cargo's
 lock of the target to find its units current and so waits for the builder's next build: on a
 cargo-driver run a key's first leg read 42 s where the next key's build read 20 s. `both` runs the
-two and FAILs a leg whose two counts differ; on int-1202a's four shards it found the driver's own
+two and FAILs a leg whose two drivers ran different tests; on int-1202a's four shards it found the driver's own
 defects (a key that dropped a row's dependency features, a closed jobserver) and two tests that
 failed alike under either driver, which were the tests' and were fixed in them.
 
@@ -92,6 +95,7 @@ its own.
 from __future__ import annotations
 
 import argparse
+import collections
 import fcntl
 import io
 import json
@@ -117,6 +121,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import artifact_filenames  # noqa: E402  (a sibling: cargo's JSON messages, read one way)
 import artifact_reap  # noqa: E402  (a sibling: the eviction of a build's test units)
 import census_shard_plan  # noqa: E402  (a sibling: the one rule that deals items to shards)
+import test_legs  # noqa: E402  (a sibling: a leg judged by the names its harness lists)
 
 #: The fields of a record, as `emit_leg_records` writes them.
 FIELDS = ("idx", "key", "scope", "pkg", "env", "features", "filter", "skips", "label")
@@ -129,8 +134,6 @@ HOST = "host"
 #: The lock file that makes a target directory one process's slot.
 SLOT_LOCK = ".wz-ndt-slot"
 SLOTS = 64
-#: The line of libtest that counts what a test binary ran.
-RAN = re.compile(r"^test result: ok\. (\d+) passed", re.M)
 DRIVERS = ("cargo", "exec", "both")
 #: The crate types of a library cargo runs doc tests for (cargo's `Target::doctestable`).
 DOCTESTABLE = ("lib", "rlib", "proc-macro")
@@ -294,26 +297,56 @@ def shown(env: tuple[str, ...], argv: list[str]) -> str:
     return head + "cargo " + shlex.join(argv)
 
 
-def ran_count(output: str) -> int:
-    """What a leg ran: summed over its test binaries, since a whole-crate leg prints one line per
-    binary and the largest alone would under-report it."""
-    return sum(int(n) for n in RAN.findall(output))
+@dataclass
+class Reading:
+    """What one driver read of a leg: the exit of the first command that failed (else 0), what
+    the commands printed, and the findings and names of `test_legs.judge` over their listings."""
+    status: int
+    output: str
+    findings: list[str] = field(default_factory=list)
+    names: list[str] = field(default_factory=list)
 
 
-def judge(leg: Leg, status: int, output: str, seconds: int) -> tuple[bool, str, str]:
+#: What `test_legs.judge` says of one command that lists or passes nothing, which a leg of several
+#: commands (a binary whose tests all cfg out beside one that runs) may hold: the leg as a whole
+#: is held to it (`read_leg`).
+_EMPTY = ("the command lists no test", "no test passed")
+
+
+def read_leg(parts: list[tuple[int, str, str, list[str]]]) -> Reading:
+    """A leg's reading from its commands, each (exit, run output, listing, the command run):
+    every command judged by the names its listing gives (`test_legs.judge`), the findings and
+    names of all of them together, and a leg none of whose commands ran a test is red."""
+    output = "".join(p[1] for p in parts)
+    findings: list[str] = []
+    names: list[str] = []
+    passed = 0
+    for status, out, listing, argv in parts:
+        if status != 0:
+            return Reading(status, output)
+        said, ran = test_legs.judge(listing, out, 0, argv)
+        findings += [f for f in said if not f.startswith(_EMPTY)]
+        names += ran
+        passed += test_legs.summed(out)[0]
+    if not names:
+        findings.append("the leg lists no test: its filter, features or cfg select nothing, the "
+                        "shape a renamed or moved module leaves behind; re-point it in LEGS")
+    elif passed == 0:
+        findings.append("no test of the leg passed: every one it listed was ignored")
+    return Reading(0, output, findings, sorted(set(names)))
+
+
+def judge(leg: Leg, reading: Reading, seconds: int) -> tuple[bool, str, str]:
     """A leg's verdict, and what it prints on stdout and on stderr."""
-    shown_out = output.rstrip("\n") + "\n"
-    if status != 0:
-        return False, "", f"nondefault-tests: FAIL -- {leg.label} (exit {status})\n" + shown_out
-    ran = ran_count(output)
-    if ran < 1:
-        # A filter that selects nothing still prints `ok`; the count is the one line that tells
-        # "passed" from "ran".
-        return False, "", (f"nondefault-tests: FAIL -- {leg.label} matched NO test.\n"
-                           "  The leg passed and ran nothing, which is the shape a renamed or\n"
-                           "  moved module leaves behind. Re-point the leg in LEGS.\n" + shown_out)
+    shown_out = reading.output.rstrip("\n") + "\n"
+    if reading.status != 0:
+        return False, "", f"nondefault-tests: FAIL -- {leg.label} (exit {reading.status})\n" + shown_out
+    if reading.findings:
+        return False, "", (f"nondefault-tests: FAIL -- {leg.label}\n"
+                           + "".join(f"  {f}\n" for f in reading.findings) + shown_out)
     # The leg's key and its own cost, so that the weights can be refreshed from a run log.
-    return True, f"  nondefault-tests: {leg.label} -> {ran} test(s) [{leg.key}, {seconds}s]\n", ""
+    return True, (f"  nondefault-tests: {leg.label} -> {len(reading.names)} test(s) "
+                  f"[{leg.key}, {seconds}s]\n"), ""
 
 
 def key_weights(keys: list[Key], leg_weights: dict[str, int], build_weights: dict[str, int],
@@ -571,13 +604,24 @@ def exec_env(base: dict[str, str], pkg: dict, exe: TestExe, out_dir: str | None,
     return env
 
 
-def disagreement(c_status: int, c_output: str, x_status: int, x_output: str) -> str | None:
-    """Why the two drivers' readings of one leg differ, or None when they agree."""
-    def reading(status: int, output: str) -> str:
-        return f"ran {ran_count(output)}" if status == 0 else f"failed (exit {status})"
+def disagreement(cargo: Reading, exe: Reading) -> str | None:
+    """Why the two drivers' readings of one leg differ, or None when they agree: an exit, or the
+    tests each ran. A test is compared by its path alone, since the cargo driver names a binary by
+    its target and the exec driver by its file."""
+    def said(r: Reading) -> str:
+        return f"ran {len(r.names)}" if r.status == 0 else f"failed (exit {r.status})"
 
-    cargo, exe = reading(c_status, c_output), reading(x_status, x_output)
-    return None if cargo == exe else f"the drivers disagree: cargo {cargo}, exec {exe}"
+    def paths(r: Reading) -> collections.Counter[str]:
+        return collections.Counter(name.split("|", 2)[-1] for name in r.names)
+
+    if said(cargo) != said(exe):
+        return f"the drivers disagree: cargo {said(cargo)}, exec {said(exe)}"
+    if paths(cargo) != paths(exe):
+        alone = sorted((paths(cargo) - paths(exe)).elements())[:3]
+        other = sorted((paths(exe) - paths(cargo)).elements())[:3]
+        return (f"the drivers ran different tests: cargo alone {', '.join(alone) or 'none'}; "
+                f"exec alone {', '.join(other) or 'none'}")
+    return None
 
 
 def engine_env(printed: str) -> dict[str, str]:
@@ -725,7 +769,8 @@ class Built:
     seconds: int
     #: The doc tests of each leg that selects the library, run by the builder (`doc_tests`): the
     #: leg's index, then the exit and the output of its `cargo test --doc`.
-    docs: dict[int, tuple[int, str]] = field(default_factory=dict)
+    #: Each leg's doc tests as the builder ran them: (exit, run output, listing, the command).
+    docs: dict[int, tuple[int, str, str, list[str]]] = field(default_factory=dict)
 
 
 class Slot:
@@ -873,70 +918,74 @@ class Slot:
         for leg in key.legs:
             if leg_target(leg) is not None:
                 continue
-            done = subprocess.run(["cargo", *doc_argv(leg)], cwd=self.crates,
-                                  env=self.env_with(leg.env), stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, text=True, errors="replace",
-                                  check=False, pass_fds=self.pass_fds)
-            built.docs[leg.idx] = (exit_status(done.returncode), done.stdout)
+            argv = ["cargo", *doc_argv(leg)]
+            done, listed = (subprocess.run(test_legs.leg_argv(argv, listing), cwd=self.crates,
+                                           env=self.env_with(leg.env), stdout=subprocess.PIPE,
+                                           stderr=subprocess.STDOUT, text=True, errors="replace",
+                                           check=False, pass_fds=self.pass_fds)
+                            for listing in (False, True))
+            built.docs[leg.idx] = (exit_status(done.returncode), done.stdout, listed.stdout, argv)
 
-    def cargo_leg(self, leg: Leg, built: Built) -> tuple[int, str]:
+    def cargo_leg(self, leg: Leg, built: Built) -> Reading:
         argv = ["cargo", *leg_argv(leg)]
+        run, listing = test_legs.leg_argv(argv, False), test_legs.leg_argv(argv, True)
         if built.status != 0:
             # The key's build failed: the leg builds what it selects, as it did alone, its units
-            # recorded with the key's so that they are given back with them.
-            argv = ["python3", str(self.here / "artifact_reap.py"), "run-tests", "--profile",
-                    str(self.profile), "--messages", str(built.messages), "--", *leg_argv(leg)]
-        done = subprocess.run(argv, cwd=self.crates, env=self.env_with(leg.env),
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                              errors="replace", check=False, pass_fds=self.pass_fds)
-        return exit_status(done.returncode), done.stdout
+            # recorded with the key's so that they are given back with them. The listing after it
+            # finds them built.
+            run = ["python3", str(self.here / "artifact_reap.py"), "run-tests", "--profile",
+                   str(self.profile), "--messages", str(built.messages), "--", *run[1:]]
+        done, listed = (subprocess.run(words, cwd=self.crates, env=self.env_with(leg.env),
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                       errors="replace", check=False, pass_fds=self.pass_fds)
+                        for words in (run, listing))
+        return read_leg([(exit_status(done.returncode), done.stdout, listed.stdout, argv)])
 
-    def exec_leg(self, leg: Leg, built: Built, manifest) -> tuple[int, str]:
+    def exec_leg(self, leg: Leg, built: Built, manifest) -> Reading:
         exes, out_dirs, linked = manifest
         pkg = self.facts.packages.get(leg.pkg) if self.facts else None
         if pkg is None:
-            return 1, f"cargo metadata names no package {leg.pkg}\n"
+            return Reading(1, f"cargo metadata names no package {leg.pkg}\n")
         inside = str(self.target) + os.sep
         dylib = [p for p in linked if p.startswith(inside)]
         dylib += [str(self.profile / "deps"), str(self.profile), *self.facts.sysroot_libs]
-        outputs = []
+        parts: list[tuple[int, str, str, list[str]]] = []
         base = self.env_with(leg.env)
         for exe in selected(leg, exes, pkg["id"]):
-            done = subprocess.run(exec_argv(leg, exe), cwd=Path(pkg["manifest_path"]).parent,
-                                  env=exec_env(base, pkg, exe, out_dirs.get(pkg["id"]), dylib,
-                                               self.facts.cargo),
-                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                  errors="replace", check=False, pass_fds=self.pass_fds)
-            outputs.append(done.stdout)
+            argv = exec_argv(leg, exe)
+            done, listed = (subprocess.run(test_legs.leg_argv(argv, listing),
+                                           cwd=Path(pkg["manifest_path"]).parent,
+                                           env=exec_env(base, pkg, exe, out_dirs.get(pkg["id"]), dylib,
+                                                        self.facts.cargo),
+                                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                           errors="replace", check=False, pass_fds=self.pass_fds)
+                            for listing in (False, True))
+            parts.append((exit_status(done.returncode), done.stdout, listed.stdout, argv))
             if done.returncode != 0:
-                return exit_status(done.returncode), "".join(outputs)
+                return read_leg(parts)
         if leg.idx in built.docs:
-            status, output = built.docs[leg.idx]
-            outputs.append(output)
-            if status != 0:
-                return status, "".join(outputs)
+            parts.append(built.docs[leg.idx])
         elif leg_target(leg) is None and has_doctests(pkg):
-            return 1, "".join(outputs) + "the builder ran no doc tests for this leg\n"
-        return 0, "".join(outputs)
+            return Reading(1, "".join(p[1] for p in parts) + "the builder ran no doc tests for this leg\n")
+        return read_leg(parts)
 
     def leg(self, leg: Leg, built: Built, manifest) -> None:
         self.ran.add(leg.idx)
         started = time.monotonic()
+        other = None
         if built.status != 0 or self.driver == "cargo":
-            status, output = self.cargo_leg(leg, built)
-            why = None
+            reading = self.cargo_leg(leg, built)
         elif self.driver == "exec":
-            status, output = self.exec_leg(leg, built, manifest)
-            why = None
+            reading = self.exec_leg(leg, built, manifest)
         else:
-            status, output = self.cargo_leg(leg, built)
-            x_status, x_output = self.exec_leg(leg, built, manifest)
-            why = disagreement(status, output, x_status, x_output)
-        passed, out, err = judge(leg, status, output, round(time.monotonic() - started))
-        if why is not None:
+            reading = self.cargo_leg(leg, built)
+            other = self.exec_leg(leg, built, manifest)
+        passed, out, err = judge(leg, reading, round(time.monotonic() - started))
+        why = disagreement(reading, other) if other is not None else None
+        if why is not None and other is not None:
             passed = False
             err += (f"nondefault-tests: FAIL -- {leg.label}: {why}\n"
-                    + x_output.rstrip("\n") + "\n")
+                    + other.output.rstrip("\n") + "\n")
         self.say(out, err)
         if not passed:
             self.fail()
@@ -1129,14 +1178,32 @@ def selftest() -> int:
         except ValueError:
             continue
         raise AssertionError(f"accepted {bad!r}")
-    # A leg is judged by its exit and by the passed tests summed over its binaries.
-    two = "test result: ok. 2 passed; 0 failed\nx\ntest result: ok. 0 passed; 0 failed\n"
-    assert ran_count(two) == 2 and ran_count("test result: FAILED. 1 passed") == 0
-    passed, out, err = judge(legs[0], 0, two, 7)
+    # A leg is judged by the names its commands list against the names they ran.
+    head = "     Running unittests src/lib.rs (target/debug/deps/a-0123456789abcdef)\n"
+    listing = head + "m::x: test\nm::y: test\n"
+    run = head + "test m::x ... ok\ntest m::y ... ok\ntest result: ok. 2 passed; 0 failed\n"
+    cargo = ["cargo", *leg_argv(legs[0])]
+    two = read_leg([(0, run, listing, cargo)])
+    assert (two.status, two.findings, two.names) == (0, [], ["a|src/lib.rs|m::x", "a|src/lib.rs|m::y"]), two
+    passed, out, err = judge(legs[0], two, 7)
     assert passed and out == "  nondefault-tests: label a:*:1 -> 2 test(s) [a:*:1, 7s]\n" and not err
-    passed, out, err = judge(legs[0], 0, "test result: ok. 0 passed\n", 1)
-    assert not passed and "matched NO test" in err and not out, err
-    passed, out, err = judge(legs[0], 101, two, 1)
+    # Red if a test the listing names did not run, though the exit is 0 and one test passed.
+    one = read_leg([(0, run.replace("test m::y ... ok\n", "").replace("2 passed", "1 passed"), listing, cargo)])
+    passed, out, err = judge(legs[0], one, 1)
+    assert not passed and "listed and not run: m::y" in err and not out, err
+    # Red if the leg lists nothing: a filter that selects nothing still exits 0.
+    none = read_leg([(0, head + "test result: ok. 0 passed; 0 failed\n", head, cargo)])
+    passed, out, err = judge(legs[0], none, 1)
+    assert not passed and "lists no test" in err, err
+    # Red if every test listed was ignored.
+    ignored = read_leg([(0, head + "test m::x ... ignored\ntest result: ok. 0 passed; 0 failed\n",
+                         head + "m::x: test\n", cargo)])
+    assert ignored.findings == ["no test of the leg passed: every one it listed was ignored"], ignored
+    # A command of several that lists nothing is no finding while another ran a test.
+    exe = ["/t/debug/deps/it-0123456789abcdef", "m::", "--quiet"]
+    both = read_leg([(0, "test result: ok. 0 passed; 0 failed\n", "", exe), (0, run, listing, cargo)])
+    assert both.findings == [] and len(both.names) == 2, both
+    passed, out, err = judge(legs[0], Reading(101, "boom\n"), 1)
     assert not passed and err.startswith("nondefault-tests: FAIL -- label a:*:1 (exit 101)\n"), err
     assert exit_status(-9) == 137 and exit_status(3) == 3
     # The exec driver runs what the build recorded, as cargo would.
@@ -1170,10 +1237,12 @@ def selftest() -> int:
             env["OUT_DIR"], env["LD_LIBRARY_PATH"], env["KEEP"], env["CARGO_CRATE_NAME"]) == (
         "/w/a", "2", "rc.1", "/o", "/t/debug/deps:/old", "1", "a"), env
     assert has_doctests(pkg) and not has_doctests({"targets": [{"kind": ["cdylib"], "doctest": True}]})
-    assert disagreement(0, two, 0, two) is None
-    assert disagreement(0, two, 0, "test result: ok. 1 passed") == \
-        "the drivers disagree: cargo ran 2, exec ran 1"
-    assert disagreement(0, two, 101, "") == "the drivers disagree: cargo ran 2, exec failed (exit 101)"
+    by_file = Reading(0, "", [], ["a|bin|m::x", "a|bin|m::y"])
+    assert disagreement(two, by_file) is None
+    assert disagreement(two, one) == "the drivers disagree: cargo ran 2, exec ran 1"
+    assert disagreement(two, Reading(0, "", [], ["a|bin|m::x", "a|bin|m::z"])) == \
+        "the drivers ran different tests: cargo alone m::y; exec alone m::z"
+    assert disagreement(two, Reading(101, "")) == "the drivers disagree: cargo ran 2, exec failed (exit 101)"
     # A finished key's units wait while a key in flight lists one of them: two spellings can be one
     # unit, and the second key's legs run the executable the first key's build made.
     first, second = Path("/m/0.json"), Path("/m/1.json")
