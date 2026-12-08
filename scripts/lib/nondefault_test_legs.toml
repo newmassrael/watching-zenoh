@@ -5502,11 +5502,16 @@
 "wz-session-core:sealed_command:::fb23acb7 session-close-ingress" = ""
 "wz-session-core:sealed_command:::fb23acb7 session-unicast" = ""
 
-# `serialize-quota` over the format's storage and the codec: a value past the quota refused
-# whole and counted.
-"wz-session-core:serde_:1940528c" = "wz-session-core|hook|serde_|"
-"wz-session-core:serde_:1940528c ext-pubsub-serde-codec" = ""
-"wz-session-core:serde_:1940528c serialize-quota" = ""
+# `serialize-quota` over the codec: a value past the quota refused whole and counted. The
+# format's storage under the same build is the leg below; the two modules are the whole of it.
+"wz-session-core:serde_codec:::1940528c" = "wz-session-core|hook|serde_codec::|"
+"wz-session-core:serde_codec:::1940528c ext-pubsub-serde-codec" = ""
+"wz-session-core:serde_codec:::1940528c serialize-quota" = ""
+
+# `serialize-quota` over the format's storage, in the build of the codec's leg above.
+"wz-session-core:serde_format:::1940528c" = "wz-session-core|hook|serde_format::|"
+"wz-session-core:serde_format:::1940528c ext-pubsub-serde-codec" = ""
+"wz-session-core:serde_format:::1940528c serialize-quota" = ""
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10" = "wz-session-core|hook|session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it|"
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 codec-push" = ""
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 link-loss-count" = ""
