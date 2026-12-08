@@ -1093,13 +1093,14 @@ routing-token-tables = ["routing-router-hat", "wz-runtime-tokio?/routing-token-t
 # R311y492 (§5.22) — the five plugin atoms stop being `= []` no-op facades.
 # R311y256 deprecated four of them ON THE CONDITION that dynamic loading was
 # never built ("if this is ever built they return with it"); building it met the
-# condition, so all five forward to the ONE wz-runtime-tokio key that carries
-# them. They are not independently selectable and are not pretended to be: a
+# condition, so all five forward to the ONE key of the zenoh crate that carries
+# them, its plugins manager (`zenoh?/plugin-dynamic-loading`), which loads the
+# plugins of a library a node's configuration names. They are not independently selectable and are not pretended to be: a
 # registry with nothing loadable, or an ABI gate with no cross-binary boundary,
 # has no behaviour of its own — the half-a-pair shape R311y461/y488/y489/y491
 # each had to fix.
 plugin-abi-compat = ["plugin-dynamic-loading"]
-plugin-dynamic-loading = ["wz-runtime-tokio?/plugin-dynamic-loading"]
+plugin-dynamic-loading = ["zenoh?/plugin-dynamic-loading"]
 plugin-host-trait = ["plugin-dynamic-loading"]
 plugin-lifecycle = ["plugin-dynamic-loading"]
 plugin-manager = ["plugin-dynamic-loading"]
@@ -2326,8 +2327,8 @@ preset-ap-full = [
     # active + reserved feature reasonable for an AP host", and a runtime plugin
     # loader is AP/unix/std-only by construction, which is exactly this profile.
     # It carries the four atoms R311y256 deprecated conditionally; see the §5.22
-    # inventory reasons. The loader module is `cfg(all(unix, ..))`, so a non-unix
-    # build of this preset compiles the feature and simply has no loader.
+    # inventory reasons. The loader is the zenoh crate's (`api-compat-rust`), on
+    # every host the crate builds for.
     "plugin-dynamic-loading",
     # R311y496 — the four families and seven singletons below are EVERY remaining
     # atom this preset can carry, established by building them

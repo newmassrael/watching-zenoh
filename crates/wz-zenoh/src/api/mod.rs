@@ -89,6 +89,9 @@ pub(crate) mod selector;
 // The plugins a node runs, which a change of their configuration is put to.
 #[cfg(feature = "plugins")]
 pub(crate) mod plugins;
+// The plugins a node loads from a library its configuration names.
+#[cfg(feature = "plugin-dynamic-loading")]
+pub(crate) mod loader;
 // A started node several sessions share, which `zenoh::internal::runtime` hands out.
 #[cfg(feature = "internal")]
 pub(crate) mod runtime;

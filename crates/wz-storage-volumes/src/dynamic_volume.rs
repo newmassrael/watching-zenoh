@@ -50,9 +50,10 @@
 //!
 //! ## Lifetime: `Arc<Library>`, not a leak
 //!
-//! The tokio host's plugin module (`wz_runtime_tokio::plugin`) leaks its registry because a plugin's effects (a thread it
-//! spawned, a `&'static str` it returned) can outlive any handle the host holds,
-//! so there is no moment at which `dlclose` is provably safe. A volume is
+//! A node's plugins manager (`wz-zenoh`'s `api::loader`) keeps a plugin's library
+//! mapped until the node ends, past the plugin's stop, because a plugin's effects (a
+//! thread it spawned, a `&'static str` it returned) can outlive any handle the host
+//! holds, so there is no earlier moment at which `dlclose` is provably safe. A volume is
 //! different in one specific way: every pointer into its library that the host
 //! keeps is reachable from a [`DynamicStore`] or the [`DynamicVolume`] itself, and
 //! both are ordinary owned values. So this module shares one

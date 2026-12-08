@@ -868,9 +868,22 @@ impl fmt::Display for Config {
 
 pub type Notification = Arc<str>;
 
+/// What a node does once a change of its configuration has landed, on the thread that made the
+/// change: the plugins it loads from a library are brought to the `plugins` section, where
+/// upstream's admin space is told of the change on a channel and brings them on a task of its own.
+/// The change's writer then finds them where the section left them.
+#[cfg(feature = "plugin-dynamic-loading")]
+pub(crate) trait Observer: Send + Sync {
+    /// `key` of `config` changed.
+    fn changed(&self, config: &Notifier<ExpandedConfig>, key: &str);
+}
+
 struct NotifierInner<T> {
     inner: Mutex<T>,
     subscribers: Mutex<Vec<flume::Sender<Notification>>>,
+    /// Held weakly: the observer is the node's, which holds the configuration.
+    #[cfg(feature = "plugin-dynamic-loading")]
+    observers: Mutex<Vec<std::sync::Weak<dyn Observer>>>,
 }
 
 /// The wrapper for a [`Config`] that allows to subscribe to changes.
@@ -911,6 +924,8 @@ impl Notifier<ExpandedConfig> {
             inner: Arc::new(NotifierInner {
                 inner: Mutex::new(inner),
                 subscribers: Mutex::new(Vec::new()),
+                #[cfg(feature = "plugin-dynamic-loading")]
+                observers: Mutex::new(Vec::new()),
             }),
         }
     }
@@ -937,6 +952,40 @@ impl Notifier<ExpandedConfig> {
         for i in marked.into_iter().rev() {
             subscribers.swap_remove(i);
         }
+        drop(subscribers);
+        #[cfg(feature = "plugin-dynamic-loading")]
+        self.tell_observers(key.as_ref());
+    }
+
+    /// Tell `observer` of every change that lands from now on, for as long as it lives.
+    #[cfg(feature = "plugin-dynamic-loading")]
+    pub(crate) fn observe(&self, observer: std::sync::Weak<dyn Observer>) {
+        self.lock_observers().push(observer);
+    }
+
+    /// Each live observer, asked once the list is let go of: an observer may write the
+    /// configuration, which tells the observers again.
+    #[cfg(feature = "plugin-dynamic-loading")]
+    fn tell_observers(&self, key: &str) {
+        let live: Vec<Arc<dyn Observer>> = {
+            let mut observers = self.lock_observers();
+            observers.retain(|observer| observer.strong_count() > 0);
+            observers
+                .iter()
+                .filter_map(std::sync::Weak::upgrade)
+                .collect()
+        };
+        for observer in live {
+            observer.changed(self, key);
+        }
+    }
+
+    #[cfg(feature = "plugin-dynamic-loading")]
+    fn lock_observers(&self) -> MutexGuard<'_, Vec<std::sync::Weak<dyn Observer>>> {
+        self.inner
+            .observers
+            .lock()
+            .expect("acquiring Notifier's observers Mutex should not fail")
     }
 
     pub fn lock(&self) -> MutexGuard<'_, ExpandedConfig> {

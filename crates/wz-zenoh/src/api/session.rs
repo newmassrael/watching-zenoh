@@ -3106,6 +3106,7 @@ mod tokio_engine {
             PromotedMessages::NONE
         },
         plugin_host: cfg!(feature = "plugins"),
+        plugin_loader: cfg!(feature = "plugin-dynamic-loading"),
     };
 
     /// Put or delete `publication` on a router node, which publishes a payload (a put) with a
@@ -4481,7 +4482,7 @@ impl Session {
         let session = Session::on(core, true)?;
         // The session owns the node it made, so it stands for the node: the node's own space first,
         // as upstream's runtime starts it before the session's own is declared.
-        session.start_node();
+        session.start_node()?;
         session.start_own_admin();
         Ok(session)
     }
@@ -4515,10 +4516,16 @@ impl Session {
     /// (`zenoh/src/net/runtime/mod.rs` @ `let start_admin_space = *config.adminspace.enabled();`).
     /// Both ways a node is opened come here once: [`Session::open`], whose session owns the node,
     /// and `Runtime::start`, which keeps a session of its own for it, as upstream's runtime
-    /// declares its admin space on a face of its own.
-    pub(crate) fn start_node(&self) {
+    /// declares its admin space on a face of its own. Then the plugins of a library the
+    /// configuration names, as upstream's runtime loads and starts them
+    /// (`zenoh/src/net/runtime/mod.rs` @ `start_plugins(&runtime);`): a required one that fails
+    /// refuses the open.
+    pub(crate) fn start_node(&self) -> ZResult<()> {
         #[cfg(wz_engine)]
         crate::api::runtime_admin::start(&self.downgrade());
+        #[cfg(feature = "plugin-dynamic-loading")]
+        self.0.plugins.load_from(&self.0.config)?;
+        Ok(())
     }
 
     /// Start the session's own part of the admin space, which every session the application is
@@ -6845,6 +6852,58 @@ mod tests {
             document.pointer("/scouting/multicast/enabled"),
             Some(&serde_json::Value::Bool(false))
         );
+    }
+
+    /// Where a plugin named without a path is looked up is acted on by a build that loads the
+    /// plugins of a library, and refused by its name by one that only hosts plugins, which would
+    /// look nothing up. Turned red by `SessionReach::plugin_loader` not following the build.
+    #[cfg(feature = "plugins")]
+    #[test]
+    fn the_search_dirs_are_acted_on_where_the_build_loads_libraries() {
+        let mut config = peer("a1b2d8");
+        config
+            .insert_json5("plugins_loading/search_dirs", r#"["/nonexistent/wz"]"#)
+            .expect("a key");
+        let opened = open(config).wait();
+        if cfg!(feature = "plugin-dynamic-loading") {
+            assert!(opened.is_ok(), "{:?}", opened.err());
+        } else {
+            let refused = opened.err().expect("refused").to_string();
+            assert!(refused.contains("plugins_loading/search_dirs"), "{refused}");
+        }
+    }
+
+    /// A node loads the plugins of a library its configuration names as it opens: a required one
+    /// that does not load refuses the open in upstream's words, and one that is not required is
+    /// left declared. Turned red by an open that does not load them, or that opens past a
+    /// required failure.
+    #[cfg(feature = "plugin-dynamic-loading")]
+    #[test]
+    fn a_required_plugin_that_does_not_load_refuses_the_open() {
+        let stated = |required: bool| {
+            let mut config = peer("a1b2d9");
+            config
+                .insert_json5(
+                    "plugins/absent",
+                    &format!(
+                        r#"{{ __path__: "/nonexistent/wz-no-plugin.so", __required__: {required} }}"#
+                    ),
+                )
+                .expect("a key");
+            config
+        };
+        let refused = open(stated(true))
+            .wait()
+            .err()
+            .expect("refused")
+            .to_string();
+        assert!(
+            refused.contains("Plugin load failure")
+                && refused.contains("/nonexistent/wz-no-plugin.so"),
+            "{refused}"
+        );
+        let session = open(stated(false)).wait().expect("opens");
+        assert!(!session.is_closed());
     }
 
     #[test]

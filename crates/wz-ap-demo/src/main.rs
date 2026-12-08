@@ -112,8 +112,6 @@ mod tasks;
 mod teardown;
 mod usage;
 
-#[cfg(feature = "adminspace-config-hotreload")]
-use crate::args::parse_repeated;
 use crate::args::{
     parse_pair, parse_pairs, AdvancedPublishSpec, DeclareEmitSpec, LivelinessGetSpec,
     PublisherSpec, PushOperation, QueryEmitSpec, QueryRoleSpec, QueryableReply, QueryableSpec,
@@ -586,6 +584,11 @@ fn demo_main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    #[cfg(feature = "engine-coop")]
+    if let Some(message) = crate::coop_storage_host::cfg_refusal(rest, coop_engine) {
+        eprintln!("wz-ap-demo: {message}");
+        return ExitCode::from(2);
+    }
     let mesh_arm = match (
         parse_pair(rest, "--peer"),
         parse_pair(rest, "--client-node"),
@@ -1436,6 +1439,7 @@ fn demo_main() -> ExitCode {
                     metadata: metadata.clone(),
                 },
                 plugins: parse_pair(rest, "--plugins"),
+                cfg: parse_pairs(rest, "--cfg"),
                 tuning,
                 aggregation: !aggregation.is_empty(),
                 uncarried: crate::coop_storage_host::uncarried_flags(rest),
@@ -1492,18 +1496,10 @@ fn demo_main() -> ExitCode {
                 period_ms: gc_ms("--storage-gc-period-ms"),
                 lifespan_ms: gc_ms("--storage-gc-lifespan-ms"),
             };
-            let plugin_search_dirs = match crate::args::plugin_search_dirs_flag(rest) {
-                Ok(dirs) => dirs,
-                Err(message) => {
-                    eprintln!("wz-ap-demo: {message}");
-                    return ExitCode::from(2);
-                }
-            };
             run_storage_host_mode(
                 storage_host_listen,
                 crate::runner::StorageHostOpts {
                     storage_dir: parse_pair(rest, "--storage-host-dir"),
-                    plugin_paths: parse_repeated(rest, "--plugin"),
                     dynamic_volume,
                     storage_gc,
                     // R311y812 (§5.23 adminspace-read) — the SAME bare presence flag
@@ -1518,9 +1514,6 @@ fn demo_main() -> ExitCode {
                     // R2788 — the `plugins` section as JSON5 text, which a
                     // `--config` file's `plugins` key expands to.
                     plugins: parse_pair(rest, "--plugins"),
-                    // `plugins_loading/enabled`, a bare presence flag like the two above.
-                    plugins_loading: rest.iter().any(|a| a == "--plugins-loading"),
-                    plugin_search_dirs,
                     aggregation: aggregation.clone(),
                     // §5.23 `adminspace-core` — the one value read above.
                     metadata: metadata.clone(),

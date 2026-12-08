@@ -265,8 +265,7 @@ pub(crate) enum PushOperation {
 /// The config is `Option` INSIDE the struct because a volume may legitimately need
 /// none, while a path is what makes the whole thing exist.
 ///
-/// Deliberately singular where `--plugin` is plural: a host loads a SET of
-/// plugins, but a dynamic volume is configured, and pairing an i-th config to an
+/// Deliberately singular: a dynamic volume is configured, and pairing an i-th config to an
 /// i-th path by argv order is an operator interface that misfires silently. One
 /// loaded volume is the honest MVP bound; N is a mechanical follow-up that needs a
 /// pairing syntax, not a second `Vec`.
@@ -440,16 +439,11 @@ pub(crate) fn bind_volume_configs(
 
 /// Every `<flag> <value>` pair in `args`, in argv order.
 ///
-/// R311y492 — `--plugin` is repeatable because a plugin HOST loads a set, not a
-/// singleton, and `parse_pair` silently keeps only the first. A flag that
-/// accepts one value while its concept is plural is the shape that makes an
-/// operator's second `--plugin` disappear without a word.
-///
-/// R2072 — the `zenoh-config` arm joined the gate rather than getting a second
-/// splitter of its own: `--check-topology` is plural for the same reason
-/// `--plugin` is, and a near-copy here would be a second opinion about what
-/// "repeatable" means.
-#[cfg(any(feature = "adminspace-config-hotreload", feature = "zenoh-config"))]
+/// `--check-topology` is repeatable because a deployment is a set of nodes, and
+/// `parse_pair` silently keeps only the first. A flag that accepts one value
+/// while its concept is plural is the shape that makes an operator's second
+/// occurrence disappear without a word.
+#[cfg(feature = "zenoh-config")]
 pub(crate) fn parse_repeated(args: &[String], flag: &str) -> Vec<String> {
     args.windows(2)
         .filter(|w| w[0] == flag)
@@ -817,25 +811,6 @@ pub(crate) fn declaration_aggregation_flags(
         .map_err(|e| format!("--aggregation-subscribers / --aggregation-publishers: {e}"))
 }
 
-/// `--plugin-search-dirs <list>`: the node config's `plugins_loading/search_dirs`,
-/// a JSON5 list of paths and `{ kind, value }` specs, which a `--config` file's
-/// key expands to. Read by the storage host, the run-mode that loads plugins;
-/// `None` when not given, and the host then searches upstream's default list.
-/// A list upstream's parser refuses is refused here before the host starts.
-#[cfg(feature = "adminspace-config-hotreload")]
-pub(crate) fn plugin_search_dirs_flag(
-    args: &[String],
-) -> Result<Option<wz::runtime_tokio::plugin_search_dirs::LibSearchDirs>, String> {
-    let Some(text) = parse_pair(args, "--plugin-search-dirs") else {
-        return Ok(None);
-    };
-    let value = wz::runtime_tokio::json5::parse(&text)
-        .map_err(|e| format!("--plugin-search-dirs {text:?} is not a JSON5 value: {e}"))?;
-    wz::runtime_tokio::plugin_search_dirs::LibSearchDirs::from_json5(&value)
-        .map(Some)
-        .map_err(|shape| format!("--plugin-search-dirs {text:?} must be {shape}"))
-}
-
 /// §5.23 `adminspace-core` — the admin space a single-session run hosts on its
 /// own session (`--config-queryable`): the read and write permits it starts
 /// with and the `metadata` its `local_data` serves. The role in its keys is not
@@ -1028,7 +1003,8 @@ pub(crate) fn split_endpoint_list(raw: &str) -> Vec<String> {
 /// | `transport/link/unixpipe/file_access_mask` | `--link-config unixpipe#file_mask=<n>` |
 /// | `transport/link/tls/close_link_on_expiration: true` | `--link-config <kind>#close_link_on_expiration=true` for tls, quic and quic-datagram |
 /// | anything, on a run-mode that hosts its adminspace on the flag | `--config-queryable` |
-/// | anything, on the storage host of a build with a plugin plane | `--plugins-loading` |
+/// | anything, on the `--coop-engine` storage host of a build that loads plugins of a library | `--cfg plugins_loading/enabled:true` |
+/// | `plugins_loading/search_dirs`, on that host | `--cfg plugins_loading/search_dirs:<list>` |
 /// | `adminspace/permissions/read: false` | `--no-admin-read` |
 /// | `adminspace/permissions/write: true` | `--config-writable` `--config-write-permit` |
 ///
@@ -1039,8 +1015,8 @@ pub(crate) fn split_endpoint_list(raw: &str) -> Vec<String> {
 /// before it opens a runtime (`DAEMON_OVERRIDES` in the runtime's
 /// `zenoh_config`, the one place they are listed). A file that names no `mode`
 /// is a router, the admin space is hosted whatever `adminspace/enabled` says,
-/// and the storage host looks plugins up by name whatever
-/// `plugins_loading/enabled` says. A key the file states and the daemon
+/// and the node of the `--coop-engine` storage host looks plugins up by name
+/// whatever `plugins_loading/enabled` says. A key the file states and the daemon
 /// writes over is reported overridden. The library entry points keep the
 /// library reading.
 ///
@@ -2689,29 +2665,30 @@ pub(crate) fn expand_stock_zenoh_config_for_build(
             .unwrap_or_default();
         exp.pair("plugins", "--plugins", section, blocked);
     }
-    // `plugins_loading/search_dirs`, onto `--plugin-search-dirs <list>`, taken
-    // verbatim like `--plugins` and read by the same run-mode, the one that
-    // loads plugins.
-    if named("plugins_loading/search_dirs") {
+    // The node that loads the plugins of a library is the cooperative storage host's, which takes
+    // the keys of its document that say how on zenohd's own `--cfg <key>:<value>`. Any other run
+    // is told the key was withheld from it, by name.
+    let loader_withheld = {
         let run_flag = typed_role
             .map(|(flag, _)| flag)
             .or(selected.map(|s| s.flag));
-        let blocked = no_sink("plugins_loading/search_dirs").or_else(|| {
-            (run_flag != Some("--storage-host")).then_some(KeyEffect::WithheldFromThisRun(
-                "a plugin search (only --storage-host loads plugins)",
-            ))
-        });
+        let loads = run_flag == Some("--storage-host")
+            && cfg!(feature = "engine-coop")
+            && exp.typed("--coop-engine");
+        (!loads).then_some(KeyEffect::WithheldFromThisRun(
+            "a plugin of a library (only the --coop-engine --storage-host node loads one)",
+        ))
+    };
+    // `plugins_loading/search_dirs`, onto `--cfg plugins_loading/search_dirs:<list>`, taken
+    // verbatim like `--plugins`.
+    if named("plugins_loading/search_dirs") {
+        let blocked = no_sink("plugins_loading/search_dirs").or(loader_withheld);
         let dirs = cfg
             .plugin_search_dirs
             .as_ref()
             .map(|dirs| dirs.to_json5_text())
             .unwrap_or_default();
-        exp.pair(
-            "plugins_loading/search_dirs",
-            "--plugin-search-dirs",
-            dirs,
-            blocked,
-        );
+        exp.cfg("plugins_loading/search_dirs", dirs, blocked);
     }
     // `aggregation/{subscribers,publishers}`, onto `--aggregation-subscribers
     // <list>` and `--aggregation-publishers <list>`. Every run that declares a
@@ -2777,33 +2754,23 @@ pub(crate) fn expand_stock_zenoh_config_for_build(
             );
         }
     }
-    // `plugins_loading/enabled`, onto the storage host's `--plugins-loading`, under the
-    // `plugins` site's precondition: only that run-mode hosts plugins. The value is the
-    // configuration's, which the daemon reading turns on whatever the file says, so the storage
-    // host gains the flag whether or not the file names the key, and a named `false` is
-    // reported overridden.
+    // `plugins_loading/enabled`, onto `--cfg plugins_loading/enabled:<bool>` under the same
+    // precondition. The value is the configuration's, which the daemon reading turns on whatever
+    // the file says, so the node gains the pair whether or not the file names the key, and a
+    // named `false` is reported overridden.
     {
-        let run_flag = typed_role
-            .map(|(flag, _)| flag)
-            .or(selected.map(|s| s.flag));
-        let blocked = no_sink("plugins_loading/enabled").or_else(|| {
-            (run_flag != Some("--storage-host")).then_some(KeyEffect::WithheldFromThisRun(
-                "a plugin host (only --storage-host runs one)",
-            ))
-        });
+        const KEY: &str = "plugins_loading/enabled";
+        let blocked = no_sink(KEY).or(loader_withheld);
         let on = cfg.plugins_loading_enabled == Some(true);
-        if !named("plugins_loading/enabled") {
+        if !named(KEY) {
             if on && blocked.is_none() {
-                exp.decide_presence("--plugins-loading", true, None);
+                exp.decide_cfg(KEY, String::from("true"));
             }
-        } else if blocked.is_none() && daemon_overrode("plugins_loading/enabled") {
-            exp.decide_presence("--plugins-loading", on, None);
-            exp.record(
-                "plugins_loading/enabled",
-                KeyEffect::OverriddenByTheDaemonForm,
-            );
+        } else if blocked.is_none() && daemon_overrode(KEY) {
+            exp.decide_cfg(KEY, on.to_string());
+            exp.record(KEY, KeyEffect::OverriddenByTheDaemonForm);
         } else {
-            exp.presence("plugins_loading/enabled", "--plugins-loading", on, blocked);
+            exp.cfg(KEY, on.to_string(), blocked);
         }
     }
     // The run-mode the expanded argv runs, typed or selected by the file, and
@@ -3503,6 +3470,43 @@ impl Expansion<'_> {
         blocked: Option<KeyEffect>,
     ) -> KeyEffect {
         let effect = self.decide_presence(flag, on, blocked);
+        self.record(key, effect);
+        effect
+    }
+
+    /// Decide a key that goes onto zenohd's `--cfg <key>:<value>` AND act on the decision.
+    ///
+    /// `--cfg` is repeatable, so "already typed" is a question about the KEY, as for
+    /// [`Self::link_config`]: the LAST typed pair for the key is the one the node keeps, and its
+    /// value is compared as the JSON5 value it is, not as text.
+    fn decide_cfg(&mut self, key: &'static str, value: String) -> KeyEffect {
+        use wz::runtime_tokio::json5::parse;
+        let typed = parse_pairs(self.rest, "--cfg")
+            .into_iter()
+            .filter_map(|pair| {
+                let (typed_key, typed_value) = pair.split_once(':')?;
+                (typed_key.strip_prefix('/').unwrap_or(typed_key) == key)
+                    .then(|| typed_value.to_owned())
+            })
+            .next_back();
+        match typed {
+            Some(typed) if parse(&typed).ok() == parse(&value).ok() => {
+                KeyEffect::AlreadyOnTheCommandLine
+            }
+            Some(_) => KeyEffect::OverriddenOnTheCommandLine,
+            None => {
+                self.added.push(String::from("--cfg"));
+                self.added.push(format!("{key}:{value}"));
+                KeyEffect::Expanded
+            }
+        }
+    }
+
+    fn cfg(&mut self, key: &'static str, value: String, blocked: Option<KeyEffect>) -> KeyEffect {
+        let effect = match blocked {
+            Some(blocked) => blocked,
+            None => self.decide_cfg(key, value),
+        };
         self.record(key, effect);
         effect
     }
@@ -4475,11 +4479,12 @@ pub(crate) const ARGV_ONLY_KIND_LEDGER: &[(&str, &str, &str)] = &[
     (
         "plugins_loading/enabled",
         KIND_OFF_WIRE,
-        "expands to `--plugins-loading` on a `--storage-host` run. Whether a plugin \
-         the section names with no path is looked up, visible as that plugin left \
-         unloaded with a warning or searched for in `plugins_loading/search_dirs`, which \
-         by_name_loading_off_leaves_an_unnamed_plugin_unloaded_and_fails_nothing \
-         reads; no zenoh frame carries it.",
+        "expands to `--cfg plugins_loading/enabled:<bool>` on a `--coop-engine \
+         --storage-host` run. Whether a plugin the section names with no path is \
+         looked up, visible as that plugin left declared or searched for in \
+         `plugins_loading/search_dirs`, which \
+         a_plugin_named_without_a_path_is_not_looked_up_while_loading_is_off in \
+         wz-zenoh's plugins manager reads; no zenoh frame carries it.",
     ),
     (
         "plugins",
@@ -4533,11 +4538,12 @@ pub(crate) const ARGV_ONLY_KIND_LEDGER: &[(&str, &str, &str)] = &[
     (
         "plugins_loading/search_dirs",
         KIND_OFF_WIRE,
-        "expands to `--plugin-search-dirs <list>` on a `--storage-host` run. The \
-         list decides which directory a plugin named without a path is loaded \
-         from, visible only as the plugin that starts; no frame field carries it. \
-         Judged by a_plugin_named_without_a_path_is_found_in_the_search_dirs in \
-         wz-runtime-tokio's plugin plane.",
+        "expands to `--cfg plugins_loading/search_dirs:<list>` on a `--coop-engine \
+         --storage-host` run. The list decides which directory a plugin named \
+         without a path is loaded from, visible only as the plugin that starts; no \
+         frame field carries it. Judged by \
+         a_plugin_named_without_a_path_is_found_in_the_search_dirs in wz-zenoh's \
+         plugins manager.",
     ),
     // §5.23 `adminspace-core` — `metadata`. The value travels in the REPLY to an
     // admin GET of the node's root key, and that reply is what the leg reads.
@@ -4773,10 +4779,13 @@ pub(crate) fn config_keys_the_demo_drops() -> Vec<&'static str> {
     if !cfg!(feature = "adminspace-config-hotreload") {
         out.push("plugins");
     }
-    // `plugins_loading/enabled`'s sink is the storage host's library plugin plane, which only a
-    // `plugin-dynamic-loading` build compiles: without it `--plugins-loading` is inert. The plane
+    // `plugins_loading/enabled`'s sink is the plugins manager of the cooperative storage host's
+    // node, which only a build with `plugin-dynamic-loading` and `engine-coop` has. The manager
     // is `plugins_loading/search_dirs`' sink too, the directories its lookup searches.
-    if !cfg!(all(unix, feature = "plugin-dynamic-loading")) {
+    if !cfg!(all(
+        feature = "plugin-dynamic-loading",
+        feature = "engine-coop"
+    )) {
         out.push("plugins_loading/enabled");
         out.push("plugins_loading/search_dirs");
     }
@@ -4900,24 +4909,6 @@ mod stock_config_tests {
         } else {
             Vec::new()
         }
-    }
-
-    /// The flag a `--config` run adds so the storage host looks plugins up by
-    /// name as zenohd does over its file, where the build has the plugin plane.
-    fn daemon_plugin_flags(run: Option<&str>) -> Vec<String> {
-        if run == Some("--storage-host") && cfg!(all(unix, feature = "plugin-dynamic-loading")) {
-            argv(&["--plugins-loading"])
-        } else {
-            Vec::new()
-        }
-    }
-
-    /// Every flag a `--config` run adds for the run-mode `run` whatever the
-    /// file says, in the order the expansion adds them.
-    fn daemon_flags(run: Option<&str>) -> Vec<String> {
-        let mut out = daemon_plugin_flags(run);
-        out.extend(daemon_admin_flags(run));
-        out
     }
 
     /// The honoured keys a `--config` run decides whatever the file says, as
@@ -5484,47 +5475,113 @@ mod stock_config_tests {
         }
     }
 
-    /// zenohd turns plugin lookup by name on over its file, so the storage host
-    /// of a `--config` run gains `--plugins-loading` with no key named, where
-    /// the build has the plugin plane; a named `false` is reported overridden
-    /// rather than applied, a named `true` is applied, and a run that hosts no
-    /// plugins gains nothing.
+    /// zenohd turns plugin lookup by name on over its file, so the node of the `--coop-engine`
+    /// storage host of a `--config` run gains `--cfg plugins_loading/enabled:true` with no key
+    /// named, where the build loads the plugins of a library; a named `false` is reported
+    /// overridden rather than applied, a named `true` is applied, a pair the operator typed for
+    /// the key is kept, and the tokio storage host, which loads none, gains nothing.
     #[test]
-    fn the_daemon_form_turns_plugin_loading_on_for_the_storage_host() {
+    fn the_daemon_form_turns_plugin_loading_on_for_the_coop_storage_host() {
         const KEY: &str = "plugins_loading/enabled";
-        let storage_host = ["--config", "z.json5", "--storage-host", "tcp/127.0.0.1:0"];
-        let has_plane = cfg!(all(unix, feature = "plugin-dynamic-loading"));
-        let carried = |ex: &StockConfigExpansion| ex.added.iter().any(|a| a == "--plugins-loading");
+        let coop_host = [
+            "--config",
+            "z.json5",
+            "--coop-engine",
+            "--storage-host",
+            "tcp/127.0.0.1:0",
+        ];
+        let loads = cfg!(all(
+            feature = "plugin-dynamic-loading",
+            feature = "engine-coop"
+        ));
+        let pairs = |ex: &StockConfigExpansion| parse_pairs(&ex.added, "--cfg");
+        let on = vec![String::from("plugins_loading/enabled:true")];
 
-        let silent = expand(&storage_host, r#"{ mode: "peer" }"#).expect("a valid file");
-        assert_eq!(carried(&silent), has_plane, "{:?}", silent.added);
+        let silent = expand(&coop_host, r#"{ mode: "peer" }"#).expect("a valid file");
+        assert_eq!(pairs(&silent), if loads { on.clone() } else { Vec::new() });
         assert_eq!(silent.effect(KEY), None, "the key is not named");
 
-        let peer = expand(
-            &["--config", "z.json5", "--peer", "tcp/127.0.0.1:0"],
-            r#"{ mode: "peer" }"#,
-        )
-        .expect("a valid file");
-        assert!(!carried(&peer), "a peer hosts no plugins: {:?}", peer.added);
-
-        if !wz::runtime_tokio::zenoh_config::config_key_in_build(KEY) {
-            return;
-        }
-        let off = expand(
-            &storage_host,
-            r#"{ mode: "peer", plugins_loading: { enabled: false } }"#,
-        )
-        .expect("a valid file");
-        assert!(carried(&off), "{:?}", off.added);
-        assert_eq!(off.effect(KEY), Some(KeyEffect::OverriddenByTheDaemonForm));
-        assert!(!off.applied().contains(&KEY), "{:?}", off.applied());
-        let on = expand(
-            &storage_host,
+        let tokio_host = expand(
+            &["--config", "z.json5", "--storage-host", "tcp/127.0.0.1:0"],
             r#"{ mode: "peer", plugins_loading: { enabled: true } }"#,
         )
         .expect("a valid file");
-        assert!(carried(&on), "{:?}", on.added);
-        assert_eq!(on.effect(KEY), Some(KeyEffect::Expanded));
+        assert_eq!(pairs(&tokio_host), Vec::<String>::new());
+        if !loads {
+            return;
+        }
+        assert!(
+            matches!(
+                tokio_host.effect(KEY),
+                Some(KeyEffect::WithheldFromThisRun(_))
+            ),
+            "{:?}",
+            tokio_host.effects
+        );
+
+        let off = expand(
+            &coop_host,
+            r#"{ mode: "peer", plugins_loading: { enabled: false } }"#,
+        )
+        .expect("a valid file");
+        assert_eq!(pairs(&off), on);
+        assert_eq!(off.effect(KEY), Some(KeyEffect::OverriddenByTheDaemonForm));
+        assert!(!off.applied().contains(&KEY), "{:?}", off.applied());
+        let named_on = expand(
+            &coop_host,
+            r#"{ mode: "peer", plugins_loading: { enabled: true } }"#,
+        )
+        .expect("a valid file");
+        assert_eq!(pairs(&named_on), on);
+        assert_eq!(named_on.effect(KEY), Some(KeyEffect::Expanded));
+
+        let mut typed = coop_host.to_vec();
+        typed.extend(["--cfg", "/plugins_loading/enabled: true"]);
+        let kept = expand(&typed, r#"{ mode: "peer" }"#).expect("a valid file");
+        assert_eq!(pairs(&kept), Vec::<String>::new(), "{:?}", kept.added);
+    }
+
+    /// The search dirs of a file reach the node of the `--coop-engine` storage host as zenohd's
+    /// `--cfg`, and a pair the operator typed for the key with another list overrides them.
+    #[test]
+    fn the_search_dirs_reach_the_coop_storage_host_as_a_cfg_pair() {
+        const KEY: &str = "plugins_loading/search_dirs";
+        if !cfg!(all(
+            feature = "plugin-dynamic-loading",
+            feature = "engine-coop"
+        )) {
+            return;
+        }
+        let file = r#"{ mode: "peer", plugins_loading: { search_dirs: ["/opt/wz/plugins"] } }"#;
+        let mut cli = vec![
+            "--config",
+            "z.json5",
+            "--coop-engine",
+            "--storage-host",
+            "tcp/127.0.0.1:0",
+        ];
+        let ex = expand(&cli, file).expect("a valid file");
+        assert_eq!(
+            ex.effect(KEY),
+            Some(KeyEffect::Expanded),
+            "{:?}",
+            ex.effects
+        );
+        let dirs: Vec<String> = parse_pairs(&ex.added, "--cfg")
+            .into_iter()
+            .filter(|pair| pair.starts_with("plugins_loading/search_dirs:"))
+            .collect();
+        assert_eq!(dirs.len(), 1, "{:?}", ex.added);
+        assert!(dirs[0].contains("/opt/wz/plugins"), "{dirs:?}");
+
+        cli.extend(["--cfg", r#"plugins_loading/search_dirs:["/srv"]"#]);
+        let typed = expand(&cli, file).expect("a valid file");
+        assert_eq!(
+            typed.effect(KEY),
+            Some(KeyEffect::OverriddenOnTheCommandLine),
+            "{:?}",
+            typed.effects
+        );
     }
 
     /// The flag is added once, never beside a typed one; the one-shot acceptor,
@@ -5846,7 +5903,7 @@ mod stock_config_tests {
     /// A topology named on the command line wins — the file supplies defaults,
     /// it does not overrule the operator standing in front of the machine. What
     /// the file adds beside a typed role is only what the daemon form adds for
-    /// that role (`daemon_flags`), never a role of its own.
+    /// that role (`daemon_admin_flags`), never a role of its own.
     #[test]
     fn a_role_on_the_command_line_is_not_second_guessed_by_the_file() {
         for role in [
@@ -5871,7 +5928,11 @@ mod stock_config_tests {
                 r#"{ mode: "router", listen: { endpoints: ["tcp/0.0.0.0:7447"] } }"#,
             )
             .unwrap();
-            assert_eq!(out.added, daemon_flags(role.first().copied()), "{role:?}");
+            assert_eq!(
+                out.added,
+                daemon_admin_flags(role.first().copied()),
+                "{role:?}"
+            );
         }
     }
 
@@ -6527,11 +6588,16 @@ mod stock_config_tests {
             // storage manager. A file cannot select it (`mode` never maps to
             // it), so the row types it, and the role-parity sweep below skips
             // this row by MEASURING that the file supplies a different role.
-            // `plugins_loading/enabled` and `search_dirs` share the precondition: the storage
-            // host is the one run-mode with a plugin plane.
-            "plugins" | "plugins_loading/enabled" | "plugins_loading/search_dirs" => {
-                &["--config", "z.json5", "--storage-host", "tcp/127.0.0.1:0"]
-            }
+            "plugins" => &["--config", "z.json5", "--storage-host", "tcp/127.0.0.1:0"],
+            // `plugins_loading/enabled` and `search_dirs` are the node's that loads the plugins
+            // of a library, the `--coop-engine` storage host's.
+            "plugins_loading/enabled" | "plugins_loading/search_dirs" => &[
+                "--config",
+                "z.json5",
+                "--coop-engine",
+                "--storage-host",
+                "tcp/127.0.0.1:0",
+            ],
             _ => &["--config", "z.json5"],
         }
     }
@@ -7446,7 +7512,7 @@ mod stock_config_tests {
         // which belong to the role as the role flags do.
         let role_flags: Vec<String> = roles
             .iter()
-            .flat_map(|role| daemon_flags(Some(*role)))
+            .flat_map(|role| daemon_admin_flags(Some(*role)))
             .collect();
         // `variant.added` minus `control.added`, which is the key's own effect,
         // less the run-mode flags themselves.
@@ -12502,44 +12568,6 @@ mod stats_filters_flag_tests {
         for bad in [r#""home/**""#, "[3]", r#"["home//x"]"#, "[ \"a\""] {
             let err = tuning(Some(bad)).expect_err(bad);
             assert!(err.starts_with("--stats-filters "), "{bad} -> {err}");
-        }
-    }
-}
-
-/// `--plugin-search-dirs <list>`: absent is upstream's default list, a list is
-/// read in both spellings, and what upstream's parser refuses is refused with
-/// the flag named.
-#[cfg(all(test, feature = "adminspace-config-hotreload"))]
-mod plugin_search_dirs_flag_tests {
-    use super::*;
-    use wz::runtime_tokio::plugin_search_dirs::{LibSearchDir, LibSearchDirs};
-
-    fn argv(value: Option<&str>) -> Vec<String> {
-        let mut out = vec!["--storage-host".to_string(), "tcp/127.0.0.1:0".to_string()];
-        if let Some(v) = value {
-            out.push("--plugin-search-dirs".to_string());
-            out.push(v.to_string());
-        }
-        out
-    }
-
-    #[test]
-    fn absent_names_no_list_and_a_list_is_read_in_order() {
-        assert_eq!(plugin_search_dirs_flag(&argv(None)), Ok(None));
-        assert_eq!(
-            plugin_search_dirs_flag(&argv(Some(r#"["/a", { kind: "current_exe_parent" }]"#))),
-            Ok(Some(LibSearchDirs::new(vec![
-                LibSearchDir::Path(String::from("/a")),
-                LibSearchDir::CurrentExeParent,
-            ])))
-        );
-    }
-
-    #[test]
-    fn a_list_upstream_refuses_is_refused_by_the_flag() {
-        for bad in ["[ \"/a\"", r#""/a""#, r#"[{ kind: "nowhere" }]"#] {
-            let err = plugin_search_dirs_flag(&argv(Some(bad))).expect_err(bad);
-            assert!(err.starts_with("--plugin-search-dirs "), "{bad} -> {err}");
         }
     }
 }

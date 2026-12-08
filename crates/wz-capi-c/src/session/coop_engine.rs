@@ -224,6 +224,7 @@ pub(crate) const SESSION_REACH: wz_open_plan::open_plan::SessionReach =
             wz_open_plan::session_defaults::PromotedMessages::NONE
         },
         plugin_host: false,
+        plugin_loader: false,
     };
 
 /// The link schemes a session of this build opens a link of: those the host's links carry, as
