@@ -888,6 +888,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-runtime-posix/src/group.rs` | S9 | |
 | `crates/wz-runtime-posix/src/host.rs` | S9 | |
 | `crates/wz-runtime-posix/src/interfaces.rs` | S9 | |
+| `crates/wz-runtime-posix/src/interfaces/netlink.rs` | S9 | |
 | `crates/wz-runtime-posix/src/lib.rs` | S9 | |
 | `crates/wz-runtime-posix/src/links.rs` | S9 | |
 | `crates/wz-runtime-posix/src/multicast.rs` | S9 | |
