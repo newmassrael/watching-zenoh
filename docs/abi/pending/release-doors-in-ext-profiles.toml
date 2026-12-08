@@ -1,0 +1,12 @@
+summary = '''
+The library built from the profiles host-peer-ext, host-peer-ext-admin and host-peer-ext-admin-st
+carries three more doors of the pico ABI, and the one the third brings: config-e2e (end-to-end
+protection a config's document states, zext_sample_get_e2e_verdict and
+zext_session_get_stream_supervisor), log-sink (the library's log handed to a sink the program sets,
+zext_log_set_callback and zext_log_set_level), session-groups (one session in several groups,
+zext_config_group and zext_group_options_default) and multicast-beside-unicast. Their capability
+macros ZEXT_FEATURE_CONFIG_E2E, ZEXT_FEATURE_LOG_SINK, ZEXT_FEATURE_SESSION_GROUPS and
+ZEXT_FEATURE_MULTICAST_BESIDE_UNICAST are 1 where they were 0, and the doors under them are declared.
+No signature, type or layout of the library changes.
+'''
+change = "addition"
