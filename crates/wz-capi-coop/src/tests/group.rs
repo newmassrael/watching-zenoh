@@ -3438,8 +3438,8 @@ mod cut {
     /// Request refused while it waits finds the row's one place taken: its Final is dropped and
     /// counted as a reply the group's congestion drops. The CONTROL is the first refused Request,
     /// whose Final the row keeps and nothing counts dropped. Turned red by a second Final that is
-    /// not counted (`RecordActions::count_answer_drop` of a group), or one kept in the place of
-    /// the first.
+    /// not counted (`GroupTx::count_reply_drop` left out of `CoopEngine::keep_refused_final`),
+    /// or one kept in the place of the first.
     #[cfg(all(feature = "query", feature = "queryable", wz_finals_kept))]
     #[test]
     fn a_refused_final_the_groups_row_has_no_place_for_is_counted_a_reply_drop() {

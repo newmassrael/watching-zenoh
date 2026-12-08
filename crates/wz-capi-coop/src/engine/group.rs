@@ -2526,8 +2526,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     /// One reply dropped: a member's answer not kept to be written again
     /// (`GroupNotes::answer_member`), or a reply the group refused that nothing owes, a query's
-    /// answer among them (`StageReplies`).
-    fn count_reply_drop(&self) {
+    /// answer among them (`StageReplies`), or a refused Request's Final the row's send place had
+    /// no room for (`CoopEngine::keep_refused_final`).
+    pub(super) fn count_reply_drop(&self) {
         self.stage.counts().count_reply_drop();
     }
 
@@ -4083,13 +4084,6 @@ impl<
         Abi: EngineCallbacks,
     > RowReplies<K, C, G, Abi>
 {
-    /// Count one reply the group dropped, as a reply its congestion drops is: a refused Request's
-    /// Final its row had no place for (`RecordActions::count_answer_drop`).
-    #[cfg(wz_finals_kept)]
-    pub(super) fn count_reply_drop(&self) {
-        self.counts.count_reply_drop();
-    }
-
     /// The group as the session's rules judge the current join, `None` where the session does not
     /// govern its groups.
     #[cfg(feature = "access-acl-multicast")]
