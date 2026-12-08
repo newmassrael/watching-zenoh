@@ -38,11 +38,6 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use wz_platform::os;
 use wz_session_core::session_tables::RowsPublished;
 
-/// The most rows a list names: the build's bound of subscribers, to which the tables hold their
-/// subscribers' rows. A row told past it leaves the lists short of a row for good, and a reader
-/// then pins under the session's hold instead (`Reading::rows`).
-const ROWS: usize = wz_session_core::caps::MAX_SUBSCRIPTIONS;
-
 /// The spins a writer waits for a reader of the side it turned the readers from, for each row a
 /// reader's walk reads there and once more for a walk of none, before it sleeps on the gate: a
 /// walk reads a row's key and begins a call on its latch, a few loads and one atomic change, so a
@@ -78,7 +73,10 @@ struct Side<Row> {
 
 /// The rows told and not withdrawn, by place, in the order of their places.
 struct RowList<Row> {
-    rows: [(usize, *const Row); ROWS],
+    /// The rows named, at most the build's bound of subscribers, to which the tables hold their
+    /// subscribers' rows. A row told past it leaves the lists short of a row for good, and a
+    /// reader then pins under the session's hold instead (`Reading::rows`).
+    rows: [(usize, *const Row); wz_session_core::caps::MAX_SUBSCRIPTIONS],
     len: usize,
     /// A row was told that the list had no room for: it names fewer than the tables hold.
     short: bool,
@@ -214,7 +212,7 @@ impl<Row> RowList<Row> {
                     *entry = (place, row);
                 }
             }
-            Err(_) if self.len == ROWS => self.short = true,
+            Err(_) if self.len == self.rows.len() => self.short = true,
             Err(at) => {
                 self.rows.copy_within(at..self.len, at.saturating_add(1));
                 if let Some(entry) = self.rows.get_mut(at) {
@@ -374,7 +372,7 @@ mod tests {
         assert!(!lists.read().gate_open());
 
         let row = 0u32;
-        for place in 0..=ROWS {
+        for place in 0..=wz_session_core::caps::MAX_SUBSCRIPTIONS {
             to.written(place, NonNull::from(&row));
         }
         assert_eq!(found(&lists), None, "a list short of a row named every row");

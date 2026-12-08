@@ -109,10 +109,10 @@ mod tests {
     #[test]
     fn a_target_that_names_clients_is_refused() {
         let resolved = |target: WhatAmIMatcher| {
-            // Field by field, as a caller outside this crate builds the document.
-            #[allow(clippy::field_reassign_with_default)]
-            let mut config = ZenohNodeConfig::default();
-            config.scout_gossip_target = Some(target);
+            let config = ZenohNodeConfig {
+                scout_gossip_target: Some(target),
+                ..ZenohNodeConfig::default()
+            };
             GossipPolicy::resolve(&config, WhatAmI::Peer)
         };
         assert_eq!(

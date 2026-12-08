@@ -20,7 +20,8 @@
 
 //! The batch compression a document turns on for a session's links on the cooperative engine
 //! (`transport/unicast/compression/enabled`), as upstream's default build runs it
-//! (`io/zenoh-transport/src/unicast/establishment/ext/compression.rs`): a link both ends of which
+//! (`io/zenoh-transport/src/unicast/establishment/ext/compression.rs` @
+//! `pub(crate) struct CompressionFsm<'a> {`): a link both ends of which
 //! offer it carries each batch compressed, and one whose other end does not offer it runs bare.
 
 use zenoh_core::Wait;

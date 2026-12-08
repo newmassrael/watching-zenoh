@@ -52,7 +52,7 @@ pub mod common {
     use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
     use std::thread;
     use std::time::{Duration, Instant};
@@ -314,12 +314,12 @@ pub mod common {
         ///
         /// The number is claimed against every other picker and checked against the
         /// kernel's socket table
-        /// (`wz_runtime_tokio_test_support::unbound_unautoselected`), and it is NOT
+        /// (`wz_host_test_support::unbound_unautoselected`), and it is NOT
         /// one the kernel autoselects from: a wz session opened as a peer by another
         /// test of the same binary binds a `bind(:0)` listener of its own in the
         /// meantime, and a number from the autoselect pool is in its reach.
         fn unbound_port() -> u16 {
-            wz_runtime_tokio_test_support::unbound_unautoselected()
+            wz_host_test_support::unbound_unautoselected()
         }
     }
 
@@ -4264,6 +4264,13 @@ pub mod common {
         dialer_frame_sns: Arc<Mutex<Vec<u64>>>,
         recording: Recording,
         stalls: Arc<AtomicUsize>,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl Drop for CountingRelay {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+        }
     }
 
     impl CountingRelay {
@@ -4377,6 +4384,19 @@ pub mod common {
         /// put on the link, which no relay behaviour changes.
         pub fn recording(&self) -> Vec<(Side, Vec<u8>)> {
             self.recording.lock().expect("relay recording").clone()
+        }
+
+        /// The length of each batch `side` wrote, without its two-byte prefix, in the order
+        /// the relay read them: what a leg reads to hold that a sender kept every batch within
+        /// the size its link negotiated.
+        pub fn batch_lengths(&self, side: Side) -> Vec<usize> {
+            self.recording
+                .lock()
+                .expect("relay recording")
+                .iter()
+                .filter(|(wrote, _)| *wrote == side)
+                .map(|(_, segment)| segment.len() - 2)
+                .collect()
         }
 
         /// R2226 (open-debt item 575) — how many times
@@ -4591,12 +4611,10 @@ pub mod common {
     ///
     /// ## Preconditions the caller owns
     ///
-    /// Two of these the relay cannot check, so they are stated rather than
-    /// enforced — a caller that breaks one gets a HANG or a silently wrong
+    /// One of these the relay cannot check, so it is stated rather than
+    /// enforced — a caller that breaks it gets a HANG or a silently wrong
     /// count, not an error:
     ///
-    ///   * ONE dial. The relay accepts exactly once; a second connection sits
-    ///     unserved in the backlog. A redial leg needs an accept loop first.
     ///   * NOT a lowlatency link. That framing is a 4-byte prefix
     ///     (`stream_link.rs:154-160`), chosen at RUNTIME by an `AtomicBool`, so
     ///     no compile-time gate rules it out — and Layer Z already runs
@@ -4604,7 +4622,7 @@ pub mod common {
     ///     byte-exact (bytes are re-emitted in order), but the counts become
     ///     noise and a misparsed length stalls `read_exact`.
     ///
-    /// The third — `counted_mid` must be a bare 5-bit MID, not a whole header
+    /// The other — `counted_mid` must be a bare 5-bit MID, not a whole header
     /// byte — IS enforced below, because getting it wrong reads as zero
     /// forever, which reds a `>= N` arm loudly but passes a `== 0` calibration
     /// twin SILENTLY, disarming the one assertion whose entire job is to prove
@@ -4686,13 +4704,10 @@ pub mod common {
         let down_conduits = Arc::clone(&conduits);
         let up_frame_sns = Arc::clone(&dialer_frame_sns);
 
-        thread::spawn(move || {
-            // An accept that never comes means the test finished without
-            // dialing — the only silent return here, and a legitimate one.
-            let Ok((dialer_side, _peer)) = listener.accept() else {
-                return;
-            };
-            // Everything past this point is LOUD. A relay that dies quietly
+        // Every connection is served by the same taps, so what a leg reads sums each dial made
+        // to the relay: a client that dials again after an open it gave up on is relayed whole.
+        let serve = move |dialer_side: TcpStream| {
+            // Everything past the accept is LOUD. A relay that dies quietly
             // reads downstream as "no fragments crossed the wire", which points
             // the investigation at the fragmenter instead of at the harness —
             // the failure mode every sibling spawn helper in this module
@@ -4728,6 +4743,14 @@ pub mod common {
             // The fault rides the ACCEPTOR -> DIALER pump only: the dialer under
             // test is the receiver whose recovery path a leg wants to exercise,
             // so the loss has to happen on what reaches it.
+            let (down, down_dropped, down_stalls) = (
+                Arc::clone(&down),
+                Arc::clone(&down_dropped),
+                Arc::clone(&down_stalls),
+            );
+            let (needle, down_interleave) = (needle.clone(), down_interleave.clone());
+            let (down_conduits, down_recording) =
+                (Arc::clone(&down_conduits), Arc::clone(&down_recording));
             thread::spawn(move || {
                 pump_counting(
                     acceptor_side,
@@ -4755,6 +4778,27 @@ pub mod common {
                     ..PumpTaps::faultless(&AtomicUsize::new(0), &up_frame_sns)
                 },
             );
+        };
+        let serve = Arc::new(serve);
+        listener
+            .set_nonblocking(true)
+            .expect("the counting relay's listener polls");
+        let stop = Arc::new(AtomicBool::new(false));
+        let accepting = Arc::clone(&stop);
+        thread::spawn(move || {
+            // Polled, so the loop sees the relay dropped and ends: a relay dialled fewer times
+            // than a leg allowed for, or never, returns quietly.
+            while !accepting.load(Ordering::Relaxed) {
+                let Ok((dialer_side, _peer)) = listener.accept() else {
+                    thread::sleep(RELAY_ACCEPT_POLL);
+                    continue;
+                };
+                dialer_side
+                    .set_nonblocking(false)
+                    .expect("a relayed connection blocks");
+                let serve = Arc::clone(&serve);
+                thread::spawn(move || serve(dialer_side));
+            }
         });
 
         CountingRelay {
@@ -4768,8 +4812,12 @@ pub mod common {
             dialer_frame_sns,
             recording,
             stalls,
+            stop,
         }
     }
+
+    /// How long the relay's accept loop waits before it looks for a dial again.
+    const RELAY_ACCEPT_POLL: Duration = Duration::from_millis(10);
 
     /// Everything one direction of a relay does BESIDES forwarding and counting,
     /// and everywhere it reports.
@@ -4850,6 +4898,7 @@ pub mod common {
     /// What the relay merely SAW is not here: `conduits_seen()` is fed by the
     /// pump regardless of fault, so the calibration twin can report the same
     /// conduits as the proof.
+    #[derive(Clone)]
     struct InterleaveSinks {
         held: Arc<AtomicUsize>,
         overtaken: Arc<AtomicUsize>,
@@ -8877,12 +8926,12 @@ mod tests {
     /// R2778 (open-debt item 806) — this file had that shape right and five
     /// other tests in the tree had it wrong, one of them red on hosted CI for
     /// it. The socket is now the SHARED
-    /// `wz_runtime_tokio_test_support::refusing_port`, and the discriminating
+    /// `wz_host_test_support::refusing_port`, and the discriminating
     /// test that guarded this copy — reserved against a concurrent bind AND
     /// refusing a connect — moved there with it, where it guards every user.
     /// The caller MUST hold the guard for the whole test.
-    fn closed_port() -> (wz_runtime_tokio_test_support::RefusingPort, u16) {
-        let held = wz_runtime_tokio_test_support::refusing_port();
+    fn closed_port() -> (wz_host_test_support::RefusingPort, u16) {
+        let held = wz_host_test_support::refusing_port();
         let port = held.addr().port();
         (held, port)
     }
@@ -9074,7 +9123,7 @@ mod tests {
     /// holder.
     #[cfg(target_os = "linux")]
     fn released_port() -> u16 {
-        wz_runtime_tokio_test_support::unbound_unautoselected()
+        wz_host_test_support::unbound_unautoselected()
     }
 
     /// The success path: once the SPAWNED PROCESS is listening on the port, the
@@ -9779,6 +9828,47 @@ mod tests {
                 && unknown.contains("it printed no banner"),
             "an unknown link set must name the forced relink and why: {unknown}"
         );
+    }
+
+    /// The counting relay serves every dial made to it with the same taps: a client that dials
+    /// again is relayed, and what each connection carried is read off the one relay, batch by
+    /// batch.
+    #[test]
+    fn the_counting_relay_serves_each_dial_and_reads_each_batch() {
+        use super::common::{spawn_counting_relay, RelayFault};
+        use super::wire_tap::Side;
+        use std::io::{Read as _, Write as _};
+        use std::net::{TcpListener, TcpStream};
+
+        let upstream = TcpListener::bind("127.0.0.1:0").expect("a stand-in upstream binds");
+        let port = upstream
+            .local_addr()
+            .expect("the upstream's address")
+            .port();
+        let relay = spawn_counting_relay(port, 0x06, RelayFault::None);
+        // A FRAGMENT with its reliable and more flags (0x06 | 0x20 | 0x40) on the first dial, a
+        // FRAME (0x05) on the second; the upstream answers each with a one-byte FRAGMENT.
+        let sent: [&[u8]; 2] = [&[0x66, 1, 2, 3], &[0x05, 9]];
+        for batch in sent {
+            let mut client =
+                TcpStream::connect(("127.0.0.1", relay.port())).expect("the client dials");
+            let (mut served, _) = upstream.accept().expect("the relay dials the upstream");
+            let length = u16::try_from(batch.len()).unwrap().to_le_bytes();
+            client.write_all(&length).unwrap();
+            client.write_all(batch).unwrap();
+            let mut received = vec![0_u8; 2 + batch.len()];
+            served.read_exact(&mut received).unwrap();
+            assert_eq!(received[..2], length, "the prefix is forwarded");
+            assert_eq!(received[2..], *batch, "the batch is forwarded whole");
+            served.write_all(&[1, 0, 0x06]).unwrap();
+            let mut answer = [0_u8; 3];
+            client.read_exact(&mut answer).unwrap();
+            assert_eq!(answer, [1, 0, 0x06], "the answer is forwarded whole");
+        }
+        assert_eq!(relay.batch_lengths(Side::FromDialer), [4, 2]);
+        assert_eq!(relay.batch_lengths(Side::FromListener), [1, 1]);
+        assert_eq!(relay.dialer_to_acceptor_count(), 1);
+        assert_eq!(relay.acceptor_to_dialer_count(), 2);
     }
 }
 

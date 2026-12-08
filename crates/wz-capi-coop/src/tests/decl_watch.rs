@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use wz_capi_port::{DeclWatchSink, EntityRow, Refusal, Retraction, SessionApi};
+use wz_capi_port::{DeclWatchSink, EntityRow, Refusal, Retraction};
 #[cfg(any(
     feature = "remote-declaration-watch",
     feature = "declarations-synced-event"
@@ -39,7 +39,8 @@ fn a_declaration_watch_is_refused_by_name_and_holds_nothing() {
         DeclPlane::Tokens,
     ] {
         assert_eq!(
-            engine.declare_decl_watch(
+            wz_capi_port::SessionApi::declare_decl_watch(
+                &*engine,
                 plane,
                 DeclWatchKey::default(),
                 DeclWatchSink::Shared(Arc::clone(&sink))
@@ -218,12 +219,12 @@ mod watched {
                 "demo/w/push",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         into.lock().unwrap().push("sample".to_owned());
                     }),
-                },
+                ),
             )
             .expect("the session declares the subscriber");
         let early = Log::new();
@@ -744,15 +745,12 @@ mod watched {
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: {
-                        let order = Arc::clone(&order);
-                        SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                            order.lock().unwrap().push("sample");
-                        })
-                    },
-                },
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                    let order = Arc::clone(&order);
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                        order.lock().unwrap().push("sample");
+                    })
+                }),
             )
             .expect("declared");
         router.send(Command::DeclareSubscriber(3, "demo/w/order"));

@@ -898,7 +898,8 @@ pub fn validate_labelled_topology(
         }
     }
 
-    // Upstream `start_client` (`zenoh/src/net/runtime/orchestrator.rs`) reads
+    // Upstream `start_client` (`zenoh/src/net/runtime/orchestrator.rs` @
+    // `async fn start_client(&self) -> ZResult<()> {`) reads
     // `connect` and the scouting block and binds no listener, so a set with no
     // router and no peer has nobody to attach to. An EMPTY set is not this
     // defect: it describes no deployment, and answering it would be answering
@@ -1949,7 +1950,7 @@ impl ZenohNodeConfig {
     /// If the result is written to a file for `zenohd -c`, that file MUST have
     /// a `.json5`, `.json` or `.yaml` extension: zenoh dispatches its parser on
     /// the extension and panics outright on a file without one
-    /// (`commons/zenoh-config/src/lib.rs:1286`). This is stated here because
+    /// (`commons/zenoh-config/src/lib.rs` @ `pub fn insert_json5(`). This is stated here because
     /// the failure happens before any byte of the config is read, so nothing
     /// about the emitted content can hint at it.
     ///
@@ -5448,10 +5449,12 @@ fn never_states_nothing(_: &Json5Value) -> bool {
 /// its OWN mode.
 ///
 /// R2075 (open-debt item 499) — this is not a wz convention, it is upstream's
-/// type (`commons/zenoh-config/src/mode_dependent.rs:78`, `Unique(T)` or
+/// type (`commons/zenoh-config/src/mode_dependent.rs` @
+/// `pub enum ModeDependentValue<T> {`, `Unique(T)` or
 /// `Dependent(ModeValues<T>)`, where `ModeValues` is three `Option<T>`), read at
 /// the pinned checkout. Every key below is declared with it in
-/// `commons/zenoh-config/src/lib.rs`, and a real zenohd starts on the table
+/// `commons/zenoh-config/src/lib.rs` @
+/// `pub endpoints: ModeDependentValue<Vec<EndPoints>>,`, and a real zenohd starts on the table
 /// spelling: handed `listen: { endpoints: { router: [..], peer: [..] } }` with
 /// `mode: "router"` it binds the ROUTER entry and says so
 /// (`Listener added: …`, its own line at the bind), measured rather than
@@ -6089,9 +6092,10 @@ fn want_endpoints(
 ///
 /// Upstream accepts only a sequence here — `WhatAmIMatcher`'s `Deserialize` calls
 /// `deserialize_seq` and its visitor implements `visit_seq` alone
-/// (`commons/zenoh-protocol/src/core/whatami.rs`), so `"router|peer"` is not a
-/// spelling a real zenohd reads and must not be one wz reads either. An EMPTY
-/// list is valid and means the empty matcher — a stock router's own default.
+/// (`commons/zenoh-protocol/src/core/whatami.rs` @
+/// `fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>`), so `"router|peer"` is not
+/// a spelling a real zenohd reads and must not be one wz reads either. An EMPTY list is valid and
+/// means the empty matcher — a stock router's own default.
 ///
 /// A name outside the three roles is an ERROR rather than a skipped entry: it is
 /// the same class as `mode: "rooter"`, and silently dropping it would leave the

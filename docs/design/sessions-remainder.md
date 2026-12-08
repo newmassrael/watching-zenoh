@@ -184,7 +184,7 @@ for the three are above what their bodies hold:
 | | bodies read | client | peer | api x64 | what is left to take |
 |---|---|---:|---:|---:|---|
 | P4 | `resolve_parts` (one copy in every image), `settle_parts`, `resolve_parts_lent`, `_apart`, `admit_key`, `declare_keyexpr_on`/`_where`, `keyexpr_row_by_id`, `keyexpr_row_at`, `acquire_keyexpr` | 2,927 | 3,318 | 4,692 | -300 to -800 api, -200 to -500 client: the resolver's three bodies one, the own table's id search once. `read_declare` (4,042 B in the api) is the Declare's decode, not a holder's walk, and is not P4's |
-| P6 | `engine::replay` (`told_of` 3,295, `delta` 2,381, `send_to` 1,838, ...) and the group face's | 1,173 | 2,658 | 13,199 | the one tell (`core-parity-2.md` CP-B1), which waits on U1 K4 and L3 E1 (`e2d-face-site-steps.md` 8.8): not takeable before them |
+| P6 | `engine::replay` (`told_of` 3,295, `delta` 2,381, `send_to` 1,838, ...) and the group face's | 1,173 | 2,658 | 13,199 | the one tell (`core-parity-2.md` CP-B1), which waits on U1 K4 and L3 E1 (`e2d-face-site-steps.md` 8.8); read against the code in 4c |
 | P7 | `session_turn` 8,909, `pump` 5,800, `dial_besides` 1,377 | 666 | 4,344 | 16,086 | E2a and E2b built; E2d read to the line at -300 to -1,500 api (its 6), T2-2 built at -446; T2-4 0 to -300, T2-5 0 in the api. The rest is the accept, the link life and the tickers' work (`e2-one-read-turn.md` 5) |
 
 So the client's sum of section 4 falls by 4,600 to 6,300 B, and P6 is the one large share of
@@ -223,8 +223,146 @@ estimates over the bodies named in section 2.
    the one lock; the endpoint kept in one form (H7's residue). It is last because its api share
    rests on A5 and S3c, which are U's own S3 steps, and its client share is the smallest per file.
 
+   Read against main `495fc4b2d2` (2026-12-08), two of the three stand already and close here.
+   One plan: every ABI reads a document by one reading, `OpenPlan::resolve`
+   (`wz-capi-c/src/session.rs` @ `let plan = OpenPlan::resolve::<E>(role, stated, document.as_deref(), STANDS_IN_FOR)?;`,
+   `wz-zenoh/src/api/session/coop_engine.rs` @ `OpenPlan::resolve_under::<ZenohCoop>(role, stated,`),
+   and two factories make an engine's config of it, the cooperative engine's
+   (`wz-capi-coop/src/open_plan.rs` @ `pub fn of(plan: OpenPlan, choices: CoopChoices) -> Result<Self, PlanNotOpened> {`)
+   and the tokio engine's (`wz-capi-core/src/open_plan.rs` @ `impl IntoArguments for OpenPlan {`),
+   which goes with that engine (`tokio-engine-exit.md` T7); no walk is written twice, and the
+   config written field by field (H7's residue) is a diet, not a body to delete. The close: one
+   take ends every face's link, with a Close where the dialect tells peers so
+   (`wz-capi-coop/src/engine.rs` @ `fn end_links(&mut self) {`, its
+   `.end_faces(&mut self.session.faces, tells_peers, drain, |face| {`), S3c's; what the close
+   keeps beside it is its work with no lock held. What is left of P5 is the open's own bodies,
+   read in 4e.
+
 P8's later steps (the walks of `face_table` and `row_pool` as one body) and P4, P6, P7 stay
 this lane's, in the order of section 5.
+
+### 4c. K4, L3 E1 and CP-B1 read against the code (2026-12-08)
+
+The prerequisites of P6, read on main at `cc88cb55ae`, with the bodies of the api x64 library of
+section 4b (`88c2ab6ef5`, its PDB).
+
+| step | state on main | what is left, with its bodies | files it edits | est. B, api / client |
+|---|---|---|---|---|
+| U1 K4 | done: K4a to K4e (`7df5cd5d51`, `a9b798cf36`, `56f25258b2`, `f62ab4d566`, `b8940155a2`), `link_driver` gone (`u1-one-session-core.md` 5.14) | nothing | | 0 |
+| L3 E1 | E1a (one declaration of every kind of the one table, `l3-parity.md` 11) and E1k (`57119d9ba5`, the key step and the entity under one take) landed | the write filter a kind of the one relation (its `WriteFilters` table, `put_filter`, the replay's `DeclaredTable::Interests` lap), the key's holds counted once, `local_declares` by kind. Bodies: `CoopEngine::declare_row` 7,687, `CoopEngine::declare_entity` 3,292, `SessionTables::undeclare_row` 2,173, `admit_listener` 1,252, `undeclare_row_as` 1,372, `undeclare_slot` 255 (16,031; client 7,984 B of lines) | `session_tables.rs` (`EntityAsk`, `declare_entity_on`, `WriteFilterRow` and its table), `wz-capi-coop/src/engine.rs` (`declare_row`, `undeclare_row_as`, the put's reads of the filter row), `engine/replay.rs` (the filter's lap) | -3,000 to -6,000 / -1,000 to -2,500 |
+| CP-B1 as written | its premise is gone: the tell is no longer one copy per send sink. U3's one link body leaves one instance of each body in the api (`Delta`'s `send_to` 1,838, `fan_out` 366, `Legs::tell` 715, `Legs::own` 471) | a `&mut dyn SendTo` deletes none of them | | about 0 |
+| P6's bytes now | | the plan path copies each change twice: `told_of` 3,295 (a `Delta` read under the lock into the plan's `Told`) and `Told::delta` 2,381 (the `Told` read back into a `Delta` for the send, `engine/direct.rs` and `replay.rs`); then `declared_value` 994, `kept_ask` 444, `Scan::at` 351, the sends; `LinkTexts::copied` 1,579 is the faces' texts, not the tell's | `engine/replay.rs`, `engine/plan.rs`, `engine/direct.rs` (the plan's send) | the one form of a change: -2,000 to -3,500 / 0 (the client builds no plan) |
+
+Overlap with the U lane. L3 E1's rest edits the bodies P1 and P2 edit. P1 rewrites `EntityAsk`,
+`declare_entity_on` and `CoopEngine::declare_row`'s per-kind match. P2 adds the put's word to the
+write filter's row, the publisher row that E1 folds into the one relation. Written beside them, the
+same bodies would be written twice. The tell's one form edits none of P1's or P2's files but
+`engine/direct.rs`'s plan send, which neither names. T2-4 (`e2d-face-site-steps.md` 8.8) edits
+`wz-runtime-coop/src/faces.rs` alone and waits on none of these.
+
+Order, as the coordinator ruled on 2026-12-08: one lane holds the overlapping bodies, so P2, P1
+and L3 E1's rest go in that order in it (the write filter a kind of the relation, the key's holds
+counted once, `local_declares` by kind); then the change kept in one form, the plan's, sent by
+one body that reads the plan (`Told::delta` deleted, `Delta`'s send kept where no plan is built),
+in place of the CP-B1 row as written; T2-4 last. By bytes, the largest first.
+
+
+### 4d. P2 read to the line, and its build (2026-12-08)
+
+Read on the client's line reading at `d271cf3f1d` and on the api x64 PDB of section 4b. Where
+each part of a put's answer is decided today:
+
+| fact | where it is read | holder |
+|---|---|---|
+| the filter holds the put back | under the first leg's take (`decide_put`, `holds_back_in`), and with nothing taken for a put dropped behind a holder (`dropped_held_back`) | `FilterVerdicts`, published by every hold as it lets go (`Core::publish_verdicts`) |
+| a plain put is not plain here (addressed to a node, a bare put of a row with no way, a session-local subscriber that wants it) | under the first leg's take, per put | none: read off the row and the subscribers each time |
+| a bare put is sent from its plan | under the take, by the send epoch (`Core::send_epoch`: the links' generation, the peers' writes and the local subscribers' epoch, summed per put) against the row's epoch | the row (`WriteFilterRow::planned`) |
+
+Bodies: client `put_legs::{closure#0}` 3,260 (the leg with `decide_put` inlined), `put_on_links`
+1,251, `publish_verdicts` 1,072, `decide_alone` 1,021 (the take of its own, `decide_put` inlined
+again), `keep_plan` 255; api `put_on_faces` 7,912, `decide_put` 1,536, `publish_verdicts` 917,
+`put_on_links` 348, `decide_alone` 333.
+
+The build, one fact one holder:
+
+1. **The word is the put's way.** The published word of a filter's row (`FilterVerdicts`) keeps,
+   beside `HOLDS_BACK`, what makes a plain put not plain: `NODE` (the row is addressed to one
+   node), `NO_WAY` (the row keeps no plain way), `WANTED_HERE` (a subscriber of the session
+   matches the row's key under the `local_subscriber` policy, `Core::wanted_here`) and the way's
+   own destination (`WAY_LOCAL`) for a bare put; `FilterVerdicts::way` reads them for what the
+   put brings. The one walk that publishes the verdicts writes them whenever what they are read
+   off moved (`VerdictInputs`, which now holds the router's speaking for the session: the router's
+   case is written into the word). Keeping a filter's node moves them, as keeping its way did.
+2. **The put is answered before its legs.** `put_on_links` reads the word once, with nothing
+   taken (`CoopEngine::way_of`): held back or not plain is answered there, and no leg asks again.
+   A row the word names no more, and a closed session, are left to the take, which answers as
+   before. `decide_put` keeps the key, the plan and the facts the legs send; its `published` and
+   `first` parameters and its three first-leg checks go, with `dropped_held_back` and the dropped
+   legs' check. `Asked` stays as what the legs answer (the key a put went on, or its drop), and its
+   first leg alone plans the way.
+3. **A plan stands until what it stands on moves.** The walk forgets every row's plan when a hold
+   moved the links' generation, the peers' writes or the session's subscribers' epoch
+   (`PlanInputs`, compared once a hold as it lets go), so a plan is a flag of the row and the put
+   compares no epoch: `Core::send_epoch` and the row's epoch go. It holds because a put decides at
+   the start of its take, where the session is as the last hold left it, and keeps its plan under
+   that take (`CoopEngine::keep_plan`).
+
+Estimate: client -800 to -1,500 (the second inlined decision and the per-put epoch and checks,
+less the walk's new bits), api -500 to -1,200; read on the lane's landing. Tests: the word read
+back for each thing a put brings (`session_tables/tests.rs`, a row addressed to a node among
+them); a plan forgotten and planned again (the row's test); `tests/plain_put.rs`'s counts read
+again (a put held back takes the session no time, a bare put of a row with no way none, a plan
+stands across puts); a put a subscriber of the session wants answered `NotPlain` with nothing
+taken (`tests/local.rs`).
+
+
+### 4e. P5's open read to the line (2026-12-08)
+
+Read on main `495fc4b2d2` by `size_ledger_gate.py --explain --bodies --lines`, the client
+(`pico-client-coop-nostd`) and the api twin (`pico-api-coop-nostd`), each byte at the line
+its owner is read from. The lent policy is gone (`wz-capi-coop/build.rs` @ `fn table_policy() -> TablePolicy {`:
+region or on use), so every open of these cases is a region's.
+
+| body | client | api | where its bytes are |
+|---|---:|---:|---|
+| `lend_session` | 2,950 | 4,661 | the tables lent one by one through the arena's lender (`TransportRows::lent_from`, `PlaceRows::lent_from`, the places' `claimed_place`, `TableLender`'s spans and `finish`), then each written at the engine's place |
+| `assemble` | 2,398 | 4,864 | on the api, choosing the region: `OpenRegions::region_of` unrolled over the build's shapes (`arena.rs` @ `for held in self.regions.as_ref() {`: 351 + 271 + 172 + 60 + 51 + 42 B) and `PlanShape::of` (209 B); the rest the config, the links and the parts made at the open |
+| the open's other bodies | 920 | 2,660 | `engine_of` (364, 1,475), `assemble`'s closures (556, 671), on the api `OpenHold`'s drop (302) and a table of the links' cells (212) |
+| `open_links`, `place_link_session` | 2,918 | 10,980 | the dial and the link's session, A5's and S1's, not P5's |
+
+Three walks run at every open over what the build fixed when it was compiled:
+
+1. **The region chosen by comparison.** An api build lays out a region for each shape it opens
+   (the client, the listener, the udp listener of each kind, the group, each under every layout
+   `held-publish-drop` allows: `wz-capi-pico/src/session.rs` @ `const fn preset_layouts(`), five on the
+   twin, and the open compares its config's shape with each in turn. About 1,100 B of the api's
+   `assemble`; nothing on the client, whose one shape is one comparison.
+2. **The tables lent one by one.** The region's plan was laid out by `ArenaRegion::of` when the
+   build was compiled, every table's rows counted, yet the open lends each table again through the
+   lender's bump in the plan's order, each lend with a refusal of its own and the lender's
+   `finish` asked twice. The plan already holds what the lend recomputes; a lend that disagreed
+   with it would be the open's fault, not the config's.
+3. **Two forms in one body.** `lend_session` (425 lines) and `assemble` (826) carry the region's
+   and the on-use form side by side, 64 `cfg`s of `wz_on_use` between them; neither form reads
+   as one body.
+
+The structure that takes them, in steps that each land at a net decrease or at none:
+
+- **P5-3a, one body per form.** `lend_session` becomes the region's lend and the on-use form's
+  count, each a body of its own, `OpenHold` and `assemble` likewise, what both do in shared
+  helpers. 0 B (each build compiles one form); it is what the next steps change in one place.
+- **P5-3b, each table at the place the plan laid out for it.** The region's plan keeps every
+  table's offset beside its rows, laid out by the same `const fn`; the open makes each table over
+  its place in the block, and the lender, its per-table refusals and `finish` leave the region's
+  open: the one refusal left is the block's reservation. Estimate: client -600 to -1,000, api
+  -900 to -1,500 (the lender, `claimed_place`'s refusals and the refusal plumbing of
+  `lend_session`).
+- **P5-3c, the region named by the build, not found.** The build knows which shape each kind of
+  open is (its regions are laid out from the same `const fn` as the shape of a config,
+  `PlanShape::of`), so the open asks the one region of its shape by its place in the build's set
+  and compares that one alone. Estimate: api -700 to -1,000; client 0.
+
+Not P5's: `open_links` and `place_link_session` (A5, S1), and the tokio factory (T7).
 
 ## 5. Order, and the first step
 

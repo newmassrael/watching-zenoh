@@ -35,7 +35,6 @@
 |---|---|
 | `release/bin/wz_capi_pico-1.dll` | 최적화된 라이브러리 |
 | `release/lib/wz_capi_pico.lib` | 프로그램이 링크하는 가져오기 라이브러리 |
-| `debug/bin/`, `debug/lib/` | 디버그 빌드의 같은 두 파일 |
 | `include/zenoh-pico.h`, `include/zenoh-pico/` | zenoh-pico 자체 헤더와 이 라이브러리 빌드의 `config.h` |
 | `include/zext.h` | 확장 API 선언 |
 | `include/zext/` | `zext.h` 가 포함하는 헤더, 확장 API 의 영역마다 하나 |
@@ -49,8 +48,10 @@
 | `THIRD-PARTY-NOTICES.md`, `licenses/` | 라이브러리가 링크하는 패키지와 그 라이선스 전문 |
 | `manifest.json` | 패키지의 다른 모든 파일의 크기와 SHA-256 |
 
-디버그와 릴리스 라이브러리는 파일 이름이 같으므로, 프로그램은 링크와 실행 모두에 `release\` 또는
-`debug\` 한 쌍의 디렉터리를 씁니다.
+패키지에는 라이브러리의 릴리스 빌드만 들어 있습니다. Visual Studio 의 Debug 구성으로 빌드한 프로그램도
+Release 프로그램과 똑같이 이 라이브러리를 링크하고 실행합니다. 라이브러리는 Visual Studio 의 C 런타임을
+링크하지 않으므로, 프로그램 자신의 런타임이 디버그든 아니든 라이브러리의 런타임과 겹치지 않습니다.
+디버거는 라이브러리의 심볼(`.pdb`)을 읽으며, 심볼은 패키지와 따로 그것을 만든 빌드와 함께 보관됩니다.
 
 ## Rust 표준 라이브러리 없이
 

@@ -14,12 +14,13 @@
 //! and the watchdog are the engine's own periodic jobs (no runtime of a thread is asked for), and a
 //! member heard of by its beacon alone is asked for its record by a get of the engine's.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use wz_capi_port::{
     EngineHolder, EntityRow, PortCallbacks, QueryRow, QueryableSink, ReplyCallback, SessionApi,
     SubscriberSink, Tick, Ticker, WireKey,
 };
+use wz_host_sync::{Mutex, MutexGuard};
 use wz_session_core::group_membership::{
     decode_member, decode_net_event, encode_member, encode_net_event, GroupNetEvent, Member,
     MemberLiveliness,
@@ -64,8 +65,8 @@ where
     H: EngineHolder,
     H::Target: SessionApi<Callbacks = PortCallbacks>,
 {
-    fn table(&self) -> std::sync::MutexGuard<'_, MemberTable> {
-        self.members.lock().unwrap_or_else(PoisonError::into_inner)
+    fn table(&self) -> MutexGuard<'_, MemberTable> {
+        self.members.lock()
     }
 
     /// One event heard on the group's event key.
@@ -203,10 +204,7 @@ where
                 &event_key,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink,
-                },
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
             )
             .map_err(|_| HostedGroupError::Refused("the event subscriber was refused"))?
             .id;
@@ -236,12 +234,7 @@ where
             &record_key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: true,
-                allowed_origin: Locality::Any,
-                sink: answer,
-            },
+            wz_capi_port::EntityOrder::queryable(Locality::Any, true, false, answer),
         ) else {
             engine.undeclare_entity(subscriber);
             return Err(HostedGroupError::Refused(

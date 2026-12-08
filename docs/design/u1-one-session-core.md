@@ -1565,9 +1565,8 @@ same order.
    one begun step as a face's receive. `take_held` is `read_one` while the step's bound is not
    reached, no datagram was kept and the sink takes another; `holds_input` the bound not reached and
    none kept; `serve` ends nothing; `time_now` the step's one reading; `established` true (a group's
-   session is open from its join); `walk_datagram` reads nothing (a group's reads take each datagram
-   from its socket with its source, and none is lent from outside). `StepReads::settle` ends the
-   step.
+   session is open from its join); it walks no datagram handed from outside (a group's reads take
+   each datagram from its socket with its source). `StepReads::settle` ends the step.
 3. The engine: `GroupPlace::step` begins the step, has the reader it is handed walk its reads
    (`StepReader::walk`) and settle it (`StepReader::end`). `CoopEngine::step_group` hands
    `DirectSink` itself: it walks the reads into itself (`FaceRead::walk`, `ReadInput::Resume`) and
@@ -1633,8 +1632,9 @@ records out of `LinkSupervisor`, which both forms hold; both wait for D6.5b. S1h
   three are the tokio host's `EventSink` impls (`HostSink`, `DriveSink`, `router_forward.rs`'s
   `FaceRead`); a test's `Door` is a fourth.
 - The tokio link pushes: a datagram arrives as `LinkEvent::Rx` from the read task's select, and the
-  receive holds nothing for a take. Its walk's input is therefore `ReadInput::Batch`, the input
-  `FaceRead::walk` already takes from an owner that read the datagram (`SessionPump::walk_datagram`).
+  receive holds nothing for a take. Its walk is therefore `FaceRead::walk_handed`, over a receive
+  that walks a datagram its owner read (`HandedRx`), which only such a host's receive is: a
+  cooperative receive reads only what its link holds, which the link keeps where a read stopped.
 - The tokio host judges records (its ingress: `EventSink::judges`, `EventSink::admit`, with
   `alloc`). `RecordHand` states no judgement and `HandSink` forwards none: the cooperative hand
   judges nothing. A hand that is the tokio host's must.
@@ -1689,7 +1689,7 @@ and a hand is the sink itself since `bebde90bb7`, so no `HandSink` or `RecordHan
 the tokio read beside the walk goes:
 
 - One body reads a tokio link's input, `session_glue.rs` @ `fn read_event`: a datagram walked
-  by `FaceRead::walk(ReadInput::Batch)` over `PushedRx`, `Ready` and `Lost` told to the
+  by `FaceRead::walk_handed` over `PushedRx`, `Ready` and `Lost` told to the
   session's machine and their outcomes handed to the hand as events. `SessionDrive::read` and
   `poll_and_dispatch_one` (the open's handshake step) are its two callers.
 - Removed: `poll_and_dispatch` and `poll_and_dispatch_at`, a second public receive that only

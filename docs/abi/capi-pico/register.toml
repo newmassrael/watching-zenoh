@@ -665,6 +665,95 @@ owner 2026-12-04: no core name in the product
 '''
 approved_by = "coordinator, delegated by owner 2026-12-05"
 
+[[correction]]
+revision = 26
+records = ["correct-rev-26-break-wording"]
+summary = '''
+A session of the pico ABI opens a group at zenoh-pico's CMake default of the group batch, 2048, or
+the build's value where that is less, and its config states another up to the build's value
+(`PICO_MULTICAST_BATCH_BYTES` under `ZEXT_CONFIG_LIMITS_KEY`). The build's value is now the group
+batch's capacity: the release libraries (host-peer-ext-admin, host-peer-ext-admin-st) keep make's
+8192 there, and their config.h states `Z_BATCH_MULTICAST_SIZE` as 2048, the batch a session's Join
+states with nothing stated. Every member of a group states one batch and zenoh-pico refuses a Join
+of another, so a release session joins the groups of zenoh-pico built with its CMake at its
+defaults, and one whose config states 8192 those of zenoh-pico built by make and of a zenohd.
+A break, approved by coordinator under owner delegation 2026-12-05 (preset parity, mcast group batch): the group batch is a term every member of a group states alike; a session opens at the batch of zenoh-pico built with CMake and a config raises it up to the build's capacity
+'''
+reason = '''
+coordinator 2026-12-08: the line of an approved break says "A break, approved by", a sentence of the product, where it set the register's word for the kind into "A change of"
+'''
+approved_by = "coordinator 2026-12-08"
+
+[[correction]]
+revision = 30
+records = ["correct-rev-30-break-wording"]
+summary = '''
+The pico C ABI library a host program links with its own extension doors (`host-peer-ext`), and the
+Windows release library over it in both of zenoh-pico's threading arms (`host-peer-ext-admin`,
+`host-peer-ext-admin-st`), carry each of its own behaviours a session's policy chooses at the
+open, so their `config.h` states its `ZEXT_FEATURE_*` macro 1 where it stated 0. Each behaviour
+stays off until a session's document or policies turn it on, its policy's default being what
+zenoh-pico's session does, so a program that states no policy sees no change; one that asks
+`zext_capability_present` for such a capability, or reads its macro, is now told it is there.
+`concurrent-reads` is in the multi-threaded arms alone, which it implies. No signature, type or
+layout changes.
+A break, approved by coordinator under owner delegation 2026-12-07 (owner rulings 2026-12-03, 2026-12-06): the release arms carry each behaviour capability, off until a session's policy turns it on, so their config.h states its ZEXT_FEATURE_ macro 1
+'''
+reason = '''
+coordinator 2026-12-08: the line of an approved break says "A break, approved by", a sentence of the product, where it set the register's word for the kind into "A change of"
+'''
+approved_by = "coordinator 2026-12-08"
+
+[[correction]]
+revision = 32
+records = ["correct-rev-32-break-wording"]
+summary = '''
+The option fields zenoh-pico's local delivery switches lay out took capabilities of their own,
+apart from the delivery they filter: `locality-options-sub` (`allowed_origin` of the subscriber
+options, `allowed_destination` of the publisher, put and delete options) and
+`locality-options-query` (`allowed_origin` of the queryable options, `allowed_destination` of
+the get and querier options), each numbered by a `ZEXT_CAP_*` constant and stated by
+`Z_FEATURE_LOCAL_SUBSCRIBER` and `Z_FEATURE_LOCAL_QUERYABLE`, which no longer state
+`local-subscriber` and `local-queryable`. Those two are the delivery alone, which the session's
+policy of the same name turns on: a build may carry it with upstream's default layout, an entity
+then taking every locality, and `config.h` states each by its `ZEXT_FEATURE_*` macro. So is
+`multicast-declarations`, a behaviour the session's policy turns on: `config.h` states
+`Z_FEATURE_MULTICAST_DECLARATIONS` 0, as a session that states nothing behaves, where a build
+that carried it stated 1. No option struct changes in any arm: a build that had the fields has
+the layout capabilities.
+A break, approved by coordinator under owner delegation 2026-12-07 (owner ruling 2026-12-03; the layout split approved 2026-12-07): config.h states Z_FEATURE_MULTICAST_DECLARATIONS 0 in a build that carries the capability, the session's policy turning it on, and states local-subscriber, local-queryable and multicast-declarations by ZEXT_FEATURE_* macros
+'''
+reason = '''
+coordinator 2026-12-08: the line of an approved break says "A break, approved by", a sentence of the product, where it set the register's word for the kind into "A change of"
+'''
+approved_by = "coordinator 2026-12-08"
+
+[[correction]]
+revision = 38
+records = ["correct-rev-38-break-wording"]
+summary = '''
+The host program arms of the pico C ABI library (`host-peer-all` and `host-peer-all-st`, on
+each of their eight targets) state the capacities of zenoh-pico's own make build, which runs
+zenoh-pico's programs on them, where they kept the MCU defaults: their config.h states
+Z_FRAG_MAX_SIZE 300000 where it stated 4096, and Z_BATCH_UNICAST_SIZE 65535 where it stated
+2048. A session of those arms rejoins a message of up to 300,000 bytes and advertises and reads
+batches of up to 65,535 bytes. No signature, type or layout changes; the other arms keep theirs.
+A break, approved by coordinator 2026-12-08: 6605fe6922 states the host program capacities on host-peer-all and host-peer-all-st, deliberate: Z_FRAG_MAX_SIZE 300000, Z_BATCH_UNICAST_SIZE 65535
+
+The program's transport table zext_transport_t ends with a member uint32_t reserved, zero, after
+datagram_facts: it holds the four bytes a 64-bit target left as padding at the table's end, so
+every byte of the table is a member (64 bytes on a 64-bit target, as before, and 36 on a 32-bit
+one, where it was 32). zext_transport_new refuses a table whose reserved is not 0 with
+ZEXT_ERR_UNSUPPORTED, as it refuses a set byte past this library's table. The struct
+zext_datagram_meta_t is declared outside the app-transport guard, as every other type of
+zext/transport.h is: a program sees the type on every arm, and the doors that take it stay
+behind the guard.
+'''
+reason = '''
+coordinator 2026-12-08: the line of an approved break says "A break, approved by", a sentence of the product, where it set the register's word for the kind into "A change of"
+'''
+approved_by = "coordinator 2026-12-08"
+
 [[capability]]
 id = 1
 name = "link-udp"

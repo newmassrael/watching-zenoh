@@ -17,8 +17,7 @@
 //! and the `sce-rust-lua` dependency. Tests build the engine-free engine
 //! directly via `wz_runtime_tokio::session_glue::new_session_engine`
 //! (`SessionFsmUnicastPolicy<SessionActionsBinding>`); this crate retains
-//! the fixtures + link drivers + `TestHal` that the integration tests
-//! consume.
+//! the fixtures and link drivers that the integration tests consume.
 //!
 //! The session fixtures are behind the default `sessions` feature, as they build on the tokio
 //! engine. The port pickers (`free_port`, `refusing_port`) and the TLS fixtures (`tls-fixtures`)

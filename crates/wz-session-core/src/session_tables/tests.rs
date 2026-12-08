@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::bounded::{BoundedVec, Static};
+use crate::built_tables::{of_build, rows, Built};
 use crate::key_arena::KeySpace;
 use crate::limits::SessionLimits;
 use crate::query_mode::ConsolidationMode;
@@ -93,6 +94,10 @@ impl<Row> Board<Row> {
     }
 
     /// The places of the rows told and not withdrawn.
+    #[cfg(all(
+        feature = "keyexpr-wildcard-single",
+        feature = "keyexpr-wildcard-double"
+    ))]
     fn places(&self) -> Vec<usize> {
         self.rows.iter().map(|(place, _)| *place).collect()
     }
@@ -201,7 +206,7 @@ impl RowCallbacks for Calls {
     type Published<Row> = Unpublished;
 }
 
-type Tables = SessionTables<Calls>;
+type Tables = SessionTables<Calls, Built>;
 
 /// What the tests read the tables by apart from what the session asks of them.
 impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
@@ -230,25 +235,6 @@ fn held_interests<F: RowCallbacks, P: Storage>(tables: &SessionTables<F, P>) -> 
             .filter(|(_, row)| row.interest().is_some())
             .count()
     })
-}
-
-/// Every table at the build's bound, for a test to lower one of.
-fn rows() -> TableRows {
-    TableRows {
-        keyexprs: caps::MAX_DECLARED_KEYEXPRS,
-        subscribers: caps::MAX_SUBSCRIPTIONS,
-        queryables: caps::MAX_QUERYABLES,
-        history_queryables: caps::MAX_HISTORY_QUERYABLES,
-        tokens: caps::MAX_LOCAL_TOKENS,
-        liveliness_subscribers: caps::MAX_LIVELINESS_SUBSCRIPTIONS,
-        publishers: caps::MAX_PUBLISHERS,
-        queriers: caps::MAX_QUERIERS,
-        matching_listeners: caps::MAX_MATCHING_LISTENERS,
-        key_listeners: caps::MAX_MATCHING_LISTENERS,
-        pending_queries: caps::MAX_PENDING_QUERIES,
-        pending_snapshots: PENDING_GET_ROWS - caps::MAX_PENDING_QUERIES,
-        held_replies: caps::MAX_PENDING_REPLIES,
-    }
 }
 
 fn subscribe(
@@ -334,7 +320,7 @@ impl PeerDeclarations for Peers {
 /// the hold, reds that kind's line.
 #[test]
 fn every_kind_of_entity_holds_its_prefix_declaration_alike() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let prefix = tables.declare_keyexpr("demo").unwrap();
     let holds = |tables: &Tables| tables.keyexprs().get(prefix.handle).unwrap().holds();
     let alone = holds(&tables);
@@ -381,7 +367,7 @@ fn every_kind_of_entity_holds_its_prefix_declaration_alike() {
 /// but the row it was put in reds the address line.
 #[test]
 fn every_kind_of_entity_answers_its_key_as_its_row_keeps_it() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let prefix = tables.declare_keyexpr("demo").unwrap();
     let own = tables.declare_keyexpr("demo/s").unwrap();
     let form = KeyForm {
@@ -436,7 +422,7 @@ fn every_kind_of_entity_answers_its_key_as_its_row_keeps_it() {
 
 #[test]
 fn every_kind_of_entity_takes_its_id_from_one_space() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let sub = subscribe(&mut tables, "a", Locality::Any, 1);
     let qbl = tables
         .declare_queryable("b", Locality::Any, true, KeyForm::default(), 2)
@@ -470,7 +456,7 @@ fn every_kind_of_entity_takes_its_id_from_one_space() {
 
 #[test]
 fn a_full_table_refuses_before_an_id_is_spent_and_hands_the_callback_back() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     tables.limit_to(&TableRows {
         subscribers: 1,
         ..rows()
@@ -488,7 +474,7 @@ fn a_full_table_refuses_before_an_id_is_spent_and_hands_the_callback_back() {
 
 #[test]
 fn spent_entity_ids_refuse_a_declaration_rather_than_wrap() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     tables.entity_ids_from(Some(u32::MAX));
     assert_eq!(subscribe(&mut tables, "a", Locality::Any, 1).id, u32::MAX);
     let refused = tables
@@ -519,7 +505,7 @@ fn a_key_longer_than_a_fixed_row_holds_is_refused_before_an_id_is_spent() {
 
 #[test]
 fn an_undeclared_entity_hands_its_callback_back_and_its_handle_goes_stale() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let sub = subscribe(&mut tables, "a", Locality::Any, 7);
     let undeclared = tables.undeclare_subscriber(sub.handle).unwrap();
     assert_eq!(undeclared.id, sub.id);
@@ -742,7 +728,7 @@ fn every_kind_with_a_callback_is_let_go_by_its_last_call() {
 
 #[test]
 fn a_key_expression_declared_twice_is_held_twice_and_retracted_by_its_last_holder() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let first = tables.declare_keyexpr("demo/").unwrap();
     assert!(first.new);
     assert_eq!(first.id, 1);
@@ -760,7 +746,7 @@ fn a_key_expression_declared_twice_is_held_twice_and_retracted_by_its_last_holde
 /// off another row, or a hold not taken on the count named.
 #[test]
 fn a_key_expression_declaration_names_its_rows_count() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let first = tables.declare_keyexpr("demo/").unwrap();
     let again = tables.declare_keyexpr("demo/").unwrap();
     let row = tables
@@ -784,7 +770,7 @@ fn a_key_expression_declaration_names_its_rows_count() {
 /// that names no row takes none.
 #[test]
 fn a_retained_key_expression_is_retracted_by_its_last_holder() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let declared = tables.declare_keyexpr("demo/").unwrap();
     assert!(tables.retain_keyexpr(declared.handle));
     assert_eq!(tables.undeclare_keyexpr(declared.handle), None);
@@ -800,7 +786,7 @@ fn a_retained_key_expression_is_retracted_by_its_last_holder() {
 /// mint that refuses past the last id, or one that hands out an id a row holds.
 #[test]
 fn key_expression_ids_minted_from_the_last_wrap_and_skip_one_still_declared() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let one = tables.declare_keyexpr("a").unwrap();
     assert_eq!(one.id, 1);
     tables.expr_ids_from(ExprId::MAX);
@@ -814,7 +800,7 @@ fn key_expression_ids_minted_from_the_last_wrap_and_skip_one_still_declared() {
 
 #[test]
 fn a_key_expression_id_skips_one_still_declared() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let one = tables.declare_keyexpr("a").unwrap();
     tables.next_expr = one.id;
     let two = tables.declare_keyexpr("b").unwrap();
@@ -824,7 +810,7 @@ fn a_key_expression_id_skips_one_still_declared() {
 
 #[test]
 fn an_entity_names_its_key_by_the_declaration_it_starts_with_and_holds_it() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let prefix = tables.declare_keyexpr("demo/").unwrap();
     let form = KeyForm {
         prefix: Some(prefix.handle),
@@ -861,7 +847,7 @@ fn an_entity_names_its_key_by_the_declaration_it_starts_with_and_holds_it() {
 /// not retracted by one, or by a retraction handed only where it names a key.
 #[test]
 fn a_liveliness_subscribers_undeclaration_names_no_key_whatever_its_form() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let form = KeyForm {
         prefix: None,
         own: None,
@@ -897,7 +883,7 @@ fn a_liveliness_subscribers_undeclaration_names_no_key_whatever_its_form() {
 
 #[test]
 fn a_prefix_the_key_does_not_start_with_or_that_is_gone_is_not_used() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let other = tables.declare_keyexpr("other/").unwrap();
     let gone = tables.declare_keyexpr("demo/").unwrap();
     assert_eq!(tables.undeclare_keyexpr(gone.handle), Some(gone.id));
@@ -923,7 +909,7 @@ fn a_prefix_the_key_does_not_start_with_or_that_is_gone_is_not_used() {
 
 #[test]
 fn a_sample_reaches_the_subscribers_its_key_and_origin_admit() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     subscribe(&mut tables, "a/b", Locality::Any, 1);
     subscribe(&mut tables, "a/b", Locality::Remote, 2);
     subscribe(&mut tables, "a/b", Locality::SessionLocal, 3);
@@ -966,7 +952,7 @@ fn scans() -> usize {
 #[cfg(not(feature = "key-set-closed"))]
 #[test]
 fn a_peers_key_is_matched_once_and_its_answer_read_back_while_the_subscribers_stand() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     subscribe(&mut tables, "a/b", Locality::Any, 1);
     subscribe(&mut tables, "a/b", Locality::SessionLocal, 2);
     subscribe(&mut tables, "c", Locality::Any, 3);
@@ -991,7 +977,7 @@ fn a_peers_key_is_matched_once_and_its_answer_read_back_while_the_subscribers_st
 #[cfg(not(feature = "key-set-closed"))]
 #[test]
 fn a_subscriber_declared_after_a_keys_answer_was_kept_hears_the_next_message() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let first = subscribe(&mut tables, "a/b", Locality::Any, 1);
     let mut mark = crate::match_set::MatchEntry::NONE;
     assert_eq!(
@@ -1014,7 +1000,7 @@ fn a_subscriber_declared_after_a_keys_answer_was_kept_hears_the_next_message() {
 #[cfg(not(feature = "key-set-closed"))]
 #[test]
 fn a_key_no_subscriber_reaches_keeps_an_empty_answer_until_one_does() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     subscribe(&mut tables, "c", Locality::Any, 3);
     let mut mark = crate::match_set::MatchEntry::NONE;
     let before = scans();
@@ -1035,7 +1021,7 @@ fn a_key_no_subscriber_reaches_keeps_an_empty_answer_until_one_does() {
 #[test]
 fn a_key_past_the_memorys_entries_still_reaches_its_subscriber() {
     use crate::pubsub::{LocalSubscribers, PeerDelivery};
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     subscribe(&mut tables, "a/b", Locality::Any, 1);
     let others = tables.memo_slot_count() + 2;
     for how in [
@@ -1265,7 +1251,7 @@ fn an_undeclaration_racing_deliveries_lets_each_begin_whole_or_not_at_all() {
 
 #[test]
 fn replacing_the_key_gate_moves_the_subscriber_epoch() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let epoch = crate::pubsub::LocalSubscribers::epoch(&tables);
     tables.set_key_gate(KeyGate::of_build());
     assert_ne!(crate::pubsub::LocalSubscribers::epoch(&tables), epoch);
@@ -1277,7 +1263,7 @@ fn replacing_the_key_gate_moves_the_subscriber_epoch() {
 /// changed the subscribers (the tables' answer handed back as made, `undeclare_subscriber`).
 #[test]
 fn only_a_change_of_the_subscribers_moves_their_epoch() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     tables.limit_to(&TableRows {
         subscribers: 1,
         ..rows()
@@ -1318,8 +1304,8 @@ fn only_a_change_of_the_subscribers_moves_their_epoch() {
 /// places between rows), or a read that does not compare the row's generation (`word_of`).
 #[test]
 fn a_filters_published_verdict_is_read_through_its_own_handle_alone() {
-    use crate::filter_verdicts::FilterVerdicts;
-    let mut tables = Tables::new();
+    use crate::filter_verdicts::{FilterVerdicts, RowVerdict};
+    let mut tables = of_build::<Calls>();
     let verdicts = FilterVerdicts::new();
     let declare = |tables: &mut Tables, key: &str| {
         tables
@@ -1330,11 +1316,14 @@ fn a_filters_published_verdict_is_read_through_its_own_handle_alone() {
     let held = declare(&mut tables, "held");
     let open = declare(&mut tables, "open");
     assert_eq!(verdicts.holds_back(held), None, "nothing published yet");
-    verdicts.publish(tables.kept_write_filter_rows(), |row| row.key() == "held");
+    verdicts.publish(tables.kept_write_filter_rows(), |row| RowVerdict {
+        holds_back: row.key() == "held",
+        ..RowVerdict::default()
+    });
     assert_eq!(verdicts.holds_back(held), Some(true));
     assert_eq!(verdicts.holds_back(open), Some(false));
     assert!(tables.undeclare_write_filter_quietly(held).is_some());
-    verdicts.publish(tables.kept_write_filter_rows(), |_| false);
+    verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict::default());
     assert_eq!(
         verdicts.holds_back(held),
         None,
@@ -1346,7 +1335,7 @@ fn a_filters_published_verdict_is_read_through_its_own_handle_alone() {
         "CONTROL: the other row stands"
     );
     let again = declare(&mut tables, "again");
-    verdicts.publish(tables.kept_write_filter_rows(), |_| false);
+    verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict::default());
     assert_eq!(
         tables.write_filters().iter().count(),
         2,
@@ -1366,7 +1355,7 @@ fn a_filters_published_verdict_is_read_through_its_own_handle_alone() {
 /// own, or reading a row let go of as standing.
 #[test]
 fn the_tables_one_call_walks_visit_what_their_lends_visit() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let gone = subscribe(&mut tables, "a", Locality::Any, 1);
     let kept = subscribe(&mut tables, "b", Locality::Any, 2);
     assert!(tables.undeclare_subscriber(gone.handle).is_some());
@@ -1407,9 +1396,9 @@ fn the_tables_one_call_walks_visit_what_their_lends_visit() {
 /// the row's generation.
 #[test]
 fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
-    use crate::filter_verdicts::FilterVerdicts;
+    use crate::filter_verdicts::{FilterVerdicts, RowVerdict};
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     tables.limit_to(&TableRows {
         publishers: 1,
         queriers: 0,
@@ -1425,7 +1414,10 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
         .declare_write_filter(Plane::Subscribers, "held", false)
         .unwrap()
         .handle;
-    verdicts.publish(tables.kept_write_filter_rows(), |_| true);
+    verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict {
+        holds_back: true,
+        ..RowVerdict::default()
+    });
     std::thread::scope(|scope| {
         let reader = scope.spawn(|| {
             let (mut own, mut none) = (0u32, 0u32);
@@ -1463,7 +1455,7 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
                 .unwrap()
                 .handle;
             turns.store(turn, Ordering::Relaxed);
-            verdicts.publish(tables.kept_write_filter_rows(), |_| false);
+            verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict::default());
         }
         done.store(true, Ordering::Release);
         let (own, none) = reader
@@ -1478,6 +1470,138 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
     assert_eq!(verdicts.holds_back(first), None);
 }
 
+/// A put through a write filter reads its whole way in the row's word: held back whatever it
+/// brings where the filter holds back; a bare put of a row that keeps no way, and a plain put a
+/// subscriber of the session wants by a destination that admits the session, not plain; a plain
+/// put that keeps to the peers, and a put by options, as they came; a row let go of answers
+/// nothing. Turned red by a bit read for another (`FilterVerdicts::way`), a way's destination not
+/// read (`way_bits`), or a put by options answered by the row's way.
+#[cfg(feature = "alloc")]
+#[test]
+fn a_puts_way_is_read_off_its_filters_word() {
+    use crate::filter_verdicts::{FilterVerdicts, PutBrings, PutWay, RowVerdict};
+    use crate::publish_options::PlainPutParams;
+    let mut tables = of_build::<Calls>();
+    let verdicts = FilterVerdicts::new();
+    let declare = |tables: &mut Tables, key: &str| {
+        tables
+            .declare_write_filter(Plane::Subscribers, key, false)
+            .unwrap()
+            .handle
+    };
+    let bare = declare(&mut tables, "bare");
+    let to_peers = declare(&mut tables, "peers");
+    let to_all = declare(&mut tables, "all");
+    let way = |destination| PlainPutParams {
+        destination,
+        qos: None,
+        reliable: true,
+        express: false,
+        priority: crate::qos::Priority::DEFAULT,
+    };
+    tables.keep_write_filter_plain(
+        to_peers,
+        Some((way(Locality::Remote), KeyexprRef::by_id(0))),
+    );
+    tables.keep_write_filter_plain(to_all, Some((way(Locality::Any), KeyexprRef::by_id(0))));
+    let publish = |tables: &Tables, holds_back: bool, wanted_here: bool| {
+        verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict {
+            holds_back,
+            wanted_here,
+        });
+    };
+    publish(&tables, false, false);
+    assert_eq!(
+        verdicts.way(bare, PutBrings::Nothing),
+        Some(PutWay::NotPlain),
+        "a bare put of a row that keeps no way"
+    );
+    assert_eq!(
+        verdicts.way(bare, PutBrings::Facts(Locality::Any)),
+        Some(PutWay::Goes),
+        "CONTROL: a plain put that brings its facts"
+    );
+    assert_eq!(verdicts.way(bare, PutBrings::Options), Some(PutWay::Goes));
+    assert_eq!(
+        verdicts.way(to_all, PutBrings::Nothing),
+        Some(PutWay::Goes),
+        "CONTROL: no subscriber of the session wants it"
+    );
+    publish(&tables, false, true);
+    assert_eq!(
+        verdicts.way(to_all, PutBrings::Nothing),
+        Some(PutWay::NotPlain),
+        "a way that admits the session, wanted there"
+    );
+    assert_eq!(
+        verdicts.way(to_peers, PutBrings::Nothing),
+        Some(PutWay::Goes),
+        "a way that keeps to the peers"
+    );
+    assert_eq!(
+        verdicts.way(to_peers, PutBrings::Facts(Locality::SessionLocal)),
+        Some(PutWay::NotPlain),
+        "facts that admit the session"
+    );
+    assert_eq!(
+        verdicts.way(to_all, PutBrings::Options),
+        Some(PutWay::Goes),
+        "a put by options is the general publish's already"
+    );
+    publish(&tables, true, false);
+    for brings in [
+        PutBrings::Options,
+        PutBrings::Facts(Locality::Remote),
+        PutBrings::Nothing,
+    ] {
+        assert_eq!(
+            verdicts.way(to_all, brings),
+            Some(PutWay::HeldBack),
+            "{brings:?}"
+        );
+    }
+    assert!(tables.undeclare_write_filter_quietly(bare).is_some());
+    publish(&tables, false, false);
+    assert_eq!(
+        verdicts.way(bare, PutBrings::Options),
+        None,
+        "a row let go of"
+    );
+}
+
+/// A plain put of a write filter addressed to one node is not plain, whatever it brings, as the
+/// plain way writes to every face; a put by options goes. Turned red by a word that does not keep
+/// the row's node (`FilterVerdicts::publish`).
+#[cfg(all(feature = "alloc", feature = "publish-statements"))]
+#[test]
+fn a_plain_put_of_a_filter_addressed_to_one_node_is_not_plain() {
+    use crate::filter_verdicts::{FilterVerdicts, PutBrings, PutWay, RowVerdict};
+    let mut tables = of_build::<Calls>();
+    let verdicts = FilterVerdicts::new();
+    let filter = tables
+        .declare_write_filter(Plane::Subscribers, "demo/one", false)
+        .unwrap()
+        .handle;
+    verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict::default());
+    assert_eq!(
+        verdicts.way(filter, PutBrings::Facts(Locality::Remote)),
+        Some(PutWay::Goes),
+        "CONTROL: every node"
+    );
+    let node = SessionZid::new(&[0xc7]).expect("a zid");
+    assert!(tables.address_write_filter(filter, node));
+    verdicts.publish(tables.kept_write_filter_rows(), |_| RowVerdict::default());
+    assert_eq!(
+        verdicts.way(filter, PutBrings::Facts(Locality::Remote)),
+        Some(PutWay::NotPlain)
+    );
+    assert_eq!(
+        verdicts.way(filter, PutBrings::Nothing),
+        Some(PutWay::NotPlain)
+    );
+    assert_eq!(verdicts.way(filter, PutBrings::Options), Some(PutWay::Goes));
+}
+
 /// Every row of any kind of the one table of entities and every write filter, declared or
 /// undeclared, moves the declared epoch once: a filter that counts the session's own entities
 /// reads them anew after any of them. A refusal and an undeclaration of a row already gone move
@@ -1486,7 +1610,7 @@ fn a_verdict_read_while_its_rows_slot_is_taken_again_is_its_own_or_none() {
 /// filter declared or undeclared without it (`put_filter`, `undeclare_write_filter`).
 #[test]
 fn every_declaration_and_undeclaration_moves_the_declared_epoch_once() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     tables.limit_to(&TableRows {
         subscribers: 1,
         ..rows()
@@ -1528,7 +1652,7 @@ fn every_declaration_and_undeclaration_moves_the_declared_epoch_once() {
 /// or its slot taken, or a put that does not move the subscribers' epoch.
 #[test]
 fn a_subscriber_admitted_and_dropped_unput_declares_nothing() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     tables.limit_to(&TableRows {
         subscribers: 1,
         ..rows()
@@ -1566,7 +1690,7 @@ fn a_subscriber_admitted_and_dropped_unput_declares_nothing() {
 #[cfg(feature = "keyexpr-wildcard-single")]
 #[test]
 fn a_sample_reaches_a_subscriber_whose_pattern_intersects_its_key() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     subscribe(&mut tables, "a/*", Locality::Any, 1);
     assert_eq!(reached(&tables, "a/b", false), std::vec![1]);
     assert!(reached(&tables, "b/a", false).is_empty());
@@ -1574,7 +1698,7 @@ fn a_sample_reaches_a_subscriber_whose_pattern_intersects_its_key() {
 
 #[test]
 fn queries_tokens_and_liveliness_reach_by_their_keys() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     tables
         .declare_queryable("q", Locality::Remote, true, KeyForm::default(), 1)
         .unwrap();
@@ -1604,7 +1728,7 @@ fn queries_tokens_and_liveliness_reach_by_their_keys() {
 /// the first's Interest, or a Final held back while another filter on the key stands.
 #[test]
 fn each_filter_opens_an_interest_of_its_own_its_listeners_read() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let first = tables
         .declare_write_filter(Plane::Subscribers, "k", false)
         .unwrap();
@@ -1678,7 +1802,7 @@ fn each_filter_opens_an_interest_of_its_own_its_listeners_read() {
 
 #[test]
 fn a_listener_on_no_filter_is_refused_with_its_callback() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "k", false)
         .unwrap()
@@ -1710,7 +1834,7 @@ fn a_filter_undeclared_while_its_listener_is_called_leaves_it_to_the_last_call()
 
 #[test]
 fn a_full_listener_table_refuses_and_hands_the_callback_back() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     tables.limit_to(&TableRows {
         matching_listeners: 0,
         ..rows()
@@ -1727,7 +1851,7 @@ fn a_full_listener_table_refuses_and_hands_the_callback_back() {
 
 #[test]
 fn a_write_filter_keeps_the_peers_answer_until_their_tables_change() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "k", false)
         .unwrap()
@@ -1754,7 +1878,7 @@ fn a_write_filter_keeps_the_peers_answer_until_their_tables_change() {
 #[test]
 fn the_sessions_own_subscribers_count_only_where_the_filter_asks_and_their_origin_admits() {
     let carried = cfg!(feature = "carries-local-subscriber");
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let counting = tables
         .declare_write_filter(Plane::Subscribers, "k", true)
         .unwrap()
@@ -1793,7 +1917,7 @@ fn a_filter_that_counts_no_peer_is_opened_by_the_sessions_own_alone() {
         },
     ];
     for plane in planes {
-        let mut tables = Tables::new();
+        let mut tables = of_build::<Calls>();
         let filter = |count_peers| EntityAsk::WriteFilter {
             plane,
             count_local: true,
@@ -1865,7 +1989,7 @@ fn a_filter_that_counts_no_peer_is_opened_by_the_sessions_own_alone() {
 #[test]
 fn only_a_complete_queryable_counts_where_completeness_is_required() {
     let carried = cfg!(feature = "carries-local-queryable");
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let complete = Plane::Queryables {
         complete_required: true,
     };
@@ -1892,7 +2016,7 @@ fn only_a_complete_queryable_counts_where_completeness_is_required() {
 #[test]
 fn a_matching_listener_is_told_each_change_once() {
     let carried = cfg!(feature = "carries-local-subscriber");
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "k", true)
         .unwrap()
@@ -1941,7 +2065,7 @@ fn a_matching_listener_is_told_each_change_once() {
 /// needs the tables to write, or that records no verdict.
 #[test]
 fn a_matching_verdict_is_recorded_through_shared_tables() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "k", false)
         .unwrap()
@@ -2039,7 +2163,7 @@ fn a_listeners_callback_is_owed_its_verdict_until_it_takes_it() {
 
 #[test]
 fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let first = tables
         .begin_get(
             PendingGetAsk {
@@ -2151,7 +2275,7 @@ fn a_get_is_found_by_its_request_and_ended_by_its_last_leg_or_its_deadline() {
 /// column, or by `begin_get` not writing it.
 #[test]
 fn a_get_its_deadline_ended_is_handed_a_timeout_reply_only_when_told_by_reply() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let mut begin = |told| {
         tables
             .begin_get(
@@ -2205,7 +2329,7 @@ fn a_get_its_deadline_ended_is_handed_a_timeout_reply_only_when_told_by_reply() 
 /// due (none is left for the standing get).
 #[test]
 fn retiring_the_earliest_get_never_loses_the_next_due() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let mut begin = |deadline, callback| {
         tables
             .begin_get(
@@ -2251,7 +2375,7 @@ fn retiring_the_earliest_get_never_loses_the_next_due() {
 /// at the last of them.
 #[test]
 fn a_get_counts_the_legs_added_to_it_and_ends_at_the_last() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let get = tables
         .begin_get(
             PendingGetAsk {
@@ -2292,7 +2416,7 @@ fn a_get_counts_the_legs_added_to_it_and_ends_at_the_last() {
 /// get's one Final then leaves it owed).
 #[test]
 fn a_get_stands_until_it_ends_or_is_retired() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let answered = tables
         .begin_get(
             PendingGetAsk {
@@ -2342,7 +2466,7 @@ fn a_get_stands_until_it_ends_or_is_retired() {
 fn a_gets_gate_admits_its_key_and_every_err() {
     use crate::reply_sink::{ReplyKind, ReplyRef};
     let reply = |keyexpr, kind| ReplyRef::new(0, keyexpr, kind, &[]);
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let gated = tables
         .begin_get(
             PendingGetAsk {
@@ -2382,7 +2506,7 @@ fn a_gets_gate_admits_its_key_and_every_err() {
 /// id, so an answer to the get the row held before reaches no later get.
 #[test]
 fn a_request_id_names_its_get_and_no_later_get_of_its_row() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let first = tables
         .begin_get(
             PendingGetAsk {
@@ -2434,7 +2558,7 @@ fn a_request_id_names_its_get_and_no_later_get_of_its_row() {
 
 #[test]
 fn a_full_get_table_refuses_and_hands_the_callback_back() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     tables.limit_to(&TableRows {
         pending_queries: 0,
         pending_snapshots: 0,
@@ -2501,7 +2625,7 @@ fn a_get_retired_while_its_call_ran_is_let_go_once_the_call_ended() {
 /// once, and none of another asker's; a get retired is not found again.
 #[test]
 fn a_walk_finds_each_get_its_pick_names_standing_or_ended() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let mut begin = |callback| {
         tables
             .begin_get(
@@ -2544,7 +2668,7 @@ fn a_walk_finds_each_get_its_pick_names_standing_or_ended() {
 /// while a call runs.
 #[test]
 fn a_walk_retires_each_get_its_pick_names_once_and_marks_it_first() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let mut begin = |callback| {
         tables
             .begin_get(
@@ -2637,7 +2761,7 @@ fn a_get_is_cancelled_by_its_handle_and_a_stale_one_reaches_no_later_get() {
             .unwrap()
             .handle
     }
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let cancelled = begin(&mut tables, 7);
     let other = begin(&mut tables, 8);
     let marked = core::cell::Cell::new(0u32);
@@ -2682,7 +2806,7 @@ fn a_get_is_cancelled_by_its_handle_and_a_stale_one_reaches_no_later_get() {
 fn a_latest_get_holds_its_replies_until_they_are_taken_and_retires_with_the_rest() {
     use crate::reply_sink::{ReplyKind, ReplyRef};
     let reply = |keyexpr, payload| ReplyRef::new(0, keyexpr, ReplyKind::Put, payload);
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let latest = ConsolidationMode::Latest;
     let first = tables
         .begin_get(
@@ -2781,7 +2905,7 @@ fn a_retired_get_hands_back_every_row_it_held() {
     let keys: Vec<std::string::String> = (0..caps::MAX_PENDING_REPLIES)
         .map(|n| std::format!("k/{n}"))
         .collect();
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let begin = |tables: &mut Tables, callback| {
         let get = tables
             .begin_get(
@@ -2857,7 +2981,7 @@ fn a_timed_out_gets_held_replies_are_handed_or_let_go_by_the_policy() {
     assert!(GetEnd::TimedOut.hands_held(HeldRepliesAtDeadline::Deliver));
     assert!(!GetEnd::TimedOut.hands_held(HeldRepliesAtDeadline::Discard));
 
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let held = |tables: &mut Tables| tables.held.len();
     for (at_deadline, handed) in [
         (HeldRepliesAtDeadline::Deliver, 1),
@@ -3032,7 +3156,7 @@ fn a_reply_is_admitted_by_its_gets_gate_mode_and_standing() {
 /// generation, or answers none for a standing query.
 #[test]
 fn a_responses_id_names_its_query() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let query = tables
         .begin_get(
             PendingGetAsk {
@@ -3058,7 +3182,7 @@ fn a_responses_id_names_its_query() {
 #[cfg(feature = "liveliness-get")]
 #[test]
 fn a_responses_id_never_names_a_snapshot() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let snapshot = tables
         .begin_get(
             PendingGetAsk {
@@ -3931,7 +4055,7 @@ fn the_sessions_queryables_are_rows_of_the_one_table_of_entities() {
 #[test]
 fn one_write_keeps_each_kinds_facts_and_moves_the_sample_epoch_for_subscribers_alone() {
     use crate::pubsub::LocalSubscribers;
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let start = tables.epoch();
     let qbl = tables
         .declare_queryable("e/q", Locality::Remote, true, KeyForm::default(), 1)
@@ -3997,7 +4121,7 @@ fn a_refused_declaration_spends_no_id_and_keeps_no_key() {
     let asks: [EntityAsk<'_, Calls>; 4] = [
         EntityAsk::subscriber(Locality::Any, 1),
         EntityAsk::queryable(Locality::Any, false, false, 2),
-        EntityAsk::Token,
+        EntityAsk::token(),
         EntityAsk::liveliness_subscriber(false, 3),
     ];
     for ask in asks {
@@ -4014,7 +4138,7 @@ fn a_refused_declaration_spends_no_id_and_keeps_no_key() {
 
     tables.entity_ids_from(None);
     let refused = tables
-        .declare_entity("k", KeyForm::default(), EntityAsk::Token)
+        .declare_entity("k", KeyForm::default(), EntityAsk::token())
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::IdsExhausted);
     assert_eq!(space.counts().used, used, "no block kept without an id");
@@ -4030,7 +4154,7 @@ fn a_refused_declaration_spends_no_id_and_keeps_no_key() {
 /// caller's`).
 #[test]
 fn a_refused_insert_gives_back_every_hold_it_took() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     tables.limit_to(&TableRows {
         subscribers: 1,
         ..rows()
@@ -4225,7 +4349,7 @@ fn the_gets_table_holds_a_row_for_each_query_and_snapshot_pending() {
 #[cfg(feature = "liveliness-get")]
 #[test]
 fn each_kind_of_get_is_held_to_its_own_bound_in_the_one_table() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     tables.limit_to(&TableRows {
         pending_queries: 1,
         pending_snapshots: 1,
@@ -4273,7 +4397,7 @@ fn each_kind_of_get_is_held_to_its_own_bound_in_the_one_table() {
 #[cfg(feature = "liveliness-get")]
 #[test]
 fn a_snapshot_of_one_face_ends_with_its_askers_leg_and_the_faces_final() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     tables.limit_to(&rows());
     let snapshot = tables
         .begin_get(
@@ -4321,7 +4445,7 @@ fn a_snapshot_of_one_face_ends_with_its_askers_leg_and_the_faces_final() {
 #[cfg(not(feature = "liveliness-get"))]
 #[test]
 fn a_build_without_snapshots_holds_no_snapshot() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     tables.limit_to(&rows());
     assert!(tables.has_room_for_get(GetKind::Query), "CONTROL");
     assert!(!tables.has_room_for_get(GetKind::Snapshot));
@@ -4501,7 +4625,7 @@ fn tables_that_keep_no_optional_kind_place_none_and_refuse_each() {
 
 #[test]
 fn a_declaration_apart_takes_an_id_of_its_own_and_skips_the_unusable_ones() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let shared = tables.declare_keyexpr("k").unwrap();
     let apart = tables.declare_keyexpr_where("k", true, |_| true).unwrap();
     assert!(apart.new);
@@ -4521,7 +4645,7 @@ fn a_declaration_apart_takes_an_id_of_its_own_and_skips_the_unusable_ones() {
 /// none for a wire that names none or one that went.
 #[test]
 fn a_key_form_names_the_declaration_the_wire_names_while_it_stands() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let declared = tables.declare_keyexpr("demo/").unwrap();
     assert_eq!(
         tables.key_form(declared.id, Retraction::AsAnnounced),
@@ -4562,7 +4686,7 @@ fn a_key_form_names_the_declaration_the_wire_names_while_it_stands() {
 /// assertion; reading a named retraction as the announcement reds the second.
 #[test]
 fn a_retraction_names_what_its_declaration_stated() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let announced = tables.declare_keyexpr("demo/").unwrap();
     let own = tables.declare_keyexpr("demo/x").unwrap();
     let key = "demo/x/**";
@@ -4622,7 +4746,7 @@ fn a_retraction_names_what_its_declaration_stated() {
 /// `undeclare_slot` reds `named`.
 #[test]
 fn a_named_retraction_holds_its_declaration_until_the_entity_goes() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let own = tables.declare_keyexpr("demo/n").unwrap();
     let key = "demo/n/**";
     let form = KeyForm {
@@ -4662,7 +4786,7 @@ fn a_named_retraction_holds_its_declaration_until_the_entity_goes() {
 /// the kind check reds the refusal.
 #[test]
 fn an_entitys_undeclaration_ranks_each_declaration_as_it_went() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let other = tables.declare_keyexpr("other").unwrap();
     let prefix = tables.declare_keyexpr("demo").unwrap();
     let own = tables.declare_keyexpr("demo/x").unwrap();
@@ -4729,7 +4853,7 @@ fn an_entitys_undeclaration_ranks_each_declaration_as_it_went() {
 /// `into_parts` of the liveliness subscriber's row that kept its callback reds `taken`.
 #[test]
 fn a_liveliness_subscriber_lets_go_of_both_declarations_it_holds() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let prefix = tables.declare_keyexpr("demo").unwrap();
     let own = tables.declare_keyexpr("demo/l").unwrap();
     let form = KeyForm {
@@ -4776,7 +4900,7 @@ fn a_liveliness_subscriber_lets_go_of_both_declarations_it_holds() {
 /// whole; handing the retraction no key of the row that left names nothing.
 #[test]
 fn a_subscribers_undeclaration_names_its_retraction_off_the_row_it_removes() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let own = tables.declare_keyexpr("demo/r").unwrap();
     let key = "demo/r/**";
     let named = KeyForm {
@@ -4864,7 +4988,7 @@ fn a_subscriber_undeclared_while_its_callback_runs_names_its_retraction_past_the
 /// nothing.
 #[test]
 fn a_queryables_undeclaration_names_its_retraction_off_the_row_it_removes() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let own = tables.declare_keyexpr("demo/qr").unwrap();
     let key = "demo/qr/**";
     let named = KeyForm {
@@ -4952,7 +5076,7 @@ fn a_queryable_undeclared_while_its_callback_runs_names_its_retraction_past_the_
 /// (`undeclare_retracted`) names nothing.
 #[test]
 fn a_tokens_undeclaration_names_its_retraction_off_the_row_it_removes() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let declared = tables.declare_keyexpr("demo/tk").unwrap();
     let announced = KeyForm {
         prefix: Some(declared.handle),
@@ -4998,7 +5122,7 @@ fn a_tokens_undeclaration_names_its_retraction_off_the_row_it_removes() {
 /// a key, or by `Retracting` reading the origin or kind of another row.
 #[test]
 fn an_entity_retracted_by_its_id_hands_its_facts_past_its_row() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let declared = tables.declare_keyexpr("demo/f").unwrap();
     let form = KeyForm {
         prefix: Some(declared.handle),
@@ -5096,7 +5220,7 @@ fn a_queryable_retracted_by_its_id_while_its_callback_runs_hands_its_key_past_th
 /// filter) reds the count, and the entity's going then leaves it declared.
 #[test]
 fn one_declaration_named_twice_by_an_entity_is_held_once() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let declared = tables.declare_keyexpr("demo/t").unwrap();
     let form = KeyForm {
         prefix: Some(declared.handle),
@@ -5121,7 +5245,7 @@ fn one_declaration_named_twice_by_an_entity_is_held_once() {
 /// reds both literal assertions.
 #[test]
 fn a_named_retraction_without_its_declaration_names_the_key_whole() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let key = "demo/w/x";
     let gone = KeyForm {
         prefix: None,
@@ -5160,7 +5284,7 @@ fn a_named_retraction_without_its_declaration_names_the_key_whole() {
 /// Ignoring `KeyForm::own` in `Declaring::entity_key` reds the first `undeclare_keyexpr`.
 #[test]
 fn an_entity_holds_the_declaration_of_its_own_key_its_form_states() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let own = tables.declare_keyexpr("demo/o").unwrap();
     let form = KeyForm {
         prefix: None,
@@ -5200,7 +5324,7 @@ fn an_entity_holds_the_declaration_of_its_own_key_its_form_states() {
 /// `undeclare_keyexpr`.
 #[test]
 fn a_row_takes_over_the_hold_its_caller_hands_of_its_own_declaration() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     // The caller's hold is the declaration's one count; it hands it to the subscriber's row.
     let own = tables.declare_keyexpr("demo/h").unwrap();
     let form = KeyForm::default().owning(Some(OwnDeclaration::handed(own.handle)));
@@ -5280,7 +5404,7 @@ fn a_row_takes_over_the_hold_its_caller_hands_of_its_own_declaration() {
 /// the declaration and holds nothing); the declaration once one holder let it go is declared.
 #[test]
 fn an_entity_whose_declaration_has_no_room_for_a_holder_is_refused() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let full = tables.declare_keyexpr("demo/f").unwrap();
     while tables.retain_keyexpr(full.handle) {}
     assert_eq!(
@@ -5350,7 +5474,7 @@ fn an_entity_whose_declaration_has_no_room_for_a_holder_is_refused() {
 
 #[test]
 fn a_retracted_declaration_goes_whatever_holds_it() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let declared = tables.declare_keyexpr("demo/").unwrap();
     tables.declare_keyexpr("demo/").unwrap();
     let form = KeyForm {
@@ -5372,7 +5496,7 @@ fn a_retracted_declaration_goes_whatever_holds_it() {
 fn a_key_is_named_as_the_session_sends_it_by_the_declaration_that_stands() {
     use crate::named_key::NamedKey;
     use crate::wire_key::{KeyText, MappedId, WireKey};
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let declared = tables.declare_keyexpr("demo/").unwrap();
     let id = MappedId::new(declared.id).unwrap();
     let form = KeyForm {
@@ -5416,7 +5540,7 @@ fn a_key_is_named_as_the_session_sends_it_by_the_declaration_that_stands() {
 #[cfg(all(feature = "storage-profile", feature = "outbound-key-canon"))]
 #[test]
 fn a_rows_key_carries_the_gate_judgement_made_when_the_row_was() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let form = || KeyForm {
         prefix: None,
         own: None,
@@ -5453,7 +5577,7 @@ fn a_rows_key_carries_the_gate_judgement_made_when_the_row_was() {
 #[cfg(all(feature = "storage-profile", not(feature = "outbound-key-canon")))]
 #[test]
 fn without_the_outbound_gate_a_rows_key_is_sent_as_held() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let form = KeyForm {
         prefix: None,
         own: None,
@@ -5472,7 +5596,7 @@ fn without_the_outbound_gate_a_rows_key_is_sent_as_held() {
 
 #[test]
 fn ids_handed_out_apart_from_any_row_come_from_the_same_space() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     assert_eq!(tables.take_entity_id(), Some(1));
     assert_eq!(tables.declare_token("t", KeyForm::default()).unwrap().id, 2);
     assert_eq!(tables.next_entity_id(), Some(3));
@@ -5534,7 +5658,7 @@ impl RowCallbacks for Sinks {
 #[test]
 fn the_tables_read_as_the_sessions_local_subscribers() {
     use crate::pubsub::LocalSubscribers;
-    let mut tables = SessionTables::<Sinks>::new();
+    let mut tables = of_build::<Sinks>();
     assert_eq!(tables.epoch(), 0);
     assert_eq!(tables.next_subscription_id(), 1);
     let any = tables
@@ -5632,7 +5756,7 @@ fn the_tables_are_the_own_space_a_peers_alias_is_read_from() {
         };
         push
     };
-    let mut tables = SessionTables::<Sinks>::new();
+    let mut tables = of_build::<Sinks>();
     let declared = tables.declare_keyexpr("ours/temp").unwrap();
     let subscriber = tables
         .declare_subscriber(
@@ -5774,7 +5898,7 @@ fn an_own_space_resolves_a_peers_alias_to_our_literal_on_a_colliding_id() {
     use crate::pubsub::SubscriberPeer;
     use crate::reliability::Reliability;
 
-    let mut tables = SessionTables::<Sinks>::new();
+    let mut tables = of_build::<Sinks>();
     let ours = tables.declare_keyexpr("ours/x").unwrap();
     let on_ours = tables
         .declare_subscriber(
@@ -5920,7 +6044,7 @@ fn without_an_own_space_a_peers_alias_resolves_to_nothing() {
 }
 
 /// How many samples the subscriber `handle` names was handed.
-fn heard(tables: &SessionTables<Sinks>, handle: SubscriberHandle) -> usize {
+fn heard(tables: &SessionTables<Sinks, Built>, handle: SubscriberHandle) -> usize {
     tables
         .subscribers()
         .get(handle)
@@ -5948,7 +6072,7 @@ fn a_pair_reads_each_half_under_the_policy_that_keeps_it() {
     use wz_codecs::wireexpr_local::WireexprLocalOwned;
     use wz_codecs::wireexpr_nonlocal::WireexprNonlocalOwned;
 
-    let mut tables = SessionTables::<Sinks>::new();
+    let mut tables = of_build::<Sinks>();
     let declared = tables.declare_keyexpr("ours/temp").unwrap();
     let mut peer: PeerAliases<Static> = Static::ids();
     let key = key_text_as::<Static>(&crate::bounded::InlineKeys, "peers/temp")
@@ -6202,7 +6326,7 @@ impl RowCallbacks for FrameSinks {
 #[test]
 fn every_subscriber_is_told_a_plain_frame_ended() {
     use crate::pubsub::LocalSubscribers;
-    let mut tables = SessionTables::<FrameSinks>::new();
+    let mut tables = of_build::<FrameSinks>();
     let any = tables
         .declare_subscriber("a", Locality::Any, KeyForm::default(), FrameEnds::default())
         .unwrap();
@@ -6263,7 +6387,7 @@ impl crate::sink::SampleDelivery<Counted, SubscriberHandle> for Handed {
 #[test]
 fn a_delivery_names_each_row_it_reaches_by_its_handle() {
     use crate::pubsub::LocalSubscribers;
-    let mut tables = SessionTables::<Sinks>::new();
+    let mut tables = of_build::<Sinks>();
     let any = tables
         .declare_subscriber("a/b", Locality::Any, KeyForm::default(), Counted::default())
         .unwrap();
@@ -6308,7 +6432,7 @@ fn a_delivery_names_each_row_it_reaches_by_its_handle() {
 #[test]
 fn a_refused_subscriber_leaves_the_epoch_where_it_was() {
     use crate::pubsub::LocalSubscribers;
-    let mut tables = SessionTables::<Sinks>::new();
+    let mut tables = of_build::<Sinks>();
     tables.limit_to(&TableRows {
         subscribers: 0,
         ..rows()
@@ -6332,7 +6456,7 @@ fn a_peers_subscriber_interest_is_answered_out_of_the_tables() {
         future,
     };
     let written = crate::declare_reply_sink::Recorder::default();
-    let mut tables = SessionTables::<Sinks>::new();
+    let mut tables = of_build::<Sinks>();
     let sub = tables
         .declare_subscriber("a/b", Locality::Any, KeyForm::default(), Counted::default())
         .unwrap();
@@ -6420,28 +6544,30 @@ fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
     use crate::interest_build::InterestKinds;
     use crate::pubsub::{LinkKey, SubscriberPeer};
     use sce_forge_runtime::codec::SceCursor;
-    let read =
-        |peer: &mut SubscriberPeer, tables: &mut SessionTables<Sinks>, wire: &[u8], keeps: bool| {
-            let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(wire))
-                .expect("it decodes");
-            let mut answered = Vec::new();
-            peer.take_link_interest(&keys, tables, &view, 0, keeps, &mut |_, interest| {
-                assert_eq!(interest.key, LinkKey::Key("a/*"), "its key, resolved");
-                answered.push((
-                    interest.id,
-                    interest.subscribers,
-                    interest.queryables,
-                    interest.aggregate,
-                    interest.kept,
-                ));
-                interest.aggregate && interest.kept.is_some()
-            });
-            answered
-        };
+    let read = |peer: &mut SubscriberPeer,
+                tables: &mut SessionTables<Sinks, Built>,
+                wire: &[u8],
+                keeps: bool| {
+        let view = wz_codecs::interest::InterestView::decode(&mut SceCursor::new(wire))
+            .expect("it decodes");
+        let mut answered = Vec::new();
+        peer.take_link_interest(&keys, tables, &view, 0, keeps, &mut |_, interest| {
+            assert_eq!(interest.key, LinkKey::Key("a/*"), "its key, resolved");
+            answered.push((
+                interest.id,
+                interest.subscribers,
+                interest.queryables,
+                interest.aggregate,
+                interest.kept,
+            ));
+            interest.aggregate && interest.kept.is_some()
+        });
+        answered
+    };
     let both = (true, true, true);
     let asked = lent_interest(7, InterestKinds::SUBSCRIBERS, both, "a/*");
     for keeps in [false, true] {
-        let mut tables = SessionTables::<Sinks>::new();
+        let mut tables = of_build::<Sinks>();
         tables
             .declare_subscriber("a/b", Locality::Any, KeyForm::default(), Counted::default())
             .unwrap();
@@ -6498,10 +6624,13 @@ fn a_links_interest_is_read_for_its_answer_and_kept_for_its_future() {
 
 /// A linked peer's Interest in subscribers that asks the CURRENT ones alone is answered and kept by
 /// no row, so the admin space lists no publisher of it, as upstream's: zenoh refuses such an
-/// Interest outright (`zenoh/src/net/routing/dispatcher/interests.rs:230-235`) and so never
-/// registers it among a face's remote interests (`zenoh/src/net/routing/hat/peer/interests.rs:681`),
+/// Interest outright (`zenoh/src/net/routing/dispatcher/interests.rs` @
+/// `if msg.mode == InterestMode::Current`) and so never
+/// registers it among a face's remote interests (`zenoh/src/net/routing/hat/peer/interests.rs` @
+/// `self.face_hat_mut(ctx.src_face).remote_interests.insert(`),
 /// which are what its admin space lists. It is still answered: a zenoh-pico peer that reaches no
-/// router asks its write filter's subscribers by one (`vendor/zenoh-pico/src/net/filtering.c:231`),
+/// router asks its write filter's subscribers by one (`vendor/zenoh-pico/src/net/filtering.c` @
+/// `uint8_t flags = interest_flag | _Z_INTEREST_FLAG_RESTRICTED | _Z_INTEREST_FLAG_CURRENT;`),
 /// and a zenoh-pico peer answers it. One that asks the FUTURE too is listed by its key. Turned red
 /// by a row kept of a CURRENT-only Interest, or a CURRENT-only one left unanswered.
 #[cfg(all(
@@ -6518,7 +6647,7 @@ fn a_links_current_only_interest_is_answered_and_listed_by_no_key() {
     use crate::pubsub::SubscriberPeer;
     use crate::table_view::TableView;
     use sce_forge_runtime::codec::SceCursor;
-    let mut tables = SessionTables::<Sinks>::new();
+    let mut tables = of_build::<Sinks>();
     tables
         .declare_subscriber("a/b", Locality::Any, KeyForm::default(), Counted::default())
         .unwrap();
@@ -6574,7 +6703,7 @@ fn a_kept_interest_asks_for_a_subscriber_by_itself_or_once_aggregated() {
     use crate::interest_build::InterestKinds;
     use crate::pubsub::SubscriberPeer;
     use sce_forge_runtime::codec::SceCursor;
-    let mut tables = SessionTables::<Sinks>::new();
+    let mut tables = of_build::<Sinks>();
     let mut peer: SubscriberPeer = SubscriberPeer::default();
     let future = (false, true, false);
     for wire in [
@@ -6651,7 +6780,7 @@ fn tables_told_to_keep_no_interest_answer_one_by_subscription() {
     use crate::pubsub::{SubInterestAsk, SubscriberPeer};
     let written = crate::declare_reply_sink::Recorder::default();
     for keeps in [false, true] {
-        let mut tables = SessionTables::<Sinks>::new();
+        let mut tables = of_build::<Sinks>();
         tables.keep_interests(keeps);
         for key in ["a/b", "a/c"] {
             tables
@@ -6742,7 +6871,7 @@ fn tables_told_to_keep_no_interest_answer_one_by_subscription() {
 fn a_query_reaches_the_table_sets_queryables_by_the_registrys_rule() {
     use crate::query::LocalQueryables;
     use crate::query_mode::QueryTarget;
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     for (key, origin, complete, callback) in [
         ("q/a", Locality::Any, false, 1),
         ("q/a", Locality::Remote, true, 2),
@@ -6786,7 +6915,7 @@ fn a_query_reaches_the_table_sets_queryables_by_the_registrys_rule() {
 #[test]
 fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule() {
     use crate::declare::liveliness_subscriber::LocalLivelinessSubscribers;
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     // A subscriber's row of the same table, on the same key, is passed by every token.
     subscribe(&mut tables, "l/a", Locality::Any, 7);
     tables
@@ -6843,7 +6972,7 @@ fn a_token_reaches_the_table_sets_liveliness_subscribers_by_the_registrys_rule()
 /// holds an Interest, or a listener that finds no key without one.
 #[test]
 fn a_filter_that_asks_nothing_is_judged_on_its_own_key() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let before = tables.next_entity_id();
     let quiet = tables
         .declare_write_filter_as(Plane::Subscribers, "q", false, None, None)
@@ -6876,7 +7005,7 @@ fn a_filter_that_asks_nothing_is_judged_on_its_own_key() {
 /// spent no id, or with another id than its Interest's.
 #[test]
 fn a_filter_asks_the_groups_by_the_id_its_interest_spent() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let asking = tables
         .declare_write_filter(Plane::Subscribers, "k", false)
         .unwrap();
@@ -6894,7 +7023,7 @@ fn a_filter_asks_the_groups_by_the_id_its_interest_spent() {
 #[cfg(feature = "key-matching-listener")]
 #[test]
 fn a_key_listeners_own_filter_asks_no_group() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let listener = tables
         .declare_matching_listener_on(Plane::Subscribers, "m", true, 6)
         .unwrap();
@@ -6913,7 +7042,7 @@ fn a_key_listeners_own_filter_asks_no_group() {
 /// the row's, or naming the key by one it does not hold.
 #[test]
 fn a_filters_key_goes_on_the_wire_by_the_declaration_its_row_holds() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let declared = tables.declare_keyexpr("demo/pub").unwrap();
     let named = tables
         .declare_write_filter_as(
@@ -6951,7 +7080,7 @@ fn a_filters_key_goes_on_the_wire_by_the_declaration_its_row_holds() {
 /// none over or lets it go itself, or a filter kept past a full count.
 #[test]
 fn a_write_filter_holds_its_keys_declaration_until_it_goes() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let declared = tables.declare_keyexpr("demo/pub").unwrap();
     let holds = |tables: &Tables| {
         tables
@@ -7030,7 +7159,7 @@ fn a_write_filter_holds_its_keys_declaration_until_it_goes() {
 /// refusal that takes the hold reds the last `undeclare_keyexpr`.
 #[test]
 fn a_write_filters_row_takes_over_the_hold_its_caller_hands() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     tables.limit_to(&TableRows {
         publishers: 1,
         ..rows()
@@ -7110,7 +7239,7 @@ fn a_write_filters_row_takes_over_the_hold_its_caller_hands() {
 #[test]
 fn a_listener_on_a_key_opens_an_interest_of_its_own() {
     let carried = cfg!(feature = "carries-local-subscriber");
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let alone = tables
         .declare_matching_listener_on(Plane::Subscribers, "m", true, 6)
         .unwrap();
@@ -7170,7 +7299,7 @@ fn a_listener_on_a_key_opens_an_interest_of_its_own() {
 #[cfg(feature = "key-matching-listener")]
 #[test]
 fn a_listeners_own_filter_is_no_entitys() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let listener = tables
         .declare_matching_listener_on(Plane::Subscribers, "m", true, 6)
         .unwrap();
@@ -7200,7 +7329,7 @@ fn a_listener_on_a_key_counts_the_peers_by_the_matching_rule() {
     let queryables = Plane::Queryables {
         complete_required: false,
     };
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let listener = tables
         .declare_matching_listener_on(queryables, "m", false, 6)
         .unwrap();
@@ -7236,7 +7365,7 @@ fn a_listener_on_a_key_counts_the_peers_by_the_matching_rule() {
 #[cfg(feature = "key-matching-listener")]
 #[test]
 fn a_key_listeners_filter_is_held_to_the_key_listeners_rows() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     tables.limit_to(&TableRows {
         publishers: 1,
         key_listeners: 1,
@@ -7283,7 +7412,7 @@ fn a_key_listeners_filter_is_held_to_the_key_listeners_rows() {
 ))]
 #[test]
 fn a_local_key_listener_counts_the_sessions_own_entities_alone() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let peers = Peers::default();
     peers.declares.set(true);
     let local = tables
@@ -7333,7 +7462,7 @@ fn a_local_key_listener_counts_the_sessions_own_entities_alone() {
     );
     let _ = tables.undeclare_subscriber(remote_only.handle);
 
-    let mut bound = Tables::new();
+    let mut bound = of_build::<Calls>();
     bound.limit_to(&TableRows {
         key_listeners: 1,
         ..rows()
@@ -7363,7 +7492,7 @@ fn a_local_key_listener_counts_the_sessions_own_entities_alone() {
 ))]
 #[test]
 fn a_local_key_listener_counts_none_of_its_own_where_the_build_carries_no_own_delivery() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let local = tables
         .declare_local_matching_listener_on(Plane::Subscribers, "k", true, 1)
         .unwrap();
@@ -7398,7 +7527,7 @@ fn a_local_key_listener_counts_none_of_its_own_where_the_build_carries_no_own_de
 #[test]
 fn an_interest_names_its_rest_by_a_range_of_its_key() {
     let rest = |text: &str| Some(std::string::String::from(text));
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let named = |tables: &mut Tables, key: &str, suffix: &str| {
         let filter = tables
             .declare_write_filter_as(
@@ -7446,12 +7575,12 @@ fn an_interest_names_its_rest_by_a_range_of_its_key() {
         "nowhere in the key: the key whole"
     );
     assert_eq!(
-        named(&mut Tables::new(), "ä/ö/ü", "ö"),
+        named(&mut of_build::<Calls>(), "ä/ö/ü", "ö"),
         (5, rest("ö"), true),
         "inside the key, after characters of two bytes"
     );
     assert_eq!(
-        named(&mut Tables::new(), "s", "s/t"),
+        named(&mut of_build::<Calls>(), "s", "s/t"),
         (0, rest("s"), true),
         "a rest longer than the key: the key whole"
     );
@@ -7483,7 +7612,7 @@ fn an_interest_names_its_rest_by_a_range_of_its_key() {
 /// or that reads a row of another kind as a listener.
 #[test]
 fn a_listener_is_reached_by_its_handle_until_it_goes() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "m", false)
         .unwrap()
@@ -7521,7 +7650,7 @@ fn a_listener_is_reached_by_its_handle_until_it_goes() {
 /// it, or by an owner column stored where the build has the entity alone.
 #[test]
 fn a_listener_on_a_filter_leaves_the_filter_standing() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "m", false)
         .unwrap()
@@ -7588,7 +7717,7 @@ fn a_variant_of_a_kind_not_kept_takes_no_room() {
 /// slots, each other table holding a count of rows no other holds.
 #[test]
 fn each_table_of_declarations_is_read_through_its_own_slots() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let keyexpr = tables.declare_keyexpr("k").unwrap();
     let subscribers = [
         subscribe(&mut tables, "s0", Locality::Any, 0),
@@ -7665,7 +7794,7 @@ fn each_table_of_declarations_is_read_through_its_own_slots() {
 /// (`LivelinessSubscribers::get`, `undeclare_subscriber`'s kind check).
 #[test]
 fn a_rows_word_names_its_handle_in_its_own_table_alone() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let subscriber = tables
         .declare_subscriber("s", Locality::Any, KeyForm::default(), 1)
         .unwrap()
@@ -7737,7 +7866,7 @@ fn a_rows_word_names_its_handle_in_its_own_table_alone() {
 /// reads as an Interest.
 #[test]
 fn a_filter_that_asks_nothing_holds_its_place_among_the_interests() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let first = tables
         .declare_write_filter(Plane::Subscribers, "f0", false)
         .unwrap();
@@ -7774,7 +7903,7 @@ fn a_planes_write_filters_are_held_to_its_own_bound() {
     let querier = Plane::Queryables {
         complete_required: false,
     };
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     tables.limit_to(&TableRows {
         publishers: 1,
         queriers: 2,
@@ -7797,7 +7926,7 @@ fn a_planes_write_filters_are_held_to_its_own_bound() {
         Err(RegisterError::TableFull)
     ));
 
-    let mut unbound = Tables::new();
+    let mut unbound = of_build::<Calls>();
     assert!(unbound
         .declare_write_filter(Plane::Subscribers, "p0", false)
         .is_ok());
@@ -7818,7 +7947,7 @@ fn a_plain_way_carries_the_head_of_its_declaration() {
     use crate::lent_push::PutHead;
     use crate::publish_options::PlainPutParams;
     use crate::sample::QosLevel;
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let declared = tables.declare_keyexpr("demo/x").unwrap();
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "demo/x", false)
@@ -7853,20 +7982,20 @@ fn a_plain_way_carries_the_head_of_its_declaration() {
     }
 }
 
-/// A plain way is planned at an epoch only for its key named by its head's declaration alone, and
-/// its put is read back at that epoch alone and for that key alone, its bytes wherever they lie,
-/// named by that declaration and written from the way's head. A put on another key leaves the plan
-/// standing. A way stated again is planned again. Turned red by a plan kept for a key the head does
-/// not name (the literal, or a key past the declaration), by a plan read at another epoch or for
-/// another key, by a key told apart by its place, by a put on another key that drops the plan, or
-/// by a way stated again that keeps its plan.
+/// A plain way is planned only for its key named by its head's declaration alone, and its put is
+/// read back for that key alone, its bytes wherever they lie, named by that declaration and written
+/// from the way's head, until the plan is forgotten. A put on another key leaves the plan standing.
+/// A way stated again is planned again. Turned red by a plan kept for a key the head does not name
+/// (the literal, or a key past the declaration), by a plan read for another key or once forgotten
+/// (`WriteFilterRow::forget_plan`), by a key told apart by its place, by a put on another key that
+/// drops the plan, or by a way stated again that keeps its plan.
 #[cfg(all(feature = "alloc", feature = "codec-push"))]
 #[test]
-fn a_plain_way_is_planned_at_one_epoch_for_its_heads_key_alone() {
+fn a_plain_way_is_planned_for_its_heads_key_alone_until_forgotten() {
     use crate::named_key::NamedKey;
     use crate::publish_options::PlainPutParams;
     use crate::wire_key::{MappedId, WireKey};
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let declared = tables.declare_keyexpr("demo/x").unwrap();
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "demo/x", false)
@@ -7882,49 +8011,51 @@ fn a_plain_way_is_planned_at_one_epoch_for_its_heads_key_alone() {
     let at = KeyexprRef::by_id(declared.id);
     tables.keep_write_filter_plain(filter, Some((params, at)));
     let row = tables.write_filters().get(filter).unwrap();
-    assert!(row.planned_put(7, "demo/x").is_none(), "no plan yet");
+    assert!(row.planned_put("demo/x").is_none(), "no plan yet");
     assert!(
-        !row.keep_plan(7, NamedKey::literal("demo/x").unwrap()),
+        !row.keep_plan(NamedKey::literal("demo/x").unwrap()),
         "the literal is not the key the head names"
     );
-    assert!(row.planned_put(7, "demo/x").is_none());
+    assert!(row.planned_put("demo/x").is_none());
     let past = tables.named_at("demo/x/y", at).expect("a key");
     assert!(
-        !row.keep_plan(7, past),
+        !row.keep_plan(past),
         "a key past the declaration is not the filter's key"
     );
     let named = tables.named_at("demo/x", at).expect("a key");
-    assert!(row.keep_plan(7, named));
-    let planned = row.planned_put(7, row.key()).expect("planned at 7");
+    assert!(row.keep_plan(named));
+    let planned = row.planned_put(row.key()).expect("planned");
     assert_eq!(planned.key().text(), "demo/x");
     assert_eq!(
         planned.key().wire(),
         WireKey::Id(MappedId::new(declared.id).unwrap())
     );
     assert_eq!(Some(planned.head()), row.plain().and_then(|way| way.head));
-    assert!(row.planned_put(8, "demo/x").is_none(), "another epoch");
-    assert!(row.planned_put(7, "demo/x/y").is_none(), "another key");
+    assert!(row.planned_put("demo/x/y").is_none(), "another key");
     let elsewhere = *b"demo/x";
     let elsewhere = core::str::from_utf8(&elsewhere).unwrap();
     let lent = row
-        .planned_put(7, elsewhere)
+        .planned_put(elsewhere)
         .expect("the key's bytes, wherever they lie");
     assert!(
         core::ptr::eq(lent.key().text(), elsewhere),
         "the plan's key is named on the text the sender gave, not the row's"
     );
+    assert!(!row.keep_plan(past), "a put on another key plans nothing");
     assert!(
-        !row.keep_plan(7, past),
-        "a put on another key plans nothing"
-    );
-    assert!(
-        row.planned_put(7, "demo/x").is_some(),
+        row.planned_put("demo/x").is_some(),
         "and leaves the plan standing"
     );
+    row.forget_plan();
+    assert!(
+        row.planned_put("demo/x").is_none(),
+        "a forgotten plan is not taken"
+    );
+    assert!(row.keep_plan(named), "planned again");
     tables.keep_write_filter_plain(filter, Some((params, at)));
     let row = tables.write_filters().get(filter).unwrap();
     assert!(
-        row.planned_put(7, "demo/x").is_none(),
+        row.planned_put("demo/x").is_none(),
         "a way stated again is planned again"
     );
 }
@@ -7940,7 +8071,7 @@ fn a_key_is_named_at_its_declarations_row() {
     use crate::named_key::NamedKey;
     use crate::publish_options::PlainPutParams;
     use crate::wire_key::{KeyText, MappedId, WireKey};
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let declared = tables.declare_keyexpr("demo/").unwrap();
     let other = tables.declare_keyexpr("other/").unwrap();
     let filter = tables
@@ -8018,7 +8149,7 @@ fn a_key_is_named_at_its_declarations_row() {
 /// by a row read that keeps the peers' answer apart from the handle's.
 #[test]
 fn a_write_filter_row_answers_as_its_handle_does() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "k", false)
         .unwrap()
@@ -8047,7 +8178,7 @@ fn a_write_filter_row_answers_as_its_handle_does() {
 /// red by a listeners' read of its own, which asks the peers again.
 #[test]
 fn a_listeners_verdict_is_its_filters_answer() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "k", false)
         .unwrap()
@@ -8091,7 +8222,7 @@ fn a_listeners_verdict_is_its_filters_answer() {
 /// by in place of its own reds the last.
 #[test]
 fn a_rows_declaration_names_the_keys_it_starts_and_an_entity_lends_its_own() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let announced = tables.declare_keyexpr("demo/").unwrap();
     let own = tables.declare_keyexpr("demo/x").unwrap();
     assert_eq!(
@@ -9181,8 +9312,8 @@ fn a_tokens_fan_pins_the_liveliness_subscribers_it_reaches_in_one_hold() {
 /// that does not carry the generation reds the assertions on the other generation.
 #[test]
 fn a_rows_count_is_taken_at_its_address_by_its_generation_and_its_last_hold_by_the_table() {
-    let mut tables = Tables::new();
-    let other = Tables::new();
+    let mut tables = of_build::<Calls>();
+    let other = of_build::<Calls>();
     let declared = tables.declare_keyexpr("demo/row").unwrap();
     let at: *const _ = tables.keyexprs().get(declared.handle).unwrap().head();
     // SAFETY: the row stands where it was put until its last hold goes, at the end; the table's
@@ -9237,7 +9368,7 @@ fn a_rows_count_is_taken_at_its_address_by_its_generation_and_its_last_hold_by_t
 /// that removes the rows reds the length kept.
 #[test]
 fn the_close_retracts_every_declarations_count_where_its_row_lies() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let first = tables.declare_keyexpr("demo/close/a").unwrap();
     let second = tables.declare_keyexpr("demo/close/b").unwrap();
     let at: *const _ = tables.keyexprs().get(first.handle).unwrap().head().count();
@@ -9282,7 +9413,7 @@ fn the_close_retracts_every_declarations_count_where_its_row_lies() {
 /// than the handle's reds the last assertion.
 #[test]
 fn a_retracted_declarations_hold_spares_its_rows_next_declaration_below_65536_reuses() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let first = tables.declare_keyexpr("demo/row/first").unwrap();
     let at: *const _ = tables.keyexprs().get(first.handle).unwrap().head().count();
     // SAFETY: the table keeps its rows where they were put; the count is read while the first
@@ -9417,7 +9548,7 @@ fn growable_rows_stay_where_they_were_put_past_the_builds_bound() {
 #[test]
 fn a_reference_finds_its_declaration_by_one_lookup_for_every_reader() {
     use crate::named_key::NamedKey;
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let first = tables.declare_keyexpr("demo/a").unwrap();
     let old = tables.declare_keyexpr("demo/k").unwrap();
     let last = tables.declare_keyexpr("demo/z").unwrap();
@@ -9574,7 +9705,7 @@ fn an_on_use_subscriber_undeclared_while_its_callback_runs_is_let_go_by_the_last
 /// `cancel_get` not taking an ended get off the count, or by it taking a standing get off it.
 #[test]
 fn the_tables_count_the_ended_gets_until_each_is_retired() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let answered = tables
         .begin_get(
             PendingGetAsk {
@@ -9647,7 +9778,7 @@ fn facts_of(
 /// table, which leaves such a walk on it for good, or by its callback wrapped as a subscriber's.
 #[test]
 fn a_walk_of_the_subscribers_slots_undeclares_a_row_of_either_kind() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     subscribe(&mut tables, "s", Locality::Any, 1);
     tables
         .declare_liveliness_subscriber("l", false, KeyForm::default(), 2)
@@ -9694,7 +9825,7 @@ fn a_walk_of_the_subscribers_slots_undeclares_a_row_of_either_kind() {
 /// in another kind's variant, reds the `taken` line.
 #[test]
 fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let prefix = tables.declare_keyexpr("demo").unwrap();
     let alone = tables.keyexprs().get(prefix.handle).unwrap().holds();
     let form = KeyForm {
@@ -9791,11 +9922,11 @@ fn one_undeclaration_takes_a_row_of_every_kind_by_its_table() {
 /// one that wrapped a refused callback in another kind's variant reds a `matches!` line.
 #[test]
 fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let asks = [
         EntityAsk::subscriber(Locality::Any, 1),
         EntityAsk::queryable(Locality::Any, true, false, 2),
-        EntityAsk::Token,
+        EntityAsk::token(),
         EntityAsk::liveliness_subscriber(false, 3),
     ];
     let declared: Vec<DeclaredEntity> = asks
@@ -9837,7 +9968,7 @@ fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
     assert_eq!(refused.why, RegisterError::KeyexprTooLong);
     assert!(matches!(refused.callback, TakenRow::Queryable(5)));
     let refused = fixed
-        .declare_entity(&long, KeyForm::default(), EntityAsk::Token)
+        .declare_entity(&long, KeyForm::default(), EntityAsk::token())
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::KeyexprTooLong);
     assert!(matches!(refused.callback, TakenRow::Token));
@@ -9855,7 +9986,7 @@ fn one_declaration_puts_an_entity_of_every_kind_in_its_own_table() {
 /// `given back`.
 #[test]
 fn a_write_filter_is_declared_by_the_one_declaration() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let declared = tables.declare_keyexpr("demo/f").unwrap();
     let filter = |ask| EntityAsk::WriteFilter {
         plane: Plane::Subscribers,
@@ -9893,7 +10024,7 @@ fn a_write_filter_is_declared_by_the_one_declaration() {
         .interest()
         .is_none());
     let token = tables
-        .declare_entity("demo/t", KeyForm::default(), EntityAsk::Token)
+        .declare_entity("demo/t", KeyForm::default(), EntityAsk::token())
         .unwrap();
     assert_eq!(token.id, 3);
 
@@ -9904,7 +10035,7 @@ fn a_write_filter_is_declared_by_the_one_declaration() {
         .unwrap_err();
     assert!(matches!(refused.callback, TakenRow::WriteFilter));
     let token = fixed
-        .declare_entity("demo/t", KeyForm::default(), EntityAsk::Token)
+        .declare_entity("demo/t", KeyForm::default(), EntityAsk::token())
         .unwrap();
     assert_eq!(token.id, 1, "given back");
 }
@@ -9921,7 +10052,7 @@ fn a_write_filter_is_declared_by_the_one_declaration() {
 /// reds `loan`.
 #[test]
 fn a_write_filters_row_keeps_its_schema_loan_and_facts() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let schema = [0xff_u8, 0x00, 0xc3, 0x28];
     let filter = |schema| EntityAsk::WriteFilter {
         plane: Plane::Subscribers,
@@ -9980,7 +10111,7 @@ fn a_write_filters_row_keeps_its_schema_loan_and_facts() {
 /// that numbered no filter that asks nothing reds `an entity's`.
 #[test]
 fn a_quiet_filter_is_admitted_with_no_id_left() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     tables.entity_ids_from(None);
     assert!(
         tables
@@ -10022,7 +10153,7 @@ fn a_quiet_filter_is_admitted_with_no_id_left() {
 /// taken before its key's declaration was found to have room, and kept, reds `no id kept`.
 #[test]
 fn a_write_filter_is_admitted_as_every_entity_is() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let other = tables.declare_keyexpr("other").unwrap();
     let filter = tables
         .declare_write_filter_as(
@@ -10079,7 +10210,7 @@ fn a_write_filter_is_admitted_as_every_entity_is() {
 /// left the listener counted on its filter reds `counted no more`.
 #[test]
 fn a_filters_unwatch_waits_for_its_listeners_to_go_as_entities() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "w", false)
         .unwrap();
@@ -10120,7 +10251,7 @@ fn a_filters_unwatch_waits_for_its_listeners_to_go_as_entities() {
 /// `quiet`.
 #[test]
 fn an_undeclared_write_filter_hands_back_the_id_it_spent() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let filter = |ask| EntityAsk::WriteFilter {
         plane: Plane::Subscribers,
         count_local: false,
@@ -10197,7 +10328,7 @@ fn a_row_undeclared_while_called_is_held_until_its_last_call_ends() {
 fn every_declared_kind_is_told_as_its_row_states_it() {
     use crate::declare_form::GroupDeclaration;
     use std::string::String;
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let sub = tables
         .declare_subscriber("t/s", Locality::Remote, KeyForm::default(), 1)
         .unwrap();
@@ -10264,7 +10395,7 @@ fn every_declared_kind_is_told_as_its_row_states_it() {
 /// `handed back`; one that spent an id reds `no id spent`.
 #[test]
 fn the_one_declaration_reads_each_kinds_facts_and_hands_a_refused_callback_back() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     tables.limit_to(&TableRows {
         subscribers: 1,
         ..rows()
@@ -10380,7 +10511,7 @@ fn tables_that_keep_no_token_refuse_one_through_the_one_declaration() {
     let rows = small_rows();
     let (mut tables, _) = placed::<NoneKept>(&rows, 256);
     let refused = tables
-        .declare_entity("t", KeyForm::default(), EntityAsk::Token)
+        .declare_entity("t", KeyForm::default(), EntityAsk::token())
         .unwrap_err();
     assert_eq!(refused.why, RegisterError::TableFull);
     assert!(matches!(refused.callback, TakenRow::Token));
@@ -10406,7 +10537,7 @@ fn tables_that_keep_no_token_refuse_one_through_the_one_declaration() {
 /// `held once`; a refusal that keeps the prefix's hold reds `the prefix's hold given back`.
 #[test]
 fn an_entity_holds_each_declaration_once_from_its_put() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let declared = tables.declare_keyexpr("demo/h").unwrap();
     let holds = |tables: &Tables, handle| tables.keyexprs().get(handle).map(|row| row.holds());
     let form = KeyForm {
@@ -10484,7 +10615,7 @@ fn found_in(tables: &Tables, handle: KeyexprHandle) -> FoundDeclaration<'_> {
 /// reds `kept`; one that keeps a hold another still shares reds `given back where it lies`.
 #[test]
 fn a_refused_entitys_last_hold_is_kept_for_the_table_to_let_go() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let declared = tables.declare_keyexpr("demo/r").unwrap();
     let full = tables.declare_keyexpr("demo/r/f").unwrap();
     while tables.retain_keyexpr(full.handle) {}
@@ -10546,7 +10677,7 @@ fn only(n: u8) -> RowLinks {
 #[cfg(feature = "link-sets")]
 #[test]
 fn a_key_declared_on_a_set_is_apart_from_the_same_key_on_another_set_or_on_none() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let anywhere = tables.declare_keyexpr("demo/").unwrap();
     let on_two = tables
         .declare_keyexpr_on("demo/", only(2), false, |_| true)
@@ -10675,7 +10806,7 @@ fn a_liveliness_subscriber_on_a_set_hears_the_tokens_of_its_faces_alone() {
 #[test]
 fn a_row_is_told_to_the_faces_its_links_admit() {
     use crate::pubsub::LocalSubscribers;
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let limited = tables
         .declare_entity_on(
             "a/b",
@@ -10708,7 +10839,7 @@ fn a_row_is_told_to_the_faces_its_links_admit() {
     {
         use crate::declare::local_token::HeldTokens;
         let token = tables
-            .declare_entity_on("t", KeyForm::default(), EntityAsk::Token, only(1))
+            .declare_entity_on("t", KeyForm::default(), EntityAsk::token(), only(1))
             .unwrap();
         let tokens = |tables: &Tables, face| {
             let mut ids = Vec::new();
@@ -10729,7 +10860,7 @@ fn a_row_is_told_to_the_faces_its_links_admit() {
 #[cfg(feature = "publish-statements")]
 #[test]
 fn a_write_filter_addressed_to_one_node_counts_that_nodes_face_alone() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "demo/one", true)
         .unwrap()
@@ -10783,7 +10914,7 @@ fn a_write_filter_addressed_to_one_node_counts_that_nodes_face_alone() {
 #[test]
 fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
     use crate::publish_options::PlainPutParams;
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let declared = tables.declare_keyexpr("demo/x").unwrap();
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "demo/x", false)
@@ -10814,7 +10945,7 @@ fn a_write_filter_addressed_to_one_node_keeps_no_plain_way() {
 #[test]
 fn a_write_filters_row_keeps_the_links_its_entity_is_limited_to() {
     use crate::link_restriction::{LinkRestriction, RowLinks};
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let filter = tables
         .declare_write_filter(Plane::Subscribers, "demo/limited", false)
         .unwrap()
@@ -10846,7 +10977,7 @@ fn a_write_filters_row_keeps_the_links_its_entity_is_limited_to() {
 #[test]
 fn a_write_filter_declared_on_a_set_is_told_through_that_set_alone() {
     use crate::link_restriction::{LinkRestriction, RowLinks};
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let filter = |key| EntityAsk::WriteFilter {
         plane: Plane::Subscribers,
         count_local: false,
@@ -10917,7 +11048,7 @@ fn begun_get(tables: &mut Tables, kind: GetKind, callback: u32) -> GetBegun {
 fn a_get_of_a_link_and_two_groups_counts_each_groups_finals_by_place_and_ends_once() {
     use crate::get_legs::LegOwes;
     let (link, first, second) = (1, 4, 9);
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let get = begun_get(&mut tables, GetKind::Query, 1);
     assert!(tables.owe_leg(get.handle, link, LegOwes::Final, false));
     assert!(tables.owe_leg(get.handle, first, LegOwes::Members(2), false));
@@ -10984,7 +11115,7 @@ fn a_get_of_a_link_and_two_groups_counts_each_groups_finals_by_place_and_ends_on
 #[test]
 fn a_gets_legs_are_the_faces_of_its_row_and_its_last_final_ends_it() {
     use crate::get_legs::LegOwes;
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let get = begun_get(&mut tables, GetKind::Query, 1);
     assert!(tables.owe_leg(get.handle, 2, LegOwes::Final, false));
     assert!(
@@ -11029,7 +11160,7 @@ fn a_gets_legs_are_the_faces_of_its_row_and_its_last_final_ends_it() {
 #[test]
 fn a_groups_leg_owes_a_final_of_each_member_and_an_unsent_leg_is_taken_back() {
     use crate::get_legs::{LegColumn, LegOwes};
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let get = begun_get(&mut tables, GetKind::Query, 1);
     assert!(
         !tables.owe_leg(get.handle, 9, LegOwes::Members(0), false),
@@ -11080,7 +11211,7 @@ fn a_groups_leg_owes_a_final_of_each_member_and_an_unsent_leg_is_taken_back() {
 #[test]
 fn a_faces_loss_ends_its_legs_and_its_leaving_forgets_them() {
     use crate::get_legs::{LegColumn, LegOwes};
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let one = begun_get(&mut tables, GetKind::Query, 1);
     let two = begun_get(&mut tables, GetKind::Query, 2);
     assert!(tables.owe_leg(one.handle, 3, LegOwes::Final, true));
@@ -11128,7 +11259,7 @@ fn a_faces_loss_ends_its_legs_and_its_leaving_forgets_them() {
 #[cfg(feature = "liveliness-get")]
 #[test]
 fn a_snapshots_interest_id_names_its_get_and_a_stale_one_is_dropped() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let first = begun_get(&mut tables, GetKind::Snapshot, 1);
     let second = begun_get(&mut tables, GetKind::Snapshot, 2);
     let (one, two) = (
@@ -11312,7 +11443,7 @@ fn the_kept_tables_one_call_reads_find_what_their_lends_find() {
 /// count (a field put before them), which reads another field as the id.
 #[test]
 fn a_declarations_facts_are_read_at_its_counts_address() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let first = tables.declare_keyexpr("demo/facts/first").unwrap();
     let second = tables
         .declare_keyexpr_on(
@@ -11359,7 +11490,7 @@ fn a_declarations_facts_are_read_at_its_counts_address() {
 fn an_aggregate_is_told_as_a_subscriber_and_its_subscribers_are_untold_but_hear() {
     use crate::declare_form::GroupDeclaration;
     use crate::pubsub::LocalSubscribers;
-    let mut tables = SessionTables::<Sinks>::new();
+    let mut tables = of_build::<Sinks>();
     let aggregate = tables
         .declare_entity("a/**", KeyForm::default(), EntityAsk::Aggregate)
         .unwrap();
@@ -11399,8 +11530,9 @@ fn an_aggregate_is_told_as_a_subscriber_and_its_subscribers_are_untold_but_hear(
         .unwrap();
     let under: SubscriberHandle = under.row.handle().unwrap();
     let control: SubscriberHandle = control.row.handle().unwrap();
-    let untold =
-        |tables: &SessionTables<Sinks>, handle| tables.subscribers().get(handle).unwrap().untold();
+    let untold = |tables: &SessionTables<Sinks, Built>, handle| {
+        tables.subscribers().get(handle).unwrap().untold()
+    };
     assert!(untold(&tables, under), "untold");
     assert!(!untold(&tables, control));
     assert_eq!(
@@ -11425,7 +11557,7 @@ fn an_aggregate_is_told_as_a_subscriber_and_its_subscribers_are_untold_but_hear(
 #[cfg(feature = "declaration-aggregation")]
 #[test]
 fn an_aggregate_filter_holds_the_shared_interest_and_counts_none_of_the_sessions_own() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     subscribe(&mut tables, "a/b", Locality::Any, 1);
     let aggregate = tables
         .declare_aggregate_filter("a/**", InterestName::whole("a/**"))
@@ -11462,7 +11594,7 @@ fn an_aggregate_filter_holds_the_shared_interest_and_counts_none_of_the_sessions
 /// by a verdict that reads every filter alike (`SessionTables::write_filter_row_open`).
 #[test]
 fn a_filter_that_asked_for_an_aggregated_answer_reads_the_peers_answer_for_one() {
-    let mut tables = Tables::new();
+    let mut tables = of_build::<Calls>();
     let ask = |aggregate| {
         Some(InterestName {
             mapping_id: 0,
@@ -11502,4 +11634,76 @@ fn a_filter_that_asked_for_an_aggregated_answer_reads_the_peers_answer_for_one()
         Some(true),
         "and opens when that answer does"
     );
+}
+
+/// An ask states its kind and the facts only that kind states, made where the kind is known; its
+/// callback is made into the row's by its kind's maker, the facts as they were, and a maker that
+/// refuses hands the ask back whole. Turned red by a constructor that states another kind or loses
+/// a fact, a cache mark on another kind, or a refusal that loses the callback.
+#[test]
+fn a_listener_ask_states_its_kind_and_makes_its_callback_by_it() {
+    type Ask = ListenerAsk<EntityCallback<u8, u16, (), u32>>;
+    let queryable = Ask::queryable(Locality::Remote, true, false, 7);
+    assert_eq!(queryable.kind(), ListenerKind::Queries);
+    assert_eq!(
+        (
+            queryable.origin(),
+            queryable.complete(),
+            queryable.history()
+        ),
+        (Locality::Remote, true, false)
+    );
+    let cache = queryable.history_cache();
+    assert!(cache.history(), "a queryable is marked a history cache's");
+    let subscriber = Ask::subscriber(Locality::SessionLocal, 3).history_cache();
+    assert_eq!(
+        (subscriber.kind(), subscriber.origin(), subscriber.history()),
+        (ListenerKind::Samples, Locality::SessionLocal, false),
+        "another kind is no cache's"
+    );
+    let tokens = Ask::liveliness_subscriber(true, 5);
+    assert_eq!(
+        (tokens.kind(), tokens.origin(), tokens.history()),
+        (ListenerKind::Tokens, Locality::Any, true)
+    );
+    let token = Ask::token(());
+    assert_eq!(
+        (token.kind(), token.origin()),
+        (ListenerKind::Token, Locality::Any)
+    );
+
+    let Ok(made) = cache.try_make(
+        'w',
+        |w, s| -> Result<u8, (char, u8)> { Err((w, s)) },
+        |w, l| -> Result<u16, (char, u16)> { Err((w, l)) },
+        |w, t| -> Result<(), (char, ())> { Err((w, t)) },
+        |_w, q| -> Result<u64, (char, u32)> { Ok(u64::from(q) + 1) },
+    ) else {
+        panic!("the queryable's maker makes it");
+    };
+    assert_eq!(
+        (made.kind(), made.complete(), made.history()),
+        (ListenerKind::Queries, true, true),
+        "the facts as they were"
+    );
+    assert!(matches!(made.into_callback(), EntityCallback::Queries(8)));
+
+    let Err((with, refused)) = subscriber.try_make(
+        'w',
+        |w, s| -> Result<u8, (char, u8)> { Err((w, s)) },
+        |_w, l| -> Result<u16, (char, u16)> { Ok(l) },
+        |_w, t| -> Result<(), (char, ())> { Ok(t) },
+        |_w, q| -> Result<u32, (char, u32)> { Ok(q) },
+    ) else {
+        panic!("the subscriber's maker refuses it");
+    };
+    assert_eq!(with, 'w', "what the maker was handed comes back");
+    assert_eq!(
+        (refused.kind(), refused.origin()),
+        (ListenerKind::Samples, Locality::SessionLocal)
+    );
+    assert!(matches!(
+        refused.into_callback(),
+        EntityCallback::Samples(3)
+    ));
 }

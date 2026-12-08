@@ -4,8 +4,10 @@
 //! The unicast transport a session's links offer (`CoopConfig::transport_mode`): the QoS
 //! transport, a conduit for each priority, and the lean one, each network message bare behind its
 //! length, run on a link whose two ends both offered the same one, as upstream's handshake settles
-//! them (`io/zenoh-transport/src/unicast/establishment/ext/qos.rs`,
-//! `io/zenoh-transport/src/unicast/establishment/ext/lowlatency.rs`), and a link whose ends
+//! them (`io/zenoh-transport/src/unicast/establishment/ext/qos.rs` @
+//! `pub(crate) struct QoSFsm<'a> {`,
+//! `io/zenoh-transport/src/unicast/establishment/ext/lowlatency.rs` @
+//! `pub(crate) struct LowLatencyFsm<'a> {`), and a link whose ends
 //! offered different ones runs the universal transport. A mode the build does not carry is
 //! refused at the open.
 //!
@@ -19,7 +21,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
 
 #[cfg(all(feature = "listen", feature = "connectivity"))]
-use wz_capi_port::{SessionApi, SubscriberSink, WireKey};
+use wz_capi_port::{SubscriberSink, WireKey};
 #[cfg(any(feature = "transport-qos", feature = "transport-lowlatency"))]
 use wz_session_core::transport_mode::{TransportMode, UnsupportedCapability};
 #[cfg(all(feature = "listen", feature = "connectivity"))]
@@ -234,14 +236,14 @@ pub(super) fn hear(engine: &HandedSession, pattern: &str) -> Heard {
             pattern,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock()
                         .unwrap()
                         .push((sample.keyexpr.to_owned(), sample.payload.to_vec()));
                 }),
-            },
+            ),
         )
         .expect("the session declares");
     heard

@@ -5,7 +5,8 @@
 //! takes reaches Established only with a peer that presents an RSA key of the session's set and
 //! proves it holds its private half, and a link it dials presents the session's identity and owes
 //! the peer's in return, as upstream's two sides read
-//! (`io/zenoh-transport/src/unicast/establishment/ext/auth/pubkey.rs`, `recv_init_syn` and
+//! (`io/zenoh-transport/src/unicast/establishment/ext/auth/pubkey.rs` @
+//! `async fn recv_init_syn(`, `recv_init_syn` and
 //! `recv_init_ack`): a peer that asks nothing is not reached by a session that presents a key.
 //!
 //! The links are the world's streams (`tests::sim`): a listener handed to the world and a client

@@ -627,6 +627,16 @@ def selftest(args):
         fails.append("%s is %s" % (name, "not declared in traces.json" if name in present
                                    else "declared and missing"))
         print("FAIL %s" % fails[-1], flush=True)
+    # The traces are judged by TLC: without it the selftest has no verdict on them (exit 2), which
+    # a lane reads as a missing tool, not as a refused trace.
+    try:
+        formal_tools.find_java(args.java)
+        formal_tools.find_tlc_jar(args.tla2tools)
+    except formal_tools.Missing as e:
+        if fails:
+            print("%d failure(s) before the traces, which TLC judges: %s" % (len(fails), e))
+            return False
+        raise Refusal("the traces are judged by TLC: %s" % e)
     # Every kind of event an accepted trace holds is altered in some accepted trace, or the
     # manifest says why no change of it is refused at its step.
     kinds, covered = set(), set(manifest.get("unaltered", {}))

@@ -65,10 +65,10 @@ const BOUND: &[&str] = &["udp", "tcp", "tls", "quic", "quic-datagram"];
 const SECURE: &[&str] = &["tls", "quic", "quic-datagram"];
 
 /// The keys of an IP endpoint's `#` config upstream acts on, what each asks for and the schemes
-/// whose links read it. The TLS keys are `io/zenoh-link-commons/src/tls.rs`'s
-/// (@ `pub const TLS_ROOT_CA_CERTIFICATE_FILE: &str = "root_ca_certificate_file";` and the
-/// constants after it), the QUIC keys `io/zenoh-link-commons/src/quic/utils.rs`'s
-/// (@ `pub const QUIC_INITIAL_MTU: &str = "initial_mtu";`).
+/// whose links read it. The TLS keys are those of `io/zenoh-link-commons/src/tls.rs` @
+/// `pub const TLS_ROOT_CA_CERTIFICATE_FILE: &str = "root_ca_certificate_file";` and the
+/// constants after it, the QUIC keys those of `io/zenoh-link-commons/src/quic/utils.rs` @
+/// `pub const QUIC_INITIAL_MTU: &str = "initial_mtu";`.
 const KEYS: &[(&str, Reads, &[&str])] = &[
     ("exit_on_failure", Reads::Connection, IP),
     ("retry_period_init_ms", Reads::Connection, IP),

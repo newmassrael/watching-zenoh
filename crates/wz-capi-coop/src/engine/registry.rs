@@ -162,8 +162,8 @@ pub(super) type GetColumn = wz_session_core::get_legs::OwedLegs<0, 0>;
 /// which is asked nothing. Owing a leg is not a write of the face's peer tables
 /// (`MatchingRead::written`): a leg is the session's own ask, which no answer read off the peers'
 /// declarations depends on, so it owes neither the session's bookkeeping, nor a read of the
-/// matching listeners, nor a new send epoch; its deadline owes the bookkeeping by time instead
-/// (`Ledger::owe_leg_due`).
+/// matching listeners, nor a move of what a plan stands on; its deadline owes the bookkeeping by
+/// time instead (`Ledger::owe_leg_due`).
 #[cfg(feature = "query")]
 pub(super) fn leg_place(faces: &dyn FaceSets, face: FaceId) -> Option<usize> {
     #[cfg(any(feature = "local-queryable", wz_own_snapshot))]

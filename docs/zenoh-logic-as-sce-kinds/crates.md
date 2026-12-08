@@ -66,6 +66,7 @@ The `Where` column holds the slices that read the crate (`S1, S2`), or
 | `wz-host-sync` | S9 | |
 | `wz-host-test-support` | excluded: test | The host's free ports and TLS fixtures for the tests of either engine; names no engine and pulls in no tokio. |
 | `wz-integration-tests` | excluded: test | The merged integration test binaries. |
+| `wz-keyexpr-match` | S2, S6 | |
 | `wz-link-cause` | S9 | |
 | `wz-link-lwip` | S9 | |
 | `wz-link-quic` | S9 | |

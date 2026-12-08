@@ -93,8 +93,8 @@ hold as written, and the third needs two more boundaries beside the link. The st
 plans for:
 
 **T1. One session value holds every table.** `_z_session_t`
-(`vendor/zenoh-pico/include/zenoh-pico/net/session.h:121-214`) holds every local and remote entity
-list and the pending queries. Its transport is a field (`:132`, `_z_transport_t _tp`). Nothing
+(`vendor/zenoh-pico/include/zenoh-pico/net/session.h` @ `typedef struct _z_session_t {`) holds every
+local and remote entity list and the pending queries. Its transport is a field (`_z_transport_t _tp;`). Nothing
 re-holds a face, an entity or a get above it.
 
 wz today has a second holder between the doors and the session core: `wz_capi_coop`, 124,957 B in

@@ -229,8 +229,8 @@ fn received_from_the_driver(demo_stderr: &mut File) -> usize {
 fn run_arm(driver: &Path, arm: &str) -> String {
     let demo = wz_ap_demo_binary();
     assert_demo_binary_newer_than_sources(&demo);
-    let port_dialled = wz_runtime_tokio_test_support::free_port();
-    let port_listened = wz_runtime_tokio_test_support::free_port();
+    let port_dialled = wz_host_test_support::free_port();
+    let port_listened = wz_host_test_support::free_port();
     let mut capture = tempfile::tempfile().expect("the driver capture");
     let mut dialled_stderr = tempfile::tempfile().expect("the dialled demo's stderr");
     let mut dialling_stderr = tempfile::tempfile().expect("the dialling demo's stderr");

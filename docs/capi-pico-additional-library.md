@@ -175,7 +175,7 @@ wz_cdylib_runtime::c_library_runtime!();
 Under a profile that unwinds (the workspace's own check, lint and test builds) the crate links
 `std`, whose allocator and panic handler stand in, for the reason the core's library does: a stable
 toolchain builds no unwinding artifact without it. Every build that ships or is measured does not
-unwind (`capi-nostd`; the debug build of a package is the dev profile with `panic = "abort"`).
+unwind (`capi-nostd`, the one build a package ships).
 
 ### The runtime a library without `std` defines: one crate, `wz-cdylib-runtime`
 

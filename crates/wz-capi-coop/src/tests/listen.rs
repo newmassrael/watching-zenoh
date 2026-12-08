@@ -141,12 +141,12 @@ fn counting(session: &IpEngine, key: &'static str) -> Arc<AtomicUsize> {
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     heard
@@ -204,12 +204,12 @@ fn hearing(session: &IpEngine, key: &'static str) -> Arc<Mutex<Vec<Vec<u8>>>> {
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     heard
@@ -312,15 +312,15 @@ fn a_listener_hears_and_asks_every_client_it_has_taken() {
                 "demo/g/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Any,
-                    sink: crate::tests::answering(peer.holder(), move |_query, out| {
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    crate::tests::answering(peer.holder(), move |_query, out| {
                         out.send(wz_session_core::query_sink::AnswerParts::keyed(key, text))
                             .expect("a reply on a key under the query's");
                     }),
-                },
+                ),
             )
             .expect("the engine has queryables in this build");
         }
@@ -1164,7 +1164,7 @@ fn a_put_held_behind_a_send_on_one_face_is_kept_for_the_other_face() {
     }
 }
 
-/// The take that decides a publisher's first bare put at a send epoch plans its way only when
+/// The take that decides a publisher's first bare put with no plan plans its way only when
 /// every link up names the key as the session does, and asks each link by a try of its face's
 /// place, as it holds the session's lock and no face's place (`CoopEngine::keep_plan`). A face
 /// whose place another sender holds is not asked: the take may not wait for a place under the
@@ -1540,12 +1540,12 @@ fn a_composed_key_past_the_row_is_counted_where_the_session_reads_it() {
                 "**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock().unwrap().push(sample.keyexpr.to_owned());
                     }),
-                },
+                ),
             )
             .expect("the session declares the subscriber");
         let peer = world_client(&sim, &endpoint, 3, 0xc1);
@@ -1606,7 +1606,6 @@ fn beside_a_keeping_client(
     HandedSession,
     Arc<AtomicUsize>,
 ) {
-    use wz_capi_port::SessionApi;
     let (listener, endpoint) = world_reader(sim, |config| {
         config.idle_wait_ms = 10_000;
         config.lease_ms = 60_000;
@@ -1629,17 +1628,17 @@ fn beside_a_keeping_client(
             "demo/held/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: false,
-                allowed_origin: Locality::Any,
-                sink: QueryableSink::shared(
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                QueryableSink::shared(
                     move |_query: &QueryRef<'_>, row: QueryRow, _queryable: wz_capi_port::QblId| {
                         let engine = session.upgrade().expect("the session answering its query");
                         let _kept = engine.keep_query(row).expect("room to keep the query");
                     },
                 ),
-            },
+            ),
         )
         .expect("the engine has queryables in this build");
     let handed = sim.hand(client.clone());
@@ -2083,28 +2082,26 @@ fn a_departed_face_kept_for_its_tokens_holds_nothing_of_its_link() {
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::LivelinessSubscriber {
-                    history: false,
-                    sink: wz_capi_port::LivelinessSink::shared(
-                        move |sample: LivelinessSample<'_>| {
-                            if sample.kind != LivelinessSampleKind::Delete {
-                                put.fetch_add(1, Ordering::SeqCst);
-                                return;
-                            }
-                            let Some(engine) =
-                                <Holder as wz_capi_port::EngineHolder>::upgrade(&session)
-                            else {
-                                return;
-                            };
-                            let places = engine
-                                .departed_places()
-                                .iter()
-                                .map(|p| (p.at, p.link_held, p.facts_held, p.gate_live))
-                                .collect();
-                            into.lock().unwrap().push(places);
-                        },
-                    ),
-                },
+                wz_capi_port::EntityOrder::liveliness_subscriber(
+                    false,
+                    wz_capi_port::LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                        if sample.kind != LivelinessSampleKind::Delete {
+                            put.fetch_add(1, Ordering::SeqCst);
+                            return;
+                        }
+                        let Some(engine) =
+                            <Holder as wz_capi_port::EngineHolder>::upgrade(&session)
+                        else {
+                            return;
+                        };
+                        let places = engine
+                            .departed_places()
+                            .iter()
+                            .map(|p| (p.at, p.link_held, p.facts_held, p.gate_live))
+                            .collect();
+                        into.lock().unwrap().push(places);
+                    }),
+                ),
             )
             .expect("the listener declares its liveliness subscriber");
         let at: SocketAddr = endpoint

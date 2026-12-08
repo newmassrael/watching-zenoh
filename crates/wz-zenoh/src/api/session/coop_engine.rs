@@ -585,12 +585,12 @@ impl CoopSession {
             &key,
             port_glue::wire_key_of(0, None),
             None,
-            EntityOrder::Queryable {
-                history: false,
-                complete: COMPLETE,
-                allowed_origin: port_glue::engine_locality(Locality::Any),
+            EntityOrder::queryable(
+                port_glue::engine_locality(Locality::Any),
+                COMPLETE,
+                false,
                 sink,
-            },
+            ),
         );
         if let Err(refused) = declared {
             tracing::error!("Unable to serve the admin space: {refused}");
@@ -737,15 +737,15 @@ impl CoopSession {
             wire,
             links,
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: port_glue::engine_locality(origin),
-                sink: port_glue::subscriber_sink(
+            wz_capi_port::EntityOrder::subscriber(
+                port_glue::engine_locality(origin),
+                port_glue::subscriber_sink(
                     callback,
                     notifier,
                     #[cfg(feature = "unstable")]
                     timestamps,
                 ),
-            },
+            ),
         )
         .map_err(|refused| zerror!("the engine refused a subscriber: {refused}"))?;
         self.keep_row(declared.id, "subscriber")
@@ -895,11 +895,11 @@ impl CoopSession {
             wire,
             links,
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
+            wz_capi_port::EntityOrder::queryable(
+                port_glue::engine_locality(origin),
                 complete,
-                allowed_origin: port_glue::engine_locality(origin),
-                sink: query_glue::queryable_sink(
+                false,
+                query_glue::queryable_sink(
                     self.drive.engine_hold(),
                     callback,
                     notifier,
@@ -909,7 +909,7 @@ impl CoopSession {
                     #[cfg(all(feature = "unstable", feature = "shared-memory"))]
                     promotion,
                 ),
-            },
+            ),
         )
         .map_err(|refused| zerror!("the engine refused a queryable: {refused}"))?;
         self.keep_row(declared.id, "queryable")
@@ -935,8 +935,9 @@ impl CoopSession {
     /// its undeclaration ends its gets by their owner ([`Self::cancel_gets_of`]).
     ///
     /// Upstream's declaration also asks its peers for their queryables on the key
-    /// (`zenoh/src/api/session.rs` @ `options: InterestOptions::KEYEXPRS +
-    /// InterestOptions::QUERYABLES,`), which only the querier's matching reads. Here a matching
+    /// (`zenoh/src/api/session.rs` @
+    /// `options: InterestOptions::KEYEXPRS + InterestOptions::QUERYABLES,`), which only the
+    /// querier's matching reads. Here a matching
     /// listener and a matching status read what the peers declared to the session themselves
     /// ([`Self::matching_status`]), and each get is routed as the session's own is.
     pub(super) fn declare_querier(&self) -> ZResult<Id> {
@@ -965,7 +966,7 @@ impl CoopSession {
             port_glue::wire_key_of(scope, suffix),
             links,
             None,
-            wz_capi_port::EntityOrder::Token,
+            wz_capi_port::EntityOrder::token(),
         )
         .map_err(|refused| zerror!("the engine refused a liveliness token: {refused}"))?;
         self.keep_row(declared.id, "liveliness token")
@@ -1004,12 +1005,12 @@ impl CoopSession {
             wire,
             links,
             None,
-            wz_capi_port::EntityOrder::LivelinessSubscriber {
+            wz_capi_port::EntityOrder::liveliness_subscriber(
                 history,
-                sink: wz_capi_port::LivelinessSink::per_leg(port_glue::liveliness_legs(
+                wz_capi_port::LivelinessSink::per_leg(port_glue::liveliness_legs(
                     callback, notifier,
                 )),
-            },
+            ),
         )
         .map_err(|refused| zerror!("the engine refused a liveliness subscriber: {refused}"))?;
         self.keep_row(declared.id, "liveliness subscriber")

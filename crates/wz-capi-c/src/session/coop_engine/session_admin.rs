@@ -2,25 +2,29 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The session's own admin space, `@/<zid>/session/**`, as zenoh's session declares it at every
-//! open whatever its config says (`zenoh/src/api/session.rs:901`, `admin::init(session.downgrade());`):
+//! open whatever its config says (`zenoh/src/api/session.rs` @
+//! `admin::init(session.downgrade());`):
 //! a queryable of the session's own on that key and one on the key an advanced subscriber asks a
 //! publisher's history by, `@adv/pub/<zid>/_/_/@/@/<zid>/session/**`, which answers under the
-//! first (`zenoh/src/api/admin.rs:164-191`). Each answers the session's transports, one key a
+//! first (`zenoh/src/api/admin.rs` @
+//! `pub(crate) fn init(session: WeakSession) {`). Each answers the session's transports, one key a
 //! transport (`transport/unicast/<zid>` or `transport/multicast/<zid>`), and each of their links
 //! under its transport's key (`link/<hash>`), with upstream's JSON
-//! (`zenoh/src/api/admin.rs:72-137`), in the order the session lists its faces
-//! (`zenoh/src/api/admin.rs:326-348`).
+//! (`zenoh/src/api/admin.rs` @ `struct TransportJson {`), in the order the session lists its faces
+//! (`zenoh/src/api/admin.rs` @ `pub(crate) fn on_admin_query(`).
 //!
 //! A link's key is the decimal of the hash std's `DefaultHasher` gives upstream's `Link`
-//! (`zenoh/src/api/admin.rs:155-162`), whose derived `Hash` reads its fields in their order
-//! (`zenoh/src/api/info.rs:321-333`): the same hasher fed the same values of the same types
-//! gives the same key ([`LinkFields`]).
+//! (`zenoh/src/api/admin.rs` @
+//! `fn ke_link(link: &Link) -> OwnedKeyExpr {`), whose derived `Hash` reads its fields in their
+//! order (`zenoh/src/api/info.rs` @ `pub struct Link {`): the same hasher fed the same values of
+//! the same types gives the same key ([`LinkFields`]).
 //!
 //! A group member's link is told by its ends as the session reports them, this node's end being
 //! the group's locator and the peer's the address the member sends from, as the zenoh-c ABI's link
 //! doors report it (`crate::events`); upstream's multicast link names its own send socket and the
-//! group (`io/zenoh-link-commons/src/lib.rs:115-127`), so a member's link key and its `src` and
-//! `dst` differ from upstream's.
+//! group (`io/zenoh-link-commons/src/lib.rs` @
+//! `pub fn new_multicast(link: &LinkMulticast) -> Self {`), so a member's link key and its `src`
+//! and `dst` differ from upstream's.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -36,13 +40,14 @@ use wz_session_core::zid_hex::zid_to_zenoh_hex;
 use wz_session_core::WhatAmI;
 
 /// The highest priority and the lowest, as the wire numbers them (`Priority::MAX` and
-/// `Priority::MIN`, `commons/zenoh-protocol/src/core/mod.rs:475-477`): the band upstream gives a
+/// `Priority::MIN`, `commons/zenoh-protocol/src/core/mod.rs` @
+/// `pub const MIN: Self = Self::Background;`): the band upstream gives a
 /// link of a transport that negotiated QoS when its endpoint names none
-/// (`zenoh/src/api/info.rs:349-360`).
+/// (`zenoh/src/api/info.rs` @ `let priorities = if is_qos {`).
 const ALL_PRIORITIES: (u8, u8) = (0, 7);
 
 /// Upstream's priorities by their number, as its derived `Serialize` names them
-/// (`commons/zenoh-protocol/src/core/mod.rs:332-342`).
+/// (`commons/zenoh-protocol/src/core/mod.rs` @ `pub enum Priority {`).
 const PRIORITY_NAMES: [&str; 8] = [
     "Control",
     "RealTime",
@@ -55,16 +60,18 @@ const PRIORITY_NAMES: [&str; 8] = [
 ];
 
 /// The priority a number that names none is read as (`unwrap_or_default`,
-/// `zenoh/src/api/admin.rs:99-106`): `Data`.
+/// `zenoh/src/api/admin.rs` @ `impl From<(u8, u8)> for PrioritiesJson {`): `Data`.
 const DEFAULT_PRIORITY: usize = 5;
 
 /// `Reliability::BestEffort` and `Reliability::Reliable` as the wire numbers them
-/// (`commons/zenoh-protocol/src/core/mod.rs:505-514`), which is what their derived hash reads.
+/// (`commons/zenoh-protocol/src/core/mod.rs` @
+/// `pub enum Reliability {`), which is what their derived hash reads.
 const BEST_EFFORT: u8 = 0;
 const RELIABLE: u8 = 1;
 
 /// What upstream's `Link` holds of one link, field for field and type for type
-/// (`zenoh/src/api/info.rs:321-333`): its zid as the bytes of its `uhlc::ID`, a locator as the
+/// (`zenoh/src/api/info.rs` @
+/// `pub struct Link {`): its zid as the bytes of its `uhlc::ID`, a locator as the
 /// text its `EndPoint` holds, a reliability as the number of its `repr(u8)` variant. Each type
 /// hashes as the one it stands for, so the derived hash is upstream's.
 #[derive(Hash)]
@@ -83,12 +90,14 @@ struct LinkFields {
 
 impl LinkFields {
     /// The link `link` of the face `face`, as upstream makes its `Link` of a transport's link
-    /// (`zenoh/src/api/info.rs:336-390`): with QoS negotiated, the band the endpoint named or every
-    /// priority, and the reliability it named or the one its protocol has; without, neither. A
-    /// group member's link is as zenoh makes one of its multicast link
-    /// (`io/zenoh-link-commons/src/lib.rs:115-127`): the group's locator, no interface, unstreamed,
-    /// no authentication, the MTU of zenoh's UDP multicast link, and the band and reliability QoS
-    /// gives a link that names neither.
+    /// (`zenoh/src/api/info.rs` @
+    /// `pub(crate) fn new(zid: ZenohId, link: &zenoh_link_commons::Link, is_qos: bool) -> Self {`):
+    /// with QoS negotiated, the band the endpoint named or every priority, and the reliability it
+    /// named or the one its protocol has; without, neither. A group member's link is as zenoh makes
+    /// one of its multicast link (`io/zenoh-link-commons/src/lib.rs` @
+    /// `pub fn new_multicast(link: &LinkMulticast) -> Self {`): the group's locator, no interface,
+    /// unstreamed, no authentication, the MTU of zenoh's UDP multicast link, and the band and
+    /// reliability QoS gives a link that names neither.
     fn of(face: &FaceSnapshot, link: &LinkSnapshot) -> Self {
         let qos = face.is_qos;
         let reliable = || {
@@ -127,14 +136,16 @@ impl LinkFields {
         }
     }
 
-    /// The link's key under its transport's, `link/<hash>` (`zenoh/src/api/admin.rs:155-162`).
+    /// The link's key under its transport's, `link/<hash>` (`zenoh/src/api/admin.rs` @
+    /// `fn ke_link(link: &Link) -> OwnedKeyExpr {`).
     fn key(&self) -> String {
         let mut hasher = DefaultHasher::new();
         self.hash(&mut hasher);
         format!("link/{}", hasher.finish())
     }
 
-    /// The link as upstream's `LinkJson` writes it (`zenoh/src/api/admin.rs:108-137`): its
+    /// The link as upstream's `LinkJson` writes it (`zenoh/src/api/admin.rs` @
+    /// `struct LinkJson {`): its
     /// priorities and its reliability left out where it has none.
     fn json(&self) -> String {
         let mut out = String::new();
@@ -188,7 +199,7 @@ fn priority_name(number: u8) -> &'static str {
 }
 
 /// The key of the transport `face` is, under the session's prefix
-/// (`zenoh/src/api/admin.rs:147-153`).
+/// (`zenoh/src/api/admin.rs` @ `fn ke_transport(transport: &Transport) -> OwnedKeyExpr {`).
 fn transport_key(face: &FaceSnapshot) -> String {
     let kind = if face.is_multicast {
         "multicast"
@@ -199,7 +210,8 @@ fn transport_key(face: &FaceSnapshot) -> String {
 }
 
 /// The transport `face` is, as upstream's `TransportJson` writes it
-/// (`zenoh/src/api/admin.rs:72-91`): `is_shm` only where `shm` says the build has shared memory.
+/// (`zenoh/src/api/admin.rs` @
+/// `struct TransportJson {`): `is_shm` only where `shm` says the build has shared memory.
 fn transport_json(face: &FaceSnapshot, whatami: WhatAmI, shm: bool) -> String {
     let mut out = format!(
         "{{\"zid\":\"{}\",\"whatami\":\"{}\",\"is_qos\":{}",
@@ -224,7 +236,8 @@ pub(super) struct SessionAdmin {
 }
 
 impl SessionAdmin {
-    /// The admin space of the session `zid` (`zenoh/src/api/admin.rs:139-145`), whose
+    /// The admin space of the session `zid` (`zenoh/src/api/admin.rs` @
+    /// `fn ke_prefix(own_zid: &keyexpr) -> OwnedKeyExpr {`), whose
     /// transports state `is_shm` where `shm` says so, as zenoh's do with its `shared-memory`.
     pub(super) fn new(zid: &[u8; 16], shm: bool) -> Self {
         let zid = zid_to_zenoh_hex(zid);
@@ -246,7 +259,8 @@ impl SessionAdmin {
 
     /// Answer `query_key`, asked of the queryable of the advanced publisher's prefix where
     /// `advertised`, with each of `faces` and each of their links whose key under that prefix it
-    /// intersects, each answered under the session's prefix (`zenoh/src/api/admin.rs:304-348`).
+    /// intersects, each answered under the session's prefix (`zenoh/src/api/admin.rs` @
+    /// `fn reply<T: serde::Serialize>(`).
     /// A face whose role the wire does not name is no transport upstream could hold, and is left
     /// out. How many answers were written.
     pub(super) fn answer(
@@ -294,16 +308,20 @@ impl SessionAdmin {
     }
 
     /// What the space publishes of the change `event` of the face `face`, as upstream's session
-    /// publishes its transport and link events (`zenoh/src/api/admin.rs:193-301`): each key under
+    /// publishes its transport and link events (`zenoh/src/api/admin.rs` @
+    /// `// Subscribe to transport events and publish them to the adminspace`): each key under
     /// the session's prefix and the JSON put there, `None` for a delete. A unicast face that comes
     /// tells its transport and then its links, as upstream tells a new transport and then its first
-    /// link (`io/zenoh-transport/src/unicast/manager.rs:537-541`); one lost with its last link
-    /// tells each link and then its transport
-    /// (`io/zenoh-transport/src/unicast/universal/transport.rs:185-221`), and one closed whole its
-    /// transport alone (`:154-176`). A change of one link of a face that stands tells that link
+    /// link (`io/zenoh-transport/src/unicast/manager.rs` @
+    /// `// notify transport's callback interface that there is a new link`); one lost with its last
+    /// link tells each link and then its transport
+    /// (`io/zenoh-transport/src/unicast/universal/transport.rs` @
+    /// `pub(crate) async fn del_link(&self, link: Link) -> ZResult<()> {`), and one closed whole
+    /// its transport alone (`:154-176`). A change of one link of a face that stands tells that link
     /// alone. A member of a group tells its transport alone, as upstream's group tells no link of
-    /// its members (`io/zenoh-transport/src/multicast/transport.rs:436-452`). A face whose role
-    /// the wire does not name tells nothing, as it is answered nothing.
+    /// its members (`io/zenoh-transport/src/multicast/transport.rs` @
+    /// `pub(super) fn del_peer(&self, locator: &Locator, reason: u8) -> ZResult<()> {`). A face
+    /// whose role the wire does not name tells nothing, as it is answered nothing.
     #[cfg(feature = "local-subscriber")]
     pub(super) fn told(
         &self,

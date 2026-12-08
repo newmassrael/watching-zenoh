@@ -818,7 +818,8 @@ fn decide_admitted<R: SessionRuntime, T: TimeSource, C: crate::inbound::ExtChain
     }
     // A Close at session scope on an established session closes its transport whole, which
     // the face's departure tells apart from a link that is lost, as upstream does
-    // (`io/zenoh-transport/src/unicast/universal/rx.rs:69-81`).
+    // (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+    // `fn handle_close(&self, link: &Link, _reason: u8, session: bool) -> ZResult<()> {`).
     #[cfg(all(feature = "codec-close", feature = "transport-closed-whole"))]
     if matches!(
         facts,
@@ -1135,6 +1136,11 @@ pub enum Refused {
 #[cfg(feature = "codec-frame")]
 pub struct DatagramReader {
     resume: DatagramResume,
+    /// The batch a datagram of a session that compresses its batches inflated to, kept while
+    /// its dispatch stopped part-way: the link keeps the datagram, and the step lent it again
+    /// reads on in this batch, where `resume` notes, rather than inflating it again.
+    #[cfg(all(feature = "alloc", feature = "transport-compression"))]
+    inflated: Option<alloc::vec::Vec<u8>>,
 }
 
 #[cfg(feature = "codec-frame")]
@@ -1143,6 +1149,8 @@ impl DatagramReader {
     pub fn new() -> Self {
         Self {
             resume: DatagramResume::default(),
+            #[cfg(all(feature = "alloc", feature = "transport-compression"))]
+            inflated: None,
         }
     }
 
@@ -1353,27 +1361,33 @@ pub fn dispatch_datagram_in<
     let kept = false;
     account_datagram(unit, kept, reader, actions);
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
-    let inflated = match inflate_datagram(unit, actions, engine, on_event) {
+    let inflated = match batch_of(unit, kept, reader, actions, engine, on_event) {
         Ok(inflated) => inflated,
         Err(path) => return path,
     };
     // An inflated batch lies in a buffer of its own, no range of the frame.
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
-    let (unit, kept, frame) = match &inflated {
-        Some(batch) => (batch.as_slice(), false, UnitFrame::default()),
-        None => (unit, kept, frame),
+    let (unit, frame) = match &inflated {
+        Some(batch) => (batch.as_slice(), UnitFrame::default()),
+        None => (unit, frame),
     };
-    let DatagramReader { resume } = reader;
-    let path = dispatch_units(unit, resume, kept, on_event, |unit, from, on_event| {
-        let step = UnitStep {
-            resume: from,
-            may_stop: kept,
-            received_ms: now_ms,
-        };
-        dispatch_unit(unit, frame, step, actions, engine, &mut NoRouter, on_event)
-    });
+    let path = dispatch_units(
+        unit,
+        &mut reader.resume,
+        kept,
+        on_event,
+        |unit, from, on_event| {
+            let step = UnitStep {
+                resume: from,
+                may_stop: kept,
+                received_ms: now_ms,
+            };
+            dispatch_unit(unit, frame, step, actions, engine, &mut NoRouter, on_event)
+        },
+    );
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
-    if inflated.is_some() {
+    if let Some(batch) = inflated {
+        keep_batch(reader, batch);
         return DatagramPath::Inflated;
     }
     path
@@ -1391,6 +1405,42 @@ fn account_datagram<R: SessionRuntime, T: TimeSource>(
 ) {
     if !(kept && reader.resumes()) {
         account_bytes_in_place(datagram, actions);
+    }
+}
+
+/// The batch `unit` carries for a session that compresses its batches: the one `reader` kept from
+/// a dispatch of the same datagram that stopped part-way, where the link keeps it (`kept`), or
+/// else `unit` inflated ([`inflate_datagram`]). A batch kept from a datagram read to its end, or
+/// lent by a link that keeps none, is let go of.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "alloc",
+    feature = "transport-compression"
+))]
+fn batch_of<R: SessionRuntime, T: TimeSource, F: crate::driver_loop::EventSink + ?Sized>(
+    unit: &[u8],
+    kept: bool,
+    reader: &mut DatagramReader,
+    actions: &SessionLinkActions<R, T>,
+    engine: &mut SessionEngine<R, T>,
+    on_event: &mut F,
+) -> Result<Option<alloc::vec::Vec<u8>>, DatagramPath> {
+    match reader.inflated.take() {
+        Some(batch) if kept && reader.resumes() => Ok(Some(batch)),
+        _ => inflate_datagram(unit, actions, engine, on_event),
+    }
+}
+
+/// Keep `batch`, the inflated batch a dispatch just read, with `reader` where the dispatch stopped
+/// part-way, for the step its link lends the datagram again; let go of it where it read to its end.
+#[cfg(all(
+    feature = "codec-frame",
+    feature = "alloc",
+    feature = "transport-compression"
+))]
+fn keep_batch(reader: &mut DatagramReader, batch: alloc::vec::Vec<u8>) {
+    if reader.resumes() {
+        reader.inflated = Some(batch);
     }
 }
 
@@ -1819,26 +1869,32 @@ fn dispatch_datagram_staged_in<
     // A compressed batch is inflated first and its units read where the inflated batch lies, as
     // [`dispatch_datagram`] reads them.
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
-    let inflated = match inflate_datagram(unit, actions, engine, on_event) {
+    let inflated = match batch_of(unit, kept, reader, actions, engine, on_event) {
         Ok(inflated) => inflated,
         Err(path) => return path,
     };
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
-    let (unit, kept, frame) = match &inflated {
-        Some(batch) => (batch.as_slice(), false, UnitFrame::default()),
-        None => (unit, kept, frame),
+    let (unit, frame) = match &inflated {
+        Some(batch) => (batch.as_slice(), UnitFrame::default()),
+        None => (unit, frame),
     };
-    let DatagramReader { resume } = reader;
-    let path = dispatch_units(unit, resume, kept, on_event, |unit, from, on_event| {
-        let step = UnitStep {
-            resume: from,
-            may_stop: kept,
-            received_ms: now_ms,
-        };
-        dispatch_unit(unit, frame, step, actions, engine, &mut *stage, on_event)
-    });
+    let path = dispatch_units(
+        unit,
+        &mut reader.resume,
+        kept,
+        on_event,
+        |unit, from, on_event| {
+            let step = UnitStep {
+                resume: from,
+                may_stop: kept,
+                received_ms: now_ms,
+            };
+            dispatch_unit(unit, frame, step, actions, engine, &mut *stage, on_event)
+        },
+    );
     #[cfg(all(feature = "alloc", feature = "transport-compression"))]
-    if inflated.is_some() {
+    if let Some(batch) = inflated {
+        keep_batch(reader, batch);
         return DatagramPath::Inflated;
     }
     path

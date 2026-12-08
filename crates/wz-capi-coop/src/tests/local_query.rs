@@ -55,16 +55,16 @@ fn declare(
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: false,
-                allowed_origin: origin,
-                sink: QueryableSink::shared(move |query, row, _queryable| {
+            wz_capi_port::EntityOrder::queryable(
+                origin,
+                false,
+                false,
+                QueryableSink::shared(move |query, row, _queryable| {
                     if let Some(engine) = session.upgrade() {
                         answer(&engine, query, row);
                     }
                 }),
-            },
+            ),
         )
         .expect("the engine has queryables in this build")
         .id
@@ -911,9 +911,9 @@ fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
             "demo/inside/sub",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     let _held = &guard;
                     let _ = entered.lock().unwrap().send(());
                     let _ = released
@@ -921,7 +921,7 @@ fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
                         .unwrap()
                         .recv_timeout(Duration::from_secs(5));
                 }),
-            },
+            ),
         )
         .expect("declared")
         .id;

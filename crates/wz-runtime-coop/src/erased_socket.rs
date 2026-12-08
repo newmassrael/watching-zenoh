@@ -153,6 +153,7 @@ pub struct SocketOps {
     read_posted: unsafe fn(&SocketPlace, &mut [u8]) -> Result<Option<usize>, SocketFault>,
     connected: unsafe fn(&mut SocketPlace) -> Result<bool, SocketFault>,
     shutdown: unsafe fn(&SocketPlace),
+    delivered: unsafe fn(&SocketPlace) -> bool,
     ends: for<'a> unsafe fn(&'a SocketPlace) -> Option<StreamEnds<'a>>,
     #[cfg(feature = "link-interfaces")]
     interfaces_of: InterfacesOf,
@@ -263,6 +264,7 @@ impl<S: StreamSocket + 'static> StreamTable<S> {
             read_posted: stream_read_posted::<S>,
             connected: stream_connected::<S>,
             shutdown: stream_shutdown::<S>,
+            delivered: stream_delivered::<S>,
             ends: stream_ends::<S>,
             #[cfg(feature = "link-interfaces")]
             interfaces_of: stream_interfaces_of::<S>,
@@ -339,6 +341,7 @@ impl<S: DatagramSocket + 'static> DatagramTable<S> {
             read_posted: no_read,
             connected: no_connection,
             shutdown: no_shutdown,
+            delivered: no_delivery,
             ends: no_ends,
             #[cfg(feature = "link-interfaces")]
             interfaces_of: no_interfaces,
@@ -420,6 +423,7 @@ impl<S: SerialDevice + 'static> LineTable<S> {
         read_posted: line_try_read::<S>,
         connected: no_connection,
         shutdown: no_shutdown,
+        delivered: no_delivery,
         ends: no_ends,
         #[cfg(feature = "link-interfaces")]
         interfaces_of: no_interfaces,
@@ -752,6 +756,13 @@ impl<P, F: CellFlag> ErasedSocket<P, F> {
         unsafe { (self.ops.shutdown)(self.place()) }
     }
 
+    /// Whether the peer has every byte written before the shutdown, as far as letting go of the
+    /// stream is concerned (`StreamSocket::delivered`); `true` for a socket with no stream.
+    pub fn delivered(&self) -> bool {
+        // SAFETY: as in `Self::wait_readable`.
+        unsafe { (self.ops.delivered)(self.place()) }
+    }
+
     /// The two ends of a stream's connection (`StreamSocket::ends`); `None` for a datagram
     /// socket, which has no connection.
     pub fn ends(&self) -> Option<StreamEnds<'_>> {
@@ -1066,6 +1077,11 @@ unsafe fn stream_shutdown<S: StreamSocket>(place: &SocketPlace) {
     unsafe { socket::<S>(place) }.shutdown();
 }
 
+unsafe fn stream_delivered<S: StreamSocket>(place: &SocketPlace) -> bool {
+    // SAFETY: the caller's contract.
+    unsafe { socket::<S>(place) }.delivered()
+}
+
 unsafe fn stream_ends<S: StreamSocket + 'static>(place: &SocketPlace) -> Option<StreamEnds<'_>> {
     // SAFETY: the caller's contract.
     Some(unsafe { socket::<S>(place) }.ends())
@@ -1309,6 +1325,11 @@ unsafe fn no_connection(_: &mut SocketPlace) -> Result<bool, SocketFault> {
 }
 
 unsafe fn no_shutdown(_: &SocketPlace) {}
+
+// A socket with no stream has no shutdown to deliver behind.
+unsafe fn no_delivery(_: &SocketPlace) -> bool {
+    true
+}
 
 unsafe fn no_low_water(_: &SocketPlace, _: usize) {}
 

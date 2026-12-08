@@ -9421,12 +9421,12 @@ impl SharedSession {
             wire,
             links,
             retraction,
-            wz_capi_port::EntityOrder::Subscriber {
+            wz_capi_port::EntityOrder::subscriber(
                 allowed_origin,
-                sink: wz_capi_port::SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                wz_capi_port::SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     callback(sample)
                 }),
-            },
+            ),
         )?;
         Ok(wz_capi_port::Declared {
             id: declared
@@ -9456,7 +9456,7 @@ impl SharedSession {
             WireKey::literal(),
             links,
             None,
-            wz_capi_port::EntityOrder::Token,
+            wz_capi_port::EntityOrder::token(),
         )
         .map(|declared| {
             declared
@@ -9483,10 +9483,10 @@ impl SharedSession {
             WireKey::literal(),
             links,
             None,
-            wz_capi_port::EntityOrder::LivelinessSubscriber {
+            wz_capi_port::EntityOrder::liveliness_subscriber(
                 history,
-                sink: wz_capi_port::LivelinessSink::shared(call),
-            },
+                wz_capi_port::LivelinessSink::shared(call),
+            ),
         )
         .map(|declared| {
             declared
@@ -9757,10 +9757,10 @@ mod matching_aggregate_tests {
                 "wz/decl/port",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: wz_session_core::locality::Locality::Any,
-                    sink: wz_capi_port::SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
-                },
+                wz_capi_port::EntityOrder::subscriber(
+                    wz_session_core::locality::Locality::Any,
+                    wz_capi_port::SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
+                ),
             )
         };
         assert!(
@@ -9865,12 +9865,12 @@ mod matching_aggregate_tests {
             key,
             WireKey::aliased_tail(hold.mapping_id(), 0).at_row(Some(row)),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: false,
-                allowed_origin: Locality::Any,
-                sink: wz_capi_port::QueryableSink::shared(|_, _, _queryable| {}),
-            },
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                wz_capi_port::QueryableSink::shared(|_, _, _queryable| {}),
+            ),
         )
         .expect("a session with ids left declares");
         let id = entity
@@ -9925,10 +9925,10 @@ mod matching_aggregate_tests {
                 "wz/full/x",
                 WireKey::aliased_tail(id, "/x".len()),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: wz_capi_port::SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
-                },
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    wz_capi_port::SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
+                ),
             )
         };
         let next = shared.lock().node_ids.next();
@@ -10059,12 +10059,12 @@ mod matching_aggregate_tests {
                 "wz/ids/past",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Any,
-                    sink: wz_capi_port::QueryableSink::shared(|_, _, _queryable| {}),
-                },
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    wz_capi_port::QueryableSink::shared(|_, _, _queryable| {}),
+                ),
             )
             .is_err(),
             "a queryable past the last id is refused"
@@ -11623,10 +11623,7 @@ mod matching_aggregate_tests {
             WireKey::literal(),
             LinkRestriction::Any,
             None,
-            wz_capi_port::EntityOrder::LivelinessSubscriber {
-                history: false,
-                sink,
-            },
+            wz_capi_port::EntityOrder::liveliness_subscriber(false, sink),
         )
         .expect("declares");
         let token = shared
@@ -13732,10 +13729,7 @@ mod face_up_order_tests {
             WireKey::literal(),
             LinkRestriction::only([2]).expect("one slot"),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink,
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
         );
         assert!(
             limited.is_ok(),
@@ -14371,10 +14365,10 @@ mod sink_release_tests {
             "wz/release/port",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: wz_session_core::locality::Locality::Any,
-                sink: sink_dropping(&flag),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                wz_session_core::locality::Locality::Any,
+                sink_dropping(&flag),
+            ),
         )
         .expect("an open session declares")
         .id;
@@ -14408,10 +14402,10 @@ mod sink_release_tests {
             "wz/release/detached",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: wz_session_core::locality::Locality::Any,
-                sink: sink_dropping(&flag),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                wz_session_core::locality::Locality::Any,
+                sink_dropping(&flag),
+            ),
         )
         .expect("an open session declares")
         .id;
@@ -14439,10 +14433,7 @@ mod sink_release_tests {
             "wz/one/sub",
             WireKey::literal(),
             None,
-            EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: sink_dropping(&flag),
-            },
+            EntityOrder::subscriber(Locality::Any, sink_dropping(&flag)),
         )
         .expect("an open session declares")
         .id;
@@ -14453,7 +14444,7 @@ mod sink_release_tests {
                 "wz/one/token",
                 WireKey::literal(),
                 None,
-                EntityOrder::Token,
+                EntityOrder::token(),
             )
             .expect("an open session declares")
             .id;
@@ -14476,12 +14467,12 @@ mod sink_release_tests {
                 "wz/one/qbl",
                 WireKey::literal(),
                 None,
-                EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Any,
-                    sink: wz_capi_port::QueryableSink::shared(|_, _, _queryable| {}),
-                },
+                EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    wz_capi_port::QueryableSink::shared(|_, _, _queryable| {}),
+                ),
             )
             .expect("an open session declares")
             .id;
@@ -14543,9 +14534,9 @@ mod sink_release_tests {
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     let _ = &held;
                     entered.store(true, Ordering::SeqCst);
                     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -14553,7 +14544,7 @@ mod sink_release_tests {
                         std::thread::sleep(std::time::Duration::from_millis(1));
                     }
                 }),
-            },
+            ),
         )
         .expect("an open session declares")
         .id
@@ -14606,11 +14597,11 @@ mod sink_release_tests {
             "wz/inside/qbl",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: false,
-                allowed_origin: Locality::Any,
-                sink: wz_capi_port::QueryableSink::shared(move |_, _, _queryable| {
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                wz_capi_port::QueryableSink::shared(move |_, _, _queryable| {
                     if let Some(engine) = weak.upgrade() {
                         let start = std::time::Instant::now();
                         wz_capi_port::SessionApi::undeclare_entity(&*engine, id);
@@ -14619,7 +14610,7 @@ mod sink_release_tests {
                             Some((start.elapsed(), at_return));
                     }
                 }),
-            },
+            ),
         )
         .expect("an open session declares");
         let opts = wz_session_core::query_options::QueryOptions::get()
@@ -14683,9 +14674,9 @@ mod sink_release_tests {
             "wz/across/other",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                wz_capi_port::SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     if let Some(engine) = weak.upgrade() {
                         wz_capi_port::SessionApi::undeclare_entity(&*engine, id);
                         let at_return = (
@@ -14695,7 +14686,7 @@ mod sink_release_tests {
                         *into.lock().unwrap_or_else(|held| held.into_inner()) = Some(at_return);
                     }
                 }),
-            },
+            ),
         )
         .expect("an open session declares");
         let releasing = {
@@ -15394,21 +15385,21 @@ mod send_deferral_tests {
     fn order_of(kind: usize) -> wz_capi_port::EntityOrder {
         use wz_capi_port::{EntityOrder, LivelinessSink, QueryableSink, SubscriberSink};
         match kind {
-            0 => EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
-            },
-            1 => EntityOrder::Queryable {
-                history: false,
-                complete: false,
-                allowed_origin: Locality::Any,
-                sink: QueryableSink::shared(|_, _, _queryable| {}),
-            },
-            2 => EntityOrder::Token,
-            _ => EntityOrder::LivelinessSubscriber {
-                history: false,
-                sink: LivelinessSink::shared(|_sample: LivelinessSample<'_>| {}),
-            },
+            0 => EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
+            ),
+            1 => EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                QueryableSink::shared(|_, _, _queryable| {}),
+            ),
+            2 => EntityOrder::token(),
+            _ => EntityOrder::liveliness_subscriber(
+                false,
+                LivelinessSink::shared(|_sample: LivelinessSample<'_>| {}),
+            ),
         }
     }
 
@@ -15932,12 +15923,12 @@ mod plane_half_tests {
             "wz/plane/qbl",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: false,
-                allowed_origin: Locality::Any,
-                sink: wz_capi_port::QueryableSink::shared(|_, _, _queryable| {}),
-            },
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                wz_capi_port::QueryableSink::shared(|_, _, _queryable| {}),
+            ),
         )
         .expect("the id space has room")
         .id;

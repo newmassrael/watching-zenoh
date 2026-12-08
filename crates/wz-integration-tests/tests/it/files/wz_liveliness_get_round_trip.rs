@@ -47,8 +47,8 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use wz_integration_tests::common::{
-    graceful_terminate, read_captured, wait_for_substring, ChildGuard, DemoRun, PortReservation,
-    COOP_RUN, TOKIO_RUN,
+    assert_demo_binary_newer_than_sources, graceful_terminate, read_captured, wait_for_substring,
+    ChildGuard, DemoRun, PortReservation, COOP_RUN, TOKIO_RUN,
 };
 
 /// The engine both demos of a run stand on, and the words its lines state a token and a get in.
@@ -92,6 +92,7 @@ fn wz_liveliness_get_round_trip_on_the_coop_engine() {
 
 fn round_trip(engine: &Engine) {
     let demo = (engine.run.demo)();
+    assert_demo_binary_newer_than_sources(&demo);
     let port_res = PortReservation::pick();
     let port = port_res.port();
     let addr = format!("127.0.0.1:{port}");

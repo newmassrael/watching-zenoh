@@ -19,10 +19,11 @@ its messages were answered `Pushed`. The twin's links spend 4,555 B on these bod
 2026-12-07 at origin/main 8e0b3c7fac, function bytes of the links job).
 
 zenoh-pico has none of it: one write buffer per transport, the frame numbered as it opens
-(`vendor/zenoh-pico/src/transport/common/tx.c` 223-231), and the buffer written whole by a write that
-blocks under the transmit lock and fails the transport on a short stream write
-(`vendor/zenoh-pico/src/link/link.c` 205-230). wz keeps the rule that nothing waits under the session's
-lock, so it cannot take pico's blocking write.
+(`vendor/zenoh-pico/src/transport/common/tx.c` @ `sn = _z_transport_tx_get_sn(ztc, reliability);`),
+and the buffer written whole by a write that blocks under the transmit lock and fails the transport
+on a short stream write (`vendor/zenoh-pico/src/link/link.c` @ `if (link_is_streamed && wb != n) {`).
+wz keeps the rule that nothing waits under the session's lock, so it cannot take pico's blocking
+write.
 
 ## 2. The invariant
 

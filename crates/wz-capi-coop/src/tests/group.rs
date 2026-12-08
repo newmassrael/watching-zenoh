@@ -209,7 +209,6 @@ fn a_lost_group_is_joined_again_at_its_rows_due() {
 
 #[test]
 fn a_join_asked_between_two_beacons_is_sent_at_once() {
-    use wz_capi_port::SessionApi;
     let network = Arc::new(Network::default());
     let mut config = member_config(1, GROUP);
     config.groups[0].profile.lease_ms = 180_000;
@@ -589,15 +588,12 @@ fn subscribe(engine: &Engine, keyexpr: &str) -> Arc<Mutex<Vec<Vec<u8>>>> {
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let into = Arc::clone(&into);
-                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        into.lock().unwrap().push(sample.payload.to_vec());
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let into = Arc::clone(&into);
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.payload.to_vec());
+                })
+            }),
         )
         .expect("a session with ids left declares");
     heard
@@ -1052,7 +1048,6 @@ fn a_close_leaves_the_group_through_its_rows_send_place() {
 #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 #[test]
 fn a_join_asked_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
-    use wz_capi_port::SessionApi;
     let network = Arc::new(Network::default());
     let mut config = member_config(1, GROUP);
     config.groups[0].profile.lease_ms = 180_000;
@@ -1114,7 +1109,6 @@ fn a_join_asked_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
 #[cfg(all(feature = "threads", feature = "std"))]
 #[test]
 fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
-    use wz_capi_port::SessionApi;
     type Answer = (Result<usize, wz_capi_port::Refusal>, usize, usize);
     let network = Arc::new(Network::default());
     let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
@@ -1148,10 +1142,7 @@ fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
             "demo/group/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink,
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
         )
         .expect("a session with ids left declares");
     put(&first, "demo/group/ask", b"ask");
@@ -1584,10 +1575,10 @@ fn a_members_subscriber_is_announced_on_the_group_and_retracted_from_it() {
             "demo/group/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
         .expect("a session with ids left declares")
         .id;
@@ -1628,10 +1619,10 @@ fn a_subscriber_of_the_session_alone_is_announced_on_no_group() {
                 keyexpr,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
+                wz_capi_port::EntityOrder::subscriber(
                     allowed_origin,
-                    sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-                },
+                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
             )
             .expect("a session with ids left declares")
             .id
@@ -1680,10 +1671,10 @@ fn an_entity_is_retracted_from_the_group_from_its_row_as_it_goes() {
             "demo/group/told",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
         .expect("a session with ids left declares")
         .id;
@@ -1734,10 +1725,10 @@ fn a_group_told_zenohs_declarations_is_told_no_retraction() {
             "demo/group/zenoh",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
         .expect("a session with ids left declares")
         .id;
@@ -1773,9 +1764,7 @@ fn until_members_know_each_other(first: &Engine, second: &Engine) {
 mod asked {
     use std::sync::{Arc, Mutex};
 
-    use wz_capi_port::{
-        QueryRow, QueryableSink, Refusal, ReplyCallback, SessionApi, SessionDrive, WireKey,
-    };
+    use wz_capi_port::{QueryRow, QueryableSink, Refusal, ReplyCallback, SessionDrive, WireKey};
     use wz_session_core::locality::Locality;
     use wz_session_core::query_options::QueryOptions;
     use wz_session_core::query_sink::QueryRef;
@@ -1851,18 +1840,18 @@ mod asked {
                 keyexpr,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Remote,
-                    sink: crate::tests::answering(engine, move |query, out| {
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    crate::tests::answering(engine, move |query, out| {
                         out.send(wz_session_core::query_sink::AnswerParts::keyed(
                             query.keyexpr,
                             payload,
                         ))
                         .expect("a reply on the query's own key");
                     }),
-                },
+                ),
             )
             .expect("the engine has queryables in this build");
     }
@@ -1935,11 +1924,11 @@ mod asked {
                 "demo/group/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Remote,
-                    sink: crate::tests::answering(&second, move |query, out| {
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    crate::tests::answering(&second, move |query, out| {
                         counts.fetch_add(1, SeqCst);
                         out.send(wz_session_core::query_sink::AnswerParts::keyed(
                             query.keyexpr,
@@ -1947,7 +1936,7 @@ mod asked {
                         ))
                         .expect("a reply on the query's own key");
                     }),
-                },
+                ),
             )
             .expect("the engine has queryables in this build");
         until_members_know_each_other(&first, &second);
@@ -2125,11 +2114,11 @@ mod asked {
                 "demo/group/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Remote,
-                    sink: QueryableSink::shared(
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    QueryableSink::shared(
                         move |_query: &QueryRef<'_>,
                               row: QueryRow,
                               _queryable: wz_capi_port::QblId| {
@@ -2138,7 +2127,7 @@ mod asked {
                                 engine.keep_query(row).expect("room to keep the query");
                         },
                     ),
-                },
+                ),
             )
             .expect("the engine has queryables in this build");
         until_members_know_each_other(&first, &second);
@@ -2540,7 +2529,7 @@ mod alive {
                 keyexpr,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::LivelinessSubscriber { history, sink },
+                wz_capi_port::EntityOrder::liveliness_subscriber(history, sink),
             )
             .expect("the engine has liveliness")
             .id;
@@ -2560,7 +2549,7 @@ mod alive {
                 "demo/alive/one",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Token,
+                wz_capi_port::EntityOrder::token(),
             )
             .map(|declared| declared.id)
             .expect("the engine has liveliness");
@@ -2716,10 +2705,10 @@ mod mapped {
                 "demo/mapped/k/tail",
                 WireKey::aliased_tail(held.mapping_id(), "/tail".len()),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-                },
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
             )
             .expect("a session with ids left declares")
             .id;
@@ -2793,10 +2782,10 @@ mod mapped {
                 "demo/mapped/told",
                 WireKey::aliased_tail(prefix.mapping_id(), "/told".len()),
                 Some(RetractionKey::literal()),
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: wz_capi_port::SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-                },
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    wz_capi_port::SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
             )
             .expect("a session with ids left declares")
             .id;
@@ -3438,6 +3427,131 @@ mod cut {
     /// How long a test's socket stays full under a put that waits for it.
     const FULL_FOR: Duration = Duration::from_millis(100);
 
+    /// A group's read is never stopped for room, so where its socket has no room for the Final of
+    /// a Request refused for want of a row, the Final waits in the group's row, and the next
+    /// Request refused while it waits finds the row's one place taken: its Final is dropped and
+    /// counted as a reply the group's congestion drops. The CONTROL is the first refused Request,
+    /// whose Final the row keeps and nothing counts dropped. Turned red by a second Final that is
+    /// not counted (`GroupTx::count_reply_drop` left out of `CoopEngine::keep_refused_final`),
+    /// or one kept in the place of the first.
+    #[cfg(all(feature = "query", feature = "queryable", wz_finals_kept))]
+    #[test]
+    fn a_refused_final_the_groups_row_has_no_place_for_is_counted_a_reply_drop() {
+        use wz_capi_port::{QueryRow, QueryableSink, ReplyCallback};
+        use wz_session_core::limit_binding::Quota;
+        use wz_session_core::query_options::QueryOptions;
+        use wz_session_core::query_sink::QueryRef;
+        use wz_session_core::reply_sink::ReplyRef;
+
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let second = GatedMember::open_with(&network, 2, MulticastSendHold::On, |config| {
+            config.limits = super::super::entity_tables::lowered(|l| {
+                l.select_max_pending_finals(Quota::at_most(2))
+            });
+        });
+        SessionDrive::start_read_task(&*second.engine).expect("the second's read task starts");
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let slot = Arc::clone(&kept);
+        let reach = crate::EngineHold::downgrade(&second.engine);
+        second
+            .engine
+            .declare_entity_on_wire(
+                "demo/group/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    QueryableSink::shared(
+                        move |_query: &QueryRef<'_>,
+                              row: QueryRow,
+                              _queryable: wz_capi_port::QblId| {
+                            let engine = reach.upgrade().expect("the session answering its query");
+                            let held = engine.keep_query(row).expect("room to keep the query");
+                            slot.lock().unwrap().extend(held);
+                        },
+                    ),
+                ),
+            )
+            .expect("the engine has queryables in this build");
+        until_members_know_each_other(&first, &second.engine);
+        let ask = |keyexpr: &str| {
+            let mut opts = QueryOptions::get();
+            opts.allowed_destination = Locality::Remote;
+            opts.timeout_ms = 3_000;
+            first.get(
+                wz_capi_port::GetAsk {
+                    keyexpr,
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(&opts),
+                },
+                None,
+                ReplyCallback::shared(|_view: &ReplyRef<'_>| {}),
+            )
+        };
+        assert_eq!(ask("demo/group/a"), Ok(1), "one leg: the group");
+        assert_eq!(ask("demo/group/b"), Ok(1), "one leg: the group");
+        eventually("the second to keep two queries", || {
+            kept.lock().unwrap().len() == 2
+        });
+
+        second.full.store(true, Ordering::SeqCst);
+        let before = second.engine.group_reply_drops();
+        let answered = |count: usize| {
+            eventually("the refused query's Final to be kept or dropped", || {
+                second
+                    .engine
+                    .takes
+                    .refusals_answered
+                    .load(Ordering::Relaxed)
+                    == count
+            });
+        };
+        assert_eq!(ask("demo/group/c"), Ok(1), "one leg: the group");
+        answered(1);
+        assert_eq!(
+            second.engine.group_reply_drops(),
+            before,
+            "CONTROL: the first refused Final is sent or waits in the group's row"
+        );
+        // The group's stage takes a Final while it has room of its own; once it holds what the
+        // socket refused, a refused Final waits in the row, and the one after it finds the row's
+        // place taken.
+        let mut asked = 1;
+        while second.engine.group_reply_drops() == before && asked < 8 {
+            asked += 1;
+            assert_eq!(
+                ask(&format!("demo/group/r{asked}")),
+                Ok(1),
+                "one leg: the group"
+            );
+            answered(asked);
+        }
+        assert_eq!(
+            second.engine.queries_refused(),
+            asked as u64,
+            "each one refused"
+        );
+        assert_eq!(
+            second.engine.group_reply_drops(),
+            before + 1,
+            "one refused Final the row had no place for, of {asked} refused, the socket refusing {}",
+            second.refused.lock().unwrap().len()
+        );
+        assert!(asked >= 2, "the first refused Final is never dropped");
+
+        second.writable();
+        let rows: Vec<QueryRow> = kept.lock().unwrap().drain(..).collect();
+        for row in rows {
+            second.engine.release_query(row);
+        }
+        SessionDrive::close(&*second.engine);
+        SessionDrive::close(&*first);
+    }
+
     /// Whether `wire` holds a datagram that carries `payload`.
     fn carried(wire: &Mutex<Vec<Vec<u8>>>, payload: &[u8]) -> bool {
         wire.lock()
@@ -3546,7 +3660,6 @@ mod cut {
     /// no `join_at_once`), the reader then asleep until the beacon.
     #[test]
     fn a_join_asked_while_the_read_task_waits_leaves_at_once() {
-        use wz_capi_port::SessionApi;
         let network = Arc::new(Network::default());
         let mut config = member_config(1, GROUP);
         config.groups[0].profile.lease_ms = 180_000;
@@ -3625,7 +3738,6 @@ mod cut {
     /// asked for while the socket was full among them.
     #[test]
     fn a_chain_the_lane_has_no_room_for_is_cut_with_the_drop_marker_and_dropped() {
-        use wz_capi_port::SessionApi;
         let network = Arc::new(Network::default());
         let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
@@ -4348,7 +4460,7 @@ mod woken {
 mod in_place {
     use std::sync::Arc;
 
-    use wz_capi_port::{FilterPlane, SessionApi, SessionDrive, WireKey};
+    use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
     use wz_session_core::declare_build::build_declare_subscriber;
     use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_push};
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;
@@ -5076,27 +5188,24 @@ mod in_place {
                 "demo/inner/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: {
-                        let got = Arc::clone(&got);
-                        let inner = Arc::clone(&inner);
-                        let depth = Arc::clone(&depth);
-                        let deepest = Arc::clone(&deepest);
-                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                            let now = depth.fetch_add(1, SeqCst) + 1;
-                            deepest.fetch_max(now, SeqCst);
-                            got.lock().unwrap().push(sample.keyexpr.to_owned());
-                            if let Some(engine) = hold.upgrade() {
-                                let turns = engine.takes.face_turns.load(SeqCst);
-                                let open = SessionDrive::read(&*engine, false).is_ok();
-                                let turned = engine.takes.face_turns.load(SeqCst) - turns;
-                                inner.lock().unwrap().push((open, turned));
-                            }
-                            depth.fetch_sub(1, SeqCst);
-                        })
-                    },
-                },
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                    let got = Arc::clone(&got);
+                    let inner = Arc::clone(&inner);
+                    let depth = Arc::clone(&depth);
+                    let deepest = Arc::clone(&deepest);
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        let now = depth.fetch_add(1, SeqCst) + 1;
+                        deepest.fetch_max(now, SeqCst);
+                        got.lock().unwrap().push(sample.keyexpr.to_owned());
+                        if let Some(engine) = hold.upgrade() {
+                            let turns = engine.takes.face_turns.load(SeqCst);
+                            let open = SessionDrive::read(&*engine, false).is_ok();
+                            let turned = engine.takes.face_turns.load(SeqCst) - turns;
+                            inner.lock().unwrap().push((open, turned));
+                        }
+                        depth.fetch_sub(1, SeqCst);
+                    })
+                }),
             )
             .expect("a session with ids left declares");
         let mut datagram = beacon(7);
@@ -5700,10 +5809,10 @@ mod link_slots {
                     WireKey::literal(),
                     links,
                     None,
-                    wz_capi_port::EntityOrder::Subscriber {
-                        allowed_origin: Locality::Any,
-                        sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-                    },
+                    wz_capi_port::EntityOrder::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                    ),
                 )
                 .expect("the session declares the subscriber on its set");
         };
@@ -6783,14 +6892,14 @@ mod shared_memory {
                 "demo/shm/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock()
                             .unwrap()
                             .push((sample.payload.to_vec(), sample.payload_shared_owned()));
                     }),
-                },
+                ),
             )
             .expect("a session with ids left declares");
         let issued = buffer();
@@ -6839,11 +6948,11 @@ mod shared_memory {
                 "demo/shm/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Any,
-                    sink: wz_capi_port::QueryableSink::shared(
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    wz_capi_port::QueryableSink::shared(
                         move |query: &wz_session_core::query_sink::QueryRef<'_>,
                               _,
                               _queryable: wz_capi_port::QblId| {
@@ -6853,7 +6962,7 @@ mod shared_memory {
                             ));
                         },
                     ),
-                },
+                ),
             )
             .expect("the engine has queryables in this build");
         let issued = buffer();

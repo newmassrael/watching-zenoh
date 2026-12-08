@@ -55,6 +55,8 @@
     python3 scripts/lib/lane_digest.py --digest ID  [--rev R]
     python3 scripts/lib/lane_digest.py --record ID  [--rev R]             the record as JSON
     python3 scripts/lib/lane_digest.py --explain ID --base B [--head H]
+                                       why the unit moves or not: its key's parts that differ,
+                                       and of each input that moved what made it one (`_origin`)
     python3 scripts/lib/lane_digest.py --select --base B [--head H]       one unit id a line
     python3 scripts/lib/lane_digest.py --plan-for-paths PATH... [--rev R] [--from F]
                                        the units a change to those paths alone moves, one a
@@ -66,8 +68,9 @@
     python3 scripts/lib/lane_digest.py --check      every declared lane of HEAD has a digest, no
                                                     presubmit lane is opaque, and a line added to
                                                     one crate's tests moves some unit and not a
-                                                    lint of python (`_guard_selection`); prints
-                                                    the plan's seconds and where they went
+                                                    unit of `_GUARD_UNMOVED`, explaining one it
+                                                    moves (`_guard_selection`); prints the plan's
+                                                    seconds and where they went
     python3 scripts/lib/lane_digest.py --selftest
 
 `--root` (default: the repository holding this file) names another checkout; R, B and H default
@@ -96,7 +99,9 @@ to HEAD and are anything `git rev-parse` reads.
   and directory its executed lines name; its declared `decl` globs; what the port of each gate
   its executed lines run through `scripts/wz-verify.sh` declares a run of the gate reads
   (`gate_reads`); and, when it reads the package graph without building (`cargo metadata`,
-  `cargo tree`, or a gate that declares it), `lane_graph.manifest_inputs`.
+  `cargo tree`, or a gate that declares it), `lane_graph.manifest_inputs`, a path of it that
+  only decides which targets cargo discovers listed with `PRESENT` in place of its blob, as the
+  graph reads whether it is there and not what it holds.
   Of a package the lane builds only as a dependency (none of its cargo calls, declared `packages`
   or `legs` names it), the build compiles no test: the files below its `tests`, `benches` and
   `examples` and the sources of its test-only modules are no input, and each other source is
@@ -141,12 +146,16 @@ and the script parses its command line once with argparse, the body of an `if ar
 every lane's `run_layer` runs `lane_decline_read.py --read`, and only Layer C0 runs its `--audit`,
 which reads the whole dispatch script. A call site that may pass more than its words show (a variable
 where an option could stand, the script named outside a command), a script spawned by another, or
-one that could set an option some other way is read in every mode.
+one that could set an option some other way is read in every mode. A script run, as a module
+imported (below), reads an inert value's strings only where code it reaches reads the value's name,
+unless that code can name it by a computed name.
 
 A module a python script imports is not run: what it reads is what importing it runs and what its
 importers call (`_lib_reached`): its top-level statements but its `__main__` guard's body and the
-inert values no reached code names (a table of literals, `_inert_bindings`), and the definitions
-and values its importers use (`mod.name`, `from mod import name`) and those name, transitively.
+inert values no reached code names (a table of literals, a path `ROOT / "crates"`:
+`_inert_bindings`), the functions a standard wrapper decorates that no reached code names
+(`_WRAPPERS`), and the definitions and values its importers use (`mod.name`, `from mod import
+name`) and those name, transitively.
 So a config reader whose selftest imports a builder lends a lane that calls the reader none of the
 builder's cargo calls. A module whose use is not read (the module passed as a value, `import *`,
 `import_module`) or that can reach a definition by a name no code spells (`globals()`,
@@ -231,7 +240,7 @@ import lane_decl  # noqa: E402
 import lane_graph  # noqa: E402
 import runci_plan  # noqa: E402
 import plan_store  # noqa: E402
-from git_tree import Fixture, GitError, GitTree, clean_env, git  # noqa: E402
+from git_tree import Fixture, GitError, GitTree, clean_env, git, glob_regex  # noqa: E402
 
 SCHEMA = "wz-lane-digest/3"
 RUNCI = "scripts/run-ci.sh"
@@ -1022,6 +1031,90 @@ def _module_constants(module: ast.Module) -> dict[str, str]:
     return {name: value for name, value in once.items() if bindings.get(name) == 1}
 
 
+#: Decorators of the standard library that wrap a function and keep it nowhere but under its own
+#: name, so its body runs only where code names it, by module and name.
+_WRAPPERS = {"functools": frozenset({"cache", "lru_cache"}), "contextlib": frozenset({"contextmanager"})}
+
+
+def _wrapper_test(module: ast.Module) -> Callable[[ast.expr], bool]:
+    """Whether a decorator of the module is one of `_WRAPPERS` (called or not), read through an
+    `import` of its module or a `from` import of it, each bound nowhere else in the module."""
+    bindings: dict[str, int] = {}
+    for node in ast.walk(module):
+        for name in _bound_names(node):
+            bindings[name] = bindings.get(name, 0) + 1
+    mods = {a.asname or a.name: a.name for s in module.body if isinstance(s, ast.Import) for a in s.names
+            if a.name in _WRAPPERS}
+    funcs = {a.asname or a.name for s in module.body if isinstance(s, ast.ImportFrom) and not s.level
+             and s.module in _WRAPPERS for a in s.names if a.name in _WRAPPERS[s.module]}
+    mods = {k: v for k, v in mods.items() if bindings.get(k) == 1}
+    funcs = {f for f in funcs if bindings.get(f) == 1}
+
+    def test(d: ast.expr) -> bool:
+        e = d.func if isinstance(d, ast.Call) else d
+        if isinstance(e, ast.Attribute) and isinstance(e.value, ast.Name) and e.value.id in mods:
+            return e.attr in _WRAPPERS[mods[e.value.id]]
+        return isinstance(e, ast.Name) and e.id in funcs
+
+    return test
+
+
+#: The classes of `pathlib` whose `/` joins a string and reads nothing.
+_PATH_CLASSES = frozenset({"Path", "PurePath", "PosixPath", "PurePosixPath", "WindowsPath", "PureWindowsPath"})
+#: What a path of `pathlib` returns another path for: methods, and the attribute `parent`
+#: (`parents` is read through a subscript).
+_PATH_METHODS = frozenset({"resolve", "absolute", "expanduser", "with_name", "with_suffix", "with_stem",
+                           "joinpath", "relative_to"})
+
+
+def _path_names(module: ast.Module, bindings: dict[str, int]) -> set[str]:
+    """The names the module binds once, at its top level, to a path of `pathlib`: a class of
+    `_PATH_CLASSES` it imports from `pathlib` (or one read off `import pathlib`) called, a method
+    of `_PATH_METHODS` of a path, its `parent`, an item of its `parents`, a path `/` a string,
+    or another such name bound before it. Each name, and each import it is read through, is bound
+    nowhere else in the module, so the value is that path wherever the name is read."""
+    classes = {a.asname or a.name for s in module.body if isinstance(s, ast.ImportFrom) and s.module == "pathlib"
+               and not s.level for a in s.names if a.name in _PATH_CLASSES}
+    classes = {c for c in classes if bindings.get(c) == 1}
+    mods = {a.asname or a.name for s in module.body if isinstance(s, ast.Import) for a in s.names
+            if a.name == "pathlib"}
+    mods = {m for m in mods if bindings.get(m) == 1}
+    names: set[str] = set()
+
+    def path(e: ast.expr) -> bool:
+        if isinstance(e, ast.Name):
+            return e.id in names
+        if isinstance(e, ast.Call):
+            f = e.func
+            if isinstance(f, ast.Name):
+                return f.id in classes
+            if isinstance(f, ast.Attribute):
+                return ((isinstance(f.value, ast.Name) and f.value.id in mods and f.attr in _PATH_CLASSES)
+                        or (f.attr in _PATH_METHODS and path(f.value)))
+            return False
+        if isinstance(e, ast.Attribute):
+            return e.attr == "parent" and path(e.value)
+        if isinstance(e, ast.Subscript):
+            return isinstance(e.value, ast.Attribute) and e.value.attr == "parents" and path(e.value.value)
+        if isinstance(e, ast.BinOp):
+            # A string on the right: anything else may be an object whose own `__rtruediv__` runs.
+            return (isinstance(e.op, ast.Div) and isinstance(e.right, ast.Constant)
+                    and isinstance(e.right.value, str) and path(e.left))
+        return False
+
+    for stmt in module.body:
+        if isinstance(stmt, ast.Assign):
+            targets, value = stmt.targets, stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and stmt.simple and stmt.value is not None:
+            targets, value = [stmt.target], stmt.value
+        else:
+            continue
+        if (len(targets) == 1 and isinstance(targets[0], ast.Name) and bindings.get(targets[0].id) == 1
+                and path(value)):
+            names.add(targets[0].id)
+    return names
+
+
 def _is_main_guard(stmt: ast.stmt) -> bool:
     """`if __name__ == "__main__":`, whose body an import does not run."""
     test = stmt.test if isinstance(stmt, ast.If) else None
@@ -1041,7 +1134,9 @@ def _inert_bindings(module: ast.Module) -> dict[str, list[ast.stmt]]:
     A value is inert when evaluating it runs no code of the tree and opens nothing: a literal, a
     name, a tuple, list, set or dict of inert values, and a call, on inert arguments, of a builtin
     of `_INERT_BUILDERS` or of a record class of the module (a class whose one base is the
-    `NamedTuple` of `typing`, which refuses a `__new__` or an `__init__` of its own). Where a
+    `NamedTuple` of `typing`, which refuses a `__new__` or an `__init__` of its own), and a
+    path of `pathlib` the module binds a name to (`_path_names`), joined with a string or taken
+    its `parent` or an item of its `parents` (`ROOT / "crates"`), which is pathlib's code. Where a
     value is hashed or iterated (a set's member, a dict's key, a builtin's argument) a name is not
     inert: its object's own methods would run. A builtin, `NamedTuple` or a record class the
     module binds more than once is not one of these. What an inert value's strings name is read
@@ -1059,10 +1154,26 @@ def _inert_bindings(module: ast.Module) -> dict[str, list[ast.stmt]]:
                and len(s.bases) == 1 and isinstance(s.bases[0], ast.Name) and s.bases[0].id == "NamedTuple"
                and bindings.get(s.name) == 1}
     builders = {b for b in _INERT_BUILDERS if b not in bindings}
+    paths = _path_names(module, bindings)
+
+    def joined(e: ast.expr) -> bool:
+        # A path of pathlib from a name of `paths` by `/` a string, `.parent` and `.parents[n]`:
+        # pathlib's own code, which opens nothing.
+        if isinstance(e, ast.Name):
+            return e.id in paths and isinstance(e.ctx, ast.Load)
+        if isinstance(e, ast.Attribute):
+            return e.attr == "parent" and joined(e.value)
+        if isinstance(e, ast.Subscript):
+            return (isinstance(e.value, ast.Attribute) and e.value.attr == "parents" and isinstance(e.slice, ast.Constant)
+                    and isinstance(e.slice.value, int) and joined(e.value.value))
+        return (isinstance(e, ast.BinOp) and isinstance(e.op, ast.Div) and isinstance(e.right, ast.Constant)
+                and isinstance(e.right.value, str) and joined(e.left))
 
     def inert(e: ast.expr, stored: bool) -> bool:
         if isinstance(e, ast.Constant):
             return True
+        if isinstance(e, (ast.BinOp, ast.Attribute, ast.Subscript)):
+            return joined(e)
         if isinstance(e, ast.Name):
             return stored and isinstance(e.ctx, ast.Load)
         if isinstance(e, (ast.Tuple, ast.List)):
@@ -1102,8 +1213,9 @@ def _lib_reached(module: ast.Module, used: frozenset[str], lines: list[str]) -> 
     parents before their children: its top-level statements but the body of its `__main__`
     guard and the inert values no reached node names (`_inert_bindings`), what loading it
     evaluates of its definitions (decorators, defaults, base classes, a class's own statements),
-    the body of every decorated function (the decorator may keep it), and the body of every
-    top-level definition and inert value `used` or a reached node names, transitively.
+    the body of every function a decorator other than a wrapper of `_WRAPPERS` decorates (the
+    decorator may keep it), and the body of every top-level definition and inert value `used`
+    or a reached node names, transitively.
     None, the whole text, when the module defines `__getattr__`, or a reached node reaches a
     definition by a computed name (`_dynamic`) or starts the module as a program (`__file__`
     on a line that starts one)."""
@@ -1113,6 +1225,7 @@ def _lib_reached(module: ast.Module, used: frozenset[str], lines: list[str]) -> 
             defs.setdefault(stmt.name, []).append(stmt)
     if "__getattr__" in defs:
         return None
+    wrapper = _wrapper_test(module)
     values = _inert_bindings(module)
     deferred = {id(s) for stmts in values.values() for s in stmts}
     roots: list[ast.AST] = []
@@ -1135,7 +1248,7 @@ def _lib_reached(module: ast.Module, used: frozenset[str], lines: list[str]) -> 
             roots.extend(s for s in stmt.body if not isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef)))
         elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             roots.extend([*stmt.decorator_list, *stmt.args.defaults, *(d for d in stmt.args.kw_defaults if d)])
-            if stmt.decorator_list:
+            if not all(wrapper(d) for d in stmt.decorator_list):
                 enter(stmt.name)
         elif _is_main_guard(stmt):
             roots.append(stmt.test)
@@ -1641,6 +1754,10 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
              and isinstance(s.targets[0] if isinstance(s, ast.Assign) else s.target, ast.Name)
              and (s.targets[0] if isinstance(s, ast.Assign) else s.target).id in consts}
     on = set(given)
+    # An inert value's strings are read where its name is (`_inert_bindings`), as an importer's
+    # are; unless a reached node can name it by a computed name.
+    values = _inert_bindings(module)
+    deferred = {id(s) for stmts in values.values() for s in stmts}
     # While no reached code runs the script again with other options, the run is this one alone:
     # an option it is given holds, so the `else` of a test of it is not reached.
     alone = True
@@ -1651,15 +1768,25 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
                 roots.extend([*stmt.decorator_list, *stmt.bases, *(k.value for k in stmt.keywords)])
             elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 roots.extend([*stmt.decorator_list, *stmt.args.defaults, *(d for d in stmt.args.kw_defaults if d)])
+            elif id(stmt) in deferred:
+                if isinstance(stmt, ast.AnnAssign):
+                    roots.append(stmt.annotation)
             else:
                 roots.append(stmt)
         out: list[ast.AST] = []
         named: set[str] = set()
+        valued: set[str] = set()
+        dynamic = False
         more: set[str] = set()
         left_out = False
         while roots:
             node = roots.pop()
             out.append(node)
+            dynamic = dynamic or _dynamic(node)
+            if (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in values
+                    and node.id not in valued):
+                valued.add(node.id)
+                roots.extend(s.value for s in values[node.id] if s.value is not None)
             test = node.test if isinstance(node, ast.If) else None
             if (isinstance(test, ast.Attribute) and isinstance(test.value, ast.Name) and test.value.id in parsed
                     and test.attr in dests and test.attr not in on):
@@ -1686,6 +1813,11 @@ def _py_reached(module: ast.Module, opts: PyOptions, given: frozenset[str]) -> l
                   and id(node) not in bound):
                 more.update(d for o, d in opts.flags.items() if o == node.value)
             roots.extend(ast.iter_child_nodes(node))
+        if dynamic and deferred:
+            deferred = set()
+            values = {}
+            continue
+        left_out = left_out or bool(deferred) and any(name not in valued for name in values)
         if alone and more:
             alone = False
             on |= more
@@ -2209,6 +2341,11 @@ def _read_context(root: Path, rev: str, commit: str) -> Ctx:
 # -- one lane's analysis -------------------------------------------------------------------------
 
 
+#: The view a file is listed with when the lane reads only that it is there: a path that decides
+#: which targets cargo discovers, for a lane that reads the package graph.
+PRESENT = "present"
+
+
 class Analysis(NamedTuple):
     #: the spec's `runci`: the definitions the lane runs, or why the dispatch script is an input whole
     runci: dict
@@ -2217,11 +2354,19 @@ class Analysis(NamedTuple):
     links: dict[str, str]
     lock: list[str]
     opaque: list[str]
-    #: what a file of `files` is listed with in place of its blob (`lane_graph.test_free`)
+    #: what a file of `files` is listed with in place of its blob (`lane_graph.test_free`, or
+    #: `PRESENT` where the lane reads only that it is there)
     views: dict[str, str]
     #: the paths whose content the analysis read beyond the tree's context (`_carried`): the
     #: scripts it read and every file of the packages it builds, test code too
     reads: frozenset[str] = frozenset()
+    #: what made the files of `files` inputs, for `explain` (`_origin`): "named:<path>", a file
+    #: or directory, to the readings that name it, each [the text, the text whose reading queued
+    #: that one or ""]; "glob:<pattern>" for each glob the entry declares; "graph" to the readings
+    #: that ask cargo about it; "build:<root>" to the packages it builds there
+    why: dict[str, list] = {}
+    #: the text that first ran, imported or declared each text the analysis read
+    via: dict[str, str] = {}
 
 
 def _split_id(lane_id: str) -> tuple[str, str | None]:
@@ -2778,7 +2923,8 @@ def _stored(lane: str, canon: bytes, part: str | None) -> list[tuple[str, Analys
                     a = e["analysis"]
                     out.append((e["commit"], Analysis(a["runci"], dict(a["scripts"]), set(a["files"]),
                                                       dict(a["links"]), list(a["lock"]), list(a["opaque"]),
-                                                      dict(a["views"]), frozenset(a["reads"]))))
+                                                      dict(a["views"]), frozenset(a["reads"]),
+                                                      dict(a["why"]), dict(a["via"]))))
         except FileNotFoundError:
             out = []
         except (OSError, ValueError, KeyError, TypeError):
@@ -2797,7 +2943,8 @@ def _store(lane: str, canon: bytes, part: str | None, commit: str, a: Analysis) 
     doc = {"lane": lane, "part": part,
            "entries": [{"commit": c, "analysis": {"runci": e.runci, "scripts": e.scripts, "files": sorted(e.files),
                                                   "links": e.links, "lock": e.lock, "opaque": e.opaque,
-                                                  "views": e.views, "reads": sorted(e.reads)}}
+                                                  "views": e.views, "reads": sorted(e.reads),
+                                                  "why": e.why, "via": e.via}}
                        for c, e in kept]}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -2885,6 +3032,15 @@ class _Reach:
         #: whether a text names the dispatch script as a script it runs, not only one it reads
         self.runs_runci = False
         self.reads_graph = False
+        #: what made each file and directory an input, by the path: each reading that names it, as
+        #: (the text, the text whose reading queued that one or ""); a gate's port for what the port
+        #: declares. `explain` says it of a path that moved
+        self.named_by: dict[str, set[tuple[str, str]]] = {}
+        #: the readings that ask cargo about the graph, as `named_by` holds them
+        self.graph_by: set[tuple[str, str]] = set()
+        #: the text that first ran, imported or declared each text the walk read for what it
+        #: names (not as the planner's code, which names nothing)
+        self.via: dict[str, str] = {}
         #: what a python text reads of the environment that a program's key does not hold: a lane
         #: does not read it (its env is its unit's), a program's run is keyed by none of it
         self.environ: list[str] = []
@@ -2900,11 +3056,12 @@ class _Reach:
         self.names_read: dict[tuple[str, bool], frozenset[str]] = {}
 
 
-def _reach_gate(tree, gate: str, r: _Reach) -> None:
-    """Into `r`, what a run of `gate` reads as its port declares it (`gate_reads`): the port, the
-    paths it names and the graph where it asks cargo about it; why there is no declaration in
-    `r.gates`. A gate whose port declares none adds nothing: a lane that runs it states what it
-    reads in its entry, and a plan keys no captured run of it."""
+def _reach_gate(tree, gate: str, r: _Reach, reading: tuple[str, str]) -> None:
+    """Into `r`, what a run of `gate` that `reading` of a text makes (`_Reach.named_by`) reads as
+    its port declares it (`gate_reads`): the port, the paths it names and the graph where it asks
+    cargo about it; why there is no declaration in `r.gates`. A gate whose port declares none
+    adds nothing: a lane that runs it states what it reads in its entry, and a plan keys no
+    captured run of it."""
     if gate in r.gates:
         return
     declared = gate_reads(tree, gate)
@@ -2913,22 +3070,34 @@ def _reach_gate(tree, gate: str, r: _Reach) -> None:
         return
     r.gates[gate] = None
     graph, paths, env = declared
-    r.reads_graph = r.reads_graph or graph
-    r.files.add(gate_port(gate))
+    port = gate_port(gate)
+    r.via.setdefault(port, reading[0])
+    if graph:
+        r.reads_graph = True
+        r.graph_by.add((port, reading[0]))
+    r.files.add(port)
+    r.named_by.setdefault(port, set()).add(reading)
     for path in paths:
         (r.files if path in tree.entries else r.named_dirs).add(path)
+        r.named_by.setdefault(path, set()).add((port, reading[0]))
     r.environ.extend(f"{gate_port(gate)}: reads {name} of the environment"
                      for name in env if not _PROGRAM_ENVIRON.match(name))
 
 
-def _walk(ctx: Ctx, queue: list[tuple[str, str, str, str, frozenset[str] | None, frozenset[str] | None]],
-          r: _Reach) -> None:
+#: One reading of a text by `_walk`: (the text, the directory of its file, its kind for
+#: `names_in`, its path, the options its call sites pass or None for every mode, the names its
+#: importers use when it is imported and not run, the text whose reading queued this one or "").
+_Reading = tuple[str, str, str, str, "frozenset[str] | None", "frozenset[str] | None", str]
+
+
+def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
     """Read each text of `queue` and every text it runs or imports, into `r`: the scripts, the
     files and directories it names, the cargo builds it makes and what this reader cannot read."""
     tree = ctx.tree
     gitlinks = tree.gitlinks()
     while queue:
-        text, base, kind, where, modes, used = queue.pop()
+        text, base, kind, where, modes, used, parent = queue.pop()
+        reading = (where, parent)
         body = executed(text)
         if kind == "python":
             refs = python_refs(text, modes, used)
@@ -2939,6 +3108,7 @@ def _walk(ctx: Ctx, queue: list[tuple[str, str, str, str, frozenset[str] | None,
                 for sub, words in refs.cargo:
                     if sub in CARGO_READS:
                         r.reads_graph = True
+                        r.graph_by.add(reading)
                     elif sub in CARGO_ASKS:
                         continue
                     else:
@@ -2969,6 +3139,7 @@ def _walk(ctx: Ctx, queue: list[tuple[str, str, str, str, frozenset[str] | None,
             for call in cargo_calls(text):
                 if call.sub in CARGO_READS:
                     r.reads_graph = True
+                    r.graph_by.add(reading)
                     continue
                 got, call_links, why = _resolve_call(ctx, call)
                 for root, key in got:
@@ -2978,12 +3149,14 @@ def _walk(ctx: Ctx, queue: list[tuple[str, str, str, str, frozenset[str] | None,
                 if why:
                     r.unresolved.append(why)
             for gate in _GATE_RUN.findall(body + "\n"):
-                _reach_gate(tree, gate, r)
+                _reach_gate(tree, gate, r, reading)
         named = names_in(text, base, tree, ctx.dirs, kind, modes, used)
         for link in named.links:
             r.links[link] = gitlinks[link]
         r.named_dirs |= named.dirs
         r.files |= named.files
+        for path in named.links | named.dirs | named.files:
+            r.named_by.setdefault(path, set()).add(reading)
         if RUNCI in named.files:
             r.whole.append(f"{where} reads it")
         # A module imported whose use is not read may run any of its code, as a script spawned does.
@@ -3008,7 +3181,9 @@ def _walk(ctx: Ctx, queue: list[tuple[str, str, str, str, frozenset[str] | None,
                 mode = None if mode is None else before | mode
             r.modes_read[key] = mode
             r.scripts[path] = tree.entries[path].oid
-            queue.append((script, posixpath.dirname(path), sub, path, mode, None))
+            if sub != "code":
+                r.via.setdefault(path, where)
+            queue.append((script, posixpath.dirname(path), sub, path, mode, None, where))
         for path, names in sorted(named.imported.items(), key=lambda item: item[0]):
             # A module the planner's code imports is code too: it names no input either.
             sub = "code" if kind == "code" else "python"
@@ -3021,8 +3196,10 @@ def _walk(ctx: Ctx, queue: list[tuple[str, str, str, str, frozenset[str] | None,
             names = names if before is None else before | names
             r.names_read[key] = names
             r.scripts[path] = tree.entries[path].oid
+            if sub != "code":
+                r.via.setdefault(path, where)
             queue.append(((tree.read(path) or b"").decode("utf-8", "replace"), posixpath.dirname(path),
-                          sub, path, None, names))
+                          sub, path, None, names, where))
 
 
 def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
@@ -3069,21 +3246,22 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     # sites pass or None for every mode, the names its importers use when it is imported and not
     # run); the dispatch script is in scripts/ and runs from the root, so a name in it is tried
     # against both.
-    queue: list[tuple[str, str, str, str, frozenset[str] | None, frozenset[str] | None]] = [
-        (text, "scripts", "shell", RUNCI, None, None) for text in texts]
+    queue: list[_Reading] = [(text, "scripts", "shell", RUNCI, None, None, "") for text in texts]
     # Every unit runs through the planner; a tree without one (a selftest's) has nothing to add.
     for path in ([PLANNER] if PLANNER in tree.entries else []) + ([entry.legs] if entry.legs else []):
         if path not in tree.entries:
             opaque.append(f"{path} is named by the lane's entry and is not in the tree")
             continue
         r.scripts[path] = tree.entries[path].oid
+        if path == entry.legs:
+            r.via.setdefault(path, f"the entry of lane {lane}")
         kind = "code" if path == PLANNER else ("python" if path.endswith(".py") else "shell")
         text = tree.text(path) or ""
         # The unit runs the planner with its own argv: the modes that argv passes are its code.
         mode = (call_modes(" ".join(runci_plan.unit(lane, runci_plan.Asks(), part)["argv"]), path,
                            py_options(text)) if kind == "code" else None)
         r.modes_read[(path, kind == "code")] = mode
-        queue.append((text, posixpath.dirname(path), kind, path, mode, None))
+        queue.append((text, posixpath.dirname(path), kind, path, mode, None, ""))
     _walk(ctx, queue, r)
     scripts, files, links, named_dirs, builds = r.scripts, r.files, r.links, r.named_dirs, r.builds
     unresolved, reads_graph = r.unresolved, r.reads_graph
@@ -3115,9 +3293,13 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
                     builds.setdefault(root, set()).add(key)
         except ValueError as err:
             opaque.append(f"{entry.legs}: {err}")
+    present: set[str] = set()
     if reads_graph:
         graph_paths, graph_links = lane_graph.manifest_inputs(tree)
-        files |= graph_paths
+        # A path that decides which targets cargo discovers is read for being there, not for what
+        # it holds, as a program's run reads it (`program_record`).
+        present = {p for p in graph_paths - files if not lane_graph.graph_file(p)}
+        files |= graph_paths - present
         links.update(graph_links)
     # A declaration of what the lane builds stands for the calls this reader cannot read.
     if unresolved and not (entry.packages or entry.legs):
@@ -3133,13 +3315,21 @@ def _analyse(ctx: Ctx, lane: str, part: str | None = None) -> Analysis:
     # A file the lane names itself is read whole, whatever else builds it.
     views = {p: v for p, v in views.items() if p not in files}
     files |= built - dropped
+    # What nothing but the graph reads is listed by its being there.
+    views.update({p: PRESENT for p in present - files})
+    files |= present
     if RUNCI in files and not whole:
         whole.append("a directory or a declared glob the lane reads holds it")
     if whole:
         files.add(RUNCI)
         runci = {**runci, "unit": "file", "why": sorted(set(whole))}
+    why: dict[str, list] = {f"named:{p}": sorted([w, q] for w, q in readings) for p, readings in r.named_by.items()}
+    why.update({f"glob:{pattern}": [] for pattern in entry.decl})
+    if reads_graph:
+        why["graph"] = sorted([w, q] for w, q in r.graph_by)
+    why.update({f"build:{root}": sorted(keys) for root, keys in builds.items()})
     return Analysis(runci, scripts, files, links, sorted(lock), sorted(set(opaque)), views,
-                    frozenset(scripts) | frozenset(built))
+                    frozenset(scripts) | frozenset(built), why, dict(r.via))
 
 
 # -- the machine -----------------------------------------------------------------------------------
@@ -3688,11 +3878,11 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
         if not gate:
             UNKEYED[refused] = f"it names no gate of {GATE_PORTS}"
             return None
-        _reach_gate(tree, gate, r)
+        _reach_gate(tree, gate, r, (path, ""))
         if r.gates[gate] is not None:
             UNKEYED[refused] = r.gates[gate]
             return None
-        _walk(ctx, [(text, posixpath.dirname(path), "shell", path, None, None)], r)
+        _walk(ctx, [(text, posixpath.dirname(path), "shell", path, None, None, "")], r)
         # What the wrapper builds is the binary the gate runs in: its sources are read by the run.
         for space, keys in sorted(r.builds.items()):
             built, space_links, _ = lane_graph.inputs(tree, ctx.spaces[space], keys)
@@ -3705,7 +3895,7 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
     else:
         mode = call_modes(" ".join(argv), path, py_options(text))
         r.modes_read[(path, False)] = mode
-        _walk(ctx, [(text, posixpath.dirname(path), "python", path, mode, None)], r)
+        _walk(ctx, [(text, posixpath.dirname(path), "python", path, mode, None, "")], r)
     if r.unresolved or r.builds or r.runs_runci or r.environ:
         built = sorted({k for keys in r.builds.values() for k in keys})
         UNKEYED[refused] = "; ".join(
@@ -3862,6 +4052,86 @@ def explain(root: Path, base: str, head: str, lane_id: str, *, env_reader: EnvRe
     return table[lane_id]
 
 
+def _chain(a: Analysis, text: str) -> str:
+    """`text` and the texts that reached it, each the first to run, import or declare the one
+    before it (`Analysis.via`), up to what started the walk."""
+    seen = [text]
+    while seen[-1] in a.via and len(seen) < 12:
+        nxt = a.via[seen[-1]]
+        if nxt in seen:
+            break
+        seen.append(nxt)
+    return seen[0] + "".join(f" <- {t}" for t in seen[1:])
+
+
+def _origin(a: Analysis, path: str, graph: Callable[[], set[str]]) -> str:
+    """Why `path` is an input of analysis `a` (`Analysis.why`): the text that names it, the
+    directory it is under and the text that names that, the glob of the entry it matches, the
+    cargo graph a text asks about, or the build of a package; `graph` gives the paths the graph
+    is read from."""
+    if path == RUNCI and a.runci.get("unit") == "file":
+        return f"the dispatch script is an input whole ({'; '.join(a.runci.get('why', []))})"
+
+    def texts(readings: list) -> str:
+        # A reading of a module names what its importer's names reach: the importer is the one
+        # that queued it, and the chain above is how the lane first reached that importer.
+        if not readings:
+            return "this reader"
+        text, parent = readings[0]
+        shown = f"{text} <- {_chain(a, parent)}" if parent else _chain(a, text)
+        return shown + (f" and {len(readings) - 1} other reading(s)" if len(readings) > 1 else "")
+
+    named = a.why.get(f"named:{path}")
+    if named is not None:
+        return f"named by {texts(named)}"
+    under = [k[len("named:"):] for k in a.why if k.startswith("named:")
+             and (k == "named:" or path.startswith(k[len("named:"):] + "/"))]
+    if under:
+        holder = max(under, key=len)
+        return f"under {holder + '/' if holder else 'the whole tree'}, named by {texts(a.why['named:' + holder])}"
+    globs = [k[len("glob:"):] for k in a.why if k.startswith("glob:")
+             and glob_regex(k[len("glob:"):]).fullmatch(path)]
+    if globs:
+        return f"matched by {', '.join(globs)}, which the lane's entry declares"
+    if "graph" in a.why and path in graph():
+        how = "there or not" if a.views.get(path) == PRESENT else "read"
+        return f"{how} for the cargo graph, which {texts(a.why['graph'])} asks about"
+    built = sorted(k[len("build:"):] for k in a.why if k.startswith("build:"))
+    # A path under no workspace it builds is a path dependency or a submodule one of them reaches.
+    roots = [r for r in built if r == "" or path.startswith(r + "/")] or built
+    if roots:
+        keys = [key for root in roots for key in a.why["build:" + root]]
+        listed = " (its scan, test code left out)" if path in a.views else ""
+        return (f"a source{listed} of the build in {', '.join(r or '.' for r in roots)} of "
+                f"{', '.join(keys[:6])}" + (f" and {len(keys) - 6} more" if len(keys) > 6 else ""))
+    return "no reading of this analysis names it"
+
+
+def _origin_lines(root: Path, rev: str, lane_id: str, decls_from: str | None, paths: list[str]) -> list[str]:
+    """For `explain`: what made each of `paths` an input of the unit at `rev`, the paths of one
+    reason on one line; none where the unit is opaque there."""
+    ctx = context(root, rev, decls_from=decls_from)
+    lane, part = _split_id(lane_id)
+    try:
+        a = analyse(ctx, lane, part)
+    except (DigestError, lane_graph.GraphError):
+        return []
+    if a.opaque:
+        return []
+    held: list[set[str]] = []
+
+    def graph() -> set[str]:
+        if not held:
+            held.append(lane_graph.manifest_inputs(ctx.tree)[0])
+        return held[0]
+
+    grouped: dict[str, list[str]] = {}
+    for path in paths:
+        grouped.setdefault(_origin(a, path, graph), []).append(path)
+    return [f"    {why}: {', '.join(items[:5])}" + (f" and {len(items) - 5} more" if len(items) > 5 else "")
+            for why, items in grouped.items()]
+
+
 def _explain(root: Path, base: str, head: str, lane_id: str, *, env_reader: EnvReader | None) -> str:
     after = record(root, head, lane_id, env_reader=env_reader)
     d_after = _digest_of(after)
@@ -3904,6 +4174,10 @@ def _explain(root: Path, base: str, head: str, lane_id: str, *, env_reader: EnvR
             if items:
                 shown = ", ".join(items[:40]) + (f" and {len(items) - 40} more" if len(items) > 40 else "")
                 lines.append(f"  {kind} {word} ({len(items)}): {shown}")
+                # What made each an input, read where it is one: a removed path at the base.
+                if kind != "lock":
+                    lines.extend(_origin_lines(root, base, lane_id, head, items[:40]) if word == "removed"
+                                 else _origin_lines(root, head, lane_id, None, items[:40]))
     return "\n".join(lines)
 
 
@@ -4075,7 +4349,12 @@ def plan_for_paths(root: Path, rev: str, paths: list[str], source: str | None = 
     tree is written as git objects no ref names, so neither the checkout nor a branch moves.
     (the unit ids it selects, the number of units of the changed tree)."""
     base = git(root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}").decode().strip()
-    changed = _paths_changed(root, base, paths, source)
+    return _plan_changed(root, base, _paths_changed(root, base, paths, source), env_reader=env_reader, tables=tables)
+
+
+def _plan_changed(root: Path, base: str, changed: str, *, env_reader: EnvReader | None = None,
+                  tables: dict | None = None) -> tuple[list[str], int]:
+    """`plan_for_paths` of the commit `changed` it made from `base`."""
     units = lanes(root, changed, tables=tables)
     return _moved(root, base, changed, units, env_reader), len(units)
 
@@ -4422,7 +4701,7 @@ def selftest() -> int:
         data = step({"deploy/table.json": "{\"x\": 1}\n"})
         # Red if `names_in` stops reading paths named in an executed script.
         expect("a data file a lane's script names moves that lane", moved(data, "G") and not moved(data, "C"))
-        declared = step({"docs/notes/a.md": "b\n"})
+        declared = globbed = step({"docs/notes/a.md": "b\n"})
         # Red if the `decl` globs leave the inputs.
         expect("a file a lane declares moves it", moved(declared, "G") and not moved(declared, "C"))
         imported = step({"scripts/lib/helper.py": "X = 2\n"})
@@ -4437,6 +4716,19 @@ def selftest() -> int:
         # Red if `lane_graph.manifest_inputs` leaves out a workspace the call may ask.
         expect("any workspace's manifest moves a lane that reads the graph", moved(manifest, "R"))
         expect("and no lane that builds in another workspace", not moved(manifest, "C") and not moved(manifest, "B"))
+        targeted = step({"crates/app/src/main.rs": "fn main() { }\n"})
+        # Red if a lane that reads the graph lists a path cargo discovers a target by with its
+        # blob: a line of any test would move every lane that asks cargo about the graph.
+        expect("a target's source moves the lane that builds it and not one that reads the graph",
+               moved(targeted, "C") and not moved(targeted, "R"))
+        found_target = step({"crates/core/tests/added.rs": "#[test]\nfn t() {}\n"})
+        # Red if a path the graph reads for being there leaves the inputs: a target added would
+        # move no lane that asks cargo about the graph.
+        expect("a target added moves a lane that reads the graph", moved(found_target, "R"))
+        said = explain(root, found_target[0], found_target[1], "R", env_reader=reader)
+        expect("explain says a target added is read for being there",
+               f"    there or not for the cargo graph, which scripts/lib/graph.py <- {RUNCI} asks about: "
+               "crates/core/tests/added.rs" in said.splitlines(), said)
         body = step({RUNCI: _RUNCI_FIXTURE.replace("cargo test -p app)", "cargo test -p app --quiet)")})
         # Red if the spec holds run-ci.sh whole instead of the lane's own text.
         expect("a lane's own function moves it and no other lane", moved(body, "C") and not moved(body, "G"))
@@ -4549,8 +4841,34 @@ def selftest() -> int:
         made, remembered = COUNTS["records"], COUNTS["records remembered"]
         text = explain(root, dep[0], dep[1], "C", env_reader=reader)
         expect("explain names the input that moved", "crates/core/src/lib.rs" in text and text.startswith("C: selected"), text)
+        # Red if explain stops saying what made a moved file an input: a lane selected by a file it
+        # should not read would not say which reading took it.
+        expect("explain says a moved file is a source of a package the lane builds",
+               any(line.startswith("    a source of the build in crates of ") and line.endswith(": crates/core/src/lib.rs")
+                   for line in text.splitlines()), text)
         expect("explain reads the records the digests made", COUNTS["records"] == made
                and COUNTS["records remembered"] == remembered + 2, (made, remembered, COUNTS))
+        said = explain(root, data[0], data[1], "G", env_reader=reader)
+        expect("explain says which text names a moved file, and what ran that text",
+               f"    named by scripts/lib/gate.py <- {RUNCI}: deploy/table.json" in said.splitlines(), said)
+        said = explain(root, globbed[0], globbed[1], "G", env_reader=reader)
+        expect("explain says which glob of the entry a moved file matches",
+               "    matched by docs/notes/**, which the lane's entry declares: docs/notes/a.md" in said.splitlines(), said)
+        said = explain(root, manifest[0], manifest[1], "R", env_reader=reader)
+        expect("explain says a moved manifest is read for the graph a text asks cargo about",
+               f"    read for the cargo graph, which scripts/lib/graph.py <- {RUNCI} asks about: tool/Cargo.toml"
+               in said.splitlines(), said)
+        held_dirs = Analysis({"unit": "definitions"}, {}, {"crates/a/tests/t.rs", "docs/x.md"}, {}, [], [], {},
+                             frozenset(), {"named:crates": [["scripts/lib/conf.py", "scripts/lib/doc.py"]],
+                                           "named:": [["tools/g.rs", ""]]},
+                             {"scripts/lib/conf.py": "scripts/lib/other.py", "scripts/lib/doc.py": RUNCI})
+        # Red if `_origin` stops naming the innermost directory that holds a path, or the reading
+        # that named it: the importer whose names reached it, not the first text that reached it.
+        expect("explain names the directory that holds an input and the texts that reached its reader",
+               _origin(held_dirs, "crates/a/tests/t.rs", set)
+               == f"under crates/, named by scripts/lib/conf.py <- scripts/lib/doc.py <- {RUNCI}"
+               and _origin(held_dirs, "docs/x.md", set) == "under the whole tree, named by tools/g.rs",
+               (_origin(held_dirs, "crates/a/tests/t.rs", set), _origin(held_dirs, "docs/x.md", set)))
         with tempfile.TemporaryDirectory(prefix="wz-lane-digest-explained-") as kept_said:
             EXPLAIN_STORE = Path(kept_said)
             said = explain(root, dep[0], dep[1], "C", env_reader=_one_machine)
@@ -4735,6 +5053,66 @@ def selftest() -> int:
            read_by(tabled, {"check"}) == {RUNCI, "deploy/table.json", "docs/other.md"}, read_by(tabled, {"check"}))
     expect("an importer that reads the table itself reaches what it names",
            read_by(tabled, {"ROWS"}) == {RUNCI, "deploy/table.json"}, read_by(tabled, {"ROWS"}))
+    def found_by(text: str, used: set[str] | None = None, given: set[str] | None = None) -> set[str] | None:
+        refs = python_refs(text, None if given is None else frozenset(given), None if used is None else frozenset(used))
+        return None if refs is None else {f for f, _ in refs.found}
+
+    pathed = ('from pathlib import Path\n\nROOT = Path(__file__).resolve().parents[2]\nCRATES = ROOT / "crates"\n'
+              'LOCK: Path = ROOT / "crates" / "Cargo.lock"\nKEPT = CRATES.parents[0].parent / "kept.toml"\n\n\n'
+              'def parse(text):\n    return text.split()\n\n\n'
+              'def check():\n    return sorted(CRATES.iterdir())\n')
+    # Red if `_path_names` or the `/` arm of `_inert_bindings` stop leaving a top-level path for
+    # its readers: every importer of a config reader would read the whole of crates/.
+    expect("an import that uses no reader of a top-level path reads none of what it joins",
+           found_by(pathed, {"parse"}) is not None
+           and not {"crates", "crates/Cargo.lock", "kept.toml"} & found_by(pathed, {"parse"}), found_by(pathed, {"parse"}))
+    expect("a path taken off a top-level path is read where its name is",
+           "kept.toml" in (found_by(pathed, {"KEPT"}) or set()), found_by(pathed, {"KEPT"}))
+    wrapped = ('import contextlib\nimport functools\nfrom functools import lru_cache as cached\n\n\n'
+               '@functools.lru_cache(maxsize=None)\ndef a():\n    return "docs/a.md"\n\n\n'
+               '@cached\ndef b():\n    return "docs/b.md"\n\n\n'
+               '@contextlib.contextmanager\ndef c():\n    yield "docs/c.md"\n\n\n'
+               '@register\ndef d():\n    return "docs/d.md"\n\n\n'
+               'def parse(text):\n    return text\n')
+    # Red if a function a wrapper of the standard library decorates is read by every import, or
+    # one another decorator may keep is not.
+    expect("a function a standard wrapper decorates is read where its name is, any other decorated one always",
+           found_by(wrapped, {"parse"}) == {"docs/d.md"} and "docs/a.md" in (found_by(wrapped, {"a"}) or set()),
+           (found_by(wrapped, {"parse"}), found_by(wrapped, {"a"})))
+    rebound_wrapper = wrapped + "\n\ndef e():\n    functools = None\n    return functools\n"
+    # Red if a wrapper read through a name bound twice is trusted.
+    expect("a wrapper read through a name bound again keeps its function read",
+           "docs/a.md" in (found_by(rebound_wrapper, {"parse"}) or set()), found_by(rebound_wrapper, {"parse"}))
+    expect("a definition that reads a top-level path reaches what it joins",
+           "crates" in (found_by(pathed, {"check"}) or set()), found_by(pathed, {"check"}))
+    expect("an importer that reads a joined path itself reaches it",
+           "crates/Cargo.lock" in (found_by(pathed, {"LOCK"}) or set()), found_by(pathed, {"LOCK"}))
+    for shape in ('ROOT = find_root()\n', 'ROOT = Path(".")\nROOT = Path("..")\n',
+                  'ROOT = Path(".")\nPath = str\n', 'from paths import Path as P\nROOT = P(".")\n',
+                  'ROOT = Path(".") / NAME\n'):
+        joined = 'from pathlib import Path\n\n' + shape + 'CRATES = ROOT / "crates"\n\n\ndef parse(text):\n    return text\n'
+        # Red if a name that may hold another object than a path of pathlib (an unknown call, a
+        # name bound twice, a class not pathlib's, a `/` of a name) has its join wait for a reader.
+        expect(f"a join of a name that may be no path of pathlib is read by every import ({shape.splitlines()[-1]!r})",
+               "crates" in (found_by(joined, {"parse"}) or set()), found_by(joined, {"parse"}))
+    program = ('import argparse\nfrom pathlib import Path\n\nROOT = Path(__file__).resolve().parents[2]\n'
+               'CRATES = ROOT / "crates"\n\n\ndef selftest():\n    return 0\n\n\ndef check():\n'
+               '    return sorted(CRATES.iterdir())\n\n\ndef main():\n    ap = argparse.ArgumentParser()\n'
+               '    ap.add_argument("--check", action="store_true")\n'
+               '    ap.add_argument("--selftest", action="store_true")\n    args = ap.parse_args()\n'
+               '    if args.check:\n        return check()\n    return selftest()\n\n\n'
+               'if __name__ == "__main__":\n    raise SystemExit(main())\n')
+    # Red if `_py_reached` reads a run's top-level path where it is bound, not where it is read: a
+    # selftest that joins the root with crates/ and never reads the join would read every crate.
+    expect("a run reads a top-level path only in a mode that reads its name",
+           found_by(program, given={"selftest"}) is not None and "crates" not in found_by(program, given={"selftest"})
+           and "crates" in (found_by(program, given={"check"}) or set()),
+           (found_by(program, given={"selftest"}), found_by(program, given={"check"})))
+    computed_name = program.replace("def selftest():\n    return 0\n", 'def selftest():\n    return __import__(NAME)\n')
+    # Red if a run that may name a value by a computed name has the value wait for a reader (the
+    # other such names, `globals()` and the rest of `_UNREAD_MODES`, leave the run unread).
+    expect("a run that may name a value by a computed name reads every value",
+           "crates" in (found_by(computed_name, given={"selftest"}) or set()), found_by(computed_name, given={"selftest"}))
     for shape in ('ROWS = load("scripts/run-ci.sh")\n',
                   'class Other(tuple):\n    pass\n\n\nROWS = Other(["scripts/run-ci.sh"])\n',
                   'frozenset = list\nROWS = frozenset({"scripts/run-ci.sh"})\n',
@@ -5067,16 +5445,18 @@ def selftest() -> int:
         # nothing.
         expect("a change of a test body carries the analyses of the lanes that build it", bool(stood), stood)
         guarded = {}
-        for name, tests_dir, unmoved in (("held", "crates/core/tests", "G"), ("moved", "crates/core/tests", "O"),
-                                         ("none", "crates/none", "G")):
+        for name, tests_dir, unmoved in (("held", "crates/core/tests", ("G",)), ("moved", "crates/core/tests", ("G", "O")),
+                                         ("none", "crates/none", ("G",))):
             with contextlib.redirect_stderr(io.StringIO()) as said:
                 guarded[name] = (_guard_selection(fx3.root, context(fx3.root, revs3[-1]), tests_dir=tests_dir,
                                                   unmoved=unmoved, tables=tables), said.getvalue())
-        # Red if the guard finds nothing where the unit it holds unmoved moves or there is no test
-        # to change, or finds something where a lane builds the tests and the unit stays.
+        # Red if the guard finds nothing where a unit it holds unmoved moves or there is no test
+        # to change, finds something where a lane builds the tests and the units stay, or stops
+        # explaining a unit it finds moved.
         expect("the selection guard holds a unit unmoved by a test change, and wants tests to change",
-               [n for n, _ in guarded.values()] == [0, 1, 1] and "moves O, which reads no Rust source"
-               in guarded["moved"][1] and "has none" in guarded["none"][1], guarded)
+               [n for n, _ in guarded.values()] == [0, 1, 1] and "moves O, which reads no Rust source:\nO: selected"
+               in guarded["moved"][1] and "moves G" not in guarded["moved"][1] and "has none" in guarded["none"][1],
+               guarded)
         opaque3 = record(fx3.root, noted, "O", env_reader=reader)
         # Red if an opaque record's whole tree is read again for each unit, or its bytes, encoded
         # once, differ from the record's own encoding.
@@ -5535,10 +5915,12 @@ def check(root: Path) -> int:
 
 
 #: The change `--check` plans at HEAD to guard the selection: a line added to each integration
-#: test of one crate, which builds nothing but that crate's tests. A lint that reads python alone
-#: is never moved by it.
+#: test of one crate, which builds nothing but that crate's tests. None of these is moved by it: a
+#: lint that reads python alone; the selftest of a module that imports the configuration reader,
+#: whose top-level paths join the root with crates/ for readers that selftest never calls; and
+#: one that asks cargo about the graph, which reads that a test is there and not what it holds.
 _GUARD_TESTS = "crates/wz-session-mcu/tests"
-_GUARD_UNMOVED = "C0:python_floor_lint"
+_GUARD_UNMOVED = ("C0:python_floor_lint", "C0:doc_rows.selftest", "C0:build_normalization.selftest")
 #: The programs a plan runs for a value a lane captures whose output `--check` holds kept across a
 #: change to a crate's source (`_guard_programs`), each a path and the words it is given: each
 #: reads the tree's declarations, or asks cargo about the graph, alone.
@@ -5620,11 +6002,11 @@ def _guard_programs(root: Path, ctx: Ctx, *, programs: tuple[str, ...] = _GUARD_
     return findings
 
 
-def _guard_selection(root: Path, ctx: Ctx, *, tests_dir: str = _GUARD_TESTS, unmoved: str = _GUARD_UNMOVED,
-                     tables: dict | None = None) -> int:
+def _guard_selection(root: Path, ctx: Ctx, *, tests_dir: str = _GUARD_TESTS,
+                     unmoved: tuple[str, ...] = _GUARD_UNMOVED, tables: dict | None = None) -> int:
     """Plans a line added to each Rust source under `tests_dir` at ctx's commit and prints what it
     moves and how long the plan took; the number of findings: no source to change, nothing moved,
-    or `unmoved` moved."""
+    or a unit of `unmoved` moved, which it explains (`explain`)."""
     tests = sorted(p for p in ctx.tree.under(tests_dir) if p.endswith(".rs"))
     if not tests:
         print(f"lane_digest: FAIL -- the selection guard changes the integration tests under {tests_dir}, "
@@ -5632,7 +6014,8 @@ def _guard_selection(root: Path, ctx: Ctx, *, tests_dir: str = _GUARD_TESTS, unm
         return 1
     start = time.monotonic()
     try:
-        moved, total = plan_for_paths(root, ctx.tree.commit, tests, tables=tables)
+        changed = _paths_changed(root, ctx.tree.commit, tests)
+        moved, total = _plan_changed(root, ctx.tree.commit, changed, tables=tables)
     except (DigestError, lane_graph.GraphError, GitError) as err:
         print(f"lane_digest: FAIL -- the selection guard could not plan: {err}", file=sys.stderr)
         return 1
@@ -5640,8 +6023,10 @@ def _guard_selection(root: Path, ctx: Ctx, *, tests_dir: str = _GUARD_TESTS, unm
     findings = []
     if not moved:
         findings.append("it moves no unit, so no lane builds those tests")
-    if unmoved in moved:
-        findings.append(f"it moves {unmoved}, which reads no Rust source")
+    for unit in unmoved:
+        if unit in moved:
+            said = explain(root, ctx.tree.commit, changed, unit, env_reader=_one_machine)
+            findings.append(f"it moves {unit}, which reads no Rust source:\n{said}")
     for finding in findings:
         print(f"lane_digest: FAIL -- a line added to {len(tests)} test file(s) under {tests_dir}: {finding}",
               file=sys.stderr)

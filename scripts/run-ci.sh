@@ -805,16 +805,21 @@ _RUNCI_LEGS_VERDICT=""
 _RUNCI_LEGS_CLOSED=""
 # A ledger at a width: the directory of its legs' output and exit codes, the
 # ledger's own stdout and stderr, and the legs held for the close. Each held leg
-# is its name, its `--after` as written, its command quoted for `eval`, and the
-# descriptor its own call had sent its stdout and its stderr to, when that was
-# not the ledger's.
+# is its name, its `--after` as written, its command's words (a slice of
+# _RUNCI_LEGS_HELD_ARGV: where it starts and how many), and the descriptor its own
+# call had sent its stdout and its stderr to, when that was not the ledger's. The
+# words are kept as words and run as they were given, never through `eval`: an
+# `eval` in the code every lane reaches would key every lane by the whole of this
+# file (lane_digest.py, computed_calls), and every lane would read as opaque.
 _RUNCI_LEGS_WIDTH=1
 _RUNCI_LEGS_DIR=""
 _RUNCI_LEGS_OUT=""
 _RUNCI_LEGS_ERR=""
 _RUNCI_LEGS_HELD=()
 _RUNCI_LEGS_HELD_AFTER=()
-_RUNCI_LEGS_HELD_CMD=()
+_RUNCI_LEGS_HELD_ARGV=()
+_RUNCI_LEGS_HELD_FROM=()
+_RUNCI_LEGS_HELD_ARGC=()
 _RUNCI_LEGS_HELD_OUT=()
 _RUNCI_LEGS_HELD_ERR=()
 
@@ -873,7 +878,9 @@ _runci_legs_unhold() {
     _RUNCI_LEGS_ERR=""
     _RUNCI_LEGS_HELD=()
     _RUNCI_LEGS_HELD_AFTER=()
-    _RUNCI_LEGS_HELD_CMD=()
+    _RUNCI_LEGS_HELD_ARGV=()
+    _RUNCI_LEGS_HELD_FROM=()
+    _RUNCI_LEGS_HELD_ARGC=()
     _RUNCI_LEGS_HELD_OUT=()
     _RUNCI_LEGS_HELD_ERR=()
 }
@@ -975,7 +982,9 @@ _runci_leg() {
         fi
         _RUNCI_LEGS_HELD+=("$_rl_leg")
         _RUNCI_LEGS_HELD_AFTER+=("$_rl_after")
-        _RUNCI_LEGS_HELD_CMD+=("$(printf '%q ' "$@")")
+        _RUNCI_LEGS_HELD_FROM+=("${#_RUNCI_LEGS_HELD_ARGV[@]}")
+        _RUNCI_LEGS_HELD_ARGC+=("$#")
+        _RUNCI_LEGS_HELD_ARGV+=("$@")
         _RUNCI_LEGS_HELD_OUT+=("$_rl_out")
         _RUNCI_LEGS_HELD_ERR+=("$_rl_err")
         return 0
@@ -992,6 +1001,40 @@ _runci_leg() {
     return 0
 }
 
+# Which of a pool of children this script started has ended: waits for one and
+# writes its id to the variable named. `wait -n -p` over ids is not one behaviour
+# across the bash this runs on: 5.1 refuses an id whose child ended before the call
+# and leaves the variable unset. So each child names itself on a pipe of the pool's
+# as it exits (`trap 'printf "%s\n" "$BASHPID" >&"$fd"' EXIT` in its subshell) and
+# the one it names is waited for alone; one killed before its trap ran is found
+# gone by a check every 5 s, so the wait cannot outlive its children.
+# Usage: _runci_pool_wait <fd> <variable> <id>...
+_runci_pool_wait() {
+    local _rpw_fd="$1" _rpw_out="$2" _rpw_line _rpw_p
+    shift 2
+    (( $# > 0 )) || return 1
+    while :; do
+        if read -r -t 5 -u "$_rpw_fd" _rpw_line; then
+            for _rpw_p in "$@"; do
+                if [[ "$_rpw_p" == "$_rpw_line" ]]; then
+                    wait "$_rpw_p"
+                    printf -v "$_rpw_out" '%s' "$_rpw_p"
+                    return 0
+                fi
+            done
+            # A child the check below found gone names itself late: nothing to wait for.
+            continue
+        fi
+        for _rpw_p in "$@"; do
+            if ! kill -0 "$_rpw_p" 2>/dev/null; then
+                wait "$_rpw_p"
+                printf -v "$_rpw_out" '%s' "$_rpw_p"
+                return 0
+            fi
+        done
+    done
+}
+
 # The close of a ledger at a width: run the held legs, as many at once as the
 # width, and settle each as the order written would have. A leg's state is
 # `held`, `running`, its exit code, `after:<leg>` when a leg it leans on did not
@@ -1001,12 +1044,18 @@ _runci_legs_run_held() {
     local _rl_total=${#_RUNCI_LEGS_HELD[@]}
     local -a _rl_state=() _rl_active=() _rl_ended=() _rl_kept=() _rl_deps=()
     local -A _rl_index=() _rl_of=()
-    local _rl_i _rl_dep _rl_p _rl_done _rl_word _rl_leg _rl_ready _rl_moved
+    local _rl_i _rl_dep _rl_p _rl_done _rl_word _rl_leg _rl_ready _rl_moved _rl_note=""
     local _rl_settled=0 _rl_shown=0
     for (( _rl_i = 0; _rl_i < _rl_total; _rl_i++ )); do
         _rl_state[_rl_i]=held
         _rl_index["${_RUNCI_LEGS_HELD[_rl_i]}"]=$_rl_i
     done
+    # The pipe each leg's subshell names itself on as it exits (_runci_pool_wait).
+    if ! mkfifo "$_rl_dir/ended" || ! exec {_rl_note}<>"$_rl_dir/ended"; then
+        # No leg is started, and each is settled lost below.
+        echo "  ${_rl_lane} FAIL: no pipe for its legs to say they ended (mkfifo)" >&2
+        _rl_note=""
+    fi
     while (( _rl_settled < _rl_total )); do
         _rl_moved=0
         for (( _rl_i = 0; _rl_i < _rl_total; _rl_i++ )); do
@@ -1034,10 +1083,11 @@ _runci_legs_run_held() {
                 _rl_moved=1
                 continue
             fi
-            if (( ! _rl_ready || ${#_rl_active[@]} >= _RUNCI_LEGS_WIDTH )); then
+            if (( ! _rl_ready || ${#_rl_active[@]} >= _RUNCI_LEGS_WIDTH )) || [[ -z "$_rl_note" ]]; then
                 continue
             fi
             (
+                trap 'printf "%s\n" "$BASHPID" >&"$_rl_note"' EXIT
                 if [[ -n "${_RUNCI_LEGS_HELD_OUT[_rl_i]}" ]]; then
                     exec 1>&"${_RUNCI_LEGS_HELD_OUT[_rl_i]}"
                 else
@@ -1048,7 +1098,7 @@ _runci_legs_run_held() {
                 else
                     exec 2>>"$_rl_dir/$_rl_i.out"
                 fi
-                eval "${_RUNCI_LEGS_HELD_CMD[_rl_i]}"
+                "${_RUNCI_LEGS_HELD_ARGV[@]:${_RUNCI_LEGS_HELD_FROM[_rl_i]}:${_RUNCI_LEGS_HELD_ARGC[_rl_i]}}"
                 echo "$?" >"$_rl_dir/$_rl_i.rc"
             ) &
             _rl_p=$!
@@ -1058,18 +1108,10 @@ _runci_legs_run_held() {
             _rl_moved=1
         done
         if (( ${#_rl_active[@]} > 0 )); then
-            # By id, never a bare `wait -n`: that would also answer for a child the
+            # By id, never a bare `wait`: that would also answer for a child the
             # ledger did not start, the run's own log tee among them.
-            _rl_done=""
-            wait -n -p _rl_done "${_rl_active[@]}"
-            if [[ -n "$_rl_done" ]]; then
-                _rl_ended=("$_rl_done")
-            else
-                # No id came back (a signal, or a bash older than 5.1 without
-                # `-p`): wait for every running leg, which always ends.
-                wait "${_rl_active[@]}"
-                _rl_ended=("${_rl_active[@]}")
-            fi
+            _runci_pool_wait "$_rl_note" _rl_done "${_rl_active[@]}"
+            _rl_ended=("$_rl_done")
             _rl_kept=()
             for _rl_p in "${_rl_active[@]}"; do
                 if ! _runci_legs_member "$_rl_p" "${_rl_ended[@]}"; then
@@ -1088,8 +1130,9 @@ _runci_legs_run_held() {
             _rl_active=(${_rl_kept[@]+"${_rl_kept[@]}"})
         elif (( ! _rl_moved )); then
             # Nothing runs and nothing became ready. A leg leans only on earlier
-            # legs, so this is not reached; were it, the legs left are red and the
-            # close ends, where a loop that turned forever would judge nothing.
+            # legs, so this is reached only where the pipe could not be made; there,
+            # and anywhere else, the legs left are red and the close ends, where a
+            # loop that turned forever would judge nothing.
             for (( _rl_i = 0; _rl_i < _rl_total; _rl_i++ )); do
                 if [[ "${_rl_state[_rl_i]}" == held ]]; then
                     _rl_state[_rl_i]=lost
@@ -1131,7 +1174,7 @@ _runci_legs_run_held() {
     done
     for _rl_p in ${_RUNCI_LEGS_HELD_OUT[@]+"${_RUNCI_LEGS_HELD_OUT[@]}"} \
                  ${_RUNCI_LEGS_HELD_ERR[@]+"${_RUNCI_LEGS_HELD_ERR[@]}"} \
-                 "$_RUNCI_LEGS_OUT" "$_RUNCI_LEGS_ERR"; do
+                 "$_RUNCI_LEGS_OUT" "$_RUNCI_LEGS_ERR" "$_rl_note"; do
         if [[ -n "$_rl_p" ]]; then
             exec {_rl_p}>&-
         fi
@@ -1386,6 +1429,20 @@ _runci_legs_selftest() {
     } 2>&1 )"
     _rl_expect "two legs at a width run at the same time" "close=0 verdict=" "$_rl_out"
     _rl_expect "and close with their evidence" "FX: OK (2 ledger leg(s)" "$_rl_out"
+
+    # A held leg's words reach its command as they were given: a blank inside a
+    # word, a glob, an empty word and a dollar are neither split, expanded nor lost.
+    _rl_out="$( {
+        _RUNCI_LEGS_LANE=""
+        _runci_legs_open FX || exit 9
+        _runci_legs_at_once 2 || exit 9
+        _runci_leg first -- printf '<%s>' 'a b' '*' ''
+        # shellcheck disable=SC2016  # the dollar is the word under test, never expanded
+        _runci_leg second -- printf '<%s>\n' '$HOME' "two  blanks"
+        _runci_legs_close
+    } 2>&1 )"
+    _rl_expect "a held leg's words reach its command as given" \
+        $'<a b><*><><$HOME>\n<two  blanks>' "$_rl_out"
 
     # A width of one is the order written, and a width that is no count, or one
     # given after a leg, fails the lane rather than run its legs some other way.
@@ -3131,6 +3188,10 @@ layer_c0_test_discipline() {
     # dissector's verdict with the one reason the capture's kernel status answers. The scenarios run on a
     # build host, in the namespace sandbox.
     _runci_leg upstream_traces.selftest -- python3 scripts/formal/upstream_traces.py --selftest
+    # The supply path of the TLA+ tools the trace checker of docs/formal/api-trace runs on: the
+    # toolchain SCE pins read, and the admission by digest and the unpacking over literals. The
+    # checker's own selftest needs those tools and runs in Layer FM, after the judge installs them.
+    _runci_leg formal_tools.selftest -- python3 scripts/lib/formal_tools.py --selftest
     # Where a router's heap peak lies (the AP matrix's heap cell): the massif reader and the attribution of
     # every byte of the peak to the code that asked, over synthetic output. The runs (heap_sites.py) are a
     # quiet host's.
@@ -3379,9 +3440,9 @@ layer_c0_test_discipline() {
     _runci_leg runci_leg_ledger_gate --after runci_leg_ledger_gate.selftest -- bash scripts/wz-verify.sh runci_leg_ledger_gate --check
     # Every script under scripts/ is run by a lane, selftested by one, imported by a script that
     # is, or declared with the reason no lane runs it and the owner action that does
-    # (scripts/lib/script_exercise_census.py). A tool no lane ran rotted for a day unseen.
-    _runci_leg script_exercise_census.selftest -- python3 scripts/lib/script_exercise_census.py --selftest
-    _runci_leg script_exercise_census --after script_exercise_census.selftest -- python3 scripts/lib/script_exercise_census.py --check
+    # (scripts/wz-verify.sh script_exercise_census). A tool no lane ran rotted for a day unseen.
+    _runci_leg script_exercise_census.selftest -- bash scripts/wz-verify.sh script_exercise_census --selftest
+    _runci_leg script_exercise_census --after script_exercise_census.selftest -- bash scripts/wz-verify.sh script_exercise_census --check
     # The selftests of the tools that census found run by hand, by a hook or by another tool and
     # by no lane: each drives its rules on synthetic input, a text read with no build. The
     # message catalog's selftest ends by checking the fixture's tables are current.
@@ -3405,7 +3466,7 @@ layer_c0_test_discipline() {
     _runci_leg retarget_test_refs.selftest -- python3 scripts/lib/retarget_test_refs.py --selftest
     _runci_leg wz_node.selftest -- python3 scripts/lib/wz_node.py --selftest
     _runci_leg wz_key_set.selftest -- python3 scripts/lib/wz_key_set.py --selftest
-    _runci_leg atomic_ledger -- python3 scripts/lib/atomic_ledger.py --check
+    _runci_leg atomic_ledger -- bash scripts/wz-verify.sh atomic_ledger --check
     _runci_leg allfeat_clippy_plan -- bash scripts/wz-verify.sh allfeat_clippy_plan --check
     _runci_leg capture_anonymise.corpus --after capture_anonymise.selftest -- python3 scripts/lib/capture_anonymise.py --verify-corpus captures/corpus
     _runci_leg capture_anonymise.upstream --after capture_anonymise.selftest -- python3 scripts/lib/capture_anonymise.py --verify-corpus captures/upstream
@@ -3699,8 +3760,8 @@ layer_c0_test_discipline() {
     # R3150 (open-debt item 897) — which checks every push runs and which are
     # left to hosted CI, with the lane each is left to (owner decision 2026-12-05:
     # the hook keeps the publication, pin and SSOT gates and has no opt-in sweep).
-    _runci_leg hook_default_region_gate.selftest -- python3 scripts/lib/hook_default_region_gate.py --selftest
-    _runci_leg hook_default_region_gate --after hook_default_region_gate.selftest -- python3 scripts/lib/hook_default_region_gate.py
+    _runci_leg hook_default_region_gate.selftest -- bash scripts/wz-verify.sh hook_default_region_gate --selftest
+    _runci_leg hook_default_region_gate --after hook_default_region_gate.selftest -- bash scripts/wz-verify.sh hook_default_region_gate
     # Pre-push gate 0m: a merge is git's re-merge of its parents outside its conflict regions.
     # The selftest judges fixture merges (one that drops, one that is clean, one that resolves a
     # true conflict), and the history's own where the clone holds it.
@@ -3835,9 +3896,12 @@ layer_c0_test_discipline() {
     # above, read from the jobs, so its selftest leans on the classifier's.
     _runci_leg stalled_run_watch.selftest --after hosted_pending_kind.selftest -- \
         python3 scripts/lib/stalled_run_watch.py --selftest
-    # The night dispatcher (`.github/workflows/night-dispatch.yml`) starts nightly.yml once main
-    # has moved and the last night is a day old; its rule is read from runs, offline here.
+    # The night dispatcher (`.github/workflows/night-dispatch.yml`) starts each night of
+    # scripts/lib/nights.json once main has moved and the last night is a day old; its rule is read
+    # from runs, offline here. The check holds each night's workflow to the dispatch the table
+    # makes and the name it reads the night by, which only a hosted run would show otherwise.
     _runci_leg night_dispatch.selftest -- python3 scripts/lib/night_dispatch.py --selftest
+    _runci_leg night_dispatch --after night_dispatch.selftest -- python3 scripts/lib/night_dispatch.py --check
     # R2193 (open-debt item 532) — how many of this workspace's non-default
     # features gate a public item, DERIVED rather than estimated.
     #
@@ -3894,8 +3958,8 @@ layer_c0_test_discipline() {
     # Population DERIVED from the code (those seed rules plus the transitive
     # importers), deferrals carry a measured reason and are PRINTED, and an
     # empty population is a FAILURE.
-    _runci_leg round_fed_gate_reach.selftest -- python3 scripts/lib/round_fed_gate_reach.py --selftest >/dev/null
-    _runci_leg round_fed_gate_reach --after round_fed_gate_reach.selftest -- python3 scripts/lib/round_fed_gate_reach.py
+    _runci_leg round_fed_gate_reach.selftest -- bash scripts/wz-verify.sh round_fed_gate_reach --selftest >/dev/null
+    _runci_leg round_fed_gate_reach --after round_fed_gate_reach.selftest -- bash scripts/wz-verify.sh round_fed_gate_reach
     # R2582 — the membership rule behind pre-push gate 5b, which runs a changed
     # gate's OWN `--selftest`. Only the rule's selftest belongs here: the gate
     # itself needs a push's diff range and hosted CI already runs every selftest
@@ -4272,7 +4336,7 @@ layer_c0_test_discipline() {
     # The table of scripts/measure-link-policies.sh (docs/link-policy-effects.md): the median and
     # range of the repeats, a run that carries no value and one that recorded an error, held here
     # by its selftest over an inline fixture. The measurement itself is a build host's, through bx.
-    _runci_leg link_policy_table.selftest -- python3 scripts/lib/link_policy_table.py --selftest
+    _runci_leg link_policy_table.selftest -- bash scripts/wz-verify.sh link_policy_table --selftest
     # Lane D8's census of a C library's Rust-only residue (docs/design/d8-rust-residue.md): its
     # classes and verdict on an inline disassembly. The reading of an image is the coordinator's.
     _runci_leg rust_residue_census.selftest -- python3 scripts/lib/rust_residue_census.py --selftest
@@ -4662,13 +4726,13 @@ layer_c0_test_discipline() {
     # A machine reads a policy from the snapshot its creator hands it, never from the build: every
     # read of the build defaults is at a site the gate's list allows, with its reason, and a listed
     # site that stopped reading is refused too. The selftest drives each rule over a fixture tree.
-    _runci_leg policy_read_gate.selftest -- python3 scripts/lib/policy_read_gate.py --selftest
-    _runci_leg policy_read_gate --after policy_read_gate.selftest -- python3 scripts/lib/policy_read_gate.py --check
+    _runci_leg policy_read_gate.selftest -- bash scripts/wz-verify.sh policy_read_gate --selftest
+    _runci_leg policy_read_gate --after policy_read_gate.selftest -- bash scripts/wz-verify.sh policy_read_gate --check
     # The same rule for the limits: a table reads its limit from the snapshot its creator hands
     # it and the build's constant only to size storage. The pending limits (readers not moved
     # yet) and the allowed sites are held to the code both ways.
-    _runci_leg limit_read_gate.selftest -- python3 scripts/lib/limit_read_gate.py --selftest
-    _runci_leg limit_read_gate --after limit_read_gate.selftest -- python3 scripts/lib/limit_read_gate.py --check
+    _runci_leg limit_read_gate.selftest -- bash scripts/wz-verify.sh limit_read_gate --selftest
+    _runci_leg limit_read_gate --after limit_read_gate.selftest -- bash scripts/wz-verify.sh limit_read_gate --check
     # A crate on the cooperative runtime enters a critical section only through the runtime's
     # door (`wz_runtime_coop::cs::with`), which a host build makes the runtime's own lock: a
     # section past it leaves a name no host library defines, which only the Windows linker refuses.
@@ -4686,8 +4750,8 @@ layer_c0_test_discipline() {
     # facade back in the cooperative library without `std`, which its size case refuses. The host
     # crates exempt are listed, each held outside that library's graph. The selftest drives each
     # rule over a fixture workspace.
-    _runci_leg log_facade_gate.selftest -- python3 scripts/lib/log_facade_gate.py --selftest
-    _runci_leg log_facade_gate --after log_facade_gate.selftest -- python3 scripts/lib/log_facade_gate.py --check
+    _runci_leg log_facade_gate.selftest -- bash scripts/wz-verify.sh log_facade_gate --selftest
+    _runci_leg log_facade_gate --after log_facade_gate.selftest -- bash scripts/wz-verify.sh log_facade_gate --check
     # The release code of the C ABI library's core crates is total (docs/c-abi-architecture.md P6):
     # each crate denies the totality lints outside a test build, and a module still allowed them
     # is a row of the register in that document's section 7, which only shrinks. The selftest
@@ -5415,8 +5479,11 @@ layer_c0s_test_lane_discipline() {
 # also in C0. Two runs that differ wait for the night.
 layer_c0det_python_selftest_determinism() {
     _runci_legs_open C0det || return 1
-    _runci_leg python_selftest_determinism.selftest -- python3 scripts/lib/python_selftest_determinism.py --selftest
-    _runci_leg python_selftest_determinism --after python_selftest_determinism.selftest -- python3 scripts/lib/python_selftest_determinism.py --check
+    _runci_leg python_selftest_determinism.selftest -- bash scripts/wz-verify.sh python_selftest_determinism --selftest
+    # Every selftest runs here with the tools its own lane provisions: the C ABI baseline gate's
+    # needs the pinned zig, as in Layer C0, and fails without it where the interpreter is required.
+    _runci_leg zig -- bash scripts/provision-zig.sh >/dev/null
+    _runci_leg python_selftest_determinism --after python_selftest_determinism.selftest,zig -- bash scripts/wz-verify.sh python_selftest_determinism --check
     _runci_legs_close
 }
 
@@ -5441,17 +5508,36 @@ layer_fm_formal_models() {
         2) echo "Layer FM SKIP (see the reason above)"; return 0 ;;
         *) echo "Layer FM FAIL: sce-codegen oracle" >&2; return 1 ;;
     esac
-    local bin manifest rc failed=0 shard=()
+    # Named for this lane alone: shellcheck reads a name across functions, and the lanes beside
+    # it hold their part number in a string named shard.
+    local bin manifest rc failed=0 fm_shard_args=()
     bin="$(sce_codegen_binary "$WZ_SCE_DIR")"
     if [[ "${WZ_FORMAL_INSTALL:-0}" == "1" ]]; then
         "$bin" formal install --tool tlc || return 1
         "$bin" formal install --tool apalache || return 1
     fi
     if [[ -n "${WZ_FM_SHARDS:-}" ]]; then
-        shard=(--shard "$(( ${WZ_FM_SHARD:-0} + 1 ))/${WZ_FM_SHARDS}")
+        fm_shard_args=(--shard "$(( ${WZ_FM_SHARD:-0} + 1 ))/${WZ_FM_SHARDS}")
+    fi
+    # The recorded runs of docs/formal/api-trace, each judged against WzApi by the trace checker
+    # with the TLC the judge installed (formal_tools.py reads the same cache), once: on the first
+    # part, or when the lane is not sharded. Exit 2 is "a tool is missing", read as 15 is below.
+    if [[ "${WZ_FM_SHARD:-0}" == "0" ]]; then
+        python3 scripts/lib/api_trace_check.py --selftest
+        rc=$?
+        case $rc in
+            0) ;;
+            2) if [[ "${WZ_SCE_ORACLE_REQUIRE:-0}" == "1" ]]; then
+                    echo "Layer FM FAIL: docs/formal/api-trace: the trace checker could not run" >&2
+                    failed=1
+                else
+                    echo "Layer FM SKIP (docs/formal/api-trace: the trace checker could not run; run: $bin formal install --tool tlc)"
+                fi ;;
+            *) echo "Layer FM FAIL: docs/formal/api-trace (exit $rc)" >&2; failed=1 ;;
+        esac
     fi
     for manifest in docs/formal/models.json docs/formal/*/models.json; do
-        "$bin" formal models --manifest "$manifest" "${shard[@]}"
+        "$bin" formal models --manifest "$manifest" "${fm_shard_args[@]}"
         rc=$?
         case $rc in
             0) ;;
@@ -12010,10 +12096,11 @@ pico_nostd_args() {
     echo "--profile capi-nostd --config .cargo/capi-nostd.toml --target $host"
 }
 
-# The cargo words of the same library's debug build, as the Windows package makes its debug build
-# (`pico_windows_package.py`, `NOSTD_BUILDS`): the dev profile with the same configuration, so it
-# lands in `<target dir>/<host>/debug/`. The dev profile unwinds, so the build is run with
-# `CARGO_PROFILE_DEV_PANIC=abort`, as the package's is. Run from `crates/`.
+# The cargo words of the same library's debug build, which no package ships (`pico_windows_package.py`,
+# `NOSTD_BUILDS`) and Layer C1st reads for the compiler's messages a release image drops: the dev
+# profile with the same configuration, so it lands in `<target dir>/<host>/debug/`. The dev profile
+# unwinds, and nothing without `std` does, so the build is run with `CARGO_PROFILE_DEV_PANIC=abort`.
+# Run from `crates/`.
 pico_nostd_debug_args() {
     local host
     host="$(rust_host_triple)" || return 1
@@ -14582,6 +14669,39 @@ _c1nh_program_features() {
     printf '%s\n' "${words%,}"
 }
 
+# The feature list and the limits the C program's library without `std` is built with for the
+# profile `$1`, a line each, the features first: held to the at-open form, to the cooperative
+# engine and to the threading arm `$2` (`single-threaded` or `multi-threaded`, the gate's
+# `--arm`). A profile that resolves otherwise prints nothing and fails, by name.
+_c1nh_arm_build() {
+    local profile="$1" arm="$2" resolved features multi=no
+    local -a lines=()
+    if ! resolved="$(python3 scripts/lib/wz_config.py --resolve-build pico "$profile")"; then
+        echo "  C1nh FAIL: profile $profile did not resolve" >&2
+        return 1
+    fi
+    mapfile -t lines <<<"$resolved"
+    if ! bash scripts/wz-verify.sh no_heap_ratchet_gate --release-form="${lines[0]}" >&2; then
+        echo "  C1nh FAIL: profile $profile resolved to the on-use form" >&2
+        return 1
+    fi
+    if ! features="$(_c1nh_program_features "${lines[0]}")"; then
+        echo "  C1nh FAIL: profile $profile does not resolve to the cooperative engine: ${lines[0]}" >&2
+        return 1
+    fi
+    case ",$features," in
+        *,multi-thread,*) multi=yes ;;
+    esac
+    case "$arm:$multi" in
+        single-threaded:no | multi-threaded:yes) ;;
+        *)
+            echo "  C1nh FAIL: profile $profile does not resolve to the $arm arm: $features" >&2
+            return 1
+            ;;
+    esac
+    printf '%s\n' "$features" "${lines[@]:1}"
+}
+
 layer_c1nh_no_heap_after_open() {
     local profile="configs/profiles/host-peer-ext-admin.conf" resolved
     # The release's single-threaded library, whose features and limits the C program's leg of
@@ -14607,6 +14727,17 @@ layer_c1nh_no_heap_after_open() {
         echo "  C1nh FAIL: profile $profile resolved to the on-use form" >&2
         return 1
     fi
+    # The cooperative runtime's link test is built beside that library and links the session core
+    # for itself, without the capabilities only the library carries: it takes the library's limits
+    # and the policies its own build carries, never the library's whole environment, whose
+    # statements of those capabilities its build would refuse.
+    local coop_resolved
+    if ! coop_resolved="$(python3 scripts/lib/wz_config.py --resolve-linked-env pico wz-runtime-coop app-link "$profile")"; then
+        echo "  C1nh FAIL: profile $profile gave no environment for wz-runtime-coop's link test" >&2
+        return 1
+    fi
+    local -a coop_env=()
+    [[ -z "$coop_resolved" ]] || mapfile -t coop_env <<<"$coop_resolved"
     if ! st_resolved="$(python3 scripts/lib/wz_config.py --resolve-build pico "$st_profile")"; then
         echo "  C1nh FAIL: profile $st_profile did not resolve" >&2
         return 1
@@ -14641,6 +14772,19 @@ layer_c1nh_no_heap_after_open() {
             return 1
             ;;
     esac
+    # The libraries of every capability (configs/profiles/host-peer-all*.conf, the Windows
+    # packages of each arm among them) turn on capabilities the release profile has not, and a path
+    # that takes the heap only under one of them is read by no leg built from that profile: each of
+    # them is measured too, a library without `std` and a reading of its own, judged by the rows of
+    # its arm (`--check --arm`) as the package test judges the Windows library built from it.
+    local all_st_resolved all_mt_resolved
+    local -a all_st=() all_mt=()
+    all_st_resolved="$(_c1nh_arm_build configs/profiles/host-peer-all-st.conf single-threaded)" ||
+        return 1
+    mapfile -t all_st <<<"$all_st_resolved"
+    all_mt_resolved="$(_c1nh_arm_build configs/profiles/host-peer-all.conf multi-threaded)" ||
+        return 1
+    mapfile -t all_mt <<<"$all_mt_resolved"
     local reading="$WZ_ARTIFACTS/target/no-heap/reading.txt"
     mkdir -p "${reading%/*}" || return 1
     rm -f "$reading"
@@ -14661,7 +14805,7 @@ layer_c1nh_no_heap_after_open() {
         env "${limit_env[@]}" cargo test -p wz-capi-pico "${args[@]}" "${WZ_TEST_ARGS[@]}" \
         -- --test-threads=1
     _runci_leg bounds_link --after measure -- _runci_guarded_test "C1nh a whole batch a link" 1 \
-        env "${limit_env[@]}" cargo test -p wz-runtime-coop --features app-link --lib \
+        env "${coop_env[@]}" cargo test -p wz-runtime-coop --features app-link --lib \
         the_builds_bound_carries_a_whole_batch_of_either_kind
     # The library without `std` brings its own allocator and panic handler, so no Rust test links
     # it: a C program built against it counts what each of its two processes allocates from the
@@ -14681,6 +14825,22 @@ layer_c1nh_no_heap_after_open() {
         bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c \
         "what the pico C ABI without std allocates after open, multi-threaded" "$mt_features"
     _runci_leg no_heap_ratchet_gate --after no_heap_ratchet_gate.selftest,measure,measure_nostd,measure_nostd_mt -- python3 scripts/lib/no_heap_ratchet_gate.py --check "$reading" "$nostd_reading" "$nostd_mt_reading" --profile "$profile"
+    local all_st_reading="$WZ_ARTIFACTS/target/no-heap/reading-nostd-all-st.txt"
+    local all_mt_reading="$WZ_ARTIFACTS/target/no-heap/reading-nostd-all.txt"
+    rm -f "$all_st_reading" "$all_mt_reading"
+    _runci_leg measure_nostd_all_st -- env "${all_st[@]:1}" WZ_NO_HEAP_READING="$all_st_reading" \
+        WZ_PICO_FORM=nostd WZ_PICO_PROGRAM_ROLES="listen dial" \
+        bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c \
+        "what the pico C ABI of every capability without std allocates after open" "${all_st[0]}"
+    _runci_leg measure_nostd_all -- env "${all_mt[@]:1}" \
+        WZ_NO_HEAP_READING="$all_mt_reading" WZ_PICO_FORM=nostd WZ_PICO_PROGRAM_ROLES="listen dial" \
+        bash scripts/pico-c-program.sh crates/wz-capi-pico/tests/c/pico_no_heap_after_open.c \
+        "what the pico C ABI of every capability without std allocates after open, multi-threaded" \
+        "${all_mt[0]}"
+    _runci_leg no_heap_ratchet_gate.all_st --after no_heap_ratchet_gate.selftest,measure_nostd_all_st -- \
+        python3 scripts/lib/no_heap_ratchet_gate.py --check "$all_st_reading" --arm single-threaded
+    _runci_leg no_heap_ratchet_gate.all --after no_heap_ratchet_gate.selftest,measure_nostd_all -- \
+        python3 scripts/lib/no_heap_ratchet_gate.py --check "$all_mt_reading" --arm multi-threaded
     _runci_legs_close
 }
 
@@ -14864,27 +15024,26 @@ layer_c1k_cargo_test_scouting_static() {
 # unifies them ON (wz-runtime-tokio's default forwards them), so C1
 # only ever exercises the wildcards-ON matcher. This lane is the
 # behavioural composability guard the audit flagged as missing: it runs
-# the SAME keyexpr_match test module three times and proves the gate ACTS —
+# the matcher's tests (wz-keyexpr-match, the session core's
+# `keyexpr_match`) three times and proves the gate ACTS —
 #   - wildcards OFF (alloc only): the off-degrade tests assert `**`/`*`
 #     lose wildcard meaning and match only the literal chunk; the
 #     wildcard / includes tests are cfg'd out (not run);
 #   - wildcards ON (alloc): the `**`/`*`/`$*` glob + directional `includes`
 #     tests run and pass;
-#   - wildcards ON, no-`alloc`: the same matcher over the bounded
-#     `heapless`-backed candidate buffer. This arm runs the
-#     `cfg(not(feature = "alloc"))` over-depth asserts (the bounded buffer
-#     refuses to grow and conservatively NO-matches) that the two alloc
-#     arms cfg out, and — because `cargo test` compiles the WHOLE no-alloc
-#     lib test binary before filtering — it is the only host lane that
-#     compiles wz-session-core's tests under `--no-default-features`
-#     (R311sx). C1h `cargo build`s the no-alloc lib but never its tests, so
-#     a test-only no-alloc break (a test struct-literal that inits an
-#     `alloc`-gated field without the matching cfg) slipped past every
-#     lane until the pre-push full run-ci; this arm closes that gap.
+#   - wildcards ON, no-`alloc`: the same matcher on the fixed backing. This
+#     arm runs the over-depth asserts (the fixed backing refuses a key
+#     deeper than its bound and conservatively NO-matches) that the two
+#     alloc arms cfg out.
 # A regression that ungated a branch (made it always-on again) would
 # make the OFF arm fail (a `**` would wrongly match multi-chunk),
 # catching exactly the "implemented-but-not-excludable" drift this
 # round closed. The no_std MCU strip is Layer G's cross-compile job.
+# Last, the session core's tests are compiled under
+# `--no-default-features` (R311sx): C1h `cargo build`s the no-alloc lib
+# but never its tests, so a test-only no-alloc break (a test struct-literal
+# that inits an `alloc`-gated field without the matching cfg) would slip
+# past every other lane until the pre-push full run-ci.
 layer_c1o_keyexpr_gating_behavior() {
     # 9 -> 12, 20 -> 23, 20 -> 23: three tests more in every arm, measured on 2026-10-28. Two of
     # them are the tests of the key facts (`KeyFacts`) that `keyexpr_match` gained; the third was
@@ -14895,20 +15054,28 @@ layer_c1o_keyexpr_gating_behavior() {
     # pair of over-depth and literal tests that asked the same thing of the two old entry points),
     # and the comparison with that descent over 819 by 819 key pairs and the 63-chunk bound of the
     # prefix table came in. The OFF arms still run `*_off_degrades_to_literal` in the alloc arm.
+    # The matcher's crate holds exactly the tests the session core's `keyexpr_match` filter
+    # selected, so each arm runs the crate's lib tests whole.
     # 11 -> 13 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     _runci_guarded_test "C1o keyexpr alloc" 13 \
-        cargo test -p wz-session-core --no-default-features --features alloc \
-        --lib keyexpr_match --quiet || return 1
+        cargo test -p wz-keyexpr-match --no-default-features --features alloc \
+        --lib --quiet || return 1
     # 23 -> 26 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     _runci_guarded_test "C1o keyexpr alloc+wildcards" 26 \
-        cargo test -p wz-session-core --no-default-features \
+        cargo test -p wz-keyexpr-match --no-default-features \
         --features alloc,keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-dollar-star,keyexpr-includes \
-        --lib keyexpr_match --quiet || return 1
+        --lib --quiet || return 1
     # 22 -> 24 (2026-11-26, printed by guarded_count_gate.py --range 913bfef90..3fccf599e): the cases this filter selects grew while the hosted lane stopped at an earlier red.
     _runci_guarded_test "C1o keyexpr wildcards-no-alloc" 24 \
-        cargo test -p wz-session-core --no-default-features \
+        cargo test -p wz-keyexpr-match --no-default-features \
         --features keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-dollar-star,keyexpr-includes \
-        --lib keyexpr_match --quiet || return 1
+        --lib --quiet || return 1
+    (cd crates && cargo test -p wz-session-core --no-default-features \
+        --features keyexpr-wildcard-single,keyexpr-wildcard-double,keyexpr-dollar-star,keyexpr-includes \
+        --lib --no-run --quiet) || {
+        echo "  C1o FAIL: wz-session-core's tests do not compile without its default features"
+        return 1
+    }
 }
 
 # ─── Layer C1l — reassembly subsystem (Tier B) build + AP unification ─
@@ -18104,8 +18271,10 @@ layer_c1bzr_reduced_docs_resolve() {
     _runci_legs_open C1bzr || return 1
     _runci_leg doc_feature_sets.selftest -- bash scripts/wz-verify.sh doc_feature_sets --selftest
     _runci_leg reduced_docs_gate.selftest -- bash scripts/wz-verify.sh reduced_docs_gate --selftest
+    # The measurement builds docs, a driver's work the port refuses, so it runs the script, which
+    # stays for it; the settling is the port's.
     _runci_leg reduced_docs_gate.measure --after doc_feature_sets.selftest,reduced_docs_gate.selftest -- \
-        bash scripts/wz-verify.sh reduced_docs_gate measure --out "$out" \
+        python3 scripts/lib/reduced_docs_gate.py measure --out "$out" \
         --shard "$shard" --shards "$shards" "${only[@]}"
     if [[ "$shards" != 1 || ${#only[@]} -gt 0 ]]; then
         _runci_legs_close || return 1
@@ -18754,12 +18923,12 @@ layer_c1so_cdylib_soname() {
 # Each crate is built ALONE (one `-p` per call): cargo unifies features across the packages of a
 # single invocation, and the pin is a claim about the DEFAULT build of each family.
 #
-# The pico C library is built once more in the dev profile (`pico_nostd_debug_args`), as the
-# Windows package builds its debug library, and that image is held to carry no compiler message for
-# a value of a type that has none (`shipped_names.py --uninhabited`; owner, 2026-12-02). The same
-# build's static library is held to the C runtime the Windows DLL links in Visual Studio's place:
-# every math function its objects call has a label there for each width
-# (`pico_windows_package.py --runtime-needs`).
+# The pico C library's static library of that build, the package's profile and configuration, is
+# held to the C runtime the Windows DLL links in Visual Studio's place: every math function its
+# objects call has a label there for each width (`pico_windows_package.py --runtime-needs`). The
+# library is built once more in the dev profile (`pico_nostd_debug_args`), whose image keeps the
+# compiler's messages a release image drops, and that image is held to carry none for a value of a
+# type that has none (`shipped_names.py --uninhabited`; owner, 2026-12-02).
 layer_c1st_abi_stamp() {
     local tool
     for tool in python3 strip; do
@@ -18793,11 +18962,18 @@ layer_c1st_abi_stamp() {
         "capi-c=$t/debug/libwz_capi_c.so" "capi-c=$t/release/libwz_capi_c.so" \
         "ap-demo-surface=$t/debug/wz-ap-demo" "ap-demo-surface=$t/release/wz-ap-demo" \
         "declared-node=$n/debug/declared-node" "declared-node=$n/release/declared-node" || return 1
+    # Every object of the release build, none dropped, as the Windows link loads them: with the
+    # profile's fat LTO the library's Rust code is one object, the code the DLL is linked from. A math
+    # function it calls is resolved here by libm, and refused by the Windows link unless the DLL's C
+    # runtime defines it.
+    python3 scripts/lib/pico_windows_package.py --runtime-needs "$t/$host/capi-nostd/libwz_capi_pico.a" \
+        || return 1
     # A debug image keeps, wherever its code declares a value of a type that has none made, the
     # compiler's message naming that type by its crate's path, and no type that has no value (a
-    # datagram socket, stream or link a build has none of) may reach such code in any image. The
-    # library's debug build, as the Windows package makes its own, is held to that rule alone
-    # (`shipped_names.py --uninhabited`); a release image is held to it by the package's check.
+    # datagram socket, stream or link a build has none of) may reach such code in any image. No
+    # package ships a debug build (owner, 2026-12-08), so the library's debug build is read here
+    # alone, held to that rule alone (`shipped_names.py --uninhabited`); a release image is held to
+    # it by the package's check.
     local debug_args
     debug_args="$(pico_nostd_debug_args)" || return 1
     python3 scripts/lib/shipped_names.py --selftest >/dev/null || return 1
@@ -18805,11 +18981,6 @@ layer_c1st_abi_stamp() {
     (cd crates && CARGO_PROFILE_DEV_PANIC=abort cargo build -p wz-capi-pico-lib $debug_args --quiet) \
         || return 1
     python3 scripts/lib/shipped_names.py --uninhabited "$t/$host/debug/libwz_capi_pico.so" || return 1
-    # Every object of that build, none dropped, as the Windows debug link loads them: a math function
-    # one of them calls is resolved here by libm and dropped with its unreached code, and refused by
-    # the Windows link unless the DLL's C runtime defines it.
-    python3 scripts/lib/pico_windows_package.py --runtime-needs "$t/$host/debug/libwz_capi_pico.a" \
-        || return 1
     # The entry of the same note (T1, T7, T10): package the host platform twice and require the two
     # manifests to be the SAME BYTES (a manifest that differs between runs of one input is not a
     # description), then re-measure every file the first one names. Both selftests first: each
@@ -22179,8 +22350,14 @@ layer_g_cross_compile_cortex_m() {
     (( cores < width )) && width=$cores
     local jobs=$(( (cores + width - 1) / width ))
 
-    local logs
+    local logs note
     logs="$(mktemp -d)" || return 1
+    # The pipe each triple's subshell names itself on as it exits (_runci_pool_wait).
+    if ! mkfifo "$logs/ended" || ! exec {note}<>"$logs/ended"; then
+        echo "  Layer G FAIL: no pipe for its triples to say they ended (mkfifo)" >&2
+        rm -rf -- "$logs"
+        return 1
+    fi
     local -a active=() kept=()
     local -A triple_of=()
     local next=0 finished=0 done_pid="" p
@@ -22192,6 +22369,7 @@ layer_g_cross_compile_cortex_m() {
             # reach this triple's cargo and no other, and the triple's verdict
             # is the file it writes last, so a run cut short leaves none.
             (
+                trap 'printf "%s\n" "$BASHPID" >&"$note"' EXIT
                 CARGO_TARGET_DIR="$WZ_ARTIFACTS/crates/target/layer-g/$t" \
                     CARGO_BUILD_JOBS="$jobs" _layer_g_target "$t"
                 echo "$?" >"$logs/$t.rc"
@@ -22201,21 +22379,9 @@ layer_g_cross_compile_cortex_m() {
             triple_of[$p]="$t"
             continue
         fi
-        # By id, never a bare `wait -n`: that would also answer for a child
+        # By id, never a bare `wait`: that would also answer for a child
         # this lane did not start, the run's own log tee among them.
-        done_pid=""
-        wait -n -p done_pid "${active[@]}"
-        if [[ -z "$done_pid" ]]; then
-            # No id came back (a signal, or a bash older than 5.1 without
-            # `-p`): wait for every running triple, which always ends.
-            wait "${active[@]}"
-            for p in "${active[@]}"; do
-                finished=$((finished + 1))
-                echo "  Layer G: ${triple_of[$p]} finished ($finished of ${#runnable[@]})"
-            done
-            active=()
-            continue
-        fi
+        _runci_pool_wait "$note" done_pid "${active[@]}"
         finished=$((finished + 1))
         echo "  Layer G: ${triple_of[$done_pid]} finished ($finished of ${#runnable[@]})"
         kept=()
@@ -22240,6 +22406,7 @@ layer_g_cross_compile_cortex_m() {
         fi
         [[ "$rc" == "0" ]] || red+=("$t")
     done
+    exec {note}>&-
     rm -rf -- "$logs"
     if (( ${#red[@]} > 0 )); then
         echo "  Layer G FAIL: ${#red[@]} of ${#runnable[@]} triple(s) red: ${red[*]}" >&2
@@ -24564,7 +24731,7 @@ layer_z_zenohd_interop() {
     # installed answer beside it. Read off the ambient env it would merely happen
     # to agree whenever the caller had exported the same override, which is a
     # coincidence where the comment in `upstream_anchors` claims a guarantee.
-    WZ_ZENOHD_BIN="$zenohd" bash scripts/wz-verify.sh upstream_feature_census --upstream
+    WZ_ZENOHD_BIN="$zenohd" python3 scripts/lib/upstream_feature_census.py --upstream
     local census_rc=$?
     if [[ $census_rc -eq 2 ]]; then
         echo "  Z FAIL: the capability-feature census could not READ its input," \
@@ -25193,12 +25360,10 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)" || return 1
     # documented at the helper: `--ignored` selecting ZERO tests still exits 0,
     # and because both names carry the `zenohd` token that Layer E skips by
     # substring, an elided test would then run in NO lane with every lane green.
-    # R2238 (open-debt item 580) — 3: the abandon leg joined the pair. It
-    # publishes under a finite fragment budget so the chain is cut part-way,
-    # and asserts the `0x3 Drop` stop fragment reached a real zenohd (the
-    # calibration twin's zero on the same walk is what makes that a reading).
+    # The leg that set a fragment budget retired with the tokio engine
+    # (docs/design/tokio-engine-exit.md section 1.4), so the pair is 2 again.
     wz_test_args wz-integration-tests wz_fragment_tx_zenohd_interop
-    _runci_guarded_test Z 3 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-integration-tests \
+    _runci_guarded_test Z 2 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 || return 1
     # R2358 — the storage-history version legs, registered in the lane that
     # PROVISIONS their oracle. They drive the zenoh CORE EXAMPLE `z_get`, which
@@ -25236,11 +25401,11 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)" || return 1
     # fragmenter: pico splits at a compiled constant with no router in the path,
     # zenohd's is the full Rust pipeline splitting a message it is ROUTING. TWO
     # legs: the proof plus its option-atom TWIN at the default batch (same
-    # route, MTU far above the payload, ZERO fragments on the wire AND zero RX
-    # reassembly, still delivered). Two independent halves: the shared counting
-    # relay observes ZENOHD's chain on the wire (here the tag is produced by the
-    # FOREIGN side, not merely recognised by wz), and wz's own drive loop
-    # reports the reassembly branch plus a chain terminator. No `--features`:
+    # route, MTU far above the payload, ZERO fragments on the wire, still
+    # delivered). Two independent halves: the shared counting relay observes
+    # ZENOHD's chain on the wire, its batches within 64 and its terminator
+    # (here the tag is produced by the FOREIGN side, not merely recognised by
+    # wz), and wz's byte-exact Sample is the completion. No `--features`:
     # the test opens the session in-process, and this crate's dev-dep already
     # pins transport-fragmentation.
     wz_test_args wz-integration-tests wz_fragment_rx_zenohd_interop
@@ -28534,6 +28699,11 @@ _runci_build_capi_c_for_oracle() {
         echo "  Layer $lane FAIL: no engine '$engine' of the zenoh-c ABI (tokio or coop)" >&2
         return 1
     fi
+    # What this build adds to the default, as a reader of its doors is told it
+    # (`WZ_CAPI_C_CAPABILITIES_ON`): the arm's features and the plane, without the package name.
+    _runci_capi_c_over_default="${capi_c_args#--features }"
+    _runci_capi_c_over_default="${_runci_capi_c_over_default//wz-capi-c\//}"
+    _runci_capi_c_over_default="${_runci_capi_c_over_default:+$_runci_capi_c_over_default,}$plane"
     # shellcheck disable=SC2086 # the cargo arguments are words on purpose
     (cd crates && cargo build -p wz-capi-c $engine_args $capi_c_args --features "$plane" --quiet)
 }
@@ -28552,6 +28722,17 @@ layer_c1cc_api_compat_c() {
     echo "  C1cc: RLIMIT_MEMLOCK soft=$(uring_soft_memlock_bytes) hard=$(uring_hard_memlock_bytes) bytes (-1 = unlimited)"
     _runci_build_capi_c_for_oracle C1cc || return 1
     (cd crates && cargo build -p wz-ap-demo --quiet) || return 1
+    # The doors of each capability of the zenoh-c ABI, held to the library built with it and to
+    # the default one built without it (`zenoh_c_abi_capability_doors.rs`). Here, before the unit
+    # tests below rebuild the library at its path on the default features: the on form reads the
+    # library the build above made, and is told what that build added to the default.
+    (cd crates && cargo build -p wz-capi-c \
+        --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-c-default" --quiet) || return 1
+    wz_test_args wz-integration-tests zenoh_c_abi_capability_doors
+    WZ_CAPI_C_CAPABILITIES_ON="$_runci_capi_c_over_default" _runci_guarded_test \
+        "C1cc capability doors" 15 \
+        cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
+        "${WZ_TEST_PREFIX}a_wz_capi_c_library_" || return 1
     (cd crates && cargo clippy -p wz-capi-core --all-targets --quiet -- -D warnings) || return 1
     # BOTH ABI arms are clippy-gated, not just the one this oracle selects: the
     # other arm is still shipped code and a `#[cfg]` that stops compiling is

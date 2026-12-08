@@ -6073,7 +6073,7 @@ def dll_selftest(expect: Callable[[str, bool], None]) -> None:
     image = _built_dll(sections, guid, 3, (1, 0x50))
     tx = "C:\\w\\crates\\wz-session-core\\src\\tx_buf.rs"
     ptr = "/rustc/0123abcd\\library\\core\\src\\ptr\\mod.rs"
-    matcher = "C:\\w\\crates\\wz-session-core\\src\\keyexpr_match.rs"
+    matcher = "C:\\w\\crates\\wz-keyexpr-match\\src\\lib.rs"
     vec = ("C:\\Users\\u\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\heapless-0.8.0"
            "\\src\\vec.rs")
     put = "C:\\w\\crates\\wz-capi-pico\\src\\put.rs"
@@ -6217,7 +6217,7 @@ def dll_selftest(expect: Callable[[str, bool], None]) -> None:
     table = {"areas": [{"id": a} for a in ("transport", "keyexpr", "doors", "language")],
              "rules": {"wz": {"names": {"^_?z[a-z]?_": "doors"},
                               "owners": {"wz_session_core": "transport",
-                                         "wz_session_core::keyexpr_match": "keyexpr",
+                                         "wz_keyexpr_match": "keyexpr",
                                          "wz_capi_pico": "doors", "heapless": "language"}},
                        "pico": {"names": {}, "owners": {}}}}
     counted = count_dll(read, table, cargo_home=pathlib.Path("/no/cargo"))
@@ -6628,7 +6628,7 @@ def cmd_selftest() -> int:
                and placed("wz", "_R", "wz_session_core::session_actions::open") == "transport"
                and placed("wz", "_R", "wz_session_core::inbound::parse_inbound") == "codec"
                and placed("wz", "_R", "wz_codecs::msg_put::encode") == "codec"
-               and placed("wz", "_R", "wz_session_core::keyexpr_match::intersects") == "keyexpr"
+               and placed("wz", "_R", "wz_keyexpr_match::intersects") == "keyexpr"
                and placed("wz", "_R", "wz_runtime_coop::executor::run") == "driver"
                and placed("wz", "_R", "core::ptr::drop_glue") == "language"
                and placed("wz", "_R", "core_arch::x86::sse2") == "language"
@@ -7773,13 +7773,17 @@ def cmd_selftest() -> int:
            and shown_[0].endswith("2 bodies whose owner or name matches 'x', 87 B")
            and shown_[1] == f"          80  b::other 50 + a::state 30  {long_}")
     expect("--bodies goes with --explain of a case's library alone, and as a regular expression",
-           main(["g", "--check", "--bodies", "a"]) == 2
-           and main(["g", "--explain", "--bodies", "("]) == 2
-           and main(["g", "--explain", "--dll", "x.dll", "--bodies", "a", "c"]) == 2)
+           parse_request(["g", "--check", "--bodies", "a"]) == 2
+           and parse_request(["g", "--explain", "--bodies", "("]) == 2
+           and parse_request(["g", "--explain", "--dll", "x.dll", "--bodies", "a", "c"]) == 2)
     expect("--lines goes with --explain of a case's library alone, and as a regular expression",
-           main(["g", "--measure", "--lines", "a"]) == 2
-           and main(["g", "--explain", "--lines", "["]) == 2
-           and main(["g", "--explain", "--dll", "x.dll", "--lines", "a", "c"]) == 2)
+           parse_request(["g", "--measure", "--lines", "a"]) == 2
+           and parse_request(["g", "--explain", "--lines", "["]) == 2
+           and parse_request(["g", "--explain", "--dll", "x.dll", "--lines", "a", "c"]) == 2)
+    # CONTROL: the patterns those refusals turn on are read where they belong.
+    expect("--bodies and --lines are read by --explain of a case's library",
+           parse_request(["g", "--explain", "--bodies", "a", "--lines", "b", "c"])
+           == Request("explain", ("c",), None, Listings(re.compile("a"), re.compile("b"))))
 
     # --lines: a body's bytes by file and line, read as the owners are. The body holds its own
     # lines, runtime code inlined at line 8, bytes of no line its frame holds, and bytes past
@@ -8133,31 +8137,22 @@ def cmd_selftest() -> int:
     return 0 if bad == 0 else 1
 
 
-def main(argv: list[str]) -> int:
-    modes = ("--check", "--measure", "--explain", "--landing", "--per-feature", "--selftest",
-             "--ceilings", "--merge")
-    if len(argv) < 2 or argv[1] not in modes or (argv[1] == "--selftest" and len(argv) != 2):
-        print(__doc__, file=sys.stderr)
-        return 2
-    if argv[1] == "--selftest":
-        return cmd_selftest()
-    if argv[1] == "--ceilings":
-        ends = argv[2].split("..") if len(argv) == 3 else []
-        if len(ends) != 2 or not all(ends):
-            print("  size-ledger: --ceilings takes one range, BASE..HEAD", file=sys.stderr)
-            return 2
-        return cmd_ceilings(ends[0], ends[1])
-    if argv[1] == "--merge":
-        marker = [a for a in argv[2:] if a.startswith("--marker-size=")]
-        paths = [a for a in argv[2:] if not a.startswith("--marker-size=")]
-        if len(paths) != 4 or len(marker) > 1 or not all(
-                m.removeprefix("--marker-size=").isdigit() for m in marker):
-            print("  size-ledger: --merge takes BASE OURS THEIRS PATH [--marker-size=N]",
-                  file=sys.stderr)
-            return 2
-        size = int(marker[0].removeprefix("--marker-size=")) if marker else 7
-        return merge_files(pathlib.Path(paths[0]), pathlib.Path(paths[1]),
-                           pathlib.Path(paths[2]), paths[3], size)
+@dataclass(frozen=True)
+class Request:
+    """A measuring mode's arguments: the mode without its dashes, the cases it names, the shard it
+    runs on, what --explain lists whole, and a Windows case's DLL with its PDB and twin."""
+    mode: str
+    ids: tuple[str, ...]
+    shard: tuple[int, int] | None
+    listed: Listings
+    dll: pathlib.Path | None = None
+    pdb: pathlib.Path | None = None
+    twin: pathlib.Path | None = None
+
+
+def parse_request(argv: list[str]) -> Request | int:
+    """The arguments of the measuring mode `argv[1]`, or 2 with the refusal printed. Read apart
+    from main's dispatch, so the selftest holds every refusal without naming a mode's run."""
     parser = argparse.ArgumentParser(prog=f"size_ledger_gate.py {argv[1]}", add_help=False)
     parser.add_argument("--shards", type=int)
     parser.add_argument("--shard", type=int)
@@ -8195,10 +8190,9 @@ def main(argv: list[str]) -> int:
             print("  size-ledger: --dll is read by --explain, for one Windows case, on no shard",
                   file=sys.stderr)
             return 2
-        sys.stdout.reconfigure(line_buffering=True)
-        return cmd_explain_dll(args.ids[0], pathlib.Path(args.dll),
-                               None if args.pdb is None else pathlib.Path(args.pdb),
-                               None if args.twin is None else pathlib.Path(args.twin))
+        return Request(argv[1][2:], tuple(args.ids), None, listed, pathlib.Path(args.dll),
+                       None if args.pdb is None else pathlib.Path(args.pdb),
+                       None if args.twin is None else pathlib.Path(args.twin))
     shard = None
     if argv[1] == "--per-feature" and (args.part is not None or args.shards is not None
                                        or args.shard is not None):
@@ -8222,10 +8216,44 @@ def main(argv: list[str]) -> int:
     if argv[1] == "--landing" and (not args.ids or shard is not None):
         print("  size-ledger: --landing reads the cases it names, on no shard", file=sys.stderr)
         return 2
+    return Request(argv[1][2:], tuple(args.ids), shard, listed)
+
+
+def main(argv: list[str]) -> int:
+    modes = ("--check", "--measure", "--explain", "--landing", "--per-feature", "--selftest",
+             "--ceilings", "--merge")
+    if len(argv) < 2 or argv[1] not in modes or (argv[1] == "--selftest" and len(argv) != 2):
+        print(__doc__, file=sys.stderr)
+        return 2
+    if argv[1] == "--selftest":
+        return cmd_selftest()
+    if argv[1] == "--ceilings":
+        ends = argv[2].split("..") if len(argv) == 3 else []
+        if len(ends) != 2 or not all(ends):
+            print("  size-ledger: --ceilings takes one range, BASE..HEAD", file=sys.stderr)
+            return 2
+        return cmd_ceilings(ends[0], ends[1])
+    if argv[1] == "--merge":
+        marker = [a for a in argv[2:] if a.startswith("--marker-size=")]
+        paths = [a for a in argv[2:] if not a.startswith("--marker-size=")]
+        if len(paths) != 4 or len(marker) > 1 or not all(
+                m.removeprefix("--marker-size=").isdigit() for m in marker):
+            print("  size-ledger: --merge takes BASE OURS THEIRS PATH [--marker-size=N]",
+                  file=sys.stderr)
+            return 2
+        size = int(marker[0].removeprefix("--marker-size=")) if marker else 7
+        return merge_files(pathlib.Path(paths[0]), pathlib.Path(paths[1]),
+                           pathlib.Path(paths[2]), paths[3], size)
+    request = parse_request(argv)
+    if isinstance(request, int):
+        return request
     sys.stdout.reconfigure(line_buffering=True)
-    if argv[1] == "--per-feature":
-        return cmd_per_feature(args.ids)
-    return cmd_run(mode=argv[1][2:], shard=shard, only=args.ids, listed=listed)
+    if request.dll is not None:
+        return cmd_explain_dll(request.ids[0], request.dll, request.pdb, request.twin)
+    if request.mode == "per-feature":
+        return cmd_per_feature(request.ids)
+    return cmd_run(mode=request.mode, shard=request.shard, only=request.ids,
+                   listed=request.listed)
 
 
 if __name__ == "__main__":

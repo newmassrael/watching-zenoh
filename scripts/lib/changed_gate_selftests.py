@@ -2,7 +2,7 @@
 """A gate whose OWN source a push changes must pass its OWN selftest there.
 
 R2582 (no register item) — the citation is `no register item` for the reason
-`round_fed_gate_reach.py` gives for its own: the class this closes is recorded
+the gate `round_fed_gate_reach` (`scripts/wz-verify.sh`) gives for its own: the class this closes is recorded
 in the operator's agent-memory register, which has no store `debt-` id for
 `gate_provenance_lint` to resolve.
 

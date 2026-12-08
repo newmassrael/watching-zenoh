@@ -13,8 +13,8 @@ use alloc::format;
 use alloc::string::String;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use wz_platform::os::{Mutex, MutexGuard};
 use wz_session_core::app_link_table::{
     AppLinkKind, AppLinkTable, LinkHandle, ProgramOpen, ProgramSend,
 };
@@ -47,7 +47,7 @@ pub fn source(member: u8) -> String {
 
 impl Groups {
     fn joined(&self) -> MutexGuard<'_, Vec<Joined>> {
-        self.joined.lock().unwrap_or_else(PoisonError::into_inner)
+        self.joined.lock()
     }
 
     /// The locators `member`'s stack was asked to join and holds now, in the order it was asked.
@@ -71,7 +71,7 @@ impl Groups {
                 own: Arc::clone(&own),
             }),
         ));
-        *own.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(&transport);
+        *own.lock() = Arc::downgrade(&transport);
         transport
     }
 }
@@ -89,11 +89,7 @@ impl AppPort for Stack {
         if kind != AppLinkKind::Group {
             return ProgramOpen::Refused;
         }
-        let transport = self
-            .own
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let transport = self.own.lock().clone();
         self.groups.joined().push(Joined {
             member: self.member,
             group: group_of(locator),
@@ -140,6 +136,6 @@ struct Table(Mutex<AppLinkTable>);
 
 impl TableLock for Table {
     fn lock_with(&self, f: &mut dyn FnMut(&mut AppLinkTable) -> LockedCall) -> LockedCall {
-        f(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner))
+        f(&mut self.0.lock())
     }
 }

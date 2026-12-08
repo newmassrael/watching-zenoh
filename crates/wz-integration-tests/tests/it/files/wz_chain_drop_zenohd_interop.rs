@@ -48,8 +48,8 @@
 //!
 //! ⚠ R2271 (open-debt item 577) CHANGED THE SECOND HALF OF THAT SENTENCE. It
 //! used to end "wz then reports `ParseError(Empty)` and `LinkLost(PeerClosed)`",
-//! which was true when this leg was written and is no longer: `poll_framed`
-//! now SKIPS a zero-length batch, because zenoh and zenoh-pico both read a
+//! which was true when this leg was written and is no longer: wz's stream
+//! receive now SKIPS a zero-length batch, because zenoh and zenoh-pico both read a
 //! batch with a `while`-not-empty loop and survive one. The wire fact above is
 //! unchanged — it is about what the ROUTER writes — and it is the only half
 //! this leg witnesses.
@@ -171,17 +171,18 @@
 //! reads a batch with `while !batch.is_empty()` and zenoh-pico with
 //! `while (_z_zbuf_len(&zbuf) > 0)`, so an empty one runs the body zero times
 //! and both keep the session. wz now skips it too, and the assertion lives with
-//! the code it is about (`poll_framed`'s unit test), not here — this leg's
+//! the code it is about (the stream link's receive in `wz-runtime-coop`), not here — this leg's
 //! subject is still what the ROUTER wrote.
 //!
 //! Opt-in (`#[ignore]`, run-ci Layer Z): zenohd and the core zenoh `z_pub`
 //! example are external binaries. The test NAMES carry `zenohd` because Layer
 //! E's skip filter is a name substring (R311y437).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use tokio::net::TcpStream;
+use zenoh::{Config, Wait};
 
 use wz_capture::Dissection;
 use wz_codecs::wire_const::T_MID_FRAGMENT;
@@ -191,16 +192,6 @@ use wz_integration_tests::common::{
     wz_ap_demo_binary, zenoh_core_example_binary, RelayFault,
 };
 use wz_integration_tests::wire_tap::{synthesise_pcap, Side};
-use wz_runtime_tokio::observer::ApplicationLayerObserver;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session::{SubscribeOptions, TokioSession};
-use wz_runtime_tokio::session_glue::drive_session_until_terminal;
-use wz_runtime_tokio::session_open::{initiate_and_open_session, DialedLink, DEFAULT_OPEN_TICK_MS};
-use wz_runtime_tokio_test_support::zenohd_interop_session_init_params;
-use wz_session_core::driver_loop::IterationEvent;
-use wz_session_core::session_timeouts::SessionTimeouts;
-
-const ITER_CAP: usize = 16384;
 const SUB_KEYEXPR: &str = "demo/**";
 const PUB_KEY: &str = "demo/chain-drop";
 
@@ -223,9 +214,8 @@ const UPSTREAM_DROP_FRAGMENT_BUDGET: Duration = Duration::from_micros(50_000);
 /// pair is about.
 ///
 /// Above, it must NOT outlast WZ'S OWN TOLERANCE FOR SILENCE. MEASURED at
-/// 2500 ms: the arm ran 4.5 s and ended with `drive_session_until_terminal`
-/// returning `Terminated` — nothing reaches wz for the whole hold, its session
-/// gives up, and the arm is over before the link can drain the marker out. A
+/// 2500 ms: the arm ran 4.5 s and ended with wz's session terminated —
+/// nothing reaches wz for the whole hold, its session gives up, and the arm is over before the link can drain the marker out. A
 /// hold that kills the session witnesses nothing, and it witnesses it while
 /// looking exactly like a router that never abandoned.
 ///
@@ -250,7 +240,7 @@ const _: () = assert!(OUTLASTING_HOLD.as_micros() > UPSTREAM_DROP_FRAGMENT_BUDGE
 /// Small enough to guarantee a chain, large enough that the first fragments
 /// clear the kernel buffers before the sender blocks — condition 3 above needs
 /// at least one fragment out.
-const NEGOTIATED_MTU: u16 = 2048;
+const NEGOTIATED_MTU: usize = 2048;
 
 /// How much the genuine publisher sends per message.
 ///
@@ -325,7 +315,7 @@ use wz_integration_tests::fragment_ext::{
 /// and a wz subscriber dialling THROUGH a relay that stalls inside the chain.
 ///
 /// Shared by both legs so the ONLY difference between them is `hold`.
-async fn subscribe_through_a_stalled_link(hold: Duration) -> ArmOutcome {
+fn subscribe_through_a_stalled_link(hold: Duration) -> ArmOutcome {
     let value = frag_payload(PAYLOAD_LEN);
     let z_pub = zenoh_core_example_binary("z_pub");
 
@@ -343,46 +333,34 @@ async fn subscribe_through_a_stalled_link(hold: Duration) -> ArmOutcome {
         RelayFault::StallAcceptorToDialerInsideAChain { hold },
     );
 
-    let mut params = zenohd_interop_session_init_params();
-    params.batch_size = NEGOTIATED_MTU;
-    let stream = TcpStream::connect(("127.0.0.1", relay.port()))
-        .await
-        .expect("wz dials the stalling relay");
-    let opened = initiate_and_open_session(
-        DialedLink::Tcp(stream),
-        params,
-        TokioTime::new(),
-        Some(ITER_CAP),
-        DEFAULT_OPEN_TICK_MS,
-    )
-    .await;
-    let mut opened = match opened {
-        Ok(opened) => opened,
+    let config = Config::from_json5(&format!(
+        r#"{{ mode: "client",
+              connect: {{ endpoints: ["tcp/127.0.0.1:{}"] }},
+              transport: {{ link: {{ tx: {{ batch_size: {NEGOTIATED_MTU} }} }} }},
+              scouting: {{ multicast: {{ enabled: false }} }} }}"#,
+        relay.port()
+    ))
+    .expect("a configuration zenoh reads");
+    let wz = match zenoh::open(config).wait() {
+        Ok(wz) => wz,
         Err(e) => {
             let _ = zenohd.child_mut().kill();
             let _ = zenohd.child_mut().wait();
-            panic!("wz did not reach Established against zenohd through the relay: {e:?}");
+            panic!("the wz client did not open against zenohd through the relay: {e}");
         }
     };
-
-    let session = TokioSession::new(
-        opened.actions.clone(),
-        Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-            ApplicationLayerObserver::new(),
-        )),
-        Arc::new(opened.clock),
-    );
-    let delivered = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let _subscriber = {
+    let delivered = Arc::new(AtomicBool::new(false));
+    let subscriber = {
         let delivered = Arc::clone(&delivered);
         let expected = value.clone().into_bytes();
-        session
-            .declare_subscriber(SUB_KEYEXPR, SubscribeOptions::default(), move |sample| {
-                if sample.payload.ends_with(&expected[..]) {
-                    delivered.store(true, std::sync::atomic::Ordering::SeqCst);
+        wz.declare_subscriber(SUB_KEYEXPR)
+            .callback(move |sample| {
+                if sample.payload().to_bytes().ends_with(&expected[..]) {
+                    delivered.store(true, Ordering::SeqCst);
                 }
             })
-            .expect("wz declares its routed subscriber")
+            .wait()
+            .expect("the wz client declares its routed subscriber")
     };
 
     // The publisher comes up AFTER the subscription so the route exists when it
@@ -396,69 +374,18 @@ async fn subscribe_through_a_stalled_link(hold: Duration) -> ArmOutcome {
         || tempfile::tempfile().expect("tempfile for z_pub stdout"),
     );
 
-    let timeouts = SessionTimeouts::spec_defaults();
-    let rx_reassembly_drops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let last_outcomes: Arc<std::sync::Mutex<Vec<String>>> =
-        Arc::new(std::sync::Mutex::new(Vec::new()));
-    let outcome_tail = Arc::clone(&last_outcomes);
-    let drive = {
-        let last_outcomes = Arc::clone(&last_outcomes);
-        // ⚠ THE SESSION'S OWN DISPATCH, not a standalone observer. MEASURED:
-        // the first draft handed events to a fresh `ApplicationLayerObserver`,
-        // so the subscriber callback never fired and BOTH arms reported
-        // `delivered=false` while the census — reading the same wire —
-        // reassembled twelve chains. A leg whose delivery witness is wired to
-        // nothing reports the same thing whether or not delivery works.
-        let session_drive = session.clone();
-        let rx_reassembly_drops = Arc::clone(&rx_reassembly_drops);
-        drive_session_until_terminal(
-            &mut opened.inbound,
-            &opened.actions,
-            &mut opened.engine,
-            None,
-            &opened.clock,
-            &timeouts,
-            move |event| {
-                if matches!(&event, IterationEvent::ReassemblyDropped(_)) {
-                    rx_reassembly_drops.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                }
-                if let IterationEvent::Poll(outcome) = &event {
-                    let mut tail = last_outcomes.lock().expect("outcome tail");
-                    tail.push(format!("{outcome:?}"));
-                    if tail.len() > 8 {
-                        tail.remove(0);
-                    }
-                }
-                session_drive.dispatch_iteration_event(event)
-            },
-        )
-    };
-
     // Run long enough for the stall to elapse and for the router to write
     // whatever it is going to write afterwards. Both arms wait the SAME time,
     // so a difference in the readings is not a difference in observation.
-    let scenario = async {
-        let deadline = Instant::now() + OUTLASTING_HOLD + Duration::from_secs(6);
-        while Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    };
-    let started = Instant::now();
-    let ended_by = tokio::select! {
-        outcome = drive => format!("the drive loop returned ({outcome:?})"),
-        () = scenario => String::from("the scenario's own clock"),
-    };
-    eprintln!(
-        "  arm ran {:?} and was ended by {ended_by}; last poll outcomes: {:?}",
-        started.elapsed(),
-        outcome_tail.lock().expect("outcome tail").clone()
-    );
+    std::thread::sleep(OUTLASTING_HOLD + Duration::from_secs(6));
 
     let recording = relay.recording();
     let fragment_batches = relay.acceptor_to_dialer_count();
     let stalls = relay.stalls();
     let _ = publisher.child_mut().kill();
     let _ = publisher.child_mut().wait();
+    drop(subscriber);
+    let _ = wz.close().wait();
     let _ = zenohd.child_mut().kill();
     let _ = zenohd.child_mut().wait();
 
@@ -519,11 +446,10 @@ async fn subscribe_through_a_stalled_link(hold: Duration) -> ArmOutcome {
     eprintln!(
         "arm hold={hold:?}: stalls={stalls} fragment_batches={fragment_batches} \
          first_marked={} drop_marked={} router_bytes={from_router} \
-         wz_reassembly_drops={} delivered={}\n  fragment_chains: {chains}",
+         delivered={}\n  fragment_chains: {chains}",
         ext_marked_batches(&recording, T_MID_FRAGMENT, EXT_ID_FIRST),
         ext_marked_batches(&recording, T_MID_FRAGMENT, EXT_ID_DROP),
-        rx_reassembly_drops.load(std::sync::atomic::Ordering::SeqCst),
-        delivered.load(std::sync::atomic::Ordering::SeqCst),
+        delivered.load(Ordering::SeqCst),
     );
 
     ArmOutcome {
@@ -535,7 +461,7 @@ async fn subscribe_through_a_stalled_link(hold: Duration) -> ArmOutcome {
         empty_batches,
         fragment_batches,
         stalls,
-        delivered: delivered.load(std::sync::atomic::Ordering::SeqCst),
+        delivered: delivered.load(Ordering::SeqCst),
     }
 }
 
@@ -603,10 +529,10 @@ fn census_says(doc: &str, key: &str, want: &str, why: &str) {
 
 // wz-proves: transport-fragmentation zenohd->wz
 // wz-proves: codec-fragment zenohd->wz
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (zenohd router + the core zenoh z_pub example); set WZ_ZENOHD_BIN, run via Layer Z / --ignored"]
-async fn wz_counts_a_chain_a_genuine_zenohd_abandoned() {
-    let arm = subscribe_through_a_stalled_link(OUTLASTING_HOLD).await;
+fn wz_counts_a_chain_a_genuine_zenohd_abandoned() {
+    let arm = subscribe_through_a_stalled_link(OUTLASTING_HOLD);
 
     // ── THE CHAIN STARTED, first and structurally ─────────────────────────
     //
@@ -689,10 +615,10 @@ async fn wz_counts_a_chain_a_genuine_zenohd_abandoned() {
 //
 // A chain that correctly completes proves no atom's cross-impl behaviour, so
 // this leg claims none.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (zenohd router + the core zenoh z_pub example); set WZ_ZENOHD_BIN, run via Layer Z / --ignored"]
-async fn wz_sees_no_abandon_when_a_genuine_zenohd_outwaits_the_stall() {
-    let arm = subscribe_through_a_stalled_link(BRIEF_HOLD).await;
+fn wz_sees_no_abandon_when_a_genuine_zenohd_outwaits_the_stall() {
+    let arm = subscribe_through_a_stalled_link(BRIEF_HOLD);
 
     // The SAME preconditions, through the SAME helper.
     assert_the_arm_reached_the_state_under_test(&arm, "the twin arm");

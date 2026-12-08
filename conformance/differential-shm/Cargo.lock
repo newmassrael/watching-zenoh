@@ -3721,6 +3721,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wz-keyexpr-match"
+version = "0.1.0"
+dependencies = [
+ "sce-forge-runtime",
+ "sce-portable-bytes",
+]
+
+[[package]]
 name = "wz-link-cause"
 version = "0.1.0"
 dependencies = [
@@ -3781,6 +3789,7 @@ dependencies = [
  "wz-access-control",
  "wz-admin",
  "wz-codecs",
+ "wz-host-sync",
  "wz-node-time",
  "wz-routing-graph",
  "wz-runtime-core",
@@ -3894,6 +3903,7 @@ dependencies = [
  "sha2",
  "wz-codecs",
  "wz-heap",
+ "wz-keyexpr-match",
  "wz-link-cause",
  "wz-platform",
  "wz-runtime-core",
@@ -4221,7 +4231,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "token-cell",
- "wz-session-core",
+ "wz-keyexpr-match",
  "zenoh-result 1.10.2",
 ]
 

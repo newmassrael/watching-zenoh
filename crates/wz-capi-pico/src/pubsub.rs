@@ -4839,11 +4839,11 @@ unsafe fn subscriber_order(
 ) -> crate::session::Order {
     // SAFETY: the caller's.
     let closure = unsafe { adopt_sample_closure(callback.cast()) };
-    wz_capi_port::EntityOrder::Subscriber {
+    wz_capi_port::EntityOrder::subscriber(
         // SAFETY: the caller's.
-        allowed_origin: unsafe { subscriber_origin(options.cast()) },
-        sink: subscriber_sink(closure, then),
-    }
+        unsafe { subscriber_origin(options.cast()) },
+        subscriber_sink(closure, then),
+    )
 }
 
 /// A subscriber's facts. pico's two keys for one subscriber, which are NOT the same one: the

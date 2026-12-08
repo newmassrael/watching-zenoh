@@ -66,10 +66,10 @@ fn a_declaration_and_a_put_reach_every_face() {
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
     };
     subscribe("demo/early/**").expect("a session with ids left declares");
@@ -330,18 +330,18 @@ fn a_query_is_answered_to_its_face_and_a_lost_face_leaves_the_other() {
             "demo/q/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: false,
-                allowed_origin: Locality::Remote,
-                sink: crate::tests::answering(&engine, move |query, out| {
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Remote,
+                false,
+                false,
+                crate::tests::answering(&engine, move |query, out| {
                     out.send(wz_session_core::query_sink::AnswerParts::keyed(
                         query.keyexpr,
                         b"mine",
                     ))
                     .expect("a reply on the query's own key");
                 }),
-            },
+            ),
         )
         .expect("the engine has queryables in this build");
     until(&engine, "both routers to see the queryable", || {

@@ -3,11 +3,24 @@
 
 //! `hook-default-region`: what an ordinary push runs, as a list that can fail.
 //!
-//! The port of `scripts/lib/hook_default_region_gate.py`, whose docstring states the checks
-//! every push through `.githooks/pre-push` must run, the ones that stay hosted, and how the
-//! hook's text is read. Its output is that script's, byte for byte.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! hook_default_region_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! The pre-push hook is what an ordinary push runs. `REQUIRED` names the checks it must run, each
+//! with the seconds it was measured at and why, and `DEFERRED` the checks that stay hosted, each
+//! with its reason and the `scripts/run-ci.sh` lane that runs them; both are printed on every run.
+//! Read over the hook's code lines, a backslash-continued command as one line, and a comment or a
+//! message that only names a command as nothing: a required check missing is a finding; a switch of
+//! a local sweep (`WZ_PREPUSH_...`) is a finding, the shape this gate exists for; a run of a
+//! deferred check is a stale deferral; `guarded_count_gate.py` runs only with `--count-only` or
+//! `--cached-only`, and a row that judges keeps its exit status (`|| true` makes it a report). Each
+//! deferred row's lane is registered, run by a hosted workflow and reaches code that carries the
+//! row's token, and a check that left the pre-commit hook is gone from it.
+//!
+//! # Differences from the script
 //!
 //! 1. A hook that cannot be read ends with `hook-default-region: FAIL -- cannot read
 //!    .githooks/pre-push: <why>`, as the script's does, but `<why>` is the corpus's sentence
@@ -17,7 +30,7 @@
 //!    hosted CI runs: <why>`, `<why>` the path and the corpus's sentence, where the script gives
 //!    Python's `OSError` text.
 
-use crate::gate::{prog, Context, Gate, Origin, Report, HOSTED_WORKFLOWS};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report, HOSTED_WORKFLOWS};
 use crate::text::{py_str, py_str_list};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -25,6 +38,21 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::shell;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        ".githooks/pre-commit",
+        ".githooks/pre-push",
+        ".github/workflows/ci.yml",
+        ".github/workflows/mutation.yml",
+        ".github/workflows/nightly.yml",
+        "scripts/run-ci.sh",
+    ],
+    env: &[],
+    outside: &[],
+};
 
 const HOOK_REL: &str = ".githooks/pre-push";
 
@@ -223,11 +251,11 @@ const DEFERRED: &[Deferred] = &[
         runs: "build_evidence_lint",
     },
     Deferred {
-        needle: "scripts/lib/hook_default_region_gate.py",
+        needle: "scripts/wz-verify.sh hook_default_region_gate",
         why: "this gate grades the hook's TEXT, so only a change to the hook can move its \
               verdict; hosted Layer C0 runs it on every push (owner decision 2026-10-27)",
         lane: Some("C0"),
-        runs: "hook_default_region_gate.py",
+        runs: "hook_default_region_gate",
     },
     Deferred {
         needle: "scripts/run-ci.sh --layer U",
@@ -919,7 +947,15 @@ pub const GATE: &dyn Gate = &HookDefaultRegion;
 
 impl Gate for HookDefaultRegion {
     fn origin(&self) -> Origin {
-        Origin::Script("scripts/lib/hook_default_region_gate.py")
+        Origin::Retired("wz-verify hook_default_region_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -968,6 +1004,12 @@ impl Gate for HookDefaultRegion {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "hook_default_region_gate");
+    }
 
     fn holds(label: &str) {
         let row = rows().into_iter().find(|r| r.0 == label).unwrap();

@@ -18,7 +18,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use wz_corpus::py::J;
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
 
 const FACADE: &str = "wz";
 /// The runtime crates the facade forwards into; a name that is no workspace member is a finding.
@@ -288,6 +296,10 @@ pub const GATE: &dyn Gate = &FacadeForwardGate;
 impl Gate for FacadeForwardGate {
     fn origin(&self) -> Origin {
         Origin::Script("scripts/lib/facade_forward_gate.py")
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

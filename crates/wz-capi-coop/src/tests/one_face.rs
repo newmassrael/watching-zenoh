@@ -14,7 +14,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::{Refusal, SessionApi, SubscriberSink, WireKey};
+use wz_capi_port::{Refusal, SubscriberSink, WireKey};
 use wz_runtime_coop::ClockSource;
 use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
 use wz_session_core::locality::Locality;
@@ -65,12 +65,12 @@ fn hearing(session: &IpEngine) -> Arc<Mutex<Vec<Vec<u8>>>> {
             "demo/one/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     heard
@@ -100,8 +100,9 @@ fn puts_and_is_heard(
 fn counting_faces(session: &IpEngine) -> Option<Arc<Mutex<(usize, usize)>>> {
     let counts = Arc::new(Mutex::new((0usize, 0usize)));
     let into = counts.clone();
-    let watched = session.watch_faces(FaceEventSink::of_arc(Arc::new(
-        move |kind: FaceEventKind, _: &FaceSnapshot| {
+    let watched = wz_capi_port::SessionApi::watch_faces(
+        session,
+        FaceEventSink::of_arc(Arc::new(move |kind: FaceEventKind, _: &FaceSnapshot| {
             let mut counts = into.lock().unwrap();
             // A link that joined a face, or left it, is no face that came or went.
             if kind.of_face() {
@@ -111,8 +112,8 @@ fn counting_faces(session: &IpEngine) -> Option<Arc<Mutex<(usize, usize)>>> {
                     counts.1 += 1;
                 }
             }
-        },
-    )));
+        })),
+    );
     if cfg!(feature = "connectivity") {
         watched.expect("an open session watches its faces");
         Some(counts)

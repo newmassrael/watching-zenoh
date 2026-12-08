@@ -93,14 +93,14 @@ fn hear(engine: &Engine, pattern: &str) -> Heard {
             pattern,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock()
                         .unwrap()
                         .push((sample.keyexpr.to_owned(), sample.payload.to_vec()));
                 }),
-            },
+            ),
         )
         .expect("the session declares");
     heard
@@ -326,13 +326,13 @@ fn input_another_call_took_is_read_without_waiting_out_the_kept_set() {
             "hold/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     let _ = held.send(());
                     let _ = go_rx.lock().unwrap().recv_timeout(STALL);
                 }),
-            },
+            ),
         )
         .expect("the client declares");
     put_until_heard(&listener, "lab/back", b"first", &at_client);

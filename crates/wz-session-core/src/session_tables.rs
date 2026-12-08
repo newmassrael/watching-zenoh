@@ -92,7 +92,7 @@ use crate::query::any_local_queryable;
 use crate::query::{fire_queryables, QueryableRef, QueryableRows};
 use crate::registry_error::RegisterError;
 use crate::replay_pacing::ReplayRank;
-use crate::row_callback::{CallLatch, Listener, ListenerKind, RowCallback};
+use crate::row_callback::{CallLatch, EntityCallback, Listener, ListenerKind, RowCallback};
 use crate::session_zid::SessionZid;
 use crate::sink::RowAccess;
 use crate::slot_map::{
@@ -1783,10 +1783,11 @@ pub struct WriteFilterRow<Key: KeyBacking> {
     /// general way.
     #[cfg(feature = "alloc")]
     plain: Cell<Option<PlainWay>>,
-    /// The sender's epoch at which the plain way was found written from its head on every link
-    /// ([`Self::keep_plan`]): a put at the same epoch is written from it with nothing asked again.
+    /// Whether the plain way was found written from its head on every link ([`Self::keep_plan`]):
+    /// a put is written from it with nothing asked again until its sender forgets it
+    /// ([`Self::forget_plan`]).
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
-    planned: Cell<Option<u64>>,
+    planned: Cell<bool>,
 }
 
 /// Who a write filter is declared for. A build that keeps no matching listener declared on a key
@@ -2050,14 +2051,14 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         self.matching.get()
     }
 
-    /// The put of the plain way on `key` as planned at `epoch`, while the plan stands there:
-    /// `None` for a row planned at another epoch or never, which the sender plans again, and for a
-    /// put on a key other than the row's, whose way the plan says nothing of. Its key is named on
-    /// `key`, the text the sender holds itself, so a send made once the tables are let go of names
-    /// the key as the plan does.
+    /// The put of the plain way on `key` as planned, while the plan stands: `None` for a row
+    /// whose plan was forgotten or never made, which the sender plans again, and for a put on a
+    /// key other than the row's, whose way the plan says nothing of. Its key is named on `key`, the
+    /// text the sender holds itself, so a send made once the tables are let go of names the key as
+    /// the plan does.
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
-    pub fn planned_put<'k>(&self, epoch: u64, key: &'k str) -> Option<PlannedPut<'k>> {
-        if self.planned.get() != Some(epoch) {
+    pub fn planned_put<'k>(&self, key: &'k str) -> Option<PlannedPut<'k>> {
+        if !self.planned.get() {
             return None;
         }
         // By its place first: a publisher puts on the text its row lent it at its declaration,
@@ -2076,14 +2077,15 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
         })
     }
 
-    /// Plan the plain way at the sender's `epoch`, `named` being the key a put of the way was
-    /// sent on as the session names it: kept when that is the filter's key named by the way's
-    /// head's declaration alone, and dropped when it is the filter's key named otherwise. A put on
-    /// another key says nothing of the way, so a plan standing for the filter's key stands on.
-    /// The sender answers for the rest its epoch stands for (its links, and what the filter's
-    /// answer and the put's way are read from). Whether the plan was kept.
+    /// Plan the plain way, `named` being the key a put of the way was sent on as the session
+    /// names it: kept when that is the filter's key named by the way's head's declaration alone,
+    /// and dropped when it is the filter's key named otherwise. A put on another key says nothing
+    /// of the way, so a plan standing for the filter's key stands on. The sender answers for the
+    /// rest a plan stands for (its links, and what the filter's answer and the put's way are read
+    /// from), and forgets the plan as one of them moves ([`Self::forget_plan`]). Whether the plan
+    /// was kept.
     #[cfg(all(feature = "alloc", feature = "codec-push"))]
-    pub fn keep_plan(&self, epoch: u64, named: crate::named_key::NamedKey<'_>) -> bool {
+    pub fn keep_plan(&self, named: crate::named_key::NamedKey<'_>) -> bool {
         if named.text() != self.key.as_str() {
             return false;
         }
@@ -2092,8 +2094,14 @@ impl<Key: KeyBacking> WriteFilterRow<Key> {
             .get()
             .and_then(|way| way.head)
             .is_some_and(|head| head.names(named.wire()));
-        self.planned.set(holds.then_some(epoch));
+        self.planned.set(holds);
         holds
+    }
+
+    /// Forget the plan, if one stands: what it was made for moved, and the next put plans again.
+    #[cfg(all(feature = "alloc", feature = "codec-push"))]
+    pub fn forget_plan(&self) {
+        self.planned.set(false);
     }
 }
 
@@ -3105,11 +3113,9 @@ impl<F: RowCallbacks> TakenRow<F> {
 /// An entity the tables are asked to declare ([`SessionTables::declare_entity`]): what its row
 /// keeps beside its key, so a declaration of any kind is one call.
 pub enum EntityAsk<'a, F: RowCallbacks> {
-    /// An entity whose row keeps a callback, made as its row keeps it
-    /// ([`Self::subscriber`], [`Self::queryable`], [`Self::liveliness_subscriber`]).
-    Listener(ListenerAsk<F>),
-    /// A liveliness token, which calls nothing.
-    Token,
+    /// An entity whose row keeps a callback, or the session's own token, which calls nothing:
+    /// its facts and its callback as the door that declares it made them ([`ListenerAsk`]).
+    Listener(ListenerAskOf<F>),
     /// The declaration the subscribers an aggregate includes stand on, on the aggregate, which
     /// calls nothing and hears nothing: told to the peers as a subscriber.
     #[cfg(feature = "declaration-aggregation")]
@@ -3140,15 +3146,21 @@ pub enum EntityAsk<'a, F: RowCallbacks> {
     },
 }
 
-// The row's facts and its callback are made here, once, as the row keeps them: the declaration
-// then moves one value of every kind, where an ask per kind was taken apart and made again.
+/// The ask of an entity of the build's tables whose row keeps a callback, of the callback types
+/// the tables' rows keep.
+pub type ListenerAskOf<F> = ListenerAsk<
+    EntityCallback<
+        <F as RowCallbacks>::Subscriber,
+        <F as RowCallbacks>::LivelinessSubscriber,
+        (),
+        <F as RowCallbacks>::Queryable,
+    >,
+>;
+
 impl<F: RowCallbacks> EntityAsk<'_, F> {
     /// A subscriber taking what `origin` admits.
     pub fn subscriber(origin: Locality, callback: F::Subscriber) -> Self {
-        Self::Listener(ListenerAsk {
-            facts: RowFacts::of_origin(ListenerKind::Samples, origin),
-            callback: Listener::Samples(callback),
-        })
+        Self::Listener(ListenerAsk::subscriber(origin, callback))
     }
 
     /// A queryable answering what `origin` admits, the whole of its key with `complete`, a
@@ -3160,7 +3172,55 @@ impl<F: RowCallbacks> EntityAsk<'_, F> {
         history: bool,
         callback: F::Queryable,
     ) -> Self {
-        Self::Listener(ListenerAsk {
+        Self::Listener(ListenerAsk::queryable(origin, complete, history, callback))
+    }
+
+    /// The session's own liveliness token, which calls nothing.
+    pub fn token() -> Self {
+        Self::Listener(ListenerAsk::token(()))
+    }
+
+    /// A liveliness subscriber, handed the tokens alive when it is declared with `history`.
+    pub fn liveliness_subscriber(history: bool, callback: F::LivelinessSubscriber) -> Self {
+        Self::Listener(ListenerAsk::liveliness_subscriber(history, callback))
+    }
+
+    /// The ask, told to no peer where it is a subscriber's ([`ListenerAsk::untold`]). An ask of
+    /// another kind is handed back as it was.
+    #[cfg(feature = "declaration-aggregation")]
+    pub fn untold(self) -> Self {
+        match self {
+            Self::Listener(ask) => Self::Listener(ask.untold()),
+            other => other,
+        }
+    }
+}
+
+/// The ask of an entity whose row keeps a callback, or of the session's own token: the row's facts
+/// and its callback `C` ([`EntityCallback`]), of one kind, made only by the constructors below.
+/// It is made where the kind is known, the door that declares the entity, so a declaration of any
+/// kind reads the kind as data: the facts are moved into the row as they were made, and the
+/// callback is made into the row's by one call ([`Self::try_make`]).
+pub struct ListenerAsk<C> {
+    facts: RowFacts,
+    callback: C,
+}
+
+// The row's facts and its callback are made here, once, as the row keeps them: the declaration
+// then moves one value of every kind, where an ask per kind was taken apart and made again.
+impl<S, L, T, Q> ListenerAsk<EntityCallback<S, L, T, Q>> {
+    /// A subscriber taking what `origin` admits.
+    pub const fn subscriber(origin: Locality, callback: S) -> Self {
+        Self {
+            facts: RowFacts::of_origin(ListenerKind::Samples, origin),
+            callback: EntityCallback::Samples(callback),
+        }
+    }
+
+    /// A queryable answering what `origin` admits, the whole of its key with `complete`, a
+    /// history cache's with `history` ([`EntityAsk::queryable`]).
+    pub const fn queryable(origin: Locality, complete: bool, history: bool, callback: Q) -> Self {
+        Self {
             facts: RowFacts {
                 kind: ListenerKind::Queries,
                 origin,
@@ -3170,13 +3230,22 @@ impl<F: RowCallbacks> EntityAsk<'_, F> {
                 #[cfg(feature = "declaration-aggregation")]
                 untold: false,
             },
-            callback: Listener::Queries(callback),
-        })
+            callback: EntityCallback::Queries(callback),
+        }
+    }
+
+    /// The session's own liveliness token, which calls nothing: `token` stands for it where a
+    /// build keeps tokens.
+    pub const fn token(token: T) -> Self {
+        Self {
+            facts: RowFacts::of_origin(ListenerKind::Token, Locality::Any),
+            callback: EntityCallback::Token(token),
+        }
     }
 
     /// A liveliness subscriber, handed the tokens alive when it is declared with `history`.
-    pub fn liveliness_subscriber(history: bool, callback: F::LivelinessSubscriber) -> Self {
-        Self::Listener(ListenerAsk {
+    pub const fn liveliness_subscriber(history: bool, callback: L) -> Self {
+        Self {
             facts: RowFacts {
                 kind: ListenerKind::Tokens,
                 origin: Locality::Any,
@@ -3186,37 +3255,74 @@ impl<F: RowCallbacks> EntityAsk<'_, F> {
                 #[cfg(feature = "declaration-aggregation")]
                 untold: false,
             },
-            callback: Listener::Tokens(callback),
-        })
+            callback: EntityCallback::Tokens(callback),
+        }
+    }
+
+    /// The entity's kind.
+    pub const fn kind(&self) -> ListenerKind {
+        self.facts.kind
+    }
+
+    /// The origins a subscriber hears or a queryable answers; any for a token and a liveliness
+    /// subscriber.
+    pub const fn origin(&self) -> Locality {
+        self.facts.origin
+    }
+
+    /// Whether a queryable answers for the whole of its key.
+    pub const fn complete(&self) -> bool {
+        self.facts.complete
+    }
+
+    /// Whether a liveliness subscriber asks for the tokens alive, or a queryable answers for a
+    /// history cache.
+    pub const fn history(&self) -> bool {
+        self.facts.history
+    }
+
+    /// The ask of a queryable, marked a history cache's; an ask of another kind as it was.
+    pub fn history_cache(mut self) -> Self {
+        if self.facts.kind == ListenerKind::Queries {
+            self.facts.history = true;
+        }
+        self
+    }
+
+    /// The callback the ask was made with, its facts let go of.
+    pub fn into_callback(self) -> EntityCallback<S, L, T, Q> {
+        self.callback
+    }
+
+    /// The ask with its callback made into another by its kind's maker, handed `with`, the facts
+    /// as they were ([`EntityCallback::try_make`]); a maker that refuses hands back `with` and
+    /// the ask whole.
+    #[allow(clippy::type_complexity)]
+    pub fn try_make<W, S2, L2, T2, Q2>(
+        self,
+        with: W,
+        samples: impl FnOnce(W, S) -> Result<S2, (W, S)>,
+        tokens: impl FnOnce(W, L) -> Result<L2, (W, L)>,
+        token: impl FnOnce(W, T) -> Result<T2, (W, T)>,
+        queries: impl FnOnce(W, Q) -> Result<Q2, (W, Q)>,
+    ) -> Result<ListenerAsk<EntityCallback<S2, L2, T2, Q2>>, (W, Self)> {
+        let Self { facts, callback } = self;
+        match callback.try_make(with, samples, tokens, token, queries) {
+            Ok(callback) => Ok(ListenerAsk { facts, callback }),
+            Err((with, callback)) => Err((with, Self { facts, callback })),
+        }
     }
 
     /// The ask, told to no peer where it is a subscriber's: one an aggregate includes, whose
     /// aggregate's row is told for it (`EntityAsk::Aggregate`). Its row hears by its own key as
     /// any subscriber's does. An ask of another kind is handed back as it was.
     #[cfg(feature = "declaration-aggregation")]
-    pub fn untold(self) -> Self {
-        match self {
-            Self::Listener(ListenerAsk { facts, callback })
-                if facts.kind == ListenerKind::Samples =>
-            {
-                Self::Listener(ListenerAsk {
-                    facts: RowFacts {
-                        untold: true,
-                        ..facts
-                    },
-                    callback,
-                })
-            }
-            other => other,
+    pub fn untold(mut self) -> Self {
+        if self.facts.kind == ListenerKind::Samples {
+            self.facts.untold = true;
         }
+        self
     }
-}
-
-/// The ask of an entity whose row keeps a callback ([`EntityAsk::Listener`]): the row's facts
-/// and its callback, of one kind, made only by [`EntityAsk`]'s constructors.
-pub struct ListenerAsk<F: RowCallbacks> {
-    facts: RowFacts,
-    callback: SubscriberCallback<F>,
 }
 
 /// What a peer is told of a declared entity, read off its row ([`SessionTables::declaration_of`]):
@@ -5044,14 +5150,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         links: RowLinks,
     ) -> Result<DeclaredEntity, Refused<TakenRow<F>>> {
         let (facts, callback) = match ask {
-            EntityAsk::Listener(ListenerAsk { facts, callback }) => (facts, callback),
             // Tables that keep no token have no room for one.
-            EntityAsk::Token => match <F::LivelinessPresence as Presence>::uncalled() {
-                Some(uncalled) => (
-                    RowFacts::of_origin(ListenerKind::Token, Locality::Any),
-                    Listener::Token(uncalled),
-                ),
-                None => return Err(Refused::new(RegisterError::TableFull, TakenRow::Token)),
+            EntityAsk::Listener(ListenerAsk { facts, callback }) => match callback
+                .into_listener(|()| <F::LivelinessPresence as Presence>::uncalled().ok_or(()))
+            {
+                Ok(callback) => (facts, callback),
+                Err(_) => return Err(Refused::new(RegisterError::TableFull, TakenRow::Token)),
             },
             #[cfg(feature = "declaration-aggregation")]
             EntityAsk::Aggregate => (
@@ -5670,7 +5774,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             #[cfg(feature = "alloc")]
             plain: Cell::new(None),
             #[cfg(all(feature = "alloc", feature = "codec-push"))]
-            planned: Cell::new(None),
+            planned: Cell::new(false),
         });
         // A filter's row holds one declaration at most, the one its key is named by (its own is
         // that one, or none), so its refusal took no hold before the one refused and keeps none.
@@ -6097,7 +6201,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         #[cfg(feature = "alloc")]
         row.plain.set(None);
         #[cfg(all(feature = "alloc", feature = "codec-push"))]
-        row.planned.set(None);
+        row.planned.set(false);
         true
     }
 
@@ -6119,7 +6223,7 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         // A way stated again is planned again.
         #[cfg(feature = "codec-push")]
-        row.planned.set(None);
+        row.planned.set(false);
         // A write addressed to one node is never sent the plain way, which writes to every face.
         let plain = plain.filter(|_| row.node().is_none());
         row.plain.set(plain.map(|(params, key)| {

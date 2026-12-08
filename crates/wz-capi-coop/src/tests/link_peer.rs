@@ -38,12 +38,12 @@ fn subscribing(session: &wz_capi_port::PortEngine) -> Seen {
             "demo/t/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.link_peer);
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     seen
@@ -58,16 +58,16 @@ fn answering(session: &HandedSession) -> Seen {
             "demo/t/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                complete: false,
-                history: false,
-                allowed_origin: Locality::Any,
-                sink: crate::tests::answering(session.holder(), move |query, out| {
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                crate::tests::answering(session.holder(), move |query, out| {
                     into.lock().unwrap().push(query.link_peer);
                     out.send(AnswerParts::keyed("demo/t/answer", b"answer"))
                         .expect("a reply on a key under the query's");
                 }),
-            },
+            ),
         )
         .expect("the engine has queryables in this build");
     seen

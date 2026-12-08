@@ -19,6 +19,9 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "tls1
 wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = ["quic"] }
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["no_std", "alloc"] }
 wz-tls-rustls = { path = "../wz-tls-rustls" }
+# The lock an endpoint's connections and listener share: the host's own, which takes no memory
+# when first taken on any host.
+wz-host-sync = { path = "../wz-host-sync" }
 
 [dev-dependencies]
 rcgen = "0.13"

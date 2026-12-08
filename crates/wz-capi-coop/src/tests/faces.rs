@@ -11,7 +11,6 @@
 
 use std::sync::{Arc, Mutex};
 
-use wz_capi_port::SessionApi;
 use wz_session_core::face::{FaceEventKind, FaceSnapshot};
 use wz_session_core::link::LinkKind;
 use wz_session_core::link_life::LinkPhase;
@@ -254,12 +253,12 @@ fn a_face_change_is_told_before_the_records_that_follow_it() {
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         into.lock().unwrap().push("sample");
                     }),
-                },
+                ),
             )
             .expect("the listener declares its subscriber");
         let first = sim.tcp_stand_in_dialling(FIRST_HOST, LISTENER_AT, 0xc1, WhatAmI::Client);
@@ -323,9 +322,10 @@ fn departures(engine: &EngineHold<super::sim::SimEngine>) -> Arc<Mutex<Vec<bool>
 
 /// A face the peer closes with a Close of the session departs closed whole, as upstream's
 /// session closes a transport on such a Close and deletes none of its links
-/// (`io/zenoh-transport/src/unicast/universal/rx.rs:69-81`). Turned red by a session that takes
-/// the peer's Close of the session as a link it lost. Only a build that tells the two ends apart
-/// (`transport-closed-whole`) keeps the fact.
+/// (`io/zenoh-transport/src/unicast/universal/rx.rs` @
+/// `fn handle_close(&self, link: &Link, _reason: u8, session: bool) -> ZResult<()> {`). Turned red
+/// by a session that takes the peer's Close of the session as a link it lost. Only a build that
+/// tells the two ends apart (`transport-closed-whole`) keeps the fact.
 #[cfg(feature = "transport-closed-whole")]
 #[test]
 fn a_face_the_peer_closes_whole_departs_closed_whole() {
@@ -371,7 +371,8 @@ fn a_face_closed_whole_departs_lost_where_the_build_tells_no_close_whole() {
 
 /// A face whose lease runs out departs lost with its link, not closed whole, as upstream deletes
 /// the link whose read failed and then the transport it was the last of
-/// (`io/zenoh-transport/src/unicast/universal/link.rs:242-246`). The CONTROL of the test above:
+/// (`io/zenoh-transport/src/unicast/universal/link.rs` @
+/// `zenoh_runtime::ZRuntime::RX.spawn(async move {`). The CONTROL of the test above:
 /// turned red by a session that tells every departure as closed whole.
 #[test]
 fn a_face_whose_lease_runs_out_departs_lost_with_its_link() {

@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use wz_corpus::trace::LOCATION;
+use wz_corpus::trace::{LOCATION, STDIN};
 use wz_corpus::{Corpus, Error, Read, Tracer};
 
 use crate::text::fnmatch;
@@ -122,6 +122,15 @@ pub trait Gate: Sync {
     #[cfg(test)]
     fn lane_forms(&self) -> &'static [&'static [&'static str]] {
         &[]
+    }
+
+    /// The forms a lane runs it in with what the lane hands it, which no run over this repository
+    /// can make as written: each writes what the lane would into `scratch` (an export, a shard
+    /// file, the outcomes of a tool) and names it, and carries what the lane pipes to it.
+    /// `hold_over_this_repository` makes them too.
+    #[cfg(test)]
+    fn lane_runs(&self, _scratch: &Path) -> Vec<LaneRun> {
+        Vec::new()
     }
 
     /// Whether every hook, lane and script runs this gate in place of its script, through
@@ -283,6 +292,9 @@ pub struct Context {
     root: PathBuf,
     corpus: OnceLock<Result<Corpus, Error>>,
     tracer: Tracer,
+    /// What the standard input holds where the context was handed it ([`Context::fed`]); the
+    /// process's otherwise.
+    input: Option<Vec<u8>>,
 }
 
 impl Context {
@@ -291,7 +303,31 @@ impl Context {
             root,
             corpus: OnceLock::new(),
             tracer: Tracer::default(),
+            input: None,
         }
+    }
+
+    /// This context with `input` as its standard input, as a lane that pipes it to the gate.
+    #[cfg(test)]
+    pub fn fed(mut self, input: Vec<u8>) -> Self {
+        self.input = Some(input);
+        self
+    }
+
+    /// The standard input, read to its end and recorded as a read of [`STDIN`]. What was read
+    /// before an error stops the read is what it holds.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one reader of the standard input, traced by the context's tracer"
+    )]
+    pub fn stdin(&self) -> Vec<u8> {
+        self.tracer.record(Read::Outside(STDIN.to_string()));
+        if let Some(input) = &self.input {
+            return input.clone();
+        }
+        let mut input = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut input);
+        input
     }
 
     /// The top level of the tree, recorded as a read of its location ([`LOCATION`]): what a run
@@ -309,6 +345,7 @@ impl Context {
             root,
             corpus: OnceLock::new(),
             tracer: self.tracer.beyond(what),
+            input: self.input.clone(),
         }
     }
 
@@ -426,36 +463,66 @@ pub fn covering(reads: &BTreeSet<Read>) -> String {
     )
 }
 
+/// A run a lane makes of a gate ([`Gate::lane_runs`]): its arguments, which name the files the
+/// lane wrote for it, and what the lane pipes to its standard input.
+#[cfg(test)]
+pub struct LaneRun {
+    pub argv: Vec<String>,
+    pub stdin: Vec<u8>,
+}
+
+#[cfg(test)]
+impl LaneRun {
+    /// A run over `argv` with nothing on its standard input.
+    pub fn of(argv: &[&str]) -> LaneRun {
+        LaneRun {
+            argv: argv.iter().map(|arg| arg.to_string()).collect(),
+            stdin: Vec::new(),
+        }
+    }
+}
+
+/// `text` written to `name` under `scratch`, as a lane writes a file it hands a gate: the
+/// path, to name on the run's command line.
+#[cfg(test)]
+pub fn lane_file(scratch: &Path, name: &str, text: &str) -> String {
+    let path = scratch.join(name);
+    std::fs::write(&path, text).expect("a file the lane hands the gate");
+    path.display().to_string()
+}
+
 /// `gate` over this repository in each form a lane runs it in, its check, its selftest, its
-/// listing where it lists and its other lane forms ([`Gate::lane_forms`]), held to what its
+/// listing where it lists and its other lane forms ([`Gate::lane_forms`], [`Gate::lane_runs`]), held to what its
 /// port declares a run reads: a read the declaration does not cover fails, and so does a port
 /// that declares none, each with the declaration that covers what the runs read ([`covering`]).
 #[cfg(test)]
 pub fn hold_over_this_repository(gate: &dyn Gate) {
-    let check: Vec<String> = gate
-        .check_args()
-        .iter()
-        .map(|arg| arg.to_string())
-        .collect();
-    let mut forms = vec![check, vec!["--selftest".to_string()]];
+    let words = |form: &[&str]| form.iter().map(|arg| arg.to_string()).collect();
+    let mut forms: Vec<Vec<String>> = vec![words(gate.check_args()), words(&["--selftest"])];
     if gate.lists() {
-        forms.push(vec!["--list".to_string()]);
+        forms.push(words(&["--list"]));
     }
-    forms.extend(
-        gate.lane_forms()
-            .iter()
-            .map(|form| form.iter().map(|arg| arg.to_string()).collect()),
-    );
+    forms.extend(gate.lane_forms().iter().map(|form| words(form)));
+    let scratch = wz_corpus::scratch::TempDir::new("wz-verify-lane-runs-")
+        .expect("a scratch directory for the lane's runs");
+    let runs = forms
+        .into_iter()
+        .map(|argv| LaneRun {
+            argv,
+            stdin: Vec::new(),
+        })
+        .chain(gate.lane_runs(&scratch.path));
     let mut every = BTreeSet::new();
     let mut uncovered = Vec::new();
-    for argv in &forms {
-        let (_, reads) = traced_main(gate, &Context::new(this_repository()), argv);
+    for run in runs {
+        let cx = Context::new(this_repository()).fed(run.stdin);
+        let (_, reads) = traced_main(gate, &cx, &run.argv);
         if let Some(declared) = gate.reads() {
             uncovered.extend(
                 reads
                     .iter()
                     .filter(|read| !declared.covers(read))
-                    .map(|read| format!("{} read {read}", argv.join(" "))),
+                    .map(|read| format!("{} read {read}", run.argv.join(" "))),
             );
         }
         every.extend(reads);

@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# Night dispatch -- nightly.yml is started when main has moved and the last night is a day old,
-# not by a schedule.
+# Night dispatch -- the nights of main (scripts/lib/nights.json: nightly.yml, ci.yml dispatched
+# with `night`, platform.yml over both hosts, mutation.yml) are started when main has moved and the
+# last night is a day old, one at a time, not by a schedule.
 #
 # GitHub delays scheduled events under load and drops some: from 2026-12-04 to 2026-12-08 the
-# night's daily schedule was given one run of five, so every nightly lane's red went unjudged for
-# days (docs/design/hosted-verdict-flow.md, 2.4). When the night is due, and why, is
-# scripts/lib/night_dispatch.py's docstring; it reads nightly.yml's runs, never the event that
-# made them, so a manual dispatch is a night as one of these is.
+# three nights' daily schedules were given one run each, of five, of four and of four, so every
+# nightly lane's red went unjudged for days (docs/design/hosted-verdict-flow.md, 2.4). Which night
+# is due, and why, is scripts/lib/night_dispatch.py's docstring; it reads the nights' runs, never
+# the event that made them, so a manual dispatch of a night is a night as one of these is.
 #
 # WHEN IT RUNS. When a run of CI on main ends, an event GitHub does not drop, the moment main has
 # moved; a run that ended cancelled ran nothing new (a pending run replaced by the next landing's)
@@ -47,7 +48,7 @@ concurrency:
 
 jobs:
   dispatch:
-    name: start the night when main has moved and the last night is a day old
+    name: start a night when main has moved and its last night is a day old
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-22.04
     timeout-minutes: 5
@@ -61,6 +62,7 @@ jobs:
         with:
           sparse-checkout: |
             scripts/lib/night_dispatch.py
+            scripts/lib/nights.json
           sparse-checkout-cone-mode: false
 
       - name: Dispatch

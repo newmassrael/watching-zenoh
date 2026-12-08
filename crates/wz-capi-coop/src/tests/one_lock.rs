@@ -43,12 +43,12 @@ fn a_links_step_in_the_one_lock_form_waits_for_the_session() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     into.fetch_add(1, Ordering::SeqCst);
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
@@ -111,10 +111,7 @@ fn a_callback_in_the_one_lock_form_finds_the_session_free() {
             "demo/in/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink,
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {

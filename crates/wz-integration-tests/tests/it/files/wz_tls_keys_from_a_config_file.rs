@@ -46,12 +46,12 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use wz_host_test_support::localhost_cert_key_pem;
 use wz_integration_tests::bounded::BoundedChild as _;
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, read_captured, spawn_on_ephemeral_port,
     wait_for_substring, wz_ap_demo_binary, ChildGuard,
 };
-use wz_runtime_tokio_test_support::localhost_cert_key_pem;
 
 /// The acceptor's listen line; `spawn_on_ephemeral_port` reads the bound port
 /// off the digits that follow it.

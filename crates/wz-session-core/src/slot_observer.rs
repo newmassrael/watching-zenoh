@@ -2635,6 +2635,31 @@ mod tests {
     use wz_codecs::lent::{Wireexpr, WireexprNonlocal, WireexprVariant};
     use wz_session_core_test_support as fx;
 
+    /// An observer with nothing registered whose application tables are the session's one table set
+    /// of the build's policy.
+    #[cfg(not(all(feature = "alloc", feature = "heap-tables-refused")))]
+    fn observer_of_build<K: super::ObserverSinks>(
+    ) -> super::SlotObserverOf<K, crate::built_tables::Built> {
+        super::SlotObserverOf::new()
+    }
+
+    /// An observer with nothing registered whose application tables are the session's one table set
+    /// of the build's policy, counted at the build's bound and held to the default limits.
+    #[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
+    fn observer_of_build<K: super::ObserverSinks>(
+    ) -> super::SlotObserverOf<K, crate::built_tables::Built>
+    where
+        K::Tables<crate::built_tables::Built>:
+            super::CountedTables<Rows = crate::session_tables::TableRows>,
+    {
+        super::SlotObserverOf::counted(
+            crate::built_tables::budget_keys(),
+            crate::built_tables::rows(),
+            &crate::limits::SessionLimits::defaults(),
+        )
+        .expect("the default limits admit the build's watchers")
+    }
+
     type Req = Requesters<BoxedReplySink, BoxedReplySink>;
 
     fn frame(messages: Vec<NetworkMessage>) -> DriverLoopOutcome {
@@ -2828,7 +2853,8 @@ mod tests {
     #[test]
     fn the_slot_fan_delivers_a_peers_push_to_a_table_set() {
         use crate::session_tables::KeyForm;
-        let mut observer = SlotObserverOf::<super::placed_tests::TableSinks>::new();
+        let mut observer =
+            crate::slot_observer::tests::observer_of_build::<super::placed_tests::TableSinks>();
         let mut peers = PeerTables::new();
         let mut requesters = Req::new();
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -2869,7 +2895,8 @@ mod tests {
     fn the_slot_fan_says_how_many_pushes_no_subscription_took() {
         use crate::session_tables::KeyForm;
         use wz_codecs::lent::{Push, WireexprLocal};
-        let mut observer = SlotObserverOf::<super::placed_tests::TableSinks>::new();
+        let mut observer =
+            crate::slot_observer::tests::observer_of_build::<super::placed_tests::TableSinks>();
         let mut peers = PeerTables::new();
         let mut requesters = Req::new();
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -2936,7 +2963,8 @@ mod tests {
     fn the_slot_fan_delivers_a_peers_push_beside_no_requesters() {
         use crate::session_tables::KeyForm;
         assert_eq!(core::mem::size_of::<NoRequesters>(), 0);
-        let mut observer = SlotObserverOf::<super::placed_tests::TableSinks>::new();
+        let mut observer =
+            crate::slot_observer::tests::observer_of_build::<super::placed_tests::TableSinks>();
         let mut peers = PeerTables::new();
         let mut requesters = NoRequesters;
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -3038,7 +3066,7 @@ mod tests {
     #[test]
     fn the_slot_fan_delivers_through_the_context_it_is_handed() {
         use crate::session_tables::KeyForm;
-        let mut observer = SlotObserverOf::<LoggedTableSinks>::new();
+        let mut observer = crate::slot_observer::tests::observer_of_build::<LoggedTableSinks>();
         let mut peers = PeerTables::new();
         let mut requesters = Req::new();
         let called = Arc::new(Mutex::new(0usize));
@@ -3227,7 +3255,7 @@ mod tests {
     fn a_declares_own_entry_binds_the_aliases_and_delivers_no_sample() {
         use crate::session_tables::KeyForm;
         use wz_codecs::lent::{Push, WireexprLocal};
-        let mut observer = SlotObserverOf::<LoggedTableSinks>::new();
+        let mut observer = crate::slot_observer::tests::observer_of_build::<LoggedTableSinks>();
         let mut peers = PeerTables::new();
         let mut requesters = Req::new();
         let reached = observer
@@ -3495,7 +3523,7 @@ mod tests {
     #[test]
     fn the_slot_fan_asks_a_queryable_through_the_context_it_is_handed() {
         use crate::session_tables::KeyForm;
-        let mut observer = SlotObserverOf::<QuerySinks>::new();
+        let mut observer = crate::slot_observer::tests::observer_of_build::<QuerySinks>();
         let mut peers = PeerTables::new();
         let mut requesters = Req::new();
         let asked = observer
@@ -3542,7 +3570,7 @@ mod tests {
     fn the_planes_beside_the_subscribers_leave_a_query_the_caller_took() {
         use crate::session_tables::KeyForm;
         for taken in [false, true] {
-            let mut observer = SlotObserverOf::<QuerySinks>::new();
+            let mut observer = crate::slot_observer::tests::observer_of_build::<QuerySinks>();
             let mut peers = PeerTables::new();
             let mut requesters = Req::new();
             let asked = observer
@@ -3597,7 +3625,7 @@ mod tests {
     fn the_whole_fan_leaves_a_query_the_caller_took() {
         use crate::session_tables::KeyForm;
         for taken in [false, true] {
-            let mut observer = SlotObserverOf::<QuerySinks>::new();
+            let mut observer = crate::slot_observer::tests::observer_of_build::<QuerySinks>();
             let mut peers = PeerTables::new();
             let mut requesters = Req::new();
             let asked = observer
@@ -3649,7 +3677,7 @@ mod tests {
     #[test]
     fn a_row_of_no_queryable_is_asked_nothing_whatever_the_context() {
         use crate::session_tables::KeyForm;
-        let mut observer = SlotObserverOf::<UnitSinks>::new();
+        let mut observer = crate::slot_observer::tests::observer_of_build::<UnitSinks>();
         let mut peers = PeerTables::new();
         let mut requesters = Req::new();
         observer
@@ -3779,7 +3807,7 @@ mod tests {
     fn the_slot_fan_tells_a_liveliness_subscriber_through_the_context_it_is_handed() {
         use crate::declare::liveliness_sample::LivelinessSampleKind;
         use crate::session_tables::KeyForm;
-        let mut observer = SlotObserverOf::<TokenSinks>::new();
+        let mut observer = crate::slot_observer::tests::observer_of_build::<TokenSinks>();
         let mut peers = PeerTables::new();
         let mut requesters = Req::new();
         let told = observer
@@ -3828,7 +3856,7 @@ mod tests {
     fn a_link_loss_retracts_the_tokens_of_its_own_face_alone() {
         use crate::declare::liveliness_sample::LivelinessSampleKind;
         use crate::session_tables::KeyForm;
-        let mut observer = SlotObserverOf::<TokenSinks>::new();
+        let mut observer = crate::slot_observer::tests::observer_of_build::<TokenSinks>();
         let (mut first, mut second) = (PeerTables::new(), PeerTables::new());
         let mut requesters = Req::new();
         let on_a = observer
@@ -3899,7 +3927,7 @@ mod tests {
     fn a_key_two_faces_hold_is_present_until_the_last_of_them_goes() {
         use crate::declare::liveliness_sample::LivelinessSampleKind;
         use crate::session_tables::KeyForm;
-        let mut observer = SlotObserverOf::<TokenSinks>::new();
+        let mut observer = crate::slot_observer::tests::observer_of_build::<TokenSinks>();
         let (mut first, mut second) = (PeerTables::new(), PeerTables::new());
         let mut requesters = Req::new();
         let on_a = observer
@@ -3971,7 +3999,7 @@ mod tests {
     fn a_key_two_faces_hold_is_retracted_by_the_last_undeclaration() {
         use crate::declare::liveliness_sample::LivelinessSampleKind;
         use crate::session_tables::KeyForm;
-        let mut observer = SlotObserverOf::<TokenSinks>::new();
+        let mut observer = crate::slot_observer::tests::observer_of_build::<TokenSinks>();
         let (mut first, mut second) = (PeerTables::new(), PeerTables::new());
         let mut requesters = Req::new();
         let on_a = observer
@@ -4026,7 +4054,7 @@ mod tests {
     fn without_a_shared_half_each_faces_token_is_told_as_it_comes() {
         use crate::declare::liveliness_sample::LivelinessSampleKind;
         use crate::session_tables::KeyForm;
-        let mut observer = SlotObserverOf::<TokenSinks>::new();
+        let mut observer = crate::slot_observer::tests::observer_of_build::<TokenSinks>();
         let (mut first, mut second) = (PeerTables::new(), PeerTables::new());
         let mut requesters = Req::new();
         let on_a = observer
@@ -4201,7 +4229,7 @@ mod tests {
     fn a_history_is_replayed_each_key_some_face_holds_once() {
         use crate::declare::liveliness_sample::LivelinessSampleKind;
         use crate::session_tables::KeyForm;
-        let mut observer = SlotObserverOf::<TokenSinks>::new();
+        let mut observer = crate::slot_observer::tests::observer_of_build::<TokenSinks>();
         let mut faces = [PeerTables::new(), PeerTables::new()];
         let mut requesters = Req::new();
         let token = |id: u64, key: &str| {
@@ -4264,7 +4292,7 @@ mod tests {
         use crate::declare::liveliness_sample::LivelinessSampleKind;
         use crate::session_tables::KeyForm;
         for taken in [false, true] {
-            let mut observer = SlotObserverOf::<TokenSinks>::new();
+            let mut observer = crate::slot_observer::tests::observer_of_build::<TokenSinks>();
             let mut peers = PeerTables::new();
             let mut requesters = Req::new();
             let asked = observer

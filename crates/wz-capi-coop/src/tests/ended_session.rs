@@ -127,11 +127,13 @@ fn let_go_of_after_the_end(
 fn a_subscriber_undeclared_after_a_step_ended_the_session_is_let_go_of_then() {
     let_go_of_after_the_end(
         "demo/ended/s",
-        |guard| EntityOrder::Subscriber {
-            allowed_origin: Locality::Any,
-            sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                let _held = &guard;
-            }),
+        |guard| {
+            EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    let _held = &guard;
+                }),
+            )
         },
         |engine| engine.subscriber_rows(),
     );
@@ -145,17 +147,19 @@ fn a_queryable_undeclared_after_a_step_ended_the_session_is_let_go_of_then() {
 
     let_go_of_after_the_end(
         "demo/ended/q",
-        |guard| EntityOrder::Queryable {
-            history: false,
-            complete: false,
-            allowed_origin: Locality::Any,
-            sink: QueryableSink::shared(
-                move |_query: &QueryRef<'_>,
-                      _row: wz_capi_port::QueryRow,
-                      _queryable: wz_capi_port::QblId| {
-                    let _held = &guard;
-                },
-            ),
+        |guard| {
+            EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                QueryableSink::shared(
+                    move |_query: &QueryRef<'_>,
+                          _row: wz_capi_port::QueryRow,
+                          _queryable: wz_capi_port::QblId| {
+                        let _held = &guard;
+                    },
+                ),
+            )
         },
         |engine| engine.read_tables(|tables| tables.queryables().iter().count()),
     );
@@ -169,11 +173,13 @@ fn a_liveliness_subscriber_undeclared_after_a_step_ended_the_session_is_let_go_o
 
     let_go_of_after_the_end(
         "demo/ended/l",
-        |guard| EntityOrder::LivelinessSubscriber {
-            history: false,
-            sink: LivelinessSink::shared(move |_sample: LivelinessSample<'_>| {
-                let _held = &guard;
-            }),
+        |guard| {
+            EntityOrder::liveliness_subscriber(
+                false,
+                LivelinessSink::shared(move |_sample: LivelinessSample<'_>| {
+                    let _held = &guard;
+                }),
+            )
         },
         |engine| engine.read_tables(|tables| tables.liveliness_subscribers().iter().count()),
     );
@@ -186,7 +192,7 @@ fn a_token_undeclared_after_a_step_ended_the_session_leaves_its_table() {
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (router, engine) = opened(&sim);
-        let id = declare(&engine, "demo/ended/t", EntityOrder::Token);
+        let id = declare(&engine, "demo/ended/t", EntityOrder::token());
         let tokens =
             |engine: &SimEngine| engine.read_tables(|tables| tables.tokens().iter().count());
         end_by_a_step(&sim, router, &engine);
@@ -390,7 +396,6 @@ fn keeping(
     engine: &EngineHold<SimEngine>,
     key: &str,
 ) -> Arc<std::sync::Mutex<Option<wz_capi_port::QueryRow>>> {
-    use wz_capi_port::SessionApi;
     use wz_capi_port::{QueryRow, QueryableSink};
     use wz_session_core::query_sink::QueryRef;
 
@@ -400,17 +405,17 @@ fn keeping(
     declare(
         engine,
         key,
-        EntityOrder::Queryable {
-            history: false,
-            complete: false,
-            allowed_origin: Locality::Any,
-            sink: QueryableSink::shared(
+        EntityOrder::queryable(
+            Locality::Any,
+            false,
+            false,
+            QueryableSink::shared(
                 move |_query: &QueryRef<'_>, row: QueryRow, _queryable: wz_capi_port::QblId| {
                     let engine = reach.upgrade().expect("the session answering its query");
                     *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
                 },
             ),
-        },
+        ),
     );
     kept
 }
@@ -422,7 +427,6 @@ fn keeping(
 #[test]
 fn a_get_cancelled_after_a_step_ended_the_session_is_let_go_of_then() {
     use wz_capi_port::cancellation::CancellationToken;
-    use wz_capi_port::SessionApi;
 
     each_seed(|seed| {
         let sim = Sim::new(seed);
@@ -489,7 +493,6 @@ unsafe fn owner_end(owner: *mut core::ffi::c_void, tag: u64) {
 #[cfg(feature = "local-queryable")]
 #[test]
 fn an_owners_gets_cancelled_after_a_step_ended_the_session_are_ended_then() {
-    use wz_capi_port::SessionApi;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (router, engine) = opened_delivering(&sim);
@@ -553,7 +556,6 @@ fn an_owners_gets_cancelled_after_a_step_ended_the_session_are_ended_then() {
 #[cfg(feature = "queryable")]
 #[test]
 fn a_kept_query_released_after_a_step_ended_the_session_lets_go_of_its_row() {
-    use wz_capi_port::SessionApi;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (router, engine) = opened(&sim);
@@ -595,7 +597,6 @@ fn a_kept_query_released_after_a_step_ended_the_session_lets_go_of_its_row() {
 #[cfg(feature = "local-queryable")]
 #[test]
 fn a_kept_query_released_after_a_step_ended_the_session_ends_the_get_it_held_open() {
-    use wz_capi_port::SessionApi;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (router, engine) = opened_delivering(&sim);

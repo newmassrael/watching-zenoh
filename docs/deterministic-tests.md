@@ -742,8 +742,8 @@ The same rule holds for the selftests of the tools under `scripts/`: a selftest 
 its script. Its exit code is a verdict a lane reads, and a selftest that reads the order of a set
 of strings is a function of a seed Python draws at random for each process.
 
-`scripts/lib/python_selftest_determinism.py`, `--check`, `--selftest` and `--list`, Python 3.10
-at the lowest, standard library only:
+`scripts/wz-verify.sh python_selftest_determinism`, `--check`, `--selftest` and `--list`, the
+port in `tools/wz-verify`, which runs each selftest with the `python3` of the lane:
 
 - **Population**, derived: every tracked `.py` file below `scripts/` whose code reads
   `--selftest` from its command line. A file that carries `--selftest` as a string constant (AST,

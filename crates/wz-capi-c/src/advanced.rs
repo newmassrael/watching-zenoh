@@ -2063,7 +2063,7 @@ pub unsafe extern "C" fn ze_advanced_subscriber_detect_publishers(
             &ke,
             WireKey::literal(),
             None,
-            EntityOrder::LivelinessSubscriber { history, sink },
+            EntityOrder::liveliness_subscriber(history, sink),
         ) {
             Ok(declared) => declared.id,
             Err(Refusal::NoEntityId) => return Z_EUNAVAILABLE,
@@ -2340,7 +2340,7 @@ mod tests {
 
         let token = |key: &str| {
             engine
-                .declare_entity_on_wire(key, WireKey::literal(), None, EntityOrder::Token)
+                .declare_entity_on_wire(key, WireKey::literal(), None, EntityOrder::token())
                 .expect("an open session with ids left declares");
         };
         token("demo/other/@adv/pub/p");

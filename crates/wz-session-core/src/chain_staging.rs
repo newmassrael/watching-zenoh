@@ -491,6 +491,10 @@ pub struct LentChain {
 }
 
 impl<const SLOTS: usize, const CAP: usize> LentStaging<SLOTS, CAP> {
+    /// The longest chain the staging's type stages, `CAP`: what a name of the type reads where
+    /// the type is the one place that names the ceiling.
+    pub const CHAIN_CAP: usize = CAP;
+
     /// A staging of at most `chains` chains open at once, at most `SLOTS`, each claiming a buffer
     /// of `cells` when it starts. Nothing is claimed now.
     pub fn over(cells: &LentByteCells, chains: usize) -> Self {

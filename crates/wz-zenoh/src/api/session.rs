@@ -399,8 +399,9 @@ pub(crate) enum TurnedBy {
 #[cfg(feature = "program-driver")]
 #[derive(Clone)]
 pub struct SessionDriver(
-    #[cfg(wz_engine_coop)] Arc<coop_engine::Driver>,
-    #[cfg(not(wz_engine_coop))] std::convert::Infallible,
+    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))] Arc<coop_engine::Driver>,
+    #[cfg(not(all(feature = "engine-coop", not(feature = "engine-tokio"))))]
+    std::convert::Infallible,
 );
 
 #[cfg(feature = "program-driver")]
@@ -414,12 +415,12 @@ impl std::fmt::Debug for SessionDriver {
 impl SessionDriver {
     /// The run the driver's turns name ([`DrivenSession::turn`](wz_capi_port::DrivenSession::turn)).
     pub fn run(&self) -> wz_capi_port::DrivenRun {
-        #[cfg(wz_engine_coop)]
+        #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
         {
             self.0.run()
         }
         // No open of a build that runs the tokio engine makes one.
-        #[cfg(not(wz_engine_coop))]
+        #[cfg(not(all(feature = "engine-coop", not(feature = "engine-tokio"))))]
         {
             match self.0 {}
         }
@@ -431,7 +432,7 @@ impl SessionDriver {
     /// completes or is dropped.
     #[cfg(unix)]
     pub fn drive(self) -> impl std::future::Future<Output = ()> + Send + 'static {
-        #[cfg(wz_engine_coop)]
+        #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
         {
             let run = self.0.run();
             let lease = wz_driver_tokio::lease_turns(self.clone());
@@ -440,7 +441,7 @@ impl SessionDriver {
                 let ((), ()) = tokio::join!(read, lease);
             }
         }
-        #[cfg(not(wz_engine_coop))]
+        #[cfg(not(all(feature = "engine-coop", not(feature = "engine-tokio"))))]
         {
             async move { match self.0 {} }
         }
@@ -455,11 +456,11 @@ impl wz_capi_port::DrivenSession for SessionDriver {
         most_ms: u32,
         waits: &mut Vec<wz_capi_port::DriveHandle>,
     ) -> wz_capi_port::DrivenTurn {
-        #[cfg(wz_engine_coop)]
+        #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
         {
             self.0.turn(run, most_ms, waits)
         }
-        #[cfg(not(wz_engine_coop))]
+        #[cfg(not(all(feature = "engine-coop", not(feature = "engine-tokio"))))]
         {
             let _ = (run, most_ms, waits);
             match self.0 {}
@@ -467,22 +468,22 @@ impl wz_capi_port::DrivenSession for SessionDriver {
     }
 
     fn lease_turn(&self) -> Option<u64> {
-        #[cfg(wz_engine_coop)]
+        #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
         {
             self.0.lease_turn()
         }
-        #[cfg(not(wz_engine_coop))]
+        #[cfg(not(all(feature = "engine-coop", not(feature = "engine-tokio"))))]
         {
             match self.0 {}
         }
     }
 
     fn end(&self, run: wz_capi_port::DrivenRun) {
-        #[cfg(wz_engine_coop)]
+        #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
         {
             self.0.end(run);
         }
-        #[cfg(not(wz_engine_coop))]
+        #[cfg(not(all(feature = "engine-coop", not(feature = "engine-tokio"))))]
         {
             let _ = run;
             match self.0 {}
@@ -533,7 +534,7 @@ enum Engine {
     Router(Box<RouterEngine>),
     /// A session on the cooperative engine, in a build that selects it alone (`build.rs`). Boxed
     /// for the reason the router is: the enum is one pointer whatever the session holds.
-    #[cfg(wz_engine_coop)]
+    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
     Coop(Box<coop_engine::CoopSession>),
 }
 
@@ -785,7 +786,7 @@ fn with_the_node<T>(open: impl FnOnce() -> T) -> T {
 
 /// The cooperative engine opens every peer as the one session it routes for, which is the node
 /// others route through, so a peer that fits the node is opened as any other.
-#[cfg(all(wz_engine_coop, test))]
+#[cfg(all(feature = "engine-coop", not(feature = "engine-tokio"), test))]
 fn with_the_node<T>(open: impl FnOnce() -> T) -> T {
     open()
 }
@@ -1260,12 +1261,12 @@ impl Engine {
                     key,
                     port_glue::wire_key_of(0, None),
                     None,
-                    wz_capi_port::EntityOrder::Queryable {
-                        history: false,
-                        complete: ADMIN_QUERYABLE_COMPLETE,
-                        allowed_origin: port_glue::engine_locality(Locality::Any),
+                    wz_capi_port::EntityOrder::queryable(
+                        port_glue::engine_locality(Locality::Any),
+                        ADMIN_QUERYABLE_COMPLETE,
+                        false,
                         sink,
-                    },
+                    ),
                 );
             }
         }
@@ -1429,15 +1430,15 @@ impl Engine {
                         wire,
                         links,
                         None,
-                        wz_capi_port::EntityOrder::Subscriber {
-                            allowed_origin: port_glue::engine_locality(origin),
-                            sink: port_glue::subscriber_sink(
+                        wz_capi_port::EntityOrder::subscriber(
+                            port_glue::engine_locality(origin),
+                            port_glue::subscriber_sink(
                                 callback,
                                 notifier,
                                 #[cfg(feature = "unstable")]
                                 timestamps,
                             ),
-                        },
+                        ),
                     )
                     .map_err(|refused| zerror!("the engine refused a subscriber: {refused}"))?;
                 tokio_engine::id_of(declared.id, "subscriber")
@@ -1627,11 +1628,11 @@ impl Engine {
                         wire,
                         links,
                         None,
-                        wz_capi_port::EntityOrder::Queryable {
-                            history: false,
+                        wz_capi_port::EntityOrder::queryable(
+                            port_glue::engine_locality(origin),
                             complete,
-                            allowed_origin: port_glue::engine_locality(origin),
-                            sink: query_glue::queryable_sink(
+                            false,
+                            query_glue::queryable_sink(
                                 &engine,
                                 callback,
                                 notifier,
@@ -1641,7 +1642,7 @@ impl Engine {
                                 #[cfg(all(feature = "unstable", feature = "shared-memory"))]
                                 promotion,
                             ),
-                        },
+                        ),
                     )
                     .map_err(|refused| zerror!("the engine refused a queryable: {refused}"))?;
                 tokio_engine::id_of(declared.id, "queryable")
@@ -1881,7 +1882,7 @@ impl Engine {
                         wire,
                         links,
                         None,
-                        wz_capi_port::EntityOrder::Token,
+                        wz_capi_port::EntityOrder::token(),
                     )
                     .map_err(|refused| {
                         zerror!("the engine refused a liveliness token: {refused}")
@@ -1959,12 +1960,12 @@ impl Engine {
                         wire,
                         links,
                         None,
-                        wz_capi_port::EntityOrder::LivelinessSubscriber {
+                        wz_capi_port::EntityOrder::liveliness_subscriber(
                             history,
-                            sink: wz_capi_port::LivelinessSink::per_leg(
-                                port_glue::liveliness_legs(callback, notifier),
-                            ),
-                        },
+                            wz_capi_port::LivelinessSink::per_leg(port_glue::liveliness_legs(
+                                callback, notifier,
+                            )),
+                        ),
                     )
                     .map_err(|refused| {
                         zerror!("the engine refused a liveliness subscriber: {refused}")
@@ -2266,7 +2267,7 @@ impl Engine {
 /// The cooperative engine (`engine-coop`, in a build that does not select the tokio engine too):
 /// each operation it does not carry for this crate is refused by name, and one that holds nothing
 /// to refuse (an undeclaration of what was never declared) does nothing.
-#[cfg(wz_engine_coop)]
+#[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
 impl Engine {
     /// Open a session on this engine, from the document the configuration is, under `snapshot`,
     /// the policies and the limits the open resolved (`Config::resolve_policies`).
@@ -2914,7 +2915,7 @@ mod open_document {
 }
 
 // The cooperative engine's session, which a build that selects it alone opens (`build.rs`).
-#[cfg(wz_engine_coop)]
+#[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
 mod coop_engine;
 // What either engine is handed and hands back through the port.
 #[cfg(wz_engine)]
@@ -4757,7 +4758,11 @@ impl EngineClock for wz_capi_core::runtime::node_clock::NodeHlc {
     }
 }
 
-#[cfg(all(feature = "internal", wz_engine_coop))]
+#[cfg(all(
+    feature = "internal",
+    feature = "engine-coop",
+    not(feature = "engine-tokio")
+))]
 impl EngineClock for coop_engine::CoopClock {
     fn stamp_word(&self) -> u64 {
         // The lent clock is made only over a node that holds a clock (`NodeHlc::over_coop`); a
@@ -4775,7 +4780,7 @@ impl NodeHlc {
     /// The lent clock over the cooperative engine's, which the engine keeps in its own place and
     /// the lent clock reaches for each use (`coop_engine::CoopClock`), or `None` for a node
     /// whose role does not stamp, as upstream's runtime holds `None` for it.
-    #[cfg(wz_engine_coop)]
+    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
     fn over_coop(session: &coop_engine::CoopSession) -> Option<Self> {
         let (clock, id, delta) = session.lent_clock()?;
         Some(Self {
@@ -5084,7 +5089,7 @@ impl WeakSession {
 
     /// Declare the admin space the cooperative engine's open enabled, answering each query under
     /// what the session's configuration states at that query.
-    #[cfg(wz_engine_coop)]
+    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
     pub(crate) fn host_engine_admin_space(&self) {
         let config = self.config_notifier();
         #[cfg(feature = "plugins")]
@@ -6332,7 +6337,7 @@ pub(crate) fn start_scout(
 }
 
 /// Start a scout on the cooperative engine, as [`start_scout`] does on the tokio one.
-#[cfg(wz_engine_coop)]
+#[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
 pub(crate) fn start_scout(
     what: zenoh_protocol::core::WhatAmIMatcher,
     config: &crate::api::config::Config,
@@ -6412,7 +6417,10 @@ mod tests {
     /// build that runs the tokio engine is refused by name. CONTROL: the same document opens on
     /// this engine for the library. Turned red by an open on this engine that takes the
     /// statement and hands back a session its own tasks read.
-    #[cfg(all(feature = "program-driver", not(wz_engine_coop)))]
+    #[cfg(all(
+        feature = "program-driver",
+        not(all(feature = "engine-coop", not(feature = "engine-tokio")))
+    ))]
     #[test]
     fn a_session_for_a_driver_is_refused_by_name_on_the_tokio_engine() {
         let control = open(peer("d1"))
@@ -6893,7 +6901,7 @@ mod tests {
         #[cfg(feature = "engine-tokio")]
         every_key_has_a_state::<wz_capi_core::open_plan::TokioEngine>(tokio_engine::SESSION_REACH);
         // The coop session module exists only where coop is the build's one engine (build.rs).
-        #[cfg(wz_engine_coop)]
+        #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
         every_key_has_a_state::<wz_capi_coop::open_plan::CoopBuild>(coop_engine::SESSION_REACH);
     }
 

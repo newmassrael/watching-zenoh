@@ -10,7 +10,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
-use wz_capi_port::{LinkFacts, LinkRole, SessionApi};
+use wz_capi_port::{LinkFacts, LinkRole};
 use wz_session_core::WhatAmI;
 
 use super::sim::{each_seed, HandedSession, IpEngine, Sim, SESSION_HOST};

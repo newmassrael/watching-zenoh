@@ -98,12 +98,12 @@ fn a_unixsock_listener_s_read_waits_on_its_kept_set_between_puts() {
             KEY,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 }),
-            },
+            ),
         )
         .expect("the listener declares the subscriber");
     let client = Stepped::new(open_on(CoopConfig {

@@ -53,14 +53,15 @@
 //! R311y535 argument). A callback that tries to take `sink` for its OWN
 //! aggregate would wait on its own frame; [`GroupAggregate::delivering_here`]
 //! is how the callers that need `sink` recognise that case and refuse it
-//! rather than deadlock. The locks are `std`'s, not the host lock the rest of the crate takes:
-//! [`GroupAggregate::wait_for_view_size`] blocks the calling thread on a condition variable.
+//! rather than deadlock. The locks are the host's (`wz-host-sync`), as the rest of the crate's are,
+//! and [`GroupAggregate::wait_for_view_size`] blocks the calling thread on the host's condition
+//! variable.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Condvar, Mutex as StdMutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use wz_host_sync::{Condvar, Mutex, MutexGuard};
 use wz_session_core::group_membership::Member;
 use wz_session_core::group_view::GroupEvent;
 
@@ -109,10 +110,10 @@ struct Union {
 pub struct GroupAggregate {
     local_member: Member,
     gid: String,
-    members: StdMutex<Union>,
+    members: Mutex<Union>,
     /// Signalled on every change of `members`; paired with that mutex.
     changed: Condvar,
-    sink: StdMutex<Option<GroupEventSink>>,
+    sink: Mutex<Option<GroupEventSink>>,
 }
 
 thread_local! {
@@ -159,23 +160,19 @@ impl GroupAggregate {
         Self {
             local_member,
             gid,
-            members: StdMutex::new(Union::default()),
+            members: Mutex::new(Union::default()),
             changed: Condvar::new(),
-            sink: StdMutex::new(None),
+            sink: Mutex::new(None),
         }
     }
 
     fn members(&self) -> MutexGuard<'_, Union> {
         // Poison-tolerant: a map cannot be left torn by a panic, and refusing to serve is worse.
-        self.members
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.members.lock()
     }
 
     fn sink(&self) -> MutexGuard<'_, Option<GroupEventSink>> {
-        self.sink
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        self.sink.lock()
     }
 
     /// Whether this thread is inside THIS aggregate's C callback.
@@ -230,25 +227,14 @@ impl GroupAggregate {
     /// is delivered through the sink the calling frame holds, so waiting there
     /// would wait for a delivery that cannot start until it returns.
     pub fn wait_for_view_size(&self, size: usize, timeout: Duration) -> bool {
-        let mut members = self.members();
+        let members = self.members();
         if members.seen.len() + 1 >= size || self.delivering_here() {
             return members.seen.len() + 1 >= size;
         }
-        let deadline = Instant::now() + timeout;
-        loop {
-            let now = Instant::now();
-            if now >= deadline {
-                return false;
-            }
-            members = self
-                .changed
-                .wait_timeout(members, deadline - now)
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .0;
-            if members.seen.len() + 1 >= size {
-                return true;
-            }
-        }
+        let (members, _) = self
+            .changed
+            .wait_timeout_while(members, timeout, |members| members.seen.len() + 1 < size);
+        members.seen.len() + 1 >= size
     }
 
     /// Install (or replace) the C sink, returning the one it displaced so the
@@ -365,6 +351,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+    use std::time::Instant;
 
     // Fixed tokens: these tests never mint one, so they cannot collide.
     const FACE_A: Via = Via(1);

@@ -97,13 +97,10 @@ stderr and the exit code byte for byte, prints the first differing line of each 
 with its `check_args` (the scripts run side by side, the gates over one corpus). By hand:
 
 ```
-for g in policy_read_gate limit_read_gate; do
-  python3 scripts/lib/$g.py --check >py.out 2>py.err; echo $? >py.rc
-  tools/wz-verify/target/release/wz-verify $g --check >rs.out 2>rs.err; echo $? >rs.rc
-  cmp py.out rs.out && cmp py.err rs.err && cmp py.rc rs.rc
-done
-python3 scripts/lib/limit_read_gate.py --list >py.list
-tools/wz-verify/target/release/wz-verify limit_read_gate --list >rs.list; cmp py.list rs.list
+g=prose_feature_gate
+python3 scripts/lib/$g.py --check >py.out 2>py.err; echo $? >py.rc
+tools/wz-verify/target/release/wz-verify $g --check >rs.out 2>rs.err; echo $? >rs.rc
+cmp py.out rs.out && cmp py.err rs.err && cmp py.rc rs.rc
 ```
 
 `--selftest` prints the same line when it passes. Each selftest fixture case is also a cargo
@@ -177,8 +174,8 @@ list: every gate script `scripts/run-ci.sh` and `.githooks/pre-push` run, with w
    attributes each difference to one of the cases listed.
 3. A later, separate change wires the port by the procedure of PORTING.md ("Wiring a ported
    gate"): every call goes through `scripts/wz-verify.sh`, and the script keeps only what its
-   importers use, or is deleted. `upstream_citation_anchor_gate` and `store_reason_citation_gate`
-   are wired; `policy_read_gate` and `limit_read_gate` are not yet.
+   importers use, or is deleted. `upstream_citation_anchor_gate`, `store_reason_citation_gate`,
+   `policy_read_gate` and `limit_read_gate` are wired.
 4. Each further gate moves the same way, one module and one parity diff at a time, onto the same
    corpus.
 

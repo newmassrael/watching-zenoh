@@ -25,12 +25,13 @@
 # decision 2026-12-05). That is the intended coupling: a host that does not run
 # wz is a red, not a note.
 #
-# Triggers. A nightly schedule over the whole tree, and a manual dispatch for a
-# narrowed or repeated run (see `on:` below). Until 2026-12-07 a push to main that
-# touched what the leg builds started it, under a path list
-# `scripts/lib/platform_trigger_paths_gate.py` derived from the leg's dependency
-# closure; a scheduled run builds the whole tree, so that gate now holds only that
-# the workflow keeps its schedule.
+# Triggers. A dispatch alone: its night, over the whole tree, is dispatched by
+# night-dispatch.yml once main has moved and the last night is a day old, and a
+# manual dispatch makes a narrowed or repeated run (see `on:` below). Until
+# 2026-12-07 a push to main that touched what the leg builds started it, under a
+# path list derived from the leg's dependency closure; a night builds the whole
+# tree, so the trigger-paths gate (platform_trigger_paths_gate) now holds that this
+# workflow is a whole night of scripts/lib/nights.json instead.
 
 name: Platform
 
@@ -38,11 +39,15 @@ on:
   # Once a night over the whole tree, and a manual dispatch for a narrowed or repeated run.
   # A push to main may hold about six of the account's twenty concurrent jobs
   # (docs/verdicts-in-the-fleet.md, "One push in six slots") and a run of this workflow is
-  # 23 jobs, so the hosts this tree's machines cannot run are judged once a day, at 02:43 UTC,
-  # off the hour every schedule asks for. A red is printed
-  # on the push runs that follow it by ci.yml's `nightly-verdict` job.
-  schedule:
-    - cron: "43 2 * * *"
+  # 23 jobs, so the hosts this tree's machines cannot run are judged once a day. The night is
+  # night-dispatch.yml's (one night of any workflow at a time), not a schedule's: the schedule
+  # it had was given 1 run of 4 asked from 2026-12-04 to 2026-12-08
+  # (docs/design/hosted-verdict-flow.md, 2.4). A red is printed on the push runs that follow it
+  # by ci.yml's `nightly-verdict` job.
+  # A dispatch with `sha` judges that commit: every job checks it out (each checkout's `ref`), under
+  # this file as the dispatched branch holds it, and the run is named `<title> @ <sha>` so that
+  # scripts/lib/night_dispatch.py --verdict finds a candidate's runs by the commit and no reader of
+  # the branch's own runs takes it for one of them (docs/design/hosted-verdict-flow.md, 2.5).
   workflow_dispatch:
     inputs:
       host:
@@ -54,20 +59,31 @@ on:
         description: "Comma-separated test targets of the leg (a diagnosis; reported PARTIAL). Empty runs the whole leg."
         type: string
         default: ""
+      sha:
+        description: "A commit to judge instead of the branch's head (a release candidate); empty judges the head"
+        type: string
+        default: ""
+
+# A run over both hosts and every target of their legs is a night, and says so in its name, which
+# night-dispatch.yml and ci.yml's `nightly-verdict` job read to tell it from a narrowed run; a
+# narrowed run keeps GitHub's own name, which a name of whitespace alone leaves it. A run of a
+# commit given by `sha` names the commit after it.
+run-name: ${{ inputs.sha && format('{0} @ {1}', inputs.host == 'both' && inputs.only == '' && 'Platform night' || 'Platform', inputs.sha) || (inputs.host == 'both' && inputs.only == '' && 'Platform night' || ' ') }}
 
 # Latest-only and never cancelling a run in flight, the policy `ci.yml` records
 # (owner decision, 2026-10-01): a waiting run is replaced by the newest, a
-# running one is left to finish and be read. The group is one per event, as
-# ci.yml's is: a waiting run is replaced only by a newer run of its own kind, so
-# a manual dispatch never takes the place of the night's run, nor the night's of
-# a dispatch. On 2026-12-06, when a push still started this workflow, 82 of its
+# running one is left to finish and be read. The group is one per event and per
+# whole run, as ci.yml's is per event and night: a waiting run is replaced only by
+# a newer run of its own kind, so a narrowed dispatch never takes the place of a
+# night, nor a night of a narrowed dispatch; and per commit given by `sha`, so a candidate's run
+# and the branch's night never replace each other. On 2026-12-06, when a push still started this workflow, 82 of its
 # 88 runs ended `cancelled` and every one of them had run no job: a waiting run
 # replaced by a newer push. The six that started all finished; a run in flight
 # was never cancelled, but a push lands more often than this workflow ends. A push
 # starts no run of it now; the one Windows question a push asks, whether the
 # pico DLL builds and passes its test, is ci.yml's `pico-dll-windows`.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.host == 'both' && inputs.only == '' }}-${{ inputs.sha }}
   cancel-in-progress: false
 
 permissions:
@@ -116,6 +132,7 @@ jobs:
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -133,7 +150,7 @@ jobs:
           # copies of it.
           shared-key: host-workspace
           add-job-id-key: "false"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.sha }}
           # This lane is read while it is red; a cache saved only on success
           # would make every diagnostic run pay the cold build again.
           cache-on-failure: true
@@ -325,6 +342,7 @@ jobs:
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -379,7 +397,7 @@ jobs:
           # serve it.
           shared-key: platform-interop
           add-job-id-key: "false"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.sha }}
           cache-on-failure: true
           workspaces: |
             crates -> target
@@ -558,6 +576,7 @@ jobs:
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -906,6 +925,7 @@ jobs:
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -1230,6 +1250,7 @@ jobs:
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -1451,7 +1472,8 @@ jobs:
   # width of Windows and form of the library, a row of the matrix each. The widths: x64
   # (`x86_64-pc-windows-msvc`) and x86 (`i686-pc-windows-msvc`, a 32-bit program, which the 64-bit
   # runner runs as Windows runs any).
-  # Each is the DLL in a debug and a release build with its import library and symbols, zenoh-pico's
+  # Each is the DLL of the release build with its import library (no debug build ships, owner
+  # 2026-12-08; the symbols are kept apart), zenoh-pico's
   # headers with the config.h of the DLL's build and zext.h, the examples, a configuration sample,
   # the usage and release notes, the licence and the notices derived from the dependency graph, and
   # a manifest of every file's SHA-256, as one deterministic zip. The feature set is the registered
@@ -1463,9 +1485,9 @@ jobs:
   # (crates/wz-capi-pico/csrc/pico_layout_pins.c) are compiled against its headers, and every
   # example and a check program are compiled against the package's own headers and import library
   # with MSVC's cl of the package's width (`vcvarsall.bat x64` or `x86`, chosen by the manifest's
-  # target) and run, for both builds. The upload follows only a passing test, so a package this
+  # target) and run, in Visual Studio's Release and Debug configurations alike. The upload follows only a passing test, so a package this
   # job publishes is one that passed it, and precedes the size readings of the rows `nostd`, so the
-  # package a release ships is uploaded with the symbols of both builds (the PDB beside each DLL)
+  # package a release ships is uploaded with its symbols (the PDB of each DLL)
   # whatever those readings say, and a size red can be read function by function from the same run.
   #
   # Every DLL is the C library without `std` (docs/win-budget/std-heap.md, S1: `os-host` over the
@@ -1490,7 +1512,7 @@ jobs:
   # verdict rather than observing a form the release already judges. The one step that is not a gate
   # is the programs under AddressSanitizer, observed until its first runs are read.
   #
-  # No Rust cache: the package is built with full debug information in both profiles, which no
+  # No Rust cache: the package is built with full debug information in its profile, which no
   # entry of the cached workspace was built with.
   package-windows:
     name: pico library package ${{ matrix.arch }} ${{ matrix.form }} (windows-latest)
@@ -1514,6 +1536,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       # The toolchain, the build and the package's test are the composite action the release
@@ -1525,26 +1548,30 @@ jobs:
           arch: ${{ matrix.arch }}
           form: ${{ matrix.form }}
 
+      # Uploaded whether or not the package passed its test, as ci.yml's push lane uploads its own:
+      # a package whose test failed is the one whose DLL and symbols are read to find why.
       - name: Upload the package
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-package-${{ matrix.arch }}-${{ matrix.form }}
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
       # The symbols of the package's DLLs, kept apart from the package (owner, 2026-12-01): a crash
       # dump of this build is read against them.
       - name: Upload the symbols kept apart
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-symbols-${{ matrix.arch }}-${{ matrix.form }}
           path: |
             ${{ steps.package.outputs.symbols }}/*.zip
             ${{ steps.package.outputs.symbols }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
       # The package's examples and check program compiled with MSVC's AddressSanitizer
@@ -1628,7 +1655,7 @@ jobs:
   # zip extracted and held to its manifest and to its one threading arm (its build statement, its
   # config.h and the door of that arm its library exports), the layout pins compiled against its
   # headers, and its example, a program of one session per process, run as two processes, and the
-  # check program, for both builds. A gate, as `package-windows` is: a red row fails the run. It was
+  # check program, each in Visual Studio's Release and Debug configurations. A gate, as `package-windows` is: a red row fails the run. It was
   # observed while new, and read green on both rows on the three Platform runs on main after the link
   # of the library without the C runtime resolved a float's remainder again (47725216179,
   # 47735287512 and 47740171324, 2026-12-07), each row in 8 to 10 minutes. It reads no size: the
@@ -1656,6 +1683,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: build the package and run its regression test
@@ -1712,6 +1740,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: build the package and run its regression test
@@ -1752,6 +1781,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: build the package and run its regression test
@@ -1800,6 +1830,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: build the package and run its regression test
@@ -1874,6 +1905,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Download the release package of this width
@@ -1923,6 +1955,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Download the single-threaded release package of this width

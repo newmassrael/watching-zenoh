@@ -71,7 +71,8 @@ tracing = { version = "0.1.41", optional = true }
 # The stream and the sink of `SubscriberForward`, whose `Output` names futures' types as upstream's.
 futures = { version = "0.3.31", optional = true }
 # The publication cache's task waits on its two channels and its cancellation at once, as
-# upstream's (`zenoh-ext/src/publication_cache.rs:289`); the task itself is `zenoh-task`'s.
+# upstream's (`zenoh-ext/src/publication_cache.rs` @
+# `tokio::select! {`); the task itself is `zenoh-task`'s.
 tokio = { version = "1.47.1", default-features = false, features = ["macros"], optional = true }
 # The group's items are upstream's, serialisable as upstream's are, and its events come on
 # upstream's channel.

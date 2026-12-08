@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use wz_capi_port::column::{Column, Entry, Side};
-use wz_capi_port::{EntityRow, SessionApi, SubscriberSink, WireKey};
+use wz_capi_port::{EntityRow, SubscriberSink, WireKey};
 use wz_session_core::locality::Locality;
 use wz_session_core::sink::SampleRef;
 
@@ -79,10 +79,10 @@ fn declared(engine: &Engine, keyexpr: &str) -> EntityRow {
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
         .expect("the session declares the subscriber")
         .id
@@ -124,10 +124,7 @@ fn side_row(
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::column(row, side),
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, SubscriberSink::column(row, side)),
         )
         .map(|declared| declared.id)
 }
@@ -448,7 +445,7 @@ fn a_column_is_held_by_a_standing_subscribers_row_alone() {
             "demo/c/token",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Token,
+            wz_capi_port::EntityOrder::token(),
         )
         .expect("the session declares the token")
         .id;
@@ -560,10 +557,10 @@ fn a_side_liveliness_rows_changes_are_walked_through_its_subscribers_column() {
             "demo/l/pub/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::LivelinessSubscriber {
-                history: false,
-                sink: wz_capi_port::LivelinessSink::column(row),
-            },
+            wz_capi_port::EntityOrder::liveliness_subscriber(
+                false,
+                wz_capi_port::LivelinessSink::column(row),
+            ),
         )
         .expect("a side liveliness row of a column");
     sim.steps_until(&engine, 0, "the router to see the Interest", || {

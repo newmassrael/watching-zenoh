@@ -15,11 +15,11 @@
 use crate::drive::LentDatagram;
 use crate::driver_loop::EventSink;
 
-/// What a walk of a face's read is handed.
+/// What a walk of what a face's link holds is handed. A datagram its owner read and hands the
+/// walk is walked apart ([`FaceRead::walk_handed`]), by a receive that can walk one
+/// ([`HandedRx`]).
 #[derive(Clone, Copy)]
-pub enum ReadInput<'b> {
-    /// A datagram the face's link lent, walked by the face's receive where it lies.
-    Batch(LentDatagram<'b>),
+pub enum ReadInput {
     /// Go on in what the face's link holds: each unit the link already took from its stack.
     Resume,
     /// The face's own time came (its lease, its keep-alive, what was asked of its session from
@@ -33,9 +33,9 @@ pub enum ReadInput<'b> {
 /// the face's, or, for a face whose input is held back (a router that does not read the face until
 /// what it fed is sent), its own time served alone, no unit of what the link holds taken.
 #[derive(Clone, Copy)]
-pub enum ThroughInput<'b> {
+pub enum ThroughInput {
     /// `ReadInput` walked as [`FaceRead::walk`] walks it.
-    Walk(ReadInput<'b>),
+    Walk(ReadInput),
     /// The session's bookkeeping alone, the face's time having come.
     Serve,
 }
@@ -52,14 +52,6 @@ pub enum Walked {
 /// The receive of one face as its walk drives it: the face's link, its link session and the
 /// Router its fragments are staged in, each step handed the sink the walk reads into.
 pub trait FaceRx {
-    /// `datagram`, a unit of the link's input its owner read, walked at `now_ms`.
-    fn walk_datagram<F: EventSink>(
-        &mut self,
-        datagram: LentDatagram<'_>,
-        now_ms: u64,
-        sink: &mut F,
-    );
-
     /// One unit of what the link holds walked at `now_ms`: whether one was taken.
     fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool;
 
@@ -85,6 +77,23 @@ pub trait FaceRx {
     /// Whether the link's handshake completed: a unit of a link in its handshake is the last of
     /// its walk, the face's life bringing the link up at its next look.
     fn established(&self) -> bool;
+}
+
+/// The receive of a face whose link's input its owner reads and hands the walk a datagram at a
+/// time ([`FaceRead::walk_handed`]), rather than the link holding it for a take. The owner keeps
+/// no datagram for a later walk, so each is read to its end whatever the session's sink answers
+/// between two records: only a host whose read never stops part-way, its sends waiting for room
+/// where they are made, reads a face so. A receive whose read stops where its link has no room
+/// for what the session owes reads only what its link holds ([`FaceRx::take_held`]), which the
+/// link keeps where a read stopped.
+pub trait HandedRx: FaceRx {
+    /// `datagram`, a unit of the link's input its owner read, walked at `now_ms` to its end.
+    fn walk_datagram<F: EventSink>(
+        &mut self,
+        datagram: LentDatagram<'_>,
+        now_ms: u64,
+        sink: &mut F,
+    );
 }
 
 /// The read half's walk of one face: the face's receive `R`, which the read owns where the face's
@@ -159,12 +168,7 @@ impl<R: FaceRx, B> FaceRead<R, B> {
     /// of each peer in turn: a peer that keeps its stream full would otherwise hold the run, and
     /// the read of every other face of the session, for as long as it sends. A run that took
     /// nothing serves the session, which tells it of a link that is gone.
-    pub fn walk<H: EventSink>(
-        &mut self,
-        input: ReadInput<'_>,
-        now_ms: u64,
-        hand: &mut H,
-    ) -> Walked {
+    pub fn walk<H: EventSink>(&mut self, input: ReadInput, now_ms: u64, hand: &mut H) -> Walked {
         walk_rx(&mut self.rx, &mut self.taken, input, now_ms, hand)
     }
 
@@ -188,7 +192,7 @@ impl<R: FaceRx, B> FaceRead<R, B> {
     /// with nothing walked, where it makes none.
     pub fn walk_beside<'s, H: EventSink>(
         &'s mut self,
-        input: ReadInput<'_>,
+        input: ReadInput,
         now_ms: u64,
         hand: impl FnOnce(&'s mut B) -> Option<H>,
     ) -> Option<Walked> {
@@ -204,7 +208,7 @@ impl<R: FaceRx, B> FaceRead<R, B> {
     /// runs no walk; where it runs several, what the last came to.
     pub fn walk_beside_through<'s, H: EventSink>(
         &'s mut self,
-        input: ThroughInput<'_>,
+        input: ThroughInput,
         now_ms: u64,
         hand: impl FnOnce(&'s mut B) -> Option<H>,
         through: impl FnOnce(&mut H, &mut dyn FnMut(&mut dyn EventSink)),
@@ -220,6 +224,22 @@ impl<R: FaceRx, B> FaceRead<R, B> {
             });
         });
         walked
+    }
+}
+
+impl<R: HandedRx, B> FaceRead<R, B> {
+    /// Walk `datagram`, which the face's owner read and hands the walk, at `now_ms`, each record
+    /// handed to `hand` before the next is read, to the datagram's end: one unit taken, nothing
+    /// served, the owner's loop serving the session at its own deadlines.
+    pub fn walk_handed<H: EventSink>(
+        &mut self,
+        datagram: LentDatagram<'_>,
+        now_ms: u64,
+        hand: &mut H,
+    ) -> Walked {
+        self.rx.walk_datagram(datagram, now_ms, hand);
+        self.taken = self.taken.wrapping_add(1);
+        Walked::Done
     }
 }
 
@@ -315,22 +335,14 @@ fn serve_rx<R: FaceRx, H: EventSink>(rx: &mut R, now_ms: u64, hand: &mut H) -> W
 fn walk_rx<R: FaceRx, H: EventSink>(
     rx: &mut R,
     taken: &mut usize,
-    input: ReadInput<'_>,
+    input: ReadInput,
     now_ms: u64,
     hand: &mut H,
 ) -> Walked {
     // Read before the walk: a link the walk establishes is brought up by the next look at its
     // life, before which nothing behind its handshake is read.
     let settled = rx.established();
-    let due = match input {
-        ReadInput::Batch(datagram) => {
-            rx.walk_datagram(datagram, now_ms, hand);
-            *taken = taken.wrapping_add(1);
-            return Walked::Done;
-        }
-        ReadInput::Due => true,
-        ReadInput::Resume => false,
-    };
+    let due = matches!(input, ReadInput::Due);
     // Where the face's time came, its bookkeeping is served after the first unit of what the
     // link holds and before the rest, as a turn of the transport serves it
     // (`UnicastTransport::begin_input`, `InputTurn::end`): the lease is judged after what the
@@ -372,15 +384,6 @@ fn walk_rx<R: FaceRx, H: EventSink>(
 /// A receive the read borrows is walked as the receive itself: a walk over a receive owned
 /// elsewhere.
 impl<R: FaceRx + ?Sized> FaceRx for &mut R {
-    fn walk_datagram<F: EventSink>(
-        &mut self,
-        datagram: LentDatagram<'_>,
-        now_ms: u64,
-        sink: &mut F,
-    ) {
-        (**self).walk_datagram(datagram, now_ms, sink);
-    }
-
     fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
         (**self).take_held(now_ms, sink)
     }
@@ -403,6 +406,18 @@ impl<R: FaceRx + ?Sized> FaceRx for &mut R {
 
     fn established(&self) -> bool {
         (**self).established()
+    }
+}
+
+/// A receive the read borrows walks a datagram it is handed as the receive itself.
+impl<R: HandedRx + ?Sized> HandedRx for &mut R {
+    fn walk_datagram<F: EventSink>(
+        &mut self,
+        datagram: LentDatagram<'_>,
+        now_ms: u64,
+        sink: &mut F,
+    ) {
+        (**self).walk_datagram(datagram, now_ms, sink);
     }
 }
 
@@ -434,16 +449,6 @@ mod tests {
     }
 
     impl FaceRx for Rx {
-        fn walk_datagram<F: EventSink>(
-            &mut self,
-            _datagram: LentDatagram<'_>,
-            _now_ms: u64,
-            sink: &mut F,
-        ) {
-            self.batches += 1;
-            sink.event(IterationEvent::AppWake);
-        }
-
         fn take_held<F: EventSink>(&mut self, _now_ms: u64, sink: &mut F) -> bool {
             if self.held == 0 {
                 return false;
@@ -468,6 +473,18 @@ mod tests {
 
         fn established(&self) -> bool {
             self.established
+        }
+    }
+
+    impl HandedRx for Rx {
+        fn walk_datagram<F: EventSink>(
+            &mut self,
+            _datagram: LentDatagram<'_>,
+            _now_ms: u64,
+            sink: &mut F,
+        ) {
+            self.batches += 1;
+            sink.event(IterationEvent::AppWake);
         }
     }
 
@@ -606,14 +623,6 @@ mod tests {
     }
 
     impl FaceRx for Scripted {
-        fn walk_datagram<F: EventSink>(
-            &mut self,
-            _datagram: LentDatagram<'_>,
-            _now_ms: u64,
-            _sink: &mut F,
-        ) {
-        }
-
         fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
             self.note(Asked::Take(now_ms));
             if self.held == 0 {
@@ -772,16 +781,6 @@ mod tests {
     }
 
     impl FaceRx for Leased {
-        fn walk_datagram<F: EventSink>(
-            &mut self,
-            _datagram: LentDatagram<'_>,
-            _now_ms: u64,
-            sink: &mut F,
-        ) {
-            self.heard = true;
-            sink.event(IterationEvent::AppWake);
-        }
-
         fn take_held<F: EventSink>(&mut self, _now_ms: u64, sink: &mut F) -> bool {
             if self.held == 0 {
                 return false;
@@ -850,14 +849,6 @@ mod tests {
     }
 
     impl FaceRx for Flooded {
-        fn walk_datagram<F: EventSink>(
-            &mut self,
-            _datagram: LentDatagram<'_>,
-            _now_ms: u64,
-            _sink: &mut F,
-        ) {
-        }
-
         fn take_held<F: EventSink>(&mut self, now_ms: u64, sink: &mut F) -> bool {
             if self.held == 0 {
                 return false;
@@ -945,14 +936,6 @@ mod tests {
     }
 
     impl FaceRx for Streamed {
-        fn walk_datagram<F: EventSink>(
-            &mut self,
-            _datagram: LentDatagram<'_>,
-            _now_ms: u64,
-            _sink: &mut F,
-        ) {
-        }
-
         fn take_held<F: EventSink>(&mut self, _now_ms: u64, sink: &mut F) -> bool {
             if self.whole == 0 {
                 if self.left == 0 {
@@ -1076,7 +1059,7 @@ mod tests {
         let mut rx = Rx::holding(2, true);
         let mut hand = Hand::default();
         let mut read = FaceRead::over(&mut rx);
-        let walked = read.walk(ReadInput::Batch(LentDatagram::bytes(&[0, 1])), 0, &mut hand);
+        let walked = read.walk_handed(LentDatagram::bytes(&[0, 1]), 0, &mut hand);
         assert_eq!(walked, Walked::Done);
         assert_eq!(read.taken(), 1);
         assert_eq!((rx.batches, rx.held, rx.served), (1, 2, 0));
@@ -1194,6 +1177,34 @@ mod tests {
         feature = "rx-control"
     ))]
     impl FaceRx for Declares {
+        fn take_held<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
+            false
+        }
+
+        fn serve<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
+            false
+        }
+
+        fn time_now(&mut self) -> (u64, bool) {
+            (0, false)
+        }
+
+        fn holds_input(&self) -> bool {
+            false
+        }
+
+        fn established(&self) -> bool {
+            true
+        }
+    }
+
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-frame",
+        feature = "codec-declare",
+        feature = "rx-control"
+    ))]
+    impl HandedRx for Declares {
         fn walk_datagram<F: EventSink>(
             &mut self,
             _datagram: LentDatagram<'_>,
@@ -1220,26 +1231,6 @@ mod tests {
                 crate::driver_loop::RecordPlace::of_frame(true, 0, crate::qos::Priority::DEFAULT),
                 sink,
             );
-        }
-
-        fn take_held<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
-            false
-        }
-
-        fn serve<F: EventSink>(&mut self, _now_ms: u64, _sink: &mut F) -> bool {
-            false
-        }
-
-        fn time_now(&mut self) -> (u64, bool) {
-            (0, false)
-        }
-
-        fn holds_input(&self) -> bool {
-            false
-        }
-
-        fn established(&self) -> bool {
-            true
         }
     }
 
@@ -1314,7 +1305,7 @@ mod tests {
             };
             let mut rx = Declares;
             let mut read = FaceRead::over(&mut rx);
-            let walked = read.walk(ReadInput::Batch(LentDatagram::bytes(&[0])), 0, &mut hand);
+            let walked = read.walk_handed(LentDatagram::bytes(&[0]), 0, &mut hand);
             assert_eq!(walked, Walked::Done);
             assert_eq!(
                 (hand.asked, hand.handed),

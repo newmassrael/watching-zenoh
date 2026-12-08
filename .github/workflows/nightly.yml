@@ -79,16 +79,29 @@ name: Nightly
 on:
   # No schedule: GitHub gave this workflow's daily schedule one run of five in 4.4 days
   # (2026-12-04 to 2026-12-08), so nightly reds went unjudged for days. night-dispatch.yml starts
-  # the night when main has moved (docs/design/hosted-verdict-flow.md, 2.4). The dispatch takes
-  # no input: every run is a whole night, which ci.yml's `nightly-verdict` job and
+  # the night when main has moved (docs/design/hosted-verdict-flow.md, 2.4). Every run is a whole
+  # night; one named "Nightly" is the branch's, which ci.yml's `nightly-verdict` job and
   # soft_job_gate.py read as such.
+  # A dispatch with `sha` judges that commit: every job checks it out (each checkout's `ref`), under
+  # this file as the dispatched branch holds it, and the run is named `<title> @ <sha>` so that
+  # scripts/lib/night_dispatch.py --verdict finds a candidate's runs by the commit and no reader of
+  # the branch's own runs takes it for one of them (docs/design/hosted-verdict-flow.md, 2.5).
   workflow_dispatch:
+    inputs:
+      sha:
+        description: "A commit to judge instead of the branch's head (a release candidate); empty judges the head"
+        type: string
+        default: ""
+
+run-name: ${{ inputs.sha && format('Nightly @ {0}', inputs.sha) || 'Nightly' }}
 
 # Latest-only and never cancelling a run in flight, the policy ci.yml records (owner decision,
 # 2026-10-01): a waiting run is replaced by the newest, a running one is left to finish and be
 # read. Another workflow than ci.yml, so another group: no push replaces a night while it waits.
+# And one per commit given by `sha`, so a candidate's run and the branch's night never replace
+# each other.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.sha }}
   cancel-in-progress: false
 
 env:
@@ -198,6 +211,7 @@ jobs:
         # this lane reads no history.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -251,7 +265,7 @@ jobs:
 
       - name: Save apt archives
         # See the `feature-gates` copy for why `always()` and why the dirty gate.
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -271,7 +285,7 @@ jobs:
         with:
           workspaces: crates -> target
           key: verdict-legs
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.sha }}
           # Saved on failure, as every saver here is (see the `ci` job's).
           cache-on-failure: true
 
@@ -410,6 +424,7 @@ jobs:
         # compiles resolve through vendor/sce path deps.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -429,7 +444,7 @@ jobs:
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/nightly/${GITHUB_JOB}.list"
 
       - name: Save apt archives
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -514,6 +529,8 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
 
       - name: Gather every census shard's units
         # A shard that handed on nothing leaves no artifact; the join then names
@@ -580,6 +597,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -596,7 +614,7 @@ jobs:
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/nightly/${GITHUB_JOB}.list"
 
       - name: Save apt archives
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -653,6 +671,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -695,6 +714,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -752,6 +772,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -869,6 +890,7 @@ jobs:
         # through wz-session-core, and does not build without it.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -925,7 +947,7 @@ jobs:
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/nightly/${GITHUB_JOB}.list"
 
       - name: Save apt archives
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -986,6 +1008,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -1013,6 +1036,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -1040,6 +1064,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -1056,6 +1081,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -1084,6 +1110,7 @@ jobs:
         # wz-session-core's path dependencies; the lane stages it from here.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -1110,7 +1137,7 @@ jobs:
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/nightly/${GITHUB_JOB}.list"
 
       - name: Save apt archives
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -1248,6 +1275,7 @@ jobs:
         # compile resolve through vendor/sce path deps.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -1267,7 +1295,7 @@ jobs:
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/nightly/${GITHUB_JOB}.list"
 
       - name: Save apt archives
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -1394,6 +1422,7 @@ jobs:
         # documented crates, and those resolve vendor/sce and cc-build vendor/lwip.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Restore apt archives (R311y882 — keep the mirror off the path)
@@ -1415,7 +1444,7 @@ jobs:
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/nightly/${GITHUB_JOB}.list"
 
       - name: Save apt archives
-        if: always() && github.ref == 'refs/heads/main' && env.WZ_APT_CACHE_DIRTY == 'true'
+        if: always() && github.ref == 'refs/heads/main' && !inputs.sha && env.WZ_APT_CACHE_DIRTY == 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wz-apt
@@ -1472,6 +1501,8 @@ jobs:
     steps:
       - name: Checkout (the gate and its ledger)
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
 
       - name: Collect every shard's findings
         uses: actions/download-artifact@v4
@@ -1502,6 +1533,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
           fetch-depth: 0
 
@@ -1644,6 +1676,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
           fetch-depth: 0
 
@@ -1699,11 +1732,13 @@ jobs:
         # vendor/sce is the judge's source and holds the toolchain its tools are pinned by.
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install system dependencies
-        # What the sce-codegen build needs, as codegen-verify's list records it, without what only
-        # the xtask of Layers B and B2 needs (libxml2-dev, perl).
+        # What the sce-codegen build needs: bindgen's libclang-dev and clang, and pkg-config for the
+        # probe of the `libxml` crate sce-build's default `xsd` feature takes (each row of
+        # scripts/lib/apt_package_census.py says so). Nothing it builds or runs reaches cmake.
         run: |
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/nightly/${GITHUB_JOB}.list"
 

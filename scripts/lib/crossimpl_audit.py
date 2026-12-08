@@ -1199,7 +1199,11 @@ HOST_GATED_CI_TARGETS: dict[str, str] = {
 # zenoh-c->wz partial`; `wz_storage_host_plugins_loading_matches_zenohd.rs` (two: by-name loading
 # and the search dirs), `plugin-dynamic-loading zenohd->wz partial`. Measured by
 # `audit-crossimpl-proof.sh` (`measured 1106, declared 1101`).
-FOREIGN_ADJUDICATOR_LINKS = 1106
+# The tokio engine's exit -- 1106 -> 1105, FALLING by one: the abandon leg of
+# `wz_fragment_tx_zenohd_interop.rs` (`transport-fragmentation wz->zenohd`) set a fragment budget
+# only the tokio engine's host had, and retired with it (`docs/design/tokio-engine-exit.md` 1.4).
+# Counted from the diff, not yet measured.
+FOREIGN_ADJUDICATOR_LINKS = 1105
 
 # ── Execution disclosure ────────────────────────────────────────────────────────
 #

@@ -4,7 +4,8 @@
 //! A session's routing namespace (`CoopConfig::namespace`): what the session originates on its
 //! links goes out under the namespace, what a peer sends outside it is dropped, and the keys the
 //! program names and reads stay bare, as upstream's `Namespace` and `ENamespace` decorate a
-//! session's face (`zenoh/src/net/routing/namespace.rs`). The world's stand-in holds no namespace,
+//! session's face (`zenoh/src/net/routing/namespace.rs` @
+//! `pub(crate) struct ENamespace {`). The world's stand-in holds no namespace,
 //! so what it records is the wire.
 //!
 //! Each test runs in the simulated world (`tests::sim`) under each seed of its list, and what a
@@ -39,12 +40,12 @@ fn subscribe(engine: &EngineHold<SimEngine>, keyexpr: &str) -> Arc<Mutex<Vec<Str
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.keyexpr.to_owned());
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     heard
@@ -183,11 +184,11 @@ fn a_namespaced_queryable_reads_its_query_bare_and_replies_under_its_namespace()
                 "demo/q/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Remote,
-                    sink: QueryableSink::shared(move |query, row, _queryable| {
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    QueryableSink::shared(move |query, row, _queryable| {
                         let key = query.keyexpr;
                         into.lock().unwrap().push(key.to_owned());
                         let engine = session.upgrade().expect("the session answering its query");
@@ -195,7 +196,7 @@ fn a_namespaced_queryable_reads_its_query_bare_and_replies_under_its_namespace()
                             .reply_query(row, key, &AnswerParts::keyed(key, b"one").into())
                             .expect("a reply on the query's own key");
                     }),
-                },
+                ),
             )
             .expect("the engine has queryables in this build");
         sim.rest(&engine);
@@ -226,7 +227,7 @@ fn a_namespaced_token_is_announced_under_its_namespace() {
                 "demo/alive/a",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Token,
+                wz_capi_port::EntityOrder::token(),
             )
             .expect("the engine has liveliness");
         sim.rest(&engine);

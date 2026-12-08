@@ -92,8 +92,8 @@
 # `build`: still from the build's value, so a statement would be taken and never read, and a reader
 # of a document refuses it by name. Every limit a stage after the build may decide states it; a
 # capacity alone states none. A limit of a runtime is read from the snapshot only where the node
-# hands its machines the runtime's snapshot it resolved. `scripts/lib/limit_read_gate.py` holds
-# this to the code both ways, so a limit moves to `snapshot` in the change that moves its readers.
+# hands its machines the runtime's snapshot it resolved. The gate `limit_read_gate` holds this to
+# the code both ways, so a limit moves to `snapshot` in the change that moves its readers.
 #
 # `read_by` names the capability whose machines alone read a limit read from the `snapshot`. A build
 # without that capability reads the limit nowhere, so a reader of a document refuses a statement of
@@ -1381,14 +1381,16 @@ help = "A session told of a node by one it holds a link to dials it."
 # build that opens a router as the registry of faces (which joins none of the faces it holds, so a
 # router opened there forwards nothing). A build that leaves it out (a client, a small peer) says
 # so, and then opens that registry for every role. It implies what the node and the doors of the
-# ABI read: the peer role, the multicast group the node joins, the query and liveliness planes.
+# ABI read: the peer role, the multicast group the node joins, the query and liveliness planes, and
+# the node clock a router stamps with by default, without which a router document that states
+# nothing of the clock is refused, as the role option `router` implies it.
 [[capability]]
 id = "router-node"
 kconfig = "WZ_CAP_ROUTER_NODE"
 os_needs = []
 upstream_on = ["zenoh", "zenoh-c"]
 abis = ["core", "c"]
-implies = ["peer", "multicast-transport", "query", "queryable", "liveliness", "liveliness-get"]
+implies = ["peer", "timestamping", "multicast-transport", "query", "queryable", "liveliness", "liveliness-get"]
 help = "A router that forwards between its clients, and the node a gateway/south partition needs."
 
 # pico's unstable API (`Z_FEATURE_UNSTABLE_API`, a bare `#define`): the entity ids, the sample's

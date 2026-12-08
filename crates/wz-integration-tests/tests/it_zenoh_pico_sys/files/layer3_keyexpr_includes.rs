@@ -195,7 +195,7 @@ fn keyexpr_includes_dollar_star() {
 // wz-proves: keyexpr-includes codec-parity partial
 #[test]
 fn keyexpr_includes_implies_intersects_in_both_impls() {
-    use wz_runtime_tokio::keyexpr_match::keyexpr_intersects;
+    use wz_session_core::keyexpr_match::keyexpr_intersects;
 
     for (a, b) in [
         ("**", "*"),

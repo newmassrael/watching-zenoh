@@ -50,8 +50,21 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::Outside;
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Origin, Report};
+#[cfg(test)]
+use crate::gate::{lane_file, LaneRun};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::{py_list, py_str, py_tuple};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["scripts/lib/reduced_docs_ledger.txt"],
+    env: &[],
+    outside: &[
+        "the location of the tree",
+        "the shard files the command line names",
+    ],
+};
 
 const PROG: &str = "reduced_docs_gate.py";
 
@@ -1165,6 +1178,10 @@ impl Gate for ReducedDocs {
         true
     }
 
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &["--selftest"]
     }
@@ -1191,6 +1208,22 @@ impl Gate for ReducedDocs {
             return self.selftest(cx);
         }
         run(cx, argv)
+    }
+
+    /// The settlement Layer C1bzr and the nightly run over the shard files the measurement wrote.
+    #[cfg(test)]
+    fn lane_runs(&self, scratch: &std::path::Path) -> Vec<LaneRun> {
+        let none = Measured::default().to_json();
+        let shards: Vec<String> = (0..2)
+            .map(|shard| {
+                lane_file(
+                    scratch,
+                    &format!("shard-{shard}.json"),
+                    &shard_text(shard, "d", &none),
+                )
+            })
+            .collect();
+        vec![LaneRun::of(&["settle", &shards[0], &shards[1]])]
     }
 }
 

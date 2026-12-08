@@ -203,7 +203,7 @@ fn wait_us_of(wait_ms: WaitMs) -> u64 {
 impl PaceRule {
     /// zenoh-pico's: [`RetryPace::FIRST_MS`] first, each next twice the last, up to
     /// [`RetryPace::MOST_MS`] (`vendor/zenoh-pico/include/zenoh-pico/utils/sleep.h` @
-    /// `*sleep_ms = (*sleep_ms * 2 <= _Z_SLEEP_BACKOFF_MAX_MS) ? (*sleep_ms * 2) : _Z_SLEEP_BACKOFF_MAX_MS;`).
+    /// `static inline void _z_backoff_advance(uint32_t *sleep_ms) {`).
     #[cfg(feature = "retry-schedule")]
     pub const PICO: Self = Self {
         first_ms: RetryPace::FIRST_MS as u64,
@@ -1582,7 +1582,7 @@ impl<P: FaceLives> SessionState<P> {
 #[cfg(test)]
 mod state_look_tests {
     use super::*;
-    use crate::bounded::Profile;
+    use crate::built_tables::Built;
     use crate::session_state::{LocalRequests, MatchingRead};
     use crate::session_tables::{Absent, RowCallbacks, SessionTables};
     use alloc::boxed::Box;
@@ -1614,7 +1614,7 @@ mod state_look_tests {
         type Published<Row> = crate::session_tables::Unpublished;
     }
 
-    type Tables = SessionTables<NoCallbacks, Profile>;
+    type Tables = SessionTables<NoCallbacks, Built>;
 
     /// The faces of a test's session: one dial role's life a place, each where the test leaks it,
     /// with what the life left of its link.
@@ -1638,7 +1638,7 @@ mod state_look_tests {
         type App = Tables;
         type Departed = ();
         type Callbacks = NoCallbacks;
-        type Storage = Profile;
+        type Storage = Built;
         type Keys = ();
         type Watchers = ();
         type DeclWatches = ();
@@ -1673,7 +1673,7 @@ mod state_look_tests {
             .collect();
         SessionState {
             faces: Lives(lives),
-            app: Tables::default(),
+            app: crate::built_tables::of_build::<NoCallbacks>(),
             departed: (),
             watchers: (),
             decl_watches: (),

@@ -60,10 +60,31 @@ fn looking_as(sim: &Sim, after_loss: bool, names_session: bool) -> CoopConfig {
             names_session,
             asks_again: false,
             after_loss,
+            dials: LookAsk::dials_under(&wz_session_core::limits::RuntimeLimits::BUILD),
         }),
         redial_ms: after_loss.then_some(0),
         ..sim.config()
     }
+}
+
+/// A session whose node is looked up holds a dial row for each endpoint its look asks for, not the
+/// build's count: the CONTROL is the look of the build's limits, and a look asking for one is held
+/// one row. Turned red by dial rows sized from the build whatever the look asks
+/// (`engine::dial_rows`).
+#[test]
+fn a_looked_up_sessions_dial_rows_are_those_its_look_asks_for() {
+    let sim = Sim::new(SEED);
+    let mut config = looking(&sim, false);
+    assert_eq!(
+        crate::engine::dial_rows(&config),
+        LookAsk::dials_under(&wz_session_core::limits::RuntimeLimits::BUILD),
+        "CONTROL: the build's limits"
+    );
+    let DialFrom::LookedUp(ask) = &mut config.dial_from else {
+        panic!("a session that states nothing to dial looks its node up");
+    };
+    ask.dials = 1;
+    assert_eq!(crate::engine::dial_rows(&config), 1);
 }
 
 /// The open of `config` on the world's links, its waits spending the world's clock.

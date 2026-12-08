@@ -975,9 +975,11 @@ def selftest() -> int:
                    refusal_lines(v))
             continue
         lines = refusal_lines(v)
+        # By its Change-Id: git abbreviates the hash to a length that grows with the clone's
+        # objects, so a prefix of it is named in one clone and not in another.
         expect(f"{rev[:10]} is refused for scripts/run-ci.sh, naming the dropped landed commit ({detail})",
                any(f.path == "scripts/run-ci.sh" for f in v.findings)
-               and any("5b0c7f4ed5" in ln for ln in lines), lines)
+               and any("I6c52b5c7d6d329be007b0bc3792c825554208517" in ln for ln in lines), lines)
 
     print(f"merge gate selftest: {'OK' if not failures else 'FAILED: ' + ', '.join(failures)}")
     return 1 if failures else 0
