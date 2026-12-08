@@ -135,6 +135,13 @@ impl<const N: usize> ResetGenerations<N, Linear> {
     }
 }
 
+/// The empty table in [`Linear`] storage ([`ResetGenerations::new`]).
+impl<const N: usize> Default for ResetGenerations<N, Linear> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// The key of `zid`: its sixteen little-endian bytes read as the 128-bit number, low half first.
 /// A zid's high zero bytes are part of no spelling of it (`credential_identity::canonical_zid`),
 /// so every spelling of one zid reads to the same number.
@@ -270,6 +277,9 @@ mod tests {
     fn a_linear_table_can_be_a_static_built_empty() {
         static TABLE: ResetGenerations<4, Linear> = ResetGenerations::new();
         assert!(TABLE.is_empty());
+        let mut table = ResetGenerations::<1, Linear>::default();
+        assert!(table.is_empty());
+        assert_eq!(table.take(&zid(1), 1), Generation::Taken);
     }
 
     /// The storage changes where the entries are kept, never what the table answers: a heap table
