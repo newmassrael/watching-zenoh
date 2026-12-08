@@ -2162,9 +2162,9 @@ mod bounded_space_tests {
         }
     }
 
-    /// A key longer than the buffer is refused, not cut, on every arm and whether the caller lends
-    /// the key or holds it: a peer's alias and our own space's, each with a suffix that does not
-    /// fit after it. Red on a resolver that drops a failed write of the suffix.
+    /// A key longer than a fixed buffer is refused, not cut, on every arm and whether the caller
+    /// lends the key or holds it: a peer's alias and our own space's, each with a suffix that does
+    /// not fit after it. Red on a resolver that drops a failed write of the suffix.
     #[test]
     fn a_key_past_the_buffer_is_refused_on_every_arm() {
         let (peer, ours) = (table_of("peers/space/temp"), table_of("ours/space/temp"));
@@ -2173,7 +2173,7 @@ mod bounded_space_tests {
         let long = [b'a'; caps::MAX_KEYEXPR_BYTES];
         let long = core::str::from_utf8(&long).expect("ascii");
         for sender_mapping in [true, false] {
-            let mut out = KeyexprBuf::new();
+            let mut out = BoundedString::<{ caps::MAX_KEYEXPR_BYTES }, Static>::new_static();
             assert_eq!(
                 resolve_plain_parts(sender_mapping, 7, Some(long), spaces, &mut out),
                 Err(KeyexprPastBound)
@@ -2194,7 +2194,7 @@ mod bounded_space_tests {
             feature = "codec-push"
         ))]
         {
-            let mut out = KeyexprBuf::new();
+            let mut out = BoundedString::<{ caps::MAX_KEYEXPR_BYTES }, Static>::new_static();
             let parts = ViewedParts {
                 id: 7,
                 suffix: Some(long),
