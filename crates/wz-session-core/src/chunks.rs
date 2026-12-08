@@ -380,6 +380,161 @@ impl<const N: usize> ChunkTable<N> {
     }
 }
 
+/// A share of a one-class table's chunks ([`ChunkTable::reserve`]): a free list of its own over
+/// chunks the table counts held, so the share's value is the one thing that hands them out, and
+/// its holder takes and gives among them with no lock of the table's. Its chains name their chunks
+/// by the indices the table gives them. Neither `Clone` nor `Copy`: one value holds the chunks,
+/// and only [`ChunkTable::release`] gives them back to the table.
+#[derive(Debug)]
+pub struct ChunkShare {
+    table: ChunkTable<1>,
+    /// How many chunks it holds, free or in a chain.
+    reserved: usize,
+}
+
+impl ChunkShare {
+    /// A share of no chunk.
+    pub const fn none() -> Self {
+        Self {
+            table: ChunkTable::none(),
+            reserved: 0,
+        }
+    }
+
+    /// Every chunk of `table`, held by the share alone: a table over memory lent to it alone, from
+    /// which no other value takes, as a span a host lent one holder is. Its chunks go back with the
+    /// share, to no table.
+    pub fn whole(table: ChunkTable<1>) -> Self {
+        Self {
+            reserved: table.capacity(0),
+            table,
+        }
+    }
+
+    /// The table its chunks are named and placed by, to read: a share hands its chunks out only
+    /// through its own value.
+    pub fn table(&self) -> &ChunkTable<1> {
+        &self.table
+    }
+
+    /// The bytes of each of its chunks.
+    pub fn size(&self) -> usize {
+        self.table.size(0)
+    }
+
+    /// How many of its chunks are free now.
+    pub fn free(&self) -> usize {
+        self.table.free_in(0)
+    }
+
+    /// How many chunks it holds, free or in a chain.
+    pub fn reserved(&self) -> usize {
+        self.reserved
+    }
+
+    /// [`ChunkTable::take_chain`] among its own chunks.
+    pub fn take_chain(&mut self, bytes: usize) -> Option<ChunkId> {
+        self.table.take_chain(0, bytes)
+    }
+
+    /// [`ChunkTable::give_chain`] back to the share.
+    ///
+    /// # Safety
+    /// `head` is a chain [`Self::take_chain`] handed out, which its holder gives up here whole.
+    pub unsafe fn give_chain(&mut self, head: ChunkId) -> usize {
+        // SAFETY: the caller's.
+        unsafe { self.table.give_chain(head) }
+    }
+
+    /// [`ChunkTable::next`].
+    ///
+    /// # Safety
+    /// `id` is a chunk of a chain this share handed out, which its holder holds.
+    pub unsafe fn next(&self, id: ChunkId) -> Option<ChunkId> {
+        // SAFETY: the caller's.
+        unsafe { self.table.next(id) }
+    }
+
+    /// [`ChunkTable::chained`].
+    pub fn chained(&self, id: ChunkId) -> Option<(NonNull<u8>, usize)> {
+        self.table.chained(id)
+    }
+
+    /// [`ChunkTable::place`].
+    pub fn place(&self, id: ChunkId) -> Option<NonNull<u8>> {
+        self.table.place(id)
+    }
+}
+
+impl ChunkTable<1> {
+    /// A share of `n` of the table's free chunks, taken whole or not at all ([`ChunkShare`]):
+    /// they leave the table's free list for the share's and stay counted held here until
+    /// [`Self::release`]. `None`, taking nothing, for no chunk or more than are free.
+    pub fn reserve(&mut self, n: usize) -> Option<ChunkShare> {
+        let [laid] = &mut self.classes;
+        let free = laid.count.wrapping_sub(laid.word.held) as usize;
+        if n == 0 || n > free {
+            return None;
+        }
+        let first = chunk_at(self.base, laid.word.start, laid, 0);
+        let mut share = Laid {
+            free: laid.count,
+            word: Lies {
+                held: laid.count,
+                ..laid.word
+            },
+            ..*laid
+        };
+        for _ in 0..n {
+            // SAFETY: the class's chunks lie from `first` (`ChunkPlan::of`), the table is reached
+            // through `&mut` alone, and each chunk taken goes on the share's list, which names the
+            // same chunks and holds none but those.
+            unsafe {
+                let (at, chunk) = pop(first, laid.size, laid.count, &mut laid.free)?;
+                push(chunk, at, &mut share.free);
+            }
+            laid.word.held = laid.word.held.wrapping_add(1);
+            share.word.held = share.word.held.wrapping_sub(1);
+        }
+        Some(ChunkShare {
+            table: Self {
+                base: self.base,
+                bytes: self.bytes,
+                classes: [share],
+            },
+            reserved: n,
+        })
+    }
+
+    /// Give back to this table every chunk `share` holds free, `share` being one
+    /// [`Self::reserve`] made of it; how many. A share of another table gives back nothing. A
+    /// chunk the share still holds in a chain stays held by this table: its holder gives its
+    /// chains back to the share first.
+    pub fn release(&mut self, share: ChunkShare) -> usize {
+        let mut share = share.table;
+        let ([laid], [shared]) = (&mut self.classes, &mut share.classes);
+        if share.base != self.base || shared.size != laid.size || shared.count != laid.count {
+            return 0;
+        }
+        let first = chunk_at(self.base, laid.word.start, laid, 0);
+        let mut given: usize = 0;
+        loop {
+            // SAFETY: both lists are over the class's chunks from `first`, reached through `&mut`
+            // alone, and a chunk popped from the share's goes on this table's once.
+            let Some((at, chunk)) =
+                (unsafe { pop(first, shared.size, shared.count, &mut shared.free) })
+            else {
+                break;
+            };
+            // SAFETY: as above.
+            unsafe { push(chunk, at, &mut laid.free) };
+            laid.word.held = laid.word.held.wrapping_sub(1);
+            given = given.wrapping_add(1);
+        }
+        given
+    }
+}
+
 /// A plan of a table of `N` classes, checked and laid once: the record of each class as a laid
 /// table holds it, and the bytes of the span. Made where the classes are known, which for a plan
 /// of constants is when the program is compiled, so laying a table ([`ChunkTable::lay`]) is a
@@ -664,6 +819,7 @@ unsafe fn give_chain(base: NonNull<u8>, classes: &mut [Laid], head: u32) -> usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
 
     /// Memory aligned to a link.
     struct Span([u32; 64]);
@@ -694,6 +850,102 @@ mod tests {
     /// The plan of `classes`, which the test lays.
     fn plan<const N: usize>(classes: [ChunkClass; N]) -> ChunkPlan<N> {
         ChunkPlan::of(&classes).expect("a plan of whole links")
+    }
+
+    /// A share takes its chunks from the table whole, and the table hands none of them out while
+    /// the share holds them; the share's chains take and give among its own chunks, by the
+    /// table's indices; a release gives back every chunk the share holds free, and the next share
+    /// takes the same chunks again. Turned red by a share that leaves a chunk on the table's free
+    /// list, a chain of the share that names another index than the table does, or a release that
+    /// loses or doubles a chunk.
+    #[test]
+    fn a_share_takes_its_chunks_whole_and_gives_them_back_on_release() {
+        let mut span = Span::zeroed();
+        // SAFETY: the span is zero and the test's alone.
+        let mut table =
+            unsafe { ChunkTable::<1>::over(span.base(), &plan([class(16, 8)])) }.expect("aligned");
+        assert!(table.reserve(0).is_none(), "a share of no chunk");
+        assert!(table.reserve(9).is_none(), "more than are free");
+        assert_eq!(table.free_in(0), 8, "a refused share takes nothing");
+        let mut share = table.reserve(5).expect("five free");
+        assert_eq!(
+            (table.free_in(0), share.free(), share.reserved()),
+            (3, 5, 5)
+        );
+        let mut outside = Vec::new();
+        while let Some(id) = table.take_in(0) {
+            outside.push(id);
+        }
+        assert_eq!(outside.len(), 3, "the table hands out none of the share's");
+        assert!(table.reserve(1).is_none(), "the table is spent");
+        let chain = share.take_chain(3 * 12).expect("three of the share's");
+        let mut ids = alloc::vec![chain];
+        // SAFETY: the chain is the share's, held here.
+        while let Some(next) = unsafe { share.next(*ids.last().expect("one")) } {
+            ids.push(next);
+        }
+        assert_eq!(ids.len(), 3);
+        for id in &ids {
+            assert!(
+                !outside.contains(id),
+                "a chunk of the share's, by the table's index"
+            );
+            assert_eq!(share.place(*id), table.place(*id), "the same chunk");
+        }
+        assert_eq!((share.free(), share.reserved()), (2, 5));
+        // SAFETY: the chain is the share's and given up here whole.
+        assert_eq!(unsafe { share.give_chain(chain) }, 3);
+        let mut places: Vec<_> = (0..8)
+            .map(ChunkId)
+            .filter(|id| !outside.contains(id))
+            .collect();
+        assert_eq!(table.release(share), 5, "every chunk of the share");
+        assert_eq!(table.free_in(0), 5);
+        let mut again = table.reserve(5).expect("the chunks given back");
+        let mut taken = Vec::new();
+        while let Some(id) = again.take_chain(1) {
+            taken.push(id);
+        }
+        taken.sort();
+        places.sort();
+        assert_eq!(taken, places, "the next share takes the same chunks");
+    }
+
+    /// A whole share holds every chunk of the table it was made of, and its chains are named and
+    /// placed as that table names and places them. Turned red by a whole share that counts or
+    /// places its chunks otherwise than its table.
+    #[test]
+    fn a_whole_share_holds_every_chunk_of_its_table() {
+        let mut span = Span::zeroed();
+        // SAFETY: the span is zero and the test's alone.
+        let table =
+            unsafe { ChunkTable::<1>::over(span.base(), &plan([class(16, 4)])) }.expect("aligned");
+        let place = table.place(ChunkId(3));
+        let mut share = ChunkShare::whole(table);
+        assert_eq!((share.reserved(), share.free(), share.size()), (4, 4, 16));
+        assert_eq!(share.table().place(ChunkId(3)), place);
+        let chain = share.take_chain(4 * 12).expect("every chunk");
+        assert_eq!((share.free(), share.take_chain(1)), (0, None));
+        // SAFETY: the chain is the share's and given up here whole.
+        assert_eq!(unsafe { share.give_chain(chain) }, 4);
+        assert_eq!(share.free(), 4);
+    }
+
+    /// A share is released only into the table it was made of. Turned red by a release that
+    /// pushes another table's chunks onto this one's free list.
+    #[test]
+    fn a_share_of_another_table_is_not_released_into_this_one() {
+        let (mut one, mut two) = (Span::zeroed(), Span::zeroed());
+        // SAFETY: each span is zero and the test's alone.
+        let (mut first, mut second) = unsafe {
+            (
+                ChunkTable::<1>::over(one.base(), &plan([class(16, 4)])).expect("aligned"),
+                ChunkTable::<1>::over(two.base(), &plan([class(16, 4)])).expect("aligned"),
+            )
+        };
+        let share = second.reserve(2).expect("two free");
+        assert_eq!(first.release(share), 0);
+        assert_eq!((first.free_in(0), second.free_in(0)), (4, 2));
     }
 
     /// A plan of constants is made when the program is compiled, and a table laid by it holds the
