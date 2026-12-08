@@ -1992,7 +1992,7 @@ pub(super) fn peer_link(
     )
 }
 
-/// What a dispatch of one face does with the parts [`Dispatch::with_face`] hands it: the
+/// What a dispatch of one face does with the parts [`ControlParts::with_face`] hands it: the
 /// application's part, the delivery, the face's set, what the observer's fan reads of the session's
 /// gets on that face and the sets of the faces beside it.
 type WithFace<'w, Abi> = dyn FnMut(&mut App<Abi>, &mut OwnGetDelivery<Abi>, &mut FaceRow, &mut FaceAsks, &dyn OtherSets)
@@ -2011,12 +2011,6 @@ impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, 
         peer: impl FnOnce() -> Option<wz_session_core::session_zid::SessionZid>,
     ) {
         self.state.decl_watches.hear_link(peer);
-    }
-
-    /// [`ControlParts::with_face`] of the state's parts, for the planes' dispatches.
-    #[inline(always)]
-    fn with_face(&mut self, face: HeldFace, written: bool, with: &mut WithFace<'_, Abi>) -> bool {
-        self.control().with_face(face, written, with)
     }
 
     /// Write `stamp` into the tables of face `face` (`ShmStamp::stamp`); a face the face table
@@ -4036,12 +4030,13 @@ mod tests {
         let others_of_face = |held: &mut Held, face| {
             let mut seen = None;
             let mut hand = Dispatch::over(&mut held.state);
-            hand.with_face(face, false, &mut |_, _, _, _, others| {
-                let has = |key: &str| {
-                    others.any(&mut |set| set.peer.remote_subscribers().has_matching(key))
-                };
-                seen = Some([has("demo/dial"), has("demo/5"), has("demo/6")]);
-            });
+            hand.control()
+                .with_face(face, false, &mut |_, _, _, _, others| {
+                    let has = |key: &str| {
+                        others.any(&mut |set| set.peer.remote_subscribers().has_matching(key))
+                    };
+                    seen = Some([has("demo/dial"), has("demo/5"), has("demo/6")]);
+                });
             seen
         };
         assert_eq!(others_of_face(&mut held, five), Some([true, false, true]));
@@ -4108,9 +4103,10 @@ mod tests {
         let mut handed = None;
         let mut hand = Dispatch::over(&mut held.state);
         assert!(
-            hand.with_face(dial, false, &mut |_, delivery, _, _, _| {
-                handed = Some(core::ptr::eq(&*delivery, own));
-            }),
+            hand.control()
+                .with_face(dial, false, &mut |_, delivery, _, _, _| {
+                    handed = Some(core::ptr::eq(&*delivery, own));
+                }),
             "CONTROL: the dial role's face is held"
         );
         assert_eq!(handed, Some(true), "the state's own delivery");
@@ -4224,7 +4220,11 @@ mod tests {
         let dial = held.state.faces.held(DIAL_FACE);
         let looked = held.state.delivery.counts.face_lookups;
         assert!(
-            Dispatch::over(&mut held.state).with_face(dial, false, &mut |_, _, _, _, _| {}),
+            Dispatch::over(&mut held.state).control().with_face(
+                dial,
+                false,
+                &mut |_, _, _, _, _| {}
+            ),
             "CONTROL: the dial role's face is held"
         );
         assert_eq!(
