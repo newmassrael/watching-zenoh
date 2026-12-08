@@ -47,7 +47,7 @@
 #        - resolved ledger entries (entry stale, drift catch)
 #      (R408: round-trip dimension retired; scan is store-direct)
 #
-# Checks 5 to 10 follow: the identity and the home paths a commit would
+# Checks 5 to 11 follow: the identity and the home paths a commit would
 # publish, the locks a staged manifest moves, that every staged shell script
 # parses, that no caller is left of a python module the commit removes, that
 # a module of scripts/lib puts its own directory on sys.path before it imports

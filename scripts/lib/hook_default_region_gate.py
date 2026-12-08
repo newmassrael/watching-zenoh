@@ -120,7 +120,7 @@ commit hook.
 ## 2026-12-08: the plan a landing carries
 
 Gate 1f refuses a push whose tip carries a plan the fleet's planner refuses
-(`runci_plan.py --check --tree`), when the push moves one of the plan's inputs. pre-commit Check 10
+(`runci_plan.py --check --tree`), when the push moves one of the plan's inputs. pre-commit Check 11
 judges each commit that stages one, and a landing's merge runs no commit hook.
 
 ## What this does NOT claim
