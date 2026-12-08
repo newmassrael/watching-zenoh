@@ -70,9 +70,9 @@ fn full_for_untold(held: usize, untold: impl FnOnce() -> usize, max_faces: usize
 /// A change of a face as its place told it, the row with the texts it names copied out.
 type Untaken = (FaceEventKind, FaceLinkRow, LinkTexts);
 
-impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    Core<L, C, Abi>
-{
+/// What the program is told of the faces and their peers: each face's change in the order it came,
+/// and the facts of each link.
+pub(super) trait Telling<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> {
     /// The first change of the session's faces their places hold untold, in the order the face
     /// table made them: each face's place, then each peer row of a group's face, a member, the change
     /// of the lowest stamp taken out of its place or its row. An arrival is told by the row the face came up with, read off
@@ -81,7 +81,86 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// handed with the texts it names copied out of the session's ([`LinkTexts::copied`]), so its
     /// watchers read it with the session's lock let go of. A departed face's place whose departure
     /// is told is let go of once its texts are copied.
-    pub(super) fn take_face_change(&mut self) -> Option<(FaceEventKind, NumberedRow)> {
+    fn take_face_change(&mut self) -> Option<(FaceEventKind, NumberedRow)>;
+
+    /// The change of the lowest stamp the places hold untold, taken out, with its stamp: `None`
+    /// when none holds one, no row for a change told by none.
+    fn take_first_untold(&mut self) -> Option<(u64, Option<Untaken>)>;
+
+    /// The row at cursor `at` of the links of the faces that stand (`wz_capi_port::SessionApi::face_link_at`),
+    /// in the order [`Self::standing_faces`] lists them, with the texts it names copied out: each
+    /// face's from what its link said as it came up, then each group member's, a peer row of its
+    /// group's face, copied in place with nothing allocated.
+    fn face_link_at(
+        &self,
+        at: usize,
+        direct: &direct::DirectRows<L, C, Abi>,
+    ) -> Option<(FaceLinkRow, LinkTexts)>;
+
+    /// [`Self::face_link_at`], with what the face keeps of its link beside the row
+    /// (`wz_capi_port::SessionApi::face_link_facts_at`): the end that opened it, as its establishment said,
+    /// whether the two ends told each other their declarations, read as it is asked, and the frames
+    /// the link did not write. A group's member is a member by its row, no exchange of the group's
+    /// marks its declarations synced, and the group's link counts no member's frames.
+    #[cfg(feature = "link-facts")]
+    fn face_link_facts_at(
+        &self,
+        at: usize,
+        direct: &direct::DirectRows<L, C, Abi>,
+    ) -> Option<(FaceLinkRow, LinkTexts, wz_capi_port::LinkFacts)>;
+
+    /// The one walk of the rows that stand, for [`Self::face_link_at`] and what reads beside it:
+    /// the row at cursor `at` with its texts copied out, and what `face_says` reads of a face's
+    /// record, its row of the session's table and its facts, or `member_says` of a member's row.
+    fn face_link_saying<T>(
+        &self,
+        at: usize,
+        direct: &direct::DirectRows<L, C, Abi>,
+        face_says: impl FnOnce(&Face<C, L, Abi>, &registry::RowHold, &UpFacts) -> T,
+        member_says: impl FnOnce(&FaceLinkRow) -> T,
+    ) -> Option<(FaceLinkRow, LinkTexts, T)>;
+
+    /// The row at cursor `at` of the faces as the changes taken out announced them
+    /// (`wz_capi_port::SessionApi::announced_face_link_at`), read from what each place holds untold
+    /// (`Untold::announced`) and nothing kept beside it, with the texts it names copied out: a place
+    /// whose arrival is untold is not read, one whose departure alone is untold is read as the row it
+    /// went as, and one that holds nothing untold as its face stands; each face's place in order,
+    /// then each group's members, the peer rows of its face, read the same way. Read while a history holds the hand-out, so no change is taken
+    /// out between two rows.
+    fn announced_face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)>;
+
+    /// The faces that stand (`wz_capi_port::SessionApi::face_snapshots`): each face's as its link said it
+    /// came up, then each member of a group the session joined, a transport of its own as both
+    /// upstreams report it, read from its peer row of the group's face (`group`).
+    fn standing_faces(&self, direct: &direct::DirectRows<L, C, Abi>) -> Vec<FaceSnapshot>;
+
+    /// [`Self::standing_faces`], each face of a link beside what `read` reads off the facts its
+    /// link came up with, and each member of a group beside `None`, which came up by no link.
+    fn standing_faces_with<'a, X>(
+        &'a self,
+        direct: &'a direct::DirectRows<L, C, Abi>,
+        read: impl Fn(&UpFacts) -> X + 'a,
+    ) -> impl Iterator<Item = (FaceSnapshot, Option<X>)> + 'a;
+
+    /// The entities the admin space lists, as `admin_space::entities` merges them: what the
+    /// application declared beyond its own session, its filters' Interests as its publishers and
+    /// queriers, and what each face's peer declared and asked, the face placed by the role and the
+    /// bound its link came up with. A face in its handshake names no peer yet and is left out, and
+    /// so is a member of a group.
+    #[cfg(feature = "admin-space")]
+    fn admin_declarations(&self, own_zid_hex: &str) -> Vec<wz_admin::adminspace::AdminDeclaration>;
+
+    /// Whether the table is full for `max_faces` only by the places taken faces keep for their
+    /// departures untold: a face refused now is counted apart (`FacePlane::refused_for_untold`).
+    /// The dial role's place is its own and counts in neither.
+    #[cfg(feature = "listen")]
+    fn full_for_untold(&self) -> bool;
+}
+
+impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
+    Telling<L, C, Abi> for Core<L, C, Abi>
+{
+    fn take_face_change(&mut self) -> Option<(FaceEventKind, NumberedRow)> {
         // A change told by no row (an arrival whose row went with its facts before it was told,
         // a watch having come between) is told nothing: the next one is looked for.
         loop {
@@ -91,8 +170,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The change of the lowest stamp the places hold untold, taken out, with its stamp: `None`
-    /// when none holds one, no row for a change told by none.
     fn take_first_untold(&mut self) -> Option<(u64, Option<Untaken>)> {
         // Where the first change lies: a face's place, or the peer row of a member of a group.
         enum First {
@@ -191,11 +268,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// The row at cursor `at` of the links of the faces that stand (`wz_capi_port::SessionApi::face_link_at`),
-    /// in the order [`Self::standing_faces`] lists them, with the texts it names copied out: each
-    /// face's from what its link said as it came up, then each group member's, a peer row of its
-    /// group's face, copied in place with nothing allocated.
-    pub(super) fn face_link_at(
+    fn face_link_at(
         &self,
         at: usize,
         direct: &direct::DirectRows<L, C, Abi>,
@@ -204,13 +277,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .map(|(row, texts, ())| (row, texts))
     }
 
-    /// [`Self::face_link_at`], with what the face keeps of its link beside the row
-    /// (`wz_capi_port::SessionApi::face_link_facts_at`): the end that opened it, as its establishment said,
-    /// whether the two ends told each other their declarations, read as it is asked, and the frames
-    /// the link did not write. A group's member is a member by its row, no exchange of the group's
-    /// marks its declarations synced, and the group's link counts no member's frames.
     #[cfg(feature = "link-facts")]
-    pub(super) fn face_link_facts_at(
+    fn face_link_facts_at(
         &self,
         at: usize,
         direct: &direct::DirectRows<L, C, Abi>,
@@ -233,9 +301,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         )
     }
 
-    /// The one walk of the rows that stand, for [`Self::face_link_at`] and what reads beside it:
-    /// the row at cursor `at` with its texts copied out, and what `face_says` reads of a face's
-    /// record, its row of the session's table and its facts, or `member_says` of a member's row.
     fn face_link_saying<T>(
         &self,
         at: usize,
@@ -322,14 +387,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         None
     }
 
-    /// The row at cursor `at` of the faces as the changes taken out announced them
-    /// (`wz_capi_port::SessionApi::announced_face_link_at`), read from what each place holds untold
-    /// (`Untold::announced`) and nothing kept beside it, with the texts it names copied out: a place
-    /// whose arrival is untold is not read, one whose departure alone is untold is read as the row it
-    /// went as, and one that holds nothing untold as its face stands; each face's place in order,
-    /// then each group's members, the peer rows of its face, read the same way. Read while a history holds the hand-out, so no change is taken
-    /// out between two rows.
-    pub(super) fn announced_face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
+    fn announced_face_link_at(&self, at: usize) -> Option<(FaceLinkRow, LinkTexts)> {
         let mut at = at;
         #[cfg(feature = "group")]
         let groups: &dyn group::GroupEndpoints = &self.engine.groups;
@@ -383,21 +441,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         None
     }
 
-    /// The faces that stand (`wz_capi_port::SessionApi::face_snapshots`): each face's as its link said it
-    /// came up, then each member of a group the session joined, a transport of its own as both
-    /// upstreams report it, read from its peer row of the group's face (`group`).
-    pub(super) fn standing_faces(
-        &self,
-        direct: &direct::DirectRows<L, C, Abi>,
-    ) -> Vec<FaceSnapshot> {
+    fn standing_faces(&self, direct: &direct::DirectRows<L, C, Abi>) -> Vec<FaceSnapshot> {
         self.standing_faces_with(direct, |_| ())
             .map(|(face, _)| face)
             .collect()
     }
 
-    /// [`Self::standing_faces`], each face of a link beside what `read` reads off the facts its
-    /// link came up with, and each member of a group beside `None`, which came up by no link.
-    pub(super) fn standing_faces_with<'a, X>(
+    fn standing_faces_with<'a, X>(
         &'a self,
         direct: &'a direct::DirectRows<L, C, Abi>,
         read: impl Fn(&UpFacts) -> X + 'a,
@@ -446,16 +496,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         faces
     }
 
-    /// The entities the admin space lists, as `admin_space::entities` merges them: what the
-    /// application declared beyond its own session, its filters' Interests as its publishers and
-    /// queriers, and what each face's peer declared and asked, the face placed by the role and the
-    /// bound its link came up with. A face in its handshake names no peer yet and is left out, and
-    /// so is a member of a group.
     #[cfg(feature = "admin-space")]
-    pub(super) fn admin_declarations(
-        &self,
-        own_zid_hex: &str,
-    ) -> Vec<wz_admin::adminspace::AdminDeclaration> {
+    fn admin_declarations(&self, own_zid_hex: &str) -> Vec<wz_admin::adminspace::AdminDeclaration> {
         use crate::admin_space::entities::{sourced, Declared, FaceDeclared};
         use wz_session_core::locality::Locality;
         use wz_session_core::row_callback::ListenerKind;
@@ -531,11 +573,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         sourced(self.engine.config.whatami, own_zid_hex, &own, &faces)
     }
 
-    /// Whether the table is full for `max_faces` only by the places taken faces keep for their
-    /// departures untold: a face refused now is counted apart (`FacePlane::refused_for_untold`).
-    /// The dial role's place is its own and counts in neither.
     #[cfg(feature = "listen")]
-    pub(super) fn full_for_untold(&self) -> bool {
+    fn full_for_untold(&self) -> bool {
         let faces = &self.session.faces;
         let untold = || {
             faces
