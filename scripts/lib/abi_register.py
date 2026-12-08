@@ -156,6 +156,10 @@ For each family:
 8. for each family a package ships (SHIPPED_ABI_FAMILIES of pico_windows_package.py), what every
    revision says to a reader, its pending records numbered and corrections applied, holds no name
    of the core by the package's own judge of a shipped text (shipped_core_names).
+9. for the family whose revision history the package's manual translates (capi_manual.py REGISTER),
+   what every filed revision says to a reader, its pending corrections applied, is what the Korean
+   catalog of that history translates (translation_findings): its entry names the English by the
+   manual's own key, so a correction lands in one commit with its translation.
 
 7. (--landed) main holds no pending record: a filing deletes the ones it numbers.
 
@@ -833,6 +837,44 @@ def core_name_findings(register: dict, family: Family, judge: Callable[[str], li
     return out
 
 
+def translation_judge() -> tuple[Path, Path, Callable[[str], str]]:
+    """The register whose revision history the package's manual translates, the catalog of that
+    history's Korean, and the key an entry of it names the English it translates by, all the
+    manual script's (`capi_manual.REGISTER`, `MANUAL`, `short_hash`): one rule for the manual
+    and this check. Imported here alone, as only --check reads them."""
+    import capi_manual
+
+    return (capi_manual.REGISTER, capi_manual.MANUAL / "ko" / "reference" / "revisions.toml",
+            capi_manual.short_hash)
+
+
+def translation_findings(register: dict, catalog_text: str | None, where: str,
+                         key: Callable[[str], str]) -> list[str]:
+    """The revisions of 'register' whose words to a reader (`shown_summary`) the catalog of their
+    translation, 'catalog_text' at 'where', does not translate as they are now: the entry
+    `revision-<n>` of each names those words by 'key' in its `source`, as the manual reads it."""
+    if catalog_text is None:
+        return [f"{where}: no catalog of the revision history's translation"]
+    try:
+        entries = _toml(catalog_text, where).get("entry", [])
+    except Refusal as err:
+        return [str(err)]
+    sources = {entry.get("id"): entry.get("source") for entry in entries if isinstance(entry, dict)} \
+        if isinstance(entries, list) else {}
+    out = []
+    for row in register["revisions"]:
+        uid = f"revision-{row['revision']}"
+        words = shown_summary(register, row["revision"]).strip("\n")
+        if not words.strip():
+            continue
+        if uid not in sources:
+            out.append(f"{where}: {uid} has no translation of what the revision says")
+        elif sources[uid] != key(words):
+            out.append(f"{where}: {uid} translates the English of {sources[uid]}; the English is now "
+                       f"{key(words)}: a correction lands with its translation, in one commit")
+    return out
+
+
 def _trees(read, families: tuple[Family, ...] = FAMILIES) -> dict[str, dict]:
     """Each family's register text, register and catalog by its name, read with 'read'."""
     trees = {}
@@ -870,12 +912,15 @@ def corrected_register(root: Path, family: Family | None = None) -> dict:
 
 def check(read, names: list[str], tokens: dict[str, list[str]], bases: dict[str, str | None],
           families: tuple[Family, ...] = FAMILIES,
-          shipped: tuple[tuple[str, ...], Callable[[str], list[str]]] | None = None) -> list[str]:
+          shipped: tuple[tuple[str, ...], Callable[[str], list[str]]] | None = None,
+          translated: tuple[Path, Path, Callable[[str], str]] | None = None) -> list[str]:
     """The findings of a tree (section Check), read with 'read', whose pending records are 'names';
     'tokens' are the files of each family that hold the token and 'bases' the merge base's register
     of each family, by its name; 'shipped' the families a package ships and the judge of its texts
-    (`shipped_judge` when None)."""
+    (`shipped_judge` when None); 'translated' the register a manual translates, its catalog and
+    key (`translation_judge` when None)."""
     shipped_families, judge = shipped if shipped is not None else shipped_judge()
+    translated_register, translation, key = translated if translated is not None else translation_judge()
     try:
         trees = _trees(read, families)
         records = pending_records(read, names, trees)
@@ -909,6 +954,10 @@ def check(read, names: list[str], tokens: dict[str, list[str]], bases: dict[str,
                          for path in tokens.get(family.name, [])]
         if family.name in shipped_families:
             findings += core_name_findings(assign(register, mine, family), family, judge)
+        if family.register == translated_register:
+            fixes = [record for record in mine if record["change"] == CORRECTION]
+            findings += translation_findings(assign(register, fixes, family), read(translation),
+                                             translation.as_posix(), key)
         base_text = bases.get(family.name)
         if base_text is not None:
             try:
@@ -1093,6 +1142,11 @@ CATALOG_FIXTURE = "".join(
     f'[[capability]]\nid = "{name}"\nabis = {json.dumps(abis)}\n\n'
     for name, abis in (("alpha", ["core", "pico"]), ("beta", ["pico"]), ("core-only", ["core"]),
                        ("delta", ["pico"]), ("epsilon", ["pico", "c"])))
+
+
+# What the arms that judge something else than the translation of the history give the check: a
+# register no fixture's is, so no catalog of a translation is read.
+UNTRANSLATED = (Path("no-manual/register.toml"), Path("no-manual/revisions.toml"), str)
 
 
 def fixture_register() -> dict:
@@ -1290,7 +1344,8 @@ def selftest() -> int:
                 put(path, content)
 
         def findings() -> list[str]:
-            return check(read_fs(root), pending_fs(root), {PICO.name: tokens_fs(root)}, {}, (PICO,))
+            return check(read_fs(root), pending_fs(root), {PICO.name: tokens_fs(root)}, {}, (PICO,),
+                         translated=UNTRANSLATED)
 
         clean()
         arm("check: a tree as generate writes it passes", findings() == [], findings())
@@ -1417,7 +1472,8 @@ def filing_arms(arm, base: dict, text: str) -> None:
         arm("file: the baselines are written once, with the breaks' reasons and approvals",
             reasons == [approved] and (root / baseline).read_text(encoding="utf-8") == '{"revision": 3}\n',
             reasons)
-        found = check(read_fs(root), pending_fs(root), {PICO.name: tokens_fs(root)}, {PICO.name: text}, (PICO,))
+        found = check(read_fs(root), pending_fs(root), {PICO.name: tokens_fs(root)}, {PICO.name: text}, (PICO,),
+                      translated=UNTRANSLATED)
         arm("file: the filed tree passes the check and grew from the one before", found == [], found)
         arm("file: a tree with no pending record files nothing",
             file_tree(root, writer, (PICO,)) == [] and reasons == [approved])
@@ -1533,15 +1589,47 @@ def correction_arms(arm, base: dict, text: str) -> None:
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 (root / path).write_text(content, encoding="utf-8")
 
-        def findings(shipped: tuple[str, ...] = (PICO.name,)) -> list[str]:
+        def findings(shipped: tuple[str, ...] = (PICO.name,),
+                     translated: tuple[Path, Path, Callable[[str], str]] = UNTRANSLATED) -> list[str]:
             return check(read_fs(root), pending_fs(root), {PICO.name: tokens_fs(root)}, {}, (PICO,),
-                         (shipped, judge))
+                         (shipped, judge), translated)
 
         lay(named_text)
         found = findings()
         arm("correction: check refuses a shipped family's revision that names the core to a reader",
             len(found) == 1 and "revision 1 says 'core'" in found[0], found)
         arm("correction: a family no package ships is not judged", findings(()) == [], findings(()))
+        # The translation of the history: an entry names the English it translates by its key.
+        translated = (PICO_REGISTER, Path("ko/revisions.toml"), str.upper)
+
+        def translate(*sources: str) -> None:
+            entries = [f'[[entry]]\nid = "revision-{n}"\nsource = "{source}"\ntext = "t"\n'
+                       for n, source in enumerate(sources, start=1)]
+            (root / translated[1]).parent.mkdir(parents=True, exist_ok=True)
+            (root / translated[1]).write_text("\n".join(entries), encoding="utf-8")
+
+        lay(text)
+        translate("FIRST.", "SECOND.")
+        arm("translation: a history whose every revision is translated as it reads passes",
+            findings(translated=translated) == [], findings(translated=translated))
+        lay(text, ("fix", fix()))
+        translate("FIRST.", "SECOND.")
+        found = findings(translated=translated)
+        arm("translation: a pending correction whose translation still names the words it corrects is refused",
+            len(found) == 1 and "revision-1 translates the English of FIRST.; the English is now WHAT IT DOES." in found[0],
+            found)
+        translate("WHAT IT DOES.", "SECOND.")
+        arm("translation: the correction and its translation in one tree pass",
+            findings(translated=translated) == [], findings(translated=translated))
+        translate("WHAT IT DOES.")
+        found = findings(translated=translated)
+        arm("translation: a revision with no entry is refused",
+            len(found) == 1 and "revision-2 has no translation" in found[0], found)
+        (root / translated[1]).unlink()
+        found = findings(translated=translated)
+        arm("translation: a tree with no catalog of the translation is refused",
+            len(found) == 1 and "no catalog" in found[0], found)
+        arm("translation: a register no manual translates is not judged", findings() == [], findings())
         lay(named_text, ("fix", fix()))
         arm("correction: a pending correction of it passes", findings() == [], findings())
         told = corrected_register(root)
@@ -1568,6 +1656,10 @@ def correction_arms(arm, base: dict, text: str) -> None:
             and TOKEN in (root / "crates/wz-capi-pico/src/door.rs").read_text(encoding="utf-8"), rows)
         found = growth_findings(named, filed)
         arm("file: the filed correction is growth of the register before it", found == [], found)
+    real_register, real_catalog, real_key = translation_judge()
+    arm("translation: the register, the catalog and the key are the manual script's",
+        real_register == PICO_REGISTER and real_catalog.as_posix().endswith("/ko/reference/revisions.toml")
+        and real_key("words") == real_key("words") != real_key("other words"))
     real_families, real_judge = shipped_judge()
     arm("correction: the families judged and the judge are the package script's",
         PICO.name in real_families and real_judge("with wz's doors") == ["wz"]
@@ -1615,7 +1707,8 @@ def landing_arms(arm, base: dict, text: str) -> None:
                 codes += [git("add", "-A"), git("commit", "-q", "-m", f"filed {lane}")]
                 register = read_register((repo / PICO_REGISTER).read_text(encoding="utf-8"))
                 filed.append((lane, row and row["revision"], register["rows"][-1]["id"]))
-                findings += check(read_fs(repo), pending_fs(repo), {PICO.name: tokens_fs(repo)}, {PICO.name: text}, (PICO,))
+                findings += check(read_fs(repo), pending_fs(repo), {PICO.name: tokens_fs(repo)}, {PICO.name: text}, (PICO,),
+                                  translated=UNTRANSLATED)
             return codes, findings, filed
 
         for order in (["lane-a", "lane-b"], ["lane-b", "lane-a"]):
@@ -1785,7 +1878,7 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
 
         def findings() -> list[str]:
             return check(read_fs(root), pending_fs(root), {f.name: tokens_fs(root, f) for f in FAMILIES},
-                         {PICO.name: pico_text, CAPI_C.name: text})
+                         {PICO.name: pico_text, CAPI_C.name: text}, translated=UNTRANSLATED)
 
         with_new = C_HEADER_FIXTURE.replace("#endif", "int wz_capi_c_new(void);\n#endif")
         lay()
@@ -1838,7 +1931,8 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
             (root / door).read_text() == "/// Since revision 4.\n"
             and (root / pico_door).read_text() == "/// Since revision 3.\n" and pending_fs(root) == [])
         found = check(read_fs(root), pending_fs(root), {f.name: tokens_fs(root, f) for f in FAMILIES},
-                      {PICO.name: pico_text, CAPI_C.name: render_register(c_three, CAPI_C)})
+                      {PICO.name: pico_text, CAPI_C.name: render_register(c_three, CAPI_C)},
+                      translated=UNTRANSLATED)
         arm("capi-c: file: the filed tree passes the check and grew from the one before", found == [], found)
 
         lay(("c-lane", c_record(adds=["wz_capi_c_new"])), header=with_new)
