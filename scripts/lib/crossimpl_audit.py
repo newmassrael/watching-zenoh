@@ -1203,7 +1203,15 @@ HOST_GATED_CI_TARGETS: dict[str, str] = {
 # `wz_fragment_tx_zenohd_interop.rs` (`transport-fragmentation wz->zenohd`) set a fragment budget
 # only the tokio engine's host had, and retired with it (`docs/design/tokio-engine-exit.md` 1.4).
 # Counted from the diff, not yet measured.
-FOREIGN_ADJUDICATOR_LINKS = 1105
+# 1105 -> 1109, RISING by four. The six `storage-backend-filesystem` links of
+# `wz_fs_backend_shares_a_directory_with_upstream.rs` (five) and
+# `wz_storage_filesystem_serves_pico_zget.rs` (one) are counted in 1105 and had fallen out of the
+# measure, the atom gone from the test crate's closure; they build the volume by its backend name
+# again, through the arm the feature compiles. The four new are the cooperative host's legs of
+# `apfull_storage_plane_pico_interop.rs`: `storage-backend-filesystem wz->pico` (two),
+# `storage-backend-memory-volume wz->pico partial` and `adminspace-config-hotreload wz->pico
+# partial`. Counted from the diff, not yet measured.
+FOREIGN_ADJUDICATOR_LINKS = 1109
 
 # ── Execution disclosure ────────────────────────────────────────────────────────
 #

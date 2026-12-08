@@ -154,9 +154,11 @@ wz-auth = { path = "../wz-auth" }
 # digest), named by the storage tests; their features come from the runtime's storage-* below,
 # which turn the same-named wz-storage features on.
 wz-storage = { path = "../wz-storage" }
-# The durable volume over a directory tree, which the filesystem tests host a storage on
-# (`wz_storage_filesystem_serves_pico_zget.rs`, `wz_fs_backend_shares_a_directory_with_upstream.rs`).
-wz-storage-filesystem = { path = "../wz-storage-filesystem" }
+# The volume a document's `backend: "fs"` resolves to, the durable volume over a directory tree,
+# which the filesystem tests host a storage on (`wz_storage_filesystem_serves_pico_zget.rs`,
+# `wz_fs_backend_shares_a_directory_with_upstream.rs`): built by the backend's name, as a host
+# builds it, so the tests reach the arm `storage-backend-filesystem` compiles.
+wz-storage-volumes = { path = "../wz-storage-volumes", features = ["storage-backend-filesystem"] }
 wz-session-core = { path = "../wz-session-core", features = [
     "transport-link-serial",
     # R311y579 (G9) — tests/raweth_framing_pico_layout.rs compares wz's raweth
