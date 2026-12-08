@@ -174,7 +174,7 @@ fn the_close_lets_go_of_every_rows_callback() {
 ///
 /// # Control
 ///
-/// A close whose walk left out a kind the build keeps (the engine's `CALLED_TABLES`) reds
+/// A close whose walk left out a kind the build keeps (the engine's `let_go_of_rows`) reds
 /// `each kind's`.
 #[cfg(any(feature = "queryable", feature = "liveliness"))]
 #[test]
@@ -185,7 +185,7 @@ fn the_close_lets_go_of_each_kind_the_build_keeps() {
     #[cfg(feature = "queryable")]
     {
         let guard = Dropped(counts.callbacks_dropped.clone());
-        let sink = QueryableSink::shared(move |_query, _row| {
+        let sink = QueryableSink::shared(move |_query, _row, _queryable| {
             let _held = &guard;
         });
         assert!(engine
@@ -357,9 +357,11 @@ fn a_queryables_callback_is_dropped_once_on_each_end() {
     let engine = open_under(&router, limits);
     let sink = |counts: &Counts| -> QueryableSink {
         let guard = Dropped(counts.callbacks_dropped.clone());
-        QueryableSink::shared(move |_query: &QueryRef<'_>, _row: QueryRow| {
-            let _held = &guard;
-        })
+        QueryableSink::shared(
+            move |_query: &QueryRef<'_>, _row: QueryRow, _queryable: wz_capi_port::QblId| {
+                let _held = &guard;
+            },
+        )
     };
     let declare = |key: &str, counts: &Counts| {
         engine
@@ -427,18 +429,20 @@ fn a_queryable_undeclared_while_a_query_owes_it_a_call_is_let_go_of_after_it() {
         );
         let undeclaring = engine.clone();
         let guard = Dropped(dropped);
-        QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
-            let _held = &guard;
-            called.fetch_add(1, Ordering::SeqCst);
-            let both = ids.lock().unwrap().take();
-            if let Some(both) = both {
-                undeclaring.undeclare_entity(both[1 - me]);
-            }
-            let key = query.keyexpr;
-            undeclaring
-                .reply_query(row, key, &AnswerParts::keyed(key, b"one").into())
-                .expect("a reply on the query's own key");
-        })
+        QueryableSink::shared(
+            move |query: &QueryRef<'_>, row: QueryRow, _queryable: wz_capi_port::QblId| {
+                let _held = &guard;
+                called.fetch_add(1, Ordering::SeqCst);
+                let both = ids.lock().unwrap().take();
+                if let Some(both) = both {
+                    undeclaring.undeclare_entity(both[1 - me]);
+                }
+                let key = query.keyexpr;
+                undeclaring
+                    .reply_query(row, key, &AnswerParts::keyed(key, b"one").into())
+                    .expect("a reply on the query's own key");
+            },
+        )
     };
     let declare = |me: usize| {
         engine

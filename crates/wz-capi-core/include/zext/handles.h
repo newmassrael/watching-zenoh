@@ -445,6 +445,9 @@ typedef struct zext_time_base_t {
   void (ZEXT_CALL *drop)(void *context);
 } zext_time_base_t;
 
+/* The handle of a time base the library holds, made by zext_time_base_new
+ * (zext/node.h) from a zext_time_base_t: owned by the program until its
+ * drop, lent to the doors that read its time. */
 typedef struct zext_owned_time_base_t {
   void *_handle;
 } zext_owned_time_base_t;
@@ -1805,6 +1808,8 @@ inline void zext_drop(struct zext_moved_message_payload_t *x) {
 
 #elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 
+/* The generic handle macros in C11 (the section above): each _Generic list
+ * names the forwarder of every handle, chosen by the handle's type. */
 #define zext_loan(x) \
   _Generic(&(x), \
       struct zext_owned_transport_t *: zext_internal_generic_transport_loan, \

@@ -72,6 +72,8 @@ use wz_session_core::locator_directory::{
 };
 use wz_session_core::peer_connection::PeerConnectionState;
 use wz_session_core::peer_planner::{DialEnd, PeerAction, PeerPlanner, PeerPorts};
+#[cfg(feature = "lifecycle-reset")]
+use wz_session_core::reset_generations::{Linear, ResetGenerations};
 use wz_session_core::retry_period::{FixedRetryPeriod, ZenohDefaultRetry};
 
 /// Where a [`ConnectManager`] reads the endpoints it should hold sessions with.
@@ -496,19 +498,7 @@ impl NodeDesk {
     /// Take `generation` as the latest of the peer `zid`, unless one as late was taken.
     #[cfg(feature = "lifecycle-reset")]
     pub fn take_generation(&self, zid: &DirectoryZid, generation: u64) -> Generation {
-        self.store.with(|t| {
-            if let Some(entry) = t.generations.iter_mut().find(|(peer, _)| peer == zid) {
-                if generation <= entry.1 {
-                    return Generation::Duplicate { last: entry.1 };
-                }
-                entry.1 = generation;
-                return Generation::Taken;
-            }
-            match t.generations.push((*zid, generation)) {
-                Ok(()) => Generation::Taken,
-                Err(_) => Generation::NoRoom,
-            }
-        })
+        self.store.with(|t| t.generations.take(zid, generation))
     }
 
     /// The links of the node `zid`, by whether a close was ordered for them.
@@ -1014,7 +1004,7 @@ struct Tables {
     /// would let a retransmission of its reset close the session once more: a peer with no entry
     /// and no place for one is refused, and the sender learns why (`Generation::NoRoom`).
     #[cfg(feature = "lifecycle-reset")]
-    generations: FixedVec<(DirectoryZid, u64), MAX_PEER_NODES>,
+    generations: ResetGenerations<MAX_PEER_NODES, Linear>,
     /// Whether the manager's dialer holds a session to the node it dials for
     /// ([`Dialer::VERIFIES_NODES`]), written when the manager is made. `false` before: a store
     /// nobody dials from holds no node.
@@ -1211,7 +1201,7 @@ impl PeerStore {
                 held: FixedVec::new(),
                 requests: FixedVec::new(),
                 #[cfg(feature = "lifecycle-reset")]
-                generations: FixedVec::new(),
+                generations: ResetGenerations::new(),
                 verifies_nodes: false,
             })),
         }

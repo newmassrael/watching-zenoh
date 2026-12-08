@@ -79,6 +79,11 @@ pub use wz_runtime_tokio as runtime_tokio;
 #[cfg(feature = "rest-http-bridge")]
 pub use wz_rest as rest;
 
+// §5.24 storage-backend-filesystem — the durable storage volume over a directory tree, re-exported
+// as `wz::storage_filesystem`. It names no engine: a storage host on either engine registers it.
+#[cfg(feature = "storage-backend-filesystem")]
+pub use wz_storage_filesystem as storage_filesystem;
+
 // §5.27 api-compat-pico — the zenoh-pico-compatible C ABI, re-exported as
 // `wz::capi_pico`. The cfg gate here is the atom's composition toggle (the
 // audit-catalog-status.sh A3 active-site); the whole wz-capi-pico crate is
@@ -277,6 +282,21 @@ pub mod ext {
     #[cfg(feature = "api-compat-rust")]
     pub mod policies {
         pub use zenoh::config::{Origin, Provenance, Resolved};
+    }
+
+    /// What the peers of a session's links declare and retract, a declaration at a time with the
+    /// id each was declared under, its key and the peer, through the Rust API
+    /// (`Session::declare_declaration_watch`). The C doors are the declaration listeners of the C
+    /// ABIs, over the same watch of the engine.
+    #[cfg(all(
+        feature = "zenoh-declaration-watch",
+        any(feature = "api-compat-rust", feature = "zenoh-engine-coop")
+    ))]
+    pub mod declaration_watch {
+        pub use crate::zenoh_family::zenoh::declaration_watch::{
+            DeclarationEvent, DeclarationKind, DeclarationWatch, DeclarationWatchBuilder,
+            DeclarationWatchUndeclaration,
+        };
     }
 
     /// Tell the peer of `session` everything the session holds again: its subscriptions,

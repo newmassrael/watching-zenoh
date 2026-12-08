@@ -32,6 +32,9 @@
 #ifndef INCLUDE_ZEXT_API_H
 #define INCLUDE_ZEXT_API_H
 
+/* The mark every door is declared with: __declspec(dllimport) on Windows,
+ * empty elsewhere. A program that links the library statically defines it
+ * empty before it includes zext.h. */
 #ifndef ZEXT_API
 #if defined(_WIN32)
 #define ZEXT_API __declspec(dllimport)
@@ -40,6 +43,8 @@
 #endif
 #endif
 
+/* The calling convention of every door and of every function the program
+ * hands the library: __cdecl on 32-bit x86 Windows, empty elsewhere. */
 #if defined(_WIN32) && (defined(_M_IX86) || defined(__i386__))
 #define ZEXT_CALL __cdecl
 #else

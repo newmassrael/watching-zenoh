@@ -397,6 +397,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `session_slot_bytes` |  |  | via no_allocator_link_gate | JSON |  | .rs text (via), cargo (via), ELF tools (via) | not |
 | `shard_matrix_binding` |  |  |  |  |  | YAML | not |
 | `shipped_names` |  |  | via build_normalization | JSON (via), MD |  | .rs text, git (via), cargo (via) | not |
+| `sibling_import_path_gate` |  |  |  | MD |  | git | not |
 | `silent_skip_gate` | yes | yes |  |  |  | .rs text, git | not |
 | `size_ledger_gate` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via build_normalization, pico_windows_package, ... | TOML (via), JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git, cargo, ELF tools | not |
 | `sn_resolution_words` |  |  |  |  |  | .rs text | not |

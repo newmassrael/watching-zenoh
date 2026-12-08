@@ -2412,6 +2412,18 @@ impl<F: RowCallbacks, P: Storage> OwnMatching<F, P> {
     }
 }
 
+/// The row of the one table of entities `handle` names, `row`, named by its kind's table as
+/// its declaration named it.
+fn entity_named<F: RowCallbacks, P: Storage>(
+    handle: SubscriberHandle,
+    row: &Subscriber<F, P>,
+) -> DeclaredRow {
+    DeclaredRow {
+        table: DeclaredTable::of_listener(row.callback.kind()),
+        row: handle.to_bits(),
+    }
+}
+
 /// The matching listener `row` is, `None` for a row of another kind.
 fn listener_of<F: RowCallbacks, P: Storage>(row: &Subscriber<F, P>) -> Option<&Matching<F>> {
     row.callback
@@ -4233,8 +4245,9 @@ impl<F: RowCallbacks, P: Storage> SubscriberPlace<'_, F, P> {
     fn write_listener(
         self,
         id: EntityId,
-        callback: SubscriberCallback<F>,
+        mut callback: SubscriberCallback<F>,
     ) -> Declared<kind::Subscriber> {
+        callback.numbered(id);
         let Self {
             place,
             facts,
@@ -5294,10 +5307,19 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         &self,
         words: core::ptr::NonNull<[usize; KEY_LOAN_WORDS]>,
     ) -> Option<DeclaredRow> {
-        self.entity_over(words).map(|(handle, found)| DeclaredRow {
-            table: DeclaredTable::of_listener(found.callback.kind()),
-            row: handle.to_bits(),
-        })
+        self.entity_over(words)
+            .map(|(handle, found)| entity_named::<F, P>(handle, found))
+    }
+
+    /// The first row of the one table of entities that stands, in its slots' order, named by its
+    /// kind's table as its declaration named it: what a walk of every entity, the session's
+    /// close, takes next. A row named by another kind's table is found by none of the lookups
+    /// that read its kind, [`Self::join_entity`] among them, so no wait would join its calls.
+    /// `None` once no row stands; a row retired while a call of it runs stands no more.
+    pub fn first_entity(&self) -> Option<DeclaredRow> {
+        self.entity_rows()
+            .next()
+            .map(|(handle, found)| entity_named::<F, P>(handle, found))
     }
 
     /// The key of the row whose own words ([`KeyLoan`]) lie at `words`, an entity's or a write
@@ -7699,12 +7721,12 @@ impl<F: RowCallbacks, P: Storage> crate::pubsub::LocalSubscribers for SessionTab
             .map(|(_, row)| text(&row.key.key))
     }
 
-    fn next_entity_id(&self) -> Option<u32> {
-        self.next_entity.next()
+    fn take_entity_id(&mut self) -> Option<u32> {
+        SessionTables::take_entity_id(self)
     }
 
-    fn consume_entity_id(&mut self) {
-        let _ = self.take_entity_id();
+    fn give_back_entity_id(&mut self, id: u32) {
+        self.next_entity.give_back(id);
     }
 
     fn has_local_matching(&self, key: &str) -> bool {

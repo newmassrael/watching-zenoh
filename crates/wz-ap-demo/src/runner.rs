@@ -4232,6 +4232,35 @@ fn lifecycle_node_key(
     None
 }
 
+/// The id the node hosts the entity on `key` under, the next of its one count `ids`, which every
+/// entity it hosts on its forwarder takes, as upstream's runtime numbers each
+/// (`zenoh/src/api/session.rs` @ `let id = self.0.runtime.next_id();`). `None`, said, once the
+/// count is spent: the entity is not hosted rather than hosted under an id another holds.
+#[cfg(any(
+    feature = "routing-peer",
+    all(
+        feature = "router-hat-router",
+        any(
+            feature = "adminspace-router-linkstate",
+            feature = "session-close-ingress",
+            all(
+                feature = "adminspace-write",
+                any(feature = "router-connect-reconcile", feature = "router-config-mutate")
+            )
+        )
+    )
+))]
+fn host_id(
+    ids: &wz::runtime_tokio::router_forward::NodeIds,
+    key: &str,
+) -> Option<wz::runtime_tokio::router_forward::EntityId> {
+    let id = ids.take();
+    if id.is_none() {
+        log::error!("wz-ap-demo: no entity id is left; {key} is not hosted");
+    }
+    id
+}
+
 /// Say once to whom the session lifecycle verbs this host serves are granted.
 #[cfg(feature = "session-close-ingress")]
 fn log_lifecycle_verbs(whatami: &str, grants: &wz::runtime_tokio::lifecycle_query::HeapGrants) {
@@ -4274,6 +4303,7 @@ fn host_session_lifecycle<D, I, M, P, E>(
             dyn FnMut(
                     &wz::runtime_tokio::query_sink::QueryRef<'_>,
                     &mut dyn wz::runtime_tokio::query_sink::ReplyOut,
+                    wz::runtime_tokio::router_forward::EntityId,
                 ) + Send,
         >,
     ) -> Result<usize, E>,
@@ -4331,7 +4361,9 @@ fn host_session_lifecycle<D, I, M, P, E>(
     let patterns = queries.guard().patterns();
     for pattern in patterns {
         let answerer = Arc::clone(&queries);
-        let handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+        let handler = move |view: &QueryRef<'_>,
+                            out: &mut dyn ReplyOut,
+                            _: wz::runtime_tokio::router_forward::EntityId| {
             let answered = answerer.guard().answer(view, out);
             log::info!(
                 "wz-ap-demo: session lifecycle query {} -> {answered:?}",
@@ -4794,6 +4826,8 @@ async fn run_peer_until(
         &params.policy,
         &tuning.runtime_limits,
     );
+    // The node's one count of the entities it hosts on the forwarder.
+    let ids = wz::runtime_tokio::router_forward::NodeIds::new();
     let forwarder = forwarder
         .with_limits(&params.limits)
         .with_drop_future_timestamp(opts.timestamping.drop_future_timestamp())
@@ -5233,7 +5267,9 @@ async fn run_peer_until(
         #[cfg(feature = "adminspace-router-linkstate")]
         let linkstate_view = forwarder.linkstate_regions_view();
         let node_stats_h = node_stats.clone();
-        let handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+        let handler = move |view: &QueryRef<'_>,
+                            out: &mut dyn ReplyOut,
+                            _: wz::runtime_tokio::router_forward::EntityId| {
             let admin_read =
                 wz::runtime_tokio::admin_read_permit(&shared.guard().admin_permissions());
             let config_json = shared.guard().to_admin_json();
@@ -5309,12 +5345,15 @@ async fn run_peer_until(
                 let _ = answer_router_admin_query(view, out, &rctx);
             }
         };
-        forwarder.register_local_queryable(
-            &queryable_key,
-            wz::runtime_tokio::adminspace::ADMIN_QUERYABLE_COMPLETE,
-            Box::new(handler),
-        );
-        log::info!("wz-ap-demo peer: adminspace config GET at {config_key}");
+        if let Some(id) = host_id(&ids, &queryable_key) {
+            forwarder.register_local_queryable(
+                id,
+                &queryable_key,
+                wz::runtime_tokio::adminspace::ADMIN_QUERYABLE_COMPLETE,
+                Box::new(handler),
+            );
+            log::info!("wz-ap-demo peer: adminspace config GET at {config_key}");
+        }
 
         // The resource snapshot, under the extension root beside the router host's, with the same
         // task and the same permit: served only where the node serves its admin space at all.
@@ -5330,19 +5369,31 @@ async fn run_peer_until(
             let messages = forwarder.messages_view();
             // The task runs as long as the node does; its handle is not kept.
             drop(service.spawn(move || messages.reading()));
-            let snapshot_handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                let read =
-                    wz::runtime_tokio::admin_read_permit(&snapshot_cfg.guard().admin_permissions());
-                if service.answer(view, out, &snapshot_zid, read) == AdminAnswerOutcome::DeniedRead
-                {
-                    log::error!(
-                        "{}",
-                        wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
+            let snapshot_handler =
+                move |view: &QueryRef<'_>,
+                      out: &mut dyn ReplyOut,
+                      _: wz::runtime_tokio::router_forward::EntityId| {
+                    let read = wz::runtime_tokio::admin_read_permit(
+                        &snapshot_cfg.guard().admin_permissions(),
                     );
-                }
-            };
-            forwarder.register_local_queryable(&snapshot_key, true, Box::new(snapshot_handler));
-            log::info!("wz-ap-demo peer: resource snapshot hosted at {snapshot_key}");
+                    if service.answer(view, out, &snapshot_zid, read)
+                        == AdminAnswerOutcome::DeniedRead
+                    {
+                        log::error!(
+                            "{}",
+                            wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
+                        );
+                    }
+                };
+            if let Some(id) = host_id(&ids, &snapshot_key) {
+                forwarder.register_local_queryable(
+                    id,
+                    &snapshot_key,
+                    true,
+                    Box::new(snapshot_handler),
+                );
+                log::info!("wz-ap-demo peer: resource snapshot hosted at {snapshot_key}");
+            }
         }
     }
 
@@ -5377,8 +5428,9 @@ async fn run_peer_until(
                 opener: wz::runtime_tokio::lifecycle_query::NoOpener,
             },
             |pattern, handler| {
-                forwarder.register_local_queryable(pattern, true, handler);
-                Ok::<usize, std::convert::Infallible>(0)
+                let id = host_id(&ids, pattern).ok_or("no entity id is left")?;
+                forwarder.register_local_queryable(id, pattern, true, handler);
+                Ok::<usize, &str>(0)
             },
         );
     }
@@ -5547,8 +5599,10 @@ async fn run_peer_until(
                 AdminConfigWriteOutcome::NotAWrite => {}
             }
         };
-        forwarder.register_local_subscriber(&write_key, Box::new(handler));
-        log::info!("wz-ap-demo peer: adminspace config WRITE at {write_key}");
+        if let Some(id) = host_id(&ids, &write_key) {
+            forwarder.register_local_subscriber(id, &write_key, Box::new(handler));
+            log::info!("wz-ap-demo peer: adminspace config WRITE at {write_key}");
+        }
     }
 
     // `--autoconnect`: opt this peer into gossip-autoconnect. The role matcher is
@@ -5923,7 +5977,9 @@ async fn run_peer_until(
                         // A declaration is its callback, as the pin's session has it
                         // (`docs/peer-region-hats.md`, section 12): the demo counts what
                         // arrives through `data_seen`, so the callback does nothing.
-                        forwarder.register_local_subscriber(declared_key, Box::new(|_| {}));
+                        if let Some(id) = host_id(&ids, declared_key) {
+                            forwarder.register_local_subscriber(id, declared_key, Box::new(|_| {}));
+                        }
                         if declared_key != key {
                             log::info!(
                                 "wz-ap-demo peer: subscriber {key} declared as aggregate \
@@ -6757,6 +6813,16 @@ async fn run_router_hat_until(
         .with_south_partition(opts.south_partition.clone()),
     );
     refuse_a_refused_clock(&forwarder.node_hlc())?;
+    // The node's one count of the entities it hosts on the forwarder.
+    #[cfg(any(
+        feature = "adminspace-router-linkstate",
+        feature = "session-close-ingress",
+        all(
+            feature = "adminspace-write",
+            any(feature = "router-connect-reconcile", feature = "router-config-mutate")
+        )
+    ))]
+    let ids = wz::runtime_tokio::router_forward::NodeIds::new();
 
     // R2634 — the ONE live `WzConfig` this host runs on, built before the first
     // face so the weights it carries are what the first flood advertises. R2633
@@ -7297,7 +7363,9 @@ async fn run_router_hat_until(
         let node_stats_h = node_stats.clone();
         #[cfg(feature = "router-multicast-faces")]
         let membership_h = mcast_membership.clone();
-        let handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
+        let handler = move |view: &QueryRef<'_>,
+                            out: &mut dyn ReplyOut,
+                            _: wz::runtime_tokio::router_forward::EntityId| {
             // Resolved per GET off the shared config, exactly as the peer host does —
             // zenoh re-reads the live config inside its admin handler
             // (net/runtime/adminspace.rs:456-457). ONE read feeds BOTH the root ctx
@@ -7450,15 +7518,18 @@ async fn run_router_hat_until(
                 );
             }
         };
-        forwarder.register_local_queryable(
-            &queryable_key,
-            wz::runtime_tokio::adminspace::ADMIN_QUERYABLE_COMPLETE,
-            Box::new(handler),
-        );
-        log::info!(
-            "wz-ap-demo router-hat: adminspace router legs hosted at {queryable_key} \
-             (linkstate/<region>, route/successor)"
-        );
+        if let Some(id) = host_id(&ids, &queryable_key) {
+            forwarder.register_local_queryable(
+                id,
+                &queryable_key,
+                wz::runtime_tokio::adminspace::ADMIN_QUERYABLE_COMPLETE,
+                Box::new(handler),
+            );
+            log::info!(
+                "wz-ap-demo router-hat: adminspace router legs hosted at {queryable_key} \
+                 (linkstate/<region>, route/successor)"
+            );
+        }
 
         // The capacity report, under the extension root and not inside upstream's admin space:
         // a GET for `@/**` cannot meet it, so upstream's answers are the bytes they were. Read
@@ -7472,27 +7543,38 @@ async fn run_router_hat_until(
             let capacity_sessions = forwarder.sessions_view();
             let capacity_counters = session_ceiling.clone();
             let capacity_egress = forwarder.egress_view();
-            let capacity_handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                let read =
-                    wz::runtime_tokio::admin_read_permit(&capacity_cfg.guard().admin_permissions());
-                let report = capacity_cfg.guard().capacity_report(
-                    capacity_sessions.admin_sessions().len(),
-                    capacity_counters.refused_over_max_sessions(),
-                    capacity_counters.refused_over_capacity(),
-                    capacity_counters.shed_over_capacity(),
-                    Some(capacity_egress.counts()),
-                );
-                if answer_capacity_query(view, out, &capacity_zid, read, &report)
-                    == AdminAnswerOutcome::DeniedRead
-                {
-                    log::error!(
-                        "{}",
-                        wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
+            let capacity_handler =
+                move |view: &QueryRef<'_>,
+                      out: &mut dyn ReplyOut,
+                      _: wz::runtime_tokio::router_forward::EntityId| {
+                    let read = wz::runtime_tokio::admin_read_permit(
+                        &capacity_cfg.guard().admin_permissions(),
                     );
-                }
-            };
-            forwarder.register_local_queryable(&capacity_key, true, Box::new(capacity_handler));
-            log::info!("wz-ap-demo router-hat: capacity report hosted at {capacity_key}");
+                    let report = capacity_cfg.guard().capacity_report(
+                        capacity_sessions.admin_sessions().len(),
+                        capacity_counters.refused_over_max_sessions(),
+                        capacity_counters.refused_over_capacity(),
+                        capacity_counters.shed_over_capacity(),
+                        Some(capacity_egress.counts()),
+                    );
+                    if answer_capacity_query(view, out, &capacity_zid, read, &report)
+                        == AdminAnswerOutcome::DeniedRead
+                    {
+                        log::error!(
+                            "{}",
+                            wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
+                        );
+                    }
+                };
+            if let Some(id) = host_id(&ids, &capacity_key) {
+                forwarder.register_local_queryable(
+                    id,
+                    &capacity_key,
+                    true,
+                    Box::new(capacity_handler),
+                );
+                log::info!("wz-ap-demo router-hat: capacity report hosted at {capacity_key}");
+            }
         }
 
         // The resource snapshot, under the same extension root: a task takes one on the build's
@@ -7518,19 +7600,31 @@ async fn run_router_hat_until(
                 }
                 total
             }));
-            let snapshot_handler = move |view: &QueryRef<'_>, out: &mut dyn ReplyOut| {
-                let read =
-                    wz::runtime_tokio::admin_read_permit(&snapshot_cfg.guard().admin_permissions());
-                if service.answer(view, out, &snapshot_zid, read) == AdminAnswerOutcome::DeniedRead
-                {
-                    log::error!(
-                        "{}",
-                        wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
+            let snapshot_handler =
+                move |view: &QueryRef<'_>,
+                      out: &mut dyn ReplyOut,
+                      _: wz::runtime_tokio::router_forward::EntityId| {
+                    let read = wz::runtime_tokio::admin_read_permit(
+                        &snapshot_cfg.guard().admin_permissions(),
                     );
-                }
-            };
-            forwarder.register_local_queryable(&snapshot_key, true, Box::new(snapshot_handler));
-            log::info!("wz-ap-demo router-hat: resource snapshot hosted at {snapshot_key}");
+                    if service.answer(view, out, &snapshot_zid, read)
+                        == AdminAnswerOutcome::DeniedRead
+                    {
+                        log::error!(
+                            "{}",
+                            wz::runtime_tokio::adminspace::denied_read_diagnostic(view.keyexpr)
+                        );
+                    }
+                };
+            if let Some(id) = host_id(&ids, &snapshot_key) {
+                forwarder.register_local_queryable(
+                    id,
+                    &snapshot_key,
+                    true,
+                    Box::new(snapshot_handler),
+                );
+                log::info!("wz-ap-demo router-hat: resource snapshot hosted at {snapshot_key}");
+            }
         }
     }
 
@@ -7577,8 +7671,9 @@ async fn run_router_hat_until(
                 opener,
             },
             |pattern, handler| {
-                forwarder.register_local_queryable(pattern, true, handler);
-                Ok::<usize, std::convert::Infallible>(0)
+                let id = host_id(&ids, pattern).ok_or("no entity id is left")?;
+                forwarder.register_local_queryable(id, pattern, true, handler);
+                Ok::<usize, &str>(0)
             },
         );
     }
@@ -7825,8 +7920,10 @@ async fn run_router_hat_until(
                 AdminConfigWriteOutcome::NotAWrite => {}
             }
         };
-        forwarder.register_local_subscriber(&write_key, Box::new(write_handler));
-        log::info!("wz-ap-demo router-hat: adminspace config WRITE at {write_key}");
+        if let Some(id) = host_id(&ids, &write_key) {
+            forwarder.register_local_subscriber(id, &write_key, Box::new(write_handler));
+            log::info!("wz-ap-demo router-hat: adminspace config WRITE at {write_key}");
+        }
     }
 
     // The node's id as the host loop's heartbeat names it, read before `params` moves into the
@@ -9037,7 +9134,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
     let hosted_volume_id = storage_host_volume_id(storage_dir.as_deref());
     #[cfg(feature = "storage-backend-filesystem")]
     if let Some(ref dir) = storage_dir {
-        use wz::runtime_tokio::filesystem_storage::FilesystemVolume;
+        use wz::storage_filesystem::FilesystemVolume;
         manager.register_volume("fs", Box::new(FilesystemVolume::new(dir.clone())));
         log::info!(
             "wz-ap-demo storage-host: durable filesystem volume 'fs' rooted at {dir} \
@@ -9064,7 +9161,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
     // `storage-add <name>@<volume_id>:<keyexpr>`, so it is logged.
     #[cfg(all(unix, feature = "storage-mgr-dynamic-volume-loading"))]
     if let Some(dv) = dynamic_volume {
-        use wz::runtime_tokio::dynamic_volume::DynamicVolume;
+        use wz_storage_volumes::dynamic_volume::DynamicVolume;
         // The `capability()` call below is the Volume trait's, and it is logged
         // rather than merely read: whether the loaded volume claims Durable is the
         // one thing an operator needs to see before trusting a storage to it.
@@ -9640,7 +9737,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
                         // (`plugins/zenoh-backend-traits/src/config.rs` @
                         // `pub fn backend(&self) -> &str {`).
                         let backend_name = backend.as_deref().unwrap_or(volume_id.as_str());
-                        match wz::runtime_tokio::storage_manager_service::build_volume(
+                        match wz_storage_volumes::volume_build::build_volume(
                             backend_name,
                             volume_cfg,
                         ) {

@@ -1562,9 +1562,13 @@ choice WZ_POLICY_AGGREGATE_FILTER_MATCH
 	  asks no aggregated answer counts them, so a peer that declares a wider key and
 	  answers no Interest opens it; an answer a router aggregated for another filter
 	  of the session whose key meets this one's opens it too. `equals`, as
-	  zenoh-pico: only a declaration on the filter's own key, which is the key a
-	  router's aggregated answer names. A filter that asks no aggregated answer is
-	  counted the same under either value.
+	  zenoh-pico reads a router's answer: of a peer that answers the session's
+	  Interests, only a declaration on the filter's own key, which is the key a
+	  router's aggregated answer names; a peer that answers no Interest aggregates
+	  nothing, so each declaration it pushes opens the filter where its key meets
+	  the filter's, where zenoh-pico's filter stays closed and holds every write
+	  back. A filter that asks no aggregated answer is counted the same under
+	  either value.
 	  Upstream: zenoh asks its peers for no aggregated answer: a publisher's and a
 	  querier's Interest are never aggregate (`zenoh/src/api/session.rs` @
 	  `options: InterestOptions::KEYEXPRS + InterestOptions::SUBSCRIBERS,`), so a
@@ -1631,6 +1635,7 @@ config WZ_POLICY_MULTICAST_DECLARATIONS_ALLOWS_ON
 
 config WZ_POLICY_LOCAL_SUBSCRIBER
 	bool "local-subscriber"
+	default y if WZ_CAP_LOCALITY_OPTIONS_SUB
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
 	depends on WZ_CAP_LOCAL_SUBSCRIBER
 	help
@@ -1640,7 +1645,9 @@ config WZ_POLICY_LOCAL_SUBSCRIBER
 	  also reach the session's own subscribers whose origin admits them, inside the
 	  call and on the caller's thread, and the write filter and matching status count
 	  those subscribers, as zenoh's and zenoh-c's sessions do. A build without the
-	  local-subscriber capability has only off.
+	  local-subscriber capability has only off. A build with locality-options-sub
+	  states zenoh-pico's local subscriber switch in its header, so its sessions open
+	  with it on, as zenoh-pico's built with that switch.
 	  Upstream: zenoh-pico's default build delivers a session's own put and delete
 	  to no subscriber of that session
 	  (`vendor/zenoh-pico/cmake/feature_config.cmake` @
@@ -1665,6 +1672,7 @@ config WZ_POLICY_LOCAL_SUBSCRIBER_ALLOWS_ON
 
 config WZ_POLICY_LOCAL_QUERYABLE
 	bool "local-queryable"
+	default y if WZ_CAP_LOCALITY_OPTIONS_QUERY
 	default y if !WZ_POLICY_RUN_TIME_SELECTION
 	depends on WZ_CAP_LOCAL_QUERYABLE
 	help
@@ -1674,7 +1682,9 @@ config WZ_POLICY_LOCAL_QUERYABLE
 	  get is also answered by the session's own queryables whose origin admits it,
 	  inside the call and on the caller's thread, and the write filter and matching
 	  status count those queryables, as zenoh's and zenoh-c's sessions do. A build
-	  without the local-queryable capability has only off.
+	  without the local-queryable capability has only off. A build with
+	  locality-options-query states zenoh-pico's local queryable switch in its
+	  header, so its sessions open with it on, as zenoh-pico's built with that switch.
 	  Upstream: zenoh-pico's default build asks a session's own get of no queryable
 	  of that session (`vendor/zenoh-pico/cmake/feature_config.cmake` @
 	  `set(Z_FEATURE_LOCAL_QUERYABLE 0`).
@@ -2147,6 +2157,40 @@ config WZ_POLICY_INTEREST_ANSWER_ALLOWS_ON
 	bool "interest-answer allows on" if !WZ_POLICY_INTEREST_ANSWER
 	default y
 	depends on WZ_CAP_INTEREST_ANSWER
+	help
+	  Whether `on` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LOOKUP_AFTER_LOSS
+	bool "lookup-after-loss"
+	default y
+	help
+	  What a client that states no endpoint and found its node by scouting does once
+	  it loses that node. Off, as upstream, it stays open without a node and looks
+	  for none. On, it scouts again as its open did and opens a link to the first
+	  node that answers, which may be another node than the one it lost; a locator
+	  it reached before is not dialled again for its own sake, so a node that moved
+	  is found where it answers now. The open's own lookup is the same either way.
+	  Only the cooperative engine looks again, as the first dial of the walk its
+	  session starts again after the loss, over sockets its arena holds.
+	  Upstream: A client that found its node by scouting does not look for one again
+	  once it loses it: a lost session is dialled again only at the endpoints the
+	  config connects to (`zenoh/src/net/runtime/orchestrator.rs` @
+	  `pub(super) fn closed_session(session: &RuntimeSession) {`), so a client that
+	  states none stays without a node.
+
+config WZ_POLICY_LOOKUP_AFTER_LOSS_ALLOWS_OFF
+	bool "lookup-after-loss allows off" if WZ_POLICY_LOOKUP_AFTER_LOSS
+	default y
+	help
+	  Whether `off` stays selectable after the build; the chosen default always does.
+	  A target with no operating system, or a build where nothing selects a policy after it,
+	  keeps only the default unless this is set here.
+
+config WZ_POLICY_LOOKUP_AFTER_LOSS_ALLOWS_ON
+	bool "lookup-after-loss allows on" if !WZ_POLICY_LOOKUP_AFTER_LOSS
+	default y
 	help
 	  Whether `on` stays selectable after the build; the chosen default always does.
 	  A target with no operating system, or a build where nothing selects a policy after it,

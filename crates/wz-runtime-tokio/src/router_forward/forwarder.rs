@@ -31,6 +31,7 @@ use wz_session_core::query_sink::{QueryRef, ReplyOut};
 use wz_session_core::region_partition::SouthPartition;
 use wz_session_core::sink::SampleRef;
 use wz_session_core::wire::RequestOwned;
+use wz_session_core::wire_id::EntityId;
 
 use super::{FaceRouter, HeldRouterQuery, LocalFaceSink, MatchPlane, TokioFace};
 use crate::accept_loop::{DialIntentSender, FaceForwarder};
@@ -44,8 +45,8 @@ use crate::sync::PlainLocks;
 /// a [`RouterForwarder`].
 pub type TokioRouter = FaceRouter<TokioFace, PlainLocks>;
 
-/// What a queryable the router hosts is handed for each query.
-type QueryHandler = Box<dyn FnMut(&QueryRef<'_>, &mut dyn ReplyOut) + Send>;
+/// What a queryable the router hosts is handed for each query, with the id it is hosted under.
+type QueryHandler = Box<dyn FnMut(&QueryRef<'_>, &mut dyn ReplyOut, EntityId) + Send>;
 
 /// What a subscriber the router hosts is handed for each sample.
 type SampleHandler = Box<dyn FnMut(&SampleRef<'_>) + Send>;
@@ -212,17 +213,30 @@ entry_points! {
     fn declare_local_interest(&self, id: u64, keyexpr: &str, queryables: bool);
     fn undeclare_local_interest(&self, id: u64, queryables: bool);
     fn set_gossip_multihop(&self, enabled: bool);
-    fn register_local_queryable(&self, keyexpr: &str, complete: bool, handler: QueryHandler);
-    fn host_subscriber_from(&self, keyexpr: &str, origin: Locality, handler: SampleHandler) -> u64;
+    fn register_local_queryable(
+        &self,
+        id: EntityId,
+        keyexpr: &str,
+        complete: bool,
+        handler: QueryHandler,
+    );
+    fn host_subscriber_from(
+        &self,
+        id: EntityId,
+        keyexpr: &str,
+        origin: Locality,
+        handler: SampleHandler,
+    );
     fn host_queryable_from(
         &self,
+        id: EntityId,
         keyexpr: &str,
         complete: bool,
         origin: Locality,
         handler: QueryHandler,
-    ) -> u64;
-    fn unhost_subscriber(&self, id: u64) -> bool;
-    fn unhost_queryable(&self, id: u64) -> bool;
+    );
+    fn unhost_subscriber(&self, id: EntityId) -> bool;
+    fn unhost_queryable(&self, id: EntityId) -> bool;
     fn attach_local_face(&self, sink: LocalFaceSink);
     fn set_self_locators(&self, locators: Vec<String>);
     fn enable_autoconnect_into(&self, policy: AutoConnect, tx: DialIntentSender);
@@ -230,9 +244,9 @@ entry_points! {
     fn initial_declares_pending(&self) -> usize;
     fn autoconnects_pending(&self) -> usize;
     #[cfg(feature = "routing-token-tables")]
-    fn host_token(&self, keyexpr: &str) -> u64;
+    fn host_token(&self, id: EntityId, keyexpr: &str);
     #[cfg(feature = "routing-token-tables")]
-    fn unhost_token(&self, id: u64) -> bool;
+    fn unhost_token(&self, id: EntityId) -> bool;
     #[cfg(feature = "routing-token-tables")]
     fn local_tokens_alive(&self, keyexpr: &str) -> Vec<String>;
     #[cfg(feature = "routing-token-tables")]

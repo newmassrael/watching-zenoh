@@ -177,7 +177,7 @@ where
     H::Handle: 'static,
 {
     let session = H::downgrade(engine);
-    wz_capi_port::QueryableSink::shared(move |query, row| {
+    wz_capi_port::QueryableSink::shared(move |query, row, _queryable| {
         if let Some(engine) = H::upgrade(&session) {
             let answered =
                 wz_capi_port::SessionApi::answer_query(&*engine, row, query.keyexpr, &mut |out| {
@@ -219,6 +219,9 @@ pub(crate) fn params(whatami: WhatAmI, zid: u8) -> SessionInitParams {
 /// What the test tells the router to do.
 enum Command {
     DeclareSubscriber(wz_session_core::wire_id::EntityId, &'static str),
+    /// Answer Interest `.0` with subscriber `.1` on the key `.2`, stamped with the Interest, as a
+    /// router answers one: the stand-in is then a peer that answers the session's Interests.
+    AnswerSubscriber(u64, wz_session_core::wire_id::EntityId, &'static str),
     /// Declare queryable `.0` on the key, complete as `.2` says. Declared only: it answers
     /// nothing, which is all a test of what matches needs. Only the builds whose tests watch or
     /// match a peer's queryables send it: a key's matching listener, the faces' table of a listener
@@ -441,6 +444,9 @@ struct Seen {
     declares: usize,
     /// The id of each subscriber the router was declared, in the order the declarations arrived.
     subscribers: Vec<u64>,
+    /// The id of each queryable the router was declared, in the order the declarations arrived.
+    #[cfg(feature = "queryable")]
+    queryables: Vec<u64>,
     /// The kind of each key expression and subscriber declaration the router was told, in the
     /// order they arrived: what the replay's order of kinds is read by.
     declared_kinds: Vec<&'static str>,
@@ -459,6 +465,8 @@ struct Seen {
     #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
     undeclared_keyexprs: Vec<u64>,
     interests: usize,
+    /// The id of each Interest the router was sent, in the order they arrived.
+    interest_ids: Vec<u64>,
     /// The Interest each subscriber declaration that answers one names, in the order they arrived.
     #[cfg(wz_initial_final)]
     subscriber_answers: Vec<u64>,
@@ -1033,6 +1041,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             ) => {
                                 seen.undeclared_subscribers.push(gone.id);
                             }
+                            #[cfg(feature = "queryable")]
+                            wz_codecs::declare::DeclareViewVariant::CodecZenohDeclQueryable(
+                                queryable,
+                            ) => {
+                                seen.queryables.push(queryable.id);
+                            }
                             #[cfg(any(feature = "link-sets", feature = "shared-key-ids"))]
                             wz_codecs::declare::DeclareViewVariant::CodecZenohUndeclKexpr(gone) => {
                                 seen.undeclared_keyexprs.push(gone.id);
@@ -1077,11 +1091,12 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             }
                         }
                     }
-                    if let Some(_interest) = record.interest() {
+                    if let Some(interest) = record.interest() {
                         seen.interests += 1;
+                        seen.interest_ids.push(interest.interest_id);
                         #[cfg(feature = "open-plan")]
                         match wz_session_core::interest_build::interest_body(
-                            &_interest.header_c_or_f,
+                            &interest.header_c_or_f,
                         ) {
                             None => seen.interest_asks.push(None),
                             Some(body) => {
@@ -1101,7 +1116,7 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                             feature = "queryable"
                         ))]
                         if let Some(keyexpr) =
-                            wz_session_core::interest_build::interest_body(&_interest.header_c_or_f)
+                            wz_session_core::interest_build::interest_body(&interest.header_c_or_f)
                                 .and_then(|body| body.keyexpr.as_option())
                         {
                             let (id, rest, _sender) =
@@ -1223,6 +1238,11 @@ impl<C: ClockSource + 'static> StandInSession<C> {
                     id,
                     wz_session_core::named_key::NamedKey::literal(key).expect("a key"),
                 );
+            }
+            Command::AnswerSubscriber(interest, id, key) => {
+                use wz_session_core::response_sink::DeclareReplySink;
+                self.actions
+                    .send_declare_subscriber_reply(u64::from(id), key, interest);
             }
             #[cfg(any(
                 feature = "key-matching-listener",
@@ -1756,6 +1776,7 @@ fn client_config() -> CoopConfig {
         timeouts: SessionTimeouts::spec_defaults(),
         open_timeout_ms: 5_000,
         redial_ms: None,
+        dial_from: crate::DialFrom::Listed,
         idle_wait_ms: 100,
         listen: Vec::new(),
         accept_pending: crate::arena::admitted_handshakes(
@@ -4129,6 +4150,10 @@ impl LinkWaits for WatchedWaits {
         }
         self.0.attach(on);
     }
+
+    fn hold_links(&self, links: usize) -> Result<(), wz_runtime_coop::session_drive::LinksRefused> {
+        self.0.hold_links(links)
+    }
 }
 
 /// What the waits of [`WatchedWaits`] counted, each wait once as it began and once as it came
@@ -6011,6 +6036,9 @@ mod face_rejoin;
 mod face_table;
 #[cfg(feature = "connectivity")]
 mod faces;
+mod node_dial;
+#[cfg(all(feature = "lookup-walk", feature = "scout-datagram"))]
+mod walk_lookup;
 // What a listening peer allocates while the faces of the nodes that dial it come and go.
 #[cfg(feature = "listen")]
 mod listener_heap;

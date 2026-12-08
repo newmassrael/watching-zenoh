@@ -2019,6 +2019,13 @@ impl<P: Storage> EndpointTexts<P> {
         self.write(EndpointRole::Listen, text)
     }
 
+    /// Let go of every endpoint to dial, so the next written takes the first row again: what a
+    /// session whose endpoints to dial a lookup writes asks before each lookup writes them. The
+    /// rows are kept, so writing them again takes no memory.
+    pub fn clear_dials(&mut self) {
+        self.dial.clear();
+    }
+
     /// The text of the endpoint of `role` at `at`; empty past the last.
     #[inline(never)]
     pub fn text(&self, role: EndpointRole, at: usize) -> &str {
@@ -2064,10 +2071,14 @@ pub enum DialEndpoint {
     /// The endpoint to listen on in this row of the session's texts.
     #[cfg(feature = "listen")]
     Port(usize),
-    /// An endpoint named apart from the session's texts.
+    /// An endpoint named apart from the session's texts, and the node the dial is made for where
+    /// it names one ([`DialNamed::for_node`]).
     #[cfg(feature = "listen")]
-    Named(LocatorText),
+    Named(LocatorText, Option<NodeZid>),
 }
+
+/// The zid of the node a dial is made for, in its sixteen-byte form.
+pub type NodeZid = [u8; wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES];
 
 impl DialEndpoint {
     /// The endpoint a dial reaches: the one `named` names apart from the session's, or else the
@@ -2076,7 +2087,7 @@ impl DialEndpoint {
     pub fn of(row: usize, named: DialNamed) -> Self {
         #[cfg(feature = "listen")]
         if let Some(text) = named.text {
-            return DialEndpoint::Named(text);
+            return DialEndpoint::Named(text, named.node);
         }
         #[cfg(not(feature = "listen"))]
         let DialNamed {} = named;
@@ -2087,8 +2098,11 @@ impl DialEndpoint {
     /// of one named apart, nothing for the session's own.
     pub fn into_named(self) -> DialNamed {
         #[cfg(feature = "listen")]
-        if let DialEndpoint::Named(text) = self {
-            return DialNamed::apart(text);
+        if let DialEndpoint::Named(text, node) = self {
+            return DialNamed {
+                text: Some(text),
+                node,
+            };
         }
         #[cfg(not(feature = "listen"))]
         let DialEndpoint::Listed(_) = self;
@@ -2102,7 +2116,17 @@ impl DialEndpoint {
             #[cfg(feature = "listen")]
             DialEndpoint::Port(at) => texts.listen_text(*at),
             #[cfg(feature = "listen")]
-            DialEndpoint::Named(text) => text,
+            DialEndpoint::Named(text, _) => text,
+        }
+    }
+
+    /// The node the dial is made for, whose zid its link's InitAck must carry: one named apart
+    /// for a node ([`DialNamed::for_node`]); `None` for any other.
+    #[cfg(feature = "listen")]
+    pub fn node(&self) -> Option<NodeZid> {
+        match self {
+            DialEndpoint::Named(_, node) => *node,
+            _ => None,
         }
     }
 }
@@ -2116,13 +2140,30 @@ impl DialEndpoint {
 pub struct DialNamed {
     #[cfg(feature = "listen")]
     text: Option<LocatorText>,
+    #[cfg(feature = "listen")]
+    node: Option<NodeZid>,
 }
 
 impl DialNamed {
     /// An endpoint named apart from the session's, by its text.
     #[cfg(feature = "listen")]
     pub fn apart(text: LocatorText) -> Self {
-        Self { text: Some(text) }
+        Self {
+            text: Some(text),
+            node: None,
+        }
+    }
+
+    /// An endpoint named apart from the session's, by its text, dialled for the node of zid
+    /// `node`: a link whose InitAck carries another zid closes before its Open, as upstream's dial
+    /// of a node it scouted does (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `match manager.open_transport_unicast_with_zid(endpoint, zid).await {`).
+    #[cfg(feature = "listen")]
+    pub fn for_node(text: LocatorText, node: NodeZid) -> Self {
+        Self {
+            text: Some(text),
+            node: Some(node),
+        }
     }
 }
 
@@ -5596,6 +5637,27 @@ mod tests {
     /// The endpoint the named dials of these tests reach, written as the session's first.
     const NAMED: &str = "tcp/router.example:7447";
 
+    /// Endpoints to dial let go of are written again from the first row, up to the rows the
+    /// session reserved, and those to listen on stay. Turned red by a clear that keeps a text, or
+    /// one that lets go of the rows to listen on.
+    #[test]
+    fn endpoints_to_dial_let_go_of_are_written_again_from_the_first_row() {
+        let mut texts = EndpointTexts::counted(2, 1);
+        assert_eq!(texts.write_dial("tcp/10.0.0.1:7447"), Ok(0));
+        assert_eq!(texts.write_dial("tcp/10.0.0.2:7447"), Ok(1));
+        assert_eq!(texts.write_listen("tcp/0.0.0.0:7447"), Ok(0));
+        texts.clear_dials();
+        assert_eq!((texts.dials(), texts.dial_text(0)), (0, ""));
+        assert_eq!(texts.listen_text(0), "tcp/0.0.0.0:7447");
+        assert_eq!(texts.write_dial("udp/10.0.0.3:7447"), Ok(0));
+        assert_eq!(texts.write_dial("udp/10.0.0.4:7447"), Ok(1));
+        assert_eq!(
+            texts.write_dial("udp/10.0.0.5:7447"),
+            Err(EndpointTextRefused::Full)
+        );
+        assert_eq!(texts.dial_text(1), "udp/10.0.0.4:7447");
+    }
+
     /// The session's endpoints of a named dial: `endpoint` in the first row.
     fn texts_of(endpoint: &str) -> EndpointTexts<OnUse> {
         let mut texts = EndpointTexts::counted(1, 0);
@@ -8445,8 +8507,8 @@ mod tests {
 
     /// The endpoint a dial reaches is the session's own in the row its face's life dials, unless
     /// the dial names one apart (with `listen`), and what a dial holds of an endpoint is that
-    /// name alone. Turned red by a named endpoint read as the life's row, or a row kept in what
-    /// the dial holds.
+    /// name alone, with the node a dial for a node names. Turned red by a named endpoint read as
+    /// the life's row, a row kept in what the dial holds, or the node dropped on the way.
     #[test]
     fn a_dials_endpoint_is_its_lifes_row_unless_it_names_one_apart() {
         assert_eq!(
@@ -8460,9 +8522,21 @@ mod tests {
             let named = DialNamed::apart(text.clone());
             assert_eq!(
                 DialEndpoint::of(2, named.clone()),
-                DialEndpoint::Named(text.clone())
+                DialEndpoint::Named(text.clone(), None)
             );
-            assert_eq!(DialEndpoint::Named(text).into_named(), named);
+            assert_eq!(DialEndpoint::Named(text.clone(), None).into_named(), named);
+            assert_eq!(
+                DialEndpoint::of(2, named).node(),
+                None,
+                "a text names no node"
+            );
+            let node = [0xA1; 16];
+            let for_node = DialNamed::for_node(text.clone(), node);
+            let endpoint = DialEndpoint::of(2, for_node.clone());
+            assert_eq!(endpoint, DialEndpoint::Named(text, Some(node)));
+            assert_eq!(endpoint.node(), Some(node), "the node goes with the text");
+            assert_eq!(endpoint.into_named(), for_node);
+            assert_eq!(DialEndpoint::Listed(2).node(), None);
             assert_eq!(DialEndpoint::Port(1).into_named(), DialNamed::default());
         }
     }
@@ -8680,7 +8754,7 @@ mod tests {
             faces.put_dial(0, named);
             assert_eq!(
                 faces.end_dial(0, 3),
-                Some(DialEndpoint::Named(text)),
+                Some(DialEndpoint::Named(text, None)),
                 "a name apart, not the row"
             );
         }
@@ -9979,7 +10053,7 @@ mod tests {
                 "past the listen rows"
             );
             assert_eq!(
-                DialEndpoint::Named(LocatorText::try_from("tcp/1.2.3.4:1").expect("a row"))
+                DialEndpoint::Named(LocatorText::try_from("tcp/1.2.3.4:1").expect("a row"), None)
                     .text(&texts),
                 "tcp/1.2.3.4:1"
             );

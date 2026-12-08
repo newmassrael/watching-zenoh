@@ -1,0 +1,126 @@
+[[entry]]
+id = "intro"
+source = "e6fd4b322244d743"
+text = '''
+zext/catalog.h 는 JSON5 선언 하나에서 읽는 배포의 메시지 카탈로그입니다.
+
+zext.h 의 일부입니다. zext.h 의 첫 주석이 여기 있는 모든 선언이 따르는 규칙을 밝힙니다. 프로그램은 zenoh-pico.h 다음에 zext.h 를 포함합니다.
+'''
+
+[[entry]]
+id = "section:constants"
+source = "971d002ec2b36f8d"
+title = '''상수'''
+text = '''
+
+'''
+
+[[entry]]
+id = "zext_message_direction_t"
+source = "528fe8d3b0c0448c"
+text = '''
+노드가 메시지를 발행하는지 구독하는지를 나타내는 비트이며, 둘 다 아니면 0 입니다(zext_message_catalog_get_direction).
+'''
+
+[[entry]]
+id = "zext_message_has_t"
+source = "928a173223995ccd"
+text = '''
+zext_message_entry_t::has 의 비트로, 항목이 무엇을 밝히는지 나타냅니다.
+'''
+
+[[entry]]
+id = "section:the-message-catalog"
+source = "edf36de013166967"
+title = '''메시지 카탈로그'''
+text = '''
+배포의 메시지를 데이터로 한 번 선언합니다. JSON5 텍스트 하나가 노드, e2e 프로필과 세그먼트 프로필, 그리고 각 메시지의 키 표현식, id, 그 메시지를 발행하고 구독하는 노드, 주기(이벤트 메시지는 없음), 보호(프로필과 헤더 값), 수신자가 슬롯을 묶는 송신자, 인스턴스 키, 재생 깊이, 감시, 세그먼트 프로필을 밝힙니다. 라이브러리는 텍스트를 한 번 읽고 판정합니다. 그다음 프로그램은 메시지마다 항목과 다른 확장 함수가 받는 부분들을 묻습니다. 그래서 라이브러리 하나로, 카탈로그를 건네받는 모든 배포를 다룹니다. 형식은 카탈로그의 JSON Schema 이며, 패키지는 이것을 config/message-catalog.schema.json 으로 담습니다. 불안정 표면에 속하며, message-catalog 기능이 있는 빌드에만 있습니다. 송신자, 수신자, 감시 행을 만드는 확장 함수는 각각 e2e-sender, e2e-receiver, e2e-supervision 도 필요합니다.
+
+메시지와 노드는 인덱스로 가리킵니다. 카탈로그의 메시지 목록에서 그 메시지의 위치, 노드 목록에서 그 노드의 위치입니다. 카탈로그는 한 번 읽은 뒤 바뀌지 않으므로 여러 스레드가 동시에 읽을 수 있습니다. 항목이 가리키는 키 표현식은 카탈로그가 존재하는 동안 유효합니다.
+'''
+
+[[entry]]
+id = "zext_message_entry_t"
+source = "925228df2beb836f"
+text = '''
+메시지 하나의 항목입니다. has 비트가 꺼진 숫자는 0 입니다.
+'''
+
+[[entry]]
+id = "zext_message_catalog_new"
+source = "10c000c1e6bdeb1f"
+text = '''
+카탈로그 텍스트를 읽고, 프로세스의 MESSAGE_CATALOG_ENTRIES(zext_runtime_limits_apply_document)와 빌드의 REPLAY_DEPTH_MAX, E2E_SENDER_SLOTS, INSTANCE_KEY_FIELDS, INSTANCES_PER_MESSAGE 에 비추어 판정합니다. 오류가 나면 this_ 는 언제나 null 상태입니다. refusal 은 NULL 이어도 되며, ZEXT_ERR_CONFIG_INVALID_VALUE(-89)일 때는 거부 이유를 담습니다: 거부의 낱말(스키마의 `x-zext-refusals`, 예를 들어 duplicate_id 나 replay_depth_out_of_range), 해당 위치를 가리키는 JSON 포인터, 그리고 문장 하나입니다.
+
+Z_OK; this_ 나 text 가 NULL 이면 ZEXT_ERR_NULL; text 가 UTF-8 이 아니면 Z_EINVAL(-75); 카탈로그가 거부되면 ZEXT_ERR_CONFIG_INVALID_VALUE.
+'''
+
+[[entry]]
+id = "zext_message_catalog_len"
+source = "002625384cc65372"
+text = '''
+카탈로그가 선언하는 메시지 개수입니다. catalog 가 NULL 이면 0 입니다.
+'''
+
+[[entry]]
+id = "zext_message_catalog_find"
+source = "1357815ad2673512"
+text = '''
+key_expr 위에 put 하는 메시지, id 를 가진 메시지, name 이라는 노드의 인덱스입니다. Z_OK; 해당하는 것이 없으면 ZEXT_ERR_NOT_FOUND; text 가 UTF-8 이 아니면 Z_EINVAL; 인자가 NULL 이면 ZEXT_ERR_NULL.
+'''
+
+[[entry]]
+id = "zext_message_catalog_get_entry"
+source = "4e82ec5f792c5b97"
+text = '''
+메시지 index 의 항목을 out 에 씁니다(오류가 나면 언제나 0 으로 채움). Z_OK; 그런 메시지가 없으면 Z_EINVAL; 인자가 NULL 이면 ZEXT_ERR_NULL.
+'''
+
+[[entry]]
+id = "zext_message_catalog_get_direction"
+source = "a2550424c24f8419"
+text = '''
+node 가 메시지 index 를 발행하는지 구독하는지를 ZEXT_MESSAGE_PUBLISHES 와 _SUBSCRIBES 비트로 알려 줍니다. 둘 다 아니거나, 그런 메시지나 노드가 없으면 0 입니다.
+'''
+
+[[entry]]
+id = "zext_message_catalog_get_supervision_start_delay"
+source = "4880b239aaba63be"
+text = '''
+배포의 모든 수신 감시기를 만들 때 쓰는 시작 지연(밀리초)입니다. 카탈로그가 밝히지 않으면 0 입니다.
+'''
+
+[[entry]]
+id = "zext_e2e_sender_from_catalog"
+source = "13de55c4c8cf0269"
+text = '''
+e2e-sender 가 필요합니다. 송신 노드가 catalog 의 메시지 index 를 보호할 때 쓰는 송신자를, 메시지의 프로필과 헤더 값, 그리고 노드의 주소에서 options 에 따라(NULL 이면 기본값) 만듭니다. zext_e2e_sender_new 가 만드는 것과 같은 핸들입니다. 오류가 나면 this_ 는 언제나 null 상태입니다. refusal 은 NULL 이어도 됩니다.
+
+Z_OK; 그런 메시지나 노드가 없으면 Z_EINVAL; 알 수 없는 rollover 이면 Z_EINVAL; 노드가 메시지를 발행하지 않거나, 메시지가 보호되지 않거나, 옵션이 거부되면 ZEXT_ERR_CONFIG_INVALID_VALUE 이며 refusal 이 이유를 밝힘; catalog 나 this_ 가 NULL 이면 ZEXT_ERR_NULL.
+'''
+
+[[entry]]
+id = "zext_e2e_receiver_from_catalog"
+source = "766d9e86ebb8646b"
+text = '''
+e2e-receiver 가 필요합니다. 수신 노드가 catalog 의 메시지 index 를 판정할 때 쓰는 수신자를 메시지의 프로필과 헤더 값에서 만듭니다. 항목이 나열한 송신자마다 그 식별에 묶인 슬롯 하나를 두고, 송신자를 나열하지 않았으면 스트림 하나를 둡니다. zext_e2e_receiver_new 가 만드는 것과 같은 핸들입니다. 오류가 나면 this_ 는 언제나 null 상태입니다.
+
+Z_OK; 그런 메시지나 노드가 없으면 Z_EINVAL; e2e-sender-demux 가 없는 빌드에서 송신자를 나열한 메시지이면 ZEXT_ERR_UNSUPPORTED; 노드가 메시지를 구독하지 않거나 메시지가 보호되지 않으면 ZEXT_ERR_CONFIG_INVALID_VALUE 이며 refusal 이 이유를 밝힘; catalog 나 this_ 가 NULL 이면 ZEXT_ERR_NULL.
+'''
+
+[[entry]]
+id = "zext_message_catalog_get_supervision_rows"
+source = "05d14c922cb8ff3d"
+text = '''
+e2e-supervision 이 필요합니다. node 의 수신 감시기가 메시지 index 에 쓰는 행의 개수(항목이 나열한 송신자마다 하나, 없으면 하나)를 알려 주고, 그 행들을 supervisor 에 추가하는 확장 함수입니다. 각 행은 메시지의 주기와 계수를 쓰며, 각 행의 송신자는 그 스트림을 보내는 노드의 인덱스(zext_stream_supervisor_set_sender_present 가 받는 숫자)입니다. 스트림 번호는 수신자 슬롯의 순서로 out_streams 에 쓰고, 그 개수는 written 에 씁니다.
+
+Z_OK; capacity 가 행의 개수보다 작으면 어떤 행도 추가하기 전에 ZEXT_ERR_OVERFLOW(-74); 그런 메시지나 노드가 없으면 Z_EINVAL; 노드가 메시지를 구독하지 않거나 메시지의 수신이 감시되지 않으면 ZEXT_ERR_CONFIG_INVALID_VALUE; 감시기가 행을 거부하면 zext_stream_supervisor_add 의 코드이며, 그 앞의 행들은 추가되어 written 에 집계됨; 인자가 NULL 이면 ZEXT_ERR_NULL.
+'''
+
+[[entry]]
+id = "section:pointer-types-of-the-doors-rule-d1"
+source = "24133a4abac7b9d1"
+title = '''확장 함수의 포인터 타입(규칙 D1)'''
+text = '''
+
+'''

@@ -44,6 +44,8 @@ use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::{PublishError, PublishOptions};
 use wz_session_core::session_zid::SessionZid;
+#[cfg(wz_tokio_node)]
+use wz_session_core::wire_id::EntityId;
 
 use crate::session::EngineHold;
 
@@ -348,14 +350,34 @@ impl NodePlane {
         }
     }
 
-    /// The cache's queryable on `keyexpr`, hosted on the node and answering out of `store`.
-    fn declare_cache_queryable(&self, keyexpr: &str, store: &CacheStore) -> NodeCacheQueryable {
+    /// An entity id of the node's one count, which every declaration of its program takes, as
+    /// upstream's advanced publisher declares its queryable and its token on its session, each
+    /// numbered by the runtime (`zenoh/src/api/session.rs` @
+    /// `let id = self.0.runtime.next_id();`); refused once spent, never wrapped.
+    fn entity_id(&self) -> Result<EntityId, AdvancedPublisherError> {
+        SessionApi::next_entity_id(&*self.node).ok_or(AdvancedPublisherError::EntityIdsExhausted)
+    }
+
+    /// The cache's queryable on `keyexpr`, hosted on the node under `id` and answering out of
+    /// `store`.
+    fn declare_cache_queryable(
+        &self,
+        id: EntityId,
+        keyexpr: &str,
+        store: &CacheStore,
+    ) -> NodeCacheQueryable {
         // INCOMPLETE, as a session's is: the only honest answer a bounded ring can give.
-        let id = self.node.forwarder().host_queryable_from(
+        let handler = store.query_handler(wz_node_time::timestamp_source::wall_clock_ntp64);
+        self.node.forwarder().host_queryable_from(
+            id,
             keyexpr,
             false,
             Locality::Any,
-            Box::new(store.query_handler(wz_node_time::timestamp_source::wall_clock_ntp64)),
+            Box::new(
+                move |query: &wz_session_core::query_sink::QueryRef<'_>,
+                      out: &mut dyn wz_session_core::query_sink::ReplyOut,
+                      _: EntityId| handler(query, out),
+            ),
         );
         NodeCacheQueryable {
             forwarder: self.node.shared_forwarder(),
@@ -414,7 +436,7 @@ impl NodePlane {
 #[cfg(wz_tokio_node)]
 pub(crate) struct NodeCacheQueryable {
     forwarder: wz_runtime_tokio::router_forward::RouterForwarder,
-    id: u64,
+    id: EntityId,
 }
 
 #[cfg(wz_tokio_node)]
@@ -428,7 +450,7 @@ impl Drop for NodeCacheQueryable {
 #[cfg(wz_tokio_node)]
 pub(crate) struct NodeToken {
     node: Arc<wz_capi_core::drive::RouterState>,
-    id: u64,
+    id: EntityId,
 }
 
 #[cfg(wz_tokio_node)]
@@ -468,16 +490,24 @@ impl NodePublisher {
         // The node's own entity id space, the one its program's declarations take, as upstream's
         // publisher takes its runtime's (`zenoh/src/api/session.rs` @
         // `let id = self.0.runtime.next_id();`); refused once spent, never wrapped.
-        let eid = SessionApi::next_entity_id(&*plane.node)
-            .ok_or(AdvancedPublisherError::EntityIdsExhausted)?;
+        let eid = plane.entity_id()?;
         let adv_keyexpr = plan.adv_keyexpr(eid);
-        let queryable = cache
-            .as_ref()
-            .map(|store| plane.declare_cache_queryable(&adv_keyexpr, store));
-        let token = plan.detection().then(|| NodeToken {
-            node: Arc::clone(&plane.node),
-            id: plane.node.declare_token(&adv_keyexpr),
-        });
+        let queryable = match cache.as_ref() {
+            Some(store) => {
+                Some(plane.declare_cache_queryable(plane.entity_id()?, &adv_keyexpr, store))
+            }
+            None => None,
+        };
+        let token = if plan.detection() {
+            let id = plane.entity_id()?;
+            plane.node.declare_token(id, &adv_keyexpr);
+            Some(NodeToken {
+                node: Arc::clone(&plane.node),
+                id,
+            })
+        } else {
+            None
+        };
         let block = plan.into_block(eid, cache);
         let beacon = block
             .beacon_tick(&plane, NodePlane::send_beacon)

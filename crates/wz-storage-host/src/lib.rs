@@ -36,6 +36,14 @@
 //! (`wz_storage::replica_exchange`); here are the session's declarations and queries and the
 //! host's threads around it. A driver holds its storage weakly, so dropping the storage releases
 //! its backend whatever driver is still alive.
+//!
+//! ## The volumes
+//!
+//! A storage's backend is created by the volume its config names. [`manager::HostedStorageManager`]
+//! keeps volumes by id; [`volumes`] resolves a backend's name or a document's declaration to one of
+//! this build's (the filesystem volume with `storage-backend-filesystem`, a volume loaded from a
+//! library with `storage-mgr-dynamic-volume-loading`). They are the volumes every engine's host
+//! resolves, not this host's own.
 
 use std::sync::{Mutex, PoisonError};
 
@@ -73,6 +81,9 @@ pub mod replication;
 
 #[cfg(feature = "storage-aligner")]
 pub mod aligner;
+
+/// The volume a backend's name or a document's declaration resolves to.
+pub use wz_storage_volumes as volumes;
 
 /// A storage hosted on a [`Session`]: its data and the session's subscriber and queryable.
 /// Dropping it undeclares both.

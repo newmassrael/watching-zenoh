@@ -163,11 +163,17 @@ pub unsafe extern "C" fn zp_start_admin_space(zs: *mut z_loaned_session_t) -> ZR
         let identity = Identity {
             zid: zid_string(&handle.drive.zid()),
             mode: ext.mode,
-            link: ext
-                .admin_space
-                .transport_endpoint
-                .as_deref()
-                .and_then(TransportLink::parse),
+            // A session whose config states no locator reports the one its lookup found and its
+            // link is up on, as pico reports the link its transport opened
+            // (`vendor/zenoh-pico/src/api/admin_space.c` @
+            // `return _ze_admin_space_encode_link(je, common->_link);`).
+            link: match &ext.admin_space.transport_endpoint {
+                Some(stated) => TransportLink::parse(stated),
+                None => crate::session::engine_ref(handle)
+                    .dialled_text()
+                    .as_deref()
+                    .and_then(TransportLink::parse),
+            },
         };
         let key = queryable_key(&identity.zid);
         #[cfg(feature = "resource-snapshot")]

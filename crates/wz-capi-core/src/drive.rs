@@ -7562,7 +7562,7 @@ mod tests {
         );
         let kept: Arc<Mutex<Option<wz_capi_port::QueryRow>>> = Arc::default();
         let (keeping, session) = (Arc::clone(&kept), Arc::downgrade(&state.shared));
-        let sink = wz_capi_port::QueryableSink::shared(move |_, row| {
+        let sink = wz_capi_port::QueryableSink::shared(move |_, row, _queryable| {
             let Some(session) = session.upgrade() else {
                 return;
             };
@@ -7700,7 +7700,7 @@ mod tests {
         .expect("a listening peer opens");
         let kept: Arc<Mutex<Option<wz_capi_port::QueryRow>>> = Arc::default();
         let (keeping, session) = (Arc::clone(&kept), Arc::downgrade(&state.shared));
-        let sink = wz_capi_port::QueryableSink::shared(move |_, row| {
+        let sink = wz_capi_port::QueryableSink::shared(move |_, row, _queryable| {
             let Some(session) = session.upgrade() else {
                 return;
             };
@@ -8414,7 +8414,9 @@ mod multicast_face_tests {
     fn answering_queryable(session: &Arc<SharedSession>) -> wz_capi_port::QueryableSink {
         let session = Arc::downgrade(session);
         wz_capi_port::QueryableSink::shared(
-            move |query: &QueryRef<'_>, row: wz_capi_port::QueryRow| {
+            move |query: &QueryRef<'_>,
+                  row: wz_capi_port::QueryRow,
+                  _queryable: wz_capi_port::QblId| {
                 let session = session
                     .upgrade()
                     .expect("the session outlives the calls of its queryables");

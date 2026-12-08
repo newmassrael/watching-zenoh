@@ -5,9 +5,9 @@
 //! as zenoh's runtime starts it beside the session's open (`zenoh/src/net/runtime/orchestrator.rs`
 //! @ `self.start_scout(listen, autoconnect, addr, ifaces).await?;`): the faces to the nodes its
 //! scouting finds where it autoconnects ([`super::autoconnect`]), and the start window its open is
-//! held for. Its answer to a Scout is the session's own read's (`scout-answer`), which the open
-//! binds. Every ABI over this engine that opens from a plan starts it the same way, so it is the
-//! engine's and not one copy an ABI.
+//! held for. A client's lookup of its node is its dial walk's (`crate::look_up`), and its answer to
+//! a Scout the session's own read's (`scout-answer`), both the open's. Every ABI over this engine
+//! that opens from a plan starts it the same way, so it is the engine's and not one copy an ABI.
 
 use core::time::Duration;
 use std::time::Instant;
@@ -84,16 +84,25 @@ pub struct Scouted {
     _connecting: Option<Connecting>,
 }
 
+/// Why what a session finds did not start, which fails its open: the system refused the thread it
+/// runs on, as zenoh's open fails on a scouting socket it cannot bind.
+#[derive(Debug)]
+pub struct NotStarted(pub std::io::Error);
+
+impl core::fmt::Display for NotStarted {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// Start what `plan` states for the session `engine` holds, under `policy`, its Scouts asked on
-/// the host's sockets `S` and timed by `clock`, and hold the open for its window. An error is the
-/// system's refusal of a thread, which fails the open, as zenoh's open fails on a scouting socket
-/// it cannot bind.
+/// the host's sockets `S` and timed by `clock`, and hold the open for its window.
 pub fn start<S, K, L, C, Abi>(
     clock: K,
     plan: ScoutedPlan,
     policy: &SessionPolicy,
     engine: &EngineHold<CoopEngine<L, C, Abi>>,
-) -> std::io::Result<Scouted>
+) -> Result<Scouted, NotStarted>
 where
     S: MulticastSocket + ReadableAmong + 'static,
     K: ClockSource + Send + 'static,
@@ -110,14 +119,18 @@ where
             policy,
             plan.open_wait,
             engine,
-        )?,
+        )
+        .map_err(NotStarted)?,
         None => None,
     };
     match (plan.router_hold, plan.window) {
         (Some(hold), _) => std::thread::sleep(hold),
         (None, Some(window)) => {
-            let deadline = Instant::now() + window;
-            while !started(&plan.behind, engine) && Instant::now() < deadline {
+            // A window past the clock's reach has no end but the start it waits for.
+            let deadline = Instant::now().checked_add(window);
+            while !started(&plan.behind, engine)
+                && deadline.is_none_or(|deadline| Instant::now() < deadline)
+            {
                 std::thread::sleep(WINDOW_LOOK);
             }
         }

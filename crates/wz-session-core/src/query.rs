@@ -103,6 +103,7 @@ use alloc::vec::Vec;
 // no-alloc control plane (queryable table + per-row keyexpr pattern).
 use crate::bounded::{BoundedString, BoundedVec, KeyMaker, KeyUnkept, Profile, SeqsGrow, Storage};
 use crate::caps;
+use crate::entity_ids::{EntityIdSource, OwnEntityIds};
 use crate::link_restriction::{FaceLink, RowLinks};
 use crate::pubsub::HeardFrom;
 use crate::query_mode::QueryTarget;
@@ -959,7 +960,7 @@ pub trait LocalQueryables {
         Self: Sized;
 }
 
-impl<C, P: Storage> LocalQueryables for QueryableRegistry<C, P> {
+impl<C, P: Storage, I> LocalQueryables for QueryableRegistry<C, P, I> {
     type Sink = C;
     type RowId = QueryableId;
 
@@ -2085,7 +2086,7 @@ impl<X, Id> QueryDelivered<X, Id> for core::convert::Infallible {
 /// plane (un-gated). The owned-reply wire-dispatch methods
 /// (`dispatch_request` / `local_query` / `dispatch_messages`) live in a
 /// separate `all(codec-request, alloc)` impl block below.
-pub struct QueryableRegistry<C, P: Storage = Profile> {
+pub struct QueryableRegistry<C, P: Storage = Profile, I = OwnEntityIds> {
     queryables: BoundedVec<Queryable<C, P>, { caps::MAX_QUERYABLES }, P>,
     /// The most queryables the registry admits (`MAX_QUERYABLES`): what the creator of the
     /// registry resolved ([`Self::limit_to`]), the build's value until it does. A growable table
@@ -2101,20 +2102,29 @@ pub struct QueryableRegistry<C, P: Storage = Profile> {
     /// the lent policy ([`Self::lent`]). A pattern with no room there is refused as a full table
     /// refuses the queryable ([`RegisterError::TableFull`]).
     keys: P::Keys,
-    /// The declaration id the next queryable takes, from 1. A `u64` only so
-    /// that it can stand one past `u32::MAX`, which is how the registry knows
-    /// every id has been handed out.
-    next_id: u64,
+    /// Where a queryable takes the id it is declared under ([`EntityIdSource`]): the registry's
+    /// own count, from 1, or a count it shares with the other tables of its session or its node,
+    /// so that none of them declares under an id another holds.
+    ids: I,
 }
 
-impl<C, P: Storage> Default for QueryableRegistry<C, P> {
+impl<C, P: Storage, I: Default> Default for QueryableRegistry<C, P, I> {
     fn default() -> Self {
+        Self::numbered_by(I::default())
+    }
+}
+
+impl<C, P: Storage, I> QueryableRegistry<C, P, I> {
+    /// New empty registry that declares its queryables under the ids `ids` hands out
+    /// ([`EntityIdSource`]): a count the registry shares with the other tables of its session or
+    /// its node, so that none of them declares under an id another holds.
+    pub fn numbered_by(ids: I) -> Self {
         Self {
             queryables: BoundedVec::default(),
             quota: Default::default(),
             key_quota: Default::default(),
             keys: Default::default(),
-            next_id: 1,
+            ids,
         }
     }
 }
@@ -2426,7 +2436,7 @@ impl QueryPeer {
     }
 }
 
-impl<C, P: Storage> QueryableRegistry<C, P> {
+impl<C, P: Storage, I> QueryableRegistry<C, P, I> {
     /// The bytes one queryable takes in the table's storage: its pattern's text with it where the
     /// storage policy keeps the text in the row, and its sink as the table holds it.
     pub const ROW_BYTES: usize = core::mem::size_of::<Queryable<C, P>>();
@@ -2475,7 +2485,20 @@ impl<C> QueryableRegistry<C, Profile> {
     }
 }
 
-impl<C, P: Storage> QueryableRegistry<C, P> {
+impl<C, P: Storage, I: EntityIdSource> QueryableRegistry<C, P, I> {
+    /// Number every queryable from here on from `ids`: what a holder whose tables share one
+    /// count gives each of them. A registry numbered from a count it took none of its earlier ids
+    /// from may declare under an id it declared under already, so the holder gives the registry
+    /// its count before the registry declares anything.
+    pub fn number_from(&mut self, ids: I) {
+        debug_assert_eq!(
+            self.queryables.len(),
+            0,
+            "a registry is given its count before it declares anything"
+        );
+        self.ids = ids;
+    }
+
     /// R311gb-3b — register an explicit [`QuerySink`] for a keyexpr
     /// pattern. The seam-native registration entry point: works on
     /// every profile (`C = BoxedQuerySink` heap closure on AP, a
@@ -2557,6 +2580,30 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
     where
         P: SeqsGrow,
     {
+        self.register_numbered(keyexpr_pattern, allowed_origin, links, complete, |_| {
+            (sink, ())
+        })
+        .map(|(id, ())| id)
+    }
+
+    /// [`Self::register_sink_linked`] of a sink made once the queryable's id is known: `make` is
+    /// handed the id the registry declares the queryable under before its row is written, and
+    /// makes the row's sink and what its caller keeps of it, handed back with the id. A sink that
+    /// names its queryable in what it does (its replies name it) so names it by the one id its
+    /// declaration carries. It refuses as `register_sink` does; a registration refused before its
+    /// id is taken makes nothing, and one the table has no room for drops what it made and gives
+    /// its id back.
+    pub fn register_numbered<T>(
+        &mut self,
+        keyexpr_pattern: &str,
+        allowed_origin: crate::locality::Locality,
+        links: RowLinks,
+        complete: bool,
+        make: impl FnOnce(QueryableId) -> (C, T),
+    ) -> Result<(QueryableId, T), RegisterError>
+    where
+        P: SeqsGrow,
+    {
         // R221/R311gb — canonicalize into the bounded pattern buffer. A
         // grammar-invalid pattern falls back to the raw form (non-
         // breaking; the matcher still operates). An over-capacity
@@ -2597,24 +2644,25 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
             KeyUnkept::TooLong => RegisterError::KeyexprTooLong,
             KeyUnkept::NoRoom => RegisterError::TableFull,
         })?;
-        let id = QueryableId(u32::try_from(self.next_id).map_err(|_| RegisterError::IdsExhausted)?);
+        let id = QueryableId(self.ids.take().ok_or(RegisterError::IdsExhausted)?);
         let pattern_facts = crate::keyexpr_match::KeyFacts::of(&pattern);
-        // Push first; only consume the id counter on success so a
-        // rejected (table-full) registration leaves no id gap.
-        self.queryables
-            .push(Queryable {
-                id,
-                pattern: key,
-                pattern_facts,
-                allowed_origin,
-                links,
-                complete,
-                sink,
-            })
-            .map_err(|_| RegisterError::TableFull)?;
-        // Taken only after the id above fitted, so the counter stops one past `u32::MAX`.
-        self.next_id = self.next_id.saturating_add(1);
-        Ok(id)
+        let (sink, kept) = make(id);
+        // A row the table has no room for gives its id back, so a refused registration spends
+        // none.
+        let stored = self.queryables.push(Queryable {
+            id,
+            pattern: key,
+            pattern_facts,
+            allowed_origin,
+            links,
+            complete,
+            sink,
+        });
+        if stored.is_err() {
+            self.ids.give_back(id.0);
+            return Err(RegisterError::TableFull);
+        }
+        Ok((id, kept))
     }
 
     /// Remove a previously-registered queryable. Returns `true` if
@@ -2679,7 +2727,7 @@ impl<C, P: Storage> QueryableRegistry<C, P> {
 
 // The borrowed fire takes its output as a trait object, so it is the table's one entry that asks
 // its sinks to be `QuerySink`s; the wire dispatch asks a `ResponderSink`.
-impl<C: QuerySink, P: Storage> QueryableRegistry<C, P> {
+impl<C: QuerySink, P: Storage, I> QueryableRegistry<C, P, I> {
     /// R311gb (Track 2) — no-heap fire entry: match `query`'s keyexpr
     /// against every queryable and hand each matching sink the record
     /// and the caller-supplied [`ReplyOut`], applying the
@@ -2891,7 +2939,7 @@ impl DispatchOutcome {
 // accumulator). The control plane above (table + register + matching +
 // `dispatch_borrowed`) stays un-gated.
 #[cfg(all(feature = "codec-request", feature = "storage-profile"))]
-impl<C: ResponderSink, P: Storage> QueryableRegistry<C, P> {
+impl<C: ResponderSink, P: Storage, I> QueryableRegistry<C, P, I> {
     /// R238 — in-process query loopback mirror of
     /// `crate::pubsub::SubscriberTable::local_publish`. Fans the
     /// `(rid, keyexpr, query)` triple into every matching queryable
@@ -3761,7 +3809,12 @@ impl QueryableRegistry<BoxedQuerySink> {
     pub fn new() -> Self {
         Self::with_sink_backing()
     }
+}
 
+/// The closure-taking registrations of a registry of heap-boxed closures, whatever count it
+/// numbers its queryables from.
+#[cfg(feature = "alloc")]
+impl<I: EntityIdSource> QueryableRegistry<BoxedQuerySink, Profile, I> {
     /// Register a queryable closure for a keyexpr pattern. The closure
     /// receives the query's record (`&QueryRef`: resolved keyexpr,
     /// parameters, attachment, rid, ...) and `&mut dyn ReplyOut` (the
@@ -9399,7 +9452,7 @@ mod entity_id_space_tests {
     #[test]
     fn the_last_u32_id_is_handed_out_and_the_next_queryable_is_refused() {
         let mut reg = QueryableRegistry::new();
-        reg.next_id = u64::from(u32::MAX);
+        reg.ids = OwnEntityIds::from_next(Some(u32::MAX));
 
         let last = reg
             .register_sink("home/a", Locality::Any, false, sink())
@@ -9419,5 +9472,40 @@ mod entity_id_space_tests {
             reg.register_sink("home/c", Locality::Any, false, sink()),
             Err(RegisterError::IdsExhausted)
         );
+    }
+
+    /// A queryable's sink is made with the id the registry declares it under, and what its maker
+    /// keeps comes back with that id; a registry with no id left makes nothing. Red on a
+    /// `register_numbered` that hands the maker another id than the one it returns, or that makes
+    /// the sink before it has an id.
+    #[test]
+    fn a_queryables_sink_is_made_with_the_id_it_is_declared_under() {
+        let mut reg = QueryableRegistry::new();
+        reg.register_sink("home/a", Locality::Any, false, sink())
+            .expect("registers");
+        let (id, handed) = reg
+            .register_numbered("home/b", Locality::Any, RowLinks::ANY, false, |id| {
+                (sink(), id)
+            })
+            .expect("registers");
+        assert_eq!(
+            handed, id,
+            "the maker is handed the id the queryable is declared under"
+        );
+        assert_eq!(id.entity_id(), 2);
+
+        let mut spent = QueryableRegistry::new();
+        spent.ids = OwnEntityIds::from_next(None);
+        let mut made = false;
+        assert_eq!(
+            spent
+                .register_numbered("home/c", Locality::Any, RowLinks::ANY, false, |_| {
+                    made = true;
+                    (sink(), ())
+                })
+                .map(|(id, ())| id),
+            Err(RegisterError::IdsExhausted)
+        );
+        assert!(!made, "a refused registration makes no sink");
     }
 }

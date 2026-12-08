@@ -468,7 +468,7 @@ impl CoopSession {
             &policy,
             drive.engine_hold(),
         )
-        .map_err(|error| zerror!("the session's scouting did not start: {error}"))?;
+        .map_err(|refused| zerror!("the session's scouting did not start: {refused}"))?;
         let zid = ZenohId::try_from(drive.engine_ref().session_zid().as_slice())
             .map_err(|error| zerror!("the engine's zid is not one zenoh holds: {error}"))?;
         let admin_space = admin_space.map(|statement| {
@@ -559,7 +559,7 @@ impl CoopSession {
         type Held = wz_capi_coop::EngineHold<CoopEngine<links::Links, host::Clock>>;
         let key = space.queryable_key();
         let session = <Held as EngineHolder>::downgrade(self.drive.engine_hold());
-        let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow| {
+        let sink = QueryableSink::shared(move |query: &QueryRef<'_>, row: QueryRow, _queryable| {
             let statement = crate::api::runtime_admin::statement_of(&config);
             // A session that is gone answers nothing.
             if let Some(engine) = <Held as EngineHolder>::upgrade(&session) {
@@ -821,6 +821,26 @@ impl CoopSession {
         SessionApi::undeclare_matching_listener(self.drive.engine_ref(), u64::from(id));
     }
 
+    /// Tell `callback` what the peers of the session's links declare and retract of `kind` on a
+    /// key that intersects `key` (every key with none), until [`Self::undeclare_decl_watch`] is
+    /// called with the word returned. `notifier` is let go with the callback.
+    #[cfg(feature = "declaration-watch")]
+    pub(super) fn declare_decl_watch(
+        &self,
+        kind: crate::api::declaration_watch::DeclarationKind,
+        key: Option<&str>,
+        callback: Callback<crate::api::declaration_watch::DeclarationEvent>,
+        notifier: Option<SyncGroupNotifier>,
+    ) -> ZResult<u64> {
+        port_glue::declare_decl_watch(self.drive.engine_ref(), kind, key, callback, notifier)
+    }
+
+    /// Stop the declaration watch `row` names and let go of its callback.
+    #[cfg(feature = "declaration-watch")]
+    pub(super) fn undeclare_decl_watch(&self, row: u64) {
+        port_glue::undeclare_decl_watch(self.drive.engine_ref(), row)
+    }
+
     /// Whether anything `kind` counts matches `key` among the declarations `destination`
     /// admits, read now.
     pub(super) fn matching_status(
@@ -854,7 +874,6 @@ impl CoopSession {
             notifier,
             keeps,
             zid,
-            eid,
             #[cfg(feature = "unstable")]
             timestamps,
             #[cfg(all(feature = "unstable", feature = "shared-memory"))]
@@ -882,7 +901,6 @@ impl CoopSession {
                     callback,
                     notifier,
                     zid,
-                    eid,
                     #[cfg(feature = "unstable")]
                     timestamps,
                     #[cfg(all(feature = "unstable", feature = "shared-memory"))]
@@ -1205,7 +1223,7 @@ pub(super) fn start_scout(
                     ttl: plan.ttl,
                     loopback,
                 };
-                let mut buffer = vec![0u8; SCOUT_DATAGRAM_BYTES];
+                let mut buffer = vec![0u8; wz_capi_coop::scout::DATAGRAM_BYTES];
                 wz_capi_coop::scout::survey_until::<host::Multicast, _>(
                     &host::clock(),
                     ask,
@@ -1227,9 +1245,6 @@ pub(super) fn start_scout(
         thread: Some(thread),
     }))
 }
-
-/// The bytes a scout reads each datagram into: the most one UDP datagram carries.
-const SCOUT_DATAGRAM_BYTES: usize = 65_535;
 
 /// A Hello as this crate tells it, or `None` for one that names no role or an id of no length.
 fn hello_of(
@@ -1323,6 +1338,16 @@ fn open_error(error: OpenError, scope: OpenScope) -> zenoh_result::Error {
     };
     match (error, scope.dialled, unbound) {
         (_, _, Some(unbound)) => unbound,
+        // A client whose lookup found no node within `scouting/timeout`, in upstream's words for
+        // it (`zenoh/src/net/runtime/orchestrator.rs` @ `bail!("timeout")`).
+        (
+            OpenError::Unreachable(EndpointRefusal {
+                why: Refusal::NoNodeFound,
+                ..
+            }),
+            _,
+            None,
+        ) => zerror!("timeout").into(),
         (OpenError::Unreachable(_), Some(peers), None) => {
             zerror!("Unable to connect to any of {}! ", peers).into()
         }
@@ -1347,6 +1372,8 @@ mod tests {
     mod interceptors;
     #[cfg(feature = "unstable")]
     mod links;
+    #[cfg(feature = "unstable")]
+    mod multilink;
 
     /// A loopback port nothing holds, below every platform's ephemeral range, so a session that
     /// listens on port 0 is never handed it between the choice and the use; each number is handed
@@ -1849,8 +1876,7 @@ mod tests {
             .expect("a key zenoh reads");
         let refused = crate::open(config)
             .wait()
-            .err()
-            .expect("a key the engine does not act on refuses the open");
+            .expect_err("a key the engine does not act on refuses the open");
         assert!(refused.to_string().contains(NOT_ACTED_ON), "{refused}");
     }
 
@@ -1883,8 +1909,7 @@ mod tests {
             "",
         ))
         .wait()
-        .err()
-        .expect("a key the links drop refuses the open");
+        .expect_err("a key the links drop refuses the open");
         assert!(refused.to_string().contains("iface"), "{refused}");
     }
 
@@ -1917,8 +1942,7 @@ mod tests {
             .expect("a key zenoh reads");
         let refused = crate::open(config)
             .wait()
-            .err()
-            .expect("a key the engine does not act on refuses the open");
+            .expect_err("a key the engine does not act on refuses the open");
         assert!(refused.to_string().contains(NOT_ACTED_ON), "{refused}");
     }
 
@@ -1930,7 +1954,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_listeners_socket_takes_the_documents_buffers_under_its_endpoints() {
-        use wz_runtime_tokio_test_support::socket_buffers::{asked, of_listener};
+        use wz_host_test_support::socket_buffers::{asked, of_listener};
 
         let listened = |endpoint: &str, document: &[(&str, &str)]| {
             let port = free_port();
@@ -2761,6 +2785,33 @@ mod tests {
         );
     }
 
+    /// A client whose lookup found no node fails in upstream's word for it, where a dial that
+    /// reached none of the endpoints it was told keeps upstream's words for that (the CONTROL).
+    /// Turned red by the lookup's refusal left to the dial's arm or to the engine's own words.
+    #[test]
+    fn a_lookup_that_found_no_node_fails_in_upstreams_word() {
+        use super::{open_error, OpenScope};
+        use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, Refusal};
+        let unreachable =
+            |why| super::OpenError::Unreachable(EndpointRefusal::new(EndpointAt::Dial(0), why));
+        let scope = |dialled: Option<&str>| OpenScope {
+            dialled: dialled.map(str::to_owned),
+            listen: Vec::new(),
+            listen_deadline: false,
+        };
+        let reached_none = open_error(
+            unreachable(Refusal::NoAnswerInTime),
+            scope(Some("[tcp/10.0.0.1:7447]")),
+        )
+        .to_string();
+        assert!(
+            reached_none.starts_with("Unable to connect to any of [tcp/10.0.0.1:7447]"),
+            "CONTROL: {reached_none}"
+        );
+        let found_none = open_error(unreachable(Refusal::NoNodeFound), scope(None)).to_string();
+        assert!(found_none.starts_with("timeout"), "{found_none}");
+    }
+
     /// A port named 0 is reported by the port the stack chose, where a peer then dials the
     /// session, and the peer is listed among the session's transports. Turned red by an engine
     /// that reports no locator (the provided empty answer), a locator still naming port 0, or
@@ -2793,7 +2844,6 @@ mod tests {
             .info()
             .transports()
             .wait()
-            .into_iter()
             .map(|transport| transport.zid().to_string())
             .collect();
         assert_eq!(zids, vec![dialler.zid().to_string()]);

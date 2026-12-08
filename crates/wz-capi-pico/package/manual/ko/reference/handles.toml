@@ -1,0 +1,298 @@
+[[entry]]
+id = "intro"
+source = "ff2b1b28ede3c561"
+text = '''
+zext/handles.h 는 모든 핸들과 콜백이 공유하는 형식을 선언합니다: 라이브러리가 프로그램의 콜백을 부르는 방식, 라이브러리가 반복해서 부르는 클로저, 시간 기준의 타입, 그리고 범용 zext_loan / zext_loan_mut / zext_move / zext_drop 입니다.
+
+zext.h 의 일부입니다. zext.h 의 첫 주석이 여기 있는 모든 선언이 따르는 규칙을 밝힙니다. 프로그램은 zenoh-pico.h 다음에 zext.h 를 포함합니다.
+'''
+
+[[entry]]
+id = "section:callbacks"
+source = "4c5052d1fadf90c6"
+title = '''콜백'''
+text = '''
+이 절은 협력형 엔진이 프로그램의 구독자 콜백과 queryable 콜백을 부르는 방식을 밝힙니다. 콜백은 zenoh-pico 가 부르는 방식 그대로 불립니다. 라이브러리의 잠금을 하나도 보유하지 않은 채, 배달하는 스레드(읽기 작업, 또는 zp_read 나 put 이 그 콜백에 도달한 스레드)에서 불리므로, 두 스레드에서 동시에 실행될 수 있고 콜백 안에서 다시 불릴 수 있습니다:
+
+  put          구독자의 콜백 안에서 한 put 이 같은 구독자에 도달하면,
+               zenoh-pico 의 재귀처럼 put 이 돌아오기 전에 깊이와 상관없이
+               콜백을 안에서 다시 부릅니다. put 이 도달하는 다른 모든
+               구독자도 put 안에서 그 put 을 받습니다.
+  get          queryable 의 콜백 안에서 한 세션 자신의 get 이 같은 queryable
+               에 도달하면, zenoh-pico 의 _z_trigger_queryables 처럼 get 이
+               돌아오기 전에 그 콜백을 안에서 다시 부릅니다. 깊이 제한이
+               없으므로, 매번 자신에게 묻는 콜백은 zenoh-pico 에서처럼
+               스택이 바닥날 때까지 재귀합니다.
+  liveliness 구독자  이력과 함께 선언되면, zenoh-pico 의 것처럼 피어에게
+               나머지를 묻기 전에 선언 안에서 세션이 이미 아는 토큰을
+               선언하는 스레드에서 하나씩, 잠금 없이 받습니다.
+
+라이브러리는 콜백의 마지막 호출이 돌아온 뒤 콜백을 한 번 놓아줍니다. 그때 콜백의 drop 이 실행되고, zenoh-pico 의 undeclare 처럼 z_undeclare_subscriber 는 그 뒤에 돌아옵니다.
+
+std 없이 빌드한 라이브러리에는 콜백 안에 있는 스레드를 표시할 스레드 로컬 저장소가 없습니다. 그래서 다중 스레드 빌드에서는 각 스레드를 그 스레드 자신의 프레임에 있는 링크로 표시하고, 프로그램이 한 번에 한 스레드에서만 부르는 단일 스레드 빌드에서는 카운트 하나로 표시합니다. 어느 쪽도 공간이 가득 차는 일이 없으므로 모든 콜백이 실행됩니다.
+'''
+
+[[entry]]
+id = "zext_callbacks_get_refused"
+source = "2279d09567b2c90a"
+text = '''
+라이브러리가 실행하지 않은 콜백의 개수입니다. 어떤 라이브러리도 콜백을 거부하지 않으므로 모든 라이브러리에서 0 입니다.
+'''
+
+[[entry]]
+id = "section:closures"
+source = "740281d3e59ab8af"
+title = '''클로저'''
+text = '''
+라이브러리가 반복해서 부르는 콜백은 클로저입니다. 클로저는 호출, 프로그램의 context, 그리고 라이브러리가 클로저를 놓아줄 때 context 와 함께 한 번 실행되는 drop 으로 이루어집니다. zext_closure_<event>(&c, call, drop, context) 가 클로저를 만들고, 클로저를 받는 확장 함수는 zext_closure_<event>_move(&c) 를 받으며, 그 뒤로는 라이브러리가 클로저를 소유합니다. 프로그램이 보관하는 클로저는 zext_closure_<event>_drop 으로 끝내며, 이것은 drop 을 많아야 한 번 실행합니다. 클로저가 불리려면 call 이 있어야 합니다. drop 과 context 는 NULL 이어도 됩니다.
+
+호출은 zenoh-pico 의 클로저(z_closure_sample)처럼 이벤트를 첫 인자로, context 를 마지막 인자로 받으며, 클로저에는 zenoh-pico 의 클로저와 같은 owned, loaned, moved 형식(z_owned_closure_sample_t, z_loaned_closure_sample_t, z_moved_closure_sample_t)이 있습니다. 이벤트는 그 호출 동안만 빌려준 것이므로, 일부라도 보관하려는 프로그램은 복사합니다.
+
+zext_closure_<event> 는 Z_OK 를, 클로저가 NULL 이면 ZEXT_ERR_NULL 을 돌려주며, 실패해도 drop 을 부르지 않습니다. 모든 클로저 타입은 모든 빌드에 선언되며, 그 확장 함수는 클로저를 받는 확장 함수의 기능이 있는 빌드에 있습니다. 이벤트 타입은 그 확장 함수의 헤더가 선언합니다.
+'''
+
+[[entry]]
+id = "zext_closure_declaration_event_callback_t"
+source = "2163598bf15ba45b"
+text = '''
+declaration_event: 피어가 선언하거나 거둔 것으로, 선언 리스너에 알립니다.
+'''
+
+[[entry]]
+id = "zext_closure_link_event_with_cause_callback_t"
+source = "ea48ecb0ee658977"
+text = '''
+link_event_with_cause: 생기거나 사라진 링크와, 사라졌다면 그 이유로, 링크 이벤트 리스너에 빌려줍니다.
+'''
+
+[[entry]]
+id = "zext_closure_supervision_callback_t"
+source = "21e656572433accb"
+text = '''
+supervision: 노드 감시기의 체크포인트 중 기한을 놓친 것입니다.
+'''
+
+[[entry]]
+id = "zext_closure_stream_loss_callback_t"
+source = "2fd2d05771a9507b"
+text = '''
+stream_loss: 스트림 감시기가 잃었다고 판정한 주기 스트림입니다.
+'''
+
+[[entry]]
+id = "zext_closure_replay_sample_callback_t"
+source = "965d69f06eabccc8"
+text = '''
+replay_sample: 재생 구독자가 넘기는 샘플로, 실시간 샘플이거나 재생된 샘플입니다.
+'''
+
+[[entry]]
+id = "zext_closure_transfer_callback_t"
+source = "12322d3aea7ae233"
+text = '''
+transfer: 전송 수신자가 완성했거나 포기한 전송입니다.
+'''
+
+[[entry]]
+id = "zext_closure_declaration_event"
+source = "78f258b4d424c132"
+text = '''
+remote-declaration-watch 또는 declarations-synced-event
+'''
+
+[[entry]]
+id = "zext_closure_link_event_with_cause"
+source = "47d8c3a71d580448"
+text = '''
+link-event-cause
+'''
+
+[[entry]]
+id = "zext_closure_supervision"
+source = "b5ba526190b93c32"
+text = '''
+supervision
+'''
+
+[[entry]]
+id = "zext_closure_stream_loss"
+source = "b1984f7c99d3f85b"
+text = '''
+e2e-supervision
+'''
+
+[[entry]]
+id = "zext_closure_replay_sample"
+source = "9fb3bb520a97fce8"
+text = '''
+replay-cache
+'''
+
+[[entry]]
+id = "zext_closure_transfer"
+source = "d1ef6c09c44165db"
+text = '''
+transfer-receiver
+'''
+
+[[entry]]
+id = "section:the-time-base"
+source = "9bed769eefb70cbe"
+title = '''시간 기준'''
+text = '''
+라이브러리가 읽는 단조 시간의 유일한 원천입니다(그 확장 함수는 zext/node.h 에 있습니다). 라이브러리가 32비트 밀리초로 보관하는 값은 라이브러리가 이 시간에서 계산하며, 프로그램은 나노초만 공급합니다.
+
+프로그램이 공급하는 호출입니다. now_ns 는 반드시 있어야 하고 drop 은 NULL 이어도 됩니다. struct_size 는 프로그램의 헤더가 선언한 sizeof(zext_time_base_t) 입니다(THE SIZE OF A TABLE, zext_transport_new 참고). vtable 이므로 context 가 수신자로서 첫 인자입니다.
+'''
+
+[[entry]]
+id = "zext_owned_time_base_t"
+source = "3591daf16e98ad77"
+text = '''
+라이브러리가 보유하는 시간 기준의 핸들로, zext_time_base_new(zext/node.h)가 zext_time_base_t 에서 만듭니다. drop 할 때까지 프로그램이 소유하며, 그 시간을 읽는 확장 함수에 빌려줍니다.
+'''
+
+[[entry]]
+id = "section:generic-handle-macros"
+source = "b684784a1fd8af52"
+title = '''범용 핸들 매크로'''
+text = '''
+zext_loan(x) 는 소유 핸들 x 를 빌려주고, zext_move(x) 는 x 를 이동하며, zext_drop(m) 은 이동된 핸들 m 을 끝냅니다. zenoh-pico 의 z_loan / z_move / z_drop 처럼 핸들의 타입에 따라 확장 함수를 정하며, C 에서는 C11 _Generic 으로, C++ 에서는 오버로드로 정합니다. zext_loan_mut(x) 는 소유 핸들 x 의 변경 가능한 형식을 빌려주며, 핸들을 바꾸는 확장 함수가 이것을 받습니다(규칙 L1). 세그먼트 송신자, e2e 송신자, 스트림 감시기, 인스턴스 키어, 메시지 페이로드가 이 형식을 빌려줍니다. 다른 핸들을 넘기는 프로그램은 컴파일되지 않습니다. C99 프로그램에는 _Generic 이 없으므로 핸들 자신의 확장 함수를 부릅니다.
+
+모든 핸들의 타입이 모든 빌드에 선언되듯 모든 핸들이 모든 빌드에서 여기 이름이 있으므로, 이 매크로를 쓰는 프로그램은 라이브러리의 기능과 상관없이 컴파일됩니다. 목록은 핸들의 전달 함수 zext_internal_generic_<handle>_loan / _loan_mut / _move / _drop 을 나열합니다. 핸들의 기능이 있는 빌드에서는 각 전달 함수가 핸들의 확장 함수를 부릅니다. 기능이 없는 빌드에서는 그런 핸들을 만드는 확장 함수가 없어 프로그램이 돌려줄 핸들도 없으므로, 전달 함수는 아무것도 보유하지 않은 핸들에 확장 함수가 하는 일을 합니다. loan, loan_mut, move 는 확장 함수가 하는 형 변환이고, drop 은 아무것도 하지 않습니다.
+
+이 헤더는 영역 헤더보다 먼저 읽히므로, 핸들은 구조체 태그로 이름을 대고, 그 확장 함수는 영역 헤더가 선언하는 기능 조건 아래에서 태그로 다시 선언됩니다. 영역 헤더의 선언과 다른 선언은 컴파일되지 않습니다. 영역 헤더에 추가된 핸들은 여기 네 곳에 추가합니다: 태그와 확장 함수, 전달 함수, C11 목록, C++ 오버로드입니다.
+'''
+
+[[entry]]
+id = "zext_owned_transport_t"
+source = "a560dedc057f7b21"
+text = '''
+핸들의 태그입니다.
+'''
+
+[[entry]]
+id = "zext_transport_loan"
+source = "0aaccba636b97bb7"
+text = '''
+app-transport
+'''
+
+[[entry]]
+id = "zext_segment_sender_loan"
+source = "a3f691ccb91c5c7f"
+text = '''
+segment-sender
+'''
+
+[[entry]]
+id = "zext_declaration_listener_loan"
+source = "78f258b4d424c132"
+text = '''
+remote-declaration-watch 또는 declarations-synced-event
+'''
+
+[[entry]]
+id = "zext_link_event_with_cause_loan"
+source = "47d8c3a71d580448"
+text = '''
+link-event-cause
+'''
+
+[[entry]]
+id = "zext_channel_sample_loan"
+source = "ec116c329f44c752"
+text = '''
+placed-channels
+'''
+
+[[entry]]
+id = "zext_channel_query_loan"
+source = "ada4db95f49ba403"
+text = '''
+placed-channels 와 Z_FEATURE_QUERYABLE
+'''
+
+[[entry]]
+id = "zext_channel_reply_loan"
+source = "892bec1d58ff5217"
+text = '''
+placed-channels 와 Z_FEATURE_QUERY
+'''
+
+[[entry]]
+id = "zext_time_base_loan"
+source = "23d4d51e042e7fd4"
+text = '''
+time-base
+'''
+
+[[entry]]
+id = "zext_e2e_sender_loan"
+source = "af43701d957fde76"
+text = '''
+e2e-sender
+'''
+
+[[entry]]
+id = "zext_e2e_receiver_loan"
+source = "b93f01daaa1828e7"
+text = '''
+e2e-receiver
+'''
+
+[[entry]]
+id = "zext_stream_supervisor_loan"
+source = "b1984f7c99d3f85b"
+text = '''
+e2e-supervision
+'''
+
+[[entry]]
+id = "zext_replay_publisher_loan"
+source = "9fb3bb520a97fce8"
+text = '''
+replay-cache
+'''
+
+[[entry]]
+id = "zext_transfer_receiver_loan"
+source = "d1ef6c09c44165db"
+text = '''
+transfer-receiver
+'''
+
+[[entry]]
+id = "zext_transfer_sender_loan"
+source = "8a549bb291055ebe"
+text = '''
+transfer-sender
+'''
+
+[[entry]]
+id = "zext_message_catalog_loan"
+source = "ff5c0f3f6190ffa7"
+text = '''
+message-catalog
+'''
+
+[[entry]]
+id = "zext_instance_keyer_loan"
+source = "2d04ae1c9e87ae85"
+text = '''
+instance-key
+'''
+
+[[entry]]
+id = "zext_payload_schema_loan"
+source = "1e8ebe8947cc1ad6"
+text = '''
+message-payload
+'''
+
+[[entry]]
+id = "zext_loan"
+source = "13c554a2044197cb"
+text = '''
+C11 의 범용 핸들 매크로입니다(위 절). 각 _Generic 목록은 모든 핸들의 전달 함수를 나열하며, 핸들의 타입에 따라 하나가 정해집니다.
+'''

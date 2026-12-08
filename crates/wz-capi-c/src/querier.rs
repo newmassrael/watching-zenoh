@@ -1294,7 +1294,7 @@ mod engine_tests {
                         complete: true,
                         history: false,
                         allowed_origin: Locality::Any,
-                        sink: QueryableSink::shared(|_, _| {}),
+                        sink: QueryableSink::shared(|_, _, _queryable| {}),
                     },
                 )
                 .expect("an open session with ids left declares")

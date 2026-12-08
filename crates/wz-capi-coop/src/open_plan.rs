@@ -122,6 +122,60 @@ pub struct CoopChoices {
     pub lease_beside_read: Option<LeaseBesideRead>,
 }
 
+/// The scouting a session of `plan` looks its node up with: the plan's, for a client that states
+/// no endpoint to dial and scouts, as zenoh's client looks for its node
+/// (`zenoh/src/net/runtime/orchestrator.rs` @ `if listen || peers.is_empty() {`); `None` for
+/// every other open, which dials what it states. A build without `scout-survey` reads no such plan:
+/// its reader refuses a client with nothing to dial.
+pub fn lookup_of(plan: &OpenPlan) -> Option<&wz_open_plan::scouting_plan::ScoutingPlan> {
+    plan.scouting.as_ref().filter(|scouting| {
+        plan.role == WhatAmI::Client && plan.connect.is_empty() && scouting.scouts()
+    })
+}
+
+/// Where the dial role's walk of a session of `plan` takes the endpoints it dials: those it
+/// states, or, for a client that looks its node up ([`lookup_of`]), those of the first node that
+/// answers its scouting, as zenoh's client looks: a survey of the plan's group within
+/// `scouting/timeout`, a Scout each window, each window twice the last, over the host's sockets
+/// (`crate::scout::HOST_LOOKUP`), looked up again after each loss under the session's
+/// `lookup-after-loss` policy. A build without the walk refuses such a client by the feature.
+fn dial_from(plan: &OpenPlan) -> Result<crate::DialFrom, PlanNotOpened> {
+    let Some(scouting) = lookup_of(plan) else {
+        return Ok(crate::DialFrom::Listed);
+    };
+    #[cfg(all(feature = "lookup-walk", feature = "scout-survey"))]
+    {
+        let policy = &plan.session_policy;
+        Ok(crate::DialFrom::LookedUp(crate::look_up::LookAsk {
+            port: &crate::scout::HOST_LOOKUP,
+            // Each Scout names no asker, as zenoh's client's do.
+            scout: wz_capi_port::ScoutAsk::under(
+                (scouting.group, scouting.port),
+                scouting.what(),
+                None,
+                u64::try_from(scouting.timeout.as_millis()).unwrap_or(u64::MAX),
+                policy,
+            ),
+            sockets: crate::look_up::LookSockets {
+                interface: scouting.interface.clone(),
+                ttl: scouting.ttl,
+                loopback: policy.multicast_loopback(),
+            },
+            names_session: false,
+            asks_again: true,
+            after_loss: policy.lookup_after_loss(),
+        }))
+    }
+    #[cfg(not(all(feature = "lookup-walk", feature = "scout-survey")))]
+    {
+        let _ = scouting;
+        Err(PlanNotOpened::NotInBuild(UnsupportedCapability {
+            capability: "scouting/multicast/enabled",
+            feature: "lookup-walk",
+        }))
+    }
+}
+
 /// A plan made into what this engine opens: the session's config, the policies its machines run
 /// under, and what the session applies itself above its links, which the ABI that publishes
 /// through it reads.
@@ -188,6 +242,12 @@ impl PlannedOpen {
         {
             return Err(PlanNotOpened::EndpointKey(key));
         }
+        let dial_from = dial_from(&plan)?;
+        // A session that looked its node up dials it no more after a loss, as zenoh's client
+        // redials only the endpoints its config states
+        // (`zenoh/src/net/runtime/orchestrator.rs` @ `pub(super) fn closed_session(session: &RuntimeSession) {`),
+        // unless it looks again under the session's `lookup-after-loss` policy.
+        let redials = lookup_of(&plan).is_none() || plan.session_policy.lookup_after_loss();
         let dial_set = dial_set(plan.role);
         let max_faces = faces_beside_dial_role(&plan, dial_set)?;
         let accept_pending = accept_pending_of(&plan)?;
@@ -251,6 +311,11 @@ impl PlannedOpen {
         // A plan read for a build without the interceptors that stated a policy was refused.
         #[cfg(not(feature = "interceptors"))]
         let traffic_policy = None;
+        #[cfg(feature = "auth-pubkey")]
+        let pubkey = match plan.auth.as_ref() {
+            Some(statement) => pubkey_of(statement).map_err(PlanNotOpened::Refused)?,
+            None => None,
+        };
         let open_timeout_ms = millis(plan.dial.open_timeout);
         // A client's single-link connect reads no endpoint's `#exit_on_failure`, as zenoh's does
         // not.
@@ -298,7 +363,11 @@ impl PlannedOpen {
             // A lost link's endpoints are dialled again from the re-dial schedule's first period,
             // each round after it grown by the connect schedule's rule, which zenoh's runtime
             // re-dials a lost peer by.
-            redial_ms: connect.redial.map(|schedule| schedule.period_init_ms),
+            redial_ms: connect
+                .redial
+                .filter(|_| redials)
+                .map(|schedule| schedule.period_init_ms),
+            dial_from,
             idle_wait_ms: choices.idle_wait_ms,
             listen: engine_texts(plan.listen),
             accept_pending,
@@ -353,7 +422,7 @@ impl PlannedOpen {
             lease_beside_read: choices.lease_beside_read,
             // The identity the document's `transport/auth/pubkey` names.
             #[cfg(feature = "auth-pubkey")]
-            pubkey: plan.auth.as_ref().and_then(pubkey_of),
+            pubkey,
             // A plan read for a build without it that stated one of its keys was refused by the key.
             #[cfg(not(feature = "auth-pubkey"))]
             pubkey: None,
@@ -428,20 +497,16 @@ fn traffic_policy_of(
     policy: &PolicyStatement,
 ) -> Result<Option<crate::SessionTrafficPolicy>, OpenRefusal> {
     let mut stated = policy.interceptor_config();
+    // Each kind the build runs moves from what the policy states to what the session runs; what
+    // is left states the kinds it does not.
     let mut runs = crate::SessionTrafficPolicy::default();
-    runs.acl = stated.acl.take();
+    core::mem::swap(&mut runs.acl, &mut stated.acl);
     #[cfg(feature = "access-downsampling")]
-    {
-        runs.downsampling = core::mem::take(&mut stated.downsampling);
-    }
+    core::mem::swap(&mut runs.downsampling, &mut stated.downsampling);
     #[cfg(feature = "access-quota")]
-    {
-        runs.low_pass = core::mem::take(&mut stated.low_pass);
-    }
+    core::mem::swap(&mut runs.low_pass, &mut stated.low_pass);
     #[cfg(feature = "access-qos-overwrite")]
-    {
-        runs.qos_overwrite = core::mem::take(&mut stated.qos_overwrite);
-    }
+    core::mem::swap(&mut runs.qos_overwrite, &mut stated.qos_overwrite);
     if !stated.is_inert() {
         return Err(OpenRefusal::Security);
     }
@@ -469,22 +534,26 @@ fn usrpwd_of(statement: &AuthStatement) -> Option<crate::SessionUsrPwd> {
 /// The public-key authentication `statement` asks the session's links to run: the identity it
 /// names, presented on the links the session dials and asked of the peers of those it takes, and
 /// no peer key admitted, as upstream reads no set of known keys from its document and so refuses
-/// every initiator and admits every responder; `None` for a statement of no identity.
+/// every initiator and admits every responder; `None` for a statement of no identity. An identity
+/// rsa does not decode is refused as security rather than opened unauthenticated: the reader
+/// checks it by rsa's own rules, so this is never met while the two agree.
 #[cfg(feature = "auth-pubkey")]
-fn pubkey_of(statement: &AuthStatement) -> Option<crate::SessionPubKey> {
+fn pubkey_of(statement: &AuthStatement) -> Result<Option<crate::SessionPubKey>, OpenRefusal> {
     use wz_auth::pubkey::rsa::pkcs1::DecodeRsaPrivateKey;
     use wz_auth::pubkey::rsa::RsaPrivateKey;
     use wz_auth::pubkey::PubKeyLookup;
 
-    let identity = statement.identity()?;
+    let Some(identity) = statement.identity() else {
+        return Ok(None);
+    };
     // The reader checked the key by rsa's own rules (`wz_open_plan::pubkey_identity`, whose tests
     // pin the two verdicts equal).
     let key = RsaPrivateKey::from_pkcs1_der(identity.private_key_pkcs1_der())
-        .expect("an identity the reader held is a key rsa decodes");
-    Some(crate::SessionPubKey::new(
+        .map_err(|_| OpenRefusal::Security)?;
+    Ok(Some(crate::SessionPubKey::new(
         key,
         PubKeyLookup::gated(Vec::new()),
-    ))
+    )))
 }
 
 /// How a session of `role` holds the endpoints it dials: a client's are alternatives, the first
@@ -1094,6 +1163,81 @@ mod tests {
             OpenRetry::Endless,
             "every negative is upstream's unbounded"
         );
+    }
+
+    /// A client that states where to go dials what it states and redials it after a loss, and
+    /// looks nothing up. Turned red by a stated endpoint read as a lookup, or its redial dropped.
+    #[test]
+    fn a_client_that_states_where_to_go_dials_it_and_redials_it() {
+        let plan = plan(r#"{ mode: "client" }"#, Some("client"), ROUTER)
+            .expect("a document this engine reads");
+        assert!(lookup_of(&plan).is_none());
+        let config = PlannedOpen::of(plan, choices())
+            .expect("a plan this engine opens")
+            .config;
+        assert!(matches!(config.dial_from, crate::DialFrom::Listed));
+        assert!(config.redial_ms.is_some(), "a client redials its endpoints");
+    }
+
+    /// A client that states no endpoint and scouts looks its node up in its dial walk: zenoh's
+    /// lookup, over the host's sockets, within `scouting/timeout`, its open holding no face beside
+    /// the dial role's. It redials nothing after a loss, as zenoh's client, unless the
+    /// `lookup-after-loss` policy has it look again; a build without the walk refuses it by the
+    /// feature. Turned red by a lookup that is not the walk's, a policy left unread, a redial kept
+    /// for a node that is not looked up again, or the refusal of a build that has the walk.
+    #[cfg(feature = "scout-survey")]
+    #[test]
+    fn a_client_that_states_no_endpoint_looks_its_node_up_in_its_walk() {
+        let looking = |document: &str| {
+            let plan = plan(document, Some("client"), &[]).expect("a document this engine reads");
+            assert!(lookup_of(&plan).is_some());
+            PlannedOpen::of(plan, choices())
+        };
+        let once = looking(r#"{ mode: "client", scouting: { timeout: 1500 } }"#);
+        let again =
+            looking(r#"{ mode: "client", zext: { policies: { "lookup-after-loss": "on" } } }"#);
+        #[cfg(feature = "lookup-walk")]
+        {
+            let once = once.expect("a plan this engine opens").config;
+            assert!(once.endpoints.is_empty());
+            assert_eq!(once.max_faces, 0, "the walk's link is the dial role's");
+            assert_eq!(
+                once.redial_ms, None,
+                "a node looked up once is not dialled again"
+            );
+            let crate::DialFrom::LookedUp(ask) = &once.dial_from else {
+                panic!("a client with nothing to dial looks its node up");
+            };
+            assert!(core::ptr::eq(ask.port, &crate::scout::HOST_LOOKUP));
+            assert!(
+                ask.asks_again,
+                "zenoh's lookup asks again within its budget"
+            );
+            assert!(!ask.after_loss);
+            assert_eq!(ask.scout.budget_ms, 1500);
+            let again = again.expect("a plan this engine opens").config;
+            let crate::DialFrom::LookedUp(ask) = &again.dial_from else {
+                panic!("the policy keeps the lookup");
+            };
+            assert!(ask.after_loss, "the policy has the walk look again");
+            assert!(
+                again.redial_ms.is_some(),
+                "and its walk starts again after a loss"
+            );
+        }
+        #[cfg(not(feature = "lookup-walk"))]
+        for refused in [once, again] {
+            assert!(
+                matches!(
+                    refused,
+                    Err(PlanNotOpened::NotInBuild(UnsupportedCapability {
+                        feature: "lookup-walk",
+                        ..
+                    }))
+                ),
+                "a build without the walk refuses the lookup by its feature"
+            );
+        }
     }
 
     #[test]

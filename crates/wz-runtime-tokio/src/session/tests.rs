@@ -10351,7 +10351,7 @@ fn the_links_of_one_node_take_their_ids_from_one_space() {
     let (a, _a_driver) = build_session();
     let (b, _b_driver) = build_session();
     let (alone, _alone_driver) = build_session();
-    let ids = Arc::new(wz_session_core::session_actions::NodeIds::new());
+    let ids = Arc::new(wz_session_core::entity_ids::NodeIds::new());
     a.actions().share_node_ids(ids.clone());
     b.actions().share_node_ids(ids.clone());
     assert_eq!(a.actions().alloc_next_token_id(), Some(1));
@@ -10651,16 +10651,14 @@ fn a_shared_row_answers_a_query_on_the_link_it_came_over() {
     let arrived = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&arrived);
     let _row = registrar
-        .register_queryable_row(
-            "home/**",
-            QueryableOptions::default(),
+        .register_queryable_row("home/**", QueryableOptions::default(), |_| {
             move |_query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 if TokioQueryHolder::arrived().is_some() {
                     seen.fetch_add(1, Ordering::SeqCst);
                 }
                 let _ = out.send(AnswerParts::put(b"22.5"));
-            },
-        )
+            }
+        })
         .expect("query-queryable on in this lane");
     let registrar_base = registrar_driver.frame_count();
     let carrier_base = carrier_driver.frame_count();
@@ -12599,7 +12597,7 @@ fn a_queryable_row_outlives_what_its_link_was_told_of_it() {
             .read_app(|app_half| app_half.queryables.len())
     };
     let row = session
-        .register_queryable_row("home/temp", QueryableOptions::default(), |_q, _r| {})
+        .register_queryable_row("home/temp", QueryableOptions::default(), |_| |_q, _r| {})
         .expect("the table has room for one queryable");
     assert_eq!(driver.frame_count(), 0, "a row alone tells no link");
     assert_eq!(registered(&session), 1);
@@ -20777,6 +20775,95 @@ fn a_query_tells_its_deadline_as_its_options_say() {
         assert_eq!(session.sweep_expired_queries_at(due), 1, "{told:?}");
         assert_eq!(*replies.lock().unwrap(), deadline_replies(told), "{told:?}");
         assert_eq!(finals.load(Ordering::SeqCst), 1, "{told:?}: one final");
+    }
+}
+
+/// A get that asks for the latest reply of each key hands what it held when its deadline ends it
+/// as the session's `held-replies-at-deadline` policy says: `deliver` hands the held reply ahead
+/// of the timeout, `discard` lets it go unread. The reply held is the session's own queryable's,
+/// and the deadline is the wire leg's, whose final never comes. Red on a query sink built over
+/// the build's value. Which values the build's domain holds is the generated domain's, made of
+/// the words the build states, so a value outside it must be refused, the snapshot keeping what it
+/// held, and the session is judged on that; a value inside must be selected and held. The default
+/// build holds `deliver` alone; the leg that allows `discard` runs both.
+#[cfg(all(
+    feature = "query-get",
+    feature = "query-timeout",
+    feature = "query-queryable",
+    feature = "query-consolidation"
+))]
+#[test]
+fn a_latest_query_hands_what_it_held_at_its_deadline_as_the_sessions_policy_says() {
+    use wz_session_core::policy::HeldRepliesAtDeadline;
+    use wz_session_core::policy_binding::PolicyValue;
+    use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
+    for value in [
+        HeldRepliesAtDeadline::Deliver,
+        HeldRepliesAtDeadline::Discard,
+    ] {
+        let in_domain = <HeldRepliesAtDeadline as PolicyValue>::DOMAIN.contains(value);
+        let mut params = fixture_session_init_params();
+        let before = params.policy.held_replies_at_deadline();
+        let selected = params.policy.select_held_replies_at_deadline(value);
+        let held = params.policy.held_replies_at_deadline();
+        if in_domain {
+            assert!(selected.is_ok(), "{value:?} is in the build's domain");
+            assert_eq!(held, value, "the snapshot holds what was selected");
+        } else {
+            assert!(selected.is_err(), "{value:?} is outside the build's domain");
+            assert_eq!(
+                held, before,
+                "a refused value leaves the snapshot as it was"
+            );
+        }
+        let told = match held {
+            HeldRepliesAtDeadline::Deliver => vec![
+                (ReplyKind::Put, b"22.5".to_vec()),
+                (ReplyKind::Err, b"Timeout".to_vec()),
+            ],
+            HeldRepliesAtDeadline::Discard => vec![(ReplyKind::Err, b"Timeout".to_vec())],
+        };
+        let (actions, _driver) = recording_actions_with_params(params);
+        let observer = Arc::new(crate::sync::PlainMutex::new(ApplicationLayerObserver::new()));
+        let session = TokioSession::new(actions, observer, Arc::new(TokioTime::new()));
+        session.observer().lock().unwrap().with_app(|app_half| {
+            app_half
+                .queryables
+                .register("home/temp", |_q, responder| {
+                    let _ = responder.send(AnswerParts::put(b"22.5"));
+                })
+                .expect("no quota is stated on this table")
+        });
+        let (replies, finals): DeadlineSeen = (
+            Arc::new(std::sync::Mutex::new(Vec::new())),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let seen = Arc::clone(&replies);
+        let ended = Arc::clone(&finals);
+        session
+            .query(
+                "home/temp",
+                QueryOptions::get()
+                    .with_consolidation(ConsolidationMode::Latest)
+                    .with_timeout_ms(60_000)
+                    .with_deadline_told(DeadlineTold::Reply),
+                move |reply: &ReplyRef<'_>| {
+                    let reply = (reply.kind, reply.payload.to_vec());
+                    seen.lock().unwrap().push(reply);
+                },
+                move |_| {
+                    ended.fetch_add(1, Ordering::SeqCst);
+                },
+            )
+            .expect("query-get feature is ON in this test build");
+        session.drain_deferred_fires();
+        assert!(replies.lock().unwrap().is_empty(), "{value:?}: held");
+        let due = session
+            .next_reply_deadline_ms()
+            .expect("the query waits on its wire leg's deadline");
+        assert_eq!(session.sweep_expired_queries_at(due), 1, "{value:?}");
+        assert_eq!(*replies.lock().unwrap(), told, "{value:?}");
+        assert_eq!(finals.load(Ordering::SeqCst), 1, "{value:?}: one final");
     }
 }
 

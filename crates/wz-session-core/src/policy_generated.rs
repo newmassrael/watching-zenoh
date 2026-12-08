@@ -1118,9 +1118,13 @@ impl Default for WriteFilterScope {
 /// client ask. `intersects`: every declaration whose key meets the filter's, as a filter
 /// that asks no aggregated answer counts them, so a peer that declares a wider key and
 /// answers no Interest opens it; an answer a router aggregated for another filter of the
-/// session whose key meets this one's opens it too. `equals`, as zenoh-pico: only a
-/// declaration on the filter's own key, which is the key a router's aggregated answer
-/// names. A filter that asks no aggregated answer is counted the same under either value.
+/// session whose key meets this one's opens it too. `equals`, as zenoh-pico reads a
+/// router's answer: of a peer that answers the session's Interests, only a declaration on
+/// the filter's own key, which is the key a router's aggregated answer names; a peer that
+/// answers no Interest aggregates nothing, so each declaration it pushes opens the filter
+/// where its key meets the filter's, where zenoh-pico's filter stays closed and holds every
+/// write back. A filter that asks no aggregated answer is counted the same under either
+/// value.
 /// Upstream: zenoh asks its peers for no aggregated answer: a publisher's and a querier's
 /// Interest are never aggregate (`zenoh/src/api/session.rs` @
 /// `options: InterestOptions::KEYEXPRS + InterestOptions::SUBSCRIBERS,`), so a declaration
@@ -1287,6 +1291,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, Original, &str)] = &[
     ("interest-future", Original::Zenoh, "on"),
     ("interest-answer", Original::ZenohC, "on"),
     ("interest-answer", Original::Zenoh, "on"),
+    ("lookup-after-loss", Original::ZenohPico, "on"),
     ("listen-in-background", Original::ZenohC, "on"),
     ("listen-in-background", Original::Zenoh, "on"),
     ("accept-pending-close", Original::ZenohC, "on"),
@@ -1542,6 +1547,12 @@ pub struct SessionPolicy {
     /// sends (`vendor/zenoh-pico/src/session/interest.c` @ `// Nothing to do on unicast`)
     /// and tells a new peer its declarations once, ended by the DeclareFinal of interest 0.
     interest_answer: InterestAnswerBound,
+    /// `lookup-after-loss`. Upstream: A client that found its node by scouting does not
+    /// look for one again once it loses it: a lost session is dialled again only at the
+    /// endpoints the config connects to (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `pub(super) fn closed_session(session: &RuntimeSession) {`), so a client that states
+    /// none stays without a node.
+    lookup_after_loss: LookupAfterLossBound,
     /// `listen-in-background`. Upstream: zenoh-pico's open retries a listen locator in the
     /// call and fails when it is left with nothing to open
     /// (`vendor/zenoh-pico/src/net/session.c` @
@@ -1682,6 +1693,7 @@ impl SessionPolicy {
             dial_address_reader: Bound::build_default(),
             interest_future: Bound::build_default(),
             interest_answer: Bound::build_default(),
+            lookup_after_loss: Bound::build_default(),
             listen_in_background: Bound::build_default(),
             accept_pending_close: Bound::build_default(),
             concurrent_reads: Bound::build_default(),
@@ -1722,6 +1734,7 @@ impl SessionPolicy {
             scout_wildcard_ask: Bound::inside(ScoutWildcardAsk::of_original(original)),
             interest_future: Bound::inside(InterestFuture::of_original(original)),
             interest_answer: Bound::inside(InterestAnswer::of_original(original)),
+            lookup_after_loss: Bound::inside(LookupAfterLoss::of_original(original)),
             listen_in_background: Bound::inside(ListenInBackground::of_original(original)),
             accept_pending_close: Bound::inside(AcceptPendingClose::of_original(original)),
             concurrent_reads: Bound::inside(ConcurrentReads::of_original(original)),
@@ -2484,6 +2497,20 @@ impl SessionPolicy {
         value: InterestAnswer,
     ) -> Result<(), OutsideDomain<InterestAnswer>> {
         self.interest_answer = Bound::select(value)?;
+        Ok(())
+    }
+
+    /// `lookup-after-loss` as this snapshot holds it: `true` for `on`.
+    pub const fn lookup_after_loss(&self) -> bool {
+        self.lookup_after_loss.get().is_on()
+    }
+
+    /// Selects `lookup-after-loss`, when the build's domain holds `value`.
+    pub fn select_lookup_after_loss(
+        &mut self,
+        value: LookupAfterLoss,
+    ) -> Result<(), OutsideDomain<LookupAfterLoss>> {
+        self.lookup_after_loss = Bound::select(value)?;
         Ok(())
     }
 
@@ -7863,6 +7890,149 @@ impl PolicyField for InterestAnswer {
     }
 }
 
+/// `lookup-after-loss` as a value; [`SessionPolicy`] reads it as a `bool`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LookupAfterLoss {
+    /// `off`, upstream's behaviour.
+    Off,
+    /// `on`.
+    On,
+}
+
+impl LookupAfterLoss {
+    /// The value as the declaration, the Kconfig and the environment spell it.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    /// The value as the `bool` the accessor of [`SessionPolicy`] reads.
+    pub const fn is_on(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    const fn from_bool(on: bool) -> Self {
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
+    const fn stated() -> Option<bool> {
+        let stated = option_env!("WZ_POLICY_LOOKUP_AFTER_LOSS");
+        policy_bool(stated)
+    }
+}
+
+impl From<bool> for LookupAfterLoss {
+    fn from(on: bool) -> Self {
+        Self::from_bool(on)
+    }
+}
+
+impl From<LookupAfterLoss> for bool {
+    fn from(value: LookupAfterLoss) -> Self {
+        value.is_on()
+    }
+}
+
+impl Default for LookupAfterLoss {
+    /// The build default; a machine reads the value of the snapshot it is handed instead.
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// How `lookup-after-loss` is held: in no byte when its domain is one value.
+type LookupAfterLossBound = Bound<LookupAfterLoss, { LookupAfterLoss::HELD }>;
+
+impl PolicyValue for LookupAfterLoss {
+    const POLICY: &'static str = "lookup-after-loss";
+    const ALL: &'static [Self] = &[Self::Off, Self::On];
+    const IDS: &'static [&'static str] = &["off", "on"];
+    const NAMES: &'static str = "lookup-after-loss\0off\0on";
+    const DOMAIN: Domain<Self> = Domain::from_stated(
+        &[
+            option_env!("WZ_POLICY_LOOKUP_AFTER_LOSS_ALLOWS_OFF"),
+            option_env!("WZ_POLICY_LOOKUP_AFTER_LOSS_ALLOWS_ON"),
+        ],
+        Self::DEFAULT as usize,
+        DEFAULTS_ONLY,
+    )
+    .keeping(
+        option_env!("WZ_POLICY_LOOKUP_AFTER_LOSS_ALLOWS_ON"),
+        Self::On as usize,
+        !Self::STATED && cfg!(feature = "original-zenoh-pico"),
+    );
+    const DEFAULT: Self = match Self::stated() {
+        Some(on) => Self::from_bool(on),
+        None => Self::Off,
+    };
+    const SCOPE: Scope = Scope::Session;
+    const BINDING: Binding = Binding::Open;
+    const MUTABILITY: Mutability = Mutability::Fixed;
+    const WIRE: Wire = Wire::Timing;
+    const BOUNDARY: Option<&'static str> = None;
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl LookupAfterLoss {
+    /// Whether the build's environment states `lookup-after-loss` (`WZ_POLICY_LOOKUP_AFTER_LOSS`), which
+    /// then holds over every original's own value.
+    pub const STATED: bool = option_env!("WZ_POLICY_LOOKUP_AFTER_LOSS").is_some();
+
+    /// The value a session of an ABI that stands in for `original` opens at: what the
+    /// build's environment states, else that original's own where the build's domain
+    /// holds it, else the build default.
+    pub const fn of_original(original: Original) -> Self {
+        let own = match original {
+            Original::ZenohPico => Self::On,
+            _ => Self::DEFAULT,
+        };
+        if !Self::STATED && Self::DOMAIN.contains_index(own as usize) {
+            own
+        } else {
+            Self::DEFAULT
+        }
+    }
+
+    /// Whether the build's environment states the allowance of `original`'s own value, which
+    /// then decides alone whether the domain holds it.
+    pub const fn own_allowance_stated(original: Original) -> bool {
+        let stated = match original {
+            Original::ZenohPico => option_env!("WZ_POLICY_LOOKUP_AFTER_LOSS_ALLOWS_ON"),
+            _ => None,
+        };
+        stated.is_some()
+    }
+}
+
+const _: () = assert!(
+    LookupAfterLoss::stated().is_some(),
+    "a WZ_POLICY_* value of a bool policy is neither `on` nor `off`"
+);
+
+const _: () = assert!(
+    default_is_allowed::<LookupAfterLoss>(LookupAfterLoss::DEFAULT as usize),
+    "the default of lookup-after-loss is outside its WZ_POLICY_*_ALLOWS_*"
+);
+
+impl PolicyField for LookupAfterLoss {
+    fn select_in(policy: &mut SessionPolicy, value: Self) -> Result<(), OutsideDomain<Self>> {
+        policy.select_lookup_after_loss(value)
+    }
+
+    fn held_in(policy: &SessionPolicy) -> Self {
+        policy.lookup_after_loss.get()
+    }
+}
+
 /// `listen-in-background` as a value; [`SessionPolicy`] reads it as a `bool`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListenInBackground {
@@ -9947,7 +10117,7 @@ const fn count_set(flags: &[bool]) -> usize {
 
 /// How many policies the build has: those the declaration states, but one whose capability the
 /// build does not carry. The length of [`POLICIES`] and of every table kept per policy.
-pub const POLICY_COUNT: usize = 39 + count_set(&CARRIED);
+pub const POLICY_COUNT: usize = 40 + count_set(&CARRIED);
 
 /// Every policy of the build as a reader that names it by its id sees it, in the order of the
 /// fields of [`SessionPolicy`].
@@ -10023,6 +10193,7 @@ pub static POLICIES: [PolicyEntry; POLICY_COUNT] = [
     PolicyEntry::of::<InterestFuture>(),
     #[cfg(feature = "carries-interest-answer")]
     PolicyEntry::of::<InterestAnswer>(),
+    PolicyEntry::of::<LookupAfterLoss>(),
     #[cfg(feature = "carries-listen-in-background")]
     PolicyEntry::of::<ListenInBackground>(),
     #[cfg(feature = "carries-accept-pending-close")]
@@ -10131,6 +10302,7 @@ const PROFILE_STANDARD: Profile = Profile {
         Statement::new("interest-future", "off"),
         #[cfg(feature = "carries-interest-answer")]
         Statement::new("interest-answer", "off"),
+        Statement::new("lookup-after-loss", "off"),
         #[cfg(feature = "carries-listen-in-background")]
         Statement::new("listen-in-background", "off"),
         #[cfg(feature = "carries-accept-pending-close")]
@@ -10162,7 +10334,7 @@ const PROFILE_STANDARD: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_STANDARD.statements.len() == 38 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_STANDARD.statements.len() == 39 + count_set(&CARRIED));
 
 /// The profile `fixed-keys`: For a deployment whose nodes share one dictionary of key ids
 /// and send no declarations: keys go on the wire by their id, a peer that echoes no
@@ -10245,6 +10417,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
         Statement::new("interest-future", "off"),
         #[cfg(feature = "carries-interest-answer")]
         Statement::new("interest-answer", "off"),
+        Statement::new("lookup-after-loss", "off"),
         #[cfg(feature = "carries-listen-in-background")]
         Statement::new("listen-in-background", "off"),
         #[cfg(feature = "carries-accept-pending-close")]
@@ -10276,7 +10449,7 @@ const PROFILE_FIXED_KEYS: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 38 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_FIXED_KEYS.statements.len() == 39 + count_set(&CARRIED));
 
 /// The profile `extended`: Every behaviour of wz's own that a capability carries turned on,
 /// each as its policy's help says, and every other policy at upstream's behaviour, as in
@@ -10355,6 +10528,7 @@ const PROFILE_EXTENDED: Profile = Profile {
         Statement::new("interest-future", "on"),
         #[cfg(feature = "carries-interest-answer")]
         Statement::new("interest-answer", "on"),
+        Statement::new("lookup-after-loss", "on"),
         #[cfg(feature = "carries-listen-in-background")]
         Statement::new("listen-in-background", "on"),
         #[cfg(feature = "carries-accept-pending-close")]
@@ -10386,7 +10560,7 @@ const PROFILE_EXTENDED: Profile = Profile {
 };
 
 // The set holds a statement only when the build has its policy and value, once.
-const _: () = assert!(PROFILE_EXTENDED.statements.len() == 38 + count_set(&CARRIED));
+const _: () = assert!(PROFILE_EXTENDED.statements.len() == 39 + count_set(&CARRIED));
 
 /// Every profile the declaration states, which a document names by its id (`zext/profile`).
 pub static PROFILES: [Profile; 3] = [PROFILE_STANDARD, PROFILE_FIXED_KEYS, PROFILE_EXTENDED];
