@@ -13,7 +13,7 @@ use std::sync::{Arc, Barrier, Mutex, Weak};
 use std::time::Duration;
 
 use wz_capi_port::cancellation::TokenRef;
-use wz_capi_port::column::{Column, Entry};
+use wz_capi_port::column::{Ask, AskOn, Column, Entry};
 use wz_capi_port::IdentifiedLoan;
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
@@ -3976,6 +3976,63 @@ fn a_walk_made_inside_a_walk_the_ring_has_no_room_for_is_counted_lost() {
     drop(subscriber);
     drop(script);
     assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
+}
+
+/// The afters of a subscriber hand back what was kept in the order kept, round their places more
+/// than once, and bound each kind apart: a get past its bound is refused while an entry still
+/// finds a place, and the reverse. Turned red by a place taken round the ring wrong (`Afters::push`),
+/// which hands a kept thing out of order or loses one, or a bound counted across both kinds.
+#[test]
+fn afters_keep_their_order_round_their_places_and_bound_each_kind() {
+    use super::{After, Afters, Reentered, AFTER_ASKS, AFTER_ENTRIES};
+    let ask = |tag: u64| {
+        After::Ask(Ask {
+            tag,
+            on: AskOn::History,
+            range: None,
+        })
+    };
+    let entry = |tag: u64| After::Entry(Reentered::GetEnd(tag));
+    let tag_of = |after: After| match after {
+        After::Ask(ask) => ask.tag,
+        After::Entry(Reentered::GetEnd(tag)) => tag,
+        After::Entry(_) => u64::MAX,
+    };
+    let mut afters = Afters::new();
+    let mut next_in = 0u64;
+    let mut next_out = 0u64;
+    for round in 0..3 {
+        for _ in 0..AFTER_ASKS {
+            assert!(
+                afters.push(ask(next_in)),
+                "round {round}: an ask in its bound"
+            );
+            next_in += 1;
+        }
+        assert!(
+            !afters.push(ask(u64::MAX)),
+            "an ask past its bound is refused"
+        );
+        for _ in 0..AFTER_ENTRIES {
+            assert!(afters.push(entry(next_in)), "an entry keeps its own places");
+            next_in += 1;
+        }
+        assert!(
+            !afters.push(entry(u64::MAX)),
+            "an entry past its bound is refused"
+        );
+        // Half out, so the next round's places turn round the end of the ring.
+        for _ in 0..(AFTER_ASKS + AFTER_ENTRIES) / 2 {
+            assert_eq!(afters.pop().map(tag_of), Some(next_out));
+            next_out += 1;
+        }
+        while let Some(after) = afters.pop() {
+            assert_eq!(tag_of(after), next_out, "round {round}: in the order kept");
+            next_out += 1;
+        }
+    }
+    assert_eq!(next_out, next_in, "every kept thing came back");
+    assert!(afters.pop().is_none(), "nothing past what was kept");
 }
 
 /// A deterministic stream of numbers (xorshift64*), so a failing seed replays.

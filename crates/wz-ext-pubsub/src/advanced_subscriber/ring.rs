@@ -88,7 +88,7 @@ pub(crate) fn span_for(samples: usize, sample_bytes: usize) -> Option<usize> {
 }
 
 /// The most records a span of `span` bytes holds at once: each takes its header at least.
-#[cfg(feature = "engine-host")]
+#[cfg(all(test, feature = "engine-host"))]
 pub(crate) const fn most_records(span: usize) -> usize {
     capacity(span) / RECORD_HEAD_BYTES
 }
