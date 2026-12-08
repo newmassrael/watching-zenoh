@@ -1928,7 +1928,7 @@ fn a_recovered_reply_is_read_where_it_lies_or_copied_whole_into_the_ring() {
             f(self.1);
         }
     }
-    let bytes = hold_back_bytes(2, 32).expect("a span of two samples");
+    let bytes = hold_back_bytes(2, SAMPLE_BYTES).expect("a span of two samples");
     let mut words = vec![u64::MAX; bytes.div_ceil(8)];
     let span = span_of(&mut words, bytes);
     let (delivered, misses) = (
@@ -2018,7 +2018,7 @@ fn a_recovered_reply_is_read_where_it_lies_or_copied_whole_into_the_ring() {
 #[cfg(feature = "engine-host")]
 #[test]
 fn a_timestamped_sample_a_full_ring_refuses_is_counted_lost() {
-    let bytes = hold_back_bytes(2, 32).expect("a span of two samples");
+    let bytes = hold_back_bytes(2, SAMPLE_BYTES).expect("a span of two samples");
     let mut words = vec![u64::MAX; bytes.div_ceil(8)];
     let span = span_of(&mut words, bytes);
     let (delivered, misses) = (
