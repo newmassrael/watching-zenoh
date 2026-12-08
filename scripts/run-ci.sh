@@ -25280,12 +25280,10 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)" || return 1
     # documented at the helper: `--ignored` selecting ZERO tests still exits 0,
     # and because both names carry the `zenohd` token that Layer E skips by
     # substring, an elided test would then run in NO lane with every lane green.
-    # R2238 (open-debt item 580) — 3: the abandon leg joined the pair. It
-    # publishes under a finite fragment budget so the chain is cut part-way,
-    # and asserts the `0x3 Drop` stop fragment reached a real zenohd (the
-    # calibration twin's zero on the same walk is what makes that a reading).
+    # The leg that set a fragment budget retired with the tokio engine
+    # (docs/design/tokio-engine-exit.md section 1.4), so the pair is 2 again.
     wz_test_args wz-integration-tests wz_fragment_tx_zenohd_interop
-    _runci_guarded_test Z 3 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-integration-tests \
+    _runci_guarded_test Z 2 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 || return 1
     # R2358 — the storage-history version legs, registered in the lane that
     # PROVISIONS their oracle. They drive the zenoh CORE EXAMPLE `z_get`, which
@@ -25323,11 +25321,11 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)" || return 1
     # fragmenter: pico splits at a compiled constant with no router in the path,
     # zenohd's is the full Rust pipeline splitting a message it is ROUTING. TWO
     # legs: the proof plus its option-atom TWIN at the default batch (same
-    # route, MTU far above the payload, ZERO fragments on the wire AND zero RX
-    # reassembly, still delivered). Two independent halves: the shared counting
-    # relay observes ZENOHD's chain on the wire (here the tag is produced by the
-    # FOREIGN side, not merely recognised by wz), and wz's own drive loop
-    # reports the reassembly branch plus a chain terminator. No `--features`:
+    # route, MTU far above the payload, ZERO fragments on the wire, still
+    # delivered). Two independent halves: the shared counting relay observes
+    # ZENOHD's chain on the wire, its batches within 64 and its terminator
+    # (here the tag is produced by the FOREIGN side, not merely recognised by
+    # wz), and wz's byte-exact Sample is the completion. No `--features`:
     # the test opens the session in-process, and this crate's dev-dep already
     # pins transport-fragmentation.
     wz_test_args wz-integration-tests wz_fragment_rx_zenohd_interop
