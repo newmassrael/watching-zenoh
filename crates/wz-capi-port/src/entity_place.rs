@@ -7,6 +7,8 @@
 
 use core::ptr::NonNull;
 
+use wz_session_core::cache_chunk::CacheTable;
+
 /// How many kinds of entity an ABI may hold places of its own for ([`EntityKind`]).
 pub const ENTITY_KINDS: usize = 14;
 
@@ -145,15 +147,16 @@ pub trait PlaceLender {
     fn give_back_place(&self, place: EntityPlace) -> Result<(), EntityPlace>;
 }
 
-/// An engine that keeps, in memory its session reserved at its open, the ring its advanced
-/// publishers' caches keep their samples in (`ADVANCED_CACHE_BYTES`): one span of bytes, zeroed at
-/// the open and starting on an arena span's alignment (`wz_session_core::bounded::ARENA_ALIGN`),
-/// lent to one caller at a time under a lock of its own, so a cache's put copies its
-/// sample into the session's memory and takes none of its own
-/// ([`crate::SessionApi::cache_bytes`]). The engine reads none of what the caches write there.
-pub trait CacheBytes {
-    /// Call `with` with the ring's bytes, closed or not: the span is the session's memory and not
-    /// its state, and stands until the engine is let go. `with` runs under a lock no other
-    /// operation of the session takes, and calls into nothing that takes the bytes again.
-    fn with_cache_bytes(&self, with: &mut dyn FnMut(&mut [u8]));
+/// An engine that keeps, in memory its session reserved at its open, the table of chunks its advanced
+/// publishers' caches keep their samples in (`ADVANCED_CACHE_BYTES`): laid by the open over as many
+/// chunks as those bytes hold, each cache a queue in it (`wz_session_core::cache_chunk`), lent to
+/// one caller at a time under a lock of its own, so a cache's put copies its sample into the
+/// session's memory and takes none of its own ([`crate::SessionApi::cache_chunks`]). The engine
+/// reads none of what the caches write there.
+pub trait CacheChunks {
+    /// Call `with` with the table, closed or not: its chunks are the session's memory and not its
+    /// state, and stand until the engine is let go. A session whose memory holds no chunk hands a
+    /// table of none. `with` runs under a lock no other operation of the session takes, and calls
+    /// into nothing that takes the table again.
+    fn with_cache_table(&self, with: &mut dyn FnMut(&mut CacheTable));
 }

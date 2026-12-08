@@ -20,11 +20,16 @@
 //! never fragments. A put takes its chain when it is admitted, before it is sent, so no other
 //! cache's put takes that room before the sample is kept.
 
-use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
 use wz_session_core::byte_run::{RunRef, RunWalk};
-use wz_session_core::chunks::{ChunkClass, ChunkId, ChunkPlan, ChunkTable, LINK_BYTES};
+#[cfg(feature = "transport-shm")]
+use wz_session_core::cache_chunk::SAMPLE_SHARED as S_SHARED;
+pub(crate) use wz_session_core::cache_chunk::{
+    CacheTable, ALIGN, CHUNK_BYTES, CLASSES as CACHE_CLASSES, SAMPLE_HEAD_BYTES,
+};
+use wz_session_core::cache_chunk::{SAMPLE_HEAD as S_SAMPLE, SAMPLE_NEXT as S_NEXT};
+use wz_session_core::chunks::{ChunkId, LINK_BYTES};
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::sample::{SourceInfo, TimestampHint};
@@ -33,15 +38,6 @@ use super::{Overflow, SampleBody};
 use crate::sample_head::{
     read_head, write_head, Head, HeadIn, SampleHead, HEAD_BYTES as OWN_HEAD_BYTES,
 };
-
-/// How many classes of chunks a cache's table has.
-pub(crate) const CACHE_CLASSES: usize = 1;
-
-/// The table a cache takes its chunks from.
-pub(crate) type CacheTable = ChunkTable<CACHE_CLASSES>;
-
-/// What a sample's first chunk, and so every chunk a cache keeps a sample in, is laid on.
-const ALIGN: usize = 8;
 
 /// The link that names no chunk: the end of a queue.
 const NONE: u32 = u32::MAX;
@@ -54,64 +50,12 @@ const Q_ADMITTED: usize = 12;
 /// The bytes of a queue.
 const QUEUE_BYTES: usize = 16;
 
-// A sample's header, at these offsets of its first chunk, after the table's link.
-const S_NEXT: usize = LINK_BYTES;
-/// The sample's own header ([`crate::sample_head`]).
-const S_SAMPLE: usize = 8;
-/// Where a sample keeps the handle of a buffer of shared memory, when its payload is one.
-#[cfg(feature = "transport-shm")]
-const S_SHARED: usize = S_SAMPLE + OWN_HEAD_BYTES;
-
-/// The bytes a sample keeps the handle of a buffer of shared memory in.
-#[cfg(feature = "transport-shm")]
-const SHARED_BYTES: usize =
-    core::mem::size_of::<wz_session_core::extshm::ShmSendHandle>().next_multiple_of(ALIGN);
-#[cfg(not(feature = "transport-shm"))]
-const SHARED_BYTES: usize = 0;
-
-// What a sample holding a handle relies on: the handle is laid on a chunk's alignment.
-#[cfg(feature = "transport-shm")]
-const _: () = assert!(core::mem::align_of::<wz_session_core::extshm::ShmSendHandle>() <= ALIGN);
-
-/// The bytes of a sample's first chunk its header takes, the table's link included: what the
-/// smallest chunk a sample can lie in holds before its stream.
-pub(crate) const SAMPLE_HEAD_BYTES: usize = S_SAMPLE + OWN_HEAD_BYTES + SHARED_BYTES;
-
-/// The bytes of a sample's stream its first chunk holds past its header: a short sample, as the
-/// payloads zenoh-pico's tests cache are (at most 15 bytes,
-/// `vendor/zenoh-pico/tests/z_api_advanced_pubsub_test.c` @ `char buf[16];`), lies in one chunk,
-/// where a chunk of the header and one byte would chain every sample past eight bytes into two.
-const FIRST_STREAM_BYTES: usize = 16;
-
-/// The bytes of each chunk of a cache's table: a sample's header and [`FIRST_STREAM_BYTES`] of its
-/// stream, on a header's alignment, so a short sample lies in one chunk and every longer one in a
-/// chain, wasting less than a chunk.
-pub(crate) const CHUNK_BYTES: usize =
-    (SAMPLE_HEAD_BYTES + FIRST_STREAM_BYTES).next_multiple_of(ALIGN);
-
-/// What the first bytes of a span of cache memory hold: whether its table is laid, and the table,
-/// so the table stands with the memory and whoever holds the memory holds the table.
-#[repr(C, align(8))]
-struct SpanHead {
-    laid: u64,
-    table: MaybeUninit<CacheTable>,
-}
-
-/// The word that says a span's table is laid; a span of zero bytes holds none yet.
-const LAID: u64 = 0x5a43_4841_494e_0001;
-
-/// What a span of cache memory is laid on: its head's alignment.
-pub(crate) const SPAN_ALIGN: usize = core::mem::align_of::<SpanHead>();
-
-/// The bytes a span's head takes before its chunks.
-const HEAD_BYTES: usize = core::mem::size_of::<SpanHead>().next_multiple_of(ALIGN);
+/// What the bytes a program lends a cache of its own are laid on: a chunk's alignment.
+pub(crate) const SPAN_ALIGN: usize = ALIGN;
 
 /// The bytes of a span whose table holds `chunks` chunks; `None` past the address space.
 pub(crate) const fn span_bytes(chunks: usize) -> Option<usize> {
-    match chunks.checked_mul(CHUNK_BYTES) {
-        Some(bytes) => bytes.checked_add(HEAD_BYTES),
-        None => None,
-    }
+    wz_session_core::cache_chunk::span_of(chunks)
 }
 
 /// How many chunks a sample of `sample_bytes` bytes of schema, payload and attachment takes.
@@ -122,39 +66,20 @@ pub(crate) const fn chunks_of_sample(sample_bytes: usize) -> Option<usize> {
     }
 }
 
-/// The table of the cache memory `span`, laid over the chunks after its head the first time it is
-/// asked, which the span's zero bytes say; `None` for a span not on a head's alignment or too
-/// short for one chunk, and for one whose head names a table laid over other memory.
-// Out of line: every keep, answer, withdraw and retract of a cache finds its table through this one
-// body.
-#[inline(never)]
-pub(crate) fn table_in(span: &mut [u8]) -> Option<&mut CacheTable> {
-    let base = NonNull::new(span.as_mut_ptr())?;
-    let chunks = span.len().checked_sub(HEAD_BYTES)? / CHUNK_BYTES;
-    if chunks == 0 || (base.as_ptr() as usize) % SPAN_ALIGN != 0 {
+/// The table of bytes a program lent a cache of its own, every chunk free: as many chunks as the
+/// bytes hold whole; `None` for bytes not on a chunk's alignment or short of one chunk.
+///
+/// # Safety
+/// The bytes are zero, valid for reads and writes, and used by nothing but the table and the
+/// chains it hands out while the table lives.
+pub(crate) unsafe fn lent_table(span: NonNull<[u8]>) -> Option<CacheTable> {
+    let base = span.cast::<u8>();
+    if (base.as_ptr() as usize) % SPAN_ALIGN != 0 {
         return None;
     }
-    // SAFETY: the span is borrowed mutably for the result's life and holds a head, on its
-    // alignment, and any bytes are a valid `u64` and a valid `MaybeUninit`.
-    let head = unsafe { &mut *base.as_ptr().cast::<SpanHead>() };
-    // SAFETY: the chunks lie in the span, `HEAD_BYTES` past its start.
-    let first = unsafe { base.add(HEAD_BYTES) };
-    if head.laid == LAID {
-        // SAFETY: a head that says it is laid holds a table, written below.
-        let table = unsafe { head.table.assume_init_mut() };
-        return (table.place(ChunkId::from_index(0)) == Some(first)).then_some(table);
-    }
-    let class = ChunkClass {
-        size: CHUNK_BYTES,
-        count: chunks,
-    };
-    let plan = ChunkPlan::of(&[class])?;
-    // SAFETY: the chunks lie in the span the caller lends the table for as long as it keeps the
-    // memory, used by nothing but the table and the chains it hands out, and zero, as the
-    // span's head was.
-    let table = unsafe { CacheTable::over(first, &plan) }?;
-    head.laid = LAID;
-    Some(head.table.write(table))
+    let plan = wz_session_core::cache_chunk::plan_of(span.len())?;
+    // SAFETY: the caller's; the plan's chunks lie in the span, which holds them whole.
+    unsafe { CacheTable::over(base, &plan) }
 }
 
 /// The word at `at` of `bytes`; zero where it does not lie in them.

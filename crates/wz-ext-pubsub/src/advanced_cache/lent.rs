@@ -50,17 +50,10 @@ pub fn lent_span_bytes(samples: usize, sample_bytes: usize) -> Option<usize> {
 /// session's table holds ([`CacheRows`]), its keep and its answer the same bodies, over a table
 /// of its own under a lock of its own.
 pub struct LentCache {
-    span: NonNull<[u8]>,
-    /// Whether the bytes are still lent: false once [`Self::let_go`] gave them back.
-    held: Mutex<bool>,
+    /// The table over the bytes while they are lent: none once [`Self::let_go`] gave them back.
+    table: Mutex<Option<CacheTable>>,
     rows: CacheRows,
 }
-
-// SAFETY: the span is read and written only under the lock, and its lender promised it to the
-// cache alone until `let_go` (`LentCache::over`).
-unsafe impl Send for LentCache {}
-// SAFETY: as `Send`.
-unsafe impl Sync for LentCache {}
 
 impl LentCache {
     /// An empty cache of `config`'s depth (one sample at least) over `span`, which it zeroes
@@ -81,12 +74,11 @@ impl LentCache {
         }
         // SAFETY: the caller's: the span is the cache's to write.
         unsafe { span.cast::<u8>().as_ptr().write_bytes(0, span.len()) };
-        // SAFETY: as above; nothing else holds the bytes, and the zeroed span lays an empty table.
-        let table = chunks::table_in(unsafe { &mut *span.as_ptr() })?;
-        let rows = CacheRows::declared_in(config, overflow, table)?;
+        // SAFETY: as above; nothing else holds the bytes, which are zero now.
+        let mut table = unsafe { chunks::lent_table(span) }?;
+        let rows = CacheRows::declared_in(config, overflow, &mut table)?;
         Some(Self {
-            span,
-            held: Mutex::new(true),
+            table: Mutex::new(Some(table)),
             rows,
         })
     }
@@ -99,28 +91,21 @@ impl LentCache {
     /// Call `with` with the cache's table, under the lock, while the bytes are lent; nothing once
     /// they were let go of.
     fn with_table<R>(&self, with: impl FnOnce(&mut CacheTable) -> R) -> Option<R> {
-        let held = lock_or_panic(&self.held, LENT_POISONED);
-        if !*held {
-            return None;
-        }
-        // SAFETY: the lender's (`Self::over`): the span stands while it is held, and the lock
-        // makes this the one borrow of it.
-        let table = chunks::table_in(unsafe { &mut *self.span.as_ptr() })?;
-        Some(with(table))
+        lock_or_panic(&self.table, LENT_POISONED).as_mut().map(with)
     }
 
     /// Admit `body`, asked before the put takes a time or a number: the room it will be kept in,
     /// taken now ([`CacheRows::check_room`]), which the put keeps ([`Self::keep`]) or withdraws
     /// ([`Self::withdraw`]) once. A cache whose bytes were let go of keeps nothing.
     pub fn check_room(&self, body: &SampleBody<'_>) -> Result<CacheRoom, PublishError> {
-        self.with_table(|table| self.rows.check_in(table, body))
+        self.with_table(|table| self.rows.check_room(table, body))
             .unwrap_or(Err(PublishError::ExceedsCacheRoom))
     }
 
     /// Give back the room [`Self::check_room`] took for a put that failed after it and keeps
     /// nothing.
     pub fn withdraw(&self, room: CacheRoom) {
-        self.with_table(|table| self.rows.withdraw_in(table, room));
+        self.with_table(|table| self.rows.withdraw(table, room));
     }
 
     /// Keep a sample a put published, with the stamps it went out with, in the room it was
@@ -133,7 +118,7 @@ impl LentCache {
         timestamp: &TimestampHint,
     ) {
         self.with_table(|table| {
-            self.rows.keep_in(table, room, body, source_info, timestamp);
+            self.rows.keep(table, room, body, source_info, timestamp);
         });
     }
 
@@ -150,14 +135,13 @@ impl LentCache {
     ) {
         self.with_table(|table| {
             self.rows
-                .answer_in(table, keyexpr, view, out, now_ntp64, filter);
+                .answer(table, keyexpr, view, out, now_ntp64, filter);
         });
     }
 
     /// How many samples the cache holds.
     pub fn len(&self) -> usize {
-        self.with_table(|table| self.rows.queue.len(table))
-            .unwrap_or(0)
+        self.with_table(|table| self.rows.live(table)).unwrap_or(0)
     }
 
     /// True when the cache holds no samples.
@@ -169,15 +153,9 @@ impl LentCache {
     /// under way having finished under the lock, and the cache keeps and answers nothing. Again,
     /// or after the cache's drop, it does nothing.
     pub fn let_go(&self) {
-        let mut held = lock_or_panic(&self.held, LENT_POISONED);
-        if !*held {
-            return;
+        if let Some(mut table) = lock_or_panic(&self.table, LENT_POISONED).take() {
+            self.rows.queue.retract(&mut table);
         }
-        // SAFETY: as `Self::with_table`'s: the bytes are still held, under the lock.
-        if let Some(table) = chunks::table_in(unsafe { &mut *self.span.as_ptr() }) {
-            self.rows.queue.retract(table);
-        }
-        *held = false;
     }
 }
 

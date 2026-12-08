@@ -420,9 +420,9 @@ fn cache_of(
         });
     }
     let memory =
-        wz_capi_port::SessionApi::cache_bytes(&**engine).ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
+        wz_capi_port::SessionApi::cache_chunks(&**engine).ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?;
     let mut rows = None;
-    memory.with_cache_bytes(&mut |span| rows = CacheRows::declare(config, span));
+    memory.with_cache_table(&mut |table| rows = CacheRows::declare(config, table));
     Ok(MadeCache {
         store: MadeStore::Rows(rows.ok_or(Z_ERR_SYSTEM_OUT_OF_MEMORY)?),
         back: None,
@@ -485,13 +485,13 @@ fn keep_in(
         }
     };
     // The cache memory stands while the engine does, and the cache was declared in it: there is one.
-    let Some(memory) = wz_capi_port::SessionApi::cache_bytes(&**engine) else {
+    let Some(memory) = wz_capi_port::SessionApi::cache_chunks(&**engine) else {
         return;
     };
     let mut parts = Some((room, body));
-    memory.with_cache_bytes(&mut |span| {
+    memory.with_cache_table(&mut |table| {
         if let Some((room, body)) = parts.take() {
-            rows.keep(span, room, body, source_info, timestamp);
+            rows.keep(table, room, body, source_info, timestamp);
         }
     });
 }
@@ -509,8 +509,8 @@ impl SampleKeep for KeepIn<'_> {
             CacheOf::Lent(lent) => return lent.get().check_room(body),
         };
         let mut room = Err(PublishError::ExceedsCacheRoom);
-        if let Some(memory) = wz_capi_port::SessionApi::cache_bytes(&**self.engine) {
-            memory.with_cache_bytes(&mut |span| room = rows.check_room(span, body));
+        if let Some(memory) = wz_capi_port::SessionApi::cache_chunks(&**self.engine) {
+            memory.with_cache_table(&mut |table| room = rows.check_room(table, body));
         }
         room
     }
@@ -530,11 +530,11 @@ impl SampleKeep for KeepIn<'_> {
             CacheOf::Rows(rows) => rows,
             CacheOf::Lent(lent) => return lent.get().withdraw(room),
         };
-        if let Some(memory) = wz_capi_port::SessionApi::cache_bytes(&**self.engine) {
+        if let Some(memory) = wz_capi_port::SessionApi::cache_chunks(&**self.engine) {
             let mut room = Some(room);
-            memory.with_cache_bytes(&mut |span| {
+            memory.with_cache_table(&mut |table| {
                 if let Some(room) = room.take() {
-                    rows.withdraw(span, room);
+                    rows.withdraw(table, room);
                 }
             });
         }
@@ -547,8 +547,8 @@ impl SampleKeep for KeepIn<'_> {
 fn let_go_of(cache: CacheOf, engine: &EngineHold) {
     match cache {
         CacheOf::Rows(rows) => {
-            if let Some(memory) = wz_capi_port::SessionApi::cache_bytes(&**engine) {
-                memory.with_cache_bytes(&mut |span| rows.retract(span));
+            if let Some(memory) = wz_capi_port::SessionApi::cache_chunks(&**engine) {
+                memory.with_cache_table(&mut |table| rows.retract(table));
             }
         }
         CacheOf::Lent(lent) => lent.get().let_go(),
@@ -658,11 +658,12 @@ unsafe fn answer_cache_with<F: wz_ext_pubsub::advanced_cache::TimeFilter>(
     let Some(cache) = cache else {
         return;
     };
-    let Some(memory) = wz_capi_port::SessionApi::cache_bytes(&**engine) else {
+    let Some(memory) = wz_capi_port::SessionApi::cache_chunks(&**engine) else {
         return;
     };
     let _ = wz_capi_port::SessionApi::answer_query(&**engine, row, view.keyexpr, &mut |out| {
-        memory.with_cache_bytes(&mut |span| cache.answer(span, key, view, &mut *out, now, filter));
+        memory
+            .with_cache_table(&mut |table| cache.answer(table, key, view, &mut *out, now, filter));
     });
 }
 

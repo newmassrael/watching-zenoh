@@ -854,24 +854,34 @@ fn sns(replies: &Rec) -> Vec<u32> {
         .collect()
 }
 
-/// Zeroed bytes laid on a table's alignment, as a session's open lends its caches their memory.
-struct Span(Vec<u64>);
+/// A table laid over zeroed bytes of its own, as a session's open lays its caches' table.
+struct Span {
+    /// The bytes the table lies in, which stand while it does.
+    _words: Vec<u64>,
+    table: chunks::CacheTable,
+}
 
 impl Span {
-    /// A span of `chunks` chunks after its head.
+    /// A table of `chunks` chunks.
     fn of(chunks: usize) -> Self {
-        Self(vec![
-            0;
-            chunks::span_bytes(chunks).expect("a span").div_ceil(8)
-        ])
+        let mut words = vec![0u64; chunks::span_bytes(chunks).expect("a span").div_ceil(8)];
+        let len = words.len() * 8;
+        let bytes = core::ptr::NonNull::slice_from_raw_parts(
+            core::ptr::NonNull::from(&mut words[..]).cast::<u8>(),
+            len,
+        );
+        // SAFETY: the words are zero and stand, unmoved, as long as the table does, which alone
+        // uses them.
+        let table = unsafe { chunks::lent_table(bytes) }.expect("a table of chunks");
+        Self {
+            _words: words,
+            table,
+        }
     }
 
-    /// The span's bytes.
-    fn bytes(&mut self) -> &mut [u8] {
-        let len = self.0.len() * 8;
-        // SAFETY: the words are borrowed mutably for as long as the bytes are, and any bytes are a
-        // valid `u8`.
-        unsafe { core::slice::from_raw_parts_mut(self.0.as_mut_ptr().cast::<u8>(), len) }
+    /// The table.
+    fn table(&mut self) -> &mut chunks::CacheTable {
+        &mut self.table
     }
 }
 
@@ -882,7 +892,7 @@ fn declared(span: &mut Span, depth: usize) -> CacheRows {
             max_samples: depth,
             ..CacheConfig::default()
         },
-        span.bytes(),
+        span.table(),
     )
     .expect("the span holds a table with a chunk free")
 }
@@ -911,9 +921,9 @@ fn rows_put(
     sn: u32,
     body: SampleBody<'_>,
 ) -> Result<(), PublishError> {
-    let room = rows.check_room(span.bytes(), &body)?;
+    let room = rows.check_room(span.table(), &body)?;
     rows.keep(
-        span.bytes(),
+        span.table(),
         room,
         body,
         Some(&SourceInfo::new(&[0x07], 9, sn)),
@@ -926,7 +936,7 @@ fn rows_put(
 fn rows_answered(rows: &CacheRows, span: &mut Span, params: Option<&'static [u8]>) -> Rec {
     let mut replies = Rec::default();
     rows.answer(
-        span.bytes(),
+        span.table(),
         "demo/k",
         &query(params),
         &mut replies,
@@ -946,9 +956,16 @@ fn a_span_holds_a_queue_and_a_chain_of_chunks_for_each_sample() {
     assert_eq!(chunks::CHUNK_BYTES, chunks::SAMPLE_HEAD_BYTES + 16);
     #[cfg(not(feature = "transport-shm"))]
     assert_eq!(chunks::CHUNK_BYTES, 96);
-    // What the reason of `ADVANCED_CACHE_BYTES` (deploy/wz-config.toml) counts a span's head as.
-    #[cfg(all(not(feature = "transport-shm"), target_pointer_width = "64"))]
-    assert_eq!(chunks::span_bytes(0), Some(56));
+    // What the reason of `ADVANCED_CACHE_BYTES` (deploy/wz-config.toml) counts: its default holds
+    // seventeen chunks and nothing beside them.
+    #[cfg(not(feature = "transport-shm"))]
+    assert_eq!(
+        (
+            chunks::span_bytes(17),
+            wz_session_core::cache_chunk::table_bytes(1712)
+        ),
+        (Some(1632), 1632)
+    );
     let stream = chunks::CHUNK_BYTES - LINK_BYTES;
     assert_eq!(chunks::chunks_of_sample(0), Some(1));
     assert_eq!(
@@ -983,7 +1000,7 @@ fn a_cache_in_the_table_replies_its_newest_samples_oldest_first() {
             Ok(())
         );
     }
-    assert_eq!(rows.live(span.bytes()), 2, "the oldest went for the third");
+    assert_eq!(rows.live(span.table()), 2, "the oldest went for the third");
     let replies = rows_answered(&rows, &mut span, None);
     assert_eq!(
         replies.keyed,
@@ -1047,14 +1064,14 @@ fn a_cache_never_loses_a_sample_to_another_caches_put() {
         sns(&rows_answered(&first, &mut span, None)),
         vec![0, 1, 2, 3]
     );
-    assert_eq!(second.live(span.bytes()), 0);
+    assert_eq!(second.live(span.table()), 0);
     assert_eq!(rows_put(&first, &mut span, 4, plain_body(4)), Ok(()));
     assert_eq!(
         sns(&rows_answered(&first, &mut span, None)),
         vec![1, 2, 3, 4],
         "its own oldest went"
     );
-    first.retract(span.bytes());
+    first.retract(span.table());
     assert_eq!(rows_put(&second, &mut span, 10, plain_body(10)), Ok(()));
     assert_eq!(sns(&rows_answered(&second, &mut span, None)), vec![10]);
 }
@@ -1100,15 +1117,15 @@ fn an_admitted_room_stands_until_it_is_kept_or_withdrawn() {
     let mut span = Span::of(3);
     let (first, second) = (declared(&mut span, 4), declared(&mut span, 4));
     let room = first
-        .check_room(span.bytes(), &plain_body(0))
+        .check_room(span.table(), &plain_body(0))
         .expect("a chunk free");
     assert_eq!(
-        second.check_room(span.bytes(), &plain_body(1)),
+        second.check_room(span.table(), &plain_body(1)),
         Err(PublishError::ExceedsCacheRoom),
         "the one free chunk is admitted to the first cache's put"
     );
-    first.withdraw(span.bytes(), room);
-    assert_eq!(first.live(span.bytes()), 0, "a withdrawn put keeps nothing");
+    first.withdraw(span.table(), room);
+    assert_eq!(first.live(span.table()), 0, "a withdrawn put keeps nothing");
     assert_eq!(rows_put(&second, &mut span, 1, plain_body(1)), Ok(()));
 }
 
@@ -1123,19 +1140,29 @@ fn a_sample_past_the_table_is_refused_and_bytes_too_few_make_no_cache() {
     assert_eq!(rows_put(&rows, &mut span, 0, plain_body(0)), Ok(()));
     let long = [0u8; 2048];
     assert_eq!(
-        rows.check_room(span.bytes(), &numbered_body(&long)),
+        rows.check_room(span.table(), &numbered_body(&long)),
         Err(PublishError::ExceedsCacheRoom)
     );
-    assert_eq!(rows.live(span.bytes()), 1, "nothing went for it");
+    assert_eq!(rows.live(span.table()), 1, "nothing went for it");
 
     let mut short = vec![0u64; chunks::span_bytes(1).expect("a span") / 8 - 1];
-    // SAFETY: the words are borrowed mutably for the call, and any bytes are a valid `u8`.
-    let bytes = unsafe {
-        core::slice::from_raw_parts_mut(short.as_mut_ptr().cast::<u8>(), short.len() * 8)
-    };
-    assert!(CacheRows::declare(CacheConfig::default(), bytes).is_none());
-    let mut skewed = Span::of(4);
-    assert!(CacheRows::declare(CacheConfig::default(), &mut skewed.bytes()[1..]).is_none());
+    let short_len = short.len() * 8;
+    let short = core::ptr::NonNull::slice_from_raw_parts(
+        core::ptr::NonNull::from(&mut short[..]).cast::<u8>(),
+        short_len,
+    );
+    // SAFETY: the words are zero and stand past the call.
+    assert!(unsafe { chunks::lent_table(short) }.is_none());
+    let mut words = vec![0u64; chunks::span_bytes(4).expect("a span") / 8 + 1];
+    let base = core::ptr::NonNull::from(&mut words[..]).cast::<u8>();
+    // SAFETY: one byte past the base, and four chunks from there, stay in the words.
+    let skewed = core::ptr::NonNull::slice_from_raw_parts(
+        unsafe { base.add(1) },
+        chunks::span_bytes(4).expect("a span"),
+    );
+    // SAFETY: as above.
+    assert!(unsafe { chunks::lent_table(skewed) }.is_none());
+    assert!(CacheRows::declare(CacheConfig::default(), &mut chunks::CacheTable::none()).is_none());
 }
 
 /// A cache that is data of its publisher's row keeps its newest samples of its depth in the table
@@ -1155,12 +1182,12 @@ fn a_cache_as_row_data_keeps_answers_and_retracts_in_the_table_it_is_handed() {
     for sn in 0..3 {
         assert_eq!(rows_put(&rows, &mut span, sn, plain_body(sn)), Ok(()));
     }
-    assert_eq!(rows.live(span.bytes()), 2, "the oldest went for the third");
+    assert_eq!(rows.live(span.table()), 2, "the oldest went for the third");
     assert_eq!(sns(&rows_answered(&rows, &mut span, None)), vec![1, 2]);
-    rows.retract(span.bytes());
+    rows.retract(span.table());
     assert_eq!(sns(&rows_answered(&other, &mut span, None)), vec![9]);
     assert_eq!(
-        other.live(span.bytes()),
+        other.live(span.table()),
         1,
         "the other cache's sample stays"
     );
@@ -1184,9 +1211,9 @@ fn a_cache_read_with_zenoh_picos_reader_answers_its_ranges() {
             attachment: None,
             ..plain_body(sn)
         };
-        let room = rows.check_room(span.bytes(), &body).expect("room");
+        let room = rows.check_room(span.table(), &body).expect("room");
         rows.keep(
-            span.bytes(),
+            span.table(),
             room,
             body,
             Some(&SourceInfo::new(&[0x07], 9, sn)),
@@ -1196,7 +1223,7 @@ fn a_cache_read_with_zenoh_picos_reader_answers_its_ranges() {
     let mut answered = |params: &'static [u8]| {
         let mut replies = Rec::default();
         rows.answer(
-            span.bytes(),
+            span.table(),
             "demo/k",
             &query(Some(params)),
             &mut replies,
@@ -1428,7 +1455,7 @@ fn a_lent_cache_keeps_and_answers_as_the_rows_of_a_table_do() {
         ..CacheConfig::default()
     };
     let mut span = Span::of(16);
-    let rows = CacheRows::declare(config, span.bytes()).expect("a table");
+    let rows = CacheRows::declare(config, span.table()).expect("a table");
     let (_words, lent_span) = lent_words(chunks::span_bytes(16).expect("a size"));
     // SAFETY: `_words` outlives the cache.
     let lent = unsafe { LentCache::over(config, Overflow::EvictOldest, lent_span) }
@@ -1457,7 +1484,7 @@ fn a_lent_cache_keeps_and_answers_as_the_rows_of_a_table_do() {
 
     let long = [0u8; 4096];
     assert_eq!(
-        rows.check_room(span.bytes(), &numbered_body(&long)),
+        rows.check_room(span.table(), &numbered_body(&long)),
         Err(PublishError::ExceedsCacheRoom)
     );
     assert_eq!(

@@ -732,8 +732,8 @@ impl TimeFilter for ChosenTime {
 
 /// A cache's samples in its session's table of cached samples, as data: a queue of its own there
 /// ([`ChunkQueue`]), what it does with a sample it has no room for, and the QoS its answers carry.
-/// It holds no reach of the table: each call is handed the bytes the table lies in, under the one
-/// take of their lock the caller makes, so the cache is data of its publisher's row, which the
+/// It holds no reach of the table: each call is handed the table, under the one take of its lock
+/// the caller makes, so the cache is data of its publisher's row, which the
 /// publisher's put and its queryable's answer read alike, as zenoh-pico's cache is read under its
 /// one mutex. Its samples are the cache's alone: a put of another cache never lets one go.
 #[derive(Clone, Copy, Debug)]
@@ -744,12 +744,11 @@ pub struct CacheRows {
 }
 
 impl CacheRows {
-    /// A cache of `config`'s depth (one sample at least) declared in the table `span` holds, which
-    /// lets its own oldest go for a new sample, as zenoh's cache does; `None` when the bytes hold no
-    /// table (too few for one chunk, or not laid on a table's alignment) or the table has no chunk
-    /// free for the cache's queue.
-    pub fn declare(config: CacheConfig, span: &mut [u8]) -> Option<Self> {
-        Self::declared_in(config, Overflow::EvictOldest, chunks::table_in(span)?)
+    /// A cache of `config`'s depth (one sample at least) declared in `table`, which lets its own
+    /// oldest go for a new sample, as zenoh's cache does; `None` when the table has no chunk free
+    /// for the cache's queue or no chunk that holds a sample's header.
+    pub fn declare(config: CacheConfig, table: &mut CacheTable) -> Option<Self> {
+        Self::declared_in(config, Overflow::EvictOldest, table)
     }
 
     /// A cache of `config`'s depth declared in `table`, doing `overflow` with a sample it has no
@@ -766,22 +765,12 @@ impl CacheRows {
         })
     }
 
-    /// Admit `body` to the cache in the table `span` holds, asked before its put takes a time or
-    /// a number: the room it will be kept in, taken now, so no other cache's put takes it before
-    /// it is kept ([`ChunkQueue::admit`]). Refused with [`PublishError::ExceedsCacheRoom`] when
-    /// the cache cannot keep it: the put then sends nothing, as a sample sent and not kept would
-    /// leave empty a recovering subscriber's `get` that upstream's cache answers.
+    /// Admit `body` to the cache in `table`, asked before its put takes a time or a number: the
+    /// room it will be kept in, taken now, so no other cache's put takes it before it is kept
+    /// ([`ChunkQueue::admit`]). Refused with [`PublishError::ExceedsCacheRoom`] when the cache
+    /// cannot keep it: the put then sends nothing, as a sample sent and not kept would leave empty a
+    /// recovering subscriber's `get` that upstream's cache answers.
     pub fn check_room(
-        &self,
-        span: &mut [u8],
-        body: &SampleBody<'_>,
-    ) -> Result<CacheRoom, PublishError> {
-        let table = chunks::table_in(span).ok_or(PublishError::ExceedsCacheRoom)?;
-        self.check_in(table, body)
-    }
-
-    /// [`Self::check_room`] in `table`.
-    fn check_in(
         &self,
         table: &mut CacheTable,
         body: &SampleBody<'_>,
@@ -792,25 +781,11 @@ impl CacheRows {
     }
 
     /// Keep a sample a put published, with the stamps it went out with, in the room it was
-    /// admitted to in the table `span` holds, letting the cache's own oldest go past its depth.
-    pub fn keep(
-        &self,
-        span: &mut [u8],
-        room: CacheRoom,
-        body: SampleBody<'_>,
-        source_info: Option<&SourceInfo>,
-        timestamp: &TimestampHint,
-    ) {
-        if let Some(table) = chunks::table_in(span) {
-            self.keep_in(table, room, body, source_info, timestamp);
-        }
-    }
-
-    /// [`Self::keep`] in `table`. A room that reserved nothing is taken now, and a sample with no
-    /// room then is not kept.
+    /// admitted to in `table`, letting the cache's own oldest go past its depth. A room that
+    /// reserved nothing is taken now, and a sample with no room then is not kept.
     // Out of line: a cache in the session's table and one in lent bytes keep through this one body.
     #[inline(never)]
-    fn keep_in(
+    pub fn keep(
         &self,
         table: &mut CacheTable,
         room: CacheRoom,
@@ -831,45 +806,23 @@ impl CacheRows {
 
     /// Give back the room [`Self::check_room`] took for a put that failed after it and keeps
     /// nothing.
-    pub fn withdraw(&self, span: &mut [u8], room: CacheRoom) {
-        if let Some(table) = chunks::table_in(span) {
-            self.withdraw_in(table, room);
-        }
-    }
-
-    /// [`Self::withdraw`] in `table`.
     // Out of line: a cache in the session's table and one in lent bytes withdraw through this one
     // body.
     #[inline(never)]
-    fn withdraw_in(&self, table: &mut CacheTable, room: CacheRoom) {
+    pub fn withdraw(&self, table: &mut CacheTable, room: CacheRoom) {
         if let Some(reserved) = room.0 {
             self.queue.withdraw(table, reserved);
         }
     }
 
-    /// Answer one query out of the cache's samples in the table `span` holds, every one on its
-    /// publisher's key `keyexpr`, as a store's handler does ([`CacheStore::query_handler_reading`]):
+    /// Answer one query out of the cache's samples in `table`, every one on its publisher's key
+    /// `keyexpr`, as a store's handler does ([`CacheStore::query_handler_reading`]):
     /// `now_ntp64` is the wall clock's reading the `_time` filter resolves against, and `filter`
     /// reads a `_time` selector.
-    pub fn answer<F: TimeFilter>(
-        &self,
-        span: &mut [u8],
-        keyexpr: &str,
-        view: &QueryRef<'_>,
-        out: &mut dyn ReplyOut,
-        now_ntp64: u64,
-        filter: &F,
-    ) {
-        if let Some(table) = chunks::table_in(span) {
-            self.answer_in(table, keyexpr, view, out, now_ntp64, filter);
-        }
-    }
-
-    /// [`Self::answer`] in `table`: the one answer of a cache, wherever its table lies.
     // Out of line: a cache in the session's table and one in lent bytes answer through this one
     // body, one for each `_time` reading.
     #[inline(never)]
-    fn answer_in<F: TimeFilter>(
+    pub fn answer<F: TimeFilter>(
         &self,
         table: &CacheTable,
         keyexpr: &str,
@@ -886,17 +839,15 @@ impl CacheRows {
         answer_from_ring(&held, view, out, now_ntp64, self.replies_config, filter);
     }
 
-    /// How many samples the cache keeps in the table `span` holds.
-    pub fn live(&self, span: &mut [u8]) -> usize {
-        chunks::table_in(span).map_or(0, |table| self.queue.len(table))
+    /// How many samples the cache keeps in `table`.
+    pub fn live(&self, table: &CacheTable) -> usize {
+        self.queue.len(table)
     }
 
-    /// Let the cache's samples go from the table `span` holds and give its queue back, so their
-    /// chunks serve the session's other caches: what the cache's publisher does as it is retracted.
-    pub fn retract(self, span: &mut [u8]) {
-        if let Some(table) = chunks::table_in(span) {
-            self.queue.retract(table);
-        }
+    /// Let the cache's samples go from `table` and give its queue back, so their chunks serve the
+    /// session's other caches: what the cache's publisher does as it is retracted.
+    pub fn retract(self, table: &mut CacheTable) {
+        self.queue.retract(table);
     }
 }
 

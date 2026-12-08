@@ -13,8 +13,8 @@
 use wz_session_core::reliability::Reliability;
 use wz_session_core::sample::{QosLevel, SampleKind, SourceInfo, TimestampHint};
 
-/// The bytes of a header.
-pub(crate) const HEAD_BYTES: usize = 72;
+/// The bytes of a header: the session core's, which sizes a cache's chunks by it.
+pub(crate) const HEAD_BYTES: usize = wz_session_core::cache_chunk::KEPT_HEAD_BYTES;
 
 /// A header, as its keeper lays it in its bytes.
 pub(crate) type Head = [u8; HEAD_BYTES];

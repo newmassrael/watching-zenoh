@@ -290,6 +290,10 @@ pub mod counter;
 // and schema are on their way out. Unconditional, as `chunks` is: it allocates nothing.
 pub mod byte_run;
 
+// The chunk an advanced publisher's cache keeps a sample in: what the session's plan sizes the
+// caches' table by and what a cache writes, one layout for both. Unconditional, as `chunks` is.
+pub mod cache_chunk;
+
 // R311gb (Track 2 no-alloc gating) — deploy-declared capacity
 // constants: the SSOT for the bounded backing sizes (`N`) the
 // registries pin onto [`bounded::BoundedVec`] / [`bounded::BoundedString`].

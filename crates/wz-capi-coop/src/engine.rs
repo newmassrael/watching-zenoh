@@ -45,7 +45,7 @@ use crate::prelude::*;
 #[cfg(any(feature = "runtime-plan", test))]
 use crate::arena::AllocatorMemory;
 #[cfg(all(feature = "advanced-cache", not(wz_on_use)))]
-use crate::arena::CacheSpan;
+use crate::arena::CacheChunkSpan;
 #[cfg(all(wz_one_lock, any(feature = "listen", feature = "group")))]
 use crate::arena::HandedTable;
 #[cfg(feature = "runtime-plan")]
@@ -257,9 +257,9 @@ pub(crate) use query::{FinalHold, KeptRow};
 
 // The ring the advanced publishers' caches keep their samples in, as the session's form holds it.
 #[cfg(feature = "advanced-cache")]
-mod cache_ring;
+mod cache_table;
 #[cfg(feature = "advanced-cache")]
-use cache_ring::CacheRing;
+use cache_table::SessionCacheTable;
 
 #[cfg(feature = "group")]
 mod group;
@@ -2406,10 +2406,10 @@ pub struct CoopEngine<
     /// after `core`, so its drop runs after the session's state, the watchers of its faces among
     /// it, has gone.
     abi_value: AbiValue,
-    /// The ring the session's advanced publishers' caches keep their samples in, under a lock of
-    /// its own, which nothing that holds the session's lock takes ([`wz_capi_port::CacheBytes`]).
+    /// The table the session's advanced publishers' caches keep their samples in, under a lock of
+    /// its own, which nothing that holds the session's lock takes ([`wz_capi_port::CacheChunks`]).
     #[cfg(feature = "advanced-cache")]
-    cache: Mutex<CacheRing>,
+    cache: Mutex<SessionCacheTable>,
     /// The listener rows the session holds for the advanced subscribers' sample-miss listeners
     /// (`wz_capi_port::SessionApi::ext_listeners`): the rows of the engine's place alone, as many as the
     /// subscribers hold listeners, so a declaration past them is refused and none allocates.
@@ -22546,9 +22546,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         })
     }
 
-    /// The session's [`SessionApi::cache_bytes`].
+    /// The session's [`SessionApi::cache_chunks`].
     #[cfg(feature = "advanced-cache")]
-    pub(crate) fn cache_bytes(&self) -> Option<&dyn wz_capi_port::CacheBytes> {
+    pub(crate) fn cache_chunks(&self) -> Option<&dyn wz_capi_port::CacheChunks> {
         Some(self)
     }
 
@@ -22672,15 +22672,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.lock().0.engine.places.give_back(place)
     }
 
-    /// Closed or not: the ring is the session's memory and not its state, and stands until the
-    /// engine is let go, which the caches that hold the engine hold off. A plan of no ring lends
-    /// an empty span.
+    /// Closed or not: the table is the session's memory and not its state, and stands until the
+    /// engine is let go, which the caches that hold the engine hold off. A plan of no chunk lends a
+    /// table of none.
     #[cfg(feature = "advanced-cache")]
-    pub(crate) fn with_cache_bytes(&self, with: &mut dyn FnMut(&mut [u8])) {
+    pub(crate) fn with_cache_table(
+        &self,
+        with: &mut dyn FnMut(&mut wz_session_core::cache_chunk::CacheTable),
+    ) {
         let mut held = self.cache.lock();
-        // SAFETY: the ring is lent to this lock alone, which is held for the call, and the arena
+        // SAFETY: the table is lent to this lock alone, which is held for the call, and the arena
         // it may lie in stands while the engine does.
-        unsafe { held.with_bytes(with) };
+        unsafe { held.with_table(with) };
     }
 
     /// The session's [`SessionKeys::key`].
@@ -23355,8 +23358,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     #[cfg(feature = "advanced-cache")]
     #[inline(always)]
-    fn cache_bytes(&self) -> Option<&dyn wz_capi_port::CacheBytes> {
-        CoopEngine::cache_bytes(self)
+    fn cache_chunks(&self) -> Option<&dyn wz_capi_port::CacheChunks> {
+        CoopEngine::cache_chunks(self)
     }
 
     #[cfg(feature = "advanced")]
@@ -23424,17 +23427,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-/// The ring the session keeps for its advanced publishers' caches (`CacheRing`): the span its
-/// arena laid out at its open, or its own bytes taken at the caches' first use where the tables
-/// take their memory on use, lent under a lock of its own: a cache's put and its queryable's answer take
-/// it, from whatever thread, and neither takes the session's lock with it.
+/// The table the session keeps for its advanced publishers' caches (`SessionCacheTable`): laid by
+/// its open over the chunks its arena laid out, or over chunks of its own taken at the caches' first
+/// use where the tables take their memory on use, lent under a lock of its own: a cache's put and
+/// its queryable's answer take it, from whatever thread, and neither takes the session's lock with
+/// it.
 #[cfg(feature = "advanced-cache")]
 impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallbacks>
-    wz_capi_port::CacheBytes for CoopEngine<L, C, Abi>
+    wz_capi_port::CacheChunks for CoopEngine<L, C, Abi>
 {
     #[inline(always)]
-    fn with_cache_bytes(&self, with: &mut dyn FnMut(&mut [u8])) {
-        CoopEngine::with_cache_bytes(self, with)
+    fn with_cache_table(
+        &self,
+        with: &mut dyn FnMut(&mut wz_session_core::cache_chunk::CacheTable),
+    ) {
+        CoopEngine::with_cache_table(self, with)
     }
 }
 
