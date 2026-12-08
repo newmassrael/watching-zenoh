@@ -105,7 +105,7 @@ fn static_scout_dead_first_list_establishes_on_pico_z_sub_peer_listen() {
 fn static_scout_dead_only_list_is_no_reachable() {
     let (_dead_guard, dead) = refused_endpoint();
     assert!(
-        client_dialling(&[dead.clone()]).is_err(),
+        client_dialling(std::slice::from_ref(&dead)).is_err(),
         "{dead} was to refuse every dial, and a client opened on it alone: the sibling's \
          dead-first list would open at its first entry and never walk"
     );
