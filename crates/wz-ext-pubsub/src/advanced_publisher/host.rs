@@ -80,7 +80,7 @@ where
                         &adv_keyexpr,
                         WireKey::literal(),
                         None,
-                        EntityOrder::Token,
+                        EntityOrder::token(),
                     )
                     .map(|declared| declared.id)
                     .map_err(|_| refused("liveliness token"))?,
@@ -140,12 +140,7 @@ where
             keyexpr,
             WireKey::literal(),
             None,
-            EntityOrder::Queryable {
-                history: true,
-                complete: false,
-                allowed_origin: Locality::Any,
-                sink,
-            },
+            EntityOrder::queryable(Locality::Any, false, true, sink),
         )
         .map(|declared| declared.id)
 }

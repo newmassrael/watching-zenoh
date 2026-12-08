@@ -28,6 +28,7 @@ disallowed-methods = [
     { path = "std::env::home_dir", reason = "read HOME through Tracer::var_os" },
     { path = "std::env::temp_dir", reason = "make a scratch directory with wz_corpus::scratch::TempDir" },
     { path = "std::process::Command::new", reason = "start a program through Tracer::outside" },
+    { path = "std::io::stdin", reason = "read the standard input through Context::stdin" },
     { path = "std::time::SystemTime::now", reason = "read the clock through Tracer::now" },
     { path = "wz_corpus::Corpus::external", reason = "read another tree through Tracer::outside" },
     { path = "wz_corpus::Corpus::work_tree", reason = "read another tree through Tracer::outside" },

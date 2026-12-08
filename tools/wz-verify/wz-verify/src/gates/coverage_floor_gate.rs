@@ -51,8 +51,21 @@ use wz_corpus::{py, Corpus};
 use super::no_heap_ratchet_gate::pyjson::{self, dumps, float_repr, repr, str_of, Pj};
 use super::no_heap_ratchet_gate::{os_error, path_str};
 use super::unhonoured_kind_evidence_gate::decode_error;
-use crate::gate::{prog, Context, Gate, Origin, Report};
+#[cfg(test)]
+use crate::gate::{lane_file, LaneRun};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::pylib::verify_plan;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[
+        "the coverage export --check or --fill names",
+        "the location of the tree",
+    ],
+};
 
 const TABLE: &str = "deploy/coverage_floor.json";
 const SCHEMA: &str = "wz-coverage-floor/2";
@@ -1084,6 +1097,10 @@ impl Gate for CoverageFloor {
         true
     }
 
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
     fn check_args(&self) -> &'static [&'static str] {
         &["--declared"]
     }
@@ -1225,6 +1242,29 @@ impl Gate for CoverageFloor {
 
     fn cli(&self) -> Cli {
         CLI
+    }
+
+    /// The coverage lane's judgement and fill of the export it wrote.
+    #[cfg(test)]
+    fn lane_runs(&self, scratch: &std::path::Path) -> Vec<LaneRun> {
+        let export = lane_file(
+            scratch,
+            "export.json",
+            &format!(r#"{{"type": "{EXPORT_TYPE}", "data": [{{"files": [], "functions": []}}]}}"#),
+        );
+        let summary = scratch.join("summary.json").display().to_string();
+        let uncovered = scratch.join("uncovered.txt").display().to_string();
+        vec![
+            LaneRun::of(&[
+                "--check",
+                &export,
+                "--summary-out",
+                &summary,
+                "--uncovered-out",
+                &uncovered,
+            ]),
+            LaneRun::of(&["--fill", &export]),
+        ]
     }
 }
 

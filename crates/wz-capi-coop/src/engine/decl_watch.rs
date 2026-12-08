@@ -1732,7 +1732,7 @@ mod tests {
             assert_eq!(table.watches().count(), 0, "no row is taken");
         }
         let (sink, _log) = recording();
-        added(&watches, &mut app, DeclPlane::Subscribers, sink);
+        added(watches, &mut app, DeclPlane::Subscribers, sink);
         assert_eq!(app.remote_subscribers.on_decl_len(), 1);
     }
 

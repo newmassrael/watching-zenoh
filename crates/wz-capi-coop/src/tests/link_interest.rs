@@ -94,14 +94,14 @@ fn a_client_dials_the_listener(
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     if sample.keyexpr == FILTER_KEY {
                         count.fetch_add(1, Ordering::SeqCst);
                     }
                 }),
-            },
+            ),
         )
         .expect("the listener declares its subscriber");
     declare(&listener);
@@ -188,16 +188,16 @@ fn a_listener_answers_the_interest_of_a_pico_clients_querier() {
                     "demo/listener/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Queryable {
-                        complete: false,
-                        history: false,
-                        allowed_origin: Locality::Any,
-                        sink: QueryableSink::shared(
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        QueryableSink::shared(
                             |_query: &QueryRef<'_>,
                              _row: wz_capi_port::QueryRow,
                              _queryable: wz_capi_port::QblId| {},
                         ),
-                    },
+                    ),
                 )
                 .expect("the listener declares its queryable");
         });
@@ -252,16 +252,16 @@ fn a_coop_clients_queriers_match_a_coop_listeners_queryable_as_its_completeness_
                         "demo/listener/**",
                         WireKey::literal(),
                         None,
-                        wz_capi_port::EntityOrder::Queryable {
-                            complete: false,
-                            history: false,
-                            allowed_origin: Locality::Any,
-                            sink: QueryableSink::shared(
+                        wz_capi_port::EntityOrder::queryable(
+                            Locality::Any,
+                            false,
+                            false,
+                            QueryableSink::shared(
                                 |_query: &QueryRef<'_>,
                                  _row: wz_capi_port::QueryRow,
                                  _queryable: wz_capi_port::QblId| {},
                             ),
-                        },
+                        ),
                     )
                     .expect("the listener declares its queryable");
             });
@@ -380,10 +380,10 @@ fn subscribe(listener: &HandedSession, key: &str) -> EntityRow {
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
         .expect("the listener declares the subscriber")
         .id

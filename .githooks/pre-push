@@ -22,7 +22,7 @@
 # five minutes and every other check on hosted CI, run on each push to main,
 # a red there paid as a round of its own. The hook has no opt-in sweep: a
 # lane or gate is run again on demand with `scripts/verify-once.sh` or
-# `scripts/run-ci.sh --layer <X>`. `hook_default_region_gate.py` holds which
+# `scripts/run-ci.sh --layer <X>`. The gate `hook_default_region_gate` holds which
 # checks a push runs and which are left to hosted CI, with the lane of each.
 #
 # Install via `git config core.hooksPath .githooks` (one-time per clone).

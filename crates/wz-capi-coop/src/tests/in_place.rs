@@ -26,17 +26,14 @@ fn a_push_read_in_place_reaches_the_subscriber() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let into = into.clone();
-                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        into.lock()
-                            .unwrap()
-                            .push((sample.keyexpr.to_owned(), sample.payload.to_vec()));
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let into = into.clone();
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock()
+                        .unwrap()
+                        .push((sample.keyexpr.to_owned(), sample.payload.to_vec()));
+                })
+            }),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
@@ -83,10 +80,7 @@ fn a_key_named_by_an_alias_the_peer_undeclares_is_read_where_the_alias_kept_it()
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink,
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
@@ -127,13 +121,13 @@ fn a_batch_of_many_samples_reaches_the_subscriber_in_order() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     let free = session.upgrade().map(|engine| engine.session_is_free());
                     into.lock().unwrap().push((sample.payload.to_vec(), free));
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {

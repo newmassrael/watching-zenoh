@@ -102,6 +102,10 @@ itself (their Kconfig symbol, default and help). This tool is everything that de
                                   original's defconfig: the cargo arguments --resolve-features
                                   prints on the first line, then the lines --resolve-env prints.
                                   Every path that builds a preset or an original reads this
+    --resolve-linked-env ABI CRATE FEATURES [PRESET...]
+                                  the environment CRATE, built with FEATURES (comma-separated)
+                                  and linking the session core for itself, is built in beside
+                                  that build: its limits, and each policy as the crate carries it
     --original-env ORIGINAL       the same defconfig, resolved alone; print what --resolve-env
                                   prints of it. With --original-features, the whole build the
                                   defconfig names: a limit its preset switch sets (the pico
@@ -159,8 +163,11 @@ limit and binds the name the code uses to the generated value.
   2. For each ABI crate (pico, c): every capability the declaration gives it is a feature, and
      the capability-to-capability edges of that feature are EXACTLY the declared `implies`
      restricted to the capabilities the crate has; it forwards `wz-capi-core/<id>` unless the
-     core carries only the capability's name (`core_names_only`): such a forward hands the tokio
-     engine nothing, and a new line naming that engine is what `tokio_exit_ratchet.py` refuses.
+     core carries only the capability's name, or that and the session core's carrier the ABI's
+     feature forwards itself (`core_names_only`): such a forward hands the tokio engine nothing,
+     and a new line naming that engine is what `tokio_exit_ratchet.py` refuses. So an ABI's
+     feature of a capability whose core feature implies nothing with code, however far down
+     (`core_hands_nothing`), does not forward to the core at all.
   3. For the core: the same capabilities are features, their edges are a SUBSET of the declared
      `implies` (the core is the model; it does not repeat an ABI's rule), and the default set
      is the base plus every capability that is on by default.
@@ -192,12 +199,23 @@ limit and binds the name the code uses to the generated value.
      wz-session-core, and the capability's feature of each ABI crate (pico, c) that has it forwards
      it: the policy's generated domain reads it, and allows upstream's value alone without it. So
      does the feature of the same name of each engine crate (`CARRIER_ENGINES`), whose own tests
-     of the value could otherwise never select it and would pass on nothing.
+     of the value could otherwise never select it and would pass on nothing. The core ABI's
+     capability features name the capability alone, as its engine runs most of them one way, but
+     one forwards it where the core's original runs the policy at a value other than upstream's:
+     a build of that original's preset states that value, and its build would refuse it.
  12. The capability features of an ABI crate that forward `wz-session-core/policy-selection` are
      `POLICY_SELECTION_CAPS`, which the Kconfig reads as `WZ_POLICY_RUN_TIME_SELECTION`.
  13. Each original that gives a policy its own value has the feature `original-<original>` in
      wz-session-core, and the crate that stands in for it (`ORIGINAL_STAND_INS`, the one whose
      `STANDS_IN_FOR` names it) turns that feature on on its own dependency on the session core.
+ 14. No crate the build compiles for the host (a procedural macro, a build script's dependency)
+     reaches wz-session-core: the policies and limits it reads from the build's environment reach
+     that compilation too, without the image's capabilities, and a carried statement is refused
+     there (`host_reach_findings`).
+ 15. Every tracked manifest that depends on wz-capi-c builds it with an engine (`c_engines`, read
+     from the library's own refusal of a build without one): the dependency's line and what the
+     package's default, or the feature that turns an optional dependency on, names for it
+     (`c_engine_consumer_findings`). A build on its own is judged, as a lane builds it.
 
 ## Domains
 
@@ -873,14 +891,36 @@ def core_sources() -> dict[str, str]:
 
 def core_names_only(decl: dict, core_feats: dict, sources: dict[str, str]) -> set[str]:
     """The capabilities the core (`wz-capi-core`, the tokio engine) carries only the name of: its
-    feature of the capability names nothing but other capabilities, and none of its `sources`
-    reads that feature. An ABI crate's feature of such a capability need not forward to the core:
-    the forward would hand the tokio engine nothing (docs/design/tokio-engine-exit.md, A6). A
-    capability the core implies one with code of forwards that one through the ABI's own edge."""
+    feature of the capability names nothing but other capabilities and the session core's carrier
+    of a policy that capability turns on, and none of its `sources` reads that feature. An ABI
+    crate's feature of such a capability need not forward to the core: the forward would hand the
+    tokio engine nothing (docs/design/tokio-engine-exit.md, A6), since the ABI's own feature
+    forwards that carrier to the session core itself (rule 11). A capability the core implies one
+    with code forwards that one through the ABI's own edge."""
     caps = decl["caps"]
     read = {name for text in sources.values() for name in FEATURE_NAME_RE.findall(text)}
+    carriers: dict[str, set[str]] = {}
+    for pol in decl.get("policies", []):
+        feature = carrier_feature(pol)
+        if feature is not None:
+            carriers.setdefault(pol["capability"], set()).add(f"{SESSION_CORE}/{feature}")
     return {cid for cid in caps
-            if cid in core_feats and cid not in read and all(edge in caps for edge in core_feats[cid])}
+            if cid in core_feats and cid not in read
+            and all(edge in caps or edge in carriers.get(cid, set()) for edge in core_feats[cid])}
+
+
+def core_hands_nothing(names_only: set[str], core_feats: dict) -> set[str]:
+    """What of `names_only` a forward to the core hands nothing at all: its feature implies no
+    capability the core carries more than the name of, however far down. A capability that implies
+    one with code hands that code on through the core's edge, which the ABI's own edge may not
+    reach, so a forward of it is kept."""
+    out = set(names_only)
+    while True:
+        handing = {cid for cid in out if any(edge in core_feats and edge not in out
+                                             for edge in core_feats[cid] if "/" not in edge)}
+        if not handing:
+            return out
+        out -= handing
 
 
 def abi_lib_sources(abis: list[str]) -> dict[str, str]:
@@ -3778,6 +3818,55 @@ def build_dependencies(package: dict, crates: pathlib.Path) -> dict[str, tuple[s
             feats = had + [f for f in feats if f not in had]
         out[key] = (path.name, optional, defaults, feats)
     return out
+
+
+def host_reach_findings(graph: dict[str, set[str]], host_roots: dict[str, str]) -> list[str]:
+    """Where a crate compiled for the host reaches the session core: `graph` is each workspace
+    crate's dependencies in its build graph (by directory), `host_roots` each crate the build
+    compiles for the host with why (a procedural macro, a build script's dependency). The session
+    core reads an image's policies and limits from the build's environment (`option_env!`), which
+    reaches every compilation of it in the build, the host's too, where none of the image's
+    capabilities are: a statement of a carried policy is refused there, so no host compilation may
+    hold it. Each finding names the path that reaches it."""
+    out: list[str] = []
+    for root, why in sorted(host_roots.items()):
+        via: dict[str, str | None] = {root: None}
+        queue = [root]
+        while queue:
+            crate = queue.pop(0)
+            if crate == SESSION_CORE:
+                path, step = [], crate
+                while step is not None:
+                    path.append(step)
+                    step = via[step]
+                out.append(f"{root} is compiled for the host ({why}) and reaches {SESSION_CORE} "
+                           f"({' -> '.join(reversed(path))}), which reads an image's configuration "
+                           "from the build's environment without the image's capabilities there")
+                break
+            for dep in sorted(graph.get(crate, set())):
+                if dep not in via:
+                    via[dep] = crate
+                    queue.append(dep)
+    return out
+
+
+def host_graph() -> tuple[dict[str, set[str]], dict[str, str]]:
+    """The input of `host_reach_findings` read from `cargo metadata`: each workspace crate's build
+    graph, and the crates compiled for the host, the procedural macros and every build script's
+    workspace dependencies."""
+    crates = (ROOT / "crates").resolve()
+    graph: dict[str, set[str]] = {}
+    roots: dict[str, str] = {}
+    for package in workspace_packages():
+        name = pathlib.Path(package["manifest_path"]).resolve().parent.name
+        graph[name] = {target for target, _, _, _ in build_dependencies(package, crates).values()}
+        if any("proc-macro" in target["kind"] for target in package["targets"]):
+            roots[name] = "a procedural macro"
+        for dep in package["dependencies"]:
+            path = dep.get("path")
+            if dep["kind"] == "build" and path and pathlib.Path(path).resolve().parent == crates:
+                roots.setdefault(pathlib.Path(path).resolve().name, f"a build-dependency of {name}")
+    return graph, roots
 
 
 def workspace_dependencies(crate: str) -> dict[str, tuple[str, bool, bool, list[str]]]:
@@ -6903,9 +6992,10 @@ def manifest_features(path: pathlib.Path) -> dict:
 
 
 @functools.cache
-def package_features(manifest: pathlib.Path) -> dict:
-    """The `[features]` table of the package `manifest` names, which may be a workspace of its own
-    (an image under `deploy/`): asked of cargo, as [`workspace_features`] does, for the same reason."""
+def manifest_package(manifest: pathlib.Path) -> dict:
+    """The package `manifest` names, as `cargo metadata --no-deps` describes it, which may be a
+    workspace of its own (an image under `deploy/`): asked of cargo, as [`workspace_features`]
+    does, for the same reason."""
     proc = subprocess.run(
         ["cargo", "metadata", "--no-deps", "--format-version", "1", "--offline",
          "--manifest-path", str(manifest)],
@@ -6917,14 +7007,84 @@ def package_features(manifest: pathlib.Path) -> dict:
     wanted = manifest.resolve()
     for package in json.loads(proc.stdout)["packages"]:
         if pathlib.Path(package["manifest_path"]).resolve() == wanted:
-            return package["features"]
+            return package
     raise KeyError(f"{manifest} names no package of its workspace")
 
 
+def package_features(manifest: pathlib.Path) -> dict:
+    """The `[features]` table of the package `manifest` names (`manifest_package`)."""
+    return manifest_package(manifest)["features"]
+
+
+# The C library's source, whose refusal of a build without an engine names the engines it has.
+C_LIB_RS = ROOT / "crates" / "wz-capi-c" / "src" / "lib.rs"
+C_ENGINE_REFUSAL_RE = re.compile(
+    r'#\[cfg\(not\(any\(([^()]*)\)\)\)\]\s*compile_error!\(\s*"wz-capi-c: a build needs an engine')
+# A manifest line that depends on the C library, under its own name or renamed to it.
+C_DEPENDENCY_RE = re.compile(r'^\s*wz-capi-c\s*=|package\s*=\s*"wz-capi-c"', re.M)
+
+
+def c_engines(lib_rs: str) -> set[str]:
+    """The features of `wz-capi-c` that each give a build its engine, read from the library's own
+    refusal of a build that names none (`src/lib.rs`), so no list here can drift from it."""
+    found = C_ENGINE_REFUSAL_RE.search(lib_rs)
+    if found is None:
+        raise KeyError(f"{C_LIB_RS.relative_to(ROOT)} refuses no build without an engine")
+    return set(FEATURE_NAME_RE.findall(found.group(1)))
+
+
+def c_engine_consumer_findings(where: str, package: dict, c_feats: dict, engines: set[str]) -> list[str]:
+    """Where `package` (its manifest at `where`) builds `wz-capi-c` with no engine, which the
+    library refuses at compile time: a dependency that is always on takes its line's features and
+    those the package's default turns on for it; one that is optional takes, for each feature of the
+    package that turns it on, that feature's. A build of the package on its own is the one judged:
+    a feature another crate of a workspace would unify in is no part of it."""
+    out: list[str] = []
+    own = package["features"]
+    for dep in package["dependencies"]:
+        if dep["name"] != "wz-capi-c":
+            continue
+        key = dep.get("rename") or dep["name"]
+        line = list(dep["features"]) + (["default"] if dep["uses_default_features"] else [])
+
+        def asked(start: list[str]) -> list[str]:
+            reached = enabled_features(own, start) if start else set()
+            return [entry.split("/", 1)[1] for feat in sorted(reached) for entry in own[feat]
+                    if entry.split("/", 1)[0].rstrip("?") == key and "/" in entry]
+
+        if dep["optional"]:
+            builds = {feat: asked([feat]) for feat in sorted(own)
+                      if any(entry == f"dep:{key}" or entry.startswith(f"{key}/") for entry in own[feat])}
+        else:
+            builds = {"its default": asked(["default"] if "default" in own else [])}
+        for how, named in builds.items():
+            if not enabled_features(c_feats, line + named) & engines:
+                via = how if how == "its default" else f"feature `{how}`"
+                out.append(f"{where}: {package['name']} builds wz-capi-c by {via} with no engine "
+                           f"({' or '.join(sorted(engines))}), which the library refuses")
+    return out
+
+
+def c_consumers() -> dict[str, dict]:
+    """Every tracked manifest but the library's own that depends on `wz-capi-c`, by its path from
+    the root, with its package (`manifest_package`)."""
+    proc = subprocess.run(["git", "ls-files", "-z", "--", "*Cargo.toml"], cwd=ROOT,
+                          capture_output=True, encoding="utf-8", check=True)
+    own = MANIFESTS["c"].relative_to(ROOT).as_posix()
+    out: dict[str, dict] = {}
+    for rel in sorted(p for p in proc.stdout.split("\0") if p and p != own):
+        path = ROOT / rel
+        if path.is_file() and C_DEPENDENCY_RE.search(path.read_text(encoding="utf-8")):
+            out[rel] = manifest_package(path)
+    return out
+
+
 def check_manifest(decl: dict, abi: str, feats: dict,
-                   names_only: set[str] | frozenset[str] = frozenset()) -> list[str]:
+                   names_only: set[str] | frozenset[str] = frozenset(),
+                   hands_nothing: set[str] | frozenset[str] = frozenset()) -> list[str]:
     """The capability features of `abi`'s manifest (`feats`) against the declaration, rules 2 to 5;
-    `names_only` is what the core carries only the name of (`core_names_only`)."""
+    `names_only` is what the core carries only the name of (`core_names_only`), and
+    `hands_nothing` what of it a forward hands nothing at all (`core_hands_nothing`)."""
     out: list[str] = []
     caps = decl["caps"]
     mine = {cid for cid, c in caps.items() if abi in c["abis"]}
@@ -6943,9 +7103,15 @@ def check_manifest(decl: dict, abi: str, feats: dict,
         # An ABI whose sessions run on the core's engine, the tokio one, hands each capability on
         # to the core, weakly (`wz-capi-core?/<cid>`) or not; the pico ABI's engine is its own and
         # hands nothing to the core. One the core carries only the name of has nothing to hand on.
+        forwards = {f"wz-capi-core/{cid}", f"wz-capi-core?/{cid}"} & set(feats[cid])
         if (abi != "core" and statement_engine(abi) == "tokio" and cid not in names_only
-                and not ({f"wz-capi-core/{cid}", f"wz-capi-core?/{cid}"} & set(feats[cid]))):
+                and not forwards):
             out.append(f"{abi}: `{cid}` does not forward wz-capi-core/{cid}")
+        # The converse: a forward of what the core carries only the name of is a line that names
+        # the tokio engine and hands it nothing, which the engine's exit removes.
+        if abi != "core" and cid in hands_nothing and forwards:
+            out.append(f"{abi}: `{cid}` forwards {sorted(forwards)[0]}, which hands the tokio "
+                       "engine nothing: the core carries only the capability's name")
     others = set(caps) - mine
     for cid in sorted(others & set(feats)):
         out.append(f"{abi}: has a feature `{cid}` the declaration does not give this ABI")
@@ -6959,7 +7125,8 @@ def check_manifest(decl: dict, abi: str, feats: dict,
 
 
 def check_policy_carriers(decl: dict, core_feats: dict, abi_feats: dict[str, dict],
-                          engine_feats: dict[str, dict] | None = None) -> list[str]:
+                          engine_feats: dict[str, dict] | None = None,
+                          original_feats: dict[str, dict] | None = None) -> list[str]:
     """The features that say what a build carries and selects, against the manifests:
     `core_feats`, the `[features]` of the crate the policies are generated into
     (wz-session-core), `abi_feats`, each ABI crate's by its ABI, and `engine_feats`, each
@@ -6973,7 +7140,14 @@ def check_policy_carriers(decl: dict, core_feats: dict, abi_feats: dict[str, dic
     forwards it too: an engine built alone, as its own tests build it, would otherwise allow only
     upstream's value, and a test of the other value would find nothing to select. A capability
     feature of an ABI crate forwards `wz-session-core/policy-selection` exactly when it is one of
-    `POLICY_SELECTION_CAPS`, which the Kconfig reads as the stage after the build."""
+    `POLICY_SELECTION_CAPS`, which the Kconfig reads as the stage after the build.
+
+    `original_feats` are the features of each ABI crate whose capability features may name the
+    capability alone (the core's, whose engine runs most of them one way whatever is named), by
+    its ABI: there a capability's feature forwards the carrier where the ABI's original
+    (`ORIGINAL_OF_ABI`) runs the policy at a value other than upstream's, as a build of that
+    original's preset states the value (`unstated_policy_value` reads the capability's name as
+    carrying it) and a build that does not carry it allows upstream's value alone."""
     crate = LIMIT_SNAPSHOTS_MANIFEST.relative_to(ROOT)
     out: list[str] = []
     for pol in decl["policies"]:
@@ -6993,6 +7167,14 @@ def check_policy_carriers(decl: dict, core_feats: dict, abi_feats: dict[str, dic
                            f"does not forward wz-session-core/{feature}, so no build of the engine "
                            f"alone turns policy `{pol['id']}` on and its tests of that value select "
                            f"nothing")
+        for abi, feats in sorted((original_feats or {}).items()):
+            original = ORIGINAL_OF_ABI[abi]
+            own = original_policy_default(pol, original)
+            if (own != pol["default"] and pol["capability"] in feats
+                    and f"wz-session-core/{feature}" not in feats[pol["capability"]]):
+                out.append(f"{abi}: `{pol['capability']}` does not forward wz-session-core/{feature}, "
+                           f"and {original} runs policy `{pol['id']}` at {own}, so a build of "
+                           f"{original}'s preset states a value its build refuses")
     selection = f"wz-session-core/{POLICY_SELECTION_FEATURE}"
     for abi, feats in sorted(abi_feats.items()):
         forwarding = {cid for cid in decl["caps"] if selection in feats.get(cid, [])}
@@ -7399,6 +7581,24 @@ def linked_route_findings(decl: dict, kconf, carries: set[str], env: dict[str, s
             out.append(f"policy {pol['id']} is {resolved_policy(kconf, pol)} in the configuration and "
                        f"{built} in the build of a crate that links the session core for itself")
     return out
+
+
+def linked_build_env(decl: dict, kconf, crate: str, features: list[str]) -> list[str]:
+    """The environment `crate`, built with `features` and linking the session core for itself, is
+    built in beside the configuration `kconf`: the configuration's limits, and each policy as that
+    crate's own session core carries it (`linked_session_core`, `linked_policy_env`). A test of a
+    crate under a library's configuration takes this and not the library's own environment, which
+    states the values of the capabilities the library carries and which a build without their code
+    refuses. Held as the split form's additional library is (`linked_route_findings`)."""
+    try:
+        carries = linked_session_core(crate, features)
+    except (KeyError, ValueError) as exc:
+        raise PresetError(str(exc)) from exc
+    env = resolved_limit_env(decl, kconf) + linked_policy_env(decl, kconf, carries)
+    findings = linked_route_findings(decl, kconf, carries, env_of_lines(env))
+    if findings:
+        raise PresetError(f"{crate}: " + "; ".join(findings))
+    return env
 
 
 # The original whose default build an ABI's build is when it names no preset.
@@ -8002,14 +8202,25 @@ def cmd_check() -> int:
         except (KeyError, OSError) as exc:
             print(f"  wz-config FAIL: {abi}: {exc}", file=sys.stderr)
             return 1
-        findings += check_manifest(decl, abi, feats, names_only)
+        findings += check_manifest(decl, abi, feats, names_only,
+                                   core_hands_nothing(names_only, manifest_features(MANIFESTS["core"])))
+    try:
+        c_engine_set = c_engines(C_LIB_RS.read_text(encoding="utf-8"))
+        c_table = manifest_features(MANIFESTS["c"])
+        for rel, package in c_consumers().items():
+            findings += c_engine_consumer_findings(rel, package, c_table, c_engine_set)
+    except (KeyError, OSError, subprocess.CalledProcessError) as exc:
+        print(f"  wz-config FAIL: the C library's consumers: {exc}", file=sys.stderr)
+        return 1
     try:
         core_feats = manifest_features(LIMIT_SNAPSHOTS_MANIFEST)
         findings += check_limit_reader_features(decl, core_feats)
         findings += check_policy_carriers(
             decl, core_feats,
             {abi: manifest_features(path) for abi, path in MANIFESTS.items() if abi != "core"},
-            {engine: manifest_features(path) for engine, path in CARRIER_ENGINES.items()})
+            {engine: manifest_features(path) for engine, path in CARRIER_ENGINES.items()},
+            {"core": manifest_features(MANIFESTS["core"])})
+        findings += host_reach_findings(*host_graph())
         findings += check_original_features(
             decl, core_feats, {crate: stand_in_of(crate) for crate in ORIGINAL_STAND_INS.values()})
     except (KeyError, OSError) as exc:
@@ -8739,6 +8950,18 @@ def cmd_selftest() -> int:
                            {"a": [], "b": ["dep:x"], "c": [], "d": ["a"], "e": ["runtime-x"],
                             "not-a-capability": []},
                            {"crates/k/src/x.rs": '#[cfg(feature = "c")]'}) == {"a", "d"})
+    expect("a core feature that turns on only its own policy's carrier carries no more than the "
+           "name, and one that turns on another capability's carrier carries more",
+           core_names_only({"caps": {"a": {}, "b": {}},
+                            "policies": [{"id": "p", "capability": "a", "kconfig": "P"},
+                                         {"id": "q", "capability": "b", "kconfig": "Q"}]},
+                           {"a": [f"{SESSION_CORE}/{carrier_feature({'id': 'p', 'capability': 'a'})}"],
+                            "b": [f"{SESSION_CORE}/{carrier_feature({'id': 'p', 'capability': 'a'})}"]},
+                           {}) == {"a"})
+    expect("the c ABI hands the tokio engine none of the policies that engine runs whatever is "
+           "named: their core features turn on the carrier alone",
+           {"listen-in-background", "accept-pending-close", "link-admission", "concurrent-reads",
+            "tls-material-at-link"} <= names_only)
     expect("the core carries code of query and none of the formatted panic report",
            "query" not in names_only and "panic-report-formatted" in names_only)
     # The cooperative list is the arm's with its engine named first, each feature once: the raw
@@ -9216,6 +9439,54 @@ def cmd_selftest() -> int:
            c_coop[0] == "os-host" and not set(c_coop) & tokio_only_features(c_good)
            and {"peer", "query", "queryable", "liveliness", "router-node"} <= set(c_coop)
            and "engine-tokio" not in enabled_features(c_good, ["router-node"]))
+    hands_nothing = core_hands_nothing(names_only, manifest_features(MANIFESTS["core"]))
+    fwd = dict(c_good)
+    fwd["config-verdict"] = c_good["config-verdict"] + ["wz-capi-core?/config-verdict"]
+    expect("a forward to the core of a capability it carries only the name of is a finding, and the "
+           "shipped c manifest has none",
+           check_manifest(decl, "c", c_good, names_only, hands_nothing) == []
+           and check_manifest(decl, "c", fwd, names_only, hands_nothing)
+           == ["c: `config-verdict` forwards wz-capi-core?/config-verdict, which hands the tokio "
+               "engine nothing: the core carries only the capability's name"])
+    expect("a forward of a name that implies a capability with code, however far down, hands that "
+           "code on and is kept",
+           core_hands_nothing({"a", "b", "d"}, {"a": ["b"], "b": ["c"], "c": ["dep:x"], "d": ["e/f"]})
+           == {"d"}
+           and core_hands_nothing({"a", "b"}, {"a": ["b"], "b": []}) == {"a", "b"})
+    toy_c = {"default": ["x"], "x": [], "engine-tokio": [], "os-host": [], "bundle": ["os-host"]}
+    engines = {"engine-tokio", "os-host"}
+
+    def consumer(dep: dict, features: dict) -> dict:
+        return {"name": "user", "features": features, "dependencies": [
+            {"name": "wz-capi-c", "rename": None, "features": [], "uses_default_features": False,
+             "optional": False, **dep}]}
+
+    expect("a consumer that builds the C library with no engine is found, by its line or by the "
+           "feature that turns an optional dependency on",
+           c_engine_consumer_findings("u/Cargo.toml", consumer({"features": ["x"]}, {}), toy_c, engines)
+           == ["u/Cargo.toml: user builds wz-capi-c by its default with no engine (engine-tokio or "
+               "os-host), which the library refuses"]
+           and c_engine_consumer_findings(
+               "u/Cargo.toml", consumer({"optional": True}, {"c": ["dep:wz-capi-c", "wz-capi-c/x"]}),
+               toy_c, engines)
+           == ["u/Cargo.toml: user builds wz-capi-c by feature `c` with no engine (engine-tokio or "
+               "os-host), which the library refuses"])
+    expect("an engine named on the line, through a library feature that implies one, by the "
+           "consumer's default, or by the feature that turns the dependency on is enough",
+           not c_engine_consumer_findings("u", consumer({"features": ["os-host"]}, {}), toy_c, engines)
+           and not c_engine_consumer_findings("u", consumer({"features": ["bundle"]}, {}), toy_c, engines)
+           and not c_engine_consumer_findings(
+               "u", consumer({}, {"default": ["e"], "e": ["wz-capi-c/engine-tokio"]}), toy_c, engines)
+           and not c_engine_consumer_findings(
+               "u", consumer({"optional": True, "rename": "capi"},
+                             {"c": ["dep:capi", "d"], "d": ["capi?/os-host"]}), toy_c, engines))
+    expect("the C library's engines are read from its refusal of a build without one, and every "
+           "tracked consumer of it names one",
+           c_engines(C_LIB_RS.read_text(encoding="utf-8")) == {"engine-tokio", "os-host"}
+           and "crates/wz-fuzz/Cargo.toml" in c_consumers()
+           and [f for rel, package in c_consumers().items()
+                for f in c_engine_consumer_findings(rel, package, c_good,
+                                                    c_engines(C_LIB_RS.read_text(encoding="utf-8")))] == [])
     expect("a missing forward to a core that carries only the name is none, and the pico ABI "
            "hands nothing to the core",
            check_manifest(decl, "c", nofwd, names_only | {"query"}) == []
@@ -10839,6 +11110,33 @@ Close early.
            == ["coop engine: `a` carries the capability's code and does not forward "
                "wz-session-core/carries-a, so no build of the engine alone turns policy "
                "`eager-flush` on and its tests of that value select nothing"])
+    odecl = {**cpdecl, "policies": [{**p, ORIGINAL_DEFAULT_KEY: {ORIGINAL_OF_ABI["core"]: "on"}}
+                                     if p.get("capability") == "a" else p for p in cpdecl["policies"]]}
+    expect("a core capability that names the capability alone forwards its carrier where the core's "
+           "original runs the policy at a value other than upstream's, and is held to nothing where "
+           "the original runs upstream's",
+           check_policy_carriers(cpdecl, {"carries-a": []}, {}, {}, {"core": {"a": []}}) == []
+           and check_policy_carriers(odecl, {"carries-a": []}, {}, {},
+                                     {"core": {"a": ["wz-session-core/carries-a"]}}) == []
+           and check_policy_carriers(odecl, {"carries-a": []}, {}, {}, {"core": {"b": []}}) == []
+           and check_policy_carriers(odecl, {"carries-a": []}, {}, {}, {"core": {"a": []}})
+           == [f"core: `a` does not forward wz-session-core/carries-a, and {ORIGINAL_OF_ABI['core']} "
+               f"runs policy `eager-flush` at on, so a build of {ORIGINAL_OF_ABI['core']}'s preset "
+               "states a value its build refuses"])
+    expect("a procedural macro whose dependencies reach the session core is found with its path, "
+           "one that reaches only the matcher is not, and the workspace's own host compilations "
+           "hold no session core",
+           host_reach_findings({"macros": {"keyexpr"}, "keyexpr": {SESSION_CORE}, SESSION_CORE: set()},
+                               {"macros": "a procedural macro"})
+           == [f"macros is compiled for the host (a procedural macro) and reaches {SESSION_CORE} "
+               f"(macros -> keyexpr -> {SESSION_CORE}), which reads an image's configuration from "
+               "the build's environment without the image's capabilities there"]
+           and host_reach_findings({"macros": {"keyexpr"}, "keyexpr": {"matcher"}, "matcher": set()},
+                                   {"macros": "a procedural macro"}) == []
+           and host_reach_findings(*host_graph()) == [])
+    expect("the cooperative runtime's link tests link the session core without the TLS code, so "
+           "their build is told nothing of the TLS policies a library's configuration states",
+           "tls-empty-roots-refused" not in linked_session_core("wz-runtime-coop", ["app-link"]))
     expect("the capabilities that forward policy selection are the ones the Kconfig reads as the "
            "stage after the build",
            check_policy_carriers(pdecl, {}, {"pico": {"a": [f"wz-session-core/{POLICY_SELECTION_FEATURE}"]}})
@@ -11755,6 +12053,15 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                 stands_in = False
             except ValueError as exc:
                 stands_in = "original-zenoh-pico" in str(exc)
+            expect("a crate's test built under a library's configuration is given the library's limits "
+                   "and only the policies its own session core carries, so a value the library states "
+                   "of a capability the crate lacks never reaches its build",
+                   (lambda env: "WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED" not in env
+                    and core_policies.get("WZ_POLICY_TLS_EMPTY_ROOTS_REFUSED") == "on"
+                    and {k: v for k, v in env.items() if k.startswith("WZ_LIMIT_")}
+                    == {k: v for k, v in env_of_lines(resolved_build(decl, "pico", release_kconf)[1]).items()
+                        if k.startswith("WZ_LIMIT_")})(
+                       env_of_lines(linked_build_env(decl, release_kconf, "wz-runtime-coop", ["app-link"]))))
             expect("a linked crate carries what its features reach of the session core, and one that "
                    "stands in for an original is refused",
                    linked_session_core("wz-capi-pico-ext", []) == set() and stands_in)
@@ -12082,6 +12389,7 @@ def main() -> int:
     ap.add_argument("--original-features", action="store_true")
     ap.add_argument("--original-env", action="store_true")
     ap.add_argument("--resolve-env", action="store_true")
+    ap.add_argument("--resolve-linked-env", action="store_true")
     ap.add_argument("--resolve-conformance-statement", action="store_true")
     ap.add_argument("--original-conformance-statement", action="store_true")
     ap.add_argument("--conformance-statement", action="store_true")
@@ -12160,6 +12468,22 @@ def main() -> int:
             print(f"  wz-config FAIL: {exc}", file=sys.stderr)
             return 1
         print(" ".join(cargo))
+        for line in env:
+            print(line)
+        return 0
+    elif args.resolve_linked_env:
+        if len(w) < 3 or w[0] not in ABIS:
+            return usage()
+        # The environment of a crate built beside the build --resolve-build names, which links the
+        # session core for itself: the build's limits and the policies that crate carries.
+        decl = load_decl()
+        crate, features = w[1], [f for f in w[2].split(",") if f]
+        try:
+            kconf = configuration_of(w[0], [pathlib.Path(p) for p in w[3:]])
+            env = linked_build_env(decl, kconf, crate, features)
+        except PresetError as exc:
+            print(f"  wz-config FAIL: {exc}", file=sys.stderr)
+            return 1
         for line in env:
             print(line)
         return 0

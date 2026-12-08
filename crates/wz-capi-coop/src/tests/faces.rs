@@ -252,12 +252,12 @@ fn a_face_change_is_told_before_the_records_that_follow_it() {
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
                         into.lock().unwrap().push("sample");
                     }),
-                },
+                ),
             )
             .expect("the listener declares its subscriber");
         let first = sim.tcp_stand_in_dialling(FIRST_HOST, LISTENER_AT, 0xc1, WhatAmI::Client);

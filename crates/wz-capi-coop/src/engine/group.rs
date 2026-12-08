@@ -335,7 +335,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     /// the group is under way.
     #[cfg(all(test, feature = "std", feature = "app-transport", feature = "listen"))]
     pub(crate) fn group_session_at(&self, row: usize) -> Option<(usize, bool)> {
-        let held = self.core.lock();
+        let held = self.lock();
         let slot = held.0.engine.groups.slot(row)?;
         // SAFETY: the place lies in the group's row while the session stands, and no step of the
         // group, its one writer, is under way while the session's lock is held between two steps.
@@ -353,7 +353,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     /// no session or the row no transmit state. Read as [`Self::group_session_at`] is.
     #[cfg(all(test, feature = "std", feature = "app-transport", feature = "listen"))]
     pub(crate) fn group_params_held_once(&self, row: usize) -> Option<bool> {
-        let held = self.core.lock();
+        let held = self.lock();
         let slot = held.0.engine.groups.slot(row)?;
         // SAFETY: as `Self::group_session_at`.
         let place = unsafe { slot.place().as_ref() };
@@ -2526,8 +2526,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     /// One reply dropped: a member's answer not kept to be written again
     /// (`GroupNotes::answer_member`), or a reply the group refused that nothing owes, a query's
-    /// answer among them (`StageReplies`).
-    fn count_reply_drop(&self) {
+    /// answer among them (`StageReplies`), or a refused Request's Final the row's send place had
+    /// no room for (`CoopEngine::keep_refused_final`).
+    pub(super) fn count_reply_drop(&self) {
         self.stage.counts().count_reply_drop();
     }
 
@@ -4083,13 +4084,6 @@ impl<
         Abi: EngineCallbacks,
     > RowReplies<K, C, G, Abi>
 {
-    /// Count one reply the group dropped, as a reply its congestion drops is: a refused Request's
-    /// Final its row had no place for (`RecordActions::count_answer_drop`).
-    #[cfg(wz_finals_kept)]
-    pub(super) fn count_reply_drop(&self) {
-        self.counts.count_reply_drop();
-    }
-
     /// The group as the session's rules judge the current join, `None` where the session does not
     /// govern its groups.
     #[cfg(feature = "access-acl-multicast")]

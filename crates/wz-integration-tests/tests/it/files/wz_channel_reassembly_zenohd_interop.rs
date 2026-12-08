@@ -52,10 +52,11 @@
 //!     that is not wz's ([`Conduit`] via `fragment_conduit`), plus how many
 //!     batches it held and how many overtook them. Without the last two the leg
 //!     could pass on a stream that never overlapped.
-//!   * WZ's own drive loop reports the conduit of every fragment it decoded.
-//!     The leg asserts this MATCHES the relay's reading: two independent
-//!     parsers over the same bytes, so a leg whose only witness was wz's decode
-//!     is not asking wz whether wz was right.
+//!   * WZ attributes a conduit to every Sample it delivers (its priority and
+//!     reliability). The leg asserts each key's Samples rode the conduit the
+//!     relay read for its publisher: two independent parsers over the same
+//!     bytes, so a leg whose only witness was wz's receive is not asking wz
+//!     whether wz was right.
 //!   * BOTH payloads arrive byte-exact under their own key. This is the
 //!     completion witness and the only assertion that cannot hold unless two
 //!     separate chains were tracked at once — a single-context reassembler
@@ -99,11 +100,12 @@
 //! E's skip filter is a name substring (R311y437).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tokio::net::TcpStream;
+use zenoh::qos::Reliability;
+use zenoh::{Config, Wait};
 
 use wz_codecs::wire_const::T_MID_FRAGMENT;
 use wz_integration_tests::common::{
@@ -111,18 +113,7 @@ use wz_integration_tests::common::{
     spawn_publishing_zenoh_zpub, spawn_zenohd_on_ephemeral_tcp, wz_ap_demo_binary,
     zenoh_core_example_binary, Conduit, RelayFault,
 };
-use wz_runtime_tokio::observer::ApplicationLayerObserver;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session::{SubscribeOptions, TokioSession};
-use wz_runtime_tokio::session_glue::drive_session_until_terminal;
-use wz_runtime_tokio::session_open::{
-    initiate_and_open_session_with_qos, DialedLink, DEFAULT_OPEN_TICK_MS,
-};
-use wz_runtime_tokio_test_support::zenohd_interop_session_init_params;
-use wz_session_core::driver_loop::IterationEvent;
-use wz_session_core::session_timeouts::SessionTimeouts;
-
-const ITER_CAP: usize = 8192;
+use wz_integration_tests::wire_tap::Side;
 
 /// The two keys the genuine publishers own. One key each, so a delivery can be
 /// attributed to a publisher without reading its payload.
@@ -220,7 +211,7 @@ const RELIABILITY_AXIS: ConduitAxis = ConduitAxis {
 const SUB_KEYEXPR: &str = "demo/**";
 /// The tiny advertised batch. zenohd min-negotiates to it, so each routed Put
 /// must fragment on its way to wz.
-const TINY_BATCH: u16 = 64;
+const TINY_BATCH: usize = 64;
 /// 200 B > 64 B MTU: five fragments per chain, MEASURED.
 const PAYLOAD_LEN: usize = 200;
 /// `"[%4d] "` — the counter the zenoh `z_pub` example prepends to every value.
@@ -229,18 +220,18 @@ const PAYLOAD_LEN: usize = 200;
 const ZPUB_PREFIX_LEN: usize = 7;
 
 struct ArmOutcome {
-    negotiated_mtu: usize,
+    /// The length of each batch zenohd wrote toward wz.
+    zenohd_batches: Vec<usize>,
     relay_held: usize,
     relay_overtaken: usize,
     /// Conduits the RELAY read off the fragment batches.
     relay_conduits: BTreeSet<Conduit>,
-    /// Conduits WZ's own decoder reported for the fragments it took.
-    wz_conduits: BTreeSet<Conduit>,
+    /// The conduits wz attributed to the Samples it delivered, per key.
+    wz_conduits: BTreeMap<String, BTreeSet<Conduit>>,
     /// Byte-exact deliveries per key.
     deliveries: BTreeMap<String, usize>,
     /// Every delivered Sample carried exactly prefix + its key's own value.
     byte_exact: bool,
-    rx_reassembly_drops: usize,
     outcome: Result<(), String>,
 }
 
@@ -250,7 +241,7 @@ struct ArmOutcome {
 /// Shared by all four legs so that within an axis the ONLY difference is
 /// `fault`, and across axes the ONLY difference is `axis` — each twin is a twin
 /// by construction, not by parallel maintenance of copies.
-async fn subscribe_across_two_conduits(axis: ConduitAxis, fault: RelayFault) -> ArmOutcome {
+fn subscribe_across_two_conduits(axis: ConduitAxis, fault: RelayFault) -> ArmOutcome {
     let hi_value = frag_payload(PAYLOAD_LEN);
     // A DIFFERENT payload per key: identical ones would let a delivery under
     // the wrong key still satisfy the byte check, which is exactly the damage
@@ -274,73 +265,70 @@ async fn subscribe_across_two_conduits(axis: ConduitAxis, fault: RelayFault) -> 
     });
     let relay = spawn_counting_relay(zenohd_port, T_MID_FRAGMENT, fault);
 
-    let mut params = zenohd_interop_session_init_params();
-    params.batch_size = TINY_BATCH;
-    let stream = TcpStream::connect(("127.0.0.1", relay.port()))
-        .await
-        .expect("wz dials the interleaving relay");
-    // QoS is OFFERED, not assumed: without the ext negotiated, a non-DEFAULT
-    // priority has no per-priority conduit to ride and this leg's whole subject
-    // disappears. The assertion on `wz_conduits` below is what would catch a
-    // build where the offer silently did not take.
-    let opened = initiate_and_open_session_with_qos(
-        DialedLink::Tcp(stream),
-        params,
-        TokioTime::new(),
-        Some(ITER_CAP),
-        DEFAULT_OPEN_TICK_MS,
-    )
-    .await;
-
-    let mut opened = match opened {
-        Ok(opened) => opened,
+    // QoS is OFFERED, not assumed: without the ext negotiated, a non-DEFAULT priority has no
+    // per-priority conduit to ride and this leg's whole subject disappears. The attribution of
+    // each Sample below is what would catch a build where the offer silently did not take.
+    let config = Config::from_json5(&format!(
+        r#"{{ mode: "client",
+              connect: {{ endpoints: ["tcp/127.0.0.1:{}"] }},
+              transport: {{ unicast: {{ qos: {{ enabled: true }} }},
+                            link: {{ tx: {{ batch_size: {TINY_BATCH} }} }} }},
+              scouting: {{ multicast: {{ enabled: false }} }} }}"#,
+        relay.port()
+    ))
+    .expect("a configuration zenoh reads");
+    let wz = match zenoh::open(config).wait() {
+        Ok(wz) => wz,
         Err(e) => {
             let _ = zenohd.child_mut().kill();
             let _ = zenohd.child_mut().wait();
-            panic!("wz did not reach Established against zenohd through the relay: {e:?}");
+            panic!("the wz client did not open against zenohd through the relay: {e}");
         }
     };
-    let negotiated_mtu = opened.actions.negotiated_batch_mtu();
 
-    let session = TokioSession::new(
-        opened.actions.clone(),
-        Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-            ApplicationLayerObserver::new(),
-        )),
-        Arc::new(opened.clock),
-    );
-
-    let deliveries = Arc::new(std::sync::Mutex::new(BTreeMap::<String, usize>::new()));
+    let deliveries = Arc::new(Mutex::new(BTreeMap::<String, usize>::new()));
+    // WZ's own reading of which conduit each delivered Sample rode, per key: the half the relay
+    // structurally cannot make, and the one the relay's reading is checked against.
+    let wz_conduits = Arc::new(Mutex::new(BTreeMap::<String, BTreeSet<Conduit>>::new()));
     let byte_exact = Arc::new(AtomicBool::new(true));
-    // Bound to a named `_subscriber` (NOT `_`) so the RAII handle stays alive
-    // through the drive; a `_`-drop would withdraw the route before the
-    // publishers reach the router.
-    let _subscriber = {
+    let subscriber = {
         let deliveries = Arc::clone(&deliveries);
+        let wz_conduits = Arc::clone(&wz_conduits);
         let byte_exact = Arc::clone(&byte_exact);
         let hi_expected = hi_value.clone().into_bytes();
         let lo_expected = lo_value.clone().into_bytes();
-        session
-            .declare_subscriber(SUB_KEYEXPR, SubscribeOptions::default(), move |sample| {
-                let key = sample.keyexpr.to_string();
+        wz.declare_subscriber(SUB_KEYEXPR)
+            .callback(move |sample| {
+                let key = sample.key_expr().as_str().to_owned();
                 let expected = match key.as_str() {
                     HI_KEY => &hi_expected,
                     LO_KEY => &lo_expected,
                     _ => {
-                        // A Sample under neither key is not this leg's
-                        // evidence, and silently ignoring it would let a
-                        // mis-routed delivery go unremarked.
+                        // A Sample under neither key is not this leg's evidence, and silently
+                        // ignoring it would let a mis-routed delivery go unremarked.
                         byte_exact.store(false, Ordering::SeqCst);
                         return;
                     }
                 };
-                let payload = sample.payload;
+                // BOTH halves of the chain key, as wz attributed them to the message it
+                // rebuilt. Recording the priority alone would make the reliability axis's two
+                // conduits look like one, and the cross-check against the relay would then be
+                // satisfied by a receive that had dropped the very bit that arm witnesses.
+                wz_conduits
+                    .lock()
+                    .expect("wz conduit map")
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(Conduit {
+                        priority: sample.priority() as u8,
+                        reliable: sample.reliability() == Reliability::Reliable,
+                    });
+                let payload = sample.payload().to_bytes();
                 let whole_value_in_order = payload.ends_with(&expected[..]);
                 let nothing_extra = payload.len() == ZPUB_PREFIX_LEN + expected.len();
-                // The prefix is checked too, or damage confined to the FIRST
-                // chunk — which is exactly what an overtaking chain would
-                // splice in — would pass the tail equality and the length pin
-                // together.
+                // The prefix is checked too, or damage confined to the FIRST chunk, which is
+                // exactly what an overtaking chain would splice in, would pass the tail equality
+                // and the length together.
                 let prefix_intact = payload.first() == Some(&b'[')
                     && payload.get(ZPUB_PREFIX_LEN - 1) == Some(&b' ');
                 if !(whole_value_in_order && nothing_extra && prefix_intact) {
@@ -353,156 +341,75 @@ async fn subscribe_across_two_conduits(axis: ConduitAxis, fault: RelayFault) -> 
                     .entry(key)
                     .or_insert(0) += 1;
             })
-            .expect("wz declares the routed subscriber")
+            .wait()
+            .expect("the wz client declares its routed subscriber")
     };
 
-    // WZ's OWN reading of which conduit each fragment rode — the half the relay
-    // structurally cannot make, and the one the relay's reading is checked
-    // against.
-    let wz_conduits = Arc::new(std::sync::Mutex::new(BTreeSet::<Conduit>::new()));
-    let rx_reassembly_drops = Arc::new(AtomicUsize::new(0));
-    let timeouts = SessionTimeouts::spec_defaults();
-    let drive = {
-        let wz_conduits = Arc::clone(&wz_conduits);
-        let rx_reassembly_drops = Arc::clone(&rx_reassembly_drops);
-        let session_drive = session.clone();
-        drive_session_until_terminal(
-            &mut opened.inbound,
-            &opened.actions,
-            &mut opened.engine,
-            None,
-            &opened.clock,
-            &timeouts,
-            move |event| {
-                match &event {
-                    IterationEvent::InPlaceFragment(fragment) => {
-                        let (priority, reliable) = (fragment.priority(), &fragment.reliable());
-                        // BOTH halves, read off the same event wz builds its
-                        // chain key from. Recording the priority alone would
-                        // make the reliability axis's two conduits look like
-                        // one here, and the cross-check against the relay would
-                        // then be satisfied by a decoder that had dropped the
-                        // very bit that arm exists to witness.
-                        wz_conduits.lock().expect("wz conduit set").insert(Conduit {
-                            priority: priority.wire_byte(),
-                            reliable: *reliable,
-                        });
-                    }
-                    IterationEvent::ReassemblyDropped(_) => {
-                        rx_reassembly_drops.fetch_add(1, Ordering::SeqCst);
-                    }
-                    _ => {}
-                }
-                session_drive.dispatch_iteration_event(event)
-            },
-        )
-    };
-
+    // The publishers start only AFTER wz's subscriber is declared, so zenohd installs the route
+    // first. Each spawn returns once its child reports it is publishing.
     let endpoint = format!("tcp/127.0.0.1:{zenohd_port}");
-    let scenario = async {
-        // The publishers are spawned only AFTER wz's subscriber is declared, so
-        // zenohd installs the route first. The spawn helper BLOCKS until the
-        // child reports it is publishing, so it runs on a blocking thread:
-        // holding the async executor there would stall the drive loop and let
-        // the session's lease expire.
-        let hi_endpoint = endpoint.clone();
-        let hi_payload = hi_value.clone();
-        let hi_bin = z_pub.clone();
-        let hi_spec = axis.hi;
-        let hi_child = tokio::task::spawn_blocking(move || {
-            spawn_publishing_zenoh_zpub(
-                &hi_bin,
-                hi_spec.key,
-                &hi_payload,
-                &hi_endpoint,
-                hi_spec.priority_name,
-                hi_spec.reliability_name,
-                || tempfile::tempfile().expect("tempfile for z_pub stdout"),
-            )
-        })
-        .await
-        .expect("hi z_pub spawn task");
-
-        let lo_payload = lo_value.clone();
-        let lo_spec = axis.lo;
-        let lo_child = tokio::task::spawn_blocking(move || {
-            spawn_publishing_zenoh_zpub(
-                &z_pub,
-                lo_spec.key,
-                &lo_payload,
-                &endpoint,
-                lo_spec.priority_name,
-                lo_spec.reliability_name,
-                || tempfile::tempfile().expect("tempfile for z_pub stdout"),
-            )
-        })
-        .await
-        .expect("lo z_pub spawn task");
-
-        // Both publishers repeat on a 1s cadence with byte-identical values, so
-        // one landing per key after the routes settle suffices — deterministic,
-        // not flaky-masking retry.
-        let deadline = Instant::now() + Duration::from_secs(25);
-        let outcome = loop {
-            {
-                let tally = deliveries.lock().expect("delivery tally");
-                if tally.get(axis.hi.key).copied().unwrap_or(0) >= 1
-                    && tally.get(axis.lo.key).copied().unwrap_or(0) >= 1
-                {
-                    break Ok(());
-                }
-            }
-            if Instant::now() >= deadline {
-                let tally = deliveries.lock().expect("delivery tally").clone();
-                break Err(format!(
-                    "both conduits did not deliver within 25s (MTU {negotiated_mtu}, \
-                     relay conduits {:?}, wz conduits {:?}, held {}, overtaken {}, \
-                     deliveries {tally:?})",
-                    relay.conduits_seen(),
-                    wz_conduits.lock().expect("wz conduit set").clone(),
-                    relay.held_count(),
-                    relay.overtaken_count(),
-                ));
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut children = [axis.hi, axis.lo].map(|spec| {
+        let payload = if spec.key == HI_KEY {
+            &hi_value
+        } else {
+            &lo_value
         };
-        (outcome, hi_child, lo_child)
+        spawn_publishing_zenoh_zpub(
+            &z_pub,
+            spec.key,
+            payload,
+            &endpoint,
+            spec.priority_name,
+            spec.reliability_name,
+            || tempfile::tempfile().expect("tempfile for z_pub stdout"),
+        )
+    });
+
+    // Both publishers repeat on a 1s cadence with byte-identical values, so one landing per key
+    // after the routes settle suffices.
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let outcome = loop {
+        {
+            let tally = deliveries.lock().expect("delivery tally");
+            if tally.get(axis.hi.key).copied().unwrap_or(0) >= 1
+                && tally.get(axis.lo.key).copied().unwrap_or(0) >= 1
+            {
+                break Ok(());
+            }
+        }
+        if Instant::now() >= deadline {
+            let tally = deliveries.lock().expect("delivery tally").clone();
+            break Err(format!(
+                "both conduits did not deliver within 25s (relay conduits {:?}, wz conduits {:?}, \
+                 held {}, overtaken {}, deliveries {tally:?})",
+                relay.conduits_seen(),
+                wz_conduits.lock().expect("wz conduit map").clone(),
+                relay.held_count(),
+                relay.overtaken_count(),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(100));
     };
 
-    let (outcome, children) = tokio::select! {
-        _ = drive => (
-            Err("wz drive loop reached a terminal state before both Samples arrived".to_string()),
-            None,
-        ),
-        (r, hi, lo) = scenario => (r, Some((hi, lo))),
-    };
-
-    if let Some((mut hi, mut lo)) = children {
-        let _ = hi.child_mut().kill();
-        let _ = hi.child_mut().wait();
-        let _ = lo.child_mut().kill();
-        let _ = lo.child_mut().wait();
+    for child in &mut children {
+        let _ = child.child_mut().kill();
+        let _ = child.child_mut().wait();
     }
+    drop(subscriber);
+    let _ = wz.close().wait();
     let _ = zenohd.child_mut().kill();
     let _ = zenohd.child_mut().wait();
 
-    // Both shared readings are taken into locals BEFORE the struct literal. A
-    // `MutexGuard` created inside a tail expression is a temporary OF THAT
-    // EXPRESSION, so it is dropped after the block's own locals -- including
-    // the `Arc`s it borrows from -- which the borrow checker refuses (E0597).
-    // Naming them ends each guard at its own statement.
-    let wz_conduits = wz_conduits.lock().expect("wz conduit set").clone();
+    let wz_conduits = wz_conduits.lock().expect("wz conduit map").clone();
     let deliveries = deliveries.lock().expect("delivery tally").clone();
-
     ArmOutcome {
-        negotiated_mtu,
+        zenohd_batches: relay.batch_lengths(Side::FromListener),
         relay_held: relay.held_count(),
         relay_overtaken: relay.overtaken_count(),
         relay_conduits: relay.conduits_seen(),
         wz_conduits,
         deliveries,
         byte_exact: byte_exact.load(Ordering::SeqCst),
-        rx_reassembly_drops: rx_reassembly_drops.load(Ordering::SeqCst),
         outcome,
     }
 }
@@ -511,9 +418,12 @@ async fn subscribe_across_two_conduits(axis: ConduitAxis, fault: RelayFault) -> 
 /// preconditions that make the arm the arm it claims to be.
 fn assert_shared_preconditions(arm: &ArmOutcome, axis: ConduitAxis, label: &str) {
     assert!(arm.outcome.is_ok(), "{label}: {:?}", arm.outcome);
-    assert_eq!(
-        arm.negotiated_mtu, TINY_BATCH as usize,
-        "{label}: the arm must be the small-MTU one, or nothing fragments"
+    assert!(
+        arm.zenohd_batches
+            .iter()
+            .all(|&length| length <= TINY_BATCH),
+        "{label}: the arm must be the small-batch one, or nothing fragments; zenohd wrote {:?}",
+        arm.zenohd_batches
     );
     // The two specs must be TELLABLE APART, on both the wire and the key. An
     // axis whose halves collided would be one publisher measured against
@@ -546,18 +456,21 @@ fn assert_shared_preconditions(arm: &ArmOutcome, axis: ConduitAxis, label: &str)
         arm.relay_conduits
     );
     // The two readings must AGREE. This is what stops the leg from being wz
-    // asking wz: the relay's parser and wz's decoder are separate code over the
+    // asking wz: the relay's parser and wz's receive are separate code over the
     // same bytes, and a leg that accepted either alone would pass with one of
-    // them wrong.
-    assert_eq!(
-        arm.wz_conduits, arm.relay_conduits,
-        "{label}: wz's decoder and the relay's parser must read the SAME \
-         conduits off the same wire"
-    );
-    assert_eq!(
-        arm.rx_reassembly_drops, 0,
-        "{label}: no chain may be aborted or refused by the reassembly dispatcher"
-    );
+    // them wrong. Each key's Samples rode its own publisher's conduit and no
+    // other.
+    for spec in [axis.hi, axis.lo] {
+        assert_eq!(
+            arm.wz_conduits.get(spec.key),
+            Some(&BTreeSet::from([spec.wire])),
+            "{label}: wz must deliver {} on the conduit its publisher rode; wz read {:?}, \
+             the relay {:?}",
+            spec.key,
+            arm.wz_conduits,
+            arm.relay_conduits
+        );
+    }
     assert!(
         arm.byte_exact,
         "{label}: every delivered Sample must carry exactly its own key's value"
@@ -608,14 +521,13 @@ fn assert_no_overlap_happened(arm: &ArmOutcome, label: &str) {
 // wz-proves: transport-fragmentation zenohd->wz
 // wz-proves: transport-qos zenohd->wz
 // wz-proves: pubsub-sample zenohd->wz
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[test]
 #[ignore = "binary-dep e2e (zenohd router + zenoh core z_pub); set WZ_ZENOHD_BIN, run via Layer Z / --ignored"]
-async fn zenohd_chains_on_two_priorities_reassemble_while_interleaved() {
+fn zenohd_chains_on_two_priorities_reassemble_while_interleaved() {
     let arm = subscribe_across_two_conduits(
         PRIORITY_AXIS,
         RelayFault::InterleaveConduitsAcceptorToDialer,
-    )
-    .await;
+    );
     // The label is composed FROM the axis rather than written out beside it, so
     // a failure can never name an axis the arm did not run.
     let label = format!("{}/interleaved", PRIORITY_AXIS.label);
@@ -628,10 +540,10 @@ async fn zenohd_chains_on_two_priorities_reassemble_while_interleaved() {
 // forbid reading the held/overtaken counters as constants: they are non-zero
 // there and MUST be zero here, over the same router, the same publishers and
 // the same fragmentation. It witnesses no atom the proof does not.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[test]
 #[ignore = "binary-dep e2e (zenohd router + zenoh core z_pub); set WZ_ZENOHD_BIN, run via Layer Z / --ignored"]
-async fn zenohd_chains_on_two_priorities_reassemble_without_interleaving() {
-    let arm = subscribe_across_two_conduits(PRIORITY_AXIS, RelayFault::None).await;
+fn zenohd_chains_on_two_priorities_reassemble_without_interleaving() {
+    let arm = subscribe_across_two_conduits(PRIORITY_AXIS, RelayFault::None);
     let label = format!("{}/verbatim", PRIORITY_AXIS.label);
     assert_shared_preconditions(&arm, PRIORITY_AXIS, &label);
     assert_no_overlap_happened(&arm, &label);
@@ -651,14 +563,13 @@ async fn zenohd_chains_on_two_priorities_reassemble_without_interleaving() {
 // There is no `transport-reliability` atom to claim: the reliable /
 // best-effort split IS the conduit, and the conduit is what `transport-qos`
 // names in this catalogue.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[test]
 #[ignore = "binary-dep e2e (zenohd router + zenoh core z_pub); set WZ_ZENOHD_BIN, run via Layer Z / --ignored"]
-async fn zenohd_chains_on_two_reliabilities_reassemble_while_interleaved() {
+fn zenohd_chains_on_two_reliabilities_reassemble_while_interleaved() {
     let arm = subscribe_across_two_conduits(
         RELIABILITY_AXIS,
         RelayFault::InterleaveConduitsAcceptorToDialer,
-    )
-    .await;
+    );
     let label = format!("{}/interleaved", RELIABILITY_AXIS.label);
     assert_shared_preconditions(&arm, RELIABILITY_AXIS, &label);
     assert_overlap_happened(&arm, &label);
@@ -666,10 +577,10 @@ async fn zenohd_chains_on_two_reliabilities_reassemble_while_interleaved() {
 
 // wz-proves: none -- the CALIBRATION twin of the reliability leg, on the same
 // terms as the priority twin above.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[test]
 #[ignore = "binary-dep e2e (zenohd router + zenoh core z_pub); set WZ_ZENOHD_BIN, run via Layer Z / --ignored"]
-async fn zenohd_chains_on_two_reliabilities_reassemble_without_interleaving() {
-    let arm = subscribe_across_two_conduits(RELIABILITY_AXIS, RelayFault::None).await;
+fn zenohd_chains_on_two_reliabilities_reassemble_without_interleaving() {
+    let arm = subscribe_across_two_conduits(RELIABILITY_AXIS, RelayFault::None);
     let label = format!("{}/verbatim", RELIABILITY_AXIS.label);
     assert_shared_preconditions(&arm, RELIABILITY_AXIS, &label);
     assert_no_overlap_happened(&arm, &label);

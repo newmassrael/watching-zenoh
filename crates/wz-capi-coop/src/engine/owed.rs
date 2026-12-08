@@ -6,8 +6,9 @@
 //! reader waits for no room, so what it cannot write now is held here, the read of that link stops
 //! at the record that left it owing, and the link is waited on for its room alone until all of it
 //! left (`CoopEngine::send_answers_owed`). The Final of a Request refused for want of a row waits
-//! in its face's row (`DirectFace::refused`), one a face, as the face's read stops at the first;
-//! this store counts the rows that hold one, so a look for them costs nothing while none does.
+//! in its face's send place (`direct::RowSend`), one a face, as the face's read stops at the
+//! first; each face marks whether its place keeps one ([`RefusedMark`]), and this store counts
+//! the marked faces, so a look for them costs nothing while none is.
 //!
 //! The store is fixed when the session opens: the bytes of one reply of the largest the session
 //! sends (a payload of `MAX_REPLY_PAYLOAD_BYTES` and its head), shared by at most
@@ -25,13 +26,17 @@ use wz_session_core::caps;
 use wz_session_core::query_plane::UnsentFinal;
 use wz_session_core::session_actions::WrittenReply;
 
-/// The bytes a held reply's head may take beside its payload: its key, its encoding's schema, and
-/// the rest of the message's fields and their extensions' headers.
-const REPLY_HEAD_BYTES: usize = caps::MAX_KEYEXPR_BYTES + caps::MAX_ENCODING_SCHEMA_BYTES + 128;
-
-/// The most bytes one held reply takes, as its link is handed it, and the bytes every reply held
-/// shares.
-pub(super) const HELD_REPLY_BYTES: usize = caps::MAX_REPLY_PAYLOAD_BYTES + REPLY_HEAD_BYTES;
+/// The bytes every reply held shares, storage only the build can size, so its length reads the
+/// build's bounds: the most one held reply takes as its link is handed it, a payload of
+/// `MAX_REPLY_PAYLOAD_BYTES` and the head beside it, its key, its encoding's schema, and the rest
+/// of the message's fields and their extensions' headers.
+type HeldBytes = [u8; {
+    // The bounds named in the length's own block, where a reader of limits sees them size the
+    // array and nothing else.
+    let payload = caps::MAX_REPLY_PAYLOAD_BYTES;
+    let head = caps::MAX_KEYEXPR_BYTES + caps::MAX_ENCODING_SCHEMA_BYTES + 128;
+    payload + head
+}];
 
 /// What one held reply is beside its bytes: where it goes, and what its writer said of it, its
 /// length among it.
@@ -59,7 +64,7 @@ pub(super) enum Sent {
 struct Held {
     heads: [Option<HeldHead>; caps::MAX_PENDING_REPLIES],
     count: usize,
-    bytes: [u8; HELD_REPLY_BYTES],
+    bytes: HeldBytes,
     used: usize,
     unheld: u64,
     expired: u64,
@@ -112,8 +117,56 @@ impl Held {
     }
 }
 
+/// Whether a face's send place keeps the Final of a refused Request (`direct::RowSend`), read with
+/// no lock by what looks for the faces that owe one, the place itself read only under its own lock.
+/// The low bit is the mark; the bits above it count the marks made, so a clear made with what was
+/// seen before the place was held ([`Self::clear`]) never clears a mark made after it, whose
+/// Final lies in another link's parts.
+pub(super) struct RefusedMark(AtomicUsize);
+
+impl RefusedMark {
+    /// No Final kept.
+    pub(super) const fn new() -> Self {
+        Self(AtomicUsize::new(0))
+    }
+
+    /// Whether a Final is marked kept: one the place keeps, or one its last link's parts took with
+    /// them, which the next holder of the place settles.
+    pub(super) fn is_set(&self) -> bool {
+        self.seen() & 1 != 0
+    }
+
+    /// The mark as it is now, for a later [`Self::clear`] of it.
+    pub(super) fn seen(&self) -> usize {
+        self.0.load(Ordering::Acquire)
+    }
+
+    /// Mark a Final kept, made by the holder of the face's send place as it puts one there:
+    /// whether the mark was set already, by a Final the place no longer keeps.
+    fn set(&self) -> bool {
+        let made = self
+            .0
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |was| {
+                Some(((was >> 1).wrapping_add(1) << 1) | 1)
+            });
+        // The closure never refuses, so both arms hold the mark before it.
+        let (Ok(was) | Err(was)) = made;
+        was & 1 != 0
+    }
+
+    /// Clear the mark if it is still the set one `seen` names: whether this call cleared it.
+    fn clear(&self, seen: usize) -> bool {
+        seen & 1 != 0
+            && self
+                .0
+                .compare_exchange(seen, seen & !1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+    }
+}
+
 /// The answers the session's reader owes its links, and whether there are any, read with no lock;
-/// and how many faces' rows hold the Final of a refused Request, read with no lock too.
+/// and how many faces are marked as keeping the Final of a refused Request ([`RefusedMark`]), read
+/// with no lock too.
 pub(super) struct OwedAnswers {
     held: wz_platform::os::Mutex<Held>,
     any: AtomicBool,
@@ -189,25 +242,32 @@ impl OwedAnswers {
         })
     }
 
-    /// Have `keep` keep the Final of a refused Request in its face's row, counted among the rows
-    /// that hold one before it is kept, so no look that finds it there finds the count without
-    /// it: whether it is kept. A link's read stops at the first it owes, so the row's place is
-    /// found taken where the read cannot stop, a group's above all, whose read is never stopped.
-    pub(super) fn keep_refused(&self, keep: impl FnOnce() -> bool) -> bool {
+    /// Set `mark`, the mark of a face whose send place its caller holds and has just put a refused
+    /// Request's Final in, counted among the marked faces before it is set, so no look that finds
+    /// the mark finds the count without it: whether the mark was set already, by a Final the
+    /// place's last link's parts took with them, which the caller counts as lost.
+    pub(super) fn mark_refused(&self, mark: &RefusedMark) -> bool {
         self.refused_rows.fetch_add(1, Ordering::AcqRel);
-        let kept = keep();
-        if !kept {
+        let lost = mark.set();
+        if lost {
             self.refused_rows.fetch_sub(1, Ordering::AcqRel);
         }
-        kept
+        lost
     }
 
-    /// Note that a row let go of the refused Request's Final it held.
-    pub(super) fn note_refused_left(&self) {
-        self.refused_rows.fetch_sub(1, Ordering::AcqRel);
+    /// Clear `mark` as it was `seen` ([`RefusedMark::seen`]), its Final sent or gone: whether this
+    /// call cleared it, which a clear by another holder that saw the same mark, or a mark set
+    /// since, keeps from happening twice.
+    pub(super) fn unmark_refused(&self, mark: &RefusedMark, seen: usize) -> bool {
+        let cleared = mark.clear(seen);
+        if cleared {
+            self.refused_rows.fetch_sub(1, Ordering::AcqRel);
+        }
+        cleared
     }
 
-    /// Whether any face's row holds a refused Request's Final: what a look for one asks first.
+    /// Whether any face is marked as keeping a refused Request's Final: what a look for one asks
+    /// first.
     pub(super) fn refused_any(&self) -> bool {
         self.refused_rows.load(Ordering::Acquire) > 0
     }
@@ -314,6 +374,18 @@ mod tests {
     use super::*;
     use wz_session_core::sample::QosLevel;
     use wz_session_core::stats::NetworkStatsClass;
+
+    /// The most bytes one held reply takes: the bytes every reply held shares.
+    const HELD_REPLY_BYTES: usize = core::mem::size_of::<HeldBytes>();
+
+    /// The bytes the replies held share hold one reply of the largest payload the session sends,
+    /// with its key, its encoding's schema and its other fields beside it. Turned red by storage
+    /// sized by a bound that leaves out the payload or a part of the head.
+    #[test]
+    fn the_held_bytes_hold_one_reply_of_the_largest_the_session_sends() {
+        let head = caps::MAX_KEYEXPR_BYTES + caps::MAX_ENCODING_SCHEMA_BYTES + 128;
+        assert_eq!(HELD_REPLY_BYTES, caps::MAX_REPLY_PAYLOAD_BYTES + head);
+    }
 
     /// A store made in a box, as the engine's place makes it.
     fn store() -> alloc::boxed::Box<OwedAnswers> {
@@ -468,25 +540,45 @@ mod tests {
         assert_eq!(owed.unheld(), 1);
     }
 
-    /// The rows that hold a refused Request's Final are counted as they take one and let it go,
-    /// and one that found its row's place taken is not, and is counted only where its caller
-    /// counts it. The CONTROL is the store before any, which looks for none. Turned red by a count
-    /// that does not follow the rows.
+    /// The faces marked as keeping a refused Request's Final are counted as each is marked and
+    /// cleared, a mark set again over one whose Final was lost is told so and counted once, and a
+    /// clear made with a mark seen before it was set again clears nothing. The CONTROL is the
+    /// store before any mark, which looks for none. Turned red by a count that does not follow the
+    /// marks (`mark_refused`'s add or sub dropped), or a clear by a stale sight (`RefusedMark::set`
+    /// leaving the bits above the mark alone, or `clear` storing without comparing).
     #[test]
-    fn the_rows_holding_a_refused_final_are_counted() {
+    fn the_faces_marked_as_keeping_a_refused_final_are_counted() {
         let owed = store();
-        assert!(!owed.refused_any(), "CONTROL: no row holds one");
-        assert!(owed.keep_refused(|| true));
-        assert!(owed.keep_refused(|| true));
-        owed.note_refused_left();
-        assert!(owed.refused_any(), "one row still holds one");
-        owed.note_refused_left();
-        assert!(!owed.refused_any(), "every row let go of its Final");
-        assert!(!owed.keep_refused(|| false), "a row whose place is taken");
-        assert!(!owed.refused_any(), "a Final not kept is held nowhere");
-        assert_eq!(owed.unheld(), 0, "counted by its caller alone");
+        let (one, two) = (RefusedMark::new(), RefusedMark::new());
+        assert!(!owed.refused_any(), "CONTROL: no face is marked");
+        assert!(
+            !owed.unmark_refused(&one, one.seen()),
+            "CONTROL: nothing to clear"
+        );
+        assert!(!owed.mark_refused(&one), "a first mark names no lost Final");
+        assert!(!owed.mark_refused(&two));
+        assert!(one.is_set() && two.is_set());
+        let seen = one.seen();
+        assert!(owed.unmark_refused(&one, seen));
+        assert!(!owed.unmark_refused(&one, seen), "cleared once");
+        assert!(!one.is_set());
+        assert!(owed.refused_any(), "the other face is still marked");
+        let stale = two.seen();
+        assert!(
+            owed.mark_refused(&two),
+            "set again over a Final its place let go of"
+        );
+        assert!(owed.refused_any(), "still one face, counted once");
+        assert!(
+            !owed.unmark_refused(&two, stale),
+            "a sight from before the mark was set again clears nothing"
+        );
+        assert!(two.is_set());
+        assert!(owed.unmark_refused(&two, two.seen()));
+        assert!(!owed.refused_any(), "every mark cleared");
+        assert_eq!(owed.unheld(), 0, "a mark counts no answer");
         owed.count_unheld();
         assert_eq!(owed.unheld(), 1);
-        assert!(!owed.any(), "the store holds no reply for it");
+        assert!(!owed.any(), "the store holds no reply for a mark");
     }
 }

@@ -1,6 +1,11 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
+# The gate is its port, run as scripts/wz-verify.sh atom_test_graph. This file
+# stays, with its self-check, for the modules that import it until they are
+# ported: scripts/audit-catalog-status.sh, lib/depth_axis_census.py,
+# lib/token_plane_parity_gate.py.
+#
 # R311y339 (no register item) — DERIVE the atom-code <-> test reference graph (Layer A3).
 #
 # Why this exists:

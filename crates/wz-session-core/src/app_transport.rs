@@ -570,10 +570,12 @@ mod tests {
         let head = "udp/239.7.7.7:7447#iface=lan7;pad=";
         let at_bound = alloc::format!("{head}{}", "1".repeat(MAX_GROUP_ENDPOINT_LEN - head.len()));
         assert_eq!(at_bound.len(), MAX_GROUP_ENDPOINT_LEN);
-        assert!(
-            MAX_GROUP_ENDPOINT_LEN > MAX_LOCATOR_LEN,
-            "the bounds this test tells apart"
-        );
+        const {
+            assert!(
+                MAX_GROUP_ENDPOINT_LEN > MAX_LOCATOR_LEN,
+                "the bounds this test tells apart"
+            )
+        };
         assert_eq!(
             AppLinkKind::LONGEST_LOCATOR,
             MAX_GROUP_ENDPOINT_LEN,
@@ -583,7 +585,7 @@ mod tests {
         assert_eq!(calls.opens.lock().unwrap().as_slice(), [asked]);
         assert_eq!(
             calls.locators.lock().unwrap().as_slice(),
-            [at_bound.clone()],
+            core::slice::from_ref(&at_bound),
             "the endpoint reaches the port as written"
         );
 

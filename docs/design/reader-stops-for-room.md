@@ -85,14 +85,24 @@ and the read goes on from the kept batch.
   where a send may wait.
 - A Request that finds every row held by the program's kept queries is not handed to a callback
   but is answered by its Final, so its requester ends with no reply instead of a timeout (ruling
-  D1). Refusals are counted. The Final waits in one place of the row of the face it came by
-  (`DirectFace::refused`), named by the link's generation, so one sent after the place came to
-  hold another session is let go of and counted stale. A face's read stops at the first answer
-  it owes, so one place a face is enough, and the room grows with the faces made, not with the
-  most the face table holds: no fixed array of `MAX_FACES` Finals sits in the engine, the read
-  of every link is not stopped where such an array fills, and no count of Finals the array had
-  no place for is kept. The store counts the rows that hold one, so the senders look at the rows
-  only while one does.
+  D1). Refusals are counted. The Final waits in one place of the face it came by, named by the
+  link's generation, so one sent after the place came to hold another session is let go of and
+  counted stale. A face's read stops at the first answer it owes, so one place a face is enough,
+  and the room grows with the faces made, not with the most the face table holds: no fixed array
+  of `MAX_FACES` Finals sits in the engine, the read of every link is not stopped where such an
+  array fills, and no count of Finals the array had no place for is kept.
+- That place is in the face's send place (`RowSend::refused`, among the parts `FaceSite::hold_send`
+  lends), so the send place's lock is its lock and no row has a lock of its own; it is reached
+  only through a hold of the send place, which the type keeps. The read that refuses the Request
+  holds the session's lock, which comes after the send place, so it leaves the Final on its own
+  stack (`RecordsLent::refused`) and keeps it in the place once the Request's dispatch let the
+  session go (`CoopEngine::keep_refused_final`), where the sends of what the reader owes already
+  hold the place. The Final goes with the place's parts as the link goes. What looks for the
+  faces that owe one without a lock (the read's own stop, the senders' walk of the places) reads
+  a mark beside the place (`owed::RefusedMark`), set and cleared under the place; a mark whose
+  Final went with its link's parts is cleared, and the Final counted stale, by the next holder
+  of the place, or by a sender that found the place with no parts. The store counts the marked
+  faces, so the senders look at the rows only while one is.
 
 ### A group's read is not stopped
 
@@ -106,7 +116,7 @@ into loss on every member's receive. A group therefore answers as its congestion
 reply (`GroupTx::count_reply_drop`, and upstream's multicast, which drops on congestion and
 closes nothing): its read goes on, the refused Request's Final waits in the group's row while the
 socket has no room, and one refused while that place is taken is dropped and counted among the
-group's dropped replies (`RecordActions::count_answer_drop`). A link whose read cannot stop
+group's dropped replies (`CoopEngine::keep_refused_final`). A link whose read cannot stop
 inside a unit counts such a Final with the replies the store had no place for
 (`OwedAnswers::unheld`).
 

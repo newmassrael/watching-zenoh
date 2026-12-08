@@ -218,6 +218,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/ledger.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/link_sets.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/liveliness.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/open.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/open/on_use.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/open/region.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/owed.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/owners.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/pinned.rs` | S7 | |
@@ -643,6 +646,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-host-sync/src/turn.rs` | S9 | |
 | `crates/wz-host-sync/src/unix.rs` | S9 | |
 | `crates/wz-host-sync/src/windows.rs` | S9 | |
+| `crates/wz-keyexpr-match/src/lib.rs` | S2, S6 | |
 | `crates/wz-link-cause/src/lib.rs` | S9 | |
 | `crates/wz-link-lwip/src/ethernet.rs` | S9 | |
 | `crates/wz-link-lwip/src/lib.rs` | S9 | |
@@ -1071,6 +1075,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/bounded.rs` | S3 | |
 | `crates/wz-session-core/src/bounded/placed_rows.rs` | S3 | |
 | `crates/wz-session-core/src/bounded/placed_text.rs` | S3 | |
+| `crates/wz-session-core/src/built_tables.rs` | excluded: test | The tables a test makes of its build's policy, reached only by `#[cfg(test)] mod built_tables` (`lib.rs:261`). |
 | `crates/wz-session-core/src/byte_cells.rs` | S3 | |
 | `crates/wz-session-core/src/byte_log.rs` | S3 | |
 | `crates/wz-session-core/src/callbacks.rs` | S2 | |
@@ -1205,7 +1210,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/key_gate.rs` | S1 | |
 | `crates/wz-session-core/src/key_gate_open.rs` | S1 | |
 | `crates/wz-session-core/src/keyexpr_canon.rs` | S2 | |
-| `crates/wz-session-core/src/keyexpr_match.rs` | S2 | |
 | `crates/wz-session-core/src/keyexpr_prefix.rs` | S2 | |
 | `crates/wz-session-core/src/lease.rs` | S1 | |
 | `crates/wz-session-core/src/lent_control.rs` | S2 | |

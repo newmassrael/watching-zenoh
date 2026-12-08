@@ -127,16 +127,13 @@ fn a_subscriber_declared_after_the_open_is_told_and_handed_a_push() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let received = received.clone();
-                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        assert_eq!(sample.payload, b"hello");
-                        received.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let received = received.clone();
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    assert_eq!(sample.payload, b"hello");
+                    received.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the session declares the subscriber");
     sim.steps_until(&engine, 0, "the stand-in to see the subscriber", || {

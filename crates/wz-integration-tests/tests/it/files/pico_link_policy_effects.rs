@@ -4,7 +4,7 @@
 //! What the session policies that act on a full, stalled or cut link do to a pico program, in
 //! numbers: the measurement `docs/link-policy-effects.md` designs. It holds no verdict about wz; it
 //! writes one JSON line per run, and `scripts/measure-link-policies.sh` builds a library per policy
-//! row, runs this once per row and prints the table (`scripts/lib/link_policy_table.py`).
+//! row, runs this once per row and prints the table (`scripts/wz-verify.sh link_policy_table`).
 //!
 //! ## The runs
 //!

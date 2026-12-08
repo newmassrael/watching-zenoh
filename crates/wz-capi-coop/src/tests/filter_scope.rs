@@ -468,10 +468,10 @@ mod groups {
                 KEY,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: wz_capi_port::SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-                },
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    wz_capi_port::SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
             )
             .expect("a session with ids left declares");
         eventually("the member's subscriber to open the filter", || {

@@ -874,12 +874,12 @@ fn declare_admin_space(
             &key,
             WireKey::literal(),
             None,
-            EntityOrder::Queryable {
-                history: false,
-                complete: wz_capi_coop::admin_space::COMPLETE,
-                allowed_origin: Locality::Any,
+            EntityOrder::queryable(
+                Locality::Any,
+                wz_capi_coop::admin_space::COMPLETE,
+                false,
                 sink,
-            },
+            ),
         )
         .map_err(|_| NotOpened::AdminSpace)?;
     let sink = SubscriberSink::shared(move |sample: &SampleRef<'_>| {
@@ -893,10 +893,7 @@ fn declare_admin_space(
             &writes_key,
             WireKey::literal(),
             None,
-            EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink,
-            },
+            EntityOrder::subscriber(Locality::Any, sink),
         )
         .map(|_| ())
         .map_err(|_| NotOpened::AdminSpace)
@@ -934,12 +931,7 @@ fn declare_session_admin(engine: &EngineHold, zid: &[u8; 16]) {
             &key,
             WireKey::literal(),
             None,
-            EntityOrder::Queryable {
-                history: false,
-                complete: true,
-                allowed_origin: Locality::SessionLocal,
-                sink,
-            },
+            EntityOrder::queryable(Locality::SessionLocal, true, false, sink),
         );
     }
     // Each transport and link that comes or goes is put or deleted on the session alone, as

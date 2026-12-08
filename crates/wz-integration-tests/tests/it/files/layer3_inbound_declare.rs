@@ -24,7 +24,7 @@
 
 use sce_forge_runtime::codec::SceCursor;
 use wz_codecs::lent::{Declare, Push, ResponseFinal};
-use wz_runtime_tokio::session_glue::{parse_frame_payload, NetworkMessage};
+use wz_session_core::network_message::{parse_frame_payload, NetworkMessage};
 
 #[test]
 fn declare_default_round_trips_through_parse_frame_payload() {

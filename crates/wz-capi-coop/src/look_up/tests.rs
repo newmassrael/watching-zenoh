@@ -123,6 +123,7 @@ fn ask(budget_ms: u64, asks_again: bool) -> LookAsk {
         names_session: false,
         asks_again,
         after_loss: false,
+        dials: LookAsk::dials_under(&wz_session_core::limits::RuntimeLimits::BUILD),
     }
 }
 
@@ -313,4 +314,28 @@ fn a_place_short_of_the_sockets_is_refused() {
         assert!(Lookup::placed(&PORT, base.add(1), size).is_none());
         assert!(Lookup::placed(&PORT, base, size).is_some(), "CONTROL");
     }
+}
+
+/// A look dials the endpoints of the Hello it keeps, held to the endpoints the node's runtime
+/// limits let it dial: the build's limits give the smaller of the two (the CONTROL), and a
+/// statement of fewer endpoints holds the look to those. Turned red by a look sized by the
+/// build's `MAX_STATIC_CONNECT` whatever its runtime limits state, or by the Hello's locators
+/// alone.
+#[test]
+fn a_looks_dials_are_held_to_the_runtime_limits_static_connect() {
+    use wz_session_core::limit_binding::Quota;
+    use wz_session_core::limits::RuntimeLimits;
+    assert_eq!(
+        LookAsk::dials_under(&RuntimeLimits::BUILD),
+        caps::SCOUT_HELLO_LOCATORS.min(caps::MAX_STATIC_CONNECT),
+        "CONTROL: the build's limits"
+    );
+    let mut limits = RuntimeLimits::BUILD;
+    limits
+        .select_max_static_connect(Quota::at_most(1))
+        .expect("one endpoint is within the build's domain");
+    assert_eq!(
+        LookAsk::dials_under(&limits),
+        1.min(caps::SCOUT_HELLO_LOCATORS)
+    );
 }

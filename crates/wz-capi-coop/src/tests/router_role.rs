@@ -104,12 +104,12 @@ fn hearing_from(session: &IpEngine, key: &str, origin: Locality) -> (Heard, Enti
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: origin,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                origin,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber")
         .id;
@@ -1232,15 +1232,15 @@ mod routed_queries {
                 ASKED,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    complete: false,
-                    history: false,
-                    allowed_origin: origin,
-                    sink: crate::tests::answering(session.holder(), move |_query, out| {
+                wz_capi_port::EntityOrder::queryable(
+                    origin,
+                    false,
+                    false,
+                    crate::tests::answering(session.holder(), move |_query, out| {
                         out.send(AnswerParts::keyed(&key, name.as_bytes()))
                             .expect("a reply under the query's key");
                     }),
-                },
+                ),
             )
             .expect("the engine has queryables in this build")
             .id
@@ -1382,16 +1382,16 @@ mod routed_queries {
                 ASKED,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    complete: false,
-                    history: false,
-                    allowed_origin: Locality::Any,
-                    sink: QueryableSink::shared(move |_query, row, _queryable| {
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    QueryableSink::shared(move |_query, row, _queryable| {
                         let engine = session.upgrade().expect("the session answering its query");
                         *slot.lock().unwrap() =
                             engine.keep_query(row).expect("room to keep the query");
                     }),
-                },
+                ),
             )
             .expect("the engine has queryables in this build");
             answering_as(&c, "c", Locality::Any);
@@ -1518,11 +1518,11 @@ mod routed_queries {
                 ASKED,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    complete: false,
-                    history: false,
-                    allowed_origin: Locality::Any,
-                    sink: crate::tests::answering(b.holder(), |query, out| {
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    crate::tests::answering(b.holder(), |query, out| {
                         let mut stack = query
                             .ts_stack
                             .cloned()
@@ -1532,7 +1532,7 @@ mod routed_queries {
                         out.send(AnswerParts::keyed("demo/asked/b", b"b"))
                             .expect("a reply under the query's key");
                     }),
-                },
+                ),
             )
             .expect("the engine has queryables in this build");
             sim.turns_to_rest();
@@ -1654,17 +1654,17 @@ mod routed_queries {
                 ASKED,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    complete: false,
-                    history: false,
-                    allowed_origin: Locality::Any,
-                    sink: QueryableSink::shared(move |_query, row, _queryable| {
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    QueryableSink::shared(move |_query, row, _queryable| {
                         let engine = reach.upgrade().expect("the session answering its query");
                         if let Some(row) = engine.keep_query(row).expect("room to keep the query") {
                             slot.lock().unwrap().push(row);
                         }
                     }),
-                },
+                ),
             )
             .expect("the engine has queryables in this build");
         kept
@@ -1886,7 +1886,7 @@ mod routed_tokens {
                 key,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Token,
+                wz_capi_port::EntityOrder::token(),
             )
             .expect("the session declares the token")
             .id
@@ -1901,9 +1901,9 @@ mod routed_tokens {
                 pattern,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::LivelinessSubscriber {
+                wz_capi_port::EntityOrder::liveliness_subscriber(
                     history,
-                    sink: LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                    LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
                         let kind = match sample.kind {
                             LivelinessSampleKind::Put => "Put",
                             LivelinessSampleKind::Delete => "Delete",
@@ -1912,7 +1912,7 @@ mod routed_tokens {
                             .unwrap()
                             .push(format!("{kind} {}", sample.keyexpr));
                     }),
-                },
+                ),
             )
             .expect("the session declares the liveliness subscriber");
         told
@@ -2071,16 +2071,16 @@ mod routed_entities {
                 key,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    complete: false,
-                    history: false,
-                    allowed_origin: Locality::Any,
-                    sink: wz_capi_port::QueryableSink::shared(
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    wz_capi_port::QueryableSink::shared(
                         |_: &QueryRef<'_>,
                          _: wz_capi_port::QueryRow,
                          _queryable: wz_capi_port::QblId| {},
                     ),
-                },
+                ),
             )
             .map(|declared| declared.id)
     }
@@ -2133,7 +2133,7 @@ mod routed_entities {
                     "demo/spent/t",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Token,
+                    wz_capi_port::EntityOrder::token(),
                 )
                 .map(|declared| declared.id),
                 Err(Refusal::NoEntityId),
@@ -2334,10 +2334,7 @@ mod routed_entities {
                     KEY,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Subscriber {
-                        allowed_origin: Locality::Remote,
-                        sink,
-                    },
+                    wz_capi_port::EntityOrder::subscriber(Locality::Remote, sink),
                 )
                 .expect("the session declares the subscriber")
                 .id;
@@ -2558,14 +2555,14 @@ mod routed_namespace {
                 key,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock()
                             .unwrap()
                             .push((sample.keyexpr.to_owned(), sample.payload.to_vec()));
                     }),
-                },
+                ),
             )
             .expect("the session declares the subscriber");
         heard
@@ -2686,15 +2683,15 @@ mod routed_namespace {
                     asked,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Queryable {
-                        complete: false,
-                        history: false,
-                        allowed_origin: Locality::Any,
-                        sink: crate::tests::answering(session.holder(), move |_query, out| {
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        crate::tests::answering(session.holder(), move |_query, out| {
                             out.send(AnswerParts::keyed(key, name.as_bytes()))
                                 .expect("a reply under the query's key");
                         }),
-                    },
+                    ),
                 )
                 .expect("the session declares the queryable");
         }
@@ -2866,24 +2863,24 @@ mod routed_shared_memory {
 
         /// A subscriber that keeps the payload of each sample it is handed into `into`.
         fn keeping_samples(into: Kept) -> wz_capi_port::EntityOrder {
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock()
                         .unwrap()
                         .push((sample.payload.to_vec(), sample.payload_shared_owned()));
                 }),
-            }
+            )
         }
 
         /// A queryable that keeps the value of each query it is handed into `into`.
         #[cfg(all(feature = "query", feature = "queryable"))]
         fn keeping_queries(into: Kept) -> wz_capi_port::EntityOrder {
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: false,
-                allowed_origin: Locality::Any,
-                sink: wz_capi_port::QueryableSink::shared(
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                wz_capi_port::QueryableSink::shared(
                     move |query: &wz_session_core::query_sink::QueryRef<'_>,
                           _,
                           _queryable: wz_capi_port::QblId| {
@@ -2893,7 +2890,7 @@ mod routed_shared_memory {
                         ));
                     },
                 ),
-            }
+            )
         }
 
         /// Send `buffer` from `from` on [`SENT`], to the other nodes alone.
@@ -3020,16 +3017,16 @@ mod routed_shared_memory {
                 KEPT,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    complete: false,
-                    history: false,
-                    allowed_origin: Locality::Any,
-                    sink: crate::tests::answering(session.holder(), move |_query, out| {
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    crate::tests::answering(session.holder(), move |_query, out| {
                         let meta = ReplyMeta::new().with_shared(Some(&buffer));
                         out.send(AnswerParts::keyed_meta(SENT, IN_BUFFER, meta))
                             .expect("a reply under the query's key");
                     }),
-                },
+                ),
             )
             .expect("the session declares");
     }
@@ -3336,22 +3333,19 @@ mod routed_shared_memory {
                     KEPT,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Queryable {
-                        complete: false,
-                        history: false,
-                        allowed_origin: Locality::Any,
-                        sink: wz_capi_port::QueryableSink::shared(
-                            move |_query, row, _queryable| {
-                                let engine =
-                                    reach.upgrade().expect("the session answering its query");
-                                if let Some(row) =
-                                    engine.keep_query(row).expect("room to keep the query")
-                                {
-                                    slot.lock().unwrap().push(row);
-                                }
-                            },
-                        ),
-                    },
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        wz_capi_port::QueryableSink::shared(move |_query, row, _queryable| {
+                            let engine = reach.upgrade().expect("the session answering its query");
+                            if let Some(row) =
+                                engine.keep_query(row).expect("room to keep the query")
+                            {
+                                slot.lock().unwrap().push(row);
+                            }
+                        }),
+                    ),
                 )
                 .expect("the session declares");
             kept
@@ -3922,15 +3916,15 @@ mod node_shared_key_ids {
                     "lab/rig/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Queryable {
-                        complete: false,
-                        history: false,
-                        allowed_origin: Locality::Any,
-                        sink: crate::tests::answering(session.holder(), move |_query, out| {
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        crate::tests::answering(session.holder(), move |_query, out| {
                             out.send(AnswerParts::keyed("lab/rig/alpha", name.as_bytes()))
                                 .expect("a reply under the query's key");
                         }),
-                    },
+                    ),
                 )
                 .expect("the session declares the queryable");
         }

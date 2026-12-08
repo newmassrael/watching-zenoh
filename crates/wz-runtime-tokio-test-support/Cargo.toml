@@ -68,9 +68,6 @@ wz-runtime-tokio = { path = "../wz-runtime-tokio", default-features = false, fea
     "codec-close",
     "keyexpr-canon",
 ], optional = true }
-# The SCE runtime whose `Hal` `TestHal` implements, with the session fixtures behind
-# `sessions`.
-sce-rust-runtime = { path = "../../vendor/sce/backends/rust/runtime", optional = true }
 # The port pickers and the TLS fixtures, which name no engine and are
 # re-exported from here for the tests that also take the session fixtures.
 wz-host-test-support = { path = "../wz-host-test-support" }
@@ -93,7 +90,7 @@ default = ["sessions"]
 # not link that engine takes `wz-host-test-support` for the port pickers and the TLS fixtures:
 # the C ABIs on the cooperative engine, whose selectors `wz-runtime-tokio` refuses to be built
 # beside.
-sessions = ["dep:wz-runtime-tokio", "dep:sce-rust-runtime"]
+sessions = ["dep:wz-runtime-tokio"]
 # The rustls-based loopback cert fixtures of `wz-host-test-support`; enabled by
 # wz-runtime-tokio's dev-dep so its TLS e2e tests share one cert-generation SSOT.
 tls-fixtures = ["wz-host-test-support/tls-fixtures"]

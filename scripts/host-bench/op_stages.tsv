@@ -252,7 +252,7 @@ get	W	reply	*ConsolidatingSink* as *ReplySink>::*
 get	W	reply	*HeldReply*
 get	W	reply	*LentReply*
 get	W	reply	wz_capi_pico::get::leg_callback::call
-get	W	reply	wz_session_core::keyexpr_match::*
+get	W	reply	wz_keyexpr_match::*
 get	W	reply	*flush_pending_replies*
 get	W	reply	wz_capi_pico::reply_keyexpr::*
 get	W	reply	wz_capi_coop::engine::registry::admit_to

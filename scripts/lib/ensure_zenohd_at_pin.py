@@ -63,7 +63,7 @@ cannot drift apart silently.
 
 ## NOT round-fed, and that was MEASURED rather than assumed
 
-`round_fed_gate_reach.py` does not carry this module, and the reason is the same
+The gate `round_fed_gate_reach` does not carry this module, and the reason is the same
 one that keeps `oracle_pin_gate` out: a round-fed gate is one whose subject is
 what a round CHANGES, and these two answer about BUILD OUTPUT — an untracked
 binary a push never writes. Checked by running that checker's own

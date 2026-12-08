@@ -7172,12 +7172,12 @@ mod tests {
                     "demo/two/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Subscriber {
-                        allowed_origin: Locality::Any,
-                        sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    wz_capi_port::EntityOrder::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                             into.lock().unwrap().push(sample.payload.to_vec());
                         }),
-                    },
+                    ),
                 )
                 .expect("a session with ids left declares");
             heard
@@ -7576,12 +7576,12 @@ mod tests {
             "demo/close/kept",
             wz_capi_port::WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: true,
-                allowed_origin: wz_session_core::locality::Locality::Any,
+            wz_capi_port::EntityOrder::queryable(
+                wz_session_core::locality::Locality::Any,
+                true,
+                false,
                 sink,
-            },
+            ),
         )
         .expect("the session declares its queryable");
         let ends = Arc::new(AtomicUsize::new(0));
@@ -7714,12 +7714,12 @@ mod tests {
             "demo/bound/kept",
             wz_capi_port::WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: true,
-                allowed_origin: wz_session_core::locality::Locality::Any,
+            wz_capi_port::EntityOrder::queryable(
+                wz_session_core::locality::Locality::Any,
+                true,
+                false,
                 sink,
-            },
+            ),
         )
         .expect("the session declares its queryable");
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -8510,12 +8510,12 @@ mod multicast_face_tests {
                     "demo/mc/q",
                     crate::faces::WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Queryable {
-                        history: false,
-                        complete: true,
-                        allowed_origin: Locality::Any,
-                        sink: answering_queryable(&b),
-                    },
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Any,
+                        true,
+                        false,
+                        answering_queryable(&b),
+                    ),
                 );
                 // Each admits the other from its beacon; a put before B admits A is dropped
                 // by B, as a frame from a member that never joined is.

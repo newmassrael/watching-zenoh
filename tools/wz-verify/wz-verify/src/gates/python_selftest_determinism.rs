@@ -1,32 +1,76 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! `python-selftest-determinism`: the population of Python selftests the script runs twice.
+//! `python-selftest-determinism`: a Python selftest ends the same and says the same when it is run
+//! twice, under two hash seeds and two temporary directories; one that does not is a row of its
+//! table, with its reason.
 //!
-//! The port of the static mode of `scripts/lib/python_selftest_determinism.py`: `--list`, the
-//! tracked `.py` files below `scripts/` whose code reads `--selftest` from its command line,
-//! each read for the shape that takes it (`ARMS`), and a file that carries the constant in no
-//! such shape named on stderr, exit 1.
+//! The gate Layer C0det of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! python_selftest_determinism --check`. It is the port of the script of the same name, whose
+//! population it gave byte for byte; that script is deleted, and the rule is this file's. The
+//! design is `docs/deterministic-tests.md` (section 9).
 //!
-//! Deliberate differences:
+//! # The rule
 //!
-//! 1. `--check` runs every member's selftest twice under two hash seeds and two temporary
-//!    directories, and `--selftest` runs fixture scripts the same way: both start `python3`,
-//!    which belongs to the lane. The port ends each with one line naming the script on stderr,
-//!    exit 2. The gate's own selftest drives the rows of the script's selftest that read no run:
-//!    the members, the finding for an unread constant and the shapes.
-//! 2. A file is parsed by `wz_corpus::pyparse` (CPython 3.12's grammar) where the script uses
+//! The population is every tracked `.py` file below `scripts/` whose code reads `--selftest` from
+//! its command line, read for the shape that takes it (`ARMS`). An `add_argument` is read through
+//! a name the file assigns once, and through a loop that adds what it runs over: its iterable a
+//! literal written there or named once, its target a name or a tuple, aliased in its body. A file
+//! that carries the constant in no such shape is a finding that says why (the loop that adds what
+//! this cannot read, or that runs over the constant and adds something else), and one that does
+//! not parse is a member whose runs fail. Each member
+//! runs as `python3 <file> --selftest` from the root, twice: with `PYTHONHASHSEED=0` and `TMPDIR` a
+//! fresh directory, then with `PYTHONHASHSEED=1` and another. The runs are compared on their exit
+//! codes and both texts, each run's `TMPDIR` written as one token and each entry below it by its
+//! order of appearance: SAME, NONDETERMINISTIC (the first line that differs is shown), FAILING
+//! (both exit non-zero) or STALLED (a run passed the stall guard, which judges nothing).
+//! `docs/deterministic-tests/python-nondeterministic.tsv` holds a row, with its reason, for each
+//! member known to differ; an untabled difference, a stale row, a row that does not read, a failing
+//! or stalled member and a population of none are findings.
+//!
+//! # Differences from the script
+//!
+//! 1. A file is parsed by `wz_corpus::pyparse` (CPython 3.12's grammar) where the script uses
 //!    the interpreter that runs it; a file that only another grammar accepts is read differently.
-//! 3. A file that is not UTF-8 is read with replacement characters, as the script reads it, but a
+//! 2. A file that is not UTF-8 is read with replacement characters, as the script reads it, but a
 //!    byte the corpus cannot read ends the run with `python-selftest-determinism: FAIL -- <why>`
 //!    on stderr, exit 1.
+//! 3. The members run under the `python3` the `PATH` names, where the script runs them under the
+//!    interpreter that runs it; a `python3` that cannot be started ends the run with
+//!    `python-selftest-determinism: FAIL -- <why>`, exit 1. A stalled run's process group is
+//!    ended by `kill -KILL`, where the script calls `killpg`.
+//! 4. A failing row of the selftest prints `got` and `want` in Rust's debug form, where the
+//!    script prints Python's `repr`, and a failing population row prints neither.
+//! 5. A finding quotes a loop's iterable and the arguments it adds as the file writes them
+//!    (`ast.get_source_segment`), where the script prints `ast.unparse` of them.
 
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use regex::Regex;
 use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::ast::{Tree, C, K};
-use wz_corpus::pyparse;
+use wz_corpus::trace::{Outside, CLOCK};
 use wz_corpus::Corpus;
+use wz_corpus::{py, pyparse};
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[
+        "python3, the selftests it runs and the kill that ends a stalled one",
+        "the clock",
+        "the location of the tree",
+    ],
+};
 
 const SCOPE: &str = "scripts";
 const SELFTEST: &str = "--selftest";
@@ -62,17 +106,283 @@ fn holds_flag(tree: &Tree, id: usize) -> bool {
     }
 }
 
-/// The shapes of `ARMS` in which a tree reads the constant.
-fn arms_in(tree: &Tree) -> Vec<&'static str> {
+/// An `add_argument` call one of whose positional arguments `reads` holds.
+fn adds_argument(tree: &Tree, id: usize, reads: impl Fn(usize) -> bool) -> bool {
+    matches!(tree.kind(id), K::Call { func, args, .. }
+        if matches!(tree.kind(*func), K::Attribute { attr, .. } if attr == "add_argument")
+            && args.iter().any(|&a| reads(a)))
+}
+
+/// What a name the file assigns exactly once holds.
+#[derive(Clone, Copy)]
+enum Bound {
+    /// The value of a plain `name = value` (or an annotated one).
+    Value(usize),
+    /// A target of a loop or a comprehension, whose value is not one expression.
+    Loop,
+}
+
+/// Each name the file assigns exactly once, by a plain `name = value`, with that value: what a
+/// loop's iterable or an argument may be read through. A name assigned twice is none of them, as
+/// which value reaches a use is not read here.
+fn bindings(tree: &Tree) -> HashMap<&str, Bound> {
+    let mut seen: HashMap<&str, Vec<Bound>> = HashMap::new();
+    for node in tree.walk(tree.root) {
+        match tree.kind(node) {
+            K::Assign { targets, value } => {
+                for &target in targets {
+                    if let K::Name { id, .. } = tree.kind(target) {
+                        seen.entry(id.as_str())
+                            .or_default()
+                            .push(Bound::Value(*value));
+                    }
+                }
+            }
+            K::AnnAssign {
+                target,
+                value: Some(value),
+                ..
+            } => {
+                if let K::Name { id, .. } = tree.kind(*target) {
+                    seen.entry(id.as_str())
+                        .or_default()
+                        .push(Bound::Value(*value));
+                }
+            }
+            K::For {
+                target,
+                is_async: false,
+                ..
+            }
+            | K::Comprehension { target, .. } => {
+                for name in tree.walk(*target) {
+                    if let K::Name { id, .. } = tree.kind(name) {
+                        seen.entry(id.as_str()).or_default().push(Bound::Loop);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    seen.into_iter()
+        .filter_map(|(name, values)| match values.as_slice() {
+            [one] => Some((name, *one)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `id`, or the value of the name it is, followed through names assigned once.
+fn resolved(tree: &Tree, mut id: usize, bound: &HashMap<&str, Bound>) -> usize {
+    let mut hops = 0;
+    while let K::Name { id: name, .. } = tree.kind(id) {
+        if hops >= bound.len() {
+            break;
+        }
+        match bound.get(name.as_str()) {
+            Some(Bound::Value(value)) => {
+                id = *value;
+                hops += 1;
+            }
+            Some(Bound::Loop) | None => break,
+        }
+    }
+    id
+}
+
+/// The names of a loop's target that some element of `iterable`, a literal collection, binds
+/// to the constant: the target itself for an element that is it, the place of a tuple target
+/// for a tuple element that holds it there. None when `iterable` is no literal collection.
+fn flag_names(tree: &Tree, target: usize, iterable: usize) -> Option<BTreeSet<String>> {
+    let (K::List { elts, .. } | K::Tuple { elts, .. } | K::Set(elts)) = tree.kind(iterable) else {
+        return None;
+    };
+    let mut names = BTreeSet::new();
+    for &element in elts {
+        match (tree.kind(target), tree.kind(element)) {
+            (K::Name { id, .. }, _) if is_flag(tree, element) => {
+                names.insert(id.clone());
+            }
+            (
+                K::Tuple { elts: places, .. } | K::List { elts: places, .. },
+                K::Tuple { elts: values, .. } | K::List { elts: values, .. },
+            ) if places.len() == values.len() => {
+                for (&place, &value) in places.iter().zip(values) {
+                    if let K::Name { id, .. } = tree.kind(place) {
+                        if is_flag(tree, value) {
+                            names.insert(id.clone());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(names)
+}
+
+/// `ast.get_source_segment`: the text of the file a node spans.
+fn segment(source: &str, tree: &Tree, id: usize) -> String {
+    let Some(span) = tree.span(id) else {
+        return String::new();
+    };
+    let lines: Vec<&str> = source.split_inclusive('\n').collect();
+    let (first, last) = (span.line as usize, span.end_line as usize);
+    let line = |n: usize| {
+        n.checked_sub(1)
+            .and_then(|i| lines.get(i))
+            .map_or(&b""[..], |text| text.as_bytes())
+    };
+    let (col, end_col) = (span.col as usize, span.end_col as usize);
+    let bytes: Vec<u8> = if first == last {
+        let text = line(first);
+        text[col.min(text.len())..end_col.min(text.len())].to_vec()
+    } else {
+        let head = line(first);
+        let tail = line(last);
+        let mut out = head[col.min(head.len())..].to_vec();
+        for n in first + 1..last {
+            out.extend_from_slice(line(n));
+        }
+        out.extend_from_slice(&tail[..end_col.min(tail.len())]);
+        out
+    };
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// The name a loop body's `name` was assigned from, followed through its `aliases`.
+fn alias_origin<'t>(aliases: &HashMap<&'t str, &'t str>, mut name: &'t str) -> &'t str {
+    let mut hops = 0;
+    while let Some(&from) = aliases.get(name) {
+        if hops > aliases.len() {
+            break;
+        }
+        name = from;
+        hops += 1;
+    }
+    name
+}
+
+/// Whether a loop adds the constant as an argument, each value it runs over added once
+/// (`for flag in ("--selftest", "--check"): parser.add_argument(flag, ...)`, the iterable
+/// written there or named once elsewhere, a tuple target, a name the body aliases to it), and
+/// otherwise the reason it is not read, when the loop runs over the constant or adds what it runs
+/// over: none for a loop that does neither.
+fn loop_reading(
+    source: &str,
+    tree: &Tree,
+    node: usize,
+    bound: &HashMap<&str, Bound>,
+) -> (bool, Option<String>) {
+    let K::For {
+        target, iter, body, ..
+    } = tree.kind(node)
+    else {
+        return (false, None);
+    };
+    let target_names: BTreeSet<&str> = tree
+        .walk(*target)
+        .into_iter()
+        .filter_map(|n| match tree.kind(n) {
+            K::Name { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let carrying = flag_names(tree, *target, resolved(tree, *iter, bound));
+    let inner: Vec<usize> = body.iter().flat_map(|&stmt| tree.walk(stmt)).collect();
+    // A name the body assigns from a carrying name carries what it does.
+    let mut aliases: HashMap<&str, &str> = HashMap::new();
+    for &n in &inner {
+        if let K::Assign { targets, value } = tree.kind(n) {
+            if let ([one], K::Name { id: from, .. }) = (targets.as_slice(), tree.kind(*value)) {
+                if let K::Name { id: to, .. } = tree.kind(*one) {
+                    aliases.insert(to.as_str(), from.as_str());
+                }
+            }
+        }
+    }
+    let added: Vec<usize> = inner
+        .iter()
+        .filter(|&&n| adds_argument(tree, n, |_| true))
+        .flat_map(|&n| match tree.kind(n) {
+            K::Call { args, .. } => args.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let names_added: Vec<&str> = added
+        .iter()
+        .filter_map(|&arg| match tree.kind(arg) {
+            K::Name { id, .. } => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let carries = |names: &BTreeSet<String>| {
+        names_added
+            .iter()
+            .any(|&n| names.contains(alias_origin(&aliases, n)))
+    };
+    if let Some(names) = &carrying {
+        if !names.is_empty() && carries(names) {
+            return (true, None);
+        }
+    }
+    let at = format!("the loop at line {}", tree.line(node));
+    let over = segment(source, tree, *iter);
+    match &carrying {
+        None if names_added
+            .iter()
+            .any(|&n| target_names.contains(alias_origin(&aliases, n))) =>
+        {
+            (
+                false,
+                Some(format!(
+                    "{at} adds what `{over}` holds, which is no literal collection this reads, so \
+                 whether it holds {SELFTEST} is not known"
+                )),
+            )
+        }
+        Some(names) if !names.is_empty() => {
+            let shown: Vec<String> = added
+                .iter()
+                .map(|&arg| format!("`{}`", segment(source, tree, arg)))
+                .collect();
+            let shown = if shown.is_empty() {
+                "nothing".to_string()
+            } else {
+                shown.join(", ")
+            };
+            (
+                false,
+                Some(format!(
+                    "{at} runs over {SELFTEST} and adds {shown}, which it does not take from what \
+                     it runs over"
+                )),
+            )
+        }
+        _ => (false, None),
+    }
+}
+
+/// The shapes of `ARMS` in which a tree reads the constant, and the reason each loop near one of
+/// them is not read.
+fn readings(source: &str, tree: &Tree) -> (Vec<&'static str>, Vec<String>) {
     let mut found = Vec::new();
+    let mut reasons = Vec::new();
+    let bound = bindings(tree);
     for node in tree.walk(tree.root) {
         let arm = match tree.kind(node) {
-            K::Call { func, args, .. }
-                if matches!(tree.kind(*func), K::Attribute { attr, .. } if attr == "add_argument")
-                    && args.iter().any(|&a| is_flag(tree, a)) =>
-            {
+            _ if adds_argument(tree, node, |a| is_flag(tree, resolved(tree, a, &bound))) => {
                 "argparse"
             }
+            K::For {
+                is_async: false, ..
+            } => match loop_reading(source, tree, node, &bound) {
+                (true, _) => "argparse",
+                (false, why) => {
+                    reasons.extend(why);
+                    continue;
+                }
+            },
             K::Compare {
                 left, comparators, ..
             } if std::iter::once(left)
@@ -96,37 +406,46 @@ fn arms_in(tree: &Tree) -> Vec<&'static str> {
             found.push(arm);
         }
     }
-    found
+    (found, reasons)
+}
+
+/// How a file's code reads `--selftest`, none for code that does not carry it, and for code that
+/// carries it in no shape this reads, why: the loops that come near the constant and are not
+/// read, or that no shape of `ARMS` takes it.
+fn reading_of(source: &str) -> (Option<Arm>, String) {
+    let Ok(tree) = pyparse::parse(source) else {
+        return (Some(Arm::Unparsed), String::new());
+    };
+    if !tree.walk(tree.root).into_iter().any(|n| is_flag(&tree, n)) {
+        return (None, String::new());
+    }
+    let (found, reasons) = readings(source, &tree);
+    match ARMS.iter().copied().find(|arm| found.contains(arm)) {
+        Some(arm) => (Some(Arm::Read(arm)), String::new()),
+        None if reasons.is_empty() => (
+            Some(Arm::Unread),
+            format!("no shape of ARMS ({}) reads it", ARMS.join(", ")),
+        ),
+        None => (Some(Arm::Unread), reasons.join("; ")),
+    }
 }
 
 /// How a file's code reads `--selftest`; none for code that does not carry it.
 fn arm_of(source: &str) -> Option<Arm> {
-    let Ok(tree) = pyparse::parse(source) else {
-        return Some(Arm::Unparsed);
-    };
-    if !tree.walk(tree.root).into_iter().any(|n| is_flag(&tree, n)) {
-        return None;
-    }
-    let found = arms_in(&tree);
-    Some(
-        ARMS.iter()
-            .copied()
-            .find(|arm| found.contains(arm))
-            .map_or(Arm::Unread, Arm::Read),
-    )
+    reading_of(source).0
 }
 
-/// The members of a population (path and text) and the files that carry the constant in no
-/// shape this reads, each sorted.
-fn members(sources: &[(String, String)]) -> (Vec<String>, Vec<String>) {
+/// The members of a population (path and text), and each file that carries the constant in no
+/// shape this reads with why, each sorted.
+fn members(sources: &[(String, String)]) -> (Vec<String>, Vec<(String, String)>) {
     let mut sorted: Vec<&(String, String)> = sources.iter().collect();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
     let (mut member, mut unread) = (Vec::new(), Vec::new());
     for (path, source) in sorted {
-        match arm_of(source) {
-            Some(Arm::Unread) => unread.push(path.clone()),
-            Some(_) => member.push(path.clone()),
-            None => {}
+        match reading_of(source) {
+            (Some(Arm::Unread), why) => unread.push((path.clone(), why)),
+            (Some(_), _) => member.push(path.clone()),
+            (None, _) => {}
         }
     }
     (member, unread)
@@ -150,14 +469,13 @@ fn tracked_sources(corpus: &Corpus) -> Result<Vec<(String, String)>, String> {
     Ok(out)
 }
 
-fn unread_findings(unread: &[String]) -> Vec<String> {
+fn unread_findings(unread: &[(String, String)]) -> Vec<String> {
     unread
         .iter()
-        .map(|path| {
+        .map(|(path, why)| {
             format!(
-                "`{path}` carries {SELFTEST} in its code and no shape of ARMS ({}) reads it: add \
-                 the shape it uses, or take the constant out",
-                ARMS.join(", ")
+                "`{path}` carries {SELFTEST} in its code and is not read: {why}: add the shape it \
+                 uses, or take the constant out"
             )
         })
         .collect()
@@ -186,6 +504,39 @@ fn fixture_sources() -> Vec<(String, String)> {
         (
             "scripts/lib/a_argparse.py",
             "p.add_argument(\"--selftest\", action=\"store_true\")\n",
+        ),
+        (
+            "scripts/lib/a_loop.py",
+            "for flag in (\"--selftest\", \"--check\"):\n    p.add_argument(flag, action=\"store_true\")\n",
+        ),
+        (
+            "scripts/lib/a_loop_other.py",
+            "for flag in (\"--selftest\", \"--check\"):\n    p.add_argument(other, action=\"store_true\")\n",
+        ),
+        (
+            "scripts/lib/a_loop_named.py",
+            "FLAGS = (\"--selftest\", \"--check\")\nfor flag in FLAGS:\n    p.add_argument(flag)\n",
+        ),
+        (
+            "scripts/lib/a_loop_pairs.py",
+            "for name, text in ((\"--selftest\", \"run\"), (\"--check\", \"judge\")):\n    \
+             p.add_argument(name, help=text)\n",
+        ),
+        (
+            "scripts/lib/a_loop_alias.py",
+            "for flag in (\"--selftest\",):\n    option = flag\n    p.add_argument(option)\n",
+        ),
+        (
+            "scripts/lib/a_loop_unknown.py",
+            "import m\nX = \"--selftest\"\nfor flag in m.flags():\n    p.add_argument(flag)\n",
+        ),
+        (
+            "scripts/lib/a_named_flag.py",
+            "SELF = \"--selftest\"\np.add_argument(SELF)\n",
+        ),
+        (
+            "scripts/lib/a_named_twice.py",
+            "SELF = \"--selftest\"\nSELF = \"--check\"\np.add_argument(SELF)\n",
         ),
         (
             "scripts/lib/a_in.py",
@@ -229,8 +580,15 @@ fn population_rows() -> Vec<(&'static str, bool)> {
             .find(|(p, _)| p == path)
             .map_or("", |(_, t)| t.as_str())
     };
+    let why = |path: &str| {
+        unread
+            .iter()
+            .find(|(p, _)| p == path)
+            .map_or("", |(_, why)| why.as_str())
+    };
     let shapes: Vec<Option<Arm>> = [
         "scripts/lib/a_argparse.py",
+        "scripts/lib/a_loop.py",
         "scripts/lib/a_in.py",
         "scripts/lib/a_list.py",
         "scripts/lib/a_dispatch.py",
@@ -251,17 +609,52 @@ fn population_rows() -> Vec<(&'static str, bool)> {
                     "scripts/lib/a_dispatch.py",
                     "scripts/lib/a_in.py",
                     "scripts/lib/a_list.py",
+                    "scripts/lib/a_loop.py",
+                    "scripts/lib/a_loop_alias.py",
+                    "scripts/lib/a_loop_named.py",
+                    "scripts/lib/a_loop_pairs.py",
                     "scripts/lib/a_match.py",
+                    "scripts/lib/a_named_flag.py",
                 ],
         ),
         (
             "the constant in no shape this reads is a finding, never skipped",
-            unread == ["scripts/lib/a_passes.py"],
+            unread.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>()
+                == [
+                    "scripts/lib/a_loop_other.py",
+                    "scripts/lib/a_loop_unknown.py",
+                    "scripts/lib/a_named_twice.py",
+                    "scripts/lib/a_passes.py",
+                ],
+        ),
+        (
+            "a loop over the constant that adds a name it does not take from it says so",
+            why("scripts/lib/a_loop_other.py")
+                == "the loop at line 1 runs over --selftest and adds `other`, which it does not \
+                    take from what it runs over",
+        ),
+        (
+            "a loop that adds what an iterable it cannot read holds says so",
+            why("scripts/lib/a_loop_unknown.py")
+                == "the loop at line 3 adds what `m.flags()` holds, which is no literal collection \
+                    this reads, so whether it holds --selftest is not known",
+        ),
+        (
+            "a file with no loop near the constant says no shape reads it",
+            why("scripts/lib/a_passes.py")
+                == "no shape of ARMS (argparse, compare, dispatch, match) reads it",
+        ),
+        (
+            "the finding names the file and why",
+            unread_findings(&[("scripts/lib/a_passes.py".to_string(), "why".to_string())])
+                == ["`scripts/lib/a_passes.py` carries --selftest in its code and is not read: \
+                     why: add the shape it uses, or take the constant out"],
         ),
         (
             "the shapes are named",
             shapes
                 == [
+                    Some(Arm::Read("argparse")),
                     Some(Arm::Read("argparse")),
                     Some(Arm::Read("compare")),
                     Some(Arm::Read("compare")),
@@ -274,36 +667,864 @@ fn population_rows() -> Vec<(&'static str, bool)> {
     ]
 }
 
-fn selftest() -> Report {
-    let mut report = Report::default();
-    let mut failures = Vec::new();
-    for (name, holds) in population_rows() {
-        if holds {
-            report.out(format!("  selftest -- {name}: ok"));
-        } else {
-            report.out(format!("  selftest -- {name}: FAIL"));
-            failures.push(name);
+/// The table of the selftests known to differ between the two runs: a header, then a path and its
+/// reason a row.
+const TABLE: &str = "docs/deterministic-tests/python-nondeterministic.tsv";
+const HEADER: [&str; 2] = ["path", "reason"];
+/// The two runs: a hash seed and a name for the run's temporary directory each.
+const RUNS: [(&str, &str); 2] = [("0", "a"), ("1", "b")];
+/// The stall guard of one run, in seconds. A guard only: no verdict is judged by it.
+const STALL_S: f64 = 300.0;
+const TMP_TOKEN: &str = "$TMPDIR";
+/// What the runs read beyond the tree: the interpreter, the selftests it runs, and the `kill`
+/// that ends a stalled one.
+const RUNNER: &str = "python3, the selftests it runs and the kill that ends a stalled one";
+/// How long a stalled run's group has to let go of its pipes once it is killed.
+const DRAIN: Duration = Duration::from_secs(10);
+
+/// What two runs of one member came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    Same,
+    Nondeterministic,
+    Failing,
+    Stalled,
+}
+
+impl Verdict {
+    fn name(self) -> &'static str {
+        match self {
+            Verdict::Same => "SAME",
+            Verdict::Nondeterministic => "NONDETERMINISTIC",
+            Verdict::Failing => "FAILING",
+            Verdict::Stalled => "STALLED",
         }
     }
-    if failures.is_empty() {
+}
+
+/// One run of a selftest; `rc` is None when the stall guard ended it.
+#[derive(Clone, Debug)]
+struct Run {
+    rc: Option<i32>,
+    stdout: String,
+    stderr: String,
+    seconds: f64,
+}
+
+/// The two runs of one member, judged.
+#[derive(Clone, Debug)]
+struct Judged {
+    path: String,
+    verdict: Verdict,
+    seconds: f64,
+    detail: String,
+}
+
+/// What runs a member: its path, the environment it adds and the stall guard. Err when the
+/// interpreter cannot be started or waited for, which judges nothing.
+type Runner<'r> = dyn Fn(&str, &[(&str, String)], f64) -> Result<Run, String> + 'r;
+
+/// A float as Python's `format(x, "g")` writes the guards this gate is given: an integral value
+/// without its fraction, any other with six significant digits and no trailing zero.
+fn g(x: f64) -> String {
+    if x.fract() == 0.0 && x.abs() < 1e16 {
+        return format!("{x:.0}");
+    }
+    let digits = 5 - x.abs().log10().floor() as i32;
+    let text = format!("{x:.*}", digits.max(0) as usize);
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// What a pipe of a run carries, read to its end on a thread of its own.
+fn drain<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> mpsc::Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut bytes);
+        }
+        let _ = tx.send(bytes);
+    });
+    rx
+}
+
+/// Both texts of a run, when both pipes reach their end before `until`.
+fn both(
+    out: &mpsc::Receiver<Vec<u8>>,
+    err: &mpsc::Receiver<Vec<u8>>,
+    until: Instant,
+) -> Option<(Vec<u8>, Vec<u8>)> {
+    let o = out
+        .recv_timeout(until.saturating_duration_since(Instant::now()))
+        .ok()?;
+    let e = err
+        .recv_timeout(until.saturating_duration_since(Instant::now()))
+        .ok()?;
+    Some((o, e))
+}
+
+/// `python3 <path> --selftest` in `cwd`, in a process group of its own so that the stall guard
+/// ends what it started too. The guard covers the run's exit and the end of both its pipes, as
+/// `communicate(timeout=...)` does.
+fn host_run(
+    runner: Outside<'_>,
+    cwd: &Path,
+    path: &str,
+    env: &[(&str, String)],
+    guard: f64,
+) -> Result<Run, String> {
+    let start = Instant::now();
+    let deadline = start + Duration::from_secs_f64(guard);
+    let mut command = runner.command("python3");
+    command
+        .arg(path)
+        .arg(SELFTEST)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0);
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("python3 cannot be started: {e}"))?;
+    let out = drain(child.stdout.take());
+    let err = drain(child.stderr.take());
+    let exited = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                break Some(
+                    status
+                        .code()
+                        .unwrap_or_else(|| -status.signal().unwrap_or(0)),
+                )
+            }
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) => break None,
+            Err(e) => return Err(format!("{path}: its run cannot be waited for: {e}")),
+        }
+    };
+    // The pipes are waited for only once the run exited: a stalled run is killed at once.
+    let finished = match exited {
+        Some(rc) => both(&out, &err, deadline).map(|texts| (rc, texts)),
+        None => None,
+    };
+    let (rc, (stdout, stderr)) = match finished {
+        Some((rc, texts)) => (Some(rc), texts),
+        None => {
+            // The leader is not reaped yet, so its group id is still this run's.
+            let group = format!("-{}", child.id());
+            let killed = runner
+                .command("kill")
+                .args(["-KILL", "--", &group])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success());
+            if !killed {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+            // A process that left the group still holds the pipes: give their text up.
+            (
+                None,
+                both(&out, &err, Instant::now() + DRAIN).unwrap_or_default(),
+            )
+        }
+    };
+    Ok(Run {
+        rc,
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        seconds: start.elapsed().as_secs_f64(),
+    })
+}
+
+/// The texts of one run with its temporary directory (`tmpdir`, and `real`, the path it
+/// resolves to) written as one token, and each entry directly below it named by the order it
+/// first appears in across the texts.
+fn normalize(texts: &[&str], tmpdir: &str, real: &str) -> Vec<String> {
+    let mut roots: Vec<&str> = vec![tmpdir];
+    if real != tmpdir {
+        roots.push(real);
+    }
+    roots.sort_by_key(|root| std::cmp::Reverse(root.len()));
+    let alternatives: Vec<String> = roots.iter().map(|root| regex::escape(root)).collect();
+    let pattern = Regex::new(&format!(
+        "(?:{})(?:/([^/\\s'\"]+))?",
+        alternatives.join("|")
+    ))
+    .expect("an escaped path is a pattern");
+    let mut names: Vec<String> = Vec::new();
+    texts
+        .iter()
+        .map(|text| {
+            pattern
+                .replace_all(text, |caps: &regex::Captures<'_>| match caps.get(1) {
+                    None => TMP_TOKEN.to_string(),
+                    Some(entry) => {
+                        let entry = entry.as_str();
+                        let n = match names.iter().position(|name| name == entry) {
+                            Some(at) => at + 1,
+                            None => {
+                                names.push(entry.to_string());
+                                names.len()
+                            }
+                        };
+                        format!("{TMP_TOKEN}/<{n}>")
+                    }
+                })
+                .into_owned()
+        })
+        .collect()
+}
+
+fn rc_text(rc: Option<i32>) -> String {
+    rc.map_or_else(|| "None".to_string(), |rc| rc.to_string())
+}
+
+/// What the two runs are compared on: the exit code, then each line of each stream.
+fn transcript(run: &Run, tmpdir: &str, real: &str) -> Vec<String> {
+    let texts = normalize(&[&run.stdout, &run.stderr], tmpdir, real);
+    let mut lines = vec![format!("exit {}", rc_text(run.rc))];
+    lines.extend(
+        py::splitlines(&texts[0])
+            .iter()
+            .map(|l| format!("stdout: {l}")),
+    );
+    lines.extend(
+        py::splitlines(&texts[1])
+            .iter()
+            .map(|l| format!("stderr: {l}")),
+    );
+    lines
+}
+
+fn first_chars(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+fn first_difference(a: &[String], b: &[String]) -> String {
+    for (i, (x, y)) in a.iter().zip(b).enumerate() {
+        if x != y {
+            return format!(
+                "line {}: run 1 `{}`, run 2 `{}`",
+                i + 1,
+                first_chars(x, 160),
+                first_chars(y, 160)
+            );
+        }
+    }
+    format!("run 1 has {} line(s), run 2 has {}", a.len(), b.len())
+}
+
+fn last_line(run: &Run) -> String {
+    let text = format!("{}\n{}", run.stdout, run.stderr);
+    py::splitlines(&text)
+        .iter()
+        .rev()
+        .find(|line| !py::strip(line).is_empty())
+        .map_or_else(
+            || "(no output)".to_string(),
+            |line| first_chars(py::strip(line), 160),
+        )
+}
+
+/// The two runs of one member, each in a temporary directory of its own below `scratch`,
+/// judged. `resolve` is `os.path.realpath`.
+fn run_twice(
+    path: &str,
+    runner: &Runner<'_>,
+    guard: f64,
+    scratch: &Path,
+    resolve: &dyn Fn(&Path) -> String,
+) -> Result<Judged, String> {
+    let mut runs: Vec<(Run, String, String)> = Vec::new();
+    let mut seconds = 0.0;
+    for (n, (seed, name)) in RUNS.iter().enumerate() {
+        let tmp = scratch.join(name);
+        std::fs::create_dir(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        let tmp_text = tmp.display().to_string();
+        let run = runner(
+            path,
+            &[
+                ("PYTHONHASHSEED", seed.to_string()),
+                ("TMPDIR", tmp_text.clone()),
+            ],
+            guard,
+        )?;
+        seconds += run.seconds;
+        if run.rc.is_none() {
+            return Ok(Judged {
+                path: path.to_string(),
+                verdict: Verdict::Stalled,
+                seconds,
+                detail: format!(
+                    "run {} (PYTHONHASHSEED={seed}) passed the {} s stall guard",
+                    n + 1,
+                    g(guard)
+                ),
+            });
+        }
+        let real = resolve(&tmp);
+        runs.push((run, tmp_text, real));
+    }
+    let (one, tmp_one, real_one) = &runs[0];
+    let (two, tmp_two, real_two) = &runs[1];
+    let judged = |verdict, detail| Judged {
+        path: path.to_string(),
+        verdict,
+        seconds,
+        detail,
+    };
+    if one.rc != Some(0) && two.rc != Some(0) {
+        return Ok(judged(
+            Verdict::Failing,
+            format!(
+                "exit {} and {}: {}",
+                rc_text(one.rc),
+                rc_text(two.rc),
+                last_line(one)
+            ),
+        ));
+    }
+    let a = transcript(one, tmp_one, real_one);
+    let b = transcript(two, tmp_two, real_two);
+    if a == b {
+        return Ok(judged(Verdict::Same, String::new()));
+    }
+    Ok(judged(Verdict::Nondeterministic, first_difference(&a, &b)))
+}
+
+/// The rows of the table, and a finding for each line that could not be read as one: a row that
+/// does not read is never dropped from the judgement unseen.
+fn parse_table(text: &str) -> (Vec<(String, String)>, Vec<String>) {
+    let mut rows = Vec::new();
+    let mut bad = Vec::new();
+    let mut header_seen = false;
+    for line in py::splitlines(text) {
+        if py::strip(line).is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let cells: Vec<&str> = line.split('\t').map(py::strip).collect();
+        if !header_seen {
+            header_seen = true;
+            if cells != HEADER {
+                bad.push(format!(
+                    "the table's header is not {} (tab-separated): {}",
+                    HEADER.join(" | "),
+                    first_chars(py::strip(line), 120)
+                ));
+            }
+            continue;
+        }
+        if cells.len() != HEADER.len() {
+            bad.push(format!(
+                "a row not read as {} tab-separated cells: {}",
+                HEADER.len(),
+                first_chars(py::strip(line), 120)
+            ));
+            continue;
+        }
+        rows.push((cells[0].to_string(), cells[1].to_string()));
+    }
+    if !header_seen {
+        bad.push(format!(
+            "the table has no header ({}, tab-separated)",
+            HEADER.join(" | ")
+        ));
+    }
+    (rows, bad)
+}
+
+/// Every result of a population run twice, and every finding against the table's text.
+/// `on_result` hears each result as it comes, with whether its path has a row.
+fn judge(
+    paths: &[String],
+    runner: &Runner<'_>,
+    table_text: &str,
+    guard: f64,
+    on_result: &mut dyn FnMut(&Judged, bool),
+    resolve: &dyn Fn(&Path) -> String,
+) -> Result<(Vec<Judged>, Vec<String>), String> {
+    let (rows, mut found) = parse_table(table_text);
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    for (path, reason) in &rows {
+        *seen.entry(path.clone()).or_default() += 1;
+        if reason.is_empty() {
+            found.push(format!("`{path}`: a row with no reason"));
+        }
+    }
+    for (path, n) in &seen {
+        if *n > 1 {
+            found.push(format!("`{path}` has {n} rows; give it one"));
+        }
+        if !paths.contains(path) {
+            found.push(format!(
+                "`{path}` has a row but is not a tracked script below {SCOPE}/ that takes \
+                 {SELFTEST}"
+            ));
+        }
+    }
+    let parent = wz_corpus::scratch::TempDir::new("wz-selftest-twice-")
+        .map_err(|e| format!("a scratch directory cannot be made: {e}"))?;
+    let mut results = Vec::new();
+    for (i, path) in paths.iter().enumerate() {
+        let scratch = parent.path.join(i.to_string());
+        std::fs::create_dir(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
+        let result = run_twice(path, runner, guard, &scratch, resolve)?;
+        on_result(&result, seen.contains_key(path));
+        results.push(result);
+    }
+    for r in &results {
+        let tabled = seen.contains_key(&r.path);
+        match r.verdict {
+            Verdict::Nondeterministic if !tabled => found.push(format!(
+                "`{}` is NONDETERMINISTIC across the two runs ({}): make its selftest a \
+                 function of its script, or give it a row whose reason says why it cannot be one \
+                 yet",
+                r.path, r.detail
+            )),
+            Verdict::Same if tabled => found.push(format!(
+                "`{}` ran the same twice and has a row: the row is stale, take it out",
+                r.path
+            )),
+            Verdict::Failing => found.push(format!(
+                "`{}` is FAILING, outside the determinism judgement ({})",
+                r.path, r.detail
+            )),
+            Verdict::Stalled => found.push(format!("`{}` STALLED: {}", r.path, r.detail)),
+            _ => {}
+        }
+    }
+    if results.is_empty() {
+        found.push(format!(
+            "ran 0 selftests: no tracked script below {SCOPE}/ takes {SELFTEST}, so the gate lost \
+             its subject and must not pass over it"
+        ));
+    }
+    Ok((results, found))
+}
+
+/// The runner of the host: `python3` in `cwd`, read as [`RUNNER`].
+fn host_runner<'a>(
+    cx: &'a Context,
+    cwd: &'a Path,
+) -> impl Fn(&str, &[(&str, String)], f64) -> Result<Run, String> + 'a {
+    move |path, env, guard| host_run(cx.tracer().outside(RUNNER), cwd, path, env, guard)
+}
+
+/// `os.path.realpath` of a run's temporary directory, read as [`RUNNER`]; a path that cannot
+/// be resolved is itself.
+fn host_resolve(cx: &Context) -> impl Fn(&Path) -> String + '_ {
+    move |path| {
+        cx.tracer()
+            .outside(RUNNER)
+            .canonicalize(path)
+            .unwrap_or_else(|_| path.to_path_buf())
+            .display()
+            .to_string()
+    }
+}
+
+/// Every member run twice against the table, under the stall guard `guard`.
+fn check(cx: &Context, guard: f64) -> Report {
+    let fail = |e: &dyn std::fmt::Display| {
+        Report::refused(format!("python-selftest-determinism: FAIL -- {e}"))
+    };
+    let corpus = match cx.corpus() {
+        Ok(corpus) => corpus,
+        Err(e) => return fail(&e),
+    };
+    let table_text = match corpus.text(TABLE) {
+        Ok(Some(text)) => text,
+        Ok(None) => return fail(&format!("{TABLE} is missing")),
+        Err(e) => return fail(&e),
+    };
+    let (paths, unread) = match tracked_sources(corpus) {
+        Ok(sources) => members(&sources),
+        Err(e) => return fail(&e),
+    };
+    // The seconds each run took are printed.
+    cx.tracer().outside(CLOCK).note();
+    let runner = host_runner(cx, cx.root());
+    let resolve = host_resolve(cx);
+    let mut report = Report::default();
+    let mut progress = |result: &Judged, tabled: bool| {
+        let verdict = format!(
+            "{}{}",
+            result.verdict.name(),
+            if tabled { " (tabled)" } else { "" }
+        );
+        report.out(format!(
+            "  {verdict:<27} {:7.1}s  {}",
+            result.seconds, result.path
+        ));
+    };
+    let (results, found) = match judge(&paths, &runner, table_text, guard, &mut progress, &resolve)
+    {
+        Ok(judged) => judged,
+        Err(e) => return fail(&e),
+    };
+    let tabled: Vec<String> = parse_table(table_text)
+        .0
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    let n = |verdict: Verdict| results.iter().filter(|r| r.verdict == verdict).count();
+    let different_tabled = results
+        .iter()
+        .filter(|r| r.verdict == Verdict::Nondeterministic && tabled.contains(&r.path))
+        .count();
+    report.out(format!(
+        "python-selftest-determinism: ran {}, same {}, different {} ({different_tabled} tabled), \
+         failing {}, stalled {}",
+        results.len(),
+        n(Verdict::Same),
+        n(Verdict::Nondeterministic),
+        n(Verdict::Failing),
+        n(Verdict::Stalled)
+    ));
+    let mut found_all = unread_findings(&unread);
+    found_all.extend(found);
+    if !found_all.is_empty() {
+        report.err(
+            "python-selftest-determinism: FAIL -- a selftest is not the function of its script \
+             its table says:",
+        );
+        for f in &found_all {
+            report.err(format!("  - {f}"));
+        }
+        report.err(format!(
+            "  The runs and the table are docs/deterministic-tests.md section 9; a selftest made \
+             deterministic takes its row out of {TABLE}."
+        ));
+        report.code = 1;
+        return report;
+    }
+    report.out("python-selftest-determinism: ok");
+    report
+}
+
+/// The fixture selftests the gate's own selftest runs twice: what each prints, exits with or
+/// leaves behind is the verdict its row expects.
+const FIXTURES: &[(&str, &str)] = &[
+    ("steady.py", "print(\"one\")\nprint(\"two\")\n"),
+    (
+        "set_order.py",
+        "WORDS = {\"alpha\", \"bravo\", \"charlie\", \"delta\", \"echo\", \"foxtrot\", \"golf\",\n         \"hotel\", \"india\", \"juliet\", \"kilo\", \"lima\", \"mike\", \"november\",\n         \"oscar\", \"papa\"}\nprint(\" \".join(WORDS))\n",
+    ),
+    (
+        "temp_path.py",
+        "import os\nimport tempfile\n\nd = tempfile.mkdtemp()\nwith open(os.path.join(d, 'x'), 'w') as f:\n    f.write('x')\nprint(tempfile.gettempdir())\nprint(os.path.join(d, 'x'))\nprint(tempfile.mkdtemp())\nprint(d)\n",
+    ),
+    (
+        "exit_count.py",
+        "import os\nimport sys\n\nn = 0\nif os.path.exists('count'):\n    with open('count') as f:\n        n = int(f.read())\nwith open('count', 'w') as f:\n    f.write(str(n + 1))\nsys.exit(n)\n",
+    ),
+    (
+        "always_fails.py",
+        "import sys\n\nprint(\"broken\", file=sys.stderr)\nsys.exit(3)\n",
+    ),
+    ("spins.py", "while True:\n    pass\n"),
+];
+
+/// The fixture a name the table gives a row runs: each is another fixture once more.
+const TABLED: &[(&str, &str)] = &[
+    ("tabled_differs.py", "set_order.py"),
+    ("tabled_steady.py", "steady.py"),
+];
+
+/// The selftest's rows, printed as they are judged, and the names of those that failed.
+struct Rows {
+    report: Report,
+    failures: Vec<String>,
+}
+
+impl Rows {
+    fn expect<T: PartialEq + std::fmt::Debug>(&mut self, name: &str, got: T, want: T) {
+        if got == want {
+            self.report.out(format!("  selftest -- {name}: ok"));
+        } else {
+            self.report.out(format!(
+                "  selftest -- {name}: FAIL got {got:?} want {want:?}"
+            ));
+            self.failures.push(name.to_string());
+        }
+    }
+}
+
+/// A runner that stalls the run of one seed and passes every other, printing its `TMPDIR`.
+fn fake(stall_seed: &'static str) -> impl Fn(&str, &[(&str, String)], f64) -> Result<Run, String> {
+    move |_path, env, guard| {
+        let value = |name: &str| {
+            env.iter()
+                .find(|(n, _)| *n == name)
+                .map_or(String::new(), |(_, v)| v.clone())
+        };
+        if value("PYTHONHASHSEED") == stall_seed {
+            return Ok(Run {
+                rc: None,
+                stdout: String::new(),
+                stderr: String::new(),
+                seconds: guard,
+            });
+        }
+        Ok(Run {
+            rc: Some(0),
+            stdout: format!("tmp {}\n", value("TMPDIR")),
+            stderr: String::new(),
+            seconds: 0.0,
+        })
+    }
+}
+
+fn itself(path: &Path) -> String {
+    path.display().to_string()
+}
+
+fn selftest(cx: &Context) -> Report {
+    let mut rows = Rows {
+        report: Report::default(),
+        failures: Vec::new(),
+    };
+    for (name, holds) in population_rows() {
+        if holds {
+            rows.report.out(format!("  selftest -- {name}: ok"));
+        } else {
+            rows.report.out(format!("  selftest -- {name}: FAIL"));
+            rows.failures.push(name.to_string());
+        }
+    }
+    rows.expect(
+        "a temporary path is one token, its entries named by first appearance",
+        normalize(
+            &["/t/A/tmpq1/f /t/A/tmpz9 /t/A/tmpq1", "/t/A"],
+            "/t/A",
+            "/t/A",
+        ),
+        vec![
+            "$TMPDIR/<1>/f $TMPDIR/<2> $TMPDIR/<1>".to_string(),
+            "$TMPDIR".to_string(),
+        ],
+    );
+    let header = HEADER.join("\t");
+    let table = format!(
+        "# fixtures\n{header}\ntabled_differs.py\thash order of a set\n\
+         tabled_steady.py\tno longer differs\n"
+    );
+    let judged = wz_corpus::scratch::TempDir::new("wz-selftest-twice-fixtures-")
+        .map_err(|e| e.to_string())
+        .and_then(|tmp| {
+            let mut paths = Vec::new();
+            for (name, text) in FIXTURES {
+                std::fs::write(tmp.path.join(name), text).map_err(|e| e.to_string())?;
+                paths.push(name.to_string());
+            }
+            for (name, of) in TABLED {
+                let text = FIXTURES
+                    .iter()
+                    .find(|(n, _)| n == of)
+                    .map_or("", |(_, t)| t);
+                std::fs::write(tmp.path.join(name), text).map_err(|e| e.to_string())?;
+                paths.push(name.to_string());
+            }
+            paths.sort();
+            judge(
+                &paths,
+                &host_runner(cx, &tmp.path),
+                &table,
+                1.0,
+                &mut |_, _| {},
+                &host_resolve(cx),
+            )
+        });
+    let (results, found) = match judged {
+        Ok(judged) => judged,
+        Err(e) => {
+            let mut report = rows.report;
+            report.err(format!("python-selftest-determinism selftest: {e}"));
+            report.code = 1;
+            return report;
+        }
+    };
+    let verdict = |path: &str| results.iter().find(|r| r.path == path).map(|r| r.verdict);
+    rows.expect(
+        "CONTROL: a steady selftest is SAME",
+        verdict("steady.py"),
+        Some(Verdict::Same),
+    );
+    rows.expect(
+        "a set of strings printed in its order is NONDETERMINISTIC",
+        verdict("set_order.py"),
+        Some(Verdict::Nondeterministic),
+    );
+    rows.expect(
+        "a printed temporary path is SAME",
+        verdict("temp_path.py"),
+        Some(Verdict::Same),
+    );
+    rows.expect(
+        "an exit code that changes between the runs is NONDETERMINISTIC",
+        verdict("exit_count.py"),
+        Some(Verdict::Nondeterministic),
+    );
+    rows.expect(
+        "two failing runs are FAILING",
+        verdict("always_fails.py"),
+        Some(Verdict::Failing),
+    );
+    rows.expect(
+        "a run past the guard is STALLED",
+        verdict("spins.py"),
+        Some(Verdict::Stalled),
+    );
+    rows.expect(
+        "a tabled selftest that differs is NONDETERMINISTIC",
+        verdict("tabled_differs.py"),
+        Some(Verdict::Nondeterministic),
+    );
+    let has = |fragment: &str, among: &[String]| among.iter().any(|f| f.contains(fragment));
+    rows.expect(
+        "an untabled difference is a finding",
+        has("`set_order.py` is NONDETERMINISTIC", &found),
+        true,
+    );
+    rows.expect(
+        "the first line that differs is shown",
+        results
+            .iter()
+            .filter(|r| r.path == "exit_count.py")
+            .map(|r| r.detail.clone())
+            .collect::<Vec<_>>(),
+        vec!["line 1: run 1 `exit 0`, run 2 `exit 1`".to_string()],
+    );
+    rows.expect(
+        "a tabled difference is no finding",
+        has("tabled_differs.py", &found),
+        false,
+    );
+    rows.expect(
+        "a tabled selftest that ran the same is a stale finding",
+        has(
+            "`tabled_steady.py` ran the same twice and has a row",
+            &found,
+        ),
+        true,
+    );
+    rows.expect(
+        "FAILING is a finding of its own",
+        has("`always_fails.py` is FAILING", &found),
+        true,
+    );
+    rows.expect(
+        "STALLED is a finding naming the run",
+        has("`spins.py` STALLED: run 1 (PYTHONHASHSEED=0)", &found),
+        true,
+    );
+    rows.expect(
+        "CONTROL: SAME untabled is no finding",
+        ["steady.py", "temp_path.py"]
+            .iter()
+            .map(|p| has(&format!("`{p}`"), &found))
+            .collect::<Vec<_>>(),
+        vec![false, false],
+    );
+    let stalled = wz_corpus::scratch::TempDir::new("wz-selftest-twice-fake-")
+        .map_err(|e| e.to_string())
+        .and_then(|tmp| run_twice("x.py", &fake("1"), 5.0, &tmp.path, &itself))
+        .map(|judged| judged.detail);
+    rows.expect(
+        "a stall of the second run is STALLED, through any runner",
+        stalled,
+        Ok("run 2 (PYTHONHASHSEED=1) passed the 5 s stall guard".to_string()),
+    );
+    let table_findings = |text: &str, paths: &[&str]| -> Vec<String> {
+        let paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
+        judge(
+            &paths,
+            &fake("none"),
+            text,
+            STALL_S,
+            &mut |_, _| {},
+            &itself,
+        )
+        .map_or_else(|e| vec![e], |(_, found)| found)
+    };
+    rows.expect(
+        "a row for a path that is not a member is a finding",
+        has(
+            "`gone.py` has a row but is not",
+            &table_findings(&format!("{header}\ngone.py\tr\n"), &["x.py"]),
+        ),
+        true,
+    );
+    rows.expect(
+        "a second row is a finding",
+        has(
+            "`x.py` has 2 rows",
+            &table_findings(&format!("{header}\nx.py\tr\nx.py\tr\n"), &["x.py"]),
+        ),
+        true,
+    );
+    rows.expect(
+        "a row with no reason is a finding",
+        has(
+            "a row with no reason",
+            &table_findings(&format!("{header}\nx.py\t\n"), &["x.py"]),
+        ),
+        true,
+    );
+    rows.expect(
+        "a row of one cell is a finding, not dropped",
+        has(
+            "a row not read as 2",
+            &table_findings(&format!("{header}\nx.py\n"), &["x.py"]),
+        ),
+        true,
+    );
+    rows.expect(
+        "a wrong header is a finding",
+        has(
+            "the table's header is not",
+            &table_findings("path\tkind\n", &["x.py"]),
+        ),
+        true,
+    );
+    rows.expect(
+        "a table of no header is a finding",
+        has(
+            "the table has no header",
+            &table_findings("# only a comment\n", &["x.py"]),
+        ),
+        true,
+    );
+    rows.expect(
+        "CONTROL: a header and no row is no finding over a member that ran the same",
+        table_findings(&format!("{header}\n"), &["x.py"]),
+        Vec::new(),
+    );
+    rows.expect(
+        "a population of no member ran nothing, and that is a finding",
+        has(
+            "ran 0 selftests",
+            &table_findings(&format!("{header}\n"), &[]),
+        ),
+        true,
+    );
+    let mut report = rows.report;
+    if rows.failures.is_empty() {
         report.out("python-selftest-determinism selftest: OK");
     } else {
         report.out(format!(
             "python-selftest-determinism selftest: FAILED: {}",
-            failures.join(", ")
+            rows.failures.join(", ")
         ));
         report.code = 1;
     }
-    report
-}
-
-/// A mode that starts `python3`: the script's.
-fn driver(what: &str) -> Report {
-    let mut report = Report::refused(format!(
-        "python_selftest_determinism.py: {what} with python3, which is the script's; this port \
-         reads only the tree"
-    ));
-    report.code = 2;
     report
 }
 
@@ -330,24 +1551,23 @@ pub const GATE: &dyn Gate = &PythonSelftestDeterminism;
 
 impl Gate for PythonSelftestDeterminism {
     fn origin(&self) -> Origin {
-        Origin::Script("scripts/lib/python_selftest_determinism.py")
+        Origin::Retired("wz-verify python_selftest_determinism")
     }
 
-    fn check_args(&self) -> &'static [&'static str] {
-        &["--list"]
+    fn wired(&self) -> bool {
+        true
     }
 
-    /// The script's check runs every member (difference 1); what the port holds of the tree is
-    /// the population.
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
+    }
+
     fn check(&self, cx: &Context) -> Report {
-        match cx.corpus() {
-            Ok(corpus) => list_population(corpus),
-            Err(e) => Report::refused(format!("python-selftest-determinism: FAIL -- {e}")),
-        }
+        check(cx, STALL_S)
     }
 
-    fn selftest(&self, _cx: &Context) -> Report {
-        selftest()
+    fn selftest(&self, cx: &Context) -> Report {
+        selftest(cx)
     }
 
     fn cli(&self) -> Cli {
@@ -360,12 +1580,19 @@ impl Gate for PythonSelftestDeterminism {
             Err(stop) => return stop.into(),
         };
         if args.flag("selftest") {
-            return driver("--selftest runs its fixture scripts twice");
+            return selftest(cx);
         }
         if args.flag("list") {
-            return self.check(cx);
+            return match cx.corpus() {
+                Ok(corpus) => list_population(corpus),
+                Err(e) => Report::refused(format!("python-selftest-determinism: FAIL -- {e}")),
+            };
         }
-        driver("--check runs each member's selftest twice")
+        let guard = args
+            .value("stall")
+            .and_then(|stall| stall.parse::<f64>().ok())
+            .unwrap_or(STALL_S);
+        check(cx, guard)
     }
 }
 
@@ -375,12 +1602,89 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "python_selftest_determinism");
+    }
+
+    #[test]
     fn python_selftest_determinism_population_rows_hold() {
-        let report = selftest();
-        assert_eq!(report.code, 0, "{}", report.stdout);
+        for (name, holds) in population_rows() {
+            assert!(holds, "{name}");
+        }
+    }
+
+    #[test]
+    fn python_selftest_determinism_runs_its_fixture_selftests_twice() {
+        let cx = Context::new(PathBuf::from("/nonexistent"));
+        let report = selftest(&cx);
+        assert_eq!(report.code, 0, "{}{}", report.stdout, report.stderr);
         assert!(report
             .stdout
             .ends_with("python-selftest-determinism selftest: OK\n"));
+        assert!(report
+            .stdout
+            .contains("  selftest -- a run past the guard is STALLED: ok\n"));
+    }
+
+    #[test]
+    fn python_selftest_determinism_names_a_temporary_path_by_first_appearance() {
+        assert_eq!(
+            normalize(&["/r/x/f /s/y /r/x", "/s"], "/s", "/r"),
+            ["$TMPDIR/<1>/f $TMPDIR/<2> $TMPDIR/<1>", "$TMPDIR"]
+        );
+        assert_eq!(normalize(&["/s2/a"], "/s", "/s"), ["$TMPDIR2/a"]);
+    }
+
+    #[test]
+    fn python_selftest_determinism_reads_the_table_and_refuses_what_is_no_row() {
+        let (rows, bad) = parse_table("# c\npath\treason\n\na.py\t r \nb.py\n");
+        assert_eq!(rows, [("a.py".to_string(), "r".to_string())]);
+        assert_eq!(bad, ["a row not read as 2 tab-separated cells: b.py"]);
+        let (rows, bad) = parse_table("");
+        assert!(rows.is_empty());
+        assert_eq!(
+            bad,
+            ["the table has no header (path | reason, tab-separated)"]
+        );
+    }
+
+    #[test]
+    fn python_selftest_determinism_judges_two_runs_of_a_runner() {
+        let tmp = wz_corpus::scratch::TempDir::new("psd-test-").unwrap();
+        let same = run_twice("x.py", &fake("none"), 5.0, &tmp.path, &itself).unwrap();
+        assert_eq!((same.verdict, same.detail.as_str()), (Verdict::Same, ""));
+        let tmp = wz_corpus::scratch::TempDir::new("psd-test-").unwrap();
+        let stalled = run_twice("x.py", &fake("0"), 0.5, &tmp.path, &itself).unwrap();
+        assert_eq!(
+            (stalled.verdict, stalled.detail.as_str()),
+            (
+                Verdict::Stalled,
+                "run 1 (PYTHONHASHSEED=0) passed the 0.5 s stall guard"
+            )
+        );
+        let failing = |_: &str, _: &[(&str, String)], _: f64| -> Result<Run, String> {
+            Ok(Run {
+                rc: Some(3),
+                stdout: "x\n".to_string(),
+                stderr: "  broken  \n\n".to_string(),
+                seconds: 0.0,
+            })
+        };
+        let tmp = wz_corpus::scratch::TempDir::new("psd-test-").unwrap();
+        let failed = run_twice("x.py", &failing, 5.0, &tmp.path, &itself).unwrap();
+        assert_eq!(
+            (failed.verdict, failed.detail.as_str()),
+            (Verdict::Failing, "exit 3 and 3: broken")
+        );
+    }
+
+    #[test]
+    fn python_selftest_determinism_writes_a_guard_as_python_formats_it() {
+        assert_eq!(
+            [g(300.0), g(1.0), g(0.5), g(2.25)],
+            ["300", "1", "0.5", "2.25"]
+        );
     }
 
     #[test]
@@ -397,22 +1701,20 @@ mod tests {
         assert_eq!(
             report.stderr,
             "python-selftest-determinism: `scripts/lib/c.py` carries --selftest in its code \
-             and no shape of ARMS (argparse, compare, dispatch, match) reads it: add the shape it \
-             uses, or take the constant out\n"
+             and is not read: no shape of ARMS (argparse, compare, dispatch, match) reads it: add \
+             the shape it uses, or take the constant out\n"
         );
         assert_eq!(report.code, 1);
     }
 
     #[test]
-    fn python_selftest_determinism_refuses_the_run_modes() {
+    fn python_selftest_determinism_refuses_a_tree_it_cannot_read_and_no_mode() {
         let cx = Context::new(PathBuf::from("/nonexistent"));
-        for mode in ["--check", "--selftest"] {
-            let report = GATE.main(&cx, &[mode.to_string()]);
-            assert_eq!(report.code, 2);
-            assert!(report
-                .stderr
-                .starts_with("python_selftest_determinism.py: "));
-        }
+        let report = GATE.main(&cx, &["--check".to_string()]);
+        assert_eq!(report.code, 1);
+        assert!(report
+            .stderr
+            .starts_with("python-selftest-determinism: FAIL -- "));
         let report = GATE.main(&cx, &[]);
         assert_eq!(report.code, 2);
         assert!(report

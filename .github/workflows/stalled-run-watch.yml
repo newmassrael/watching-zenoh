@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
-# Stalled run watch -- a CI, Nightly or Platform run that will never start is cancelled, so it stops
+# Stalled run watch -- a CI, Nightly, Platform or Mutation run that will never start is cancelled, so it stops
 # holding its concurrency group.
 #
 # ci.yml, nightly.yml and platform.yml run one run per ref at a time and queue the next behind it. A run that
@@ -12,7 +12,8 @@
 # run has materialised a job is read from its jobs (`hosted_pending_kind.py`), never from the
 # run's status word.
 #
-# WHEN IT RUNS. When a run of CI, Nightly or Platform on main is requested, and every 15 minutes.
+# WHEN IT RUNS. When a run of CI, Nightly, Platform or Mutation on main is requested, and every 15
+# minutes.
 # A stall holds a group only while a later run of that group waits, and a later run being
 # requested is that moment; GitHub delays and drops scheduled events under load (on 2026-12-08 the
 # schedule below was given 3 runs in 24 hours, of 96), and drops no `workflow_run` event, so the
@@ -27,7 +28,7 @@ name: Stalled run watch
 
 on:
   workflow_run:
-    workflows: [CI, Nightly, Platform]
+    workflows: [CI, Nightly, Platform, Mutation]
     types: [requested]
     branches: [main]
   schedule:
