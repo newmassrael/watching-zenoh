@@ -13961,8 +13961,12 @@ layer_c1cb_cargo_test_init_ack_admission() {
     # watch's window read from the snapshot, with nothing stated and stated (d6f10a2e6), which
     # landed without moving this guard; hosted runs 44945434085 and 44965297393 read 44, and so
     # did a local run at 4ec20e655.
+    # 44 -> 50: the kept and the lent datagram read where it lies (7efcfa85a4, 202fc5defa,
+    # 5af6e64fd7, 409ff9f8af) and a link or a bundle a full node has no room for refused
+    # (a6a57baf09, two), which reached main without moving this guard; hosted run 48145571133
+    # printed 50, and so did a build host at a9d3f97982.
     wz_test_args wz-runtime-tokio session_fsm_driver_loop
-    _runci_guarded_test C1cb 44 \
+    _runci_guarded_test C1cb 50 \
         cargo test -p wz-runtime-tokio "${WZ_TEST_ARGS[@]}" --quiet || return 1
 }
 
@@ -14978,7 +14982,9 @@ layer_c1i_cargo_test_scouting() {
     # this count is what stops them going missing quietly: a build that dropped
     # the feature runs 3 here, not 5, and the guard reds.
     # 6 -> 7, step 3c's ask socket loopback snapshot test, printed on a build host.
-    _runci_guarded_test "C1i scout fan-out" 7 \
+    # 7 -> 8, the wildcard asked only under a scout's own policy (88429f83b7), which reached
+    # main without moving this guard; hosted run 48145571133 and a build host printed 8.
+    _runci_guarded_test "C1i scout fan-out" 8 \
         cargo test -p wz-runtime-tokio --features scouting-active,locator-iface \
         --lib scouting_fanout --quiet
 }
