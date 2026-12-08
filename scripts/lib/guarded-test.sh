@@ -16,7 +16,7 @@
 #
 # The command (a `cargo test`, or a test binary run by itself, behind any wrapper
 # such as `env`, `sudo` or `valgrind`) runs in `crates/` twice: once listing its
-# tests and once running them, both as `scripts/lib/test_legs.py --argv` writes them.
+# tests and once running them, both as `scripts/lib/test_legs.py --list-argv` and `--run-argv` write them.
 # The names the run printed must be the names the listing gave, none failed, at
 # least one listed and one passed (`test_legs.py --verdict`). Inside a layer of
 # `run-ci.sh` (`_RUNCI_TEST_LAYER`) the names are left in `_RUNCI_TEST_SETS` for
@@ -26,8 +26,8 @@
 #
 # The run's output is STREAMED (`tee /dev/stderr`, so a lane killed by the job's
 # `timeout-minutes` still leaves its diagnostics in the log) and the verdict reads
-# the captured copy. `WZ_PYTHON` names the interpreter (`python` where a hosted
-# runner's setup provides no `python3`). No `mapfile`: a macOS runner's bash may
+# the captured copy. `WZ_PYTHON` names the interpreter the calls of `python3` run
+# (`python` where a hosted runner's setup provides no `python3`). No `mapfile`: a macOS runner's bash may
 # be 3.2.
 
 _wz_gt_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -36,7 +36,6 @@ _RUNCI_GUARDED_RAN=0
 _runci_guarded_test() {
     local label="$1"
     shift
-    local py="${WZ_PYTHON:-python3}" tool="$_wz_gt_root/scripts/lib/test_legs.py"
     local work word rc=0 layer="${_RUNCI_TEST_LAYER:-}" sets="${_RUNCI_TEST_SETS:-}"
     local -a list_argv=() run_argv=()
     _RUNCI_GUARDED_RAN=0
@@ -48,12 +47,16 @@ _runci_guarded_test() {
         layer=none
         sets="$work/sets"
     fi
+    if [[ -n "${WZ_PYTHON:-}" ]]; then
+        # The calls below spell `python3`, which a reader of this file takes for the interpreter.
+        python3() { command "$WZ_PYTHON" "$@"; }
+    fi
     while IFS= read -r -d '' word; do list_argv+=("$word"); done \
-        < <("$py" -I "$tool" --argv list -- "$@")
+        < <(python3 -I "$_wz_gt_root/scripts/lib/test_legs.py" --list-argv -- "$@")
     while IFS= read -r -d '' word; do run_argv+=("$word"); done \
-        < <("$py" -I "$tool" --argv run -- "$@")
+        < <(python3 -I "$_wz_gt_root/scripts/lib/test_legs.py" --run-argv -- "$@")
     if (( ${#list_argv[@]} == 0 || ${#run_argv[@]} == 0 )); then
-        echo "  ${label} FAIL: `$*` gives no command to list and run (test_legs.py --argv)"
+        echo "  ${label} FAIL: `$*` gives no command to list and run (test_legs.py --list-argv)"
         rm -rf "$work"
         return 1
     fi
@@ -64,8 +67,9 @@ _runci_guarded_test() {
         return 1
     fi
     (cd "$_wz_gt_root/crates" && "${run_argv[@]}") 2>&1 | tee /dev/stderr >"$work/run" || rc=$?
-    "$py" -I "$tool" --verdict --list "$work/list" --run "$work/run" --rc "$rc" --label "$label" \
-        --layer "$layer" --sets "$sets" --ran "$work/ran" -- "$@" || rc=1
+    python3 -I "$_wz_gt_root/scripts/lib/test_legs.py" --verdict --list "$work/list" \
+        --run "$work/run" --rc "$rc" --label "$label" --layer "$layer" --sets "$sets" \
+        --ran "$work/ran" -- "$@" || rc=1
     [[ -f "$work/ran" ]] && read -r _RUNCI_GUARDED_RAN <"$work/ran"
     rm -rf "$work"
     return "$rc"

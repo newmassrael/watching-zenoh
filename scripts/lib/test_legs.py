@@ -15,7 +15,7 @@ ran, the landing's fold and the static check are the test_sets module's, run out
 ## The verdict of a leg (`--verdict`)
 
 The harness says what a command selects. `_runci_guarded_test <label> <command>`
-(`scripts/lib/guarded-test.sh`) runs the command twice, as `--argv` writes it: once listing
+(`scripts/lib/guarded-test.sh`) runs the command twice, as `--list-argv` and `--run-argv` write it: once listing
 (`--list` among libtest's arguments) and once running, both with `--format pretty`, so the names
 are printed whatever a `-q` after the `--` asked (libtest's `get_format` lets an explicit format
 win), and without cargo's own `-q`, which hides the `Running <target>` line that says which
@@ -38,7 +38,7 @@ its rows (`test-sets closed: <layer> <count> <digest>`), so a reader of a log th
 of the block knows it. It judges nothing.
 
 Usage:
-    test_legs.py --argv list|run -- ARGV...
+    test_legs.py --list-argv|--run-argv -- ARGV...
     test_legs.py --verdict --list LIST --run RUN --rc N --label L --layer Y --sets DIR -- ARGV...
     test_legs.py --close --layer Y --sets DIR
     test_legs.py --selftest
@@ -449,12 +449,18 @@ def selftest() -> int:
                                   encoding="utf-8")
         said = io.StringIO()
         with contextlib.redirect_stdout(said):
-            rcs = [main(["--argv", "list", "--", "cargo", "test", "-p", "a", "-q"]),
+            rcs = [main(["--list-argv", "--", "cargo", "test", "-p", "a", "-q"]),
                    main(["--verdict", "--list", str(base / "list"), "--run", str(base / "run"),
                          "--rc", "0", "--label", "L1", "--layer", "C9", "--sets", str(base / "sets"),
                          "--ran", str(base / "ran"), "--", "cargo", "test", "-p", "a"]),
                    main(["--close", "--layer", "C9", "--sets", str(base / "sets")])]
         out = said.getvalue()
+        said2 = io.StringIO()
+        with contextlib.redirect_stdout(said2):
+            main(["--run-argv", "--", "cargo", "test", "-p", "a", "--", "--ignored"])
+        expect("a command's own -- survives the one that ends the options",
+               said2.getvalue().split("\0")[:-1]
+               == ["cargo", "test", "-p", "a", "--", "--ignored", "--format", "pretty"], said2.getvalue())
         expect("the three modes a lane runs: the command, the verdict and the rows the layer ran",
                rcs == [0, 0, 0]
                and out.startswith("cargo\0test\0-p\0a\0--\0--format\0pretty\0--list\0")
@@ -470,20 +476,13 @@ def selftest() -> int:
 # main
 # ---------------------------------------------------------------------------
 
-def split_command(argv: list[str]) -> tuple[list[str], list[str]]:
-    """The options before the first `--` and the command after it."""
-    if "--" not in argv:
-        return argv, []
-    at = argv.index("--")
-    return argv[:at], argv[at + 1:]
-
-
-def main(argv: list[str]) -> int:
-    opts, command = split_command(argv)
+def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="test_legs.py", description=(__doc__ or "").splitlines()[0])
     mode = p.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--argv", choices=["list", "run"],
-                      help="print, NUL-separated, the command after -- as a leg lists or runs it")
+    mode.add_argument("--list-argv", action="store_true",
+                      help="print, NUL-separated, the command after -- as a leg lists its tests")
+    mode.add_argument("--run-argv", action="store_true",
+                      help="print, NUL-separated, the command after -- as a leg runs its tests")
     mode.add_argument("--verdict", action="store_true",
                       help="judge a leg's listing and run, and leave its names in --sets")
     mode.add_argument("--close", action="store_true",
@@ -497,14 +496,15 @@ def main(argv: list[str]) -> int:
     p.add_argument("--sets", type=pathlib.Path)
     p.add_argument("--ran", type=pathlib.Path,
                    help="with --verdict: write the number of the tests the leg ran as listed here")
-    args = p.parse_args(opts)
+    p.add_argument("command", nargs="*", help="after --: the leg's command")
+    args = p.parse_args(argv)
     if args.selftest:
         return selftest()
-    if args.argv:
-        if not command:
-            print("test-legs: --argv takes list|run -- ARGV...", file=sys.stderr)
+    if args.list_argv or args.run_argv:
+        if not args.command:
+            print("test-legs: --list-argv and --run-argv take -- ARGV...", file=sys.stderr)
             return 2
-        sys.stdout.write("".join(f"{w}\0" for w in leg_argv(command, args.argv == "list")))
+        sys.stdout.write("".join(f"{w}\0" for w in leg_argv(args.command, args.list_argv)))
         return 0
     if args.close:
         if not args.layer or args.sets is None:
@@ -514,21 +514,24 @@ def main(argv: list[str]) -> int:
         if legs:
             sys.stdout.write(ran_lines(args.layer, legs))
         return 0
-    if None in (args.list, args.run, args.rc, args.label, args.layer, args.sets) or not command:
-        print("test-legs: --verdict takes --list --run --rc --label --layer --sets -- ARGV...",
-              file=sys.stderr)
-        return 2
-    findings, names = judge(args.list.read_text(encoding="utf-8", errors="replace"),
-                            args.run.read_text(encoding="utf-8", errors="replace"), args.rc, command)
-    write_leg(leg_file(args.sets, args.layer, args.label, command), args.label, names)
-    if args.ran is not None:
-        args.ran.write_text(f"{0 if findings else len(names)}\n", encoding="utf-8")
-    for line in findings:
-        print(f"  {args.label} FAIL: {line}")
-    if not findings:
-        print(f"  {args.label}: {len(names)} test(s) listed, run and passed")
-    return 1 if findings else 0
+    if args.verdict:
+        if None in (args.list, args.run, args.rc, args.label, args.layer, args.sets) or not args.command:
+            print("test-legs: --verdict takes --list --run --rc --label --layer --sets -- ARGV...",
+                  file=sys.stderr)
+            return 2
+        findings, names = judge(args.list.read_text(encoding="utf-8", errors="replace"),
+                                args.run.read_text(encoding="utf-8", errors="replace"), args.rc,
+                                args.command)
+        write_leg(leg_file(args.sets, args.layer, args.label, args.command), args.label, names)
+        if args.ran is not None:
+            args.ran.write_text(f"{0 if findings else len(names)}\n", encoding="utf-8")
+        for line in findings:
+            print(f"  {args.label} FAIL: {line}")
+        if not findings:
+            print(f"  {args.label}: {len(names)} test(s) listed, run and passed")
+        return 1 if findings else 0
+    return 2
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main())
