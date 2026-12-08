@@ -78,7 +78,7 @@ mod tests {
     fn group() -> String {
         format!(
             "udp/224.0.0.233:{}#iface=127.0.0.1",
-            wz_runtime_tokio_test_support::free_port()
+            wz_host_test_support::free_port()
         )
     }
 
@@ -122,10 +122,7 @@ mod tests {
     /// A TCP endpoint of the loopback no other test is handed.
     #[cfg(feature = "transport_udp")]
     fn tcp() -> String {
-        format!(
-            "tcp/127.0.0.1:{}",
-            wz_runtime_tokio_test_support::free_port()
-        )
+        format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port())
     }
 
     /// A peer that listens on `listen` and dials `connect`, and looks for nobody by scouting.
@@ -232,10 +229,7 @@ mod tests {
     /// from the list to dial and opens.
     #[test]
     fn a_peer_told_to_dial_a_group_is_refused_in_upstreams_words() {
-        let control = format!(
-            "tcp/127.0.0.1:{}",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let control = format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port());
         opened(&[&control], &[])
             .close()
             .wait()
@@ -258,10 +252,7 @@ mod tests {
     #[cfg(not(feature = "transport_udp"))]
     #[test]
     fn a_build_without_udp_refuses_a_listened_group_by_name() {
-        let control = format!(
-            "tcp/127.0.0.1:{}",
-            wz_runtime_tokio_test_support::free_port()
-        );
+        let control = format!("tcp/127.0.0.1:{}", wz_host_test_support::free_port());
         opened(&[&control], &[])
             .close()
             .wait()

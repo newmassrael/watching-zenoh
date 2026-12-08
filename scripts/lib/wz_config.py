@@ -761,6 +761,41 @@ def validate_policy_images(data: dict) -> list[str]:
     return out
 
 
+def brought_by_problems(pid: str, pol: dict, data: dict) -> list[str]:
+    """What keeps a policy's `brought_by` from naming the capabilities whose switch of zenoh-pico
+    turns its behaviour on in every session: it is a list, of a carried policy, and each capability
+    it names is declared, implies the policy's own capability (a build with it carries the code)
+    and is the capability a `maps` switch of zenoh-pico is anchored to (the header states it)."""
+    if "brought_by" not in pol:
+        return []
+    brought = pol["brought_by"]
+    if not isinstance(brought, list) or not brought:
+        return [f"policy `{pid}`: `brought_by` is a non-empty array of capabilities"]
+    cid = pol.get("capability")
+    if cid is None:
+        return [f"policy `{pid}`: only a policy that turns on a capability's code is brought by another"]
+    implies = {c.get("id"): c.get("implies", []) for c in data.get("capability", [])}
+    switched = {str(row.get("anchor", "")).removeprefix(PICO_DROP_IN) for row in data.get("upstream_switch", [])
+                if row.get("original") == "zenoh-pico" and row.get("class") == "maps"}
+    out: list[str] = []
+    for by in brought:
+        if by not in implies:
+            out.append(f"policy `{pid}`: `brought_by` names {by!r}, which is no declared capability")
+            continue
+        reach, todo = set(), [by]
+        while todo:
+            here = todo.pop()
+            if here not in reach:
+                reach.add(here)
+                todo += implies.get(here, [])
+        if cid not in reach:
+            out.append(f"policy `{pid}`: {by!r} does not imply {cid!r}, so a build with it may lack "
+                       "the code the policy turns on")
+        if by not in switched:
+            out.append(f"policy `{pid}`: {by!r} is anchored to no switch of zenoh-pico a header states")
+    return out
+
+
 def validate_policy_capabilities(data: dict) -> list[str]:
     """A policy that turns on the behaviour a capability's code carries (`capability`), and a
     policy whose value in an original's own build is not its `default` (`original_default`).
@@ -792,6 +827,7 @@ def validate_policy_capabilities(data: dict) -> list[str]:
             else:
                 carried[cid] = pid
         out += original_default_problems(pid, pol, cap_abis)
+        out += brought_by_problems(pid, pol, data)
     carrying = set(carried.values())
     for row in data.get("policy_image", []):
         if row.get("policy") in carrying:
@@ -2694,7 +2730,7 @@ POLICY_KINDS = ("bool", "choice")
 POLICY_ID_RE = re.compile(r"[a-z][a-z0-9]*(-[a-z0-9]+)*")
 POLICY_KEYS = {"id", "kind", "kconfig", "choices", "default", "upstream", "since", "help",
                "scope", "binding", "mutability", "boundary", "wire", "wire_codes", "capability",
-               "original_default"}
+               "original_default", "brought_by"}
 
 
 def policy_binding_problems(pid: str, pol: dict) -> list[str]:
@@ -2807,11 +2843,14 @@ def original_policy_default(pol: dict, original: str) -> str:
 def own_build_policy_value(pol: dict, original: str, caps_on: set[str]) -> str:
     """The value a build of `original`'s own, whose capabilities on are `caps_on`, runs `pol` at:
     its own value (`original_policy_default`), except a policy carried by a capability the build
-    lacks, which has only its `default` there. zenoh-pico refuses empty TLS roots, and its default
+    lacks, which has only its `default` there, and one a capability of the build brings
+    (`brought_by`), which the original's switch of that capability turns on in every session. zenoh-pico refuses empty TLS roots, and its default
     build, which has no TLS link, runs no such refusal."""
     cap = pol.get("capability")
     if cap is not None and cap not in caps_on:
         return pol["default"]
+    if caps_on & set(pol.get("brought_by", ())):
+        return "on"
     return original_policy_default(pol, original)
 
 
@@ -3845,7 +3884,8 @@ def policy_held_switches(decl: dict) -> set[str]:
     open, so the switch is stated as a session that states nothing has it, 0, and the capability
     by its own `ZEXT_FEATURE_*` macro. A switch that also lays out a struct a program allocates
     is a layout capability's, which no policy turns on (`locality-options-sub` beside
-    `local-subscriber`)."""
+    `local-subscriber`); the header states it, and that capability brings the behaviour on in
+    every session of the build (`brought_by`)."""
     held = {p["capability"] for p in decl.get("policies", [])
             if p.get("capability") and p.get("kind") == "bool" and p.get("default") == "off"}
     return {row["switch"] for row in decl["switches"]
@@ -5542,7 +5582,8 @@ def emit_rust_feature_bits(decl: dict) -> str:
     return "\n".join(out) + "\n"
 
 
-def policy_kconfig(pol: dict, requires: str | None = None, carrier: str | None = None) -> list[str]:
+def policy_kconfig(pol: dict, requires: str | None = None, carrier: str | None = None,
+                   brought: tuple[str, ...] = ()) -> list[str]:
     """One policy as Kconfig, followed by a blank line. A bool policy is a `bool` symbol and a
     choice a Kconfig `choice` with one option per value, each defaulting to the value of the
     original the Kconfig is the default build of (`kconfig_original`), as every capability's
@@ -5551,7 +5592,9 @@ def policy_kconfig(pol: dict, requires: str | None = None, carrier: str | None =
     to set. A bool that turns on what a capability carries also `depends on` that capability's
     symbol (`carrier`), and defaults to `y` where no stage after the build selects a policy
     (`POLICY_RUN_TIME_SELECTION`): there the configuration that selects the capability is the
-    one decision, and elsewhere a document or a door turns the behaviour on."""
+    one decision, and elsewhere a document or a door turns the behaviour on. Before that, it
+    defaults to `y` wherever a capability that brings it (`brought`, their symbols) is on: that
+    capability states the switch of zenoh-pico that turns the behaviour on in every session."""
     help_text = pol["help"].strip().splitlines() + wrap_prose(
         f"Upstream: {pol['upstream'].strip()}", 78)
     depends = [f"\tdepends on {requires}"] if requires else []
@@ -5560,10 +5603,11 @@ def policy_kconfig(pol: dict, requires: str | None = None, carrier: str | None =
     if pol["kind"] == "bool":
         own = original_policy_default(pol, kconfig_original())
         if carrier is not None:
-            default = f"\tdefault y if !{POLICY_RUN_TIME_SELECTION}"
+            default = [f"\tdefault y if {symbol}" for symbol in brought]
+            default.append(f"\tdefault y if !{POLICY_RUN_TIME_SELECTION}")
         else:
-            default = f"\tdefault {'y' if own == 'on' else 'n'}"
-        out = [f"config {pol['kconfig']}", f'\tbool "{pol["id"]}"', default] + depends + ["\thelp"]
+            default = [f"\tdefault {'y' if own == 'on' else 'n'}"]
+        out = [f"config {pol['kconfig']}", f'\tbool "{pol["id"]}"', *default] + depends + ["\thelp"]
         return out + help_lines("\n".join(help_text)) + [""]
     default = f"{pol['kconfig']}_{snake(original_policy_default(pol, kconfig_original())).upper()}"
     out = [f"choice {pol['kconfig']}", f'\tprompt "{pol["id"]}"', f"\tdefault {default}"] + depends + ["\thelp"]
@@ -5621,7 +5665,8 @@ def emit_kconfig_policies(decl: dict) -> str:
         out += policy_selection_kconfig(decl)
     for pol in decl["policies"]:
         carrier = policy_carrier_symbol(decl, pol)
-        out += policy_kconfig(pol, carrier=carrier) + policy_domain_kconfig(pol, carrier)
+        brought = tuple(decl["caps"][cid]["kconfig"] for cid in pol.get("brought_by", ()))
+        out += policy_kconfig(pol, carrier=carrier, brought=brought) + policy_domain_kconfig(pol, carrier)
     out.append("endmenu")
     return "\n".join(out) + "\n"
 
@@ -6633,14 +6678,16 @@ def emit_defconfig(decl: dict, original: str) -> str:
 def kconfig_policy_default(pol: dict, caps_on: set[str]) -> str:
     """The value the Kconfig gives `pol` when nothing assigns it, in a configuration whose
     capabilities on are `caps_on` (`policy_kconfig`): a bool carried by a capability is on where
-    that capability is and nothing selects a policy after the build (`POLICY_SELECTION_CAPS`), and
-    off elsewhere; any other policy is the Kconfig's original's own (`kconfig_original`). A defconfig states a policy exactly where its
+    that capability is and either a capability that brings it (`brought_by`) is too or nothing
+    selects a policy after the build (`POLICY_SELECTION_CAPS`), and off elsewhere; any other policy is the Kconfig's original's own (`kconfig_original`). A defconfig states a policy exactly where its
     original's own value differs from this, so the value a capability turns on follows the
     capability, and a capability its original's ABI does not reach still has that original's value
     of the policy it carries."""
     cap = pol.get("capability")
     if pol["kind"] != "bool" or cap is None:
         return original_policy_default(pol, kconfig_original())
+    if cap in caps_on and caps_on & set(pol.get("brought_by", ())):
+        return "on"
     if cap in caps_on and not set(POLICY_SELECTION_CAPS) & caps_on:
         return "on"
     return "off"
@@ -9573,6 +9620,35 @@ Close early.
            own_build_policy_value(owned, "zenoh-pico", {"a"}) == "on"
            and own_build_policy_value(owned, "zenoh-pico", set()) == "off"
            and own_build_policy_value({**owned, "capability": None}, "zenoh-pico", set()) == "on")
+    brought = {**kbool, "brought_by": ["l"]}
+    expect("a carried bool a capability of the build brings is on in an original's own build and with "
+           "nothing assigned, also where a policy is selected after the build, and off without it",
+           own_build_policy_value(brought, "zenoh-pico", {"a", "l"}) == "on"
+           and own_build_policy_value(brought, "zenoh-pico", {"a"}) == "off"
+           and own_build_policy_value(brought, "zenoh-pico", {"l"}) == "off"
+           and kconfig_policy_default(brought, {"a", "l", POLICY_SELECTION_CAPS[0]}) == "on"
+           and kconfig_policy_default(brought, {"a", POLICY_SELECTION_CAPS[0]}) == "off"
+           and header_policy_value(brought, ["a", "l", *POLICY_SELECTION_CAPS]) == "on")
+    expect("the Kconfig of a brought policy defaults it on with each capability that brings it, before "
+           "the rule of a build where nothing selects a policy after it",
+           policy_kconfig({**brought, "kconfig": "WZ_POLICY_K", "help": "h", "upstream": "u"}, carrier="WZ_CAP_A",
+                          brought=("WZ_CAP_L",))[2:4]
+           == ["\tdefault y if WZ_CAP_L", f"\tdefault y if !{POLICY_RUN_TIME_SELECTION}"])
+    brought_data = {"capability": [{"id": "a"}, {"id": "l", "implies": ["m"]}, {"id": "m", "implies": ["a"]},
+                                   {"id": "x"}],
+                    "upstream_switch": [{"original": "zenoh-pico", "switch": "Z_FEATURE_L", "class": "maps",
+                                         "anchor": f"{PICO_DROP_IN}l"},
+                                        {"original": "zenoh-pico", "switch": "Z_FEATURE_X", "class": "maps",
+                                         "anchor": f"{PICO_DROP_IN}x"}]}
+    expect("a policy is brought by a declared capability that implies its own and that a switch of "
+           "zenoh-pico is anchored to, and by nothing else",
+           brought_by_problems("k", brought, brought_data) == []
+           and brought_by_problems("k", {**kbool}, brought_data) == []
+           and len(brought_by_problems("k", {**brought, "brought_by": ["x"]}, brought_data)) == 1
+           and len(brought_by_problems("k", {**brought, "brought_by": ["m"]}, brought_data)) == 1
+           and len(brought_by_problems("k", {**brought, "brought_by": ["none"]}, brought_data)) == 1
+           and len(brought_by_problems("k", {**brought, "brought_by": []}, brought_data)) == 1
+           and len(brought_by_problems("k", {**brought, "capability": None}, brought_data)) == 1)
     expect("a carried policy is on in an original's own build where its capability reaches that "
            "original's ABI, and refused where it does not",
            validate_decl(with_own(carried_text, "eager-flush",

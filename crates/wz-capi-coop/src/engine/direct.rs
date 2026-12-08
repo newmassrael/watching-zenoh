@@ -504,6 +504,9 @@ pub(super) struct RecordsLent<'a, X, Abi: EngineCallbacks> {
 /// records, the read's answer type, and the engine's callbacks.
 type RecordsLend<'a, X, Abi> = (&'a mut (), X, fn() -> Abi);
 
+/// The read slot of a face's row, held under its rank: what a pass takes and keeps across a wait.
+type HeldSlot<'a, L, C, Abi> = RankedGuard<'a, Confined<RowRead<L, C, Abi>>>;
+
 impl<X: RecordActions, Abi: EngineCallbacks> RecordsLent<'_, X, Abi> {
     /// Dispatch `event`, an event of the face that is no record (a verdict of the link, an empty
     /// frame), to the face's tables `hand` reaches, the held session's.
@@ -4576,7 +4579,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// the guard drops and waited for while another holds it: a debug build fails the take before
     /// its wait where the calling thread holds the face's send place or the session's lock.
     #[inline]
-    fn hold_slot(&self) -> RankedGuard<'_, Confined<RowRead<L, C, Abi>>> {
+    fn hold_slot(&self) -> HeldSlot<'_, L, C, Abi> {
         lock_ranked(&self.slot, HoldRank::ReadSlot)
     }
 
@@ -4646,7 +4649,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
     /// The face's read slot, held until the guard drops; `None`, without waiting, while another
     /// holds it. Made under any of the session's locks.
     #[inline]
-    fn try_slot(&self) -> Option<RankedGuard<'_, Confined<RowRead<L, C, Abi>>>> {
+    fn try_slot(&self) -> Option<HeldSlot<'_, L, C, Abi>> {
         try_lock_ranked(&self.slot, HoldRank::ReadSlot)
     }
 }
@@ -7319,7 +7322,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let mut kept_slot = Some(self.seat_slot(self.direct.dial()));
         #[cfg(any(feature = "listen", feature = "group"))]
-        let mut kept_slot = None::<RankedGuard<'_, Confined<RowRead<L, C, Abi>>>>;
+        let mut kept_slot = None::<HeldSlot<'_, L, C, Abi>>;
         // The kept set made ready for this pump's passes (`KeptWaits`), in the seat across reads.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         self.resume_kept(&mut own.kept);
@@ -7516,7 +7519,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         own: &mut ReaderOwn,
         waited: Waited<'_>,
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))] task: bool,
-        kept_slot: &mut Option<RankedGuard<'_, Confined<RowRead<L, C, Abi>>>>,
+        kept_slot: &mut Option<HeldSlot<'_, L, C, Abi>>,
     ) -> (Result<(), SessionClosed>, bool) {
         // The read task goes on to another pass where this one leaves the reader steady; any other
         // read returns once its pass is done, as zenoh-pico's `zp_read` does. A pass the kept set served before any deadline came steps the faces it owns by their
@@ -8009,7 +8012,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn face_pass(
         &self,
         face: &DirectFace<L, C, Abi>,
-        kept_slot: &mut Option<RankedGuard<'_, Confined<RowRead<L, C, Abi>>>>,
+        kept_slot: &mut Option<HeldSlot<'_, L, C, Abi>>,
         walk: &mut RowWalk<'_>,
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))] pass: Option<
             &QuietPass<'_>,
@@ -10550,6 +10553,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 face: face_id,
                 role,
                 endpoint,
+                node: dialled_for(endpoint, half.config.dial_for),
             },
             WireMaking {
                 params,

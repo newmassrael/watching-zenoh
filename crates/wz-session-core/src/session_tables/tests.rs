@@ -624,6 +624,50 @@ fn a_word_of_one_kind_begins_no_call_of_another_kinds_row() {
     }
 }
 
+/// A walk of the one table of entities by its first standing row, as the session's close walks
+/// it, names each row by its own kind's table, so the lookups that read the row's kind (the join
+/// of its calls among them) find it: a subscriber's, a queryable's and a liveliness subscriber's,
+/// in their slots' order. A row retired while a call of it runs stands no more, so the walk moves
+/// past it and ends; that call lets it go. CONTROL: the rows no call of which runs are handed back
+/// as they are undeclared. Turned red by `first_entity` naming every row by the subscribers'
+/// table, whose lookup of the queryable's row finds none, or by one that names a retired row.
+#[test]
+fn the_first_entity_names_each_row_by_its_own_kinds_table() {
+    let mut tables = latched_tables();
+    let sub = tables
+        .declare_subscriber("s", Locality::Any, KeyForm::default(), latched(1))
+        .unwrap();
+    let qbl = tables
+        .declare_queryable("q", Locality::Any, false, KeyForm::default(), latched(2))
+        .unwrap();
+    let live = tables
+        .declare_liveliness_subscriber("l", false, KeyForm::default(), latched(3))
+        .unwrap();
+    let call = begun(&tables, qbl.handle).expect("the queryable's call begins");
+    let mut walked = Vec::new();
+    while let Some(row) = tables.first_entity() {
+        assert!(
+            tables.entity_of(row).is_some(),
+            "{:?}'s row is found by the name the walk gives it",
+            row.table
+        );
+        let undeclared = tables.undeclare_row(row).expect("each row is undeclared");
+        walked.push((row, undeclared.taken.is_some()));
+    }
+    assert_eq!(
+        walked,
+        [
+            (DeclaredRow::of(sub.handle), true),
+            (DeclaredRow::of(qbl.handle), false),
+            (DeclaredRow::of(live.handle), true),
+        ],
+        "CONTROL: the rows no call of which runs are handed back"
+    );
+    assert!(ended::<CClosure<u32>>(call), "the last call lets it go");
+    assert!(released(&mut tables, qbl.handle));
+    assert!(tables.subscribers().is_empty());
+}
+
 #[test]
 fn every_kind_with_a_callback_is_let_go_by_its_last_call() {
     let mut tables = latched_tables();
@@ -9596,12 +9640,11 @@ fn facts_of(
         .map(|(id, (prefix, named))| (id, prefix.map(Handle::to_bits), named.is_some()))
 }
 
-/// A walk of the subscribers' one table by its slots, as a session's close walks it, names each row
-/// as a subscriber's, and each is undeclared as the kind its callback is: the liveliness
-/// subscriber's callback is handed back as its own, its retraction naming no key. The CONTROL is the
-/// subscriber's row, the first slot. Turned red by `undeclare_row` refusing a liveliness
-/// subscriber's row named by the subscribers' table, which leaves a close walking it for good, or
-/// by its callback wrapped as a subscriber's.
+/// A walk of the subscribers' one table by its slots names each row as a subscriber's, and each is
+/// undeclared as the kind its callback is: the liveliness subscriber's callback is handed back as
+/// its own, its retraction naming no key. The CONTROL is the subscriber's row, the first slot.
+/// Turned red by `undeclare_row` refusing a liveliness subscriber's row named by the subscribers'
+/// table, which leaves such a walk on it for good, or by its callback wrapped as a subscriber's.
 #[test]
 fn a_walk_of_the_subscribers_slots_undeclares_a_row_of_either_kind() {
     let mut tables = Tables::new();

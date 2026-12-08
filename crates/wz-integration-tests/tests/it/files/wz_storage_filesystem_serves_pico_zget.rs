@@ -56,7 +56,6 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 
 use wz_integration_tests::common::{read_captured, zenoh_pico_cli_binary, ChildGuard};
-use wz_runtime_tokio::filesystem_storage::FilesystemVolume;
 use wz_runtime_tokio::observer::ApplicationLayerObserver;
 use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session::TokioSession;
@@ -69,6 +68,7 @@ use wz_session_core::sample::TimestampHint;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_storage::storage_config::StorageConfig;
 use wz_storage::storage_volume::Volume;
+use wz_storage_filesystem::FilesystemVolume;
 
 const ITER_CAP: usize = 4096;
 /// The storage keyexpr the wz `StorageService` captures + answers on.

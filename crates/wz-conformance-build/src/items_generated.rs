@@ -877,6 +877,12 @@ pub const POLICIES: &[(&str, &str, &[&str], &str)] = &[
         "off",
     ),
     (
+        "lookup-after-loss",
+        "WZ_POLICY_LOOKUP_AFTER_LOSS",
+        &["off", "on"],
+        "off",
+    ),
+    (
         "listen-in-background",
         "WZ_POLICY_LISTEN_IN_BACKGROUND",
         &["off", "on"],

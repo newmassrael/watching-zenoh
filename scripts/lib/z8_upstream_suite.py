@@ -82,7 +82,7 @@ from typing import NamedTuple
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import census_shard_plan  # noqa: E402  (the one cost planner of the sharded lanes)
 import upstream_feature_census as ufc  # noqa: E402

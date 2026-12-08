@@ -173,6 +173,14 @@ The policy has the capability's id where the two are one switch, so a deployer m
    build, an MCU image, selecting the capability is the decision, as today. A carried policy is
    not offered to an image's own `Kconfig.policies` (`[[policy_image]]`), whose tree has no
    capability symbol.
+3a. **A switch the header states.** A policy may name the capabilities whose zenoh-pico switch
+   turns its behaviour on in every session (`brought_by`): `locality-options-sub` states
+   `Z_FEATURE_LOCAL_SUBSCRIBER 1` in the header for its option fields, and zenoh-pico built so
+   delivers to a session's own subscribers. Before rule 3, the Kconfig defaults the policy on
+   wherever such a capability is selected (`default y if WZ_CAP_LOCALITY_OPTIONS_SUB`), whatever
+   selects a policy later, so a program compiled against that header meets the behaviour the
+   header names. `wz_config.py` holds each name to a capability that implies the policy's own and
+   anchors a `maps` switch of zenoh-pico.
 4. **Constant folding.** On a target with no operating system an allowance the build does not
    state keeps the default alone (`unstated_keeps_default`, crates/wz-session-core/src/policy.rs),
    so the policy's domain is one value, its field holds no byte (`Bound`), its accessor is a

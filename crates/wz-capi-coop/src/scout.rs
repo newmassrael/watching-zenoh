@@ -449,7 +449,7 @@ fn rest_until<const STOPS: bool>(io: &mut dyn SurveyIo, until_ms: u64, stop: &im
         if now_ms >= until_ms || (STOPS && stop()) {
             return;
         }
-        let mut ms = until_ms - now_ms;
+        let mut ms = until_ms.saturating_sub(now_ms);
         if STOPS {
             ms = ms.min(u64::from(STOP_LOOK_MS));
         }
@@ -526,7 +526,7 @@ impl<F: FnMut(&ScoutedHello) -> bool> HelloRecord for Handing<'_, F> {
     fn commit(&mut self) {
         self.hellos.commit();
         for hello in self.hellos.hellos().iter().skip(self.handed) {
-            self.handed += 1;
+            self.handed = self.handed.saturating_add(1);
             let asked = hello
                 .whatami
                 .is_some_and(|role| self.what & role.to_api() != 0);
@@ -537,8 +537,15 @@ impl<F: FnMut(&ScoutedHello) -> bool> HelloRecord for Handing<'_, F> {
     }
 }
 
+/// The bytes a datagram of a survey is read into: the most one UDP datagram carries.
+#[cfg(feature = "scout-survey")]
+pub(crate) const DATAGRAM_BYTES: usize = 65_535;
+
 #[cfg(feature = "scout-autoconnect")]
 pub mod autoconnect;
+// A client's lookup of the node it opens to, which every ABI over this engine runs.
+#[cfg(all(feature = "scout-survey", feature = "open-plan"))]
+pub mod lookup;
 // What a session opened from its plan starts behind its open: its autoconnect and its start window.
 #[cfg(all(feature = "scout-autoconnect", feature = "open-plan"))]
 pub mod scouted;

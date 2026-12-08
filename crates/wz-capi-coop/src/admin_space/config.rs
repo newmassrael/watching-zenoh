@@ -193,8 +193,8 @@ fn inserted(document: &Json5Value, key: &str, text: &str) -> Result<Json5Value, 
                     break;
                 }
             }
-            match at {
-                Some(index) => items[index] = value,
+            match at.and_then(|index| items.get_mut(index)) {
+                Some(item) => *item = value,
                 None => items.push(value),
             }
         }
@@ -222,9 +222,10 @@ fn removed(document: &Json5Value, key: &str) -> Result<Json5Value, String> {
         ));
     };
     // The parent keeps the section's name, so a plugin's own key is under `plugins`.
-    let (parent, member) = match plugin.rsplit_once('/') {
-        Some((within, member)) => (&key[..PLUGINS.len() + within.len()], member),
-        None => ("plugins", plugin),
+    let (parent, member) = match key.rsplit_once('/') {
+        // A `/` past the section's own: the key's text before it, the section's name with it.
+        Some((parent, member)) if parent.len() >= PLUGINS.len() => (parent, member),
+        _ => ("plugins", plugin),
     };
     match existing(&mut document, parent) {
         Some(Json5Value::Object(members)) => members.retain(|(name, _)| name != member),
@@ -272,14 +273,11 @@ fn member_at<'v>(value: &'v mut Json5Value, name: &str) -> Option<&'v mut Json5V
     let Json5Value::Object(members) = value else {
         return None;
     };
-    let at = match members.iter().rposition(|(member, _)| member == name) {
-        Some(at) => at,
-        None => {
-            members.push((String::from(name), Json5Value::Null));
-            members.len() - 1
-        }
-    };
-    Some(&mut members[at].1)
+    if let Some(at) = members.iter().rposition(|(member, _)| member == name) {
+        return members.get_mut(at).map(|(_, member)| member);
+    }
+    members.push((String::from(name), Json5Value::Null));
+    members.last_mut().map(|(_, member)| member)
 }
 
 /// The member at the `/`-separated `path` of `value` where the document states it.

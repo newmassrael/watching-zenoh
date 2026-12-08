@@ -1039,49 +1039,76 @@ fn a_put_no_face_decides_is_answered_by_its_filter_under_one_take() {
     assert_eq!(router.seen(|s| s.pushes), 0, "no link was sent either put");
 }
 
+/// A router stand-in and a session open to it under `aggregate-filter-match` at `rule`.
+fn open_matching_aggregates_by(
+    rule: wz_session_core::policy::AggregateFilterMatch,
+) -> (Router, crate::EngineHold<Engine>) {
+    let mut policy = wz_session_core::policy::SessionPolicy::defaults();
+    policy
+        .select_aggregate_filter_match(rule)
+        .expect("the test build keeps every value of aggregate-filter-match in its domain");
+    let router = Router::start(CatchAll::None);
+    let engine = super::open_with_policy(config(&router), policy);
+    (router, engine)
+}
+
+/// A write filter on `key` whose Interest asks its peers for an aggregated answer, as a zenoh-pico
+/// client's publisher asks, or that asks nothing for `aggregate` `None`.
+fn filter_asking(engine: &Engine, key: &'static str, aggregate: Option<bool>) -> FilterId {
+    engine
+        .declare_write_filter(
+            FilterPlane::Subscribers,
+            key,
+            &WireKey::literal(),
+            aggregate.map(|aggregate| InterestAsk {
+                mapping_id: 0,
+                suffix: Some(key),
+                aggregate,
+            }),
+            Locality::Remote,
+            None,
+        )
+        .expect("a session with ids left declares")
+        .id
+}
+
 /// A write filter that asked its peers for an aggregated answer, as a zenoh-pico client's publisher
 /// asks, is opened under `aggregate-filter-match`'s `equals` only by a declaration on its own
-/// key, and under `intersects` by one whose key meets its own. The router declares a subscriber
-/// on a wider key, then one on the filter's key. The CONTROL is the filter on the same key that
-/// asks nothing, which the wider key opens under either value, so the closed filter is read after
-/// the declaration arrived. Turned red by a verdict that reads every filter by intersection
-/// (`Peers::declares_asked`), or a session whose filters do not read its policy
-/// (`Core::peers`).
+/// key of a peer that answers the session's Interests, and under `intersects` by one whose key
+/// meets its own. The router answers the filter's Interest with a subscriber on a wider key, as a
+/// router answers one aggregated for another filter, then declares one on the filter's key. The
+/// CONTROL is the filter on the same key that asks nothing, which the wider key opens under either
+/// value, so the closed filter is read after the declaration arrived. Turned red by a verdict that
+/// reads every filter by intersection (`Peers::declares_asked`), a session whose filters do not
+/// read its policy (`Core::peers`), or a peer's tables that do not take a stamped answer for
+/// one (`RemoteDeclPeer::interest_named`).
 #[test]
 fn an_aggregated_filter_is_opened_by_a_declaration_on_its_own_key_alone_under_equals() {
-    use wz_session_core::policy::{AggregateFilterMatch, SessionPolicy};
+    use wz_session_core::policy::AggregateFilterMatch;
 
     const KEY: &str = "demo/agg/a";
     for rule in [
         AggregateFilterMatch::Intersects,
         AggregateFilterMatch::Equals,
     ] {
-        let mut policy = SessionPolicy::defaults();
-        policy
-            .select_aggregate_filter_match(rule)
-            .expect("the test build keeps every value of aggregate-filter-match in its domain");
-        let router = Router::start(CatchAll::None);
-        let engine = super::open_with_policy(config(&router), policy);
-        let declare = |ask: Option<InterestAsk<'static>>| {
-            engine
-                .declare_write_filter(
-                    FilterPlane::Subscribers,
-                    KEY,
-                    &WireKey::literal(),
-                    ask,
-                    Locality::Remote,
-                    None,
-                )
-                .expect("a session with ids left declares")
-                .id
+        let (router, engine) = open_matching_aggregates_by(rule);
+        let aggregated = filter_asking(&engine, KEY, Some(true));
+        let control = filter_asking(&engine, KEY, None);
+        // The filter's Interest, which the initial one of a peer's session is not.
+        let asked = || {
+            router.seen(|s| {
+                s.interest_ids
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|&id| id != wz_session_core::extbound::INITIAL_INTEREST_ID)
+            })
         };
-        let aggregated = declare(Some(InterestAsk {
-            mapping_id: 0,
-            suffix: Some(KEY),
-            aggregate: true,
-        }));
-        let control = declare(None);
-        router.send(Command::DeclareSubscriber(7, "demo/agg/**"));
+        until(&engine, "the router to see the filter's Interest", || {
+            asked().is_some()
+        });
+        let interest = asked().expect("the filter's Interest arrived");
+        router.send(Command::AnswerSubscriber(interest, 7, "demo/agg/**"));
         until(&engine, "the wider subscriber to open the control", || {
             !engine.write_filter_active(control)
         });
@@ -1097,4 +1124,83 @@ fn an_aggregated_filter_is_opened_by_a_declaration_on_its_own_key_alone_under_eq
             || !engine.write_filter_active(aggregated),
         );
     }
+}
+
+/// A write filter that asked for an aggregated answer is opened under `equals` by a subscriber on
+/// a wider key that a peer answering no Interest pushed, as a zenoh-pico peer a client dials pushes
+/// what it holds: nobody aggregated it, so it is a subscriber of the filter's key, and a put is
+/// sent to it, where zenoh-pico's client keeps the filter shut and answers each put `Z_OK` and
+/// sends it nowhere. The CONTROL is the filter before the declaration, which holds the put back.
+/// Compiled where the stand-in's session core answers no Interest itself, so the stand-in is such a
+/// peer. Turned red by a filter that reads every peer's rows by equality under `equals`
+/// (`KeyRule::for_peer`).
+#[cfg(not(wz_interest_answer))]
+#[test]
+fn a_peer_that_answers_no_interest_opens_an_aggregated_filter_by_a_wider_key_under_equals() {
+    use wz_session_core::policy::AggregateFilterMatch;
+
+    let (router, engine) = open_matching_aggregates_by(AggregateFilterMatch::Equals);
+    let aggregated = filter_asking(&engine, "demo/agg/a", Some(true));
+    until(&engine, "the router to see the Interest", || {
+        router.seen(|s| s.interests) > 0
+    });
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    assert_eq!(
+        engine.put_plain_filtered(aggregated, b"v", &params),
+        FilteredPut::Suppressed,
+        "CONTROL: no subscriber yet, the put is held back"
+    );
+    router.send(Command::DeclareSubscriber(7, "demo/agg/**"));
+    until(
+        &engine,
+        "the pushed wider subscriber to open the filter",
+        || !engine.write_filter_active(aggregated),
+    );
+    assert_eq!(
+        engine.put_plain_filtered(aggregated, b"v", &params),
+        FilteredPut::Sent(Ok(0))
+    );
+    until(&engine, "the router to receive the put", || {
+        router.seen(|s| s.pushes) == 1
+    });
+}
+
+/// Each put a write filter holds back is counted, a plain one and one with options alike, and a
+/// put the filter lets through is not. Turned red by a held-back put that is answered without
+/// `CoopEngine::count_held_back`, or by a count of a put that is sent.
+#[test]
+fn a_put_its_write_filter_holds_back_is_counted() {
+    let router = Router::start(CatchAll::None);
+    let engine = open(&router);
+    let filter = filter_on(&engine, "demo/x");
+    until(&engine, "the router to see the Interest", || {
+        router.seen(|s| s.interests) > 0
+    });
+    let params = PublishOptions::put()
+        .plain_put_params()
+        .expect("a plain put");
+    assert_eq!(engine.held_back_puts(), 0);
+    for _ in 0..3 {
+        assert_eq!(
+            engine.put_plain_filtered(filter, b"v", &params),
+            FilteredPut::Suppressed
+        );
+    }
+    let options = PublishOptions::put().with_attachment(b"a");
+    assert_eq!(
+        engine.publish_filtered(filter, b"v", wz_capi_port::FilteredWrite::Options(&options)),
+        FilteredPut::Suppressed
+    );
+    assert_eq!(engine.held_back_puts(), 4, "each held-back put is counted");
+    router.send(Command::DeclareSubscriber(1, "demo/**"));
+    until(&engine, "the filter to open", || {
+        !engine.write_filter_active(filter)
+    });
+    assert_eq!(
+        engine.put_plain_filtered(filter, b"v", &params),
+        FilteredPut::Sent(Ok(0))
+    );
+    assert_eq!(engine.held_back_puts(), 4, "a put that is sent is not");
 }

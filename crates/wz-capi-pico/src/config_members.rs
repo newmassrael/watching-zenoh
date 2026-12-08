@@ -27,7 +27,9 @@
 use wz_session_core::json5::number_as_u64;
 use wz_session_core::json5_lex::{Json5Keyword, Json5Str, Lexer};
 
-use crate::config::{ValueText, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_KEY};
+use crate::config::{
+    ValueText, Z_CONFIG_CONNECT_KEY, Z_CONFIG_LISTEN_KEY, Z_CONFIG_MODE_DEFAULT, Z_CONFIG_MODE_KEY,
+};
 use crate::config_policy::{after_member, next_member, open_object, Refused};
 use crate::result::{ZResult, Z_ERR_CONFIG_INVALID_VALUE};
 
@@ -50,8 +52,6 @@ const LISTEN_EXIT_ON_FAILURE_KEY: u8 = 0x5A;
 
 /// The members of zenoh's mode-dependent form, in the order a resolved row keeps them.
 const MODES: [&str; 3] = ["router", "peer", "client"];
-/// The mode of a config that states none, pico's `Z_CONFIG_MODE_DEFAULT`.
-const DEFAULT_MODE: &str = "client";
 
 /// One name of an object the reader walks, and what it does with the member's value.
 #[derive(Clone, Copy)]
@@ -465,7 +465,7 @@ impl<'t> DocumentKeys<'t> {
             Stated::One(Value::Literal(mode)) if *key == Z_CONFIG_MODE_KEY => Some(*mode),
             _ => None,
         });
-        let mode = stated_mode.or(held_mode).unwrap_or(DEFAULT_MODE);
+        let mode = stated_mode.or(held_mode).unwrap_or(Z_CONFIG_MODE_DEFAULT);
         let at = MODES.iter().position(|known| *known == mode);
         let mut written = Written {
             rows: [(0, Value::Nothing); KEYS],
