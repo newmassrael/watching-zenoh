@@ -754,7 +754,7 @@ pub struct CoopConfig<E = Vec<String>> {
     /// peer sends outside it is dropped, the keys the program reads and writes left bare, as
     /// upstream's `Namespace` and `ENamespace` decorate the session's face. `None` for a
     /// session with none. A session that joins a group is refused one
-    /// ([`OpenError::GroupNamespace`]): a group's sends are not decorated. So is a session
+    /// (`OpenError::GroupNamespace`): a group's sends are not decorated. So is a session
     /// handed key ids every node shares (`OpenError::NamespaceKeyIds`): no declaration puts a
     /// dictionary's id under the namespace. Always `None` in a build without
     /// `routing-namespace`, whose [`SessionNamespace`] has no value.
