@@ -169,7 +169,14 @@
     },
     "pico-peer-all": {
       "target": "ratchet",
-      "ratio_at_most": null
+      "ratio_at_most": 1.5038,
+      "reading": {
+        "date": "2026-12-08",
+        "wz_text": 2267046,
+        "pico_text": 1507594,
+        "pico_pin": "6a881c21dad1",
+        "toolchain": "cc (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0; cmake version 4.4.2; Mbed TLS 3.6.4"
+      }
     },
     "pico-api-coop-nostd": {
       "ratio_at_most": 1.4685,

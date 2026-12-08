@@ -1612,7 +1612,10 @@ CASES: tuple[Case, ...] = (
     # turned them on; a build that has them is named now: `host-peer-all`, the registered profile
     # with every extension of this ABI on, of which a library a repository ships turns on a part.
     # Without it each `forbid` of those planes above would be held to no symbol that exists.
-    Case("pico-peer-all", "wz-capi-pico", "libwz_capi_pico.so", None, None,
+    Case("pico-peer-all", "wz-capi-pico", "libwz_capi_pico.so", None,
+         # 2026-12-08 -- set from its first reading at `79fcd320b2` (GNU ld 2.42), 2,267,046
+         # against zenoh-pico's 1,507,594 as the same build with its TLS link, by `budget_for`.
+         2_312_400,
          # The tokio engine's planes are in no library of this ABI: the gossip this build runs is
          # the cooperative engine's, over the sans-I/O core, not that engine's plane.
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
@@ -1628,14 +1631,14 @@ CASES: tuple[Case, ...] = (
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, CONFIG_LIMITS,
                   CONCURRENT_READS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, POOL_COUNTS),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
-         features_from="host-peer-all",
+         exports=1225, features_from="host-peer-all",
          # It carries work zenoh-pico has no switch of, so it is no zenoh-pico bundle and has no
          # win target: it may not grow (owner, 2026-11-28, docs/upstream-parity.md D9 rule 10).
          ceiling_target=TARGET_RATCHET,
          note="pico-default's form with the features of the profile that turns every extension "
               "on, resolved when it is built, and the limits of the ABI's own preset as every "
-              "size case. No budget, export count or ceiling reading until the first run: "
-              "--measure prints them"),
+              "size case. Its first reading is 1.5038 times zenoh-pico's text with its TLS link, "
+              "held as a ratchet that refuses growth"),
     # 2026-11-21 -- step 4b rounds 2 to 4, as pico-client's note of this day says: +18,362 on
     # one machine.
     # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
