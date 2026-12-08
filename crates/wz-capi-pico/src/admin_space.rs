@@ -470,47 +470,24 @@ fn write_replies(out: &mut dyn PieceOut, identity: &Identity, faces: &dyn FaceRo
     let transport = identity.link.as_ref().filter(|_| peers_written);
 
     let mut key = FixedText::<KEY_BYTES>::new();
-    let mut each = |tail: &str, written: bool, document: &dyn Fn(&mut dyn PieceOut)| {
+    let mut each = |tail: &str, written: bool, depth: Depth| {
         if !written {
             return;
         }
         key.clear();
         base(&mut key, tail);
         if let Some(key) = reached(&key, query) {
-            record(out, key, document);
+            record(out, key, &|out: &mut dyn PieceOut| {
+                tree_doc(out, depth, identity, transport, faces)
+            });
         }
     };
-    let root = |out: &mut dyn PieceOut| {
-        if let Some(link) = transport {
-            put(out, "{\"session\":");
-            session_doc(out, identity, link, faces);
-            put(out, "}");
-        }
-    };
-    let session = |out: &mut dyn PieceOut| {
-        if let Some(link) = transport {
-            session_doc(out, identity, link, faces);
-        }
-    };
-    let transports = |out: &mut dyn PieceOut| {
-        if let Some(link) = transport {
-            put(out, "[");
-            transport_doc(out, link, faces);
-            put(out, "]");
-        }
-    };
-    let transport_zero = |out: &mut dyn PieceOut| {
-        if let Some(link) = transport {
-            transport_doc(out, link, faces);
-        }
-    };
-    let peer_list = |out: &mut dyn PieceOut| peers_doc(out, faces);
     let with_transport = transport.is_some();
-    each("", with_transport, &root);
-    each("/session", with_transport, &session);
-    each("/session/transports", with_transport, &transports);
-    each("/session/transports/0", with_transport, &transport_zero);
-    each("/session/transports/0/peers", peers_written, &peer_list);
+    each("", with_transport, Depth::Root);
+    each("/session", with_transport, Depth::Session);
+    each("/session/transports", with_transport, Depth::Transports);
+    each("/session/transports/0", with_transport, Depth::Transport);
+    each("/session/transports/0/peers", peers_written, Depth::Peers);
     for peer in peers(faces) {
         let Some(role) = peer.role() else {
             continue;
@@ -547,30 +524,65 @@ fn put(out: &mut dyn PieceOut, piece: &str) {
     out.put(piece);
 }
 
-/// `{"zid":..,"whatami":..,"transports":[TRANSPORT]}`.
-fn session_doc(
-    out: &mut dyn PieceOut,
-    identity: &Identity,
-    link: &TransportLink,
-    faces: &dyn FaceRows,
-) {
-    put(out, "{\"zid\":");
-    push_json_str(out, &identity.zid);
-    put(out, ",\"whatami\":");
-    push_json_str(out, identity.mode.to_str());
-    put(out, ",\"transports\":[");
-    transport_doc(out, link, faces);
-    put(out, "]}");
+/// Where in the tree of documents one starts: each depth's document holds the next one's whole,
+/// so every document is the same text cut at its depth.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Depth {
+    /// `{"session":SESSION}`.
+    Root,
+    /// `{"zid":..,"whatami":..,"transports":TRANSPORTS}`.
+    Session,
+    /// `[TRANSPORT]`: the C surface establishes unicast transports only, so one.
+    Transports,
+    /// `{"type":"unicast","link":LINK,"peers":PEERS}`.
+    Transport,
+    /// `[PEER, ...]`.
+    Peers,
 }
 
-/// `{"type":"unicast","link":LINK,"peers":[PEER, ...]}`: the C surface
-/// establishes unicast transports only.
-fn transport_doc(out: &mut dyn PieceOut, link: &TransportLink, faces: &dyn FaceRows) {
-    put(out, "{\"type\":\"unicast\",\"link\":");
-    link_doc(out, link);
-    put(out, ",\"peers\":");
+/// The document at `depth` ([`Depth`]), written by one body for every depth: the openings of
+/// the depths above the peers down to `depth`, the peers, then the same depths' closings. A
+/// document above the peers holds the transport, which is written only with `link`.
+fn tree_doc(
+    out: &mut dyn PieceOut,
+    depth: Depth,
+    identity: &Identity,
+    link: Option<&TransportLink>,
+    faces: &dyn FaceRows,
+) {
+    if depth == Depth::Root {
+        put(out, "{\"session\":");
+    }
+    if depth <= Depth::Session {
+        put(out, "{\"zid\":");
+        push_json_str(out, &identity.zid);
+        put(out, ",\"whatami\":");
+        push_json_str(out, identity.mode.to_str());
+        put(out, ",\"transports\":");
+    }
+    if depth <= Depth::Transports {
+        put(out, "[");
+    }
+    if depth <= Depth::Transport {
+        put(out, "{\"type\":\"unicast\",\"link\":");
+        if let Some(link) = link {
+            link_doc(out, link);
+        }
+        put(out, ",\"peers\":");
+    }
     peers_doc(out, faces);
-    put(out, "}");
+    if depth <= Depth::Transport {
+        put(out, "}");
+    }
+    if depth <= Depth::Transports {
+        put(out, "]");
+    }
+    if depth <= Depth::Session {
+        put(out, "}");
+    }
+    if depth == Depth::Root {
+        put(out, "}");
+    }
 }
 
 /// pico's link document (`_ze_admin_space_encode_link`), with the flow and
@@ -798,6 +810,33 @@ mod tests {
             keys(&got),
             expected.iter().map(String::as_str).collect::<Vec<_>>()
         );
+    }
+
+    /// Each document of the tree is the one below it whole, in pico's punctuation: the root is
+    /// the session, the session the transports, the transports the transport and the transport the
+    /// peers, each wrapped as pico's encoder writes it. Turned red by a depth of `tree_doc` that
+    /// opens or closes another depth's text than its own.
+    #[test]
+    fn each_document_holds_the_one_below_it_whole() {
+        let faces = [face(0x0a, 2), face(0x0b, 1)];
+        let got = replies(
+            &identity(Some("tcp/127.0.0.1:7447")),
+            &faces,
+            &format!("@/{ZID}/pico/**"),
+        );
+        let doc = |at: usize| got[at].1.as_str();
+        assert_eq!(doc(0), format!("{{\"session\":{}}}", doc(1)));
+        assert_eq!(
+            doc(1),
+            format!(
+                "{{\"zid\":\"{ZID}\",\"whatami\":\"peer\",\"transports\":{}}}",
+                doc(2)
+            )
+        );
+        assert_eq!(doc(2), format!("[{}]", doc(3)));
+        assert!(doc(3).starts_with("{\"type\":\"unicast\",\"link\":{\"type\":\"tcp\""));
+        assert!(doc(3).ends_with(&format!(",\"peers\":{}}}", doc(4))));
+        assert_eq!(doc(4), format!("[{},{}]", doc(5), doc(6)));
     }
 
     #[test]
