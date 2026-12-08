@@ -1,5 +1,5 @@
 // SCE-GENERATED — DO NOT EDIT
-// source-hash: 6d690afa58f6adff74480581e12271a3fc46c92c2b32893fb0d0501a72e20ebd
+// source-hash: 9609b64d44617537d7b436eadc9c43262846bb18dadbec95e82b0c8a799d68b2
 // source: clock_quality.scxml
 
 
@@ -1246,12 +1246,32 @@ compile_error!("feature `dissect` requires `codec-response`, which this build le
 compile_error!("feature `dissect` requires `codec-response-final`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "dissect-serde", not(feature = "dissect")))]
 compile_error!("feature `dissect-serde` requires `dissect`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "egress-qos-overwrite", not(feature = "codec-push")))]
+compile_error!("feature `egress-qos-overwrite` requires `codec-push`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "egress-qos-overwrite", not(feature = "pubsub-qos")))]
+compile_error!("feature `egress-qos-overwrite` requires `pubsub-qos`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "egress-qos-overwrite", not(feature = "reply-egress-gate")))]
+compile_error!("feature `egress-qos-overwrite` requires `reply-egress-gate`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "egress-qos-overwrite", not(feature = "storage-profile")))]
+compile_error!("feature `egress-qos-overwrite` requires `storage-profile`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "ext-listeners", not(feature = "alloc")))]
+compile_error!("feature `ext-listeners` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "ext-listeners-reentrant", not(feature = "ext-listeners")))]
+compile_error!("feature `ext-listeners-reentrant` requires `ext-listeners`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "ext-pubsub-group-membership", not(feature = "alloc")))]
 compile_error!("feature `ext-pubsub-group-membership` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "ext-pubsub-group-membership", not(feature = "wire-bincode")))]
 compile_error!("feature `ext-pubsub-group-membership` requires `wire-bincode`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "ext-pubsub-serde-codec", not(feature = "alloc")))]
 compile_error!("feature `ext-pubsub-serde-codec` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "growing-chains", not(feature = "alloc")))]
+compile_error!("feature `growing-chains` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "growing-chains", not(feature = "reassembly")))]
+compile_error!("feature `growing-chains` requires `reassembly`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "held-slab", not(feature = "alloc")))]
+compile_error!("feature `held-slab` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "held-tick", not(feature = "alloc")))]
+compile_error!("feature `held-tick` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "interest-future", not(feature = "interest-answer")))]
 compile_error!("feature `interest-future` requires `interest-answer`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-admission", not(feature = "alloc")))]
@@ -1260,6 +1280,8 @@ compile_error!("feature `link-admission` requires `alloc`, which this build leav
 compile_error!("feature `link-settings` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "link-settings", not(feature = "codec-open-body")))]
 compile_error!("feature `link-settings` requires `codec-open-body`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "listener-sets", not(feature = "alloc")))]
+compile_error!("feature `listener-sets` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "liveliness-get", not(feature = "codec-declare")))]
 compile_error!("feature `liveliness-get` requires `codec-declare`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "liveliness-get", not(feature = "rx-control")))]
@@ -1286,6 +1308,12 @@ compile_error!("feature `multicast-declarations` requires `session-multicast`, w
 compile_error!("feature `multicast-ingress-gate` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "multicast-ingress-gate", not(feature = "session-multicast")))]
 compile_error!("feature `multicast-ingress-gate` requires `session-multicast`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "paced-window", not(feature = "alloc")))]
+compile_error!("feature `paced-window` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "paced-window", not(feature = "session-unicast")))]
+compile_error!("feature `paced-window` requires `session-unicast`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "paced-window", not(feature = "transport-batching")))]
+compile_error!("feature `paced-window` requires `transport-batching`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "peer-row-pools", not(feature = "storage-profile")))]
 compile_error!("feature `peer-row-pools` requires `storage-profile`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "pubsub-attachment", not(feature = "attachment-bytes")))]
@@ -1322,6 +1350,8 @@ compile_error!("feature `query-timeout` requires `query-get`, which this build l
 compile_error!("feature `reassembly` requires `codec-frame`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "reply-egress-gate", not(feature = "alloc")))]
 compile_error!("feature `reply-egress-gate` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "retry-schedule", not(feature = "session-unicast")))]
+compile_error!("feature `retry-schedule` requires `session-unicast`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "routing-namespace", not(feature = "alloc")))]
 compile_error!("feature `routing-namespace` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "routing-namespace", not(feature = "keyexpr-prefix")))]
@@ -1386,6 +1416,8 @@ compile_error!("feature `south-subregions` requires `alloc`, which this build le
 compile_error!("feature `south-subregions` requires `handshake-regions`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "switchboard", not(feature = "codec-push")))]
 compile_error!("feature `switchboard` requires `codec-push`, which this build leaves out (feature model `wz-session-core`)");
+#[cfg(all(feature = "transport-closed-whole", not(feature = "face-departures")))]
+compile_error!("feature `transport-closed-whole` requires `face-departures`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "transport-compose", not(feature = "alloc")))]
 compile_error!("feature `transport-compose` requires `alloc`, which this build leaves out (feature model `wz-session-core`)");
 #[cfg(all(feature = "transport-compose", not(feature = "codec-close")))]

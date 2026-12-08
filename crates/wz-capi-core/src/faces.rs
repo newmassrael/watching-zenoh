@@ -6634,8 +6634,8 @@ impl SharedSession {
     /// by a declaration where the key was declared, as a query's leg does. A multicast group is
     /// not asked, as the liveliness get has never been asked on one. `leg` mints the callback of each leg, whose drop is that leg's end, and
     /// `fan`, when the get can be cancelled, is told of each leg as it is issued. Each face's leg
-    /// is asked with `opts`: its timeout, and how a leg the timeout ends is told so. The number of
-    /// legs that were issued on a face.
+    /// ends at the timeout of `opts` and is told so as `opts` says. The number of legs that
+    /// were issued on a face.
     ///
     /// With [`LinkRestriction::Any`] this is the walk the snapshot get has always made: the
     /// same faces, in the same order.

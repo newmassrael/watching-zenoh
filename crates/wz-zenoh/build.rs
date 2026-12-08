@@ -76,6 +76,7 @@ const ENGINE_DOORS: &[&str] = &[
     "admission-retry",
     "advanced-host",
     "atomic-publish",
+    "declaration-watch",
     "link-restriction",
     "open-policies",
     "shared-key-ids",

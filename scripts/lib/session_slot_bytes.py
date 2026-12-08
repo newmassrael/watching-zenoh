@@ -58,8 +58,7 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import no_allocator_link_gate as gate  # noqa: E402
 
 ROOT = gate.REPO_ROOT

@@ -353,9 +353,7 @@ def main(argv: list[str]) -> int:
         for line in plan_lines(estimate(text, args.set, names), args.set, budget, str(path)):
             print(line)
         return 0
-    here = str(Path(__file__).resolve().parent)
-    if here not in sys.path:
-        sys.path.insert(0, here)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     import lane_digest  # noqa: PLC0415 -- only `tiers` reads the lane set, and it is slow to import
 
     try:

@@ -1118,9 +1118,13 @@ impl Default for WriteFilterScope {
 /// client ask. `intersects`: every declaration whose key meets the filter's, as a filter
 /// that asks no aggregated answer counts them, so a peer that declares a wider key and
 /// answers no Interest opens it; an answer a router aggregated for another filter of the
-/// session whose key meets this one's opens it too. `equals`, as zenoh-pico: only a
-/// declaration on the filter's own key, which is the key a router's aggregated answer
-/// names. A filter that asks no aggregated answer is counted the same under either value.
+/// session whose key meets this one's opens it too. `equals`, as zenoh-pico reads a
+/// router's answer: of a peer that answers the session's Interests, only a declaration on
+/// the filter's own key, which is the key a router's aggregated answer names; a peer that
+/// answers no Interest aggregates nothing, so each declaration it pushes opens the filter
+/// where its key meets the filter's, where zenoh-pico's filter stays closed and holds every
+/// write back. A filter that asks no aggregated answer is counted the same under either
+/// value.
 /// Upstream: zenoh asks its peers for no aggregated answer: a publisher's and a querier's
 /// Interest are never aggregate (`zenoh/src/api/session.rs` @
 /// `options: InterestOptions::KEYEXPRS + InterestOptions::SUBSCRIBERS,`), so a declaration

@@ -311,6 +311,11 @@ impl PlannedOpen {
         // A plan read for a build without the interceptors that stated a policy was refused.
         #[cfg(not(feature = "interceptors"))]
         let traffic_policy = None;
+        #[cfg(feature = "auth-pubkey")]
+        let pubkey = match plan.auth.as_ref() {
+            Some(statement) => pubkey_of(statement).map_err(PlanNotOpened::Refused)?,
+            None => None,
+        };
         let open_timeout_ms = millis(plan.dial.open_timeout);
         // A client's single-link connect reads no endpoint's `#exit_on_failure`, as zenoh's does
         // not.
@@ -417,7 +422,7 @@ impl PlannedOpen {
             lease_beside_read: choices.lease_beside_read,
             // The identity the document's `transport/auth/pubkey` names.
             #[cfg(feature = "auth-pubkey")]
-            pubkey: plan.auth.as_ref().and_then(pubkey_of),
+            pubkey,
             // A plan read for a build without it that stated one of its keys was refused by the key.
             #[cfg(not(feature = "auth-pubkey"))]
             pubkey: None,
@@ -492,20 +497,16 @@ fn traffic_policy_of(
     policy: &PolicyStatement,
 ) -> Result<Option<crate::SessionTrafficPolicy>, OpenRefusal> {
     let mut stated = policy.interceptor_config();
+    // Each kind the build runs moves from what the policy states to what the session runs; what
+    // is left states the kinds it does not.
     let mut runs = crate::SessionTrafficPolicy::default();
-    runs.acl = stated.acl.take();
+    core::mem::swap(&mut runs.acl, &mut stated.acl);
     #[cfg(feature = "access-downsampling")]
-    {
-        runs.downsampling = core::mem::take(&mut stated.downsampling);
-    }
+    core::mem::swap(&mut runs.downsampling, &mut stated.downsampling);
     #[cfg(feature = "access-quota")]
-    {
-        runs.low_pass = core::mem::take(&mut stated.low_pass);
-    }
+    core::mem::swap(&mut runs.low_pass, &mut stated.low_pass);
     #[cfg(feature = "access-qos-overwrite")]
-    {
-        runs.qos_overwrite = core::mem::take(&mut stated.qos_overwrite);
-    }
+    core::mem::swap(&mut runs.qos_overwrite, &mut stated.qos_overwrite);
     if !stated.is_inert() {
         return Err(OpenRefusal::Security);
     }
@@ -533,22 +534,26 @@ fn usrpwd_of(statement: &AuthStatement) -> Option<crate::SessionUsrPwd> {
 /// The public-key authentication `statement` asks the session's links to run: the identity it
 /// names, presented on the links the session dials and asked of the peers of those it takes, and
 /// no peer key admitted, as upstream reads no set of known keys from its document and so refuses
-/// every initiator and admits every responder; `None` for a statement of no identity.
+/// every initiator and admits every responder; `None` for a statement of no identity. An identity
+/// rsa does not decode is refused as security rather than opened unauthenticated: the reader
+/// checks it by rsa's own rules, so this is never met while the two agree.
 #[cfg(feature = "auth-pubkey")]
-fn pubkey_of(statement: &AuthStatement) -> Option<crate::SessionPubKey> {
+fn pubkey_of(statement: &AuthStatement) -> Result<Option<crate::SessionPubKey>, OpenRefusal> {
     use wz_auth::pubkey::rsa::pkcs1::DecodeRsaPrivateKey;
     use wz_auth::pubkey::rsa::RsaPrivateKey;
     use wz_auth::pubkey::PubKeyLookup;
 
-    let identity = statement.identity()?;
+    let Some(identity) = statement.identity() else {
+        return Ok(None);
+    };
     // The reader checked the key by rsa's own rules (`wz_open_plan::pubkey_identity`, whose tests
     // pin the two verdicts equal).
     let key = RsaPrivateKey::from_pkcs1_der(identity.private_key_pkcs1_der())
-        .expect("an identity the reader held is a key rsa decodes");
-    Some(crate::SessionPubKey::new(
+        .map_err(|_| OpenRefusal::Security)?;
+    Ok(Some(crate::SessionPubKey::new(
         key,
         PubKeyLookup::gated(Vec::new()),
-    ))
+    )))
 }
 
 /// How a session of `role` holds the endpoints it dials: a client's are alternatives, the first

@@ -76,7 +76,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-sys.path.insert(0, str(REPO_ROOT / "scripts" / "lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import zenoh_c_archive_arm as _archive  # noqa: E402
 
 ARMS = _archive.ARMS

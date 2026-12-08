@@ -3653,11 +3653,10 @@
 # green over tests nothing compiled.
 # MEASURED before widening, per this block's own rule: `cargo test -p wz-rest
 # --features rest-sse-subscribe,adminspace-plugins-handlers` = 21 passed /
-# 0 failed, 11s. Ten of those seconds are one test: `rest_admin_plugin_e2e`
-# asks the bridge about itself, and the admin GET is also routed to the far
-# face, which has no matching queryable and never finals — so the query is
-# reaped at the bridge's own `QUERY_TIMEOUT_MS`. Upstream's plugin issues its
-# GET the same way; the cost is the shape of a REST admin GET, not a stall.
+# 0 failed, 11s. Ten of those seconds were one test, `rest_admin_plugin_e2e`,
+# whose admin GET was also routed to a far face that never finals. The test now
+# asks the bridge's own node, which has no far face, so it is not reaped at the
+# bridge's `QUERY_TIMEOUT_MS`; not measured since.
 "wz-rest:*:8749a640" = "wz-rest|hook||"
 "wz-rest:*:8749a640 adminspace-plugins-handlers" = ""
 "wz-rest:*:8749a640 rest-sse-subscribe" = ""
@@ -4542,6 +4541,14 @@
 "wz-runtime-tokio:session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_arrived:bf7e82aa liveliness-token" = ""
 "wz-runtime-tokio:session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_arrived:bf7e82aa remote-declaration-watch" = ""
 "wz-runtime-tokio:session::tests::a_declaration_event_names_the_peer_that_was_connected_when_it_arrived:bf7e82aa session-reconnect" = ""
+
+# The session's `held-replies-at-deadline` in a build whose domain allows `discard`
+# (`WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DISCARD=on`): the default build holds `deliver`
+# alone, so only this leg selects `discard` and judges a get whose deadline lets what it held go.
+# Scope `lane`: the environment builds the session core and every crate over it again; its
+# seconds are not measured on a build host yet.
+"wz-runtime-tokio:session::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_sessions_policy_says:4333c5fb" = "wz-runtime-tokio|lane|session::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_sessions_policy_says|"
+"wz-runtime-tokio:session::tests::a_latest_query_hands_what_it_held_at_its_deadline_as_the_sessions_policy_says:4333c5fb @env:WZ_POLICY_HELD_REPLIES_AT_DEADLINE_ALLOWS_DISCARD=on" = ""
 "wz-runtime-tokio:session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told:bf7e82aa" = "wz-runtime-tokio|hook|session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told|"
 "wz-runtime-tokio:session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told:bf7e82aa codec-declare" = ""
 "wz-runtime-tokio:session::tests::a_listener_declared_after_the_peer_finished_reads_the_fact_and_is_not_told:bf7e82aa declarations-synced-event" = ""
@@ -4628,6 +4635,14 @@
 # configuration's mapping onto the document, the key loader) stay beside that runtime.
 "wz-runtime-tokio:zenoh_config_runtime_tests:::f1f88273" = "wz-runtime-tokio|hook|zenoh_config_runtime_tests::|"
 "wz-runtime-tokio:zenoh_config_runtime_tests:::f1f88273 zenoh-config" = ""
+
+# A group member's session with no unicast session: its link halves keep no batch their link
+# refused (`wz_link_keeps`), since the drive that offers a kept batch again is the unicast
+# session's. The filter is EMPTY: the leg is the build of that form, every test it compiles.
+"wz-session-core:*:4ed7e32d" = "wz-session-core|hook||"
+"wz-session-core:*:4ed7e32d codec-response-final" = ""
+"wz-session-core:*:4ed7e32d declare-subscriber" = ""
+"wz-session-core:*:4ed7e32d session-multicast" = ""
 
 # `peer-row-pools`, the rows of the lent tables kept in pools the faces of a session share: its
 # own tests are in `peer_tables` and `id_map`, and it changes the backing of every lent table the
@@ -6499,7 +6514,17 @@
 "wz-storage-host:*:8338adeb" = "wz-storage-host|hook||"
 "wz-storage-host:*:8338adeb plugins" = ""
 "wz-storage-host:*:8338adeb storage-aligner" = ""
+"wz-storage-host:*:8338adeb storage-backend-filesystem" = ""
 "wz-storage-host:*:8338adeb storage-mgr-garbage-collection" = ""
+
+# The volume a host of the storage manager resolves a name to (`wz-storage-volumes`): the builder
+# of a named backend and of a declared volume, and the volume loaded from a library at run time
+# (whose tests skip, as this table does not build the example library; Layer C1bv builds it and
+# requires it). No filter, as the host's leg above.
+"wz-storage-volumes:*:844559f9" = "wz-storage-volumes|hook||"
+"wz-storage-volumes:*:844559f9 adminspace-config-hotreload" = ""
+"wz-storage-volumes:*:844559f9 storage-backend-filesystem" = ""
+"wz-storage-volumes:*:844559f9 storage-mgr-dynamic-volume-loading" = ""
 
 # The storage plane is the wz-storage crate's (server-layer split, steps 2-4), and its
 # gated tests went with it: the plugins document reader's (step 3) and the history,
@@ -6575,6 +6600,16 @@
 "zenoh-ext:*:3f76efba" = "zenoh-ext|hook||"
 "zenoh-ext:*:3f76efba unstable" = ""
 
+# zenoh-ext's group on the cooperative engine (`zenoh_ext::group`, the group the C ABIs join over
+# the session's engine): two peers that join one group see each other, a member that leaves runs
+# out of its lease, and wild ids are refused. The leg above runs the same tests on the tokio
+# engine.
+"zenoh-ext:member:2aa40a21" = "zenoh-ext|hook|member|"
+"zenoh-ext:member:2aa40a21 -default" = ""
+"zenoh-ext:member:2aa40a21 unstable" = ""
+"zenoh-ext:member:2aa40a21 zenoh/engine-coop" = ""
+"zenoh-ext:member:2aa40a21 zenoh/transport_tcp" = ""
+
 # ── R3506 — zenoh-keyexpr, the family crate that carries upstream's feature names ──
 #
 # `internal` gates the doc-hidden items zenoh's own crates use (`chunks`, `is_wild`) and
@@ -6622,8 +6657,8 @@
 
 # ── the Rust doors of four default-off policy switches and of the open's policies ──
 #
-# `link-restriction`, `targeted-query`, `admission-retry` and `atomic-publish` of the
-# `zenoh` crate are wz's own additions, so no upstream arm grades them
+# `link-restriction`, `targeted-query`, `admission-retry`, `atomic-publish` and
+# `declaration-watch` of the `zenoh` crate are wz's own additions, so no upstream arm grades them
 # (`WZ_EXTENSION` in `feature_public_surface_census.py` holds each to this table), and so
 # is `open-policies`, the door of the open's own layer of policies. Their tests sit in the
 # crate's session and config test modules and run in a build that turns the features on;
@@ -6632,6 +6667,7 @@
 "zenoh:*:bd4b4d4f" = "zenoh|hook||"
 "zenoh:*:bd4b4d4f admission-retry" = ""
 "zenoh:*:bd4b4d4f atomic-publish" = ""
+"zenoh:*:bd4b4d4f declaration-watch" = ""
 "zenoh:*:bd4b4d4f link-restriction" = ""
 "zenoh:*:bd4b4d4f open-policies" = ""
 "zenoh:*:bd4b4d4f targeted-query" = ""
@@ -6860,10 +6896,12 @@
 # The session's tests module on the cooperative engine (`engine-coop`), which a build that also
 # names `engine-tokio` does not run, so the leg builds without the default features; the tokens
 # are the tests' own build: the group's `udp/` links, the configuration's key ids and the
-# `unstable` and `internal` surfaces they read. The default build runs the module on the tokio
-# engine; the filter is the module, so a test added there runs on both. 173 tests, 5 s of tests.
+# `unstable` and `internal` surfaces they read, and the declaration watch, whose tests sit in the
+# module. The default build runs the module on the tokio engine; the filter is the module, so a
+# test added there runs on both. 173 tests, 5 s of tests.
 "zenoh:api::session::tests:::393d45d5" = "zenoh|hook|api::session::tests::|"
 "zenoh:api::session::tests:::393d45d5 -default" = ""
+"zenoh:api::session::tests:::393d45d5 declaration-watch" = ""
 "zenoh:api::session::tests:::393d45d5 engine-coop" = ""
 "zenoh:api::session::tests:::393d45d5 internal" = ""
 "zenoh:api::session::tests:::393d45d5 shared-key-ids" = ""

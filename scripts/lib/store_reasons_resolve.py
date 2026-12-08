@@ -119,7 +119,7 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts" / "lib"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import upstream_citation_anchor_gate as anchor  # noqa: E402 -- after the path insert
 

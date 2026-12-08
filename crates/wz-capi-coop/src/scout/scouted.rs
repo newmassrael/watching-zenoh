@@ -126,8 +126,11 @@ where
     match (plan.router_hold, plan.window) {
         (Some(hold), _) => std::thread::sleep(hold),
         (None, Some(window)) => {
-            let deadline = Instant::now() + window;
-            while !started(&plan.behind, engine) && Instant::now() < deadline {
+            // A window past the clock's reach has no end but the start it waits for.
+            let deadline = Instant::now().checked_add(window);
+            while !started(&plan.behind, engine)
+                && deadline.is_none_or(|deadline| Instant::now() < deadline)
+            {
                 std::thread::sleep(WINDOW_LOOK);
             }
         }

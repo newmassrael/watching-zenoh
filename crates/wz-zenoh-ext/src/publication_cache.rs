@@ -286,7 +286,6 @@ impl PublicationCache {
         let resources_limit = conf.resources_limit;
         let history = conf.history;
 
-        // TODO(yuyuan): use CancellationToken to manage it
         let token = TerminatableTask::create_cancellation_token();
         let token2 = token.clone();
         let serve = async move {

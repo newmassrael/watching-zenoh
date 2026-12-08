@@ -220,6 +220,13 @@ pub(crate) fn dequeues() -> usize {
     DEQUEUES.with(|dequeues| dequeues.borrow().len())
 }
 
+/// Make room for `more` dequeues of this thread to be told of with nothing of the heap, for a
+/// test that counts what the thread allocates.
+#[cfg(test)]
+pub(crate) fn keep_room_for_dequeues(more: usize) {
+    DEQUEUES.with(|dequeues| dequeues.borrow_mut().reserve(more));
+}
+
 /// The milliseconds each dequeue of this thread after its first `before` was asked to wait, in
 /// their order.
 #[cfg(test)]

@@ -209,7 +209,8 @@ impl TurnsHost for ThreadHost {
     }
 
     fn wait(&self, at_us: u64, wakes: bool) -> bool {
-        let until = self.started + Duration::from_micros(at_us);
+        // An instant past the clock's reach is never come to: the wait is told or stopped.
+        let until = self.started.checked_add(Duration::from_micros(at_us));
         let held = self
             .told
             .stopped
@@ -220,7 +221,9 @@ impl TurnsHost for ThreadHost {
             .woken
             .wait_timeout_while(
                 held,
-                until.saturating_duration_since(Instant::now()),
+                until.map_or(Duration::MAX, |until| {
+                    until.saturating_duration_since(Instant::now())
+                }),
                 |stopped| {
                     !*stopped
                         && !self.told.lease_owed.load(Ordering::Acquire)

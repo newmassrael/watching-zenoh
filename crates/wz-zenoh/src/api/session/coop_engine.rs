@@ -821,6 +821,26 @@ impl CoopSession {
         SessionApi::undeclare_matching_listener(self.drive.engine_ref(), u64::from(id));
     }
 
+    /// Tell `callback` what the peers of the session's links declare and retract of `kind` on a
+    /// key that intersects `key` (every key with none), until [`Self::undeclare_decl_watch`] is
+    /// called with the word returned. `notifier` is let go with the callback.
+    #[cfg(feature = "declaration-watch")]
+    pub(super) fn declare_decl_watch(
+        &self,
+        kind: crate::api::declaration_watch::DeclarationKind,
+        key: Option<&str>,
+        callback: Callback<crate::api::declaration_watch::DeclarationEvent>,
+        notifier: Option<SyncGroupNotifier>,
+    ) -> ZResult<u64> {
+        port_glue::declare_decl_watch(self.drive.engine_ref(), kind, key, callback, notifier)
+    }
+
+    /// Stop the declaration watch `row` names and let go of its callback.
+    #[cfg(feature = "declaration-watch")]
+    pub(super) fn undeclare_decl_watch(&self, row: u64) {
+        port_glue::undeclare_decl_watch(self.drive.engine_ref(), row)
+    }
+
     /// Whether anything `kind` counts matches `key` among the declarations `destination`
     /// admits, read now.
     pub(super) fn matching_status(
@@ -1354,6 +1374,8 @@ mod tests {
     mod interceptors;
     #[cfg(feature = "unstable")]
     mod links;
+    #[cfg(feature = "unstable")]
+    mod multilink;
 
     /// A loopback port nothing holds, below every platform's ephemeral range, so a session that
     /// listens on port 0 is never handed it between the choice and the use; each number is handed
@@ -1856,8 +1878,7 @@ mod tests {
             .expect("a key zenoh reads");
         let refused = crate::open(config)
             .wait()
-            .err()
-            .expect("a key the engine does not act on refuses the open");
+            .expect_err("a key the engine does not act on refuses the open");
         assert!(refused.to_string().contains(NOT_ACTED_ON), "{refused}");
     }
 
@@ -1890,8 +1911,7 @@ mod tests {
             "",
         ))
         .wait()
-        .err()
-        .expect("a key the links drop refuses the open");
+        .expect_err("a key the links drop refuses the open");
         assert!(refused.to_string().contains("iface"), "{refused}");
     }
 
@@ -1924,8 +1944,7 @@ mod tests {
             .expect("a key zenoh reads");
         let refused = crate::open(config)
             .wait()
-            .err()
-            .expect("a key the engine does not act on refuses the open");
+            .expect_err("a key the engine does not act on refuses the open");
         assert!(refused.to_string().contains(NOT_ACTED_ON), "{refused}");
     }
 
@@ -2827,7 +2846,6 @@ mod tests {
             .info()
             .transports()
             .wait()
-            .into_iter()
             .map(|transport| transport.zid().to_string())
             .collect();
         assert_eq!(zids, vec![dialler.zid().to_string()]);

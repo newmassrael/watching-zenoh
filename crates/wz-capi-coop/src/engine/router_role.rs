@@ -243,7 +243,9 @@ impl LocalFace {
     /// The id of an interest the session asks the router for tokens under: never zero.
     #[cfg(feature = "liveliness")]
     fn interest(&self) -> u64 {
-        self.next_interest.fetch_add(1, Ordering::Relaxed) + 1
+        self.next_interest
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1)
     }
 
     #[cfg(feature = "query")]

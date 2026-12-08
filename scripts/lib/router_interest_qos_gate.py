@@ -127,7 +127,7 @@ FACE_ID = re.compile(r"\bFaceId\b")
 #: Where the ROUTER's `FaceId` is declared: the one face id that names a face
 #: a router forwards between. Any other crate's `FaceId` is a name it gave a
 #: thing of its own.
-ROUTER_FACE_ID_FILE = "crates/wz-runtime-tokio/src/accept_loop.rs"
+ROUTER_FACE_ID_FILE = "crates/wz-router-core/src/face.rs"
 
 #: A `FaceId` item declared by a crate: a struct, an enum or a type alias.
 FACE_ID_DEF = re.compile(
