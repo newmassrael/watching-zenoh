@@ -563,6 +563,85 @@ No signature, type or layout changes.
 A change of meaning, approved by owner 2026-12-07: each link encodes into a transmit ring of its own, so the shared pool's TX_POOL_SLOTS limit is gone and the memory rows count a ring per link
 '''
 
+[[correction]]
+revision = 16
+records = ["correct-rev-16-core-name"]
+summary = '''
+It moved to 16 when the capability macros a library's `zenoh-pico/config.h` states and the
+`zext/` headers test took the namespace of the C API they guard: `ZEXT_FEATURE_<ID>` in place
+of the core's own prefix, one name with no alias. A shipped header is the consumer's, and a
+feature macro of another prefix than the API's was the one name of the core a program had to
+spell. The old names are gone, which is a break: a program whose `#if` tests one sees every
+door it guards as absent, so it is rebuilt against the new names. No library of major 1 has
+been released, so the major stays.
+'''
+reason = '''
+owner 2026-12-04: no core name in the product
+'''
+approved_by = "coordinator, delegated by owner 2026-12-05"
+
+[[correction]]
+revision = 2
+records = ["correct-rev-2-core-name"]
+summary = '''
+It moved to 2 when the meaning of a behaviour of this library's own changed: with a registered clock
+(`zext_clock_source_register`), `z_timestamp_new` gives a program the clock's time whatever
+the clock's standing, and the `clock-quality-stamping` policy holds back only the data the node
+stamps; at 1 a `trusted-only` build gave a program no time until the clock was reported trusted.
+Also at 2, every time one session gives strictly increases, whichever clock it is read from and
+whether a program asks for it (`z_timestamp_new`) or the session's advanced publisher stamps a
+sample with it: one last time given per session, which the session's node clock learns. So a
+stamp made after a registered clock ahead of the system clock is removed goes on from the last
+one given, and a sample is never stamped at or before a time a program was given; at 1 the
+first was the system clock's reading and the two were not ordered against each other. And at 2
+an advanced put or delete that cannot be given a time is refused with
+`Z_ERR_TIMESTAMP_GENERATION_FAILED` and sends nothing, as pico refuses the put whose
+`z_timestamp_new` failed: a session with no time left, and a `trusted-only` build whose clock
+is not yet reported synchronised; at 1 the second sent the sample stamped with the system clock.
+'''
+reason = '''
+owner 2026-12-04: no core name in the product
+'''
+approved_by = "coordinator, delegated by owner 2026-12-05"
+
+[[correction]]
+revision = 30
+records = ["correct-rev-30-core-name"]
+summary = '''
+The pico C ABI library a host program links with its own extension doors (`host-peer-ext`), and the
+Windows release library over it in both of zenoh-pico's threading arms (`host-peer-ext-admin`,
+`host-peer-ext-admin-st`), carry each of its own behaviours a session's policy chooses at the
+open, so their `config.h` states its `ZEXT_FEATURE_*` macro 1 where it stated 0. Each behaviour
+stays off until a session's document or policies turn it on, its policy's default being what
+zenoh-pico's session does, so a program that states no policy sees no change; one that asks
+`zext_capability_present` for such a capability, or reads its macro, is now told it is there.
+`concurrent-reads` is in the multi-threaded arms alone, which it implies. No signature, type or
+layout changes.
+A change of break, approved by coordinator under owner delegation 2026-12-07 (owner rulings 2026-12-03, 2026-12-06): the release arms carry each behaviour capability, off until a session's policy turns it on, so their config.h states its ZEXT_FEATURE_ macro 1
+'''
+reason = '''
+owner 2026-12-04: no core name in the product
+'''
+approved_by = "coordinator, delegated by owner 2026-12-05"
+
+[[correction]]
+revision = 34
+records = ["correct-rev-34-core-name"]
+summary = '''
+The module a log record names (`zext_log_record_t.module`, capability `log-sink`) is one of a
+closed set of words: "session" for the library's own work, "link" for a link's end and an endpoint
+that came to no link, "log" for the record of how many records a full ring
+dropped, and "sce" for the statecharts' runtime. A record the library writes with
+no target of its own names "session" where it named the path of the module that wrote it, and
+"link" and "log" were before each a path of the library's own module. No
+symbol, layout or value of the header changes.
+A change of meaning, approved by owner 2026-12-07: a record names the part of the library a program can filter by, from a set the header states, and never an internal module path or the name of the library's core
+'''
+reason = '''
+owner 2026-12-04: no core name in the product
+'''
+approved_by = "coordinator, delegated by owner 2026-12-05"
+
 [[capability]]
 id = 1
 name = "link-udp"

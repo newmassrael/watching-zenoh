@@ -115,6 +115,9 @@ typedef uint8_t zext_replay_live_t;
  * must not call a door of its own subscriber. Keep the session (and a
  * publisher's publisher) until the object is dropped. */
 
+/* The shape of a publisher's cache, read under SIZED STRUCTS (zext.h): how
+ * long a kept frame may be, how many frames are kept per instance and for how
+ * many instances. */
 typedef struct zext_replay_shape_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   size_t frame_max;   /* the longest frame kept, at least 1 */
@@ -122,6 +125,8 @@ typedef struct zext_replay_shape_t {
   uint32_t instances; /* at least 1 */
 } zext_replay_shape_t;
 
+/* What a publisher's cache did, written by
+ * zext_replay_publisher_get_counts. */
 typedef struct zext_replay_publisher_counts_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
@@ -269,6 +274,9 @@ typedef struct zext_replay_sample_t {
   uint32_t reserved_tail; /* zero */
 } zext_replay_sample_t;
 
+/* The options of a subscriber, read by zext_replay_subscriber_new under
+ * SIZED STRUCTS (zext.h); the program takes the defaults from
+ * zext_replay_subscriber_options_default and states the rest. */
 typedef struct zext_replay_subscriber_options_t {
   size_t struct_size; /* sizeof this struct, set by the program */
   zext_replay_publisher_slot_t *slots; /* at least one row */
@@ -289,6 +297,8 @@ typedef struct zext_replay_subscriber_options_t {
                                   BORROWED); not read otherwise */
 } zext_replay_subscriber_options_t;
 
+/* What a subscriber did with the replies and samples it was handed, written
+ * by zext_replay_subscriber_get_counts. */
 typedef struct zext_replay_subscriber_counts_t {
   size_t struct_size; /* sizeof this struct, set by the program */
 #if SIZE_MAX == 0xFFFFFFFFu
