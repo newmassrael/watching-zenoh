@@ -74,6 +74,23 @@ impl PicoClient {
     }
 }
 
+impl PicoClient {
+    /// Whether the client exited within `stall`: a one-shot program that ends once it has sent
+    /// what it was asked to.
+    pub(super) fn ended(&mut self, stall: Duration) -> bool {
+        let until = Instant::now() + stall;
+        loop {
+            if let Ok(Some(_)) = self.child.child_mut().try_wait() {
+                return true;
+            }
+            if Instant::now() >= until {
+                return false;
+            }
+            sleep(Duration::from_millis(10));
+        }
+    }
+}
+
 impl Drop for PicoClient {
     fn drop(&mut self) {
         let _ = self.child.child_mut().kill();
@@ -104,6 +121,17 @@ pub(super) fn pico_client(
     endpoint: &str,
     ready: &str,
 ) -> PicoClient {
+    pico_client_with(program, key, endpoint, &[], ready)
+}
+
+/// [`pico_client`] with the program's own options `more` after the common ones.
+pub(super) fn pico_client_with(
+    program: &'static str,
+    key: &str,
+    endpoint: &str,
+    more: &[&str],
+    ready: &str,
+) -> PicoClient {
     let binary = zenoh_pico_cli_binary(program);
     for attempt in 1..=OPEN_ATTEMPTS {
         let stdout = tempfile::tempfile().expect("tempfile for the pico client's stdout");
@@ -118,6 +146,7 @@ pub(super) fn pico_client(
                     .args(["-oL", "-eL"])
                     .arg(&binary)
                     .args(["-k", key, "-e", endpoint, "-m", "client"])
+                    .args(more)
                     .stdout(Stdio::from(writer))
                     .stderr(Stdio::inherit())
                     .spawn()
