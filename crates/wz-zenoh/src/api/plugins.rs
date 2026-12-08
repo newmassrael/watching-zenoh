@@ -634,19 +634,21 @@ mod tests {
         let declared = serde_json::json!({
             "storages": { "s1": { "key_expr": "demo/**", "volume": "memory" } }
         });
-        let asked = asked.lock().unwrap();
-        assert_eq!(
-            asked[0],
-            (String::new(), serde_json::json!({}), declared.clone())
-        );
-        assert_eq!(
-            asked[1],
-            (
-                String::new(),
-                declared,
-                serde_json::json!({ "storages": {} })
-            )
-        );
+        {
+            let asked = asked.lock().unwrap();
+            assert_eq!(
+                asked[0],
+                (String::new(), serde_json::json!({}), declared.clone())
+            );
+            assert_eq!(
+                asked[1],
+                (
+                    String::new(),
+                    declared,
+                    serde_json::json!({ "storages": {} })
+                )
+            );
+        }
         assert_eq!(
             session
                 .config()
@@ -654,7 +656,6 @@ mod tests {
                 .expect("the document is held"),
             r#"{"storages":{}}"#
         );
-        drop(asked);
         session.close().await.expect("closes");
     }
 
