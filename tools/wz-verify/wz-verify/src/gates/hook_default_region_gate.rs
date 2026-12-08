@@ -203,7 +203,7 @@ const DEFERRED: &[Deferred] = &[
         needle: "scripts/lib/guarded_count_gate.py",
         why: "it predicts, from a per-clone cache, the verdicts of count guards that are lines \
               of the lanes owning them, and every lane runs on hosted CI \
-              (\x60unwired_lane_lint.py\x60), so no lane of its own is owed (owner decision \
+              (the unwired-lane lint holds that), so no lane of its own is owed (owner decision \
               2026-12-05: local verification within minutes)",
         lane: None,
         runs: "",
