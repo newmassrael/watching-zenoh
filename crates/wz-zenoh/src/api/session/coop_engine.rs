@@ -1869,8 +1869,7 @@ mod tests {
             .expect("a key zenoh reads");
         let refused = crate::open(config)
             .wait()
-            .err()
-            .expect("a key the engine does not act on refuses the open");
+            .expect_err("a key the engine does not act on refuses the open");
         assert!(refused.to_string().contains(NOT_ACTED_ON), "{refused}");
     }
 
@@ -1903,8 +1902,7 @@ mod tests {
             "",
         ))
         .wait()
-        .err()
-        .expect("a key the links drop refuses the open");
+        .expect_err("a key the links drop refuses the open");
         assert!(refused.to_string().contains("iface"), "{refused}");
     }
 
@@ -1937,8 +1935,7 @@ mod tests {
             .expect("a key zenoh reads");
         let refused = crate::open(config)
             .wait()
-            .err()
-            .expect("a key the engine does not act on refuses the open");
+            .expect_err("a key the engine does not act on refuses the open");
         assert!(refused.to_string().contains(NOT_ACTED_ON), "{refused}");
     }
 
@@ -2813,7 +2810,6 @@ mod tests {
             .info()
             .transports()
             .wait()
-            .into_iter()
             .map(|transport| transport.zid().to_string())
             .collect();
         assert_eq!(zids, vec![dialler.zid().to_string()]);
