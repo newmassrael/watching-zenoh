@@ -294,7 +294,6 @@ local-queryable = [
 # (`deploy/wz-config.toml`). The tokio engine reads its links on tasks of its own whatever is
 # named, so the core carries only the capability's name and nothing is forwarded to it.
 concurrent-reads = [
-    "wz-capi-core?/concurrent-reads",
     "wz-capi-coop?/concurrent-reads",
     "wz-capi-coop?/read-team",
     # On Windows each thread of that team that owns faces waits on a completion port of its own
@@ -310,13 +309,11 @@ concurrent-reads = [
 # to it.
 listen-in-background = [
     "peer",
-    "wz-capi-core?/listen-in-background",
     "wz-capi-coop?/listen-in-background",
     "wz-session-core/carries-listen-in-background",
 ]
 accept-pending-close = [
     "peer",
-    "wz-capi-core?/accept-pending-close",
     "wz-capi-coop?/accept-pending-close",
     "wz-session-core/carries-accept-pending-close",
 ]
@@ -324,10 +321,7 @@ accept-pending-close = [
 # `quic/` links, which `transport_tls` and `transport_quic` provide (`deploy/wz-config.toml`):
 # each puts `on` in its policy's domain, and the plan reads both on the cooperative engine. The
 # tokio engine reads neither, so they forward to no engine.
-tls-material-at-link = [
-    "wz-capi-core?/tls-material-at-link",
-    "wz-session-core/carries-tls-material-at-link",
-]
+tls-material-at-link = ["wz-session-core/carries-tls-material-at-link"]
 tls-empty-roots-refused = ["wz-session-core/carries-tls-empty-roots-refused"]
 # One transport to a remote node when both dial, or one dials twice, as zenoh-c's session holds
 # one for each zid: a second link to a node the session holds is refused with MAX_LINKS in its
@@ -339,7 +333,6 @@ tls-empty-roots-refused = ["wz-session-core/carries-tls-empty-roots-refused"]
 # forwards nothing to it.
 link-admission = [
     "peer",
-    "wz-capi-core?/link-admission",
     "wz-capi-coop?/link-admission",
     "wz-session-core/carries-link-admission",
 ]

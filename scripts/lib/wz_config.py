@@ -163,8 +163,9 @@ limit and binds the name the code uses to the generated value.
   2. For each ABI crate (pico, c): every capability the declaration gives it is a feature, and
      the capability-to-capability edges of that feature are EXACTLY the declared `implies`
      restricted to the capabilities the crate has; it forwards `wz-capi-core/<id>` unless the
-     core carries only the capability's name (`core_names_only`): such a forward hands the tokio
-     engine nothing, and a new line naming that engine is what `tokio_exit_ratchet.py` refuses.
+     core carries only the capability's name, or that and the session core's carrier the ABI's
+     feature forwards itself (`core_names_only`): such a forward hands the tokio engine nothing,
+     and a new line naming that engine is what `tokio_exit_ratchet.py` refuses.
   3. For the core: the same capabilities are features, their edges are a SUBSET of the declared
      `implies` (the core is the model; it does not repeat an ABI's rule), and the default set
      is the base plus every capability that is on by default.
@@ -884,14 +885,22 @@ def core_sources() -> dict[str, str]:
 
 def core_names_only(decl: dict, core_feats: dict, sources: dict[str, str]) -> set[str]:
     """The capabilities the core (`wz-capi-core`, the tokio engine) carries only the name of: its
-    feature of the capability names nothing but other capabilities, and none of its `sources`
-    reads that feature. An ABI crate's feature of such a capability need not forward to the core:
-    the forward would hand the tokio engine nothing (docs/design/tokio-engine-exit.md, A6). A
-    capability the core implies one with code of forwards that one through the ABI's own edge."""
+    feature of the capability names nothing but other capabilities and the session core's carrier
+    of a policy that capability turns on, and none of its `sources` reads that feature. An ABI
+    crate's feature of such a capability need not forward to the core: the forward would hand the
+    tokio engine nothing (docs/design/tokio-engine-exit.md, A6), since the ABI's own feature
+    forwards that carrier to the session core itself (rule 11). A capability the core implies one
+    with code of forwards that one through the ABI's own edge."""
     caps = decl["caps"]
     read = {name for text in sources.values() for name in FEATURE_NAME_RE.findall(text)}
+    carriers: dict[str, set[str]] = {}
+    for pol in decl.get("policies", []):
+        feature = carrier_feature(pol)
+        if feature is not None:
+            carriers.setdefault(pol["capability"], set()).add(f"{SESSION_CORE}/{feature}")
     return {cid for cid in caps
-            if cid in core_feats and cid not in read and all(edge in caps for edge in core_feats[cid])}
+            if cid in core_feats and cid not in read
+            and all(edge in caps or edge in carriers.get(cid, set()) for edge in core_feats[cid])}
 
 
 def abi_lib_sources(abis: list[str]) -> dict[str, str]:
@@ -8835,6 +8844,18 @@ def cmd_selftest() -> int:
                            {"a": [], "b": ["dep:x"], "c": [], "d": ["a"], "e": ["runtime-x"],
                             "not-a-capability": []},
                            {"crates/k/src/x.rs": '#[cfg(feature = "c")]'}) == {"a", "d"})
+    expect("a core feature that turns on only its own policy's carrier carries no more than the "
+           "name, and one that turns on another capability's carrier carries more",
+           core_names_only({"caps": {"a": {}, "b": {}},
+                            "policies": [{"id": "p", "capability": "a", "kconfig": "P"},
+                                         {"id": "q", "capability": "b", "kconfig": "Q"}]},
+                           {"a": [f"{SESSION_CORE}/{carrier_feature({'id': 'p', 'capability': 'a'})}"],
+                            "b": [f"{SESSION_CORE}/{carrier_feature({'id': 'p', 'capability': 'a'})}"]},
+                           {}) == {"a"})
+    expect("the c ABI hands the tokio engine none of the policies that engine runs whatever is "
+           "named: their core features turn on the carrier alone",
+           {"listen-in-background", "accept-pending-close", "link-admission", "concurrent-reads",
+            "tls-material-at-link"} <= names_only)
     expect("the core carries code of query and none of the formatted panic report",
            "query" not in names_only and "panic-report-formatted" in names_only)
     # The cooperative list is the arm's with its engine named first, each feature once: the raw
