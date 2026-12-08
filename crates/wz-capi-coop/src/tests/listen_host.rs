@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 use wz_session_core::query_sink::AnswerParts;
 
 use wz_capi_port::{BatchStep, FilterPlane, SessionDrive, SubscriberSink, WireKey};
+#[cfg(all(wz_owners, feature = "ticker"))]
+use wz_capi_port::{Tick, Tickers};
 use wz_session_core::declare_form::InterestAsk;
 use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
@@ -3546,6 +3548,217 @@ fn a_link_comes_up_while_every_owners_callback_is_blocked() {
     until("the blocked callbacks return", || {
         inside.load(Ordering::SeqCst) == 0
     });
+}
+
+/// A periodic job started on `listener` whose runs block, each until the test lets them go: the
+/// runs inside one now, the flag that lets them go, and the job.
+#[cfg(all(wz_owners, feature = "ticker"))]
+fn blocking_job(
+    listener: &Engine,
+) -> (
+    Arc<AtomicUsize>,
+    Arc<std::sync::atomic::AtomicBool>,
+    wz_capi_port::TickerId,
+) {
+    let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let inside = Arc::new(AtomicUsize::new(0));
+    let (release, calls) = (released.clone(), inside.clone());
+    let id = listener
+        .start_ticker(
+            5,
+            Tick::shared(move || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                // Past the test's own stall, so a run that stalls fails there first.
+                let cap = Instant::now() + 2 * STALL;
+                while !release.load(Ordering::SeqCst) && Instant::now() < cap {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                calls.fetch_sub(1, Ordering::SeqCst);
+                true
+            }),
+        )
+        .expect("the listener runs periodic jobs");
+    (inside, released, id)
+}
+
+/// Dial `endpoint` while a run of `listener`'s blocking job (`blocking_job`) is inside its
+/// call, and wait for the link to come up on both sides before the run returns.
+#[cfg(all(wz_owners, feature = "ticker"))]
+fn a_link_comes_up_while_its_job_blocks(listener: &Engine, endpoint: &str) {
+    let (inside, released, id) = blocking_job(listener);
+    // Let go of by the guard before the session closes, so no close waits on the blocked run.
+    let _let_go = Ending(&released);
+    until("CONTROL: the job inside its run", || {
+        inside.load(Ordering::SeqCst) == 1
+    });
+    let peer = client(endpoint, 0xc1);
+    until("the client's link up on both sides", || {
+        listener.faces_up() == 1 && peer.faces_up() == 1
+    });
+    assert_eq!(
+        inside.load(Ordering::SeqCst),
+        1,
+        "the link came up while the job's run still blocked"
+    );
+    released.store(true, Ordering::SeqCst);
+    until("the blocked run returns", || {
+        inside.load(Ordering::SeqCst) == 0
+    });
+    listener.stop_ticker(id);
+}
+
+/// A periodic job whose run blocks holds up no connection: where the faces go to the pool's owners
+/// the seat makes no program call, and an owner runs the jobs that come due
+/// (`CoopEngine::give_calls`), as upstream runs a timer's work on a runtime of its own beside its
+/// acceptor. CONTROL: the job is inside its run when the client dials. Turned red by a seat that
+/// runs the due jobs itself (`CoopEngine::make_seat_calls`), whose accept then waits for the run.
+#[cfg(all(wz_owners, feature = "ticker"))]
+#[test]
+fn a_link_comes_up_while_a_due_job_blocks() {
+    let (listener, endpoint) = listening_to_own(|config| {
+        config.lease_ms = 60_000;
+    });
+    a_link_comes_up_while_its_job_blocks(&listener, &endpoint);
+}
+
+/// Where the read team's reads lead and follow each other (a stack that makes no readiness set;
+/// here the test has the listener's make none), a periodic job whose run blocks holds up no
+/// connection: the read that led the pass runs it once it stood up (`CoopEngine::lead_read`),
+/// and the team's other thread leads the next pass and takes the connection. CONTROL: the job is
+/// inside its run when the client dials, and the team owned no face. Turned red by a read that
+/// runs the due jobs in the seat (`CoopEngine::session_turn`), where the other thread waits for
+/// the seat.
+#[cfg(all(wz_owners, feature = "ticker"))]
+#[test]
+fn a_link_comes_up_while_the_leader_runs_a_due_job() {
+    let engine = open_with_policy(
+        listener_config(|config| {
+            config.lease_ms = 60_000;
+        }),
+        reading_concurrently(),
+    );
+    engine.takes.no_owner_sets.store(true, Ordering::SeqCst);
+    let endpoint = engine.listening().pop().expect("one port is bound");
+    let listener = Stepped::new(engine);
+    a_link_comes_up_while_its_job_blocks(&listener, &endpoint);
+    assert_eq!(
+        listener.takes.faces_owned.load(Ordering::SeqCst),
+        0,
+        "CONTROL: the team owned no face"
+    );
+}
+
+/// Where the faces go to the pool's owners the seat makes no program call: the periodic jobs that
+/// come due while it waits on its port alone are run by an owner, none on the read task's thread
+/// (`Deliveries::seat_calls`). CONTROL: the job ran three times. Turned red by a seat that runs
+/// the due jobs itself (`CoopEngine::make_seat_calls`).
+#[cfg(all(wz_owners, feature = "ticker"))]
+#[test]
+fn the_seat_makes_no_program_call() {
+    let (listener, _endpoint) = listening_to_own(|_| {});
+    let runs = Arc::new(AtomicUsize::new(0));
+    let count = runs.clone();
+    let id = listener
+        .start_ticker(
+            5,
+            Tick::shared(move || {
+                count.fetch_add(1, Ordering::SeqCst);
+                true
+            }),
+        )
+        .expect("the listener runs periodic jobs");
+    until("CONTROL: the job ran three times", || {
+        runs.load(Ordering::SeqCst) >= 3
+    });
+    listener.stop_ticker(id);
+    assert_eq!(listener.seat_calls(), 0, "no call on the seat's thread");
+    assert!(
+        listener.takes.calls_owed.load(Ordering::SeqCst) >= 1,
+        "the seat owed the runs to an owner"
+    );
+}
+
+/// The dialling side's measure of a face that comes up in a turn of the seat (4.6.2 of the
+/// Windows I/O note): a client whose link is lost dials again in a turn of its seat, eight times,
+/// and the peer it reaches puts without a pause from the moment its face is up, so what the peer
+/// sent right after its OpenAck may lie in the read that took the OpenAck. Whatever the seat's turn read past
+/// the handshake is handed out by an owner, none on the read task's thread
+/// (`Deliveries::seat_calls`). CONTROL: the first listener's put heard, the link lost and the
+/// client's face owned before and after. Turned red by a turn of the seat that hands out what its
+/// handshake's last read held (`CoopEngine::lead`, a face's step before its give).
+#[cfg(all(
+    wz_owners,
+    feature = "ticker",
+    feature = "query",
+    feature = "queryable"
+))]
+#[test]
+fn a_redial_whose_peer_puts_at_once_hands_out_nothing_on_the_seat() {
+    /// Redials made, each a race of the peer's first puts with the seat's turn.
+    const REDIALS: u8 = 8;
+    let (first, endpoint) = listening_to_own(|config| config.lease_ms = 60_000);
+    let dialler = Stepped::new(open_with_policy(
+        CoopConfig {
+            endpoints: vec![endpoint.clone()],
+            zid: config_zid(0xd1),
+            lease_ms: 60_000,
+            redial_ms: Some(50),
+            ..client_config()
+        },
+        reading_concurrently(),
+    ));
+    let heard = hearing(&dialler);
+    let stalled = Instant::now() + STALL;
+    while heard.load(Ordering::SeqCst) == 0 {
+        assert!(
+            Instant::now() < stalled,
+            "STALL: CONTROL: the first put heard"
+        );
+        put(&first);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        dialler.takes.faces_owned.load(Ordering::SeqCst) >= 1,
+        "CONTROL: the client's face owned"
+    );
+    let before = dialler.seat_calls();
+    let mut peer = first;
+    for round in 0..REDIALS {
+        let given = dialler.takes.faces_owned.load(Ordering::SeqCst);
+        drop(peer);
+        until("CONTROL: the client's link lost", || {
+            dialler.faces_up() == 0
+        });
+        peer = Stepped::new(open_with(listener_config(|config| {
+            config.listen = vec![endpoint.clone()];
+            config.zid = config_zid(0xa7 + round);
+            config.lease_ms = 60_000;
+        })));
+        let from = heard.load(Ordering::SeqCst);
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let _ending = Ending(&stop);
+            let putting = &peer;
+            scope.spawn(|| {
+                while !stop.load(Ordering::SeqCst) {
+                    let _ =
+                        putting.publish_on_wire_all(QUIET, &WireKey::literal(), b"q", &remote());
+                    std::thread::yield_now();
+                }
+            });
+            until("a put of the listener reached again heard", || {
+                heard.load(Ordering::SeqCst) > from
+            });
+        });
+        until("CONTROL: the client's face owned again", || {
+            dialler.takes.faces_owned.load(Ordering::SeqCst) > given
+        });
+    }
+    assert_eq!(
+        dialler.seat_calls() - before,
+        0,
+        "the seat's turns of {REDIALS} redials handed out what the peer sent past the handshake"
+    );
 }
 
 /// A connection that arrives while every face is owned and the seat waits on the ports alone is

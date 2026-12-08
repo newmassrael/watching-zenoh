@@ -99,12 +99,7 @@ fn hear(engine: &Engine, pattern: &str) -> Heard {
 }
 
 /// Put `payload` on `key` from `from` until `heard` holds it, each put a while after the last.
-fn put_until_heard(
-    from: &Engine,
-    key: &str,
-    payload: &[u8],
-    heard: &Mutex<Vec<(String, Vec<u8>)>>,
-) {
+fn put_until_heard(from: &Engine, key: &str, payload: &[u8], heard: &Heard) {
     let remote = PublishOptions::put().with_locality(Locality::Remote);
     let stalled = Instant::now() + STALL;
     while !heard
