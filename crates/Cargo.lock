@@ -4381,6 +4381,8 @@ dependencies = [
  "wz-mesh-client",
  "wz-open-plan",
  "wz-packet-fixtures",
+ "wz-runtime-coop",
+ "wz-runtime-posix",
  "wz-runtime-tokio",
  "wz-runtime-tokio-test-support",
  "wz-session-core",

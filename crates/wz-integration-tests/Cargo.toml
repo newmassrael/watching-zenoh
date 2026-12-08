@@ -516,6 +516,13 @@ wz-shm-host = { path = "../wz-shm-host", features = ["session-extshm"] }
 wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support", features = [
     "tls-fixtures",
 ] }
+# The cooperative engine's pieces the namespace legs measure from outside: a group link's two
+# sockets and its carrier, a scouting window's ask sockets, the host's datagram socket and the one
+# table its refused sends are read by. The same edges and features the engine already builds.
+wz-runtime-posix = { path = "../wz-runtime-posix", features = ["host-multicast"] }
+wz-runtime-coop = { path = "../wz-runtime-coop", default-features = false, features = [
+    "session-unicast",
+] }
 # A sealed lifecycle command's codec and its host signer (`ring`, the default): the commander of
 # `wz_sealed_commander_zenohd_interop` seals each command it sends with a key the test makes.
 wz-command-seal = { path = "../wz-command-seal" }
