@@ -3193,6 +3193,10 @@ pub(crate) struct Takes {
     /// send place, which the walk waits for (`direct`).
     #[cfg(wz_finals_kept)]
     pub(crate) unsent_final_sends: core::sync::atomic::AtomicUsize,
+    /// The Requests refused for want of a row whose Final the read kept in its face's row or
+    /// dropped, each counted once that is done (`queries::answer_refused`).
+    #[cfg(wz_finals_kept)]
+    pub(crate) refusals_answered: core::sync::atomic::AtomicUsize,
     /// The leaves of a group's session, each of which waited for the group's row's send place for
     /// its stop's own sends before it took the session (`direct`).
     #[cfg(feature = "group")]
@@ -14817,6 +14821,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .groups
                 .joins()
                 .map(|group| group.congestion_drops(priority))
+                .sum()
+        })
+    }
+
+    /// How many replies the session's groups dropped (`GroupTxCounts::dropped`). Compiled where
+    /// its readers are, as [`Self::rooms`] is.
+    #[cfg(all(test, feature = "std", feature = "group", feature = "app-transport"))]
+    pub(crate) fn group_reply_drops(&self) -> u32 {
+        self.live().map_or(0, |core| {
+            core.0
+                .engine
+                .groups
+                .joins()
+                .map(|group| group.reply_drops())
                 .sum()
         })
     }
