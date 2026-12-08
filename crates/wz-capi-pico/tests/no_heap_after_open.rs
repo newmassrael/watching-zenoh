@@ -122,6 +122,11 @@ const STAGE_VARIABLE: &str = "WZ_NO_HEAP_STAGE";
 /// The variable that asks for each stage run to be opened and closed that many times with no round
 /// counted, so an open that fails now and then is run until it does.
 const OPENS_VARIABLE: &str = "WZ_NO_HEAP_OPENS";
+
+/// The variable that asks for each stage run to be opened, counted and closed that many times, the
+/// windows of every run of a round read together, so a site that allocates now and then is caught;
+/// with `WZ_NO_HEAP_STAGE` and `WZ_NO_HEAP_SITES` it repeats the one stage and prints its sites.
+const REPEAT_VARIABLE: &str = "WZ_NO_HEAP_REPEAT";
 /// The prefix of a line that says where a round's allocations are made; the gate reads none.
 const SITE_PREFIX: &str = "no-heap-site:";
 /// No round's counted rounds are running.
@@ -414,11 +419,14 @@ enum Round {
     BehavedSubscriberDeclare,
     BehavedAdvancedPut,
     BehavedAdvancedHistory,
+    LinkRedial,
+    BehavedLinkExpire,
+    BehavedLinkRedial,
 }
 
 impl Round {
     /// Every round, in the order they are counted.
-    const ALL: [Round; 81] = [
+    const ALL: [Round; 84] = [
         Round::Idle,
         Round::PublisherDeclare,
         Round::PutSmall,
@@ -500,6 +508,9 @@ impl Round {
         Round::BehavedSubscriberDeclare,
         Round::BehavedAdvancedPut,
         Round::BehavedAdvancedHistory,
+        Round::LinkRedial,
+        Round::BehavedLinkExpire,
+        Round::BehavedLinkRedial,
     ];
 
     /// The stage whose pair the round calls through.
@@ -546,7 +557,8 @@ impl Round {
             Round::LinkSettings => Stage::LinkSettings,
             Round::TxExpiryRun => Stage::TxExpiry,
             Round::LinkTls => Stage::Tls,
-            Round::LeaseExpiryClose => Stage::LeaseExpiry,
+            Round::LeaseExpiryClose | Round::LinkRedial => Stage::LeaseExpiry,
+            Round::BehavedLinkExpire | Round::BehavedLinkRedial => Stage::BehavedLeaseExpiry,
             Round::ConfigE2e => Stage::E2eDocument,
             Round::BehavedPut
             | Round::BehavedPutDroppable
@@ -637,10 +649,16 @@ impl Round {
             Round::LinkSettings => cfg!(feature = "link-settings"),
             Round::TxExpiryRun => cfg!(feature = "tx-expiry-run"),
             Round::LinkTls => cfg!(all(feature = "link-tls", feature = "tls-mbedtls")),
-            Round::LeaseExpiryClose => cfg!(all(
+            Round::LeaseExpiryClose | Round::LinkRedial => cfg!(all(
                 feature = "lease-expiry-close",
                 feature = "time-base",
                 feature = "link-facts"
+            )),
+            Round::BehavedLinkExpire | Round::BehavedLinkRedial => cfg!(all(
+                feature = "lease-expiry-close",
+                feature = "time-base",
+                feature = "link-facts",
+                feature = "config-policy"
             )),
             Round::ConfigE2e => cfg!(feature = "config-e2e"),
             Round::BehavedPut
@@ -688,7 +706,7 @@ enum Part {
 }
 
 /// The operation families the gate holds, each named as `deploy/no_heap_ratchet.json` names it.
-const FAMILIES: [(&str, Round, Part); 89] = [
+const FAMILIES: [(&str, Round, Part); 92] = [
     ("idle", Round::Idle, Part::All),
     ("publisher-declare", Round::PublisherDeclare, Part::All),
     ("put-small", Round::PutSmall, Part::Calling),
@@ -798,6 +816,9 @@ const FAMILIES: [(&str, Round, Part); 89] = [
     ("link-tls", Round::LinkTls, Part::All),
     // A lease that expired, told to the peer with a Close, and the link let go by both sessions.
     ("lease-expiry-close", Round::LeaseExpiryClose, Part::All),
+    // The link stood up again after it expired: the dialler's dial, the listener's accept, the
+    // handshake and the declarations each side replays to the other, until a put and a get cross.
+    ("link-redial", Round::LinkRedial, Part::All),
     // A put the dialler's document protects and the frame the listener's document judges.
     ("config-e2e", Round::ConfigE2e, Part::All),
     // The rounds of sessions whose policies turn on every behaviour of wz's own the build carries
@@ -841,6 +862,16 @@ const FAMILIES: [(&str, Round, Part); 89] = [
     (
         "behaviours-advanced-history",
         Round::BehavedAdvancedHistory,
+        Part::All,
+    ),
+    (
+        "behaviours-link-expire",
+        Round::BehavedLinkExpire,
+        Part::All,
+    ),
+    (
+        "behaviours-link-redial",
+        Round::BehavedLinkRedial,
         Part::All,
     ),
 ];
@@ -4119,11 +4150,14 @@ enum Stage {
     /// Two sessions over the program's pipe whose policies turn on every behaviour of wz's own the
     /// build carries.
     Behaviours,
+    /// The lease expiry stage's pair, its sessions opened with every behaviour on as
+    /// `Behaviours`'s are.
+    BehavedLeaseExpiry,
 }
 
 impl Stage {
     /// Every stage, in the order its pair is opened.
-    const ALL: [Stage; 17] = [
+    const ALL: [Stage; 18] = [
         Stage::Pipe,
         Stage::Group,
         Stage::SharedKeyIds,
@@ -4141,6 +4175,7 @@ impl Stage {
         Stage::LeaseExpiry,
         Stage::E2eDocument,
         Stage::Behaviours,
+        Stage::BehavedLeaseExpiry,
     ];
 
     /// The stage's pair, open; `None` in a build without the stage's capability, whose rounds are
@@ -4330,6 +4365,28 @@ impl Stage {
                     None
                 }
             }
+            Stage::BehavedLeaseExpiry => {
+                #[cfg(all(
+                    feature = "lease-expiry-close",
+                    feature = "time-base",
+                    feature = "link-facts",
+                    feature = "config-policy"
+                ))]
+                {
+                    Some(Open::LeaseExpiry(TimeBasePair::open_with(
+                        behaved_on_the_pairs_time_base,
+                    )))
+                }
+                #[cfg(not(all(
+                    feature = "lease-expiry-close",
+                    feature = "time-base",
+                    feature = "link-facts",
+                    feature = "config-policy"
+                )))]
+                {
+                    None
+                }
+            }
         }
     }
 }
@@ -4433,7 +4490,7 @@ impl Open {
                 feature = "time-base",
                 feature = "link-facts"
             ))]
-            Open::LeaseExpiry(pair) => pair.expire_and_redial(),
+            Open::LeaseExpiry(pair) => pair.run(round),
             #[cfg(feature = "config-e2e")]
             Open::E2eDocument(pair) => pair_put_and_hear(pair),
             #[cfg(feature = "config-policy")]
@@ -4902,6 +4959,19 @@ unsafe fn on_the_pairs_time_base(config: &mut wz_capi_pico::z_owned_config_t) {
     );
 }
 
+/// What the sessions of `Stage::BehavedLeaseExpiry` are opened with: the pair's time base and
+/// every behaviour on (`behaved_config`).
+#[cfg(all(
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts",
+    feature = "config-policy"
+))]
+unsafe fn behaved_on_the_pairs_time_base(config: &mut wz_capi_pico::z_owned_config_t) {
+    on_the_pairs_time_base(config);
+    behaved_config(config);
+}
+
 /// Two sessions over the program's pipe whose configs name one time base the program supplies, so
 /// each holds a watch of it, and the time base itself.
 #[cfg(feature = "time-base")]
@@ -4914,6 +4984,12 @@ struct TimeBasePair {
 impl TimeBasePair {
     /// The time base, and the pair opened on it with its route made.
     unsafe fn open() -> Self {
+        Self::open_with(on_the_pairs_time_base)
+    }
+
+    /// As `open`, each session's config handed `shape`, which hands it the pair's time base
+    /// (`on_the_pairs_time_base`).
+    unsafe fn open_with(shape: pipe_pair::Shape) -> Self {
         use wz_capi_pico::time_base::{
             zext_owned_time_base_t, zext_time_base_new, zext_time_base_t,
         };
@@ -4930,7 +5006,7 @@ impl TimeBasePair {
             "the program's time base is made"
         );
         PAIR_TIME_BASE.store(&mut *time_base, Ordering::SeqCst);
-        let pair = Pair::open_shaped(true, on_the_pairs_time_base);
+        let pair = Pair::open_shaped(true, shape);
         PAIR_TIME_BASE.store(std::ptr::null_mut(), Ordering::SeqCst);
         Self { pair, time_base }
     }
@@ -5009,6 +5085,18 @@ const EXPIRY_TAIL: Duration = Duration::from_millis(10);
     feature = "link-facts"
 ))]
 impl TimeBasePair {
+    /// One round of `round`, a round of a lease expiry stage.
+    unsafe fn run(&self, round: Round) {
+        match round {
+            Round::LeaseExpiryClose | Round::BehavedLinkExpire => self.expire_and_redial(),
+            Round::LinkRedial | Round::BehavedLinkRedial => {
+                uncounted(|| self.expire());
+                self.redial();
+            }
+            other => unreachable!("{other:?} runs on its own stage's pair"),
+        }
+    }
+
     /// One round of the `lease-expiry-close` family: the pipe carries nothing and the program's
     /// time moves past the lease, so each session finds its peer's lease expired and writes the
     /// peer a Close, then on past the closing window, so each lets the link go; the round ends once
@@ -5019,6 +5107,12 @@ impl TimeBasePair {
     /// answers dials again, the time moves on to the redial, and a put and a get cross the new
     /// link.
     unsafe fn expire_and_redial(&self) {
+        self.expire();
+        uncounted(|| self.redial());
+    }
+
+    /// The link expires on both sides and ends, as a round of `lease-expiry-close` counts it.
+    unsafe fn expire(&self) {
         let pipe = &self.pair.pipe;
         pipe.mute(true);
         pipe.refuse_dials(true);
@@ -5042,12 +5136,16 @@ impl TimeBasePair {
             PROGRAM_NS.load(Ordering::SeqCst)
         );
         std::thread::sleep(EXPIRY_TAIL);
-        uncounted(|| {
-            pipe.mute(false);
-            pipe.refuse_dials(false);
-            self.advance_by(REDIAL_PASSED_NS);
-            self.pair.converge();
-        });
+    }
+
+    /// The pipe carries and answers dials again, and the program's time moves on to the dialler's
+    /// redial, until a put and a get cross the new link: what a round of `link-redial` counts.
+    unsafe fn redial(&self) {
+        let pipe = &self.pair.pipe;
+        pipe.mute(false);
+        pipe.refuse_dials(false);
+        self.advance_by(REDIAL_PASSED_NS);
+        self.pair.converge();
     }
 
     /// The links up: those the dialler dialled, and those the listener accepted.
@@ -5786,6 +5884,9 @@ fn allocations_after_open_are_counted_per_operation_family() {
     let opens: Option<u32> = std::env::var(OPENS_VARIABLE)
         .ok()
         .map(|opens| opens.parse().expect("the number of opens is a count"));
+    let repeat: u32 = std::env::var(REPEAT_VARIABLE).ok().map_or(1, |repeat| {
+        repeat.parse().expect("the number of runs is a count")
+    });
     let (seen, balanced, dropped) = unsafe {
         let mut seen: Vec<(Round, Vec<Seen>, u64)> = Vec::new();
         let (mut balanced, mut dropped) = (true, true);
@@ -5815,24 +5916,32 @@ fn allocations_after_open_are_counted_per_operation_family() {
                 }
                 continue;
             }
-            // A line before and after each step, so a run that stops names the step it stopped in;
-            // none of them carries the reading's prefix.
-            eprintln!("c1nh: {stage:?} opening");
-            let Some(mut open) = stage.open() else {
-                eprintln!("c1nh: {stage:?} not opened");
-                continue;
-            };
-            for round in rounds {
-                eprintln!("c1nh: {stage:?} {round:?} counting");
-                let (windows, grown) = measure(&mut open, round);
-                eprintln!("c1nh: {stage:?} {round:?} counted");
-                seen.push((round, windows, grown));
+            for run in 0..repeat {
+                // A line before and after each step, so a run that stops names the step it stopped
+                // in; none of them carries the reading's prefix.
+                eprintln!("c1nh: {stage:?} opening, run {run} of {repeat}");
+                let Some(mut open) = stage.open() else {
+                    eprintln!("c1nh: {stage:?} not opened");
+                    break;
+                };
+                for round in rounds.iter().copied() {
+                    eprintln!("c1nh: {stage:?} {round:?} counting");
+                    let (windows, grown) = measure(&mut open, round);
+                    eprintln!("c1nh: {stage:?} {round:?} counted");
+                    match seen.iter_mut().find(|(of, _, _)| *of == round) {
+                        Some((_, all, held)) => {
+                            all.extend(windows);
+                            *held += grown;
+                        }
+                        None => seen.push((round, windows, grown)),
+                    }
+                }
+                eprintln!("c1nh: {stage:?} closing");
+                let (closures, transports) = open.close();
+                eprintln!("c1nh: {stage:?} closed");
+                balanced &= closures;
+                dropped &= transports;
             }
-            eprintln!("c1nh: {stage:?} closing");
-            let (closures, transports) = open.close();
-            eprintln!("c1nh: {stage:?} closed");
-            balanced &= closures;
-            dropped &= transports;
         }
         (seen, balanced, dropped)
     };
@@ -5840,7 +5949,7 @@ fn allocations_after_open_are_counted_per_operation_family() {
     assert!(dropped, "both transports are let go");
     assert_eq!(PANICS.load(Ordering::SeqCst), 0, "a thread panicked");
 
-    if only.is_some() || opens.is_some() {
+    if opens.is_some() || (only.is_some() && !SITES_ON.load(Ordering::SeqCst)) {
         return;
     }
 
@@ -5863,7 +5972,7 @@ fn allocations_after_open_are_counted_per_operation_family() {
             Some((_, windows, grown)) => {
                 let (allocs, bytes, most) = reading_of(windows, part);
                 let least = format!("allocs={allocs} bytes={bytes} rounds={ROUNDS}");
-                let most = format!("windows={WINDOWS} max_allocs={most} grown={grown}");
+                let most = format!("windows={} max_allocs={most} grown={grown}", windows.len());
                 format!("{PREFIX} {name} {least} {most}")
             }
             None => format!("{PREFIX} {name} not-built"),
@@ -5876,6 +5985,24 @@ fn allocations_after_open_are_counted_per_operation_family() {
         std::fs::write(&path, reading)
             .unwrap_or_else(|error| panic!("the reading is written to {path:?}: {error}"));
     }
+}
+
+/// A test runs on a thread of its own and starts others, none of them the harness's thread the
+/// count leaves out, so what a family makes on them is counted whatever the harness prints beside.
+#[test]
+fn no_thread_a_test_runs_is_left_out_of_the_count() {
+    assert!(
+        !pipe_pair::on_the_harness_thread(),
+        "the test's own thread is counted"
+    );
+    assert!(
+        !pipe_pair::on_the_harness_thread(),
+        "the answer read once stands for the thread"
+    );
+    let spawned = std::thread::spawn(pipe_pair::on_the_harness_thread)
+        .join()
+        .expect("the thread ends");
+    assert!(!spawned, "a thread the test starts is counted");
 }
 
 /// The site lines read a site as the reading reads a family: one allocation in every window is
