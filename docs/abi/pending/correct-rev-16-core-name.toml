@@ -1,0 +1,13 @@
+summary = '''
+It moved to 16 when the capability macros a library's `zenoh-pico/config.h` states and the
+`zext/` headers test took the namespace of the C API they guard: `ZEXT_FEATURE_<ID>` in place
+of the core's own prefix, one name with no alias. A shipped header is the consumer's, and a
+feature macro of another prefix than the API's was the one name of the core a program had to
+spell. The old names are gone, which is a break: a program whose `#if` tests one sees every
+door it guards as absent, so it is rebuilt against the new names. No library of major 1 has
+been released, so the major stays.
+'''
+change = "correction"
+corrects = 16
+reason = "owner 2026-12-04: no core name in the product"
+approved_by = "coordinator, delegated by owner 2026-12-05"
