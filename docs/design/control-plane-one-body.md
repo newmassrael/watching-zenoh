@@ -151,6 +151,50 @@ against. Each step moves into the crate what names none of the three; what still
 rows, until CP-4) stays in the engine's crate until the step that frees it, and CP-8 moves the
 last of it. The rule that a product's name carries no `wz` is for products; this crate is internal.
 
+### 3.6 The rows' callback column (CP-4)
+
+Read on 2026-12-09. `Abi` reaches the tables in one place: `CoopTables<Abi>` is
+`SessionTables<CoopRows<Abi>, RowPolicy>` (`crates/wz-capi-coop/src/engine.rs`), and
+`CoopRows<Abi>` is a `RowCallbacks` (`crates/wz-session-core/src/session_tables.rs`) whose five
+row types are the ABI's callbacks: `SubscriberRow<Abi>`, `QueryableRow<Abi>`, `LivelinessRow<Abi>`
+in the one table of entities, `ListenerRow<Abi::Matching>` in the write filters' table and
+`ReplyRow<Abi>` in the pending gets' table. The same trait also carries what is not the ABI's:
+the presences of the queryables, the liveliness rows, the filters and the gets, the gets' legs
+column and where the subscribers' rows are published. CP-4 splits the two: a non-generic shape of
+the tables (those presences, which are the engine's features, not its callbacks) parameterises
+`SessionTables`, whose rows keep their heads alone, and `Columns<Abi>` holds each row's callback,
+found by the same handle as its head.
+
+A callback's life is its row's (`docs/c-abi-architecture.md` P11): a call is begun on a pin of
+the row's slot, and a row removed while pinned is retired and handed back by its last unpin, so
+its callback is dropped with no lock held. The column must keep that life. Two forms keep the
+column at its head's slot index:
+
+- **(A) a second row array on the same `RawSlots`.** A table whose rows have a column lays out two
+  arrays at the open, the heads and the callbacks, at the same slot index, each of its own
+  stride; one metadata column (`Meta`: generation, free link, pins, state) and one free list
+  serve both. `take` hands back both places, `remove` and the last `unpin` free both, and the
+  typed face reads a callback by the handle that found its head, after the one generation check.
+- **(B) a `RawSlots` of its own for each column, matched by handle.** The column is a slot map
+  of its own; the insert takes the head's slot and then the column's at the same index, and
+  every remove, pin, unpin and retirement is made on both.
+
+| | (A) one slot, two arrays | (B) two slot maps by handle |
+|---|---|---|
+| RAM per slot | the callback's bytes | the callback's bytes and a second `Meta` (8 bytes) |
+| RAM per table | 0 | a second `Core` (6 bytes) |
+| shared bodies (`take`, `remove`, `unpin`, `release_over`) | each hands back a second place: one multiply and add more, in bodies that are out of line already (estimate +40 to +80 B in all) | unchanged, but called twice |
+| call sites | unchanged: one insert, one remove, one pin, one unpin | each of them twice: 178 pin, unpin and release sites in `wz-session-core` and `wz-capi-coop` today, and the insert and remove paths (estimate +10 to +20 B a site) |
+| the per-message path | unchanged: a delivery pins the row once, as now | a second pin and unpin on every delivery that calls a callback, which acceptance 1 forbids |
+| the invariant "a callback lies at its head's index and lives as long" | held by construction: one free list, one generation, one pin count | held by every caller: the two free lists must stay identical, a column full while the heads have room is a refusal with no meaning, and a generation or pin count that drifts is a callback dropped under a call or a row whose callback was never dropped |
+
+(A) is chosen. What it asks of T-ROWS: `RawSlots` carries an optional second rows column
+(`RowsAt` and its stride, none for a table without one), laid out by the region plan beside the
+heads as one more line of the table; `take`, `remove`, `unpin` and `release_over` hand back
+the column's place with the head's; the typed face gains a column view addressed by the head's
+handle. A removed callback is handed back by value to its caller, as `remove` hands back a row
+today, so its drop stays the program's and runs with no lock held.
+
 ## 4. Steps
 
 Each step lands alone and is judged by section 6's criteria.
@@ -161,7 +205,7 @@ Each step lands alone and is judged by section 6's criteria.
 | CP-1 | one form for a replayed change: `Told` (what the plan keeps, its texts as spans of the plan) and `Delta` (what a face is sent, its texts borrowed) become one enum over the form of its texts, and `told_of` and `Told::delta` one map over its text fields, so each kind's fields are written once; the enum is generic over the text's form alone, never over `L`, `C` or `Abi`, and lives in the crate this step makes | none | the second walk over the kinds |
 | CP-5 | the replay as plane functions, `Abi` left in the rows until CP-4, in parts that land apart: (a) `ControlMsg` and `write_control`, the link-state list and the keep-alive messages beside a change; (b) the clock out, `redeclare` taking `now_ms` from its shell; (c) the transfer's walk over the places as a plane value the shell steps; (d) the walk of the faces, a face's step decided by the plane from its `FaceUp`, and `Replays<L, C, Abi>`'s methods split into plane functions over the tables and a face's facts and shells that walk and send | CP-1 | the replay's `L` and `C` |
 | T-ROWS | text.md S2 (`docs/c-abi-migration/size-steps.md` SS-10): a row written in its slot and read where it lies; opened by this lane | none | the rows moved by value through every caller |
-| CP-4 | the row heads: `CoopTables<Abi>` becomes a non-generic head table and `Columns<Abi>` | T-ROWS, the entity relation of `docs/design/d9-entity-relation.md` | the control code's `Abi` |
+| CP-4 | the row heads: `CoopTables<Abi>` becomes a table of heads over a non-generic shape and `Columns<Abi>`, one slot and two arrays (section 3.6) | T-ROWS (the second rows column of 3.6), the entity relation of `docs/design/d9-entity-relation.md` | the control code's `Abi` |
 | CP-6 | control in: the arms of the receive that are not a Push to a subscriber, as text.md S4 states them | CP-5 | the control arms of the generic receive |
 | CP-7 | open and close: the open plan and the teardown, as text.md S3 and U1 3.6 state them | CP-4 | the open's and the close's parameters |
 | CP-8 | scouting and the admin space's answers; the plane's last body moves into its crate | CP-5 to CP-7 | the last control body that names `L`, `C` or `Abi` |
@@ -183,6 +227,7 @@ of section 2:
 |---|---:|---:|---|
 | open, assembly, close (CP-7) | about 15,200 (text.md S3) | -8 to -10.7 K | text.md S3's estimate, which holds by P5's form alone |
 | replay and its writers (CP-1, CP-5) | to be read in CP-0 | 0 to -0.5 K | read 2026-12-09: the change's send is one body already and the replay is instantiated once in this image, so what moves out of the record's type is not copied less here; the two closures and the second walk over the kinds go |
+| the tables' heads and callback column (CP-4) | the three tables of rows that keep a callback | 0 to +0.2 K | one ABI is instantiated in this image, so the tables' bodies are not copied less here; form (A) of 3.6 adds its second place to four shared bodies. Each further ABI an image instantiates copies the heads' bodies no more |
 | control in (CP-6) | part of text.md S4's 11,600 | -2 to -4 K | the control arms out of the generic receive |
 | scouting, admin (CP-8) | to be read in CP-0 | -1 to -3 K | the same form |
 | total on the pico image | 145 K of generic control code | -11 to -18 K | |
