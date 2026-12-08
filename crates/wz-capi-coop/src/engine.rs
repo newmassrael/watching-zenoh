@@ -22932,12 +22932,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The region bound each face's peer announced on its Open, beside the zid the peer announced:
-    /// what a test of a node's announcement reads at the other end of the node's link.
-    #[cfg(all(
-        test,
-        feature = "connectivity",
-        any(feature = "gossip", feature = "admin-space")
-    ))]
+    /// what a test of a node's announcement reads at the other end of the node's link
+    /// (`tests/south_bound.rs`, under the same features).
+    #[cfg(all(test, feature = "router", feature = "gossip", feature = "connectivity"))]
     pub(crate) fn announced_bounds(
         &self,
     ) -> Vec<([u8; 16], Option<wz_session_core::extbound::Bound>)> {
