@@ -105,9 +105,11 @@ gathers the plain inputs, calls the plane once, and carries out what the plane r
 | a dial during the open | generic over `L` | the plane returns the dial it wants (a `Verdict`); where it must reach the platform itself, it uses the link record of P7, R1's `LinkDriver`, which is already a trait object | already dyn |
 
 No new trait object is made. That is P5's third rule, and M1's reason for it (an adapter of
-`&dyn` cost +880 bytes). The one place a callback might have to run inside the plane's own walk,
-rather than after it, is the open question of section 8; if one exists, it takes a
-`&mut dyn HostCalls` of one method for that event alone.
+`&dyn` cost +880 bytes). No callback runs inside a walk of the plane: the plane returns each event
+as a `HostEvent` value and the shell calls the callback after the walk. Only an event whose answer
+the walk's result depends on may take a `&mut dyn HostCalls`, for that event alone, and such an
+event is named in this section before the step that adds it lands. None is named yet; CP-5 reads
+the control code for one.
 
 ### 3.3 Cost, counted in calls
 
@@ -133,13 +135,15 @@ operation).
 
 ### 3.5 Where it lives
 
-A crate of its own, `wz-coop-control` (the name is a proposal), which depends on
-`wz-session-core` and the codecs and on nothing that names a link stack, a clock source or an
-ABI's callbacks: not `wz-runtime-coop`'s link stacks, not `wz-capi-port`, not `wz-capi-pico`.
-`wz-capi-coop` depends on it and holds the shells. The crate does not make the code smaller
-(section 1); it makes "the plane names no `L`, `C` or `Abi`" a fact the build checks, because
-the plane cannot name a type of a crate it does not depend on. Until CP-4 splits the rows, the
-plane's code lives in `wz-capi-coop/src/control/`, non-generic, and moves into the crate in CP-8.
+A crate of its own, `wz-session-control`, made in CP-1 so that the graph holds the boundary from
+the first step. Its dependencies are the session core and the codecs alone, and nothing that names
+a link stack, a clock source or an ABI's callbacks: none of the cooperative runtime's link stacks,
+the C ABI's port or the pico ABI. The engine's crate takes the plane from it and holds the shells.
+The crate does not make the code smaller (section 1); it makes "the plane names no `L`, `C` or
+`Abi`" a fact the build checks, because the plane cannot name a type of a crate it is not built
+against. Each step moves into the crate what names none of the three; what still names one (the
+rows, until CP-4) stays in the engine's crate until the step that frees it, and CP-8 moves the
+last of it. The rule that a product's name carries no `wz` is for products; this crate is internal.
 
 ## 4. Steps
 
@@ -148,18 +152,17 @@ Each step lands alone and is judged by section 6's criteria.
 | # | step | depends on | removes |
 |---|---|---|---|
 | CP-0 | cells CP-M1 (the inlined copies inside the control set, from the image's DWARF) and CP-M2 (a crate's level under `release`) read and written here | none | nothing; decides CP-4's and section 5's estimates |
-| CP-1 | one form for a replayed change: `Told` (what the plan keeps, its texts as spans of the plan) and `Delta` (what a face is sent, its texts borrowed) become one enum over the form of its texts, and `told_of` and `Told::delta` one map over its text fields, so each kind's fields are written once; the enum is generic over the text's form alone, never over `L`, `C` or `Abi` | none | the second walk over the kinds |
+| CP-1 | one form for a replayed change: `Told` (what the plan keeps, its texts as spans of the plan) and `Delta` (what a face is sent, its texts borrowed) become one enum over the form of its texts, and `told_of` and `Told::delta` one map over its text fields, so each kind's fields are written once; the enum is generic over the text's form alone, never over `L`, `C` or `Abi`, and lives in the crate this step makes | none | the second walk over the kinds |
 | CP-2 | `ControlMsg` and `write_control`: the control sites' `SendTo` closures become messages written by one generic writer | CP-1 | one closure body per control site |
 | CP-3 | the clock out: the control code takes `now_ms` | none | the control code's `C` |
 | CP-4 | the row heads: `CoopTables<Abi>` becomes a non-generic head table and `Columns<Abi>` | text.md S2 (T-ROWS), D3-6, the entity relation of `docs/design/d9-entity-relation.md` | the control code's `Abi` |
 | CP-5 | the replay as plane functions: `Replays<L, C, Abi>`'s methods (`announce`, `reannounce`, `retract`, `end_interest`, `redeclare`, `transfer`, `begin_replay`) take `&mut ControlState` and `&mut ControlOut`; the trait and `Legs<'_, C, L, Abi>` go | CP-2, CP-3, CP-4 | the replay's three parameters |
-| CP-6 | control in: the arms of the receive that are not a Push to a subscriber, as text.md S4 states them | CP-5; the T-READ lane | the control arms of the generic receive |
-| CP-7 | open and close: the open plan and the teardown, as text.md S3 and U1 3.6 state them | CP-4; the T-OPEN lane | the open's and the close's parameters |
-| CP-8 | scouting and the admin space's answers; the plane moves into its crate | CP-5 to CP-7 | the last control body that names `L`, `C` or `Abi` |
+| CP-6 | control in: the arms of the receive that are not a Push to a subscriber, as text.md S4 states them | CP-5 | the control arms of the generic receive |
+| CP-7 | open and close: the open plan and the teardown, as text.md S3 and U1 3.6 state them | CP-4 | the open's and the close's parameters |
+| CP-8 | scouting and the admin space's answers; the plane's last body moves into its crate | CP-5 to CP-7 | the last control body that names `L`, `C` or `Abi` |
 
-CP-6 and CP-7 are rows text.md already gives to the lanes T-READ and T-OPEN. This lane does not
-take them over: it gives them the boundary to land on, and the lane that owns the file writes the
-step.
+CP-6 and CP-7 are the rows text.md names T-READ and T-OPEN. No lane holds those now, and this lane
+writes them, so one lane holds the boundary from its first step to its last.
 
 ## 5. Size expected
 
@@ -212,10 +215,9 @@ CP-4, and this table is rewritten with it.
 4. **The tests.** The engine's replay, declaration, interest, open and close tests pass unchanged; a
    step that changes what a face is sent changes no test's expectation of the wire.
 
-## 8. Open questions for the coordinator
+## 8. Decisions
 
-1. Whether any host callback must run inside the plane's walk rather than after it (section 3.2). If
-   one does, it takes a `&mut dyn HostCalls` for that event alone; CP-5 reads the control code for it.
-2. The crate's name, and whether it waits for CP-8 or is made at CP-2 with the message types alone.
-3. Whether CP-6 and CP-7 are written by this lane on the T-READ and T-OPEN lanes' files, or left to
-   those lanes with the boundary given.
+1. No callback runs inside a walk; an event whose answer a walk's result depends on takes a
+   `&mut dyn HostCalls` for itself alone and is named in section 3.2 (coordinator, 2026-12-09).
+2. The crate is `wz-session-control`, made in CP-1 (coordinator, 2026-12-09).
+3. This lane writes CP-6 and CP-7 (coordinator, 2026-12-09).
