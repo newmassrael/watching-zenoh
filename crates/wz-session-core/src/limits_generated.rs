@@ -842,6 +842,49 @@ const _: LimitDomain = MaxStaticConnect::DOMAIN;
 /// A table the bound limits keeps it so, and asks it [`Limited::admits`].
 pub type MaxStaticConnectHeld = Limited<MaxStaticConnect, { MaxStaticConnect::HELD }>;
 
+/// `LINK_INTERFACES`: The network interfaces one link names as the ones its local address
+/// sits on, read from the stack once when the link is made (link-interfaces).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkInterfaces;
+
+impl LimitSpec for LinkInterfaces {
+    type Value = Quota;
+    const LIMIT: &'static str = "LINK_INTERFACES";
+    const DRIVEN: Option<Driven> = Some(Driven::Local);
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = fixed_capacity(caps::LINK_INTERFACES);
+    const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+    const DEFAULT: Quota = Quota::at_most(caps::LINK_INTERFACES);
+}
+
+const _: LimitDomain = LinkInterfaces::DOMAIN;
+
+/// How `LINK_INTERFACES` is held: in no byte when its domain is one value.
+/// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+pub type LinkInterfacesHeld = Limited<LinkInterfaces, { LinkInterfaces::HELD }>;
+
+/// `LINK_INTERFACE_NAME_BYTES`: The longest network interface name, in bytes, a link keeps
+/// among the interfaces it names (link-interfaces).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkInterfaceNameBytes;
+
+impl LimitSpec for LinkInterfaceNameBytes {
+    type Value = Quota;
+    const LIMIT: &'static str = "LINK_INTERFACE_NAME_BYTES";
+    const DRIVEN: Option<Driven> = Some(Driven::Local);
+    const READ_FROM_SNAPSHOT: bool = true;
+    const CAPACITY: Option<usize> = fixed_capacity(caps::LINK_INTERFACE_NAME_BYTES);
+    const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
+    const DEFAULT: Quota = Quota::at_most(caps::LINK_INTERFACE_NAME_BYTES);
+}
+
+const _: LimitDomain = LinkInterfaceNameBytes::DOMAIN;
+
+/// How `LINK_INTERFACE_NAME_BYTES` is held: in no byte when its domain is one value.
+/// A table the bound limits keeps it so, and asks it [`Limited::admits`].
+pub type LinkInterfaceNameBytesHeld =
+    Limited<LinkInterfaceNameBytes, { LinkInterfaceNameBytes::HELD }>;
+
 /// `MAX_FACES`: The faces a session that listens holds besides the one it dials: the links
 /// it accepts, those still in their handshake among them, and those it attaches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1376,9 +1419,9 @@ const _: LimitDomain = AppLinkQueueBytes::DOMAIN;
 pub type AppLinkQueueBytesHeld = Limited<AppLinkQueueBytes, { AppLinkQueueBytes::HELD }>;
 
 /// `SERIALIZE_QUOTA_BYTES`: The most bytes the storage of one message's serialized values
-/// takes under the build's quota (`Quota::of_build`): a value written there by
-/// `serialize_into` whose encoding would pass what is left is refused whole, before a byte
-/// of it is written, and counted.
+/// takes under the quota its session's limits state (`Quota::held_to`): a value written
+/// there by `serialize_into` whose encoding would pass what is left is refused whole,
+/// before a byte of it is written, and counted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SerializeQuotaBytes;
 
@@ -1386,7 +1429,7 @@ impl LimitSpec for SerializeQuotaBytes {
     type Value = usize;
     const LIMIT: &'static str = "SERIALIZE_QUOTA_BYTES";
     const DRIVEN: Option<Driven> = None;
-    const READ_FROM_SNAPSHOT: bool = false;
+    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "ext-pubsub-serde-codec");
     const CAPACITY: Option<usize> = None;
     const DOMAIN: LimitDomain =
         LimitDomain::of_parameter(0, 4294967295, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
@@ -4123,6 +4166,8 @@ impl RuntimeLimits {
         };
         limits.keep(&MaxLocatorLenHeld::build_default());
         limits.keep(&MaxStaticConnectHeld::build_default());
+        limits.keep(&LinkInterfacesHeld::build_default());
+        limits.keep(&LinkInterfaceNameBytesHeld::build_default());
         limits.keep(&SnapshotPeriodMsHeld::build_default());
         limits.keep(&SnapshotHistogramBucketsHeld::build_default());
         limits.keep(&SupervisionCheckpointsHeld::build_default());
@@ -4185,6 +4230,43 @@ impl RuntimeLimits {
     /// Selects `MAX_STATIC_CONNECT`, when the build's domain holds `value`.
     pub fn select_max_static_connect(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
         self.keep(&MaxStaticConnectHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `LINK_INTERFACES` as this snapshot holds it.
+    pub const fn link_interfaces(&self) -> Quota {
+        self.link_interfaces_held().get()
+    }
+
+    /// `LINK_INTERFACES` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn link_interfaces_held(&self) -> LinkInterfacesHeld {
+        self.limit()
+    }
+
+    /// Selects `LINK_INTERFACES`, when the build's domain holds `value`.
+    pub fn select_link_interfaces(&mut self, value: Quota) -> Result<(), OutsideLimitDomain> {
+        self.keep(&LinkInterfacesHeld::select(value)?);
+        Ok(())
+    }
+
+    /// `LINK_INTERFACE_NAME_BYTES` as this snapshot holds it.
+    pub const fn link_interface_name_bytes(&self) -> Quota {
+        self.link_interface_name_bytes_held().get()
+    }
+
+    /// `LINK_INTERFACE_NAME_BYTES` as the snapshot keeps it, for the table the bound limits to keep
+    /// and ask ([`Limited::admits`]): in no byte where the build allows one value.
+    pub const fn link_interface_name_bytes_held(&self) -> LinkInterfaceNameBytesHeld {
+        self.limit()
+    }
+
+    /// Selects `LINK_INTERFACE_NAME_BYTES`, when the build's domain holds `value`.
+    pub fn select_link_interface_name_bytes(
+        &mut self,
+        value: Quota,
+    ) -> Result<(), OutsideLimitDomain> {
+        self.keep(&LinkInterfaceNameBytesHeld::select(value)?);
         Ok(())
     }
 
@@ -4367,8 +4449,20 @@ unsafe impl LimitField<RuntimeLimits> for MaxStaticConnect {
 
 // SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
 // those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
-unsafe impl LimitField<RuntimeLimits> for SnapshotPeriodMs {
+unsafe impl LimitField<RuntimeLimits> for LinkInterfaces {
     const WORD: usize = word_after::<MaxStaticConnect, RuntimeLimits>();
+}
+
+// SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
+unsafe impl LimitField<RuntimeLimits> for LinkInterfaceNameBytes {
+    const WORD: usize = word_after::<LinkInterfaces, RuntimeLimits>();
+}
+
+// SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
+// those of the limit before it, inside `RUNTIME_LIMIT_WORDS`.
+unsafe impl LimitField<RuntimeLimits> for SnapshotPeriodMs {
+    const WORD: usize = word_after::<LinkInterfaceNameBytes, RuntimeLimits>();
 }
 
 // SAFETY: `RuntimeLimits` is transparent over its words, and this limit's word follows
@@ -4414,7 +4508,7 @@ unsafe impl LimitField<RuntimeLimits> for ClockMaxForwardStepMs {
 }
 
 /// How many limits [`RuntimeLimits`] holds: the length of [`RUNTIME_LIMITS`].
-pub const RUNTIME_LIMIT_COUNT: usize = 10;
+pub const RUNTIME_LIMIT_COUNT: usize = 12;
 
 /// The id of every limit of [`RuntimeLimits`], in the order of [`RUNTIME_LIMITS`]: the text
 /// each row of the table finds its id in is joined from them when the build is compiled, so
@@ -4422,6 +4516,8 @@ pub const RUNTIME_LIMIT_COUNT: usize = 10;
 pub const RUNTIME_LIMIT_IDS: [&str; RUNTIME_LIMIT_COUNT] = [
     "MAX_LOCATOR_LEN",
     "MAX_STATIC_CONNECT",
+    "LINK_INTERFACES",
+    "LINK_INTERFACE_NAME_BYTES",
     "SNAPSHOT_PERIOD_MS",
     "SNAPSHOT_HISTOGRAM_BUCKETS",
     "SUPERVISION_CHECKPOINTS",
@@ -4437,6 +4533,8 @@ pub const RUNTIME_LIMIT_IDS: [&str; RUNTIME_LIMIT_COUNT] = [
 pub static RUNTIME_LIMITS: [LimitEntry<RuntimeLimits>; RUNTIME_LIMIT_COUNT] = [
     LimitEntry::of::<MaxLocatorLen>(),
     LimitEntry::of::<MaxStaticConnect>(),
+    LimitEntry::of::<LinkInterfaces>(),
+    LimitEntry::of::<LinkInterfaceNameBytes>(),
     LimitEntry::of::<SnapshotPeriodMs>(),
     LimitEntry::of::<SnapshotHistogramBuckets>(),
     LimitEntry::of::<SupervisionCheckpoints>(),

@@ -911,7 +911,12 @@ impl AclPolicy {
         for index in 0..total {
             let link = LinkSubject {
                 kind: link_kind_of(protocols[digit(index, 1)]),
-                interfaces: Some(interfaces[digit(index, 2)].clone()),
+                // A set no link could tell, past the build's bounds, is judged as a link
+                // would report it: not determined.
+                interfaces: wz_session_core::link::InterfaceNames::listed(
+                    wz_session_core::link::InterfaceBounds::BUILD,
+                    interfaces[digit(index, 2)].iter().map(String::as_str),
+                ),
                 cert_common_name: common_names[digit(index, 4)].clone(),
                 cert_credential_zid: None,
             };

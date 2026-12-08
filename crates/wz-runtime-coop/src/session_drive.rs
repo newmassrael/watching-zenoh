@@ -1011,7 +1011,7 @@ impl LinkProto {
     /// (`BoxedLinkDriver::link_subject`): its kind, which says whether it is streamed and how
     /// reliable. The NICs its address sits on are not resolved, so they read as undetermined and
     /// not as none: an answer a link that does not ask the platform cannot give.
-    #[cfg(feature = "alloc")]
+    #[cfg(any(feature = "alloc", feature = "link-interfaces"))]
     pub fn subject(self) -> &'static wz_session_core::link::LinkSubject {
         use wz_session_core::link::{LinkKind, LinkSubject};
         static UDP: LinkSubject = LinkSubject {
@@ -1186,7 +1186,8 @@ pub type SerialPath = LinkPath<SERIAL_PATH_LEN>;
 /// The longest device path a [`SerialPath`] holds: what a row of
 /// [`MAX_LOCATOR_LEN`](caps::MAX_LOCATOR_LEN) bytes leaves after `serial/`.
 #[cfg(feature = "serial")]
-pub const SERIAL_PATH_LEN: usize = caps::MAX_LOCATOR_LEN.saturating_sub(SERIAL_SCHEME.len() + 1);
+pub const SERIAL_PATH_LEN: usize =
+    wz_session_core::locator_directory::LOCATOR_TEXT_BYTES.saturating_sub(SERIAL_SCHEME.len() + 1);
 
 /// The base path of a unixpipe link's FIFOs.
 #[cfg(feature = "unixpipe")]
@@ -1198,8 +1199,8 @@ pub type UnixpipePath = LinkPath<UNIXPIPE_PATH_LEN>;
 /// (`io/zenoh-links/zenoh-link-unixpipe/src/unix/unicast.rs` @ `let suffix_str = suffix.to_string();`),
 /// so both ends of every link over the path are named in its faces' rows.
 #[cfg(feature = "unixpipe")]
-pub const UNIXPIPE_PATH_LEN: usize =
-    caps::MAX_LOCATOR_LEN.saturating_sub(UNIXPIPE_SCHEME.len() + 1 + UNIXPIPE_LONGEST_SUFFIX.len());
+pub const UNIXPIPE_PATH_LEN: usize = wz_session_core::locator_directory::LOCATOR_TEXT_BYTES
+    .saturating_sub(UNIXPIPE_SCHEME.len() + 1 + UNIXPIPE_LONGEST_SUFFIX.len());
 
 /// The longest suffix a unixpipe link appends to its base path.
 #[cfg(feature = "unixpipe")]
@@ -1219,8 +1220,8 @@ pub type UnixsockPath = LinkPath<UNIXSOCK_PATH_LEN>;
 /// [`MAX_LOCATOR_LEN`](caps::MAX_LOCATOR_LEN) bytes leaves after `unixsock-stream/`, so the
 /// listening end of every link over the path is named in its faces' rows.
 #[cfg(feature = "unixsock-stream")]
-pub const UNIXSOCK_PATH_LEN: usize =
-    caps::MAX_LOCATOR_LEN.saturating_sub(UNIXSOCK_STREAM_SCHEME.len() + 1);
+pub const UNIXSOCK_PATH_LEN: usize = wz_session_core::locator_directory::LOCATOR_TEXT_BYTES
+    .saturating_sub(UNIXSOCK_STREAM_SCHEME.len() + 1);
 
 #[cfg(any(feature = "serial", feature = "unixpipe", feature = "unixsock-stream"))]
 impl<const N: usize> LinkPath<N> {
@@ -2085,6 +2086,18 @@ pub trait SessionLinks<N: crate::link_cells::CountKind = crate::link_cells::OneT
     #[cfg(feature = "dial-in-flight")]
     fn dial_in_flight(&mut self, in_flight: bool) {
         let _ = in_flight;
+    }
+
+    /// The most every link the stack makes from now on keeps of the interfaces its stack names:
+    /// `bounds`, what the process's runtime lends, at most the build's, told before the session
+    /// dials. A link whose set is past them tells none, as one past the build's does. A stack
+    /// told nothing holds its links to the build's ([`InterfaceBounds::BUILD`]). The default
+    /// ignores it, as a stack whose links name no interface does.
+    ///
+    /// [`InterfaceBounds::BUILD`]: wz_session_core::link::InterfaceBounds::BUILD
+    #[cfg(feature = "link-interfaces")]
+    fn hold_interfaces_to(&mut self, bounds: wz_session_core::link::InterfaceBounds) {
+        let _ = bounds;
     }
 
     /// Whether a dial over the stack from now on reads the address its endpoint writes with wz's

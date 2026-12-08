@@ -1795,6 +1795,7 @@ fn client_config() -> CoopConfig {
         clock_moves: None,
         node_clock: None,
         limits: wz_session_core::limits::SessionLimits::defaults(),
+        process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
         initial_interest: false,
         reply_keys: Default::default(),
         wire_dialect: Default::default(),
@@ -6363,8 +6364,13 @@ mod reader_room;
 // A client's rounds of a put and its answer through a router, its read task beside its thread.
 #[cfg(feature = "threads")]
 mod routed_ping;
-// What a session tells its links of the policies of its links.
-#[cfg(any(feature = "dial-in-flight", feature = "dial-address-reader"))]
+// What a session tells its links of the policies of its links, and of the interfaces its process
+// lends a link.
+#[cfg(any(
+    feature = "dial-in-flight",
+    feature = "dial-address-reader",
+    feature = "link-interfaces"
+))]
 mod link_policies;
 
 /// The one-lock form (`wz_one_lock`, the crate's build script) is kept by exactly the builds whose

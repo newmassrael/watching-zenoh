@@ -5889,8 +5889,8 @@ impl<
             // the pin reads a failed lookup (`vec![]`): a filter on interfaces then
             // matches it, which is `all` over nothing.
             let interfaces: Vec<&str> = subject
-                .and_then(|subject| subject.interfaces.as_deref())
-                .map(|names| names.iter().map(String::as_str).collect())
+                .and_then(|subject| subject.interfaces.as_ref())
+                .map(|names| names.iter().collect())
                 .unwrap_or_default();
             let facts = RemoteFacts {
                 zid: zid.as_ref().map(Zid::as_slice).unwrap_or(&[]),
@@ -35941,7 +35941,10 @@ mod tests {
 
         let udp = || LinkSubject {
             kind: Some(LinkKind::Udp),
-            interfaces: Some(vec!["eth0".to_owned()]),
+            interfaces: wz_session_core::link::InterfaceNames::one(
+                wz_session_core::link::InterfaceBounds::BUILD,
+                "eth0",
+            ),
             cert_common_name: None,
             cert_credential_zid: None,
         };

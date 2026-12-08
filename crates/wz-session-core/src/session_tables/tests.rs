@@ -3554,6 +3554,59 @@ fn small_rows() -> TableRows {
     }
 }
 
+/// A declaration of a text the session keeps is found by the key the text is kept as, and takes no
+/// room of the key arena: with room for one block, the key is declared, held again, and declared
+/// apart under an id of its own, all holding that block. Another key is refused past the table's
+/// rows with the arena asked nothing, and with room for its row by the arena, which counts it.
+/// Turned red by a declaration that makes a block of its own for a kept text (the one declared
+/// apart is then refused for want of room), a find that misses the row by its key, or a key made
+/// before the table's room is read (the arena then counts the refusal the table made).
+#[test]
+fn a_declaration_of_a_kept_text_is_found_by_its_key_and_takes_no_room() {
+    let block = crate::key_arena::block_bytes("demo/kept".len()).expect("short");
+    let (mut tables, keys) = placed::<Calls>(&small_rows(), block);
+    let first = tables.declare_keyexpr("demo/kept").unwrap();
+    let again = tables.declare_keyexpr("demo/kept").unwrap();
+    assert!(
+        first.new && !again.new,
+        "the second declaration holds the first"
+    );
+    assert_eq!(again.handle, first.handle);
+    let apart = tables
+        .declare_keyexpr_where("demo/kept", true, |_| true)
+        .expect("the block that keeps the text");
+    assert!(apart.new, "a declaration apart is a row of its own");
+    assert_ne!(apart.id, first.id);
+    assert_eq!(
+        (keys.counts().used, keys.counts().refused),
+        (block, 0),
+        "one block for the text, no room asked"
+    );
+    assert_eq!(
+        tables.declare_keyexpr("demo/else").err(),
+        Some(RegisterError::TableFull)
+    );
+    assert_eq!(
+        keys.counts().refused,
+        0,
+        "the table refused it, the arena was asked nothing"
+    );
+    assert_eq!(tables.undeclare_keyexpr(first.handle), None, "held twice");
+    assert_eq!(tables.undeclare_keyexpr(first.handle), Some(first.id));
+    assert_eq!(keys.counts().used, block, "the row apart holds the block");
+    assert_eq!(
+        tables.declare_keyexpr("demo/else").err(),
+        Some(RegisterError::TableFull)
+    );
+    assert_eq!(
+        keys.counts().refused,
+        1,
+        "a row's room, and the arena refused it"
+    );
+    assert_eq!(tables.undeclare_keyexpr(apart.handle), Some(apart.id));
+    assert_eq!(keys.counts().used, 0);
+}
+
 /// Placed tables held to fewer rows than their build's bound hold those rows and refuse the next.
 /// Turned red by `limit_to` leaving a table at its bound.
 #[test]
@@ -11634,6 +11687,43 @@ fn a_filter_that_asked_for_an_aggregated_answer_reads_the_peers_answer_for_one()
         Some(true),
         "and opens when that answer does"
     );
+}
+
+/// The bounds the tables are sized by, read off their rows' types, are the build's bounds of the
+/// kinds each table lays out: a write filter for each publisher, querier and matching listener, an
+/// entity row for each kind a test build lays out, a pending get for each query (and snapshot where
+/// the build asks for them), and a pin's room for the most rows of one kind. Turned red by a
+/// table's type that names another bound than the one the session's limits are lent under.
+#[test]
+fn the_tables_rows_are_the_builds_bounds_of_their_kinds() {
+    assert_eq!(
+        FILTER_ROWS,
+        caps::MAX_PUBLISHERS + caps::MAX_QUERIERS + caps::MAX_MATCHING_LISTENERS
+    );
+    assert_eq!(
+        SUBSCRIBER_ROWS,
+        caps::MAX_SUBSCRIPTIONS
+            + caps::MAX_LIVELINESS_SUBSCRIPTIONS
+            + caps::MAX_LOCAL_TOKENS
+            + caps::MAX_QUERYABLES
+            + caps::MAX_HISTORY_QUERYABLES
+            + caps::MAX_MATCHING_LISTENERS
+    );
+    let snapshots = if cfg!(feature = "liveliness-get") {
+        caps::MAX_PENDING_LIVELINESS_GETS
+    } else {
+        0
+    };
+    assert_eq!(PENDING_GET_ROWS, caps::MAX_PENDING_QUERIES + snapshots);
+    let queryables = caps::MAX_QUERYABLES + caps::MAX_HISTORY_QUERYABLES;
+    assert_eq!(
+        PINNED_ROWS,
+        caps::MAX_SUBSCRIPTIONS
+            .max(caps::MAX_LIVELINESS_SUBSCRIPTIONS)
+            .max(queryables)
+    );
+    let words = caps::MAX_SUBSCRIPTIONS.div_ceil(64).min(4);
+    assert_eq!(crate::match_set::SubscriberSet::WIDTH, words * 64);
 }
 
 /// An ask states its kind and the facts only that kind states, made where the kind is known; its

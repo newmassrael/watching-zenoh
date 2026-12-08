@@ -553,6 +553,9 @@ pub trait NextWord: Send + Sync + 'static {
 
     /// The word, left with no change in it.
     fn take(&self) -> u8;
+
+    /// Take `bits` out of the word, the rest left as they are, and answer the word before.
+    fn clear(&self, bits: u8) -> u8;
 }
 
 #[cfg(all(feature = "session-unicast", any(unix, windows)))]
@@ -585,6 +588,11 @@ impl NextWord for crate::atomic::AtomicU8 {
     #[inline]
     fn take(&self) -> u8 {
         self.swap(0, core::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[inline]
+    fn clear(&self, bits: u8) -> u8 {
+        self.fetch_and(!bits, core::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -629,6 +637,11 @@ impl NextWord for OneHolderByte {
     #[inline]
     fn take(&self) -> u8 {
         self.0.replace(0)
+    }
+
+    #[inline]
+    fn clear(&self, bits: u8) -> u8 {
+        self.0.replace(self.0.get() & !bits)
     }
 }
 

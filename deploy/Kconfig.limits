@@ -808,6 +808,26 @@ config WZ_LIMIT_MAX_STATIC_CONNECT
 	  rows and names a few peers; on the heap the list grows with no bound unless
 	  one is stated, and an open whose list is longer is refused by name.
 
+config WZ_LIMIT_LINK_INTERFACES
+	int "LINK_INTERFACES"
+	default 4
+	help
+	  The network interfaces one link names as the ones its local address sits on,
+	  read from the stack once when the link is made (link-interfaces). A fixed
+	  image holds this many names in each link; on the heap the list is refused
+	  past it. A link whose stack names more is reported as on interfaces it could
+	  not tell, never on a part of them.
+
+config WZ_LIMIT_LINK_INTERFACE_NAME_BYTES
+	int "LINK_INTERFACE_NAME_BYTES"
+	default 40
+	help
+	  The longest network interface name, in bytes, a link keeps among the
+	  interfaces it names (link-interfaces). The default holds a Windows adapter's
+	  identifier, a GUID in braces of 38 bytes, and every Linux interface name. A
+	  link whose stack names a longer one is reported as on interfaces it could not
+	  tell, never with the name cut short.
+
 config WZ_LIMIT_MAX_PEER_NODES
 	int "MAX_PEER_NODES"
 	default 0
@@ -1129,11 +1149,12 @@ config WZ_LIMIT_SERIALIZE_QUOTA_BYTES
 	default 0
 	help
 	  The most bytes the storage of one message's serialized values takes under the
-	  build's quota (`Quota::of_build`): a value written there by `serialize_into` whose
-	  encoding would pass what is left is refused whole, before a byte of it is
-	  written, and counted. 0 states no quota, so every write fits, as in upstream's
-	  codec, whose `z_serialize` fails on no value; every preset states none. A build
-	  that serializes values a peer or the program does not bound states one.
+	  quota its session's limits state (`Quota::held_to`): a value written there by
+	  `serialize_into` whose encoding would pass what is left is refused whole, before
+	  a byte of it is written, and counted. 0 states no quota, so every write fits, as
+	  in upstream's codec, whose `z_serialize` fails on no value; every preset states
+	  none. A build that serializes values a peer or the program does not bound states
+	  one.
 
 config WZ_LIMIT_EVENT_RING_SLOTS
 	int "EVENT_RING_SLOTS"

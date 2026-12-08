@@ -774,6 +774,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Coo
     }
 }
 
+/// The router's notice of a face's room (`FaceIo::watch_link_room`) in the form a face's place
+/// keeps a waker in (`FaceSite::watch_room`).
+struct RoomWake(Arc<dyn Fn() + Send + Sync>);
+
+impl std::task::Wake for RoomWake {
+    fn wake(self: Arc<Self>) {
+        (self.0)();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        (self.0)();
+    }
+}
+
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Clone
     for CoopFace<L, C, Abi>
 {
@@ -870,7 +884,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
             actions.try_send_network_message_qos(msg, reliable, express, priority)
         }) {
             Lend::Lent(sent) => sent,
-            Lend::Held => Err(Unsent::NoRoom),
+            Lend::Held => {
+                self.face().ask_room();
+                Err(Unsent::NoRoom)
+            }
             Lend::Empty => Err(Unsent::Failed(SendWireError::TransportUnavailable)),
         }
     }
@@ -886,13 +903,19 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
             actions.try_send_encoded_push_qos(push, reliable, express, priority)
         }) {
             Lend::Lent(sent) => sent,
-            Lend::Held => Err(UnsentShared::NoRoom),
+            Lend::Held => {
+                self.face().ask_room();
+                Err(UnsentShared::NoRoom)
+            }
             Lend::Empty => Err(UnsentShared::Failed(SendWireError::TransportUnavailable)),
         }
     }
 
+    // The face's room is its place's: a link of this engine has no queue that tells room of its
+    // own, and a lend to reach the link's would wait for the holder the watch is for.
     fn watch_link_room(&self, waker: Option<Arc<dyn Fn() + Send + Sync>>) {
-        let _ = self.read(|actions| actions.watch_link_room(waker));
+        self.face()
+            .watch_room(waker.map(|wake| core::task::Waker::from(Arc::new(RoomWake(wake)))));
     }
 
     fn wait_before_close(&self) -> Duration {
@@ -2217,19 +2240,50 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.router().map(RouterInbound::tick).is_some()
     }
 
+    /// The face whose link's peer is `zid`; `None` where no face holds a link to that peer. Read
+    /// off the facts beside each face's place, with no lend of it, so a place another thread holds
+    /// is found without waiting for it.
+    #[cfg(test)]
+    fn face_of_peer(&self, zid: &[u8]) -> Option<&direct::DirectFace<L, C, Abi>> {
+        let peer = wz_routing_graph::Zid::from_slice(zid);
+        self.turned().find(|face| {
+            wz_runtime_coop::faces::SiteRow::site(*face)
+                .facts()
+                .node()
+                .is_some_and(|node| wz_routing_graph::Zid::from_slice(node.as_slice()) == peer)
+        })
+    }
+
     /// Run `f` holding the send place of the face whose link's peer is `zid`; `false` where no face
     /// holds a link to that peer.
-    #[cfg(all(test, wz_router_resource_snapshot))]
+    #[cfg(test)]
     pub(crate) fn with_place_of_peer(&self, zid: &[u8], f: impl FnOnce() + Send) -> bool {
-        let peer = wz_routing_graph::Zid::from_slice(zid);
-        let Some(face) = self.turned().find(|face| {
-            face.lend_actions(|actions| actions.peer_zid())
-                .flatten()
-                .is_some_and(|at| wz_routing_graph::Zid::from_slice(&at) == peer)
-        }) else {
-            return false;
-        };
-        face.lend_actions(|_| f()).is_some()
+        self.face_of_peer(zid)
+            .is_some_and(|face| face.lend_actions(|_| f()).is_some())
+    }
+
+    /// Have the router's handle on the face whose link's peer is `zid` watch the face's room
+    /// through `waker`, as the router's egress does while it holds messages for the face
+    /// (`CoopFace::watch_link_room`); `false` where no face holds a link to that peer.
+    #[cfg(test)]
+    pub(crate) fn watch_room_of_peer(
+        &self,
+        zid: &[u8],
+        waker: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> bool {
+        self.face_of_peer(zid)
+            .map(|face| CoopFace::of(face).watch_link_room(waker))
+            .is_some()
+    }
+
+    /// Whether the router's handle on the face whose link's peer is `zid` finds room to send
+    /// `msg`, tried as a leg of the router's forwarding tries it
+    /// (`CoopFace::try_send_network_message_qos`); `None` where no face holds a link to that peer.
+    #[cfg(test)]
+    pub(crate) fn router_try_send_to_peer(&self, zid: &[u8], msg: &NetworkMessage) -> Option<bool> {
+        let face = CoopFace::of(self.face_of_peer(zid)?);
+        let sent = face.try_send_network_message_qos(msg, true, false, Priority::Data);
+        Some(!matches!(sent, Err(Unsent::NoRoom)))
     }
 
     /// Have the router hold `face`'s link while it is `up`, and let go of it once it is not, or

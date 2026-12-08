@@ -974,6 +974,97 @@ fn a_reading_of_the_routers_faces_holds_no_table_while_it_waits_for_a_face() {
     });
 }
 
+/// A leg of the router that finds a face's send place held by another thread is told as that
+/// thread lets go of it, through the waker the router's egress set on the face: the place, not the
+/// link, is what the leg waits for, and nothing else rings while it is held. Once rung the ask is
+/// spent, so a later hold and let go ring nothing; a face whose watch is let go of rings nothing.
+/// That the try finds no room while the place is held is the control. Turned red by a face whose
+/// watch is set on the link (`CoopFace::watch_link_room` reaching the link's actions, which tell no
+/// room on this engine: nothing rings), a held try that asks nothing (`CoopFace::ask_room` not
+/// called), or a place's let go that tells no ask (`FaceSite::let_go`).
+#[test]
+fn a_leg_that_found_a_faces_place_held_is_told_as_it_is_let_go() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    const BOUND: Duration = Duration::from_secs(5);
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let (hub, hub_at) = hub(&sim);
+        let _b = client(&sim, 3, 0xb2, &hub_at);
+        let c = client(&sim, 4, 0xc3, &hub_at);
+        sim.turns_until("the hub to hold B and C", || hub.faces_up() == 2);
+        sim.turns_to_rest();
+        let c_zid = wz_capi_port::SessionApi::zid(&*c);
+        let c_zid = &c_zid[..];
+        let hub: &IpEngine = &hub;
+        let rang = Arc::new(AtomicUsize::new(0));
+        let ring = Arc::clone(&rang);
+        assert!(
+            hub.watch_room_of_peer(
+                c_zid,
+                Some(Arc::new(move || {
+                    ring.fetch_add(1, Ordering::SeqCst);
+                }))
+            ),
+            "CONTROL: the hub holds a face to C"
+        );
+        let leg = super::push_on_receivers_id(1, b"held");
+        // Hold the place of the hub's face to C on a thread of its own while `inside` runs here.
+        let held_while = |inside: &dyn Fn()| {
+            std::thread::scope(|threads| {
+                let (held, place_held) = channel();
+                let (release, released) = channel::<()>();
+                let holder = threads.spawn(move || {
+                    hub.with_place_of_peer(c_zid, move || {
+                        let _ = held.send(());
+                        let _ = released.recv();
+                    })
+                });
+                place_held
+                    .recv_timeout(BOUND)
+                    .expect("CONTROL: the place of the face to C held");
+                inside();
+                let _ = release.send(());
+                assert!(holder.join().expect("the holder ends"), "a face to C");
+            });
+        };
+        held_while(&|| {
+            assert_eq!(
+                hub.router_try_send_to_peer(c_zid, &leg),
+                Some(false),
+                "CONTROL: a leg finds no room on a held place"
+            );
+            assert_eq!(
+                rang.load(Ordering::SeqCst),
+                0,
+                "nothing rings while it is held"
+            );
+        });
+        assert_eq!(
+            rang.load(Ordering::SeqCst),
+            1,
+            "the let go rang the watcher once"
+        );
+        held_while(&|| {});
+        assert_eq!(
+            rang.load(Ordering::SeqCst),
+            1,
+            "a hold no leg asked of rings nothing"
+        );
+        assert!(hub.watch_room_of_peer(c_zid, None));
+        held_while(&|| {
+            assert_eq!(hub.router_try_send_to_peer(c_zid, &leg), Some(false));
+        });
+        assert_eq!(
+            rang.load(Ordering::SeqCst),
+            1,
+            "a watch let go of rings nothing"
+        );
+    });
+}
+
 /// What a face's link counted stays in the router's reading once the link goes and the router
 /// retires the face: the reading after B closed is no less than before. That the reading counted
 /// B's puts while B was up is the control. Turned red by a face whose link went that is read as

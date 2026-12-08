@@ -3712,6 +3712,7 @@ mod tests {
                 supervision_checkpoints: 1,
                 message_catalog_entries: 1,
                 e2e_supervised_streams: 1,
+                ..ProcessRows::BUILD
             }
         );
         #[cfg(feature = "supervision")]

@@ -1230,6 +1230,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/limits.rs` | S10 | |
 | `crates/wz-session-core/src/limits_generated.rs` | S10 | |
 | `crates/wz-session-core/src/link.rs` | S1 | |
+| `crates/wz-session-core/src/link/interface_names.rs` | S1 | |
 | `crates/wz-session-core/src/link_admission.rs` | S1 | |
 | `crates/wz-session-core/src/link_facts.rs` | S1 | |
 | `crates/wz-session-core/src/link_intent.rs` | S1 | |

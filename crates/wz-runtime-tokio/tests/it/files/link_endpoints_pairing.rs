@@ -562,23 +562,23 @@ async fn serial_link_ends_report_their_own_endpoint_for_both_address_forms() {
     // Device assertion alone. Pins have no device file, so the honest answer
     // there is none -- and the two arms together say the answer is DERIVED from
     // the endpoint rather than fixed.
-    assert_eq!(
+    assert!(
         a_out
             .link_subject()
             .expect("the serial Device end reports a subject")
             .interfaces
-            .as_deref(),
-        Some(["ttyUSB0".to_string()].as_slice()),
+            .as_ref()
+            .is_some_and(|names| names.iter().eq(["ttyUSB0"])),
         "a serial link must name its own tty device, without the path, so an \
          ACL narrowed by `interfaces` can target it"
     );
-    assert_eq!(
+    assert!(
         b_out
             .link_subject()
             .expect("the serial Pins end reports a subject")
             .interfaces
-            .as_deref(),
-        Some([].as_slice()),
+            .as_ref()
+            .is_some_and(|names| names.is_empty()),
         "a pin-pair target has no device file, so it names no interface"
     );
 

@@ -418,7 +418,7 @@ impl WsFraming {
         }
     }
 
-    #[cfg(feature = "alloc")]
+    #[cfg(any(feature = "alloc", feature = "link-interfaces"))]
     pub(crate) fn subject() -> &'static wz_session_core::link::LinkSubject {
         use wz_session_core::link::LinkSubject;
         static WS: LinkSubject = LinkSubject {

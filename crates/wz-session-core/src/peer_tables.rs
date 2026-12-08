@@ -1799,6 +1799,107 @@ mod lent_tests {
         );
     }
 
+    /// A peer's aliases of a text the session keeps hold the session's block of it: an arena of
+    /// room for that one block binds both, which read back as declared after the session's own
+    /// key is gone. Turned red by an alias whose key text takes a block of its own, which the full
+    /// arena refuses and counts.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "declare-subscriber"
+    ))]
+    #[test]
+    fn a_peers_alias_of_an_interned_text_takes_no_block() {
+        use crate::key_arena::block_bytes;
+
+        if caps::MAX_PEER_KEYEXPR_ALIASES < 2 {
+            // A table of one alias refuses the second by itself.
+            return;
+        }
+        let block = block_bytes("demo/shared".len()).expect("short");
+        let keys = keys(block);
+        pools(4, keys);
+        let mut tables = PeerTables::<Lent>::lent(
+            &mut arena(1 << 16),
+            keys,
+            rows(1),
+            &SessionLimits::defaults(),
+        )
+        .expect("the arena has the rows");
+        let own = keys.key("demo/shared").expect("the one block");
+        declare_alias(&mut tables, 3, "demo/shared");
+        declare_alias(&mut tables, 4, "demo/shared");
+        assert_eq!(
+            (
+                tables.subscribers.alias_count(&tables.keys),
+                tables.subscribers.alias_refusals(&tables.keys),
+                keys.counts().refused,
+            ),
+            (2, 0, 0),
+            "(aliases bound, refused by the table, keys the arena refused)"
+        );
+        assert_eq!(keys.counts().used, block, "one block for the text");
+        drop(own);
+        assert_eq!(
+            tables
+                .subscribers
+                .resolve_inbound_mapping(&tables.keys, 4)
+                .as_deref(),
+            Some("demo/shared"),
+            "the aliases hold the block"
+        );
+        assert_eq!(keys.counts().used, block);
+        tables.forget_peer();
+        assert_eq!(keys.counts().used, 0, "the last holder gave it back");
+    }
+
+    /// A peer's declaration of a text the session keeps holds the session's block of it: an arena
+    /// of room for that one block keeps the declaration, and refuses one of another text. Turned
+    /// red by a declaration whose key text takes a block of its own.
+    #[cfg(all(
+        feature = "alloc",
+        feature = "codec-declare",
+        feature = "declare-subscriber"
+    ))]
+    #[test]
+    fn a_peers_declaration_of_an_interned_text_takes_no_block() {
+        use crate::key_arena::block_bytes;
+
+        if caps::MAX_REMOTE_DECLS < 2 {
+            // A table of one row refuses the second declaration by itself.
+            return;
+        }
+        let block = block_bytes("demo/sub/shared".len()).expect("short");
+        let keys = keys(block);
+        pools(4, keys);
+        let mut tables = PeerTables::<Lent>::lent(
+            &mut arena(1 << 16),
+            keys,
+            rows(1),
+            &SessionLimits::defaults(),
+        )
+        .expect("the arena has the rows");
+        let mut table = RemoteSubscribers::default();
+        let own = keys.key("demo/sub/shared").expect("the one block");
+        declare_subscriber(&mut table, &mut tables, 1, "demo/sub/shared");
+        declare_subscriber(&mut table, &mut tables, 2, "demo/sub/other");
+        assert_eq!(
+            (
+                tables.remote_subscribers().declared_count(),
+                tables.remote_subscribers().refusals(),
+                keys.counts().refused,
+            ),
+            (1, 1, 1),
+            "(declarations held, refused by the table, keys the arena refused)"
+        );
+        assert!(tables.remote_subscribers().has_matching("demo/sub/shared"));
+        assert_eq!(keys.counts().used, block, "one block for the text");
+        drop(own);
+        assert_eq!(keys.counts().used, block, "the declaration holds the block");
+        tables.forget_peer();
+        assert_eq!(keys.counts().used, 0, "the last holder gave it back");
+    }
+
     /// Faces' tables, each lent its own rows and all keeping what their peers declare in one set of
     /// pools and one key arena.
     #[cfg(all(

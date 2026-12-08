@@ -79,14 +79,6 @@ compile_error!(
      task pool: `alloc` for the heap form, `session-slot` for the static one"
 );
 
-// The NICs a link states are names its subject keeps on the heap, and the slot profile links no
-// allocator: a link of that profile states none, as zenoh-pico's links do.
-#[cfg(all(feature = "link-interfaces", feature = "session-slot"))]
-compile_error!(
-    "wz-runtime-coop: `link-interfaces` keeps the NICs a link states on the heap, which \
-     `session-slot` does not link: drop one of them"
-);
-
 pub mod cs;
 pub mod sync;
 // The lockset check of a debug build on `std`'s thread-locals over the values a runtime lends with
