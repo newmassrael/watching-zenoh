@@ -1816,13 +1816,172 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
    its declarations name), the session's parts in their order, then the held parts, the arena last
    so every table lent from it goes before it. The open's hold (`OpenHold`) lets go of the same
    fields where they lie.
-4. **Where the methods go.** A type of wz-session-core takes no inherent impl of this crate. Each
-   impl block of `Core` becomes an extension trait of the state, private to the engine
-   (`pub(super) trait`), implemented once, so every call keeps its method form and every body its
-   receiver. The cost is each signature written twice, 130 of them. Refused: a newtype of the
-   state behind `Deref` (a `Core` by another name, and a borrow of two parts through `DerefMut`
-   borrows the whole), and free functions (every call rewritten and every body without its
-   receiver).
+4. **Where the methods go.** A type of wz-session-core takes no inherent impl of this crate (the
+   form RFC 445 gives a foreign type is an extension trait). Each of the 130 methods was read for
+   what it touches (the table below, read off each body), and goes where that says, not where its
+   impl block stands now:
+   - a method that touches the session's parts alone and reads no type of this crate goes to
+     wz-session-core, an inherent method of `SessionState` over the parts its bounds name
+     (`free_place`, `members_went`, `sweep_gets`): the logic lies with the data, and the crate
+     still knows nothing of the engine (`wz_config`'s rule that the core hands nothing). Where the
+     engine chose by its own feature, the method chooses by the part's type: `members_went` holds a
+     departure untold where the watchers watch (`FaceReports::WATCHES`, the engine's `connectivity`)
+     and frees the peer's row at once where they cannot;
+   - a method that touches only the session's parts but reads this crate's records or types stays
+     here: the wires and facts of a face's record (`up_wire`, `up_wires_on`, `established_wires_at`,
+     `answer_wire`, `has_router_peer`), the dispatch (`hand`), the replay's order (`place`,
+     `place_of`, `held_place`), a group's face (`ask_liveliness_of`, `group_place_of`), the
+     declaration watches (`next_decl_watch_call`);
+   - every other method touches the engine's half, and goes to one extension trait of the state
+     for each responsibility, private to the engine (`pub(super) trait`) and implemented once:
+     `LinkPlan` (16: which endpoints the session listens on and dials, which it retries, and when
+     it goes on without one), `Groups` (23: the groups it joins, their faces and members),
+     `AddedFaces` (13: a face taken beside the dial role's), `FaceWires` (9: a face's wire as the
+     session reads it), `Declarations` (19: the session's own declarations, keys and write
+     filters), `Replays` (16: what a face is told the session holds, and its retraction), `Dues`
+     (15: when the session is next due and how long a read waits), `Telling` (11: what the program
+     is told of the faces and the peers' declarations) and `Ending` (4: the links' and the
+     session's end);
+   - `wait_until` reads no state and becomes a function of the engine.
+
+   Each call keeps its method form and each body its receiver; each trait method's signature is
+   written twice. Refused: a newtype of the state behind `Deref` (a `Core` by another name, and a
+   borrow of two parts through `DerefMut` borrows the whole), and free functions (every call
+   rewritten and every body without its receiver).
+
+| Method | Module | What it touches | Goes to |
+|---|---|---|---|
+| `hand` | `engine.rs` | session: (whole) | `Declarations` |
+| `filters_left_unasked` | `engine.rs` | engine: groups | `Groups` |
+| `peers` | `engine.rs` | engine: policy, routed_matches; session: faces | `Declarations` |
+| `publish_verdicts` | `engine.rs` | engine: transport, speaks_on_faces, verdicts_at, plans_at, policy; session: app, matching; calls: filters_left_unasked, peers, wanted_here | `Declarations` |
+| `wanted_here` | `engine.rs` | engine: policy; session: app | `Declarations` |
+| `passes_ended_links` | `engine.rs` | engine: config | `Ending` |
+| `free_place` | `engine.rs` | session: faces | wz-session-core `SessionState` |
+| `install_key_gates` | `engine.rs` | engine: key_gate; session: app, gets | `Declarations` |
+| `keep_peer_interests` | `engine.rs` | engine: policy; session: app | `Declarations` |
+| `open_ports` | `engine.rs` | engine: port_wake, transport, config, policy; calls: listen_behind, listen_retrying, goes_on_without | `LinkPlan` |
+| `listen_behind` | `engine.rs` | engine: transport; calls: now_us, listen_again_pace | `LinkPlan` |
+| `listen_retrying` | `engine.rs` | engine: config | `LinkPlan` |
+| `dial_walks` | `engine.rs` | engine: transport, config | `LinkPlan` |
+| `rest_or_require` | `engine.rs` | engine: config, transport; calls: rest_dial | `LinkPlan` |
+| `starts_alone` | `engine.rs` | engine: config, policy; calls: dial_walks | `LinkPlan` |
+| `rest_dial` | `engine.rs` | session: faces; calls: dial_walks, goes_on_without | `LinkPlan` |
+| `link_times` | `engine.rs` | engine: config | `LinkPlan` |
+| `end_closed_facts` | `engine.rs` | engine: transport; session: faces | `Ending` |
+| `redeclare` | `engine.rs` | engine: clock; session: faces; calls: redeclare_on | `Replays` |
+| `redeclare_on` | `engine.rs` | engine: begin_replay; session: faces | `Replays` |
+| `group_count` | `engine.rs` | engine: config | `Groups` |
+| `group_place_of` | `engine.rs` | session: faces | `Groups` |
+| `join_groups` | `engine.rs` | engine: config | `Groups` |
+| `plan_group` | `engine.rs` | engine: (whole) | `Groups` |
+| `join_group_face` | `engine.rs` | engine: groups, transport; calls: listen_retrying, make_group_face, hold_group_room | `Groups` |
+| `group_judged` | `engine.rs` | engine: transport, config; calls: goes_on_without | `Groups` |
+| `make_group_face` | `engine.rs` | engine: group_shm, config, key_gate | `Groups` |
+| `hold_group_room` | `engine.rs` | engine: rooms | `Groups` |
+| `next_face_on` | `engine.rs` | engine: speaks_on_faces; session: faces | `FaceWires` |
+| `up_wire` | `engine.rs` | session: faces | `FaceWires` |
+| `payload_cell` | `engine.rs` | engine: rx_shares | `FaceWires` |
+| `up_wires_at` | `engine.rs` | calls: up_wires_on | `FaceWires` |
+| `established_wires_at` | `engine.rs` | session: faces | `FaceWires` |
+| `up_wires_on` | `engine.rs` | session: faces | `FaceWires` |
+| `groups_reached` | `engine.rs` | engine: groups; session: faces | `Groups` |
+| `answer_wire` | `engine.rs` | session: faces | `FaceWires` |
+| `answers_unsent` | `engine.rs` | engine: groups; session: faces | `Groups` |
+| `remove_row` | `engine.rs` | engine: aggregation; session: app; calls: place_of, retract, retract_keyexpr, remove_row | `Declarations` |
+| `stand_on_aggregate` | `engine.rs` | engine: aggregation; session: app; calls: let_go_of_keyexpr, announce_whole, take_back_row | `Declarations` |
+| `take_back_row` | `engine.rs` | calls: unwatch_filter, remove_row | `Declarations` |
+| `take_entity` | `engine.rs` | session: app; calls: remove_row, unwatch_filter | `Declarations` |
+| `unwatch_filter` | `engine.rs` | engine: aggregation; session: app; calls: end_interest, let_go_of_keyexpr, unwatch_filter | `Declarations` |
+| `let_go_of_keyexpr` | `engine.rs` | session: app; calls: retract_keyexpr | `Declarations` |
+| `take_back_keyexpr` | `engine.rs` | session: app; calls: place_of, retract | `Declarations` |
+| `declare_own_key` | `engine.rs` | engine: outbound_gate; session: key_ids, app; calls: announce_whole, take_back_keyexpr | `Declarations` |
+| `give_back_own` | `engine.rs` | calls: let_go_of_keyexpr | `Declarations` |
+| `name_key` | `engine.rs` | engine: policy; session: app, take_entity_id; calls: declare_own_key, give_back_own | `Declarations` |
+| `filter_interest` | `engine.rs` | calls: has_router_peer | `Declarations` |
+| `has_router_peer` | `engine.rs` | session: faces | `FaceWires` |
+| `retract_keyexpr` | `engine.rs` | calls: place, retract | `Declarations` |
+| `ask_liveliness_subscriber` | `engine.rs` | session: app; calls: announce | `Declarations` |
+| `members_went` | `engine.rs` | session: faces, watchers | wz-session-core `SessionState` |
+| `upkeep_group` | `engine.rs` | engine: groups, retired_groups, lose_link; session: faces; calls: members_went, rejoin_group_at, join_group, hold_group_room | `Groups` |
+| `ask_filters_of` | `engine.rs` | engine: policy; session: app | `Groups` |
+| `ask_group` | `engine.rs` | engine: groups; session: faces, take_entity_id; calls: ask_liveliness_of, ask_filters_of | `Groups` |
+| `ask_liveliness_of` | `engine.rs` | session: app | `Groups` |
+| `rejoin_group_at` | `engine.rs` | engine: groups; session: faces | `Groups` |
+| `listen_again` | `engine.rs` | engine: transport; calls: port_refused_at | `LinkPlan` |
+| `port_refused` | `engine.rs` | calls: port_refused_at, judge_ports | `LinkPlan` |
+| `port_refused_at` | `engine.rs` | engine: transport; calls: listen_again_pace, judge_ports | `LinkPlan` |
+| `judge_ports` | `engine.rs` | calls: rest_or_end | `LinkPlan` |
+| `rest_or_end` | `engine.rs` | engine: groups; session: faces; calls: goes_on_without, rest_dial | `LinkPlan` |
+| `listen_again_pace` | `engine.rs` | engine: config | `LinkPlan` |
+| `goes_on_without` | `engine.rs` | engine: config, policy; calls: holds_else | `LinkPlan` |
+| `holds_else` | `engine.rs` | engine: transport, groups; session: faces | `LinkPlan` |
+| `group_join_judged` | `engine.rs` | engine: groups; session: faces; calls: group_refused | `Groups` |
+| `group_link_judged` | `engine.rs` | engine: groups; session: faces; calls: group_refused | `Groups` |
+| `group_refused` | `engine.rs` | engine: groups; session: faces; calls: listen_again_pace, rest_or_end | `Groups` |
+| `next_decl_watch_call` | `engine.rs` | session: decl_watches, faces | `Telling` |
+| `wait_until` | `engine.rs` | nothing of the state | a free function of the engine (no state) |
+| `now_us` | `engine.rs` | engine: now_us | `Dues` |
+| `jobs_due_at` | `engine.rs` | engine: tickers | `Dues` |
+| `jobs_due_at` | `engine.rs` | nothing of the state | `Dues` |
+| `quiet_dues` | `engine.rs` | engine: tickers, transport, router_tick_us; calls: quiet_due_ms | `Dues` |
+| `quiet_due_ms` | `engine.rs` | engine: due_readings, wake, config, ledger, seen, transport, gossip_owes, session_time; session: faces; calls: besides_due | `Dues` |
+| `due_inputs` | `engine.rs` | engine: ledger, transport, tickers, router_tick_us; session: matching, departed | `Dues` |
+| `left_dues` | `engine.rs` | engine: due_left; calls: due_inputs, quiet_dues | `Dues` |
+| `left_due_ms` | `engine.rs` | calls: left_dues | `Dues` |
+| `idle_wait` | `engine.rs` | engine: config; calls: hold_ports_while_handshaking, dues, now_us, idle_wait_after, wait_until | `Dues` |
+| `left_ms` | `engine.rs` | calls: dues, now_us, wait_until | `Dues` |
+| `dues` | `engine.rs` | engine: groups, tickers, transport; session: next_get_deadline_ms, faces; calls: left_dues | `Dues` |
+| `wake_left_to_groups` | `engine.rs` | engine: config, wake | `Dues` |
+| `group_receive_ms` | `engine.rs` | engine: groups, wake, config; calls: wake_left_to_groups, dues, now_us, wait_until | `Dues` |
+| `idle_wait_after` | `engine.rs` | engine: groups, clock, clock_reads, config, wake, scout_answer, transport; session: faces | `Dues` |
+| `answer_scouts` | `engine.rs` | engine: (whole) | `Dues` |
+| `groups_hold_input` | `engine.rs` | engine: groups | `Groups` |
+| `drop_groups` | `engine.rs` | engine: groups | `Ending` |
+| `end_links` | `engine.rs` | engine: links_let_go, groups, retired_groups, config, rooms; session: faces, departed, app, matching; calls: drop_groups | `Ending` |
+| `sweep_gets` | `engine.rs` | session: app | wz-session-core `SessionState` |
+| `face_router` | `engine/direct.rs` | engine: policy, face_chains | `FaceWires` |
+| `besides_due` | `engine/faces_added.rs` | engine: besides; session: faces | `AddedFaces` |
+| `besides_pending` | `engine/faces_added.rs` | engine: config, besides; session: faces | `AddedFaces` |
+| `besides_short` | `engine/faces_added.rs` | engine: config, besides | `AddedFaces` |
+| `dial_besides` | `engine/faces_added.rs` | engine: transport, besides; session: faces; calls: besides_due, now_us, dial_added | `AddedFaces` |
+| `dial_added` | `engine/faces_added.rs` | engine: transport; session: faces; calls: faces_full, place_for, link_times, push_face, now_us | `AddedFaces` |
+| `dial_named` | `engine/faces_added.rs` | engine: transport; session: faces; calls: faces_full, place_for, link_times, push_face, now_us | `AddedFaces` |
+| `take_face` | `engine/faces_added.rs` | engine: transport; calls: takes_a_face, place_for, link_times, push_face | `AddedFaces` |
+| `takes_a_face` | `engine/faces_added.rs` | calls: handshakes_full, faces_full | `AddedFaces` |
+| `handshakes_full` | `engine/faces_added.rs` | engine: config; session: faces | `AddedFaces` |
+| `hold_ports_while_handshaking` | `engine/faces_added.rs` | engine: config, policy, transport; calls: handshakes_full | `AddedFaces` |
+| `faces_full` | `engine/faces_added.rs` | engine: config; session: note_refused_for_untold, faces; calls: full_for_untold | `AddedFaces` |
+| `place_for` | `engine/faces_added.rs` | calls: free_place | `AddedFaces` |
+| `push_face` | `engine/faces_added.rs` | engine: (whole) | `AddedFaces` |
+| `member_row` | `engine/group.rs` | engine: groups, config | `Groups` |
+| `join_group` | `engine/group.rs` | engine: groups, config, transport, policy, group_pace, group_shm, local, session_time, group_places_made; session: plane | `Groups` |
+| `place` | `engine/replay.rs` | session: app | `Replays` |
+| `place_of` | `engine/replay.rs` | session: app | `Replays` |
+| `held_place` | `engine/replay.rs` | session: app | `Replays` |
+| `refused_at_write` | `engine/replay.rs` | engine: transport; session: replay_pacing, faces | `Replays` |
+| `excluded_at_write` | `engine/replay.rs` | engine: transport; session: faces | `Replays` |
+| `exclude_refused_now` | `engine/replay.rs` | engine: transport; session: faces | `Replays` |
+| `replay_totals` | `engine/replay.rs` | engine: sequence_len, transport; session: faces | `Replays` |
+| `excluded_faces` | `engine/replay.rs` | engine: transport; session: faces | `Replays` |
+| `announce_whole` | `engine/replay.rs` | engine: config; calls: announce | `Replays` |
+| `announce` | `engine/replay.rs` | engine: config, asks_faces, speaks_on_faces, transport; session: app, faces; calls: place_of, tell_groups | `Replays` |
+| `reannounce` | `engine/replay.rs` | engine: speaks_on_faces, asks_faces, transport; session: app, faces; calls: place_of | `Replays` |
+| `end_interest` | `engine/replay.rs` | calls: place, retract | `Replays` |
+| `retract` | `engine/replay.rs` | engine: speaks_on_faces, asks_faces, transport; session: app, faces; calls: tell_groups | `Replays` |
+| `tell_groups` | `engine/replay.rs` | engine: groups | `Groups` |
+| `quiet_replays` | `engine/router_role.rs` | engine: transport; session: faces | `Replays` |
+| `take_face_change` | `engine/told.rs` | calls: take_first_untold | `Telling` |
+| `take_first_untold` | `engine/told.rs` | engine: groups, let_go_if_spent; session: faces; calls: member_row | `Telling` |
+| `face_link_at` | `engine/told.rs` | calls: face_link_saying | `Telling` |
+| `face_link_facts_at` | `engine/told.rs` | calls: face_link_saying | `Telling` |
+| `face_link_saying` | `engine/told.rs` | engine: groups; session: faces; calls: member_row | `Telling` |
+| `announced_face_link_at` | `engine/told.rs` | engine: groups; session: faces; calls: member_row | `Telling` |
+| `standing_faces` | `engine/told.rs` | calls: standing_faces_with | `Telling` |
+| `standing_faces_with` | `engine/told.rs` | engine: groups; session: faces; calls: member_row | `Telling` |
+| `admin_declarations` | `engine/told.rs` | engine: config; session: app, faces | `Telling` |
+| `full_for_untold` | `engine/told.rs` | engine: config; session: faces | `Telling` |
+
 5. **Borrows apart.** `core.session.x` becomes `core.x`. The seven functions that take
    `&mut EngineHalf` beside `&mut SessionState` (`engine/direct.rs`: `dial_row`, `dial_endpoint`,
    `begin_look`, `step_look`, `take_dial_answer`, `begin_handshake`, `owe_placing`) take the state
@@ -1832,9 +1991,11 @@ reasoning, so (1) was taken back and the held parts are the confined value's las
 
 **Steps**, each at 0 B by itself (the layout is `Core`'s, declared in the same order):
 
-- **(3a)** wz-session-core: the parts `Engine` and `Holds`, `SessionState`'s two fields and its
-  layout; the coop engine names `()` for both, so nothing of it moves.
-- **(3b)** wz-capi-coop: `Core`'s impl blocks become the extension traits, implemented for `Core`.
+- **(3a)** wz-session-core: the parts `Engine` and `Holds` and `SessionState`'s two fields; the coop
+  engine names `()` for both, so nothing of it moves. The layout (`repr(C)`) comes with (3c), where
+  the engine's half enters the state.
+- **(3b)** the three methods to `SessionState`, and the rest of `Core`'s methods into the extension
+  traits of the table, implemented for `Core`.
 - **(3c)** wz-capi-coop: the parts named (`EngineHalf`, `StateHolds`), the traits implemented for the
   state, `Core` deleted, `.session.` taken out of every path.
 
