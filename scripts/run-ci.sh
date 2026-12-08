@@ -25717,9 +25717,10 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)" || return 1
     # now DERIVED rather than left to prose — `scripts/lib/lane_reach_gate.py`,
     # Layer C0.
     #
-    # SEVEN legs: the SN-ring axis (adopt / keep-default), the PATCH axis
-    # (1 / 0), the REQUEST-ID ring (adopt / keep-below) and QOS (offered /
-    # refused by the router), each pair being an arm and its control. The ring
+    # NINE legs: the SN-ring axis (adopt / keep-default), the PATCH axis
+    # (1 / 0), the REQUEST-ID ring (adopt / keep-below), QOS (offered /
+    # refused by the router) and the BATCH (stated smaller by the router /
+    # by wz), each pair being an arm and its control. The ring
     # value is configured on the ROUTER, so the number reaches wz only through
     # the InitAck and "wz adopts it" is a question rather than a restatement of
     # wz's own advertisement; the patch pair varies what WZ announces, and a
@@ -25736,7 +25737,7 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)" || return 1
     # Prereqs are the ones this lane already guards above: zenohd and the
     # zenoh-pico z_sub CLI.
     wz_test_args wz-integration-tests wz_negotiated_axes_zenohd_interop
-    _runci_guarded_test Z 7 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-integration-tests \
+    _runci_guarded_test Z 9 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         || return 1
     # R2226 (open-debt item 575) — TWO legs: a genuine zenohd stalled past its

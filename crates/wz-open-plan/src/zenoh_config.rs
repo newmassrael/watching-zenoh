@@ -4130,7 +4130,7 @@ pub const UNHONOURED_CITATION_LEDGER: &[(&str, &str, &str)] = &[
     //
     // `transport/link/tx/sequence_number_resolution`'s row is GONE for the same reason: a
     // node's own file now sets the width it offers. The zenohd fixtures that spell the key
-    // (`spawn_zenohd_sn_resolution_and_qos_on_ephemeral_tcp`) still put a width on the far
+    // (`spawn_zenohd_negotiated_axes_on_ephemeral_tcp`) still put a width on the far
     // side, which is the half only a genuine router's InitAck can show wz adopting.
     // With it the `foreign-node-config` kind had no row left (`qos/publication`, its other
     // member, is honoured by a session), so the kind left the vocabulary.
