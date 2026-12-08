@@ -555,6 +555,7 @@ mod cooperative {
                 drained: None,
                 drop: Some(dropped),
                 datagram_facts: 0,
+                reserved: 0,
             };
             let mut transport: zext_owned_transport_t = std::mem::zeroed();
             assert_eq!(zext_transport_new(&mut transport, &calls), Z_OK);
@@ -885,6 +886,7 @@ mod cooperative {
                     drained: None,
                     drop: Some(dropped),
                     datagram_facts: 0,
+                    reserved: 0,
                 };
                 let transport: *mut zext_owned_transport_t =
                     Box::into_raw(Box::new(std::mem::zeroed()));

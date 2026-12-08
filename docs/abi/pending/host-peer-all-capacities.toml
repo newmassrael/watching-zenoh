@@ -1,0 +1,11 @@
+summary = '''
+The host program arms of the pico C ABI library (`host-peer-all` and `host-peer-all-st`, on
+each of their eight targets) state the capacities of zenoh-pico's own make build, which runs
+zenoh-pico's programs on them, where they kept the MCU defaults: their config.h states
+Z_FRAG_MAX_SIZE 300000 where it stated 4096, and Z_BATCH_UNICAST_SIZE 65535 where it stated
+2048. A session of those arms rejoins a message of up to 300,000 bytes and advertises and reads
+batches of up to 65,535 bytes. No signature, type or layout changes; the other arms keep theirs.
+'''
+change = "break"
+reason = "6605fe6922 states the host program capacities on host-peer-all and host-peer-all-st, deliberate: Z_FRAG_MAX_SIZE 300000, Z_BATCH_UNICAST_SIZE 65535"
+approved_by = "coordinator 2026-12-08"
