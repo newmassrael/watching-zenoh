@@ -93,12 +93,16 @@ What moves it, in order:
    into (`python3-venv`). Its unit did not ask for it: the planner's hand list named the package
    for E, C1st, C1p32 and Qz, and seven lanes that run the provisioner (C1pc, C1pw, C1pd, C1cs,
    C1tw, C1pl, C1nh) asked nothing, so a machine without it took their units and failed them
-   before they built. The planner now reads it off the lane's function
+   before they built. The planner now reads the need off the lane's function
    (`runci_plan.py`, `KCONFIG_PROVISIONER`), for every lane that provisions, in the same edit
-   that starts provisioning.
+   that starts provisioning, and the unit asks the tool, not the package: `tools =
+   ["kconfiglib"]`. The package is what building that tool takes, so its entry's `packages`
+   carries it, and a machine that holds the tool ran the same provisioner and can make the venv.
+   Asking the machine for the package itself made C1cs, C1tw and C1nh, class D, ask for something
+   their key does not hold (`lanes_gate.py` FIELD); a store tool is keyed by its version and
+   install inputs, so asking it leaves them class D.
 
-   The tool store's copy (`[tools.kconfiglib]`, the one the landing's `abi-file` action uses)
-   is not used for this. Its entry is keyed by its install inputs, the provisioner among them, so
+   The tool store's copy is not what the lane runs. Its entry is keyed by its install inputs, the provisioner among them, so
    teaching the provisioner to reuse it would make every machine's entry stale and leave the
    landing's action no machine until each is provisioned again; and the lane's verdict is the
    same either way, since the key holds the pin and its hashes (`scripts/requirements-kconfig.txt`
