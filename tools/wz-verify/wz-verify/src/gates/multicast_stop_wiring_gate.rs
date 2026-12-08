@@ -46,6 +46,15 @@ pub const READS: Reads = Reads {
     outside: &["the location of the tree"],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 /// A drive-loop entry point declaration, by prefix, so a new one is in the population as soon
 /// as it is written.
 static ENTRY_DECL: LazyLock<Re> = LazyLock::new(|| {
@@ -372,6 +381,10 @@ impl Gate for MulticastStopWiring {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

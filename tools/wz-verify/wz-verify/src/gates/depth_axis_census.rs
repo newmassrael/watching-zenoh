@@ -46,6 +46,15 @@ pub const READS: Reads = Reads {
     outside: &["the location of the tree"],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &["crates/wz-capture/src/agg.rs"],
+    env: &[],
+    outside: &[],
+};
+
 /// The SSOT the inventory grades are read from.
 pub const STORE: &str = "docs/.atomic/workspace.atomic.json";
 const PRESET_PREFIX: &str = "preset-";
@@ -411,6 +420,10 @@ impl Gate for DepthAxisCensus {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     /// The lane runs the script with no argument.

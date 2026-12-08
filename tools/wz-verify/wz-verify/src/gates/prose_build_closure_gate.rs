@@ -42,6 +42,15 @@ pub const READS: Reads = Reads {
     outside: &["the location of the tree"],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 fn re(pattern: &str, flags: pyre::Flags) -> Re {
     Re::new(pattern, flags)
 }
@@ -804,6 +813,10 @@ impl Gate for ProseBuildClosureGate {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check(&self, cx: &Context) -> Report {

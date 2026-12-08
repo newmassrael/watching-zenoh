@@ -35,6 +35,15 @@ pub const READS: Reads = Reads {
     outside: &[],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 /// `${WZ_ZENOH_C_ANYTHING_PREFIX:-<default>}`: the default runs to the closing brace.
 static PREFIX_DEFAULT: LazyLock<Re> =
     LazyLock::new(|| Re::new(r#"WZ_ZENOH_C[A-Z_]*PREFIX:-([^}"']+)"#, pyre::NONE));
@@ -390,6 +399,10 @@ impl Gate for ZenohCOracleArms {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn cli(&self) -> Cli {
