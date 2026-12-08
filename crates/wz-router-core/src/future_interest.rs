@@ -353,6 +353,20 @@ impl<V> FutureInterestStore<V> {
         }
     }
 
+    /// How many interests the store holds, of every face and every role: the rows a node's limit
+    /// on the future interests it holds counts.
+    pub fn interests(&self) -> usize {
+        self.by_target.len()
+    }
+
+    /// Whether `face` holds an interest under `interest_id`: storing one under it again replaces
+    /// it and adds no row.
+    pub fn holds_interest(&self, face: FaceId, interest_id: u64) -> bool {
+        self.by_face
+            .get(&face)
+            .is_some_and(|state| state.interests.contains_key(&interest_id))
+    }
+
     /// `face`'s entry, for writing, made empty first if the face holds none.
     fn face_entry(&mut self, face: FaceId) -> &mut FaceFutureInterests<V>
     where
@@ -996,6 +1010,27 @@ mod tests {
         );
         let other = RemoteKeyHasher::new(0xf07e_0001, 0xf07e_0003);
         assert_ne!(entry.pushed.hasher().hash_one(probe), other.hash_one(probe));
+    }
+
+    /// The rows the store holds are its interests, one per face and id whatever the role it is
+    /// held under; storing an id the face holds again replaces it and adds none.
+    #[test]
+    fn the_store_counts_one_row_per_interest_a_face_holds() {
+        let mut s = FutureSubStore::new(keys());
+        assert_eq!(s.interests(), 0);
+        assert!(!s.holds_interest(face(1), 7));
+        s.store_interest(face(1), 7, "demo/**".to_owned(), true);
+        s.store_peer_hat_interest(face(2), 7, "demo/a".to_owned(), false);
+        s.store_reporting_only_interest(face(3), 1, "demo/b".to_owned(), false);
+        assert_eq!(s.interests(), 3);
+        assert!(s.holds_interest(face(1), 7));
+        assert!(!s.holds_interest(face(1), 8), "another id of the face");
+        s.store_interest(face(1), 7, "other/**".to_owned(), false);
+        assert_eq!(s.interests(), 3, "a replaced interest is no new row");
+        assert!(s.remove_interest(face(1), 7));
+        assert!(!s.holds_interest(face(1), 7));
+        assert!(s.purge_face(face(2)));
+        assert_eq!(s.interests(), 1);
     }
 
     /// A store with no interest pushes nothing for a declaration, before any interest and after

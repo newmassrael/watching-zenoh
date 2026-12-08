@@ -1,7 +1,7 @@
 # Router table limits
 
-Status: design, 2026-12-08. The first unit (section 6) is built: the three declaration planes. The
-interests are the second unit.
+Status: design, 2026-12-08. The first two units (section 7) are built: the three declaration
+planes and the future interests.
 
 ## 1. What is bounded, and why
 
@@ -22,7 +22,7 @@ is dropped silently. The default keeps zenohd's behaviour.
 | subscribers | `ROUTER_MAX_SUBSCRIBERS` | first |
 | queryables | `ROUTER_MAX_QUERYABLES` | first |
 | liveliness tokens | `ROUTER_MAX_TOKENS` | first |
-| interests | `ROUTER_MAX_INTERESTS` | second |
+| future interests | `ROUTER_MAX_INTERESTS` | second |
 
 ## 2. The limits
 
@@ -67,25 +67,45 @@ plane holding as many rows as the limit states (`admits_declaration` in
 
 A row freed by a withdrawal or a face's close is room for the next declaration.
 
-## 5. The read
+## 5. The interests
+
+An interest that asks for declarations from now on (its future half) is kept by the router in a
+store per kind it asks for (subscribers, queryables, tokens), so that a declaration learned later
+is pushed to the face; `ROUTER_MAX_INTERESTS` bounds the rows of those stores together, one row per
+kind an interest asks for, what the node hosts among them. An interest that would add rows past the
+limit:
+
+- is answered with its current half as any interest is: what the node holds now, then its
+  `DeclareFinal`, the declarations carrying no id the face would keep;
+- is not kept, so nothing declared later is pushed for it, and a gateway is asked only for its
+  current half;
+- is counted, and written to the log as a refused declaration is.
+
+A future-only interest past the limit has no current half, so the face is sent nothing. A
+current-only interest keeps no row and is never refused, nor is an interest with no target, which
+no store keeps. An interest of an id the face holds already replaces its row; its final frees it.
+
+## 6. The read
 
 `FaceRouter::refused_declarations()` answers a `RefusedDeclarations` of three counts, one per
-plane, each only rising: what tells an operator that a limit was reached. A leaf of the router's
-admin space carrying it is a later step; the counts are what it will read.
+plane, and `FaceRouter::refused_interests()` the interests not kept, each only rising: what tells
+an operator that a limit was reached. A leaf of the router's
+admin space carrying them is a later step; the counts are what it will read.
 
-## 6. Units
+## 7. Units
 
 1. Built. The three declaration limits, the gate in `declare_subscriber`, `declare_queryable`,
    `declare_token` and the answered-token path, the per-plane counts and their read.
-2. `ROUTER_MAX_INTERESTS`. A current-and-future interest past the limit gets its current answer and
-   its `DeclareFinal`, and its future row is not stored and is counted; a current-only interest stores
-   no row and is never refused.
+2. Built. `ROUTER_MAX_INTERESTS`, the gate in `respond_to_interest` (section 5) and its count.
 3. The index a numbered mesh face's ids keep for an id-only withdrawal (`MeshDeclaredIds`): a peer
    that declares a key the hat holds under a new id adds an index entry and no table row, so the
-   index is not bounded by section 3's rows. Its bound is a step of its own.
-4. The admin space leaf of section 5.
+   index is not bounded by section 3's rows. Its bound is the third unit.
+4. The admin space leaf of section 6.
+5. What a face was told under a future interest (the declarations the store keeps per face so that
+   a withdrawal is told under the same id) is as many as the declarations its interests matched,
+   so it is bounded by the declaration limits times the faces, not by a limit of its own.
 
-## 7. What the tests assert
+## 8. What the tests assert
 
 In `router_forward.rs`'s tests, with each plane limited to two where the build lets a statement
 choose it, and to the build's value otherwise:
@@ -96,4 +116,7 @@ choose it, and to the build's value otherwise:
 - the withdrawal of a refused id withdraws nothing; a withdrawal makes room, taken by the next;
 - the limit counts every face and every mesh source, and a held source is no new row;
 - the planes are limited and counted apart; the token plane, with a held id moved to another key;
-- the default limits refuse nothing, and a fixed build states its capacity.
+- the default limits refuse nothing, and a fixed build states its capacity;
+- an interest past the interest limit is answered with what is held and its final, and is not
+  kept; a future-only one is sent nothing; a held id is kept again and a final makes room; an
+  interest takes a row per kind it asks for; the default limits keep every interest.

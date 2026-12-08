@@ -1415,6 +1415,16 @@ impl DeclarationsRefused {
     }
 }
 
+/// The future interest stores an interest would be kept in, by the kind of declaration it asks
+/// for: one row in each ([`OnTables::admits_future_interest`]).
+#[derive(Clone, Copy)]
+struct FutureInterestRows {
+    subscribers: bool,
+    queryables: bool,
+    #[cfg(feature = "routing-token-tables")]
+    tokens: bool,
+}
+
 /// How many declarations of each plane a node that routes has refused since it was made, because
 /// the plane held as many rows as the node's limits state (`ROUTER_MAX_SUBSCRIBERS`,
 /// `ROUTER_MAX_QUERYABLES`, `ROUTER_MAX_TOKENS`): what tells an operator a limit was reached.
@@ -3448,6 +3458,9 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     future_qabl_pushes: Counter,
     /// The declarations refused because their plane was full ([`Self::refused_declarations`]).
     declarations_refused: DeclarationsRefused,
+    /// The future interests not kept because the node held as many as its limits state
+    /// ([`Self::refused_interests`]).
+    interests_refused: Counter,
     /// R2388 (open-debt item 671) — running total of declarations replayed to a
     /// face that has just come up, by
     /// [`replay_declarations_to_new_face`](Self::replay_declarations_to_new_face).
@@ -5454,6 +5467,13 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
         }
     }
 
+    /// How many future interests this node has answered and not kept because it held as many as
+    /// its limits ([`Self::with_limits`]) state under `ROUTER_MAX_INTERESTS`. Each such interest
+    /// got its current answer and its final; nothing declared later is pushed for it. Only rises.
+    pub fn refused_interests(&self) -> usize {
+        self.interests_refused.get()
+    }
+
     /// The bounds a hosted queryable's replies are staged under ([`Self::with_limits`]).
     fn reply_bounds(&self) -> wz_session_core::reply_stage::ReplyBounds {
         wz_session_core::reply_stage::ReplyBounds::of(&self.limits)
@@ -5875,6 +5895,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             face_up_replays: Counter::new(),
             future_qabl_pushes: Counter::new(),
             declarations_refused: DeclarationsRefused::default(),
+            interests_refused: Counter::new(),
             #[cfg(feature = "routing-token-tables")]
             future_token_pushes: Counter::new(),
             ingress_interceptors: L::rw_lock(InterceptorChain::new()),
@@ -6623,6 +6644,59 @@ impl<
     /// readiness barrier for a CLIENT's queryable must not count.
     pub fn client_queryables_seen(&self) -> usize {
         self.client_hats().map(|h| h.qabls.declarations()).sum()
+    }
+
+    /// Whether the node keeps the future interest `interest_id` of `inbound` on `target` in the
+    /// stores `kept` names: refused when it would add a row to the node's future interests past
+    /// what its limits state, and then counted ([`FaceRouter::refused_interests`]). A refused
+    /// interest is still answered with what the node holds now and its final; an interest with no
+    /// target (match-all) is kept in no store, and an id the face holds already adds no row.
+    fn admits_future_interest(
+        &self,
+        inbound: FaceId,
+        interest_id: u64,
+        target: Option<&str>,
+        kept: FutureInterestRows,
+    ) -> bool {
+        let limit = self.limits.router_max_interests();
+        let Some(most) = limit.most() else {
+            return true;
+        };
+        let Some(target) = target else {
+            return true;
+        };
+        let tables = &self.tables;
+        let adds = usize::from(
+            kept.subscribers && !tables.future_subs.holds_interest(inbound, interest_id),
+        ) + usize::from(
+            kept.queryables && !tables.future_qabls.holds_interest(inbound, interest_id),
+        );
+        #[cfg(feature = "routing-token-tables")]
+        let adds = adds
+            + usize::from(
+                kept.tokens && !tables.future_tokens.holds_interest(inbound, interest_id),
+            );
+        if adds == 0 {
+            return true;
+        }
+        let held = tables.future_subs.interests() + tables.future_qabls.interests();
+        #[cfg(feature = "routing-token-tables")]
+        let held = held + tables.future_tokens.interests();
+        if limit.admits(held.saturating_add(adds)) {
+            return true;
+        }
+        self.interests_refused.bump();
+        let so_far = self.interests_refused.get();
+        // As a refused declaration's: the first line and one at each doubling.
+        if so_far.is_power_of_two() {
+            wz_session_core::diag_warn!(
+                "router: node={} did not keep the interest {interest_id} of face {inbound:?} in \
+                 {target}: the node holds {most} under ROUTER_MAX_INTERESTS, its limit; it is \
+                 answered with what is held now; {so_far} not kept so far",
+                self.own_zid
+            );
+        }
+        false
     }
 
     /// The bound the node's limits state for the rows of `plane`.
@@ -9219,6 +9293,23 @@ impl<
             .get(&inbound)
             .is_some_and(|s| peer_whatami_routing(&s.runtime.actions) == WhatAmI::Peer);
         let aggregate = body.ag() && !body.to() && !from_peer;
+        let client = self.is_client_face(inbound);
+        let peer_hat_face = self.asks_for_declarations(inbound);
+        // The stores a future interest of this face is kept in: a client's and a south peer-hat
+        // face's for the declarations they ask for, a mesh face's for the admin legs only.
+        let kept_by_role = client || peer_hat_face;
+        let kept = FutureInterestRows {
+            subscribers: body.su()
+                && (kept_by_role || cfg!(feature = "adminspace-introspection-handlers")),
+            queryables: body.qu()
+                && (kept_by_role || cfg!(feature = "adminspace-introspection-handlers")),
+            #[cfg(feature = "routing-token-tables")]
+            tokens: body.to() && kept_by_role,
+        };
+        // An interest the node's limit leaves no row for is answered as one that asks for nothing
+        // later: its current half below, and nothing kept.
+        let future = interest.f()
+            && self.admits_future_interest(inbound, interest_id, target.as_deref(), kept);
         // FUTURE (`f()`) half: STORE the subscriber interest so a matching sub
         // learned LATER is pushed to this face (the pub-before-sub close). CLIENT
         // faces only — zenoh pushes future subs to `whatami==Client` faces
@@ -9227,7 +9318,7 @@ impl<
         // None) is not stored (current-dump parity). The QABL future-push is the
         // parallel `store_future_qabl` block below (R311y150); match-all stays a
         // separate deferred unit.
-        let store_future = interest.f() && body.su() && self.is_client_face(inbound);
+        let store_future = future && body.su() && client;
         if store_future {
             if let Some(t) = target.as_deref() {
                 self.tables.future_subs_mut().store_interest(
@@ -9241,8 +9332,7 @@ impl<
         // A face of a south region the peer hat serves is told a declaration of another region
         // only when it holds an interest that matches it, so its interest is kept as a client's is
         // ([`asks_for_declarations`](Self::asks_for_declarations)).
-        let peer_hat_face = self.asks_for_declarations(inbound);
-        if interest.f() && body.su() && peer_hat_face {
+        if future && body.su() && peer_hat_face {
             if let Some(t) = target.as_deref() {
                 self.tables.future_subs_mut().store_peer_hat_interest(
                     inbound,
@@ -9256,7 +9346,7 @@ impl<
         // queryable learned LATER is pushed to this querier (the querier-before-
         // queryable close), and a completeness flip re-pushes (value-aware). Same
         // CLIENT-only + literal-target gate as the sub plane.
-        let store_future_qabl = interest.f() && body.qu() && self.is_client_face(inbound);
+        let store_future_qabl = future && body.qu() && client;
         if store_future_qabl {
             if let Some(t) = target.as_deref() {
                 self.tables.future_qabls_mut().store_interest(
@@ -9267,7 +9357,7 @@ impl<
                 );
             }
         }
-        if interest.f() && body.qu() && peer_hat_face {
+        if future && body.qu() && peer_hat_face {
             if let Some(t) = target.as_deref() {
                 self.tables.future_qabls_mut().store_peer_hat_interest(
                     inbound,
@@ -9285,7 +9375,7 @@ impl<
         // (`zenoh/src/net/routing/hat/peer/pubsub.rs` @ `fn sourced_publishers`). The peer
         // node's admission is the same, as it runs this forwarder.
         #[cfg(feature = "adminspace-introspection-handlers")]
-        if interest.f() && !self.is_client_face(inbound) && !peer_hat_face {
+        if future && !client && !peer_hat_face {
             if let Some(t) = target.as_deref() {
                 if body.su() {
                     self.tables.future_subs_mut().store_reporting_only_interest(
@@ -9312,7 +9402,7 @@ impl<
         // the sub/qabl future store). CLIENT-only + literal-target, same gate — the
         // full-net token replay is client-directed (zenoh declare_token_interest:1001).
         #[cfg(feature = "routing-token-tables")]
-        let store_future_token = interest.f() && body.to() && self.is_client_face(inbound);
+        let store_future_token = future && body.to() && client;
         #[cfg(feature = "routing-token-tables")]
         if store_future_token {
             if let Some(t) = target.as_deref() {
@@ -9329,7 +9419,7 @@ impl<
         // `if dst_face.region.bound().is_north()`), so its interest is kept as its subscriber and
         // queryable interests are.
         #[cfg(feature = "routing-token-tables")]
-        if interest.f() && body.to() && peer_hat_face {
+        if future && body.to() && peer_hat_face {
             if let Some(t) = target.as_deref() {
                 self.tables.future_tokens_mut().store_peer_hat_interest(
                     inbound,
@@ -9360,7 +9450,7 @@ impl<
                     aggregate,
                     &self_zid,
                     interest_id,
-                    store_future || (interest.f() && peer_hat_face),
+                    store_future || (future && peer_hat_face),
                 );
             }
             if body.qu() {
@@ -9370,7 +9460,7 @@ impl<
                     aggregate,
                     &self_zid,
                     interest_id,
-                    store_future_qabl || (interest.f() && peer_hat_face),
+                    store_future_qabl || (future && peer_hat_face),
                 );
             }
             // §5.21 routing-token-tables: the CURRENT liveliness-token dump, for the faces
@@ -9384,7 +9474,7 @@ impl<
                     aggregate,
                     &self_zid,
                     interest_id,
-                    store_future_token || (interest.f() && peer_hat_face),
+                    store_future_token || (future && peer_hat_face),
                 );
             }
             // R311y512 (`routing-interest-pending-gc`) — the peer hat's BROKER leg. zenoh does
@@ -9402,7 +9492,7 @@ impl<
                 interest_id,
                 body,
                 aggregate,
-                interest.f(),
+                future,
                 target.as_deref(),
             ) > 0
             {
@@ -9412,7 +9502,7 @@ impl<
                 inbound,
                 NetworkMessage::Declare(Box::new(build_declare_final_reply(form, interest_id))),
             );
-        } else if interest.f() {
+        } else if future {
             // A FUTURE-only interest has nothing to answer now, and is routed to the gateways in
             // its own mode as the pin's peer hat routes it ([`Self::broker_future_interest`]).
             #[cfg(feature = "routing-interest-pending-gc")]
@@ -33288,6 +33378,211 @@ mod tests {
         }
         assert_eq!(fwd.client_subs_seen(), 100);
         assert_eq!(fwd.refused_declarations(), RefusedDeclarations::default());
+    }
+
+    /// Session limits stating `n` for the future interests a node that routes holds, where the
+    /// build lets a statement choose it, and the build's value otherwise; and the number stated.
+    fn interests_limited_to(n: usize) -> (wz_session_core::limits::SessionLimits, usize) {
+        use wz_session_core::limit_binding::{LimitSpec, Quota};
+        use wz_session_core::limits::{RouterMaxInterests, SessionLimits};
+        let mut limits = SessionLimits::defaults();
+        if !RouterMaxInterests::DOMAIN.is_singleton() {
+            limits
+                .select_router_max_interests(Quota::at_most(n))
+                .expect("the number is inside the domain");
+        }
+        let most = limits
+            .router_max_interests()
+            .most()
+            .expect("the limits state a number");
+        (limits, most)
+    }
+
+    /// What each frame `sink` was given declares: a subscriber, a final or something else.
+    fn declared_kinds(sink: &RecordingLinkDriver) -> Vec<&'static str> {
+        (0..sink.frame_count())
+            .map(|i| match forwarded_declare(&sink.frame_bytes(i)).body {
+                DeclareOwnedVariant::CodecZenohDeclSubscriber(_) => "subscriber",
+                DeclareOwnedVariant::CodecZenohDeclFinal(_) => "final",
+                _ => "other",
+            })
+            .collect()
+    }
+
+    /// Whether the client on face 0 holds its future subscriber interest `id` in the node.
+    fn keeps_sub_interest(fwd: &RouterForwarder, id: u64) -> bool {
+        fwd.on_tables()
+            .tables
+            .future_subs
+            .holds_interest(FaceId(0), id)
+    }
+
+    /// A router holding as many future interests as its limits state answers the next one with
+    /// what it holds now and its final, keeps nothing of it, and counts it.
+    #[test]
+    fn an_interest_past_the_limit_is_answered_now_and_not_kept() {
+        let (limits, most) = interests_limited_to(2);
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (asker, sink_a) = face(zid(0xAA), WIRE_CLIENT);
+        let (holder, _sh) = face(zid(0xBB), WIRE_CLIENT);
+        fwd.register(FaceId(0), &asker);
+        fwd.register(FaceId(1), &holder);
+        forward_one(&fwd, FaceId(1), declare_sub_id(1, "demo/now"));
+        for id in 1..=most as u64 {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                interest_with_mode(id, &format!("demo/{id}/**"), true, true, true, false, false),
+            );
+            assert!(keeps_sub_interest(&fwd, id), "interest {id} is kept");
+        }
+        assert_eq!(fwd.refused_interests(), 0);
+        sink_a.reset();
+        let past = most as u64 + 1;
+        forward_one(
+            &fwd,
+            FaceId(0),
+            interest_with_mode(past, "demo/**", true, true, true, false, false),
+        );
+        assert_eq!(
+            declared_kinds(&sink_a),
+            ["subscriber", "final"],
+            "answered with what the node holds now, then its final"
+        );
+        assert!(!keeps_sub_interest(&fwd, past), "and not kept");
+        assert_eq!(fwd.refused_interests(), 1);
+        assert_eq!(
+            fwd.refused_declarations(),
+            RefusedDeclarations::default(),
+            "no declaration was refused"
+        );
+    }
+
+    /// A future-only interest past the limit has nothing to be answered with now: the face is
+    /// sent nothing, and the interest is counted and not kept.
+    #[test]
+    fn a_future_only_interest_past_the_limit_is_sent_nothing_and_counted() {
+        let (limits, most) = interests_limited_to(2);
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (asker, sink_a) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &asker);
+        for id in 1..=most as u64 {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                interest_with_mode(id, &format!("demo/{id}"), false, true, true, false, false),
+            );
+        }
+        sink_a.reset();
+        let past = most as u64 + 1;
+        forward_one(
+            &fwd,
+            FaceId(0),
+            interest_with_mode(past, "demo/past", false, true, true, false, false),
+        );
+        assert_eq!(sink_a.frame_count(), 0);
+        assert!(!keeps_sub_interest(&fwd, past));
+        assert_eq!(fwd.refused_interests(), 1);
+    }
+
+    /// A full router keeps an interest of an id the face holds again, which adds no row, and the
+    /// end of a kept interest makes room for the next.
+    #[test]
+    fn a_held_interest_id_is_kept_and_an_ended_interest_makes_room() {
+        let (limits, most) = interests_limited_to(2);
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (asker, _sa) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &asker);
+        for id in 1..=most as u64 {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                interest_with_mode(id, &format!("demo/{id}"), false, true, true, false, false),
+            );
+        }
+        forward_one(
+            &fwd,
+            FaceId(0),
+            interest_with_mode(1, "demo/again", false, true, true, false, false),
+        );
+        assert!(keeps_sub_interest(&fwd, 1));
+        assert_eq!(fwd.refused_interests(), 0, "an id held is no new row");
+        let past = most as u64 + 1;
+        forward_one(
+            &fwd,
+            FaceId(0),
+            interest_with_mode(past, "demo/past", false, true, true, false, false),
+        );
+        assert_eq!(fwd.refused_interests(), 1);
+        forward_one(
+            &fwd,
+            FaceId(0),
+            interest_with_mode(1, "demo/again", false, false, true, false, false),
+        );
+        assert!(!keeps_sub_interest(&fwd, 1), "the final ended interest 1");
+        forward_one(
+            &fwd,
+            FaceId(0),
+            interest_with_mode(past, "demo/past", false, true, true, false, false),
+        );
+        assert!(keeps_sub_interest(&fwd, past), "the room made is taken");
+        assert_eq!(fwd.refused_interests(), 1);
+    }
+
+    /// An interest takes a row for each kind of declaration it asks for: with one row left, an
+    /// interest in subscribers and queryables is not kept, and one in subscribers is.
+    #[test]
+    fn an_interest_takes_a_row_per_kind_it_asks_for() {
+        let (limits, most) = interests_limited_to(2);
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (asker, _sa) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &asker);
+        for id in 1..most as u64 {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                interest_with_mode(id, &format!("demo/{id}"), false, true, true, false, false),
+            );
+        }
+        let both = most as u64;
+        forward_one(
+            &fwd,
+            FaceId(0),
+            interest_with_mode(both, "demo/both", false, true, true, true, false),
+        );
+        assert!(!keeps_sub_interest(&fwd, both), "two rows, one left");
+        assert_eq!(fwd.refused_interests(), 1);
+        forward_one(
+            &fwd,
+            FaceId(0),
+            interest_with_mode(both + 1, "demo/one", false, true, true, false, false),
+        );
+        assert!(keeps_sub_interest(&fwd, both + 1), "one row, one left");
+        assert_eq!(fwd.refused_interests(), 1);
+    }
+
+    /// A router of the default limits keeps every future interest where its stores grow, as
+    /// zenoh's router; a build whose stores are fixed states their capacity.
+    #[test]
+    fn a_router_of_the_default_limits_keeps_every_interest() {
+        use wz_session_core::limits::SessionLimits;
+        let stated = SessionLimits::BUILD.router_max_interests().most();
+        if stated.is_some() {
+            assert_eq!(stated, Some(wz_session_core::caps::ROUTER_MAX_INTERESTS));
+            return;
+        }
+        let fwd = RouterForwarder::new(zid(0x01));
+        let (asker, _sa) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &asker);
+        for id in 1..=100u64 {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                interest_with_mode(id, &format!("demo/{id}"), false, true, true, false, false),
+            );
+        }
+        assert!((1..=100u64).all(|id| keeps_sub_interest(&fwd, id)));
+        assert_eq!(fwd.refused_interests(), 0);
     }
 
     /// The same for a query the hosted queryable keeps: ten replies made through it all reach the
