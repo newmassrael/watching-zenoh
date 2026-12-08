@@ -822,15 +822,10 @@ impl<const B: usize> Sampler<B> {
     }
 }
 
-// The limits of a build, checked where they are read so that a value the layout cannot hold stops
-// the build and does not become a node that samples at the wrong period. The period is checked
-// over every value its domain allows a snapshot to hold, so no selected period fails the sampler.
+// The period of a build, checked over every value its domain allows a snapshot to hold, so that
+// no selected period fails the sampler and none becomes a node that samples at the wrong period.
+// The bucket count is checked on the sampler's own count, where a sampler is made.
 const _: () = {
-    assert!(
-        crate::caps::SNAPSHOT_HISTOGRAM_BUCKETS >= 1
-            && crate::caps::SNAPSHOT_HISTOGRAM_BUCKETS <= MAX_BUCKETS,
-        "SNAPSHOT_HISTOGRAM_BUCKETS is from 1 to 32"
-    );
     assert!(
         match <crate::limits::SnapshotPeriodMs as crate::limit_binding::LimitSpec>::DOMAIN
             .integers()
@@ -845,23 +840,27 @@ const _: () = {
 /// The sampler a build has: `SNAPSHOT_HISTOGRAM_BUCKETS` buckets.
 pub type BuildSampler = Sampler<{ crate::caps::SNAPSHOT_HISTOGRAM_BUCKETS }>;
 
-impl BuildSampler {
+impl<const B: usize> Sampler<B> {
     /// A sampler of the period `limits` holds, `SNAPSHOT_PERIOD_MS`, whose snapshots carry the
-    /// buckets it holds, `SNAPSHOT_HISTOGRAM_BUCKETS`, for an image whose capabilities are the
-    /// bits of `features`. `limits` is the snapshot of the runtime limits the
-    /// node's creator resolved; a creator that holds none of its own hands
+    /// buckets it holds, `SNAPSHOT_HISTOGRAM_BUCKETS`, at most `B`, for an image whose
+    /// capabilities are the bits of `features`. `limits` is the snapshot of the runtime limits
+    /// the node's creator resolved; a creator that holds none of its own hands
     /// [`RuntimeLimits::BUILD`](crate::limits::RuntimeLimits::BUILD).
     pub fn of_limits(limits: &crate::limits::RuntimeLimits, features: u64) -> Self {
+        const {
+            assert!(
+                B >= 1 && B <= MAX_BUCKETS,
+                "a histogram has one to thirty-two buckets"
+            )
+        };
         // Every period the limit's domain allows was checked against the range above, so the
         // clamp keeps the sampler's range without a refusal no build reaches.
         let period_us = (limits.snapshot_period_ms() as u32)
             .saturating_mul(1000)
             .clamp(1, MAX_TIMEOUT_TICKS);
-        // The limit's domain holds the count to 1 up to the build's, which the assertion above
-        // holds to at most `MAX_BUCKETS`.
-        let buckets = limits
-            .snapshot_histogram_buckets()
-            .clamp(1, crate::caps::SNAPSHOT_HISTOGRAM_BUCKETS) as u8;
+        // The limit's domain holds the count to 1 up to the build's, the `B` of a build's sampler,
+        // which the assertion above holds to at most `MAX_BUCKETS`.
+        let buckets = limits.snapshot_histogram_buckets().clamp(1, B) as u8;
         Self {
             period_us,
             features,
