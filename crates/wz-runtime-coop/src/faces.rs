@@ -21,6 +21,7 @@
 use alloc::vec::Vec;
 use core::mem::{ManuallyDrop, MaybeUninit};
 use core::ops::Deref;
+use core::task::Waker;
 
 use wz_session_core::bounded::Static;
 use wz_session_core::bounded::{push_text, BoundedVec, Lent, OnUse, Storage};
@@ -722,6 +723,11 @@ const NEXT_EMPTY: u8 = 1 << 1;
 /// The bits of a site's next change.
 const NEXT_CARRIED: u8 = NEXT_CLOSE | NEXT_EMPTY;
 
+/// The bit of a site's word that is a sender's ask to be told as the place is let go of
+/// ([`FaceSite::ask_room`]): no change of the place, so a holder's take of it leaves the bit, and
+/// whichever holder lets go next tells it ([`FaceSite::tell_asked`]).
+const NEXT_ROOM: u8 = 1 << 2;
+
 /// The word a face's place locked as `K`'s are keeps its next change in ([`PlaceNext`]).
 type NextOf<K> = <<K as LockKind>::PlaceLock as PlaceNext>::Next;
 
@@ -740,6 +746,11 @@ pub struct FaceSite<K: LockKind, P: WireParts> {
     next: NextOf<K>,
     /// What the link the place holds is read to be, apart from the place.
     facts: SiteFacts,
+    /// What a sender that found the place held is woken by as the holder lets go
+    /// ([`Self::watch_room`]); its ask is [`NEXT_ROOM`] in `next`. Locked by a lock of the place's
+    /// own kind, apart from the place: the sender sets it and a holder on another thread wakes it,
+    /// with no lock of the session's between them.
+    waker: wz_host_sync::in_place::Mutex<Option<Waker>, K::PlaceLock>,
 }
 
 impl<K: LockKind, P: WireParts> FaceSite<K, P> {
@@ -749,6 +760,10 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
             place: FacePlace::empty(),
             next: NextWord::new(),
             facts: SiteFacts::new(),
+            waker: wz_host_sync::in_place::Mutex::const_new(
+                <K::PlaceLock as wz_host_sync::ConstRawMutex>::INIT,
+                None,
+            ),
         }
     }
 
@@ -760,11 +775,13 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// Put `parts` in the place, as the face's link is made, and answer the parts it held. What
     /// was left to the link the place held is not the new link's, nor is what it was read to be.
     pub fn hold(&self, parts: FaceHeld<P>) -> Option<FaceHeld<P>> {
-        self.place.with_place(|place| {
-            self.next.set(0);
+        let held = self.place.with_place(|place| {
+            self.next.clear(NEXT_CARRIED);
             self.facts.clear();
             place.replace(parts)
-        })
+        });
+        self.tell_room();
+        held
     }
 
     /// Put the parts `make` makes in the place, as the face's link is placed, waiting for whatever
@@ -773,12 +790,13 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// was left to the place goes, as does what the last link was read to be.
     pub fn fill(&self, make: impl FnOnce() -> FaceHeld<P>) {
         self.place.with_place(|place| self.fill_held(place, make));
+        self.tell_room();
     }
 
     /// Put the parts `make` makes in `place`, the place the caller holds ([`Self::fill`]).
     #[inline(always)]
     fn fill_held(&self, place: &mut Option<FaceHeld<P>>, make: impl FnOnce() -> FaceHeld<P>) {
-        self.next.set(0);
+        self.next.clear(NEXT_CARRIED);
         self.facts.clear();
         *place = Some(make());
     }
@@ -786,11 +804,13 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// Take the parts out of the place, as the face goes; `None` when it held none. The facts of
     /// the link go with it, and what was left to it.
     pub fn take(&self) -> Option<FaceHeld<P>> {
-        self.place.with_place(|place| {
-            self.next.set(0);
+        let held = self.place.with_place(|place| {
+            self.next.clear(NEXT_CARRIED);
             self.facts.clear();
             place.take()
-        })
+        });
+        self.tell_room();
+        held
     }
 
     /// Lend the parts to `f`, waiting for whatever holds the place now ([`FacePlace::with_place`]),
@@ -798,7 +818,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     /// with `f` not run, while the place holds no parts, or the change let them go.
     pub fn lend<U>(&self, f: impl FnOnce(&mut FaceHeld<P>) -> U) -> Option<U> {
         let answer = self.place.with_place(|place| self.carried_around(place, f));
-        self.after_let_go();
+        self.let_go();
         answer
     }
 
@@ -824,7 +844,13 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
             Some(None) => Lend::Empty,
             Some(Some(answer)) => Lend::Lent(answer),
         };
-        self.after_let_go();
+        // A try that found the place held let go of nothing: a sender's ask is its holder's to
+        // tell, and told here it would ring the watcher back to a place still held.
+        if matches!(answer, Lend::Held) {
+            self.after_let_go();
+        } else {
+            self.let_go();
+        }
         answer
     }
 
@@ -866,13 +892,19 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
         // holder's look after it let go (`Self::after_let_go`) and this try are ordered by the
         // fence of the one and the read-modify-write of the other, so the change is never left
         // with neither to make it. A place with no parts has no link to make it to.
-        let _ = self.place.try_with_place(|place| self.carry_next(place));
+        if self
+            .place
+            .try_with_place(|place| self.carry_next(place))
+            .is_some()
+        {
+            self.tell_room();
+        }
     }
 
     /// Whether a change is left to the place for its next holder.
     #[cfg(test)]
     fn holds_next(&self) -> bool {
-        self.next.get_ordered() != 0
+        self.next.get_ordered() & NEXT_CARRIED != 0
     }
 
     /// The place held for a placing of a link, waiting for whatever holds it now: taken before a
@@ -919,7 +951,7 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     #[cold]
     #[inline(never)]
     fn carry_late(&self, place: &mut Option<FaceHeld<P>>) {
-        let next = self.next.take();
+        let next = self.next.clear(NEXT_CARRIED);
         let Some(held) = place.as_mut() else {
             return;
         };
@@ -930,6 +962,15 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
             self.facts.clear();
             *place = None;
         }
+    }
+
+    /// What a holder does as it lets go of the place: the look for a change left meanwhile
+    /// ([`Self::after_let_go`]), then the tell of a sender that found the place held and asked for
+    /// its room ([`Self::ask_room`]), after the look's fence, so the ask and the let go are ordered.
+    #[inline]
+    fn let_go(&self) {
+        self.after_let_go();
+        self.tell_asked();
     }
 
     /// Make a change left after the holder looked and before it let go: neither the holder, which
@@ -968,6 +1009,62 @@ impl<K: LockKind, P: WireParts> FaceSite<K, P> {
     }
 }
 
+impl<K: LockKind, P: WireParts> FaceSite<K, P> {
+    /// Have the place wake `waker` once a sender that found it held asks for its room
+    /// ([`Self::ask_room`]) and the holder lets go, or stop waking the one it has when given
+    /// `None`: the notice a sender that holds messages for the face needs in place of a timer, as a
+    /// link with a queue tells its room. One waker per place; a second call replaces the first. It
+    /// is woken on the thread that let go, holding nothing of the place.
+    pub fn watch_room(&self, waker: Option<Waker>) {
+        *self.waker.lock() = waker;
+    }
+
+    /// Ask to be told, through the waker [`Self::watch_room`] set, as the place's holder lets go:
+    /// what a sender whose try found the place held ([`Lend::Held`]) calls. A holder that let go
+    /// between that try and this ask looked before the ask was written, so the place is tried here
+    /// once the ask is: free, the watcher is told at once; held, its holder tells it as it lets go,
+    /// the fence of each ordering the ask against the other's let go. A try inside the calling
+    /// thread's own hold finds the place held, and that hold tells it as it lets go.
+    pub fn ask_room(&self) {
+        self.next.add(NEXT_ROOM);
+        if FacePlace::<K, FaceHeld<P>>::WAITS {
+            fence(Ordering::SeqCst);
+        }
+        if self
+            .place
+            .try_with_place(|place| self.carry_next(place))
+            .is_some()
+        {
+            self.let_go();
+        }
+    }
+
+    /// [`Self::tell_asked`] after a let go that made no look of its own (a placing's, a leave's),
+    /// behind the fence the look would have made where another thread may ask.
+    fn tell_room(&self) {
+        if FacePlace::<K, FaceHeld<P>>::WAITS {
+            fence(Ordering::SeqCst);
+        }
+        self.tell_asked();
+    }
+
+    /// Wake the watcher where a sender asked, as a holder of the place lets go: read after the
+    /// holder's fence, the ask taken once, the waker woken with its lock let go of.
+    #[inline]
+    fn tell_asked(&self) {
+        if self.next.get() & NEXT_ROOM == 0 {
+            return;
+        }
+        if self.next.clear(NEXT_ROOM) & NEXT_ROOM == 0 {
+            return;
+        }
+        let waker = Option::clone(&self.waker.lock());
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+}
+
 /// The place of a face's link held for a placing ([`FaceSite::hold_for_placing`]): the last
 /// link's parts let go of and the next link's put in under one hold, so no holder of the place
 /// reaches it between, and the change left to the place carried out as the hold lets go.
@@ -982,7 +1079,7 @@ impl<K: LockKind, P: WireParts> SitePlacing<'_, K, P> {
     /// the hold, so a part whose drop tried the place would find it held. The facts of the link go
     /// with it, and what was left to it.
     pub fn empty(&mut self) {
-        self.site.next.set(0);
+        self.site.next.clear(NEXT_CARRIED);
         self.site.facts.clear();
         let place: &mut Option<FaceHeld<P>> = &mut self.hold;
         *place = None;
@@ -1004,7 +1101,7 @@ impl<K: LockKind, P: WireParts> Drop for SitePlacing<'_, K, P> {
         // SAFETY: the hold is let go of here alone, once, and is not reached after: the placing is
         // being dropped.
         unsafe { ManuallyDrop::drop(&mut self.hold) };
-        self.site.after_let_go();
+        self.site.let_go();
     }
 }
 
@@ -1026,7 +1123,7 @@ impl<K: LockKind, P: SendParts> FaceSite<K, P> {
         self.carry_next(&mut held);
         if held.is_none() {
             drop(held);
-            self.after_let_go();
+            self.let_go();
             return None;
         }
         // Taken once the place is held, so the count it marks is of the writes before this one.
@@ -1052,7 +1149,7 @@ impl<K: LockKind, P: SendParts> FaceSite<K, P> {
         self.carry_next(&mut held);
         if held.is_none() {
             drop(held);
-            self.after_let_go();
+            self.let_go();
             return Lend::Empty;
         }
         let mark = self.facts.write_mark();
@@ -1099,7 +1196,7 @@ impl<K: LockKind, P: SendParts> Drop for SiteSend<'_, K, P> {
         // SAFETY: the hold is let go of here alone, once, and is not reached after: the send is
         // being dropped.
         unsafe { ManuallyDrop::drop(&mut self.held) };
-        self.site.after_let_go();
+        self.site.let_go();
     }
 }
 
@@ -6924,10 +7021,9 @@ mod tests {
     }
 
     /// A waker that counts its wakes.
-    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
+    #[derive(Default)]
     struct WakeTally(core::sync::atomic::AtomicU32);
 
-    #[cfg(all(feature = "listen", any(feature = "quic", feature = "serial")))]
     impl alloc::task::Wake for WakeTally {
         fn wake(self: alloc::sync::Arc<Self>) {
             self.wake_by_ref();
@@ -7668,6 +7764,17 @@ mod tests {
         assert_eq!(next.get(), NEXT_CARRIED, "both changes kept");
         assert_eq!(next.take(), NEXT_CARRIED, "taken whole");
         assert_eq!(next.get_ordered(), 0, "nothing left after the take");
+        next.add(NEXT_ROOM | NEXT_CLOSE);
+        assert_eq!(
+            next.clear(NEXT_CARRIED),
+            NEXT_ROOM | NEXT_CLOSE,
+            "the word before"
+        );
+        assert_eq!(
+            next.get(),
+            NEXT_ROOM,
+            "an ask outlives a take of the changes"
+        );
     }
 
     /// The parts of a face's link in a face's place: its wire, while it holds one, and the count a
@@ -8079,6 +8186,116 @@ mod tests {
             "the next send writes on the parts placed"
         );
         assert_eq!(first.load(Ordering::SeqCst), 1, "and never on the last");
+    }
+
+    /// A sender whose try found the place held and asked is told once, as the holder lets go, and
+    /// not while the place is held; an ask on a free place is told at once; a let go no sender
+    /// asked of, a try that found the place held, and a place whose watch is let go of tell
+    /// nothing. Turned red by a let go that tells no ask (`FaceSite::let_go`), an ask told twice or
+    /// kept for a later let go (`RoomWatch::tell`), a try that found the place held telling the
+    /// ask (`FaceSite::try_lend`), or an ask on a free place left untold (`FaceSite::ask_room`).
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_sender_that_found_the_place_held_is_told_as_its_holder_lets_go() {
+        extern crate std;
+        use std::sync::Barrier;
+        let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
+        let site = FaceSite::<crate::sync::Shared, ApartParts>::empty();
+        assert!(site.hold(held_parts(&aborted, &ended)).is_none());
+        let told = alloc::sync::Arc::new(WakeTally::default());
+        site.watch_room(Some(Waker::from(alloc::sync::Arc::clone(&told))));
+        // The place held by a lend on a thread of its own while `inside` runs here.
+        let held_while = |inside: &dyn Fn()| {
+            let (taken, done) = (Barrier::new(2), Barrier::new(2));
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let lent = site.lend(|_| {
+                        taken.wait();
+                        done.wait();
+                    });
+                    assert_eq!(lent, Some(()), "the place holds parts");
+                });
+                taken.wait();
+                inside();
+                done.wait();
+            });
+        };
+        held_while(&|| {
+            assert!(
+                matches!(site.try_lend(|_| ()), Lend::Held),
+                "CONTROL: a try finds the place held"
+            );
+            site.ask_room();
+            assert_eq!(
+                told.0.load(Ordering::SeqCst),
+                0,
+                "nothing told while it is held"
+            );
+        });
+        assert_eq!(
+            told.0.load(Ordering::SeqCst),
+            1,
+            "told once as the holder let go"
+        );
+        held_while(&|| {
+            assert!(matches!(site.try_lend(|_| ()), Lend::Held));
+        });
+        assert_eq!(
+            told.0.load(Ordering::SeqCst),
+            1,
+            "a try that asked nothing is told nothing"
+        );
+        site.ask_room();
+        assert_eq!(
+            told.0.load(Ordering::SeqCst),
+            2,
+            "an ask on a free place told at once"
+        );
+        assert_eq!(site.lend(|_| ()), Some(()));
+        assert_eq!(told.0.load(Ordering::SeqCst), 2, "and spent");
+        site.watch_room(None);
+        held_while(&|| site.ask_room());
+        assert_eq!(
+            told.0.load(Ordering::SeqCst),
+            2,
+            "a watch let go of tells no one"
+        );
+    }
+
+    /// A place one thread reaches tells an ask its own thread made inside its hold as that hold
+    /// lets go, not before, and once: the ask outlives the hold's look at the changes left. Turned
+    /// red by a let go of a one-thread place that tells no ask (`FaceSite::let_go` behind the
+    /// look's early return), or a take of the changes that takes the ask with them
+    /// (`FaceSite::carry_late`).
+    #[test]
+    fn a_one_thread_place_tells_an_ask_made_inside_its_hold_as_it_lets_go() {
+        let (aborted, ended) = (Rc::new(Cell::new(0)), Ended::default());
+        let site = FaceSite::<crate::sync::Confined<TestOwner>, ApartParts>::empty();
+        assert!(site.hold(held_parts(&aborted, &ended)).is_none());
+        let told = alloc::sync::Arc::new(WakeTally::default());
+        site.watch_room(Some(Waker::from(alloc::sync::Arc::clone(&told))));
+        let inside = site.lend(|_| {
+            assert!(
+                matches!(site.try_lend(|_| ()), Lend::Held),
+                "CONTROL: a try inside the hold finds the place held"
+            );
+            site.ask_room();
+            site.close_or_next();
+            told.0.load(Ordering::SeqCst)
+        });
+        assert_eq!(inside, Some(0), "nothing told inside the hold");
+        assert_eq!(
+            ended.load(Ordering::SeqCst),
+            1,
+            "CONTROL: the close left made"
+        );
+        assert_eq!(
+            told.0.load(Ordering::SeqCst),
+            1,
+            "told once as the hold let go"
+        );
+        assert_eq!(site.lend(|_| ()), Some(()));
+        assert_eq!(told.0.load(Ordering::SeqCst), 1, "and spent");
     }
 
     impl LendsSession for ApartWire {
