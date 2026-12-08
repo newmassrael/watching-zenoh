@@ -537,6 +537,8 @@ def render_header(register: dict) -> str:
         "#ifndef INCLUDE_ZEXT_REVISION_H",
         "#define INCLUDE_ZEXT_REVISION_H",
         "",
+        "/* The ABI major and the revision of this header, whose meaning",
+        " * zext/version.h states (THE VERSION). */",
         f"#define ZEXT_ABI_MAJOR {last['major']}",
         f"#define ZEXT_ABI_REVISION {last['revision']}",
         "",
@@ -547,6 +549,8 @@ def render_header(register: dict) -> str:
         lines[-1] += " */"
     else:
         lines.append("/* No capability id has been retired. */")
+    lines += ["", "/* The id of each capability not retired, the one zext_capability_present",
+              " * takes (zext/version.h). */"]
     lines += [f"#define {cap_macro(cap['name'])} ((zext_capability_t){cap['id']})" for cap in live]
     lines += ["", "#endif /* INCLUDE_ZEXT_REVISION_H */", ""]
     return "\n".join(lines)
