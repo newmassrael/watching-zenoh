@@ -4783,6 +4783,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Dir
             Lend::Held => Lend::Held,
         }
     }
+
+    /// Have the face's place call `waker` as its holder lets go once a try found it held and
+    /// asked ([`Self::ask_room`]), or stop calling it: the room a router's messages held for this
+    /// face wait for, as a link of this engine has no queue of its own to tell it.
+    #[cfg(feature = "router")]
+    pub(super) fn watch_room(&self, waker: Option<core::task::Waker>) {
+        self.site.watch_room(waker);
+    }
+
+    /// Ask the face's place to tell its watcher as its holder lets go: what a try that found it
+    /// held ([`Lend::Held`]) does before it answers that the face has no room.
+    #[cfg(feature = "router")]
+    pub(super) fn ask_room(&self) {
+        self.site.ask_room();
+    }
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> DirectFace<L, C, Abi> {
