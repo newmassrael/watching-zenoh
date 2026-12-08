@@ -90,7 +90,7 @@
 //!
 //! The wz end is a peer of the zenoh API on the cooperative engine, listening on loopback, and
 //! pico's `z_sub_attachment` is a client dialled into it, started again until it subscribes
-//! (`coop_peer_to_pico_sub`). The peer declares its publisher, waits until the publisher matches
+//! (`coop_peer_to_pico`). The peer declares its publisher, waits until the publisher matches
 //! pico's subscriber, and makes one Put on the real-time band, under
 //! `Block`, express; what is waited for after it is the `with priority: 1`, `with congestion: 1`
 //! and `with express: 1` lines.
@@ -100,7 +100,7 @@ use std::time::Duration;
 use zenoh::qos::{CongestionControl, Priority};
 use zenoh::Wait;
 
-use super::coop_peer_to_pico_sub::{peer_and_pico_subscriber, publisher_matching};
+use super::coop_peer_to_pico::{peer_and_pico_subscriber, publisher_matching};
 
 const PUBLISH_KEYEXPR: &str = "demo/qos";
 const SUB_KEYEXPR: &str = "demo/**";
