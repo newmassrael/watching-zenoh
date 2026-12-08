@@ -4217,7 +4217,7 @@ mod tests {
                 "refused by the key"
             );
         }
-        assert!(!CoopBuild::CARRIES.multicast_compression);
+        const { assert!(!CoopBuild::CARRIES.multicast_compression) };
     }
 
     #[cfg(feature = "queryable")]
