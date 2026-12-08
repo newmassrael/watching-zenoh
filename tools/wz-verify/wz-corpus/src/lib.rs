@@ -26,6 +26,7 @@ pub mod argparse;
 pub mod ast;
 mod cfg;
 pub mod git;
+pub mod hold;
 pub mod item_tables;
 mod lines;
 mod modules;

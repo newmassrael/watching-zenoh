@@ -968,6 +968,7 @@ fn an_origin_past_the_sessions_ring_is_refused_before_anything_is_dialled() {
                 inner: host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
                 dials: dials.clone(),
                 waits_taken: Arc::new(AtomicUsize::new(0)),
+                keeps: Arc::new(Keeps::default()),
             },
             host::Clock,
             host::Entropy,

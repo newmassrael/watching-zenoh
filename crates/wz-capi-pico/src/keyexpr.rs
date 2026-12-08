@@ -3977,10 +3977,10 @@ mod arena_key_tests {
                 announced_on: Some(WireKey::literal()),
                 retracts_naming_key: true,
                 links: wz_session_core::link_restriction::LinkRestriction::Any,
-                order: wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: wz_session_core::locality::Locality::Any,
+                order: wz_capi_port::EntityOrder::subscriber(
+                    wz_session_core::locality::Locality::Any,
                     sink,
-                },
+                ),
             })
             .expect("declared");
         let own = subscriber

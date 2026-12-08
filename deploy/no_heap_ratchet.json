@@ -53,6 +53,16 @@
       "locked": true,
       "debt": null
     },
+    "behaviours-link-expire": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-link-redial": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "behaviours-link-tls": {
       "allocs_per_round": 0,
       "locked": true,
@@ -74,6 +84,11 @@
       "debt": null
     },
     "behaviours-reply": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-scout": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -224,6 +239,11 @@
       "debt": null
     },
     "link-peer": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "link-redial": {
       "allocs_per_round": 0,
       "locked": true,
       "debt": null
@@ -408,6 +428,11 @@
       "locked": true,
       "debt": null
     },
+    "scout": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "segment-sender": {
       "allocs_per_round": 0,
       "locked": true,
@@ -495,6 +520,11 @@
     }
   },
   "capabilities": {
+    "accept-cookie": {
+      "families": [
+        "behaviours-link-redial"
+      ]
+    },
     "admin-space": {
       "families": [
         "admin-space"
@@ -606,6 +636,16 @@
     "device-requires": {
       "reason": "the door reads a config and opens no session (crates/wz-capi-pico/src/device_requires.rs:36 takes a z_loaned_config_t); the requirement string it writes is the program's to drop"
     },
+    "dial-address-reader": {
+      "families": [
+        "behaviours-link-redial"
+      ]
+    },
+    "dial-in-flight": {
+      "families": [
+        "behaviours-link-redial"
+      ]
+    },
     "e2e-receiver": {
       "families": [
         "e2e"
@@ -658,6 +698,11 @@
         "get-to-peer"
       ]
     },
+    "handshake-regions": {
+      "families": [
+        "behaviours-link-redial"
+      ]
+    },
     "instance-key": {
       "families": [
         "instance-key"
@@ -686,6 +731,11 @@
     "lease-expiry-close": {
       "families": [
         "lease-expiry-close"
+      ]
+    },
+    "link-admission": {
+      "families": [
+        "behaviours-link-redial"
       ]
     },
     "link-event-cause": {
@@ -871,7 +921,24 @@
       ]
     },
     "scout": {
-      "reason": "z_scout takes a config and opens no session (crates/wz-capi-pico/src/scout.rs:1167); a session's own scout runs inside its open"
+      "families": [
+        "scout"
+      ]
+    },
+    "scout-group-socket": {
+      "families": [
+        "behaviours-scout"
+      ]
+    },
+    "scout-rx-verdicts": {
+      "families": [
+        "behaviours-scout"
+      ]
+    },
+    "scouting-ext-read-past": {
+      "families": [
+        "behaviours-scout"
+      ]
     },
     "segment-sender": {
       "families": [

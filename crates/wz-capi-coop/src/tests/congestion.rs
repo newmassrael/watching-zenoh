@@ -2741,7 +2741,7 @@ mod stalled_link {
     /// key opens it, so the dropped put is let through and told; the same subscriber undeclared
     /// again closes it, so the dropped put is held back. Each transition is a step of the session
     /// made before the blocking put takes it, and the put reads what that step's hold published as
-    /// it let the session go (`Core::publish_verdicts`). Turned red by a verdict published at a
+    /// it let the session go (`Declarations::publish_verdicts`). Turned red by a verdict published at a
     /// filter's declaration alone, or one not published again when the peers' tables move.
     #[test]
     fn a_dropped_put_reads_the_verdict_its_filters_last_transition_published() {
@@ -2817,12 +2817,12 @@ mod stalled_link {
                             "own/**",
                             WireKey::literal(),
                             None,
-                            EntityOrder::Subscriber {
-                                allowed_origin: Locality::Any,
-                                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                            EntityOrder::subscriber(
+                                Locality::Any,
+                                SubscriberSink::shared(move |_: &SampleRef<'_>| {
                                     into.fetch_add(1, Ordering::SeqCst);
                                 }),
-                            },
+                            ),
                         )
                         .expect("a session with ids left declares");
                     assert!(

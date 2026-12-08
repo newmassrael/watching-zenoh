@@ -93,6 +93,7 @@ fn base_config() -> CoopConfig {
         clock_moves: None,
         node_clock: None,
         limits: wz_session_core::limits::SessionLimits::defaults(),
+        process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
         initial_interest: false,
         reply_keys: Default::default(),
         wire_dialect: Default::default(),
@@ -242,15 +243,12 @@ fn hearing(session: &Engine) -> Arc<Mutex<Vec<Vec<u8>>>> {
             "demo/t/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let into = into.clone();
-                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        into.lock().unwrap().push(sample.payload.to_vec());
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let into = into.clone();
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.payload.to_vec());
+                })
+            }),
         )
         .expect("the session declares the subscriber");
     heard

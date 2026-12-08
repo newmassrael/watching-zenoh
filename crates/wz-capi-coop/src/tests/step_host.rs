@@ -44,12 +44,12 @@ fn two_steps_at_once_hand_each_sample_out_once() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().extend_from_slice(sample.payload);
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     steps_until(&engine, 0, "the router to see the subscriber", || {

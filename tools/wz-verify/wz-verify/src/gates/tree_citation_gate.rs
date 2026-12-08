@@ -49,6 +49,15 @@ pub const READS: Reads = Reads {
     ],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 static CITE: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
         r"(?<![A-Za-z0-9_./-])([A-Za-z0-9_.][A-Za-z0-9_.-]*/[A-Za-z0-9_./-]*\.[A-Za-z0-9]+):(\d+)(?:-(\d+))?",
@@ -555,6 +564,10 @@ impl Gate for TreeCitation {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     /// A round's prose, which the round files append; any prose file stands for it.

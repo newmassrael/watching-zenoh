@@ -76,9 +76,15 @@ mod tests {
     /// read it from the port's file: whether it asks about the graph, the paths, the variables
     /// of the environment and what it reads outside the tree.
     fn declared(text: &str) -> Option<Declared> {
-        let form = Regex::new(
-            r#"\bconst READS: Reads = Reads \{\s*graph: (true|false),\s*paths: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],\s*env: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],\s*outside: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],?\s*\};"#,
-        )
+        declared_as(text, "READS")
+    }
+
+    /// [`declared`] of the constant `name` (`READS`, or `SELFTEST_READS` for the selftest
+    /// alone).
+    fn declared_as(text: &str, name: &str) -> Option<Declared> {
+        let form = Regex::new(&format!(
+            r#"\bconst {name}: Reads = Reads \{{\s*graph: (true|false),\s*paths: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],\s*env: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],\s*outside: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],?\s*\}};"#
+        ))
         .expect("the declaration's form");
         let item = Regex::new(r#""([^"\\\n]*)""#).expect("an item's form");
         let found = form.captures(text)?;
@@ -102,7 +108,7 @@ mod tests {
             )]
             let text = std::fs::read_to_string(&path).expect("a gate's file");
             let read = declared(&text);
-            let held = gate.reads().map(|reads: Reads| {
+            let as_declared = |reads: Reads| {
                 let list = |items: &[&str]| -> Vec<String> {
                     items.iter().map(|p| p.to_string()).collect()
                 };
@@ -112,11 +118,19 @@ mod tests {
                     list(reads.env),
                     list(reads.outside),
                 )
-            });
+            };
+            let held = gate.reads().map(as_declared);
             // Red if a port declares READS in a form the plan does not read, or returns another
             // value than its file declares: the plan would key a run by reads it does not have.
             assert_eq!(read, held, "{file}: READS as the plan reads it");
             declaring += usize::from(held.is_some());
+            // Red if a port's selftest is held to another declaration than the plan reads for it:
+            // SELFTEST_READS where the file declares it, else READS.
+            assert_eq!(
+                declared_as(&text, "SELFTEST_READS").or(read),
+                gate.selftest_reads().map(as_declared),
+                "{file}: SELFTEST_READS as the plan reads it"
+            );
         }
         assert!(declaring > 0, "no gate declares what a run of it reads");
         let rustfmt = "pub const READS: Reads = Reads {\n    graph: false,\n    paths: &[\n        \"a/b\",\n        \"c\",\n    ],\n    env: &[\"WZ_A\"],\n    outside: &[\"the upstream checkout\"],\n};\n";
@@ -134,6 +148,12 @@ mod tests {
             declared("const READS: Reads = Reads { paths: &[], graph: true };"),
             None
         );
+        // Red when the selftest's declaration is read as the gate's, or the gate's as the
+        // selftest's.
+        let apart = rustfmt.replace("const READS", "const SELFTEST_READS");
+        assert_eq!(declared(&apart), None);
+        assert_eq!(declared_as(&apart, "SELFTEST_READS"), declared(rustfmt));
+        assert_eq!(declared_as(rustfmt, "SELFTEST_READS"), None);
         // Red when a declaration without the variables or what is outside is read as one that
         // reads neither.
         assert_eq!(

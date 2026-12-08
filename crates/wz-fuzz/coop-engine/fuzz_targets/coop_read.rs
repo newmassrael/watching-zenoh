@@ -31,8 +31,7 @@ use libfuzzer_sys::fuzz_target;
 use wz_capi_coop::arena::{admitted_faces, admitted_handshakes};
 use wz_capi_coop::{CoopConfig, CoopEngine};
 use wz_capi_port::{
-    EntityOrder, PeerLists, QblId, QueryRow, QueryableSink, SessionApi, SessionDrive,
-    SubscriberSink, WireKey,
+    EntityOrder, PeerLists, QblId, QueryRow, QueryableSink, SessionDrive, SubscriberSink, WireKey,
 };
 use wz_fuzz_ingress_common::{
     advance_ms, handshake_replies, now_us, reset_clock, units, CountingAlloc, Window, BATCH,
@@ -193,6 +192,7 @@ fn config() -> CoopConfig {
         clock_moves: None,
         node_clock: None,
         limits: SessionLimits::defaults(),
+        process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
         initial_interest: false,
         reply_keys: Default::default(),
         wire_dialect: Default::default(),
@@ -232,25 +232,23 @@ fuzz_target!(|data: &[u8]| {
         "**",
         WireKey::literal(),
         None,
-        EntityOrder::Subscriber {
-            allowed_origin: Locality::Any,
-            sink: SubscriberSink::shared(|sample: &SampleRef<'_>| {
+        EntityOrder::subscriber(
+            Locality::Any,
+            SubscriberSink::shared(|sample: &SampleRef<'_>| {
                 assert!(!sample.keyexpr.is_empty(), "a sample names its key");
             }),
-        },
+        ),
     );
     let _ = engine.declare_entity_on_wire(
         "**",
         WireKey::literal(),
         None,
-        EntityOrder::Queryable {
-            history: false,
-            complete: false,
-            allowed_origin: Locality::Any,
-            sink: QueryableSink::shared(
-                |_query: &QueryRef<'_>, _row: QueryRow, _queryable: QblId| {},
-            ),
-        },
+        EntityOrder::queryable(
+            Locality::Any,
+            false,
+            false,
+            QueryableSink::shared(|_query: &QueryRef<'_>, _row: QueryRow, _queryable: QblId| {}),
+        ),
     );
 
     let window = Window::open();

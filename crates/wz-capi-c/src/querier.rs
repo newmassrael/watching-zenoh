@@ -1290,12 +1290,12 @@ mod engine_tests {
                     WireKey::literal(),
                     LinkRestriction::Any,
                     None,
-                    EntityOrder::Queryable {
-                        complete: true,
-                        history: false,
-                        allowed_origin: Locality::Any,
-                        sink: QueryableSink::shared(|_, _, _queryable| {}),
-                    },
+                    EntityOrder::queryable(
+                        Locality::Any,
+                        true,
+                        false,
+                        QueryableSink::shared(|_, _, _queryable| {}),
+                    ),
                 )
                 .expect("an open session with ids left declares")
                 .id;

@@ -424,6 +424,11 @@ enum Round {
     BehavedLinkTls,
     LinkTlsHeld,
     LogRecord,
+    LinkRedial,
+    BehavedLinkExpire,
+    BehavedLinkRedial,
+    Scout,
+    BehavedScout,
 }
 
 impl Round {
@@ -515,6 +520,11 @@ impl Round {
         Round::BehavedLinkTls,
         Round::LinkTlsHeld,
         Round::LogRecord,
+        Round::LinkRedial,
+        Round::BehavedLinkExpire,
+        Round::BehavedLinkRedial,
+        Round::Scout,
+        Round::BehavedScout,
     ];
 
     /// The stage whose pair the round calls through.
@@ -561,7 +571,9 @@ impl Round {
             Round::LinkSettings => Stage::LinkSettings,
             Round::TxExpiryRun => Stage::TxExpiry,
             Round::LinkTls => Stage::Tls,
-            Round::LeaseExpiryClose => Stage::LeaseExpiry,
+            Round::LeaseExpiryClose | Round::LinkRedial => Stage::LeaseExpiry,
+            Round::BehavedLinkExpire | Round::BehavedLinkRedial => Stage::BehavedLeaseExpiry,
+            Round::Scout | Round::BehavedScout => Stage::Scout,
             Round::ConfigE2e => Stage::E2eDocument,
             Round::BehavedPut
             | Round::BehavedPutDroppable
@@ -657,12 +669,20 @@ impl Round {
             Round::LinkSettings => cfg!(feature = "link-settings"),
             Round::TxExpiryRun => cfg!(feature = "tx-expiry-run"),
             Round::LinkTls => cfg!(all(feature = "link-tls", feature = "tls-mbedtls")),
-            Round::LeaseExpiryClose => cfg!(all(
+            Round::LeaseExpiryClose | Round::LinkRedial => cfg!(all(
                 feature = "lease-expiry-close",
                 feature = "time-base",
                 feature = "link-facts"
             )),
+            Round::BehavedLinkExpire | Round::BehavedLinkRedial => cfg!(all(
+                feature = "lease-expiry-close",
+                feature = "time-base",
+                feature = "link-facts",
+                feature = "config-policy"
+            )),
             Round::ConfigE2e => cfg!(feature = "config-e2e"),
+            Round::Scout => cfg!(feature = "scout"),
+            Round::BehavedScout => cfg!(all(feature = "scout", feature = "config-policy")),
             Round::BehavedPut
             | Round::BehavedPutDroppable
             | Round::BehavedFragments
@@ -827,6 +847,9 @@ const FAMILIES: [(&str, Round, Part); 94] = [
     ("link-tls", Round::LinkTls, Part::All),
     // A lease that expired, told to the peer with a Close, and the link let go by both sessions.
     ("lease-expiry-close", Round::LeaseExpiryClose, Part::All),
+    // The link stood up again after it expired: the dialler's dial, the listener's accept, the
+    // handshake and the declarations each side replays to the other, until a put and a get cross.
+    ("link-redial", Round::LinkRedial, Part::All),
     // A put the dialler's document protects and the frame the listener's document judges.
     ("config-e2e", Round::ConfigE2e, Part::All),
     // The rounds of sessions whose policies turn on every behaviour of wz's own the build carries
@@ -884,6 +907,20 @@ const FAMILIES: [(&str, Round, Part); 94] = [
     ("link-tls-held", Round::LinkTlsHeld, Part::All),
     // A record of the library's log written and handed to the program's sink.
     ("log-sink", Round::LogRecord, Part::All),
+    (
+        "behaviours-link-expire",
+        Round::BehavedLinkExpire,
+        Part::All,
+    ),
+    (
+        "behaviours-link-redial",
+        Round::BehavedLinkRedial,
+        Part::All,
+    ),
+    // A scout a program asks for beside its sessions: its window's sockets opened, its Scout sent,
+    // what the window reads judged, and the sockets closed.
+    ("scout", Round::Scout, Part::All),
+    ("behaviours-scout", Round::BehavedScout, Part::All),
 ];
 
 /// The allocations and bytes of `part` of what a window saw.
@@ -2985,6 +3022,144 @@ unsafe fn config_document() {
     z_config_drop(z_config_move(&mut config));
 }
 
+/// The budget of each round's scouting window: short, as a round waits for no one's answer.
+#[cfg(feature = "scout")]
+const SCOUT_BUDGET_MS: u32 = 5;
+
+/// A Hello's callback that keeps nothing of it.
+#[cfg(feature = "scout")]
+unsafe extern "C" fn hello_seen(
+    _hello: *mut wz_capi_pico::scout::z_loaned_hello_t,
+    _context: *mut std::ffi::c_void,
+) {
+}
+
+/// The scouting group of the scout stage, one no other test scouts on.
+#[cfg(feature = "scout")]
+const SCOUT_GROUP: std::net::Ipv4Addr = std::net::Ipv4Addr::new(224, 0, 0, 239);
+
+/// What the probe of [`ScoutGroup::open`] sends, which no Scout begins with.
+#[cfg(feature = "scout")]
+const SCOUT_PROBE: &[u8] = b"\0wz-probe";
+
+/// The group the scout stage's scouts ask, on a port of its own and by the loopback interface,
+/// so a scout reaches the stage's socket whatever route the host gives the group, and the socket
+/// joined to it there, which reads what each scout sent.
+#[cfg(feature = "scout")]
+struct ScoutGroup {
+    socket: std::net::UdpSocket,
+    locator: std::ffi::CString,
+}
+
+#[cfg(feature = "scout")]
+impl ScoutGroup {
+    /// The group's socket, joined on the loopback interface. A datagram sent to the group by the
+    /// loopback interface must reach it first: a host whose loopback carries no multicast cannot
+    /// hold what the stage reads, and is refused by name rather than read as a scout that took
+    /// nothing because it asked nobody.
+    fn open() -> Self {
+        use std::net::{Ipv4Addr, UdpSocket};
+        use std::time::Duration;
+        let port = wz_host_test_support::free_port();
+        let socket =
+            UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)).expect("the group's port binds");
+        socket
+            .join_multicast_v4(&SCOUT_GROUP, &Ipv4Addr::LOCALHOST)
+            .expect("the group is joined on the loopback interface");
+        let probe =
+            UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("the probe binds the loopback");
+        probe
+            .send_to(SCOUT_PROBE, (SCOUT_GROUP, port))
+            .expect("the probe is sent");
+        socket
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .expect("a read timeout");
+        let mut buffer = [0u8; 16];
+        let carried = socket
+            .recv_from(&mut buffer)
+            .is_ok_and(|(read, _)| buffer.get(..read) == Some(SCOUT_PROBE));
+        assert!(
+            carried,
+            "NOT-MEASURED: this host's loopback interface carries no multicast to a socket joined \
+             on it, so the scout stage cannot be read here"
+        );
+        socket
+            .set_nonblocking(true)
+            .expect("the group's socket reads without waiting");
+        // Named by its address, which the scout reads before an interface's name, so the stage
+        // asks by the loopback whatever the host calls it.
+        let locator = std::ffi::CString::new(format!("udp/{SCOUT_GROUP}:{port}#iface=127.0.0.1"))
+            .expect("a locator");
+        Self { socket, locator }
+    }
+
+    /// One scout of a config `shape` states, asking this group: a window of `SCOUT_BUDGET_MS`,
+    /// every Hello it reads handed to a callback that keeps nothing, as a program scouts beside
+    /// its sessions.
+    unsafe fn scout(&self, shape: pipe_pair::Shape) {
+        use wz_capi_pico::scout::Z_CONFIG_MULTICAST_LOCATOR_KEY;
+        use wz_capi_pico::{
+            z_config_default, z_config_loan_mut, z_owned_config_t, zp_config_insert,
+        };
+        let mut config: z_owned_config_t = std::mem::zeroed();
+        assert_eq!(z_config_default(&mut config), Z_OK);
+        shape(&mut config);
+        assert_eq!(
+            zp_config_insert(
+                z_config_loan_mut(&mut config),
+                Z_CONFIG_MULTICAST_LOCATOR_KEY,
+                self.locator.as_ptr()
+            ),
+            Z_OK
+        );
+        scout_window(config);
+    }
+
+    /// Whether the scouts reached the group: the stage's socket read at least one datagram that
+    /// is not its probe, so the windows the stage counted asked by the loopback.
+    fn close(self) -> (bool, bool) {
+        let mut buffer = [0u8; 256];
+        let mut scouts = 0usize;
+        while let Ok((read, _)) = self.socket.recv_from(&mut buffer) {
+            if buffer.get(..read) != Some(SCOUT_PROBE) {
+                scouts += 1;
+            }
+        }
+        assert!(
+            scouts > 0,
+            "the stage's scouts reached its group by the loopback"
+        );
+        (true, true)
+    }
+}
+
+/// One scout window over `config`, which it consumes.
+#[cfg(feature = "scout")]
+unsafe fn scout_window(mut config: wz_capi_pico::z_owned_config_t) {
+    use wz_capi_pico::scout::{
+        z_closure_hello, z_closure_hello_move, z_owned_closure_hello_t, z_scout,
+        z_scout_options_default, z_scout_options_t,
+    };
+    use wz_capi_pico::z_config_move;
+    let mut closure: z_owned_closure_hello_t = std::mem::zeroed();
+    assert_eq!(
+        z_closure_hello(&mut closure, Some(hello_seen), None, std::ptr::null_mut()),
+        Z_OK
+    );
+    let mut options: z_scout_options_t = std::mem::zeroed();
+    z_scout_options_default(&mut options);
+    options.timeout_ms = SCOUT_BUDGET_MS;
+    assert_eq!(
+        z_scout(
+            z_config_move(&mut config),
+            z_closure_hello_move(&mut closure),
+            &options
+        ),
+        Z_OK,
+        "a scout runs its window"
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // The doors of the wz extensions a program calls on open sessions, beside the bench's.
 
@@ -4178,11 +4353,16 @@ enum Stage {
     TlsHeld,
     /// Two sessions over the program's pipe with the library's log handed to the program's sink.
     LogSink,
+    /// The lease expiry stage's pair, its sessions opened with every behaviour on as
+    /// `Behaviours`'s are.
+    BehavedLeaseExpiry,
+    /// No pair: the scouts a program asks for with no session.
+    Scout,
 }
 
 impl Stage {
     /// Every stage, in the order its pair is opened.
-    const ALL: [Stage; 22] = [
+    const ALL: [Stage; 24] = [
         Stage::Pipe,
         Stage::Group,
         Stage::SharedKeyIds,
@@ -4205,6 +4385,8 @@ impl Stage {
         Stage::BehavedTls,
         Stage::TlsHeld,
         Stage::LogSink,
+        Stage::BehavedLeaseExpiry,
+        Stage::Scout,
     ];
 
     /// The stage's pair, open; `None` in a build without the stage's capability, whose rounds are
@@ -4456,6 +4638,38 @@ impl Stage {
                     None
                 }
             }
+            Stage::Scout => {
+                #[cfg(feature = "scout")]
+                {
+                    Some(Open::Scout(ScoutGroup::open()))
+                }
+                #[cfg(not(feature = "scout"))]
+                {
+                    None
+                }
+            }
+            Stage::BehavedLeaseExpiry => {
+                #[cfg(all(
+                    feature = "lease-expiry-close",
+                    feature = "time-base",
+                    feature = "link-facts",
+                    feature = "config-policy"
+                ))]
+                {
+                    Some(Open::LeaseExpiry(TimeBasePair::open_with(
+                        behaved_on_the_pairs_time_base,
+                    )))
+                }
+                #[cfg(not(all(
+                    feature = "lease-expiry-close",
+                    feature = "time-base",
+                    feature = "link-facts",
+                    feature = "config-policy"
+                )))]
+                {
+                    None
+                }
+            }
         }
     }
 }
@@ -4527,6 +4741,10 @@ enum Open {
     TlsHeld(Box<TlsHeld>),
     #[cfg(feature = "log-sink")]
     LogSink(Pair),
+    /// No pair: each round's scout takes a config of its own, and asks the group the stage
+    /// listens on.
+    #[cfg(feature = "scout")]
+    Scout(ScoutGroup),
 }
 
 impl Open {
@@ -4574,7 +4792,7 @@ impl Open {
                 feature = "time-base",
                 feature = "link-facts"
             ))]
-            Open::LeaseExpiry(pair) => pair.expire_and_redial(),
+            Open::LeaseExpiry(pair) => pair.run(round),
             #[cfg(feature = "config-e2e")]
             Open::E2eDocument(pair) => pair_put_and_hear(pair),
             #[cfg(feature = "config-policy")]
@@ -4593,6 +4811,15 @@ impl Open {
             Open::TlsHeld(held) => held.read_held(),
             #[cfg(feature = "log-sink")]
             Open::LogSink(_) => log_and_hand_on(),
+            #[cfg(feature = "scout")]
+            Open::Scout(group) => match round {
+                Round::Scout => group.scout(pipe_pair::unshaped),
+                Round::BehavedScout => {
+                    #[cfg(feature = "config-policy")]
+                    group.scout(behaved_config);
+                }
+                other => unreachable!("{other:?} runs on its own stage's pair"),
+            },
         }
     }
 
@@ -4670,6 +4897,8 @@ impl Open {
             Open::TlsHeld(held) => held.close(),
             #[cfg(feature = "log-sink")]
             Open::LogSink(pair) => close_logging(pair),
+            #[cfg(feature = "scout")]
+            Open::Scout(group) => group.close(),
         }
     }
 }
@@ -5375,6 +5604,19 @@ unsafe fn on_the_pairs_time_base(config: &mut wz_capi_pico::z_owned_config_t) {
     );
 }
 
+/// What the sessions of `Stage::BehavedLeaseExpiry` are opened with: the pair's time base and
+/// every behaviour on (`behaved_config`).
+#[cfg(all(
+    feature = "lease-expiry-close",
+    feature = "time-base",
+    feature = "link-facts",
+    feature = "config-policy"
+))]
+unsafe fn behaved_on_the_pairs_time_base(config: &mut wz_capi_pico::z_owned_config_t) {
+    on_the_pairs_time_base(config);
+    behaved_config(config);
+}
+
 /// Two sessions over the program's pipe whose configs name one time base the program supplies, so
 /// each holds a watch of it, and the time base itself.
 #[cfg(feature = "time-base")]
@@ -5387,6 +5629,12 @@ struct TimeBasePair {
 impl TimeBasePair {
     /// The time base, and the pair opened on it with its route made.
     unsafe fn open() -> Self {
+        Self::open_with(on_the_pairs_time_base)
+    }
+
+    /// As `open`, each session's config handed `shape`, which hands it the pair's time base
+    /// (`on_the_pairs_time_base`).
+    unsafe fn open_with(shape: pipe_pair::Shape) -> Self {
         use wz_capi_pico::time_base::{
             zext_owned_time_base_t, zext_time_base_new, zext_time_base_t,
         };
@@ -5403,7 +5651,7 @@ impl TimeBasePair {
             "the program's time base is made"
         );
         PAIR_TIME_BASE.store(&mut *time_base, Ordering::SeqCst);
-        let pair = Pair::open_shaped(true, on_the_pairs_time_base);
+        let pair = Pair::open_shaped(true, shape);
         PAIR_TIME_BASE.store(std::ptr::null_mut(), Ordering::SeqCst);
         Self { pair, time_base }
     }
@@ -5482,6 +5730,18 @@ const EXPIRY_TAIL: Duration = Duration::from_millis(10);
     feature = "link-facts"
 ))]
 impl TimeBasePair {
+    /// One round of `round`, a round of a lease expiry stage.
+    unsafe fn run(&self, round: Round) {
+        match round {
+            Round::LeaseExpiryClose | Round::BehavedLinkExpire => self.expire_and_redial(),
+            Round::LinkRedial | Round::BehavedLinkRedial => {
+                uncounted(|| self.expire());
+                self.redial();
+            }
+            other => unreachable!("{other:?} runs on its own stage's pair"),
+        }
+    }
+
     /// One round of the `lease-expiry-close` family: the pipe carries nothing and the program's
     /// time moves past the lease, so each session finds its peer's lease expired and writes the
     /// peer a Close, then on past the closing window, so each lets the link go; the round ends once
@@ -5492,6 +5752,12 @@ impl TimeBasePair {
     /// answers dials again, the time moves on to the redial, and a put and a get cross the new
     /// link.
     unsafe fn expire_and_redial(&self) {
+        self.expire();
+        uncounted(|| self.redial());
+    }
+
+    /// The link expires on both sides and ends, as a round of `lease-expiry-close` counts it.
+    unsafe fn expire(&self) {
         let pipe = &self.pair.pipe;
         pipe.mute(true);
         pipe.refuse_dials(true);
@@ -5515,12 +5781,16 @@ impl TimeBasePair {
             PROGRAM_NS.load(Ordering::SeqCst)
         );
         std::thread::sleep(EXPIRY_TAIL);
-        uncounted(|| {
-            pipe.mute(false);
-            pipe.refuse_dials(false);
-            self.advance_by(REDIAL_PASSED_NS);
-            self.pair.converge();
-        });
+    }
+
+    /// The pipe carries and answers dials again, and the program's time moves on to the dialler's
+    /// redial, until a put and a get cross the new link: what a round of `link-redial` counts.
+    unsafe fn redial(&self) {
+        let pipe = &self.pair.pipe;
+        pipe.mute(false);
+        pipe.refuse_dials(false);
+        self.advance_by(REDIAL_PASSED_NS);
+        self.pair.converge();
     }
 
     /// The links up: those the dialler dialled, and those the listener accepted.
@@ -6360,6 +6630,24 @@ fn allocations_after_open_are_counted_per_operation_family() {
         std::fs::write(&path, reading)
             .unwrap_or_else(|error| panic!("the reading is written to {path:?}: {error}"));
     }
+}
+
+/// A test runs on a thread of its own and starts others, none of them the harness's thread the
+/// count leaves out, so what a family makes on them is counted whatever the harness prints beside.
+#[test]
+fn no_thread_a_test_runs_is_left_out_of_the_count() {
+    assert!(
+        !pipe_pair::on_the_harness_thread(),
+        "the test's own thread is counted"
+    );
+    assert!(
+        !pipe_pair::on_the_harness_thread(),
+        "the answer read once stands for the thread"
+    );
+    let spawned = std::thread::spawn(pipe_pair::on_the_harness_thread)
+        .join()
+        .expect("the thread ends");
+    assert!(!spawned, "a thread the test starts is counted");
 }
 
 /// The site lines read a site as the reading reads a family: one allocation in every window is

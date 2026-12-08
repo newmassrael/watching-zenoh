@@ -387,6 +387,9 @@ impl PlannedOpen {
             #[cfg(not(feature = "timestamping"))]
             node_clock: None,
             limits: plan.session_limits,
+            // The open takes the process's snapshot, which the plan's statement of it was held to
+            // (`OpenPlan::admit_process_limits`) before the open bound or dialled anything.
+            process_rows: wz_session_core::process_limits::snapshot::take(),
             initial_interest: choices.initial_interest,
             reply_keys: choices.reply_keys,
             wire_dialect: choices.wire_dialect,
@@ -1595,7 +1598,7 @@ mod tests {
             ROUTER,
         );
         assert!(open.config.shared_memory.is_none());
-        assert!(!CoopBuild::CARRIES.shared_memory);
+        const { assert!(!CoopBuild::CARRIES.shared_memory) };
     }
 
     /// A build with `stream-socket-buffers` acts on a document's socket buffers of each stream kind:

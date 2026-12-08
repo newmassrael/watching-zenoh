@@ -80,10 +80,7 @@ fn declare_subscriber(
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: subscriber_sink(dropped),
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, subscriber_sink(dropped)),
         )
         .map(|declared| declared.id)
 }
@@ -123,12 +120,7 @@ fn declare_queryable_as(
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: cache,
-                complete: false,
-                allowed_origin: Locality::Remote,
-                sink,
-            },
+            wz_capi_port::EntityOrder::queryable(Locality::Remote, false, cache, sink),
         )
         .map(|declared| declared.id)
 }
@@ -153,10 +145,7 @@ fn declare_liveliness_subscriber(
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::LivelinessSubscriber {
-                history: false,
-                sink,
-            },
+            wz_capi_port::EntityOrder::liveliness_subscriber(false, sink),
         )
         .map(|declared| declared.id)
 }
@@ -202,10 +191,7 @@ fn a_declaration_on_a_closed_session_is_refused_as_closed() {
                 "demo/c/s2",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink
-                }
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink,)
             ),
             Err(Refusal::Closed)
         );
@@ -222,7 +208,7 @@ fn a_declaration_on_a_closed_session_is_refused_as_closed() {
                     "demo/c/t",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Token
+                    wz_capi_port::EntityOrder::token()
                 )
                 .map(|declared| declared.id),
             Err(Refusal::Closed)
@@ -883,7 +869,7 @@ fn a_queryable_past_its_table_is_refused_and_sends_nothing() {
 /// which keeps none unless the image states some, so a build that keeps none checks that a cache
 /// takes the common row as before. Turned red by the arena lending no kept row
 /// (`entity_rows` leaving `history_queryables` out of `ArenaPlan::tables`), by the engine
-/// declaring a cache's queryable as an application's (`Core::declare_row` dropping the
+/// declaring a cache's queryable as an application's (`CoopEngine::declare_row` dropping the
 /// order's `history`), or by a share taken past the kept rows.
 #[cfg(feature = "queryable")]
 #[test]
@@ -949,7 +935,7 @@ fn a_token_past_its_table_is_refused_and_sends_nothing() {
                 "demo/t/1",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Token,
+                wz_capi_port::EntityOrder::token(),
             )
             .map(|declared| declared.id)
             .expect("a row is free");
@@ -964,7 +950,7 @@ fn a_token_past_its_table_is_refused_and_sends_nothing() {
                     "demo/t/2",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Token
+                    wz_capi_port::EntityOrder::token()
                 )
                 .map(|declared| declared.id),
             Err(Refusal::TableFull)
@@ -980,7 +966,7 @@ fn a_token_past_its_table_is_refused_and_sends_nothing() {
                     "demo/t/2",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Token
+                    wz_capi_port::EntityOrder::token()
                 )
                 .map(|declared| declared.id)
                 .is_ok(),
@@ -1073,7 +1059,7 @@ fn one_undeclaration_takes_the_entity_of_any_kind_its_row_names() {
                 "demo/k/t",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Token,
+                wz_capi_port::EntityOrder::token(),
             )
             .expect("a row is free")
             .id;
@@ -1137,12 +1123,7 @@ fn a_queryable_in_a_build_without_queryables_is_refused_as_not_built() {
                 "demo/nq",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Remote,
-                    sink,
-                },
+                wz_capi_port::EntityOrder::queryable(Locality::Remote, false, false, sink),
             )
             .map(|declared| declared.id);
         assert_eq!(refused, Err(Refusal::NotBuilt));
@@ -1483,7 +1464,7 @@ fn refused_by_the_link(seed: u64, whatami: WhatAmI) {
 /// a refusal at a plan's write the hold is not told of (`CoopEngine::planned_whole`,
 /// `Legs::fails_whole_at_write`), by a client's refused key kept, by a peer's key failed for one
 /// link's refusal, or by a key taken back with its place left in a replay's count
-/// (`Core::take_back_keyexpr`).
+/// (`Declarations::take_back_keyexpr`).
 #[test]
 fn a_key_a_link_refuses_fails_a_clients_hold_and_stands_in_a_peers() {
     each_seed(|seed| {
@@ -2023,10 +2004,10 @@ fn an_entitys_key_loan_lies_in_its_row_while_it_stands() {
                 "demo/loan/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
-                },
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
+                ),
             )
             .expect("the session declares the subscriber")
             .id

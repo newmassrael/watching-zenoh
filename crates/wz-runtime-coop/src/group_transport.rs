@@ -230,15 +230,18 @@ pub trait GroupTransport {
 /// The subject a group joined over `transport` is judged as by a traffic policy: a link of
 /// `kind` on `iface`, its locator's `#iface=` (`LinkSubject::group`), an address there resolved
 /// to the NICs the transport's stack names for it, each once, and undetermined where the stack
-/// cannot say.
+/// cannot say or names more than `bounds`, the runtime's, hold.
 #[cfg(all(feature = "link-interfaces", feature = "session-unicast"))]
 pub fn group_subject<T: GroupTransport + ?Sized>(
     transport: &T,
     kind: wz_session_core::link::LinkKind,
     iface: Option<&str>,
+    bounds: wz_session_core::link::InterfaceBounds,
 ) -> wz_session_core::link::LinkSubject {
-    wz_session_core::link::LinkSubject::group(kind, iface, |address| {
-        crate::erased_socket::interface_names(|each| transport.interfaces_of(address, each))
+    wz_session_core::link::LinkSubject::group(kind, iface, bounds, |address| {
+        wz_session_core::link::InterfaceNames::collect(bounds, |each| {
+            transport.interfaces_of(address, each)
+        })
     })
 }
 
@@ -1691,8 +1694,13 @@ mod tests {
         subject
             .interfaces
             .as_ref()
-            .map(|names| names.iter().map(alloc::string::String::as_str).collect())
+            .map(|names| names.iter().collect())
     }
+
+    /// The bounds of a runtime that states nothing.
+    #[cfg(all(feature = "link-interfaces", feature = "session-unicast"))]
+    const BUILD: wz_session_core::link::InterfaceBounds =
+        wz_session_core::link::InterfaceBounds::BUILD;
 
     /// A group joined on a NIC named by its name is a UDP link on that NIC as written, whatever
     /// the stack names for addresses. Turned red by a name read as an address, or a kind left
@@ -1701,28 +1709,30 @@ mod tests {
     #[test]
     fn a_group_joined_on_a_named_nic_is_judged_on_that_nic() {
         use wz_session_core::link::LinkKind;
-        let subject = group_subject(&Nics, LinkKind::Udp, Some("lo"));
+        let subject = group_subject(&Nics, LinkKind::Udp, Some("lo"), BUILD);
         assert_eq!(subject.kind, Some(LinkKind::Udp));
         assert_eq!(nics(&subject), Some(alloc::vec!["lo"]));
     }
 
     /// A group joined on a NIC named by an address is on the NICs the transport's stack names for
     /// it, each once, through each holder that wraps the transport; an address no NIC holds is on
-    /// none, which is a definite answer. Turned red by a holder that leaves the call to the
-    /// provided answer (`EitherGroup`, `Box`), or by a NIC kept once per entry of the stack's
-    /// list.
+    /// none, which is a definite answer, and NICs past the runtime's bounds are not told. Turned
+    /// red by a holder that leaves the call to the provided answer (`EitherGroup`, `Box`), by a
+    /// NIC kept once per entry of the stack's list, or by `group_subject` holding the NICs to the
+    /// build's bounds in place of those it is lent.
     #[cfg(all(feature = "link-interfaces", feature = "session-unicast"))]
     #[test]
     fn a_group_joined_on_an_address_is_judged_on_the_nics_that_hold_it() {
         use wz_session_core::link::LinkKind;
         let held = Some(alloc::vec!["eth0", "eth1"]);
         let at = Some("192.0.2.7");
-        assert_eq!(nics(&group_subject(&Nics, LinkKind::Udp, at)), held);
+        assert_eq!(nics(&group_subject(&Nics, LinkKind::Udp, at, BUILD)), held);
         assert_eq!(
             nics(&group_subject(
                 &EitherGroup::<Nics, Socket>::Left(Nics),
                 LinkKind::Udp,
-                at
+                at,
+                BUILD
             )),
             held
         );
@@ -1730,7 +1740,8 @@ mod tests {
             nics(&group_subject(
                 &EitherGroup::<Socket, Nics>::Right(Nics),
                 LinkKind::Udp,
-                at
+                at,
+                BUILD
             )),
             held
         );
@@ -1738,15 +1749,26 @@ mod tests {
         {
             let boxed: alloc::boxed::Box<dyn GroupTransport> = alloc::boxed::Box::new(Nics);
             assert_eq!(
-                nics(&group_subject(&boxed, LinkKind::Udp, at)),
+                nics(&group_subject(&boxed, LinkKind::Udp, at, BUILD)),
                 held,
                 "boxed"
             );
         }
         assert_eq!(
-            nics(&group_subject(&Nics, LinkKind::Udp, Some("192.0.2.8"))),
+            nics(&group_subject(
+                &Nics,
+                LinkKind::Udp,
+                Some("192.0.2.8"),
+                BUILD
+            )),
             Some(alloc::vec![]),
             "an address no NIC holds"
+        );
+        let one = wz_session_core::link::InterfaceBounds { count: 1, ..BUILD };
+        assert_eq!(
+            nics(&group_subject(&Nics, LinkKind::Udp, at, one)),
+            None,
+            "two NICs past a runtime that lends one"
         );
     }
 
@@ -1757,7 +1779,7 @@ mod tests {
     #[test]
     fn a_group_joined_without_an_iface_is_on_an_undetermined_nic() {
         use wz_session_core::link::LinkKind;
-        let subject = group_subject(&Nics, LinkKind::Udp, None);
+        let subject = group_subject(&Nics, LinkKind::Udp, None, BUILD);
         assert_eq!(subject.kind, Some(LinkKind::Udp));
         assert_eq!(nics(&subject), None);
     }
@@ -1771,11 +1793,11 @@ mod tests {
         use wz_session_core::link::LinkKind;
         let at = Some("192.0.2.7");
         assert_eq!(
-            nics(&group_subject(&Socket::default(), LinkKind::Udp, at)),
+            nics(&group_subject(&Socket::default(), LinkKind::Udp, at, BUILD)),
             None
         );
         assert!(
-            nics(&group_subject(&Nics, LinkKind::Udp, at)).is_some(),
+            nics(&group_subject(&Nics, LinkKind::Udp, at, BUILD)).is_some(),
             "the CONTROL"
         );
     }

@@ -147,9 +147,6 @@ fn place(mark: u32) -> usize {
 pub(crate) struct Owners {
     /// The owner of each row and the run it was given in (`mark`), [`NOBODY`] for none.
     of_row: [AtomicU32; MAX_FACE_SETS],
-    /// How many threads of the read task own faces: none where its stack made its team no
-    /// readiness set, whose threads then lead and follow each other on the reader's seat.
-    width: AtomicUsize,
     /// The calls the session's seat left for an owner to make (`Self::owe`), as `OWED_*` bits.
     owed: AtomicU8,
     /// The reading, in milliseconds, the periodic jobs among them are due by.
@@ -161,7 +158,6 @@ impl Owners {
     pub(crate) fn new() -> Self {
         Self {
             of_row: core::array::from_fn(|_| AtomicU32::new(NOBODY)),
-            width: AtomicUsize::new(0),
             owed: AtomicU8::new(0),
             jobs_due_ms: AtomicU64::new(0),
         }
@@ -209,18 +205,6 @@ impl Owners {
             jobs_due_ms: (bits & OWED_JOBS != 0)
                 .then(|| self.jobs_due_ms.swap(0, Ordering::AcqRel)),
         }
-    }
-
-    /// The read task now has `width` threads that own faces, at most [`MOST_OWNERS`]; none once it
-    /// stopped. Written under the read task's lock, as its sets are made and taken out.
-    pub(crate) fn set_width(&self, width: usize) {
-        self.width.store(width.min(MOST_OWNERS), Ordering::Release);
-    }
-
-    /// How many threads of the read task own faces (`Self::set_width`), read with no lock: a pass
-    /// that reads it as the task starts or stops only claims a face one pass sooner or later.
-    pub(crate) fn width(&self) -> usize {
-        self.width.load(Ordering::Acquire)
     }
 
     /// Row `at` is `member`'s of the run `run` from here on. Released after the set's hold, so an
@@ -2114,22 +2098,6 @@ mod tests {
             "the turning session's face stays"
         );
         stop_all(pool, &[&turning, &stopped]);
-    }
-
-    /// The width a start writes is read until the stop clears it, bounded by the places owners
-    /// have. CONTROL: none before a start. Turned red by a width past the bound, which the seat
-    /// would read as owners there are not, or one the stop leaves, which keeps a team that leads
-    /// and follows from leaving a face to its other thread.
-    #[test]
-    fn the_width_of_a_team_is_read_until_its_stop() {
-        let owners = Owners::new();
-        assert_eq!(owners.width(), 0, "CONTROL: no team yet");
-        owners.set_width(2);
-        assert_eq!(owners.width(), 2, "two threads own faces");
-        owners.set_width(MOST_OWNERS + 1);
-        assert_eq!(owners.width(), MOST_OWNERS, "no more owners than places");
-        owners.set_width(0);
-        assert_eq!(owners.width(), 0, "the stop leaves none");
     }
 
     /// A turn stuck in a callback holds its own face and no other: the faces its owner holds of

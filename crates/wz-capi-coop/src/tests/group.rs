@@ -178,7 +178,7 @@ fn a_put_longer_than_the_batch_crosses_the_group_whole() {
 /// reads the end, the row holds the time of the join again, which a read's wait reads as it reads
 /// every face's (`CoopEngine::timers_due_us`). CONTROL: the end was read, and the group waits to be
 /// joined again. Turned red by a join again whose time lies in the group's join alone
-/// (`GroupFace::rejoin_at_us`, read only by `Core::dues`), the row due at no time
+/// (`GroupFace::rejoin_at_us`, read only by `Timing::dues`), the row due at no time
 /// (`CoopEngine::group_look` leaving the row's due unwritten).
 #[test]
 fn a_lost_group_is_joined_again_at_its_rows_due() {
@@ -265,8 +265,8 @@ fn a_group_the_stack_does_not_join_fails_the_open_by_name() {
 /// the library drives as in one the program drives: where the open requires it (the default) it
 /// fails the open by its row, and where it does not, beside a group the stack joins, the open goes
 /// on without it. The CONTROL is the other group, joined and beaconed on. Turned red by a refusal
-/// that fails the open whatever the persistence (`Core::join_groups` not asking
-/// `Core::goes_on_without`).
+/// that fails the open whatever the persistence (`Groups::join_groups` not asking
+/// `LinkPlan::goes_on_without`).
 #[cfg(feature = "multicast-beside-unicast")]
 #[test]
 fn a_group_the_stack_does_not_join_is_passed_over_where_the_open_goes_on_without_it() {
@@ -588,15 +588,12 @@ fn subscribe(engine: &Engine, keyexpr: &str) -> Arc<Mutex<Vec<Vec<u8>>>> {
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let into = Arc::clone(&into);
-                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        into.lock().unwrap().push(sample.payload.to_vec());
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let into = Arc::clone(&into);
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    into.lock().unwrap().push(sample.payload.to_vec());
+                })
+            }),
         )
         .expect("a session with ids left declares");
     heard
@@ -706,7 +703,7 @@ fn a_member_whose_group_link_is_lost_joins_the_group_again() {
 /// it is opened from that plan: once the open returns the config keeps no copy of the text and the
 /// row's plan holds it as written, a member joined again is joined by the stack with the
 /// endpoint as written (the stack refuses any other), and its member's link is reported by that
-/// endpoint. Turned red by a join again that reads the config's text (`Core::join_group`
+/// endpoint. Turned red by a join again that reads the config's text (`GroupFaces::join_group`
 /// asking `TransportState::plan_group` again: the text is gone and the join is refused), by an
 /// open that keeps the config's copy beside the plan, or by a report read from another copy.
 #[test]
@@ -1145,10 +1142,7 @@ fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
             "demo/group/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink,
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
         )
         .expect("a session with ids left declares");
     put(&first, "demo/group/ask", b"ask");
@@ -1420,7 +1414,7 @@ fn a_join_is_built_in_its_row_and_owes_the_row_nothing() {
 /// whose kind is a group's, holding no face record with its life `Idle`, its row of the table of
 /// groups found from that place, and a put on the group moves no row: the group is a face row
 /// whose kind is its column. CONTROL: the dial role's place holds no group. Turned red by a join
-/// that holds the group apart from the face table (`Core::join_groups` taking no place of kind
+/// that holds the group apart from the face table (`Groups::join_groups` taking no place of kind
 /// `FaceKind::Group`), a group's place that holds a face record (a link made idle for it), a row
 /// placed elsewhere than `group::group_place` names, or a life past `Idle`.
 #[test]
@@ -1581,10 +1575,10 @@ fn a_members_subscriber_is_announced_on_the_group_and_retracted_from_it() {
             "demo/group/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
         .expect("a session with ids left declares")
         .id;
@@ -1625,10 +1619,10 @@ fn a_subscriber_of_the_session_alone_is_announced_on_no_group() {
                 keyexpr,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
+                wz_capi_port::EntityOrder::subscriber(
                     allowed_origin,
-                    sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-                },
+                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
             )
             .expect("a session with ids left declares")
             .id
@@ -1677,10 +1671,10 @@ fn an_entity_is_retracted_from_the_group_from_its_row_as_it_goes() {
             "demo/group/told",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
         .expect("a session with ids left declares")
         .id;
@@ -1731,10 +1725,10 @@ fn a_group_told_zenohs_declarations_is_told_no_retraction() {
             "demo/group/zenoh",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
         .expect("a session with ids left declares")
         .id;
@@ -1746,7 +1740,7 @@ fn a_group_told_zenohs_declarations_is_told_no_retraction() {
 
 /// Every join of a group waits with the session's one pace, which the open made, and holds a count
 /// of it rather than a pace of its own. Turned red by a join that makes its own pace
-/// (`Core::join_group`).
+/// (`GroupFaces::join_group`).
 #[test]
 fn a_join_waits_with_the_sessions_one_pace() {
     let network = Arc::new(Network::default());
@@ -1846,18 +1840,18 @@ mod asked {
                 keyexpr,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Remote,
-                    sink: crate::tests::answering(engine, move |query, out| {
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    crate::tests::answering(engine, move |query, out| {
                         out.send(wz_session_core::query_sink::AnswerParts::keyed(
                             query.keyexpr,
                             payload,
                         ))
                         .expect("a reply on the query's own key");
                     }),
-                },
+                ),
             )
             .expect("the engine has queryables in this build");
     }
@@ -1930,11 +1924,11 @@ mod asked {
                 "demo/group/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Remote,
-                    sink: crate::tests::answering(&second, move |query, out| {
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    crate::tests::answering(&second, move |query, out| {
                         counts.fetch_add(1, SeqCst);
                         out.send(wz_session_core::query_sink::AnswerParts::keyed(
                             query.keyexpr,
@@ -1942,7 +1936,7 @@ mod asked {
                         ))
                         .expect("a reply on the query's own key");
                     }),
-                },
+                ),
             )
             .expect("the engine has queryables in this build");
         until_members_know_each_other(&first, &second);
@@ -2120,11 +2114,11 @@ mod asked {
                 "demo/group/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Remote,
-                    sink: QueryableSink::shared(
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    QueryableSink::shared(
                         move |_query: &QueryRef<'_>,
                               row: QueryRow,
                               _queryable: wz_capi_port::QblId| {
@@ -2133,7 +2127,7 @@ mod asked {
                                 engine.keep_query(row).expect("room to keep the query");
                         },
                     ),
-                },
+                ),
             )
             .expect("the engine has queryables in this build");
         until_members_know_each_other(&first, &second);
@@ -2211,7 +2205,7 @@ mod watched {
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::Duration;
 
-    use wz_capi_port::{PeerLists, SessionApi, SessionDrive};
+    use wz_capi_port::{PeerLists, SessionDrive};
     use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
     use wz_session_core::link::LinkKind;
 
@@ -2227,7 +2221,7 @@ mod watched {
     /// second stated as shared memory, reads the one other member on each as a row of that group's,
     /// in the order of the groups' rows, and so do its snapshots. The CONTROL is the first group's
     /// row, plain. Turned red by a row labelled by another group than its own, or by the
-    /// shared-memory flag of another (`Core::member_row`).
+    /// shared-memory flag of another (`GroupFaces::member_row`).
     #[cfg(feature = "multicast-beside-unicast")]
     #[test]
     fn each_groups_members_rows_name_its_own_endpoint_kind_and_shm() {
@@ -2411,7 +2405,7 @@ mod watched {
     /// group's face: the walk of the members by key, the faces that stand, a history of the faces
     /// and what a watcher is told. The member that came first is read first, though its zid sorts
     /// after the other's. Turned red by a reader that walks the members by any order but their
-    /// rows' (`Core::face_link_at`, `Core::announced_face_link_at`, `Core::standing_faces`,
+    /// rows' (`Telling::face_link_at`, `Telling::announced_face_link_at`, `Telling::standing_faces`,
     /// `wz_capi_port::SessionApi::next_group_member`).
     #[test]
     fn every_reader_reads_the_members_in_the_order_they_came() {
@@ -2457,7 +2451,7 @@ mod watched {
     /// Each member's departure is told once: the member that left on its own, as it left, and the
     /// member that stood when the group's own link was lost, as the group's session ended, and not
     /// again when the group is joined anew and that member comes back. Turned red by an end of the
-    /// group's session that tells its members nothing (`Core::members_went` not called), whose
+    /// group's session that tells its members nothing (`FaceTable::peers_went` not called), whose
     /// standing member is then never told gone and is listed twice once it comes back, or one that
     /// tells a member gone again whose departure was told.
     #[test]
@@ -2535,7 +2529,7 @@ mod alive {
                 keyexpr,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::LivelinessSubscriber { history, sink },
+                wz_capi_port::EntityOrder::liveliness_subscriber(history, sink),
             )
             .expect("the engine has liveliness")
             .id;
@@ -2555,7 +2549,7 @@ mod alive {
                 "demo/alive/one",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Token,
+                wz_capi_port::EntityOrder::token(),
             )
             .map(|declared| declared.id)
             .expect("the engine has liveliness");
@@ -2634,8 +2628,8 @@ mod mapped {
     /// the walk that declares it to the faces, from its row, and retracted from it by the walk
     /// that retracts it from the faces once its last hold goes: each leaves one datagram of the
     /// member's at once, the declaration naming the key. CONTROL: the declaration's datagram.
-    /// Turned red by a fan-out that tells the faces alone: the group arm of `Core::announce`
-    /// (no datagram at the hold) or of `Core::retract` (none at the let go) left out.
+    /// Turned red by a fan-out that tells the faces alone: the group arm of `Replays::announce`
+    /// (no datagram at the hold) or of `Replays::retract` (none at the let go) left out.
     #[test]
     fn a_key_held_and_let_go_is_declared_and_retracted_on_the_group_by_the_faces_walks() {
         let network = Arc::new(Network::default());
@@ -2711,10 +2705,10 @@ mod mapped {
                 "demo/mapped/k/tail",
                 WireKey::aliased_tail(held.mapping_id(), "/tail".len()),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-                },
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
             )
             .expect("a session with ids left declares")
             .id;
@@ -2788,10 +2782,10 @@ mod mapped {
                 "demo/mapped/told",
                 WireKey::aliased_tail(prefix.mapping_id(), "/told".len()),
                 Some(RetractionKey::literal()),
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: wz_capi_port::SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-                },
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    wz_capi_port::SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
             )
             .expect("a session with ids left declares")
             .id;
@@ -2904,7 +2898,7 @@ mod mapped {
     /// Final by the id the row held, with no list of what asked the group kept beside the session's
     /// tables. No read task runs, so each datagram is written on this thread before the call
     /// returns. The CONTROL is the Interest's datagram. Turned red by an undeclaration that ends
-    /// nothing on the groups (the filter's spent id left out of `Core::end_interest`'s change, or
+    /// nothing on the groups (the filter's spent id left out of `Replays::end_interest`'s change, or
     /// the `InterestEnds` arm of `GroupFace::tell`).
     #[test]
     fn a_filters_interest_ends_on_the_group_from_its_row_as_it_goes() {
@@ -3467,11 +3461,11 @@ mod cut {
                 "demo/group/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Remote,
-                    sink: QueryableSink::shared(
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    QueryableSink::shared(
                         move |_query: &QueryRef<'_>,
                               row: QueryRow,
                               _queryable: wz_capi_port::QblId| {
@@ -3480,7 +3474,7 @@ mod cut {
                             slot.lock().unwrap().extend(held);
                         },
                     ),
-                },
+                ),
             )
             .expect("the engine has queryables in this build");
         until_members_know_each_other(&first, &second.engine);
@@ -5138,7 +5132,7 @@ mod in_place {
     /// again, builds the new join's session in the row and steps it, whose first step sends its
     /// JOIN, all by two reads. CONTROL: the stack is asked to join once by the open, and not again
     /// by the read that finds the link lost. Turned red by a turn that leaves the join again to a
-    /// pass over the groups after the walk (`Core::upkeep_group` out of `CoopEngine::group_look`):
+    /// pass over the groups after the walk (`Groups::upkeep_group` out of `CoopEngine::group_look`):
     /// the new join's session is then built and stepped a read later, and the second read sends no
     /// JOIN.
     #[test]
@@ -5194,27 +5188,24 @@ mod in_place {
                 "demo/inner/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: {
-                        let got = Arc::clone(&got);
-                        let inner = Arc::clone(&inner);
-                        let depth = Arc::clone(&depth);
-                        let deepest = Arc::clone(&deepest);
-                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                            let now = depth.fetch_add(1, SeqCst) + 1;
-                            deepest.fetch_max(now, SeqCst);
-                            got.lock().unwrap().push(sample.keyexpr.to_owned());
-                            if let Some(engine) = hold.upgrade() {
-                                let turns = engine.takes.face_turns.load(SeqCst);
-                                let open = SessionDrive::read(&*engine, false).is_ok();
-                                let turned = engine.takes.face_turns.load(SeqCst) - turns;
-                                inner.lock().unwrap().push((open, turned));
-                            }
-                            depth.fetch_sub(1, SeqCst);
-                        })
-                    },
-                },
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                    let got = Arc::clone(&got);
+                    let inner = Arc::clone(&inner);
+                    let depth = Arc::clone(&depth);
+                    let deepest = Arc::clone(&deepest);
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        let now = depth.fetch_add(1, SeqCst) + 1;
+                        deepest.fetch_max(now, SeqCst);
+                        got.lock().unwrap().push(sample.keyexpr.to_owned());
+                        if let Some(engine) = hold.upgrade() {
+                            let turns = engine.takes.face_turns.load(SeqCst);
+                            let open = SessionDrive::read(&*engine, false).is_ok();
+                            let turned = engine.takes.face_turns.load(SeqCst) - turns;
+                            inner.lock().unwrap().push((open, turned));
+                        }
+                        depth.fetch_sub(1, SeqCst);
+                    })
+                }),
             )
             .expect("a session with ids left declares");
         let mut datagram = beacon(7);
@@ -5806,7 +5797,7 @@ mod link_slots {
 
     /// A subscriber limited to slot 32 is announced on the first group alone, not on the second.
     /// The CONTROL is the subscriber on every link, declared after it, announced on both groups.
-    /// Turned red by a declaration told to every group whatever its set (`Core::announce`), or
+    /// Turned red by a declaration told to every group whatever its set (`Replays::announce`), or
     /// to none of them.
     #[test]
     fn a_subscriber_on_slot_32_is_announced_on_the_first_group_alone() {
@@ -5818,10 +5809,10 @@ mod link_slots {
                     WireKey::literal(),
                     links,
                     None,
-                    wz_capi_port::EntityOrder::Subscriber {
-                        allowed_origin: Locality::Any,
-                        sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-                    },
+                    wz_capi_port::EntityOrder::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                    ),
                 )
                 .expect("the session declares the subscriber on its set");
         };
@@ -5961,7 +5952,7 @@ mod gap_return {
     /// subscribers on the filter's key, once; its first arrival asked nothing again. CONTROL: the
     /// filter's Interest at its declaration. Turned red by a return that owes nothing
     /// (`RowCells::note_members`), a renewed ask that leaves the filters out
-    /// (`Core::ask_filters_of` not called where `GroupFace::renew_asks` answers `true`), or
+    /// (`Groups::ask_filters_of` not called where `GroupFace::renew_asks` answers `true`), or
     /// a mark of the return left standing, which asks at every read.
     #[test]
     fn a_member_let_go_for_a_gap_is_asked_again_on_its_return_what_the_filters_asked() {
@@ -6007,7 +5998,7 @@ mod gap_return {
     }
 
     /// Under `write-filter-scope = off` a filter asks no group at its declaration, and so none on
-    /// a gap-lost member's return either. Turned red by `Core::ask_filters_of` asking under
+    /// a gap-lost member's return either. Turned red by `Groups::ask_filters_of` asking under
     /// `off`.
     #[test]
     fn under_filters_that_ask_nothing_a_return_asks_nothing() {
@@ -6317,7 +6308,7 @@ mod member_interest {
     /// A group keeps nothing of a member's FUTURE Interest: a subscriber declared after the answer
     /// reaches the member as every declaration reaches the group, announced, and not as an answer
     /// to the Interest. It holds with `interest-future` and without it. Turned red by a later
-    /// declaration that leaves no announcement on the group (`Core::tell_groups`), or by one sent
+    /// declaration that leaves no announcement on the group (`Replays::tell_groups`), or by one sent
     /// as an answer of the Interest.
     #[test]
     fn a_members_future_interest_is_met_by_the_announcement_of_a_later_declaration() {
@@ -6824,7 +6815,7 @@ fn a_lend_only_build_refuses_a_member_of_a_compressing_group() {
 mod shared_memory {
     use std::sync::{Arc, Mutex};
 
-    use wz_capi_port::{SessionApi, SessionDrive, SubscriberSink, WireKey};
+    use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
     use wz_session_core::link::RxBytes;
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;
@@ -6901,14 +6892,14 @@ mod shared_memory {
                 "demo/shm/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock()
                             .unwrap()
                             .push((sample.payload.to_vec(), sample.payload_shared_owned()));
                     }),
-                },
+                ),
             )
             .expect("a session with ids left declares");
         let issued = buffer();
@@ -6957,11 +6948,11 @@ mod shared_memory {
                 "demo/shm/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Any,
-                    sink: wz_capi_port::QueryableSink::shared(
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    wz_capi_port::QueryableSink::shared(
                         move |query: &wz_session_core::query_sink::QueryRef<'_>,
                               _,
                               _queryable: wz_capi_port::QblId| {
@@ -6971,7 +6962,7 @@ mod shared_memory {
                             ));
                         },
                     ),
-                },
+                ),
             )
             .expect("the engine has queryables in this build");
         let issued = buffer();

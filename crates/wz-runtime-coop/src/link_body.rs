@@ -16,7 +16,7 @@ use wz_session_core::byte_cells::CellFlag;
 use wz_session_core::credential_identity::CREDENTIAL_ZID_BYTES;
 #[cfg(not(feature = "session-unicast-accept"))]
 use wz_session_core::link::LinkRoom;
-#[cfg(feature = "alloc")]
+#[cfg(any(feature = "alloc", feature = "link-interfaces"))]
 use wz_session_core::link::LinkSubject;
 use wz_session_core::link::{
     BoxedLinkDriver, LinkEnds, LinkSendOutcome, LostCause, RoomAnswer, RoomWait, TxLent,
@@ -385,7 +385,7 @@ impl<P, C: CellFlag, X: SessionDatagramLink + BoxedLinkDriver + 'static> BoxedLi
         on_flow!(self, flow => flow.link_ends())
     }
 
-    #[cfg(feature = "alloc")]
+    #[cfg(any(feature = "alloc", feature = "link-interfaces"))]
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     fn link_subject(&self) -> Option<&LinkSubject> {
         on_flow!(self, flow => flow.link_subject())

@@ -376,7 +376,7 @@ pub fn z_serialize<T: Serialize + ?Sized>(t: &T) -> Vec<u8> {
 /// the storage is held to: the value is measured under the quota before a byte of it is written, so
 /// a refusal ([`QuotaExceeded::Past`]) leaves the storage as it was, and it is counted
 /// ([`serialize_refusals`]). What the storage under the quota refuses is answered as its own
-/// ([`QuotaExceeded::Inner`]). The build's quota is [`Quota::of_build`]; [`z_serialize`] writes into
+/// ([`QuotaExceeded::Inner`]). A session's quota is [`Quota::held_to`]; [`z_serialize`] writes into
 /// storage that refuses nothing, so it has no refusal to answer.
 pub fn serialize_into<T: Serialize + ?Sized, W: Sink>(
     t: &T,
@@ -1353,7 +1353,7 @@ mod tests {
         assert_eq!(unbounded.into_inner(), encoded);
         // Every preset states none: the build's quota refuses nothing.
         assert_eq!(crate::caps::SERIALIZE_QUOTA_BYTES, 0);
-        let mut door = Quota::of_build(Vec::<u8>::new());
+        let mut door = Quota::held_to(Vec::<u8>::new(), &crate::limits::SessionLimits::BUILD);
         assert_eq!(serialize_into(&value, &mut door), Ok(()));
         assert_eq!(door.into_inner(), encoded);
     }

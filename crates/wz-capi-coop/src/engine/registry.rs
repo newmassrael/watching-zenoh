@@ -326,7 +326,7 @@ impl Sets {
 pub(super) struct Departed {
     /// The changes of what the lost links' tokens still owe the liveliness subscribers
     /// (`FaceSets::retracting`) that move no other count: a link's loss and each retraction
-    /// taken. What the session's due is read off (`Core::due_inputs`).
+    /// taken. What the session's due is read off (`Timing::due_inputs`).
     #[cfg(all(
         feature = "liveliness",
         feature = "threads",
@@ -1268,14 +1268,14 @@ impl<Abi: EngineCallbacks> Drop for AppHold<Abi> {
 /// half, gets, departed part, declaration watches and delivery it reaches, borrowed for the
 /// dispatch: one borrow, however many of the state's parts it reads. One type, the engine's own
 /// state's, so its methods are compiled once, in this crate.
-pub(super) struct Dispatch<'a, Rec: 'static, Abi: EngineCallbacks> {
+pub(super) struct Dispatch<'a, Rec: 'static, Abi: EngineCallbacks, Eng = (), Held = ()> {
     /// The session's state.
-    pub(super) state: &'a mut super::SessionState<Rec, Abi>,
+    pub(super) state: &'a mut super::SessionState<Rec, Abi, Eng, Held>,
 }
 
-impl<'a, Rec: 'static, Abi: EngineCallbacks> Dispatch<'a, Rec, Abi> {
+impl<'a, Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'a, Rec, Abi, Eng, Held> {
     /// The dispatch of the session's state `state`.
-    pub(super) fn over(state: &'a mut super::SessionState<Rec, Abi>) -> Self {
+    pub(super) fn over(state: &'a mut super::SessionState<Rec, Abi, Eng, Held>) -> Self {
         Self { state }
     }
 }
@@ -1321,8 +1321,8 @@ pub(super) struct Peers<'a> {
 impl<'a> Peers<'a> {
     /// What the peers of the faces the session's state `state` holds declared, read at its count of
     /// the faces' writes.
-    pub(super) fn of<Rec: 'static, Abi: EngineCallbacks>(
-        state: &'a super::SessionState<Rec, Abi>,
+    pub(super) fn of<Rec: 'static, Abi: EngineCallbacks, Eng, Held>(
+        state: &'a super::SessionState<Rec, Abi, Eng, Held>,
     ) -> Self {
         Self {
             matching: &state.matching,
@@ -1713,7 +1713,7 @@ pub(super) fn peer_link(
 type WithFace<'w, Abi> = dyn FnMut(&mut App<Abi>, &mut OwnGetDelivery<Abi>, &mut FaceRow, &mut FaceAsks, &dyn OtherSets)
     + 'w;
 
-impl<Rec: 'static, Abi: EngineCallbacks> Dispatch<'_, Rec, Abi> {
+impl<Rec: 'static, Abi: EngineCallbacks, Eng, Held> Dispatch<'_, Rec, Abi, Eng, Held> {
     /// What the declaration watches are told after a dispatch of face `face`: that its peer ended
     /// its initial declarations, when it had not before the dispatch (`was_final`) and has now,
     /// and that what they are told next is a group's until a link's frame says otherwise, so a
@@ -2840,6 +2840,7 @@ pub(super) mod test_faces {
             unsafe { wz_session_core::placed::Placed::written_at(at, |_| {}) }
         };
         SessionState {
+            engine: (),
             faces,
             decl_watches: watches_beside(&delivery),
             app,
@@ -2863,6 +2864,7 @@ pub(super) mod test_faces {
             #[cfg(not(feature = "queryable"))]
             plane: (),
             gets,
+            holds: (),
         }
     }
 
@@ -3212,9 +3214,10 @@ mod leg_tests {
     use wz_session_core::get_legs::{LegColumn, LegOwes};
 
     /// The column has a bit for every place of the face table and, with `local-queryable` or
-    /// `liveliness-to-self` with `liveliness-get`, the session's own one past them, and none past those. Turned red by a
-    /// column width read off the face table alone (`GetColumn`), which would refuse the leg on the
-    /// session's own queryables or tokens.
+    /// `liveliness-to-self` with `liveliness-get`, the session's own one past them, and, in the
+    /// router role, the router's one past those, and none past these. Turned red by a column width
+    /// read off the face table alone (`GetColumn`), which would refuse the leg on the session's own
+    /// queryables or tokens, or on the router.
     #[test]
     fn the_column_holds_every_face_place_and_the_own_queryables_alone() {
         let mut owed = GetColumn::NONE;
@@ -3227,8 +3230,15 @@ mod leg_tests {
             Some(1),
             "the session itself"
         );
-        let past =
-            LEG_PLACES + usize::from(cfg!(any(feature = "local-queryable", wz_own_snapshot)));
+        #[cfg(feature = "router")]
+        assert_eq!(
+            owed.owe(ROUTER_PLACE, LegOwes::Final),
+            Some(1),
+            "the router the engine owns"
+        );
+        let past = LEG_PLACES
+            + usize::from(cfg!(any(feature = "local-queryable", wz_own_snapshot)))
+            + usize::from(cfg!(feature = "router"));
         assert!(
             past >= LEG_FACES && !owed.owes(past),
             "CONTROL: nothing is owed past the column's places"

@@ -33,8 +33,11 @@ use crate::prelude::*;
 
 use core::ptr::{addr_of_mut, NonNull};
 use core::sync::atomic::{AtomicUsize, Ordering};
+use wz_capi_port::EngineCallbacks;
 use wz_capi_port::Refusal as Declined;
 use wz_platform::os::{self, Mutex};
+use wz_runtime_coop::faces::{FacePlaces, FaceRecord};
+use wz_runtime_coop::ClockSource;
 use wz_session_core::bounded::{LendRefused, Storage};
 use wz_session_core::callbacks::DeclWatchCallback;
 use wz_session_core::caps;
@@ -454,7 +457,7 @@ struct Hearing {
 struct Table<W> {
     /// A row for each watch the build holds at most, of which the session's limit admits the
     /// first `most`.
-    rows: [Row<W>; caps::MAX_DECL_WATCHES],
+    rows: WatchRows<W>,
     most: usize,
     observers: PlaneObservers,
     next_id: DeclWatchId,
@@ -467,7 +470,18 @@ struct Table<W> {
     telling: bool,
 }
 
+/// The rows of a table: one for each watch the build holds at most.
+type WatchRows<W> = [Row<W>; caps::MAX_DECL_WATCHES];
+
+/// The rows an array holds, read off its type.
+const fn rows_of<T, const N: usize>(_: core::marker::PhantomData<[T; N]>) -> usize {
+    N
+}
+
 impl<W> Table<W> {
+    /// The rows the table holds ([`WatchRows`]).
+    const ROWS: usize = rows_of(core::marker::PhantomData::<WatchRows<W>>);
+
     /// Make a table of no watch at `at`, `most` of whose rows hold one (all of them when `most`
     /// is more), each row's cell made where it stays.
     ///
@@ -480,12 +494,12 @@ impl<W> Table<W> {
         // place within the rows' array.
         unsafe {
             let rows = addr_of_mut!((*at).rows).cast::<Row<W>>();
-            for n in 0..caps::MAX_DECL_WATCHES {
+            for n in 0..Self::ROWS {
                 let row = rows.add(n);
                 addr_of_mut!((*row).watch).write(None);
                 Cell::init_at(NonNull::new_unchecked(addr_of_mut!((*row).cell)));
             }
-            addr_of_mut!((*at).most).write(most.min(caps::MAX_DECL_WATCHES));
+            addr_of_mut!((*at).most).write(most.min(Self::ROWS));
             addr_of_mut!((*at).observers).write(PlaneObservers::default());
             addr_of_mut!((*at).next_id).write(0);
             addr_of_mut!((*at).hearing).write(None);
@@ -928,6 +942,38 @@ impl<W: DeclWatchCallback> DeclWatches<W> {
     pub(super) fn tell(&self) -> Option<Telling<'_, W>> {
         let mut table = lock(&self.table);
         (!core::mem::replace(&mut table.telling, true)).then(|| Telling(self))
+    }
+
+    /// The next call a watch is owed ([`Self::next_call`]), the peers read off `faces`, the
+    /// session's table of its faces: each face beside its row, a place with no link passed over,
+    /// and a link in its handshake naming no peer yet, its facts coming with it up. The supervisor
+    /// holds no face of its own.
+    pub(super) fn next_call_on<C, L, Abi>(
+        &self,
+        faces: &super::FaceTable<super::FaceRec<C, L, Abi>>,
+        told: &mut Told,
+    ) -> Option<WatchCall<W>>
+    where
+        C: ClockSource + 'static,
+        L: super::CoopLinks + 'static,
+        Abi: EngineCallbacks,
+    {
+        let faces = move || {
+            faces.placed().filter_map(move |(_, place)| {
+                let face = place.face;
+                face.link.placed()?;
+                let up = face.up(place.row).is_some();
+                let peer = named(|| {
+                    face.up
+                        .facts
+                        .as_ref()
+                        .filter(|_| up)
+                        .and_then(|facts| facts.peer)
+                });
+                Some((&**place.row, peer))
+            })
+        };
+        self.next_call(faces, told)
     }
 
     /// The next call a watch is owed, its event copied into `told` for the caller to hand with no

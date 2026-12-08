@@ -778,11 +778,14 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
                 Some(peer) => socket.local_toward(peer),
                 None => socket.local(),
             };
+            // Held to the build's bounds, which a stack lowers to the runtime's
+            // (`DatagramFlow::hold_interfaces_to`).
             wz_session_core::link::LinkSubject::ip(
                 LinkProto::Udp.kind(),
-                crate::erased_socket::interface_names(|each| {
-                    socket.interfaces_of(local.ip(), each)
-                }),
+                wz_session_core::link::InterfaceNames::collect(
+                    wz_session_core::link::InterfaceBounds::BUILD,
+                    |each| socket.interfaces_of(local.ip(), each),
+                ),
             )
         };
         // A socket that lends each datagram where it queued it is read there, so the link keeps no
@@ -1182,6 +1185,19 @@ impl<P, C: CellFlag> DatagramFlow<P, C> {
     #[cfg(feature = "link-interfaces")]
     pub(crate) fn link_subject(&self) -> Option<&wz_session_core::link::LinkSubject> {
         Some(&self.subject)
+    }
+
+    /// Holds what the link tells of the interfaces it sits on to `bounds`, the runtime's, which
+    /// its stack was told (`crate::session_drive::SessionLinks::hold_interfaces_to`): a set past
+    /// them is no longer told. A heap stack's alone: a fixed image binds the bounds at its build,
+    /// which a link holds from its making.
+    #[cfg(all(
+        feature = "link-interfaces",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    pub(crate) fn hold_interfaces_to(&mut self, bounds: wz_session_core::link::InterfaceBounds) {
+        self.subject.hold_interfaces_to(bounds);
     }
 
     // A driver whose buffers are declared is bounded by them: the frame it sends is at most the
@@ -2497,7 +2513,7 @@ mod tests {
     ))]
     #[test]
     fn a_link_socket_of_its_own_posts_as_its_platform_socket_and_a_share_does_not() {
-        assert!(<LinkSocket<PostingUdp> as DatagramSocket>::COMPLETES_INTO_BUFFER);
+        const { assert!(<LinkSocket<PostingUdp> as DatagramSocket>::COMPLETES_INTO_BUFFER) };
         let own = LinkSocket::<PostingUdp>::Own(PostingUdp::default());
         let LinkSocket::Own(platform) = &own else {
             unreachable!("made as its own");
@@ -4544,14 +4560,18 @@ mod tests {
     /// A datagram link keeps the NICs its stack names for the address it answers its peer from
     /// (`DatagramSocket::local_toward`), or for the socket's own address while it has no peer; a
     /// stack that names none leaves a definite empty set. CONTROL: a socket whose stack cannot say
-    /// leaves the set unread (`None`). Turned red by a link that reports its kind's static subject
-    /// (`DatagramFlow::link_subject` lending `LinkProto::subject`), or that asks of the socket's
-    /// own address for a link with a peer.
-    #[cfg(all(feature = "link-interfaces", not(feature = "session-slot")))]
+    /// leaves the set unread (`None`), and a link held to bounds that do not hold its set tells
+    /// none. Turned red by a link that reports its kind's static subject
+    /// (`DatagramFlow::link_subject` lending `LinkProto::subject`), that asks of the socket's own
+    /// address for a link with a peer, or by `DatagramFlow::hold_interfaces_to` leaving the set.
+    #[cfg(all(
+        feature = "link-interfaces",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
     #[test]
     fn a_datagram_link_keeps_the_nics_its_stack_names_for_the_end_it_answers_from() {
-        use std::string::String;
-        use wz_session_core::link::LinkKind;
+        use wz_session_core::link::{InterfaceNames, LinkKind};
 
         /// Where the test's stack answers the peer from: apart from the socket's own address.
         const TOWARD: SocketAddr = v4(10, 0, 0, 3, 4000);
@@ -4620,10 +4640,12 @@ mod tests {
             .link_subject()
             .expect("a datagram link reports itself");
         assert_eq!(subject.kind, Some(LinkKind::Udp));
-        assert_eq!(
-            subject.interfaces.as_deref(),
-            Some(&[String::from("eth1")][..]),
-            "the NIC of the address the link answers its peer from"
+        assert!(
+            subject
+                .interfaces
+                .as_ref()
+                .is_some_and(|names| names.iter().eq(["eth1"])),
+            "the NIC of the address the link answers its peer from: {subject:?}"
         );
         assert_eq!(dialled.held::<OnNic>().0 .1.get(), Some(TOWARD.ip()));
 
@@ -4632,10 +4654,25 @@ mod tests {
             accepting
                 .link_subject()
                 .and_then(|subject| subject.interfaces.clone()),
-            Some(Vec::new()),
+            Some(InterfaceNames::NONE),
             "no peer yet: the socket's own address, on no NIC the stack names"
         );
         assert_eq!(accepting.held::<OnNic>().0 .1.get(), Some(LOCAL.ip()));
+
+        let mut held = made(
+            OnNic(Box::new((Loop::default(), Cell::new(None)))),
+            Some(PEER),
+        );
+        held.hold_interfaces_to(wz_session_core::link::InterfaceBounds {
+            count: 0,
+            ..wz_session_core::link::InterfaceBounds::BUILD
+        });
+        assert_eq!(
+            held.link_subject()
+                .and_then(|subject| subject.interfaces.clone()),
+            None,
+            "a NIC past the bounds the link's stack was lent is not told"
+        );
 
         let control = DatagramFlow::with_peer(
             Loop::default(),

@@ -1886,7 +1886,7 @@
  *
  * Every family in `value_families` now carries a `carries` axis:
  *
- *     {"name":"fields","revision":97,"key":"kind","values":[...],
+ *     {"name":"fields","revision":98,"key":"kind","values":[...],
  *      "carries":[{"word":"bits",
  *                  "shapes":[["end","name","selector_path","start","value"]]},
  *                 {"word":"opaque",
@@ -3575,9 +3575,14 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  *                                              "end_packet":12,"end_ns":T}],
  *                                    "count":1},
  *                     "window_full":0,"dup_acks":0,"last_ack_ns":T,
- *                     "retransmits":{"timeout":0,"fast":0,"spurious":0,
+ *                     "retransmits":{"timeout":0,"fast":1,"spurious":0,
+ *                                    "probe":0,
  *                                    "events":[{"retransmit":"fast",
- *                                               "packet":15,"at_ns":T}]},
+ *                                               "packet":15,"at_ns":T,
+ *                                               "since_sent_ns":2000000,
+ *                                               "dsack":false}],
+ *                                    "dsacked":{"timeout":0,"fast":0,
+ *                                               "spurious":0,"probe":0}},
  *                     "ack_gap_ns":{"samples":1,"median":40000000,
  *                                   "max":40000000},"more":0,
  *                     "folded_copies":0,"copies_given_up":0,
@@ -3611,11 +3616,12 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  * `null` while it stayed 0) and their `count`. `dup_acks` the segments with no
  * data and no SYN, FIN or RST that repeated the previous acknowledgement and
  * window while the peer had data outstanding. `last_ack_ns` the last
- * acknowledgement. `retransmits` by kind, as Wireshark's TCP analysis draws
- * them: `spurious` when the peer had already acknowledged the data, `fast`
- * when the peer sent two or more duplicate acknowledgements of its start, the
- * last within 20 ms, `timeout` otherwise; a keep-alive is none of them. Its
- * `events` list each with its `packet` and `at_ns`. `ack_gap_ns` the gap from
+ * acknowledgement. `retransmits` by kind: `spurious` when the peer had
+ * already acknowledged the data, `fast` when the peer sent two or more
+ * duplicate acknowledgements of its start, the last within 20 ms, as
+ * Wireshark's TCP analysis draws it, `timeout` otherwise; a keep-alive is
+ * none of them (field-document revision 98 times each resend and adds
+ * `probe`, below). Its `events` list each with its `packet` and `at_ns`. `ack_gap_ns` the gap from
  * a small segment (shorter than the receiver's stated MSS, 536 without its
  * SYN) to the acknowledgement covering it, over `samples`: Nagle's algorithm
  * meeting a delayed acknowledgement shows as gaps near 40 or 200 ms. `more`
@@ -3665,6 +3671,27 @@ int wz_dissect_pcap_census_where_limited(const unsigned char *bytes, size_t len,
  * later is counted as a transmission, so `folded_copies` may be short by as
  * many and the retransmissions and retried SYNs long. Always 0 on a capture
  * of one interface.
+ *
+ * (field-document revision 98, row_facts 39) A retransmission is timed from
+ * the first transmission of the data it resends, and one sooner than 200 ms
+ * (Linux's smallest retransmission timeout) is no timer's expiry: a timer
+ * runs out at least one timeout after the oldest unacknowledged data was
+ * first sent (RFC 6298, section 5), and that is the data it resends. Such a
+ * resend is `fast` when the peer had sent any duplicate acknowledgement of
+ * its start, and otherwise the word `probe`, which `retransmit` and
+ * `retransmits` gain: what a tail loss probe (RFC 8985, section 7) resends.
+ * Both counted as `timeout` before. Each event also carries
+ * `since_sent_ns`, from that first transmission (`null` when the direction
+ * no longer remembers it, past its last 64 unacknowledged segments, or a
+ * clock is missing), so a reader that holds the sender to a lower floor
+ * (FreeBSD's default is 30 ms) reads a timeout from there; and `dsack`,
+ * `true` once a later D-SACK from the peer (RFC 2883: a first SACK block
+ * that begins below the acknowledgement or lies inside the second block)
+ * reported the resent bytes received twice, so the resend was not needed. A
+ * D-SACK marks the most recent of the direction's last 16 retransmissions
+ * that holds its block and that none marked before. `retransmits` carries,
+ * after `events`, `dsacked`: the retransmissions so marked, by kind, those
+ * past the list included.
  *
  * @values fields answer
  * @values fields retransmit
@@ -7159,7 +7186,7 @@ int wz_dissect_transport_layout_e2e(const unsigned char *bytes, size_t len,
  *
  * R2175 -- the document is at REVISION 3, and the fourth key is `value_families`:
  *
- *     "value_families":[{"name":"fields","revision":97,"key":"state",
+ *     "value_families":[{"name":"fields","revision":98,"key":"state",
  *                        "values":["decoded","encoding_mismatch",…]}, …]
  *
  * every key in every document whose VALUE this build draws from a closed set,

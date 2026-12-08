@@ -50,6 +50,15 @@ pub const READS: Reads = Reads {
     outside: &[],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 /// Measured, not chosen: the number this gate prints. Raise it in the commit that adds the next
 /// witness; the gate reds in both directions.
 pub const GENUINE_AXIS_FLOOR: usize = 8;
@@ -556,6 +565,10 @@ impl Gate for GenuineAxisWitness {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check(&self, cx: &Context) -> Report {

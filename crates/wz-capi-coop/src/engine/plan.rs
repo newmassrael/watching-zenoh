@@ -83,7 +83,7 @@ pub(super) struct Entry {
 
 /// What an operation decided to tell the faces, owned: its entries and the texts they name.
 /// Only its slot's holder writes it, under the session's lock; read by that holder as it writes
-/// the legs, and by a writer of another slot under the session's lock (`Core::leg_refused`).
+/// the legs, and by a writer of another slot under the session's lock (`CoopEngine::leg_refused`).
 pub(super) struct Plan {
     entries: [MaybeUninit<Entry>; PLAN_ENTRIES],
     len: usize,

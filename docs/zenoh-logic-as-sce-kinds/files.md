@@ -218,6 +218,9 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/engine/ledger.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/link_sets.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/liveliness.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/open.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/open/on_use.rs` | S7 | |
+| `crates/wz-capi-coop/src/engine/open/region.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/owed.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/owners.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/pinned.rs` | S7 | |
@@ -1227,6 +1230,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/limits.rs` | S10 | |
 | `crates/wz-session-core/src/limits_generated.rs` | S10 | |
 | `crates/wz-session-core/src/link.rs` | S1 | |
+| `crates/wz-session-core/src/link/interface_names.rs` | S1 | |
 | `crates/wz-session-core/src/link_admission.rs` | S1 | |
 | `crates/wz-session-core/src/link_facts.rs` | S1 | |
 | `crates/wz-session-core/src/link_intent.rs` | S1 | |

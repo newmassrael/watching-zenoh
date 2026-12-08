@@ -56,9 +56,13 @@ step (`cache_prune.py --saver-spec`, read only by that job) goes with it.
 
 ### 2.2 The stalled-run watch goes on, and does not wait for its schedule
 
-A run that the ordinary cancel refuses is force-cancelled (`POST .../actions/runs/{id}/force-cancel`,
-GitHub's documented way for a run stuck in a state the cancel does not take); a run neither takes is
-named, the watch goes on to the next run, and it exits 1 naming each one. The watch is also started
+A run that the ordinary cancel refuses is one GitHub's `force-cancel` is documented for
+(`POST .../actions/runs/{id}/force-cancel`). Until the owner decides it (2026-12-08), the watch only
+prints a line proposing it and asks for it with `--force-cancel`, which the workflow does not pass;
+a run not taken is named, the watch goes on to the next run, and it exits 1 naming each one. A
+stall is aged from the run's last change of state (`updated_at`), and the watch also fails on a job
+of a CI push run that has been ready past a bound with no runner (section 4; the bounds and their
+measurements are in `scripts/lib/stalled_run_watch.py`). The watch is also started
 by `workflow_run` `requested` of CI, Nightly and Platform on `main`: a stall holds a group only
 while a later run of it waits, and a later run being requested is that moment, an event GitHub does
 not drop the way it drops a schedule. The schedule stays as the net.
@@ -93,12 +97,16 @@ What moves it, in order:
    into (`python3-venv`). Its unit did not ask for it: the planner's hand list named the package
    for E, C1st, C1p32 and Qz, and seven lanes that run the provisioner (C1pc, C1pw, C1pd, C1cs,
    C1tw, C1pl, C1nh) asked nothing, so a machine without it took their units and failed them
-   before they built. The planner now reads it off the lane's function
+   before they built. The planner now reads the need off the lane's function
    (`runci_plan.py`, `KCONFIG_PROVISIONER`), for every lane that provisions, in the same edit
-   that starts provisioning.
+   that starts provisioning, and the unit asks the tool, not the package: `tools =
+   ["kconfiglib"]`. The package is what building that tool takes, so its entry's `packages`
+   carries it, and a machine that holds the tool ran the same provisioner and can make the venv.
+   Asking the machine for the package itself made C1cs, C1tw and C1nh, class D, ask for something
+   their key does not hold (`lanes_gate.py` FIELD); a store tool is keyed by its version and
+   install inputs, so asking it leaves them class D.
 
-   The tool store's copy (`[tools.kconfiglib]`, the one the landing's `abi-file` action uses)
-   is not used for this. Its entry is keyed by its install inputs, the provisioner among them, so
+   The tool store's copy is not what the lane runs. Its entry is keyed by its install inputs, the provisioner among them, so
    teaching the provisioner to reuse it would make every machine's entry stale and leave the
    landing's action no machine until each is provisioned again; and the lane's verdict is the
    same either way, since the key holds the pin and its hashes (`scripts/requirements-kconfig.txt`
@@ -217,8 +225,9 @@ over both hosts) has to run on that commit, and its verdict has to be read back 
   branch's own never replace each other while they wait.
 - **Caches.** A candidate's run saves no cache (`!inputs.sha` in every save condition): it runs
   on `main`'s ref, and an entry it wrote would be restored by `main`'s runs.
-- **Dispatch and verdict.** `night_dispatch.py --sha <commit> --apply` dispatches every run of the
-  candidate at once and prints each run's id; `night_dispatch.py --verdict <commit>` reads the
+- **Dispatch and verdict.** `night_dispatch.py --sha <commit> --apply` asks the dispatcher for every
+  run of the candidate, served one at a time before the nights (2.6, decision 6), and prints the
+  ask's run id; `night_dispatch.py --verdict <commit>` reads the
   newest run of each name and prints one JSON line, the candidate's verdict (red when any run
   ended other than in success, naming its red jobs; missing or pending while a run is not made
   or not done; green otherwise) and each run's, with exit 0, 1 or 3 by that verdict.
@@ -228,6 +237,109 @@ over both hosts) has to run on that commit, and its verdict has to be read back 
 
 `mutation.yml` (Layer Cmut) is a night of the table too, named "Mutation", dispatched as the
 others are and owed by a candidate as they are; its schedule (`41 4 * * *`) went with the move.
+
+
+### 2.6 A push run judges a range of commits
+
+Measured 2026-12-08 14:00Z over `ci.yml`'s runs on `main`:
+
+| | |
+|---|---|
+| landings (first-parent commits of `main`) | 247 on 2026-12-07, 157 on 2026-12-08 to 14:00Z |
+| push runs made on 2026-12-08 | 100: 84 ended `cancelled` with no job, 10 ran, 6 in flight or waiting |
+| runs that ran | all 10 ended `failure`, 5 of their 6 jobs red each time |
+| last green push run | 43677168173 on d43d73683, 2026-11-15 |
+| a run that ran, end to end | 40 to 170 min; its jobs ran 4 to 16 min each and waited 5 to 54 min for a runner |
+
+A `cancelled` run with no job is not a lost verdict. The group (`cancel-in-progress: false`)
+keeps one run in flight and one waiting, and a push replaces the waiting one: greedy batching with
+one run in flight, the policy a post-submit builder of a busy repository uses (a build's
+"blamelist" in buildbot, `GREEDY_BATCHING` in the LUCI scheduler). Each run that ran judged every
+commit since the run before it that ran. What is missing is that nothing says so: a list of 84
+`cancelled` runs reads as no verdict, and a red is not narrowed to the commits that could have
+caused it. Ranges do not make `main` green; they make the first red range of a lane findable.
+
+Decided (coordinator, 2026-12-08, on the owner's rule of 2026-12-07: the long-term, textbook
+structure, cost not a reason to defer):
+
+1. **The range is derived, not recorded.** A push run that ran judges `(H', H]`: `H` its head,
+   `H'` the head of the push run on `main` before it that ran (a run that ended `cancelled`
+   with no job was replaced waiting, the rule `night_dispatch.newest_ran` reads). The replaced
+   commits are the first-parent commits of that range; a record of them would be a second copy of
+   what git and the run list already hold, free to disagree with them.
+2. **The push trigger and the group stay.** The group already is greedy batching one deep. A
+   dispatcher of push runs, as the nights have, would rebuild that and lose the status a push run
+   sets on its commit. A replaced run costs a run record and one skipped job of each
+   `workflow_run` listener, which is accepted.
+3. **Every run that starts ends; no forced full run by count.** No started run is cancelled (the
+   group never cancels in flight, the stall watch only a run that never got a job), so each
+   commit of `main` is in exactly one range once the run after it ends.
+4. **A reader names the ranges**, `scripts/lib/hosted_ranges.py`: for each push run of `main` that
+   ran, its range (count, first and last commit) and each unit's verdict, a lane read from its
+   step (`run-ci.sh --layer <lane>`) and a job with no lane step as `job:<name>`; `--json` for
+   a reader that hands a range's red units on. `ci.yml`'s `nightly-verdict` job prints the run's
+   own range in its summary.
+5. **A red is searched for its culprit, as TAP does.** For a unit red in the newest run that judged
+   it, the span is `(G, F]`: `G` the newest push run that passed it, `F` the oldest red one
+   after `G`. The digest narrows it first: only a commit that moves the unit's digest
+   (`lane_digest.py`, read with `F`'s declaration, kept where the fleet's search keeps them) can
+   have made it red; a `job:` unit has none, so every commit is a candidate. One candidate is the
+   culprit, named with nothing run. Several are bisected by running them: the next commit is asked
+   of the night dispatcher as a run of the push jobs at that commit ("CI @ <c>", decision 6), and
+   each later call reads what the runs at each candidate said; the search is a function of the runs
+   (`hosted_ranges.py --culprits [--apply]`). A named culprit becomes its repay item: the round's
+   files the fleet's search writes (`postsubmit.keep_repay`, `postsubmit/repay/<unit>/<F>/` of the
+   receipt store) with the Change-Id of the item that landed it, and the `scripts/land.sh` line
+   that files them beside the fix.
+
+   **Flaky quarantine.** Two observations of a unit at one commit that disagree (two attempts of a
+   run, or a push run and an asked run of its head) make it flaky there. A flaky observation is
+   never read as a pass or a fail; the search stops at it and names it. The unit then goes on the
+   quarantine list (`deploy/quarantine.json`, `quarantine_gate.py`): an entry citing the flake,
+   with the debt that owns its fix as its own repay item and an expiry. A unit the list holds at a
+   run's head is left out of that run's red units and printed with its entry, and no culprit is
+   searched for it.
+6. **A release candidate is judged by the whole postsubmit set on its fixed commit, ahead of the
+   nights.** Its runs are asked of the dispatcher (`night_dispatch.py --sha <c> --apply`), not
+   dispatched at once: an ask is a run of `night-dispatch.yml` named `Ask <runs> @ <sha>`, the
+   whole record of it. The dispatcher serves asked runs one at a time with the nights and before
+   them, oldest ask first, and runs when any run of the table ends. A culprit search's runs are
+   asks too. The push keeps its six runners; the queue holds the rest.
+7. **A lane's verdict is cached by the digest of what it read** (Bazel's action cache): a lane that
+   passed at a digest on hosted runners is not run again at that digest there, keyed by the digest
+   with the runner image (`ImageOS`, `ImageVersion`) in it. D and E lanes, never S; a red is
+   never cached; only hosted's own passes count, so hosted stays the second, independent judge.
+   Its correctness condition is a complete input declaration, so:
+   - a lane whose record is opaque (`lane_digest.py`: it reads its whole tree) is never cached;
+   - a declaration is held complete by running the lane in a sandbox that holds only its declared
+     inputs, where reading any other file fails the lane;
+   - only a lane that passes there is cached.
+
+   No lane runs in such a sandbox today, so **no lane meets the condition yet**. The sandbox
+   comes first. It is a bind-mount view of the record's `inputs` (`bwrap --ro-bind`, which the
+   fleet already provisions for the raw-link tests). Each lane joins the cache when it passes
+   there, and a lane that fails there stays uncached with the undeclared read named in this note.
+
+**Cost.** The push costs what one run in flight costs, whatever the landing rate: about 10 to 20
+runs a day at six jobs of 4 to 16 minutes, under 2,000 runner-minutes; a replaced run costs nothing.
+A culprit search costs one push-jobs run per bisection step, log2 of the candidates the digest left;
+a release candidate its five runs; both are queued, not added to the push's six. Cost is not a
+reason to defer any of these.
+
+**Order.** 1 to 5 and 6 in code now: `hosted_ranges.py`, the ask queue of `night_dispatch.py`.
+Then 7: the sandbox, the lanes that pass in it, the cache.
+
+**Each lane its own verdict.** A job's prerequisites (checkout, toolchains, caches) end at its
+`ready` step; every step from its first lane to its last runs on that step alone
+(`!cancelled() && steps.ready.outcome == 'success'`), so a lane runs whatever an earlier lane
+found and the job's conclusion is the sum of its lanes'. A failed prerequisite runs no lane, and a
+step of the job says so: no verdict, never a pass or a fail. `lanes_gate.py` (MASK) holds every
+job of the hosted workflows to it; the search still reports a candidate a run judged nothing of as
+`masked`, which now means a failed prerequisite.
+
+**What these do not do yet.**
+- A quarantined lane's step still fails its hosted job. The readers leave it out of the verdict;
+  the job's own conclusion follows when a lane step reads the list.
 
 ## 3. What this leaves
 
@@ -248,3 +360,135 @@ others are and owed by a candidate as they are; its schedule (`41 4 * * *`) went
   runs on main) a group per commit needs more runners than the pool has; the group judges the
   newest landing each time its run ends, and that run answers for every landing it contains.
 - **The reds.** Each graded run's reds are content, paid by the lane that owns each.
+
+## 4. The pool: a verdict in finite time
+
+**The criterion.** Every commit that lands on `main` is, within a bound on time, either judged by a
+run of its own or inside a range whose two ends are judged runs (2.6). The group already gives the
+shape (one run in flight, never cancelled, and the newest landing pending behind it), so if a push
+run starts as soon as the run before it ends and each run lasts at most T (the longest push job's
+`timeout-minutes`), a landing is judged, or lies in a range judged at both ends, within 2T. That
+holds only while there is capacity reserved for the push tier: at least W runners free whenever a
+push run is ready, where W is the number of jobs it runs at once (six). In a pool shared with
+others, a push job waits behind whatever entered the queue before it, and that wait has no bound.
+
+**Measured** with the Actions API, 2026-12-07 12:00Z to 2026-12-08 16:07Z (every job of every run
+of the account that ran one; nothing was built):
+
+- The account is on the Free plan. Its limit is 20 concurrent jobs, five of them macOS, for the
+  whole account and not per repository (docs.github.com, "Actions limits"). Between 2026-12-08
+  01:00Z and 14:00Z the 15,600 runner-minutes of that window went 11,699 (75 %) to the account's
+  other repository and 2,452 (16 %) to this one. From 09:45Z every 15-minute sample read 19 or 20
+  jobs in flight.
+- Jobs are served in the order they became ready. On 2026-12-08 at 13:23Z the release candidate
+  e940ec1b2 was dispatched as its runs (2.5), and they became ready together: the night of `ci.yml`
+  (43 jobs), `nightly.yml` (52), the night of `platform.yml` (22) and the push jobs of `ci.yml` (35),
+  all at that commit. The push run of 81ae3bbcd
+  (48071119728) became ready at 13:35Z, behind about 150 jobs, and at 16:08Z five of its jobs still
+  had no runner. Its group held every later landing pending.
+- Over the 28 hours, this tree's job-minutes were: push 1,931 (33 %, jobs of 8 minutes median and
+  49 at most); `nightly.yml` 1,668 (29 %); `platform.yml` 974 (17 %, of its 71 jobs 51 on Windows
+  and 12 on macOS); the nights and the removed record run of `ci.yml` 986 (17 %); mutation and fuzz
+  214. A job of the push run waited 6 minutes for a runner at the median and 152 at most; one that
+  needed every saving job waited 148 minutes to run for 4 seconds.
+- Run 47900405510 (462bffd9e, 2026-12-07 19:24:35Z) has no job and is `queued` still. When it was
+  created its group (the key then had no `inputs.night` or `inputs.sha`) was held by 47896786320,
+  and 47903652547 entered the same group at 19:48Z: the pending run should have been replaced
+  then, and only 47903652547 was, at 19:50Z. No run has that key now, so no group holds it. It is
+  held by GitHub. It takes no runner, and only a force-cancel removes it.
+
+### 4.1 Three ways, judged against the criterion
+
+**(a) Self-hosted runners on the build fleet.** The fleet's machines (the bx registry) would carry
+the push tier, with W of their capacity reserved as runs that bx admits like any other
+(`docs/rfc/0065` in bx), so the fleet's ledger shares the machines between the runners, bx's own
+builds and the account's other repository's use of the fleet.
+
+- *The risk.* A workflow started by `pull_request` runs the workflow file of the pull request, so a
+  fork can name any `runs-on` label it likes; an `if` in this tree's file cannot keep it off a
+  runner. GitHub's own guidance is that self-hosted runners should almost never serve a public
+  repository (docs.github.com, "Secure use reference", Hardening for self-hosted runners). A
+  repository-level runner of a user account serves every workflow of the repository, a fork's
+  approved pull request included. The approval setting puts a person's reading of every fork's
+  diff in the place of a boundary, and it is not one.
+- *The isolation that is one.* The runners do not serve this public repository at all. They are
+  the runner group of an organization whose only repository with access is a private verdict
+  repository. Only the owner can read it, so nobody else can fork it or open a pull request in it.
+  The queue's integrator pushes `main` to that repository when it lands, and the dispatcher sends
+  its nights, candidates and culprit searches there. Its workflows are this tree's push, night and
+  dispatch workflows and nothing triggered by a pull request. It posts each run's verdict back to
+  the public commit as a commit status, through an app whose only permission is `statuses: write`.
+  `hosted_ranges.py` reads the private repository's runs. The public repository keeps
+  `pull_request` on GitHub-hosted runners. Each runner is just-in-time and ephemeral (one job, then
+  gone) and runs its job in a fresh VM or container under an account that holds no fleet key, no
+  ssh identity and no secret beyond its job token, with outbound traffic limited to what a lane
+  fetches.
+- *The criterion:* met, while the fleet reserves W for it.
+- *Sharing with the other repository:* this tree leaves the 20 hosted jobs to it. On the fleet, bx's
+  ledger is what shares, by reservation.
+- *What it costs the design:* hosted is the second judge, independent of the fleet (2.6, item 7). A
+  verdict run on the fleet's machines is no longer independent of the bx lanes it was meant to
+  check, and its images drift from GitHub's `ubuntu-22.04` and `windows-latest` that the lanes are
+  written against. The fleet is also the busiest pool there is: at 15:54Z on 2026-12-08 the
+  machine bx chose had no free core.
+
+**(b) A paid plan.** Standard runners go to 40 concurrent jobs on Pro (a user account), 60 on Team
+and 500 on Enterprise. An organization on Team or Enterprise also gets larger runners, which have
+their own limit of 1,000 concurrent jobs (docs.github.com, "Actions limits"). Each larger runner is
+a pool that scales out to a maximum concurrency set on it, in a runner group whose repository
+access is chosen ("Larger runners"; "Controlling access to larger runners").
+
+- *A higher standard limit alone* (Pro's 40) is still one pool served in order of readiness. The
+  other repository's demand reached the whole of 20 by itself, and one release candidate of this
+  tree put 150 jobs ahead of a push run at once. Doubling the pool halves a wait that has no bound, so it
+  does not meet the criterion.
+- *Larger runners in runner groups* do. This tree's push tier and its culprit searches run only in
+  a group that no other repository can use, with a maximum concurrency of at least W. The nights,
+  candidates and Platform runs go to a second group of this tree. The other repository gets a
+  group, or the standard pool, of its own. A push run then waits for nothing but its own group's
+  previous run.
+- *Pull requests* run on GitHub's ephemeral VMs, as they do now, so there is no new risk.
+- *Hosted stays independent of the fleet.*
+- *Sharing with the other repository:* each group's maximum concurrency is the share, set by the
+  owner. That is a partition, where the standard pool shares only by order of arrival.
+- *What it asks:* larger runners and runner groups are organization features, so the repository
+  moves to an organization. Usage in a public repository is billed by the minute, which this design
+  does not weigh.
+
+**(c) Fewer jobs.** Merging jobs and narrowing matrices lowers this tree's demand, and W is already
+six. It does not bound the wait. The wait is set by the demand of others in a pool served by order
+of arrival, and the other repository alone filled it. A merged job also runs longer (T grows) and
+moves nearer the six-hour limit of a hosted job and the disk of one runner, which is why the jobs
+were split. It meets the criterion only on top of (a) or (b), and it shares with the other
+repository only by taking less.
+
+### 4.2 Recommended: (b), larger runners in runner groups
+
+It is the one way that reserves capacity for the push tier without making the verdict depend on the
+fleet it judges, and without putting the fleet's machines within reach of a fork. Its shape:
+
+- this tree in an organization on Team or Enterprise;
+- a group for the push tier and culprit searches, with a maximum concurrency of at least six, that
+  only this repository can use;
+- a group for the nights, release candidates and Platform runs;
+- the other repository on a group or on the standard pool of its own;
+- `pull_request` on the standard runners;
+- each push job's `runs-on` naming its group.
+
+The bound is then 2T for a landing to be judged or to lie in a range judged at both ends. A red
+range adds the culprit search, log2 of its candidates push runs in the same group.
+
+Two watches make a breach of the bound visible as a red. First, a push job ready for longer than a
+bound without a runner is a capacity red. Second, a run that is `queued` with no job past a bound is
+force-cancelled and recorded; this is the defect 47900405510 shows, and the watch's `gh run cancel`
+cannot remove it (section 1).
+
+**What is the owner's.**
+- The organization and the plan.
+- Each group's maximum concurrency, which is the share between the two repositories.
+- Force-cancelling 47900405510.
+
+**What follows in this tree once decided.**
+- The groups in each push job's `runs-on`, held by `lanes_gate.py` per tier.
+- The repository's new path in `hosted_ranges.py` and the landing queue's remote.
+- The two watches in `stalled-run-watch.yml`.

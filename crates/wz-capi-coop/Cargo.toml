@@ -1214,6 +1214,7 @@ open-plan = [
     "retry-schedule",
     "transport-qos",
     "wz-session-core/declaration-aggregation",
+    "wz-session-core/process-runtime",
 ]
 # The plan of a session's arena laid out at the open from the config it is handed
 # (`arena::PlanFrom::Config`, `CoopEngine::open` and the opens beside it), and kept row by row

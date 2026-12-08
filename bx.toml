@@ -74,11 +74,13 @@ workspace_dir = "crates"
 # selftest refuses by name on a machine without it (`own_network_refusal`).
 #
 # `python3-venv` is the virtual environment the pinned Kconfig interpreter is installed into
-# (`scripts/provision-kconfiglib.sh`, target/kconfig-venv), which every lane whose function runs
-# that script provisions for itself, and which the planner asks for each of them by reading the
-# function (`KCONFIG_PROVISIONER`). Ubuntu's python3 ships without `ensurepip`, so on a machine
-# without the package the venv cannot be made and those lanes failed before they built anything
-# (measured on a build machine on 2026-10-30: `ensurepip is not available`).
+# (`scripts/provision-kconfiglib.sh`), which every lane whose function runs that script provisions
+# for itself in its checkout. Ubuntu's python3 ships without `ensurepip`, so on a machine without
+# the package the venv cannot be made and those lanes failed before they built anything (measured
+# on a build machine on 2026-10-30: `ensurepip is not available`). The package is what building
+# `[tools.kconfiglib]` takes, so that entry's `packages` carries it, and each such lane asks the
+# tool by name (`tools` of its unit, read off its function by the planner's
+# `KCONFIG_PROVISIONER`) rather than the package.
 #
 # NO TOP-LEVEL `packages` (2026-11-07). The lists above are what particular LANES refuse to run
 # without, and a top-level `packages` is asked of EVERY run of the repository: from bx b2c5f8e on,
@@ -88,8 +90,8 @@ workspace_dir = "crates"
 # `[checks.ci]` carries it (`scripts/lib/runci_plan.py`, `LANE_COMMANDS` and `LANE_PACKAGES`,
 # each with the lane's own failure sentence): Layer 0 asks shellcheck and actionlint; C2m and G
 # the ARM cross C compiler; Q and Qa that and qemu-system-arm; Qz and Qza qemu-system-arm; C1st
-# strace and bwrap; each lane that provisions the Kconfig interpreter python3-venv, read off its
-# function as above. A lane run by itself outside the set
+# strace and bwrap; each lane that provisions the Kconfig interpreter the kconfiglib tool, read off
+# its function as above. A lane run by itself outside the set
 # (`bx -- bash scripts/run-ci.sh --layer Q`) asks nothing and refuses by name where the machine
 # lacks its program; run it as `bx --checks ci -- python3 scripts/lib/runci_plan.py --only Q` to
 # have it placed on a machine that has it.
@@ -314,6 +316,21 @@ needed_by       = ["abi-file"]
 # landing needs no network; a machine without it does not receive the action. The version is
 # asked of the environment's own pip (`pip show kconfiglib`, offline), whose `Version:` line
 # `check` reads.
+#
+# The scripts that resolve a Kconfig profile need it too, wherever bx places them: run by name on
+# a machine without it (`bx -- python3 scripts/lib/size_ledger_gate.py ...`), each ended 1 on
+# "kconfiglib is not installed". They reach it through `wz_config.kconfiglib_module`, which looks
+# in this entry's `prefix_link` at the pinned version after the interpreter and the checkout's
+# venv (`kconfig_tool_prefix`), so the copy bx placed the run by is the copy it imports.
+# `needed_by` names every script whose run can call it, the action first: the entry points that
+# reach `kconfiglib_module` through their imports, read off the call graph of scripts/ on
+# 2026-12-08. A lane runs as `runci_plan.py --layer <id>` and is not matched by these names; a
+# lane that resolves a profile provisions the venv in its checkout itself, and its unit names this
+# tool (`tools`, `runci_plan.py`'s `KCONFIG_PROVISIONER`): not for this copy, for `packages`.
+# The provisioner makes a venv, which on Ubuntu takes `python3-venv` (`ensurepip`), so a
+# machine without it cannot install this entry, and one that holds the entry can make the lane's
+# venv too; `runci_plan.py --check` refuses this table without it. bx reads `needed_by` and
+# `packages` as one line of strings each, as it reads `install_inputs`.
 [tools.kconfiglib]
 version_file    = "scripts/requirements-kconfig.txt"
 version_pattern = '^kconfiglib==([0-9.]+)'
@@ -323,7 +340,8 @@ check           = "Version: {version}"
 prefix_link     = "~/.local/share/kconfiglib/{version}"
 install         = "KCONFIG_PREFIX={prefix} PIP_NO_CACHE_DIR=1 bash scripts/provision-kconfiglib.sh"
 install_inputs  = ["scripts/provision-kconfiglib.sh", "scripts/requirements-kconfig.txt", "scripts/lib/artifact-root.sh"]
-needed_by       = ["abi-file"]
+packages        = ["python3-venv"]
+needed_by       = ["abi-file", "batch_control.py", "capability_cost_gate.py", "capacity_text_gate.py", "capi_abi_baseline_gate.py", "capi_library_build.py", "drop_in_header_gate.py", "inline_copies_gate.py", "no_heap_ratchet_gate.py", "perf_matrix.py", "pico_upstream_programs.py", "pico_windows_package.py", "pinned_library_gate.py", "size_ledger_gate.py", "tokio_exit_ratchet.py", "wz_config.py", "wz_node.py", "wz_package.py"]
 
 [commands]
 # NOT `cargo test --workspace`: this tree refuses a whole-workspace build on

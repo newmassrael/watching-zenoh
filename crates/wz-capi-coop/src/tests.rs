@@ -1795,6 +1795,7 @@ fn client_config() -> CoopConfig {
         clock_moves: None,
         node_clock: None,
         limits: wz_session_core::limits::SessionLimits::defaults(),
+        process_rows: wz_session_core::process_limits::ProcessRows::BUILD,
         initial_interest: false,
         reply_keys: Default::default(),
         wire_dialect: Default::default(),
@@ -2161,16 +2162,13 @@ fn a_stepped_client_session_declares_receives_and_publishes() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let count = count.clone();
-                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        assert_eq!(sample.payload, b"hello");
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let count = count.clone();
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    assert_eq!(sample.payload, b"hello");
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
@@ -2255,10 +2253,10 @@ fn a_subscriber_declared_after_a_peers_interest_is_answered_by_the_declaration()
             "demo/a",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
         .expect("the session declares the subscriber");
     // Waited for with the session unstepped.
@@ -2405,10 +2403,10 @@ fn a_link_that_answers_no_interest_leaves_a_peers_unanswered() {
             "demo/a",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
         .expect("the session declares the subscriber");
     until(&engine, "CONTROL: the declaration", || {
@@ -2570,10 +2568,10 @@ fn a_subscriber_is_undeclared_in_one_hold_of_the_session() {
             "demo/a",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
         .expect("the session declares the subscriber")
         .id;
@@ -2625,9 +2623,12 @@ fn an_operation_lets_the_session_go_for_the_next_one_on_another_thread() {
 /// take of its own after the look's: three takes. The one-lock form (`wz_one_lock`) takes the
 /// session as the face-lock form does: its links' due words and its own due are the target's
 /// atomic word, which its wait reads with nothing held. Turned red by a step that
-/// reads the clock again for its link, a wait that reads it with nothing to bound, or a read that
-/// takes the session for the groups of a session that joined none (a pass over them beside the
-/// walk of `CoopEngine::pump`, whose groups' rows move their groups in their own turns).
+/// reads the clock again for its link, a wait that reads it with nothing to bound, an open that
+/// wakes the reader for a scouting group the session does not answer on
+/// (`CoopEngine::begin_answering`), whose wake the read serves the session's entry for, or a
+/// read that takes the session for the groups of a session that joined none (a pass over them
+/// beside the walk of `CoopEngine::pump`, whose groups' rows move their groups in their own
+/// turns).
 #[test]
 fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_step() {
     let router = Router::start(CatchAll::None);
@@ -2680,8 +2681,9 @@ fn a_read_step_reads_the_clock_once_and_takes_the_session_for_its_wait_and_its_s
 /// past its deadline (a reliable one has none: `ReassemblyConfig::untimed_reliable`), though no
 /// link's receive sweeps it, and not before: a step at once leaves a chain staged now on the
 /// Router's epoch open, as one measured on another epoch would not be. The CONTROL is the chain,
-/// open when it is begun.
-#[cfg(feature = "reassembly-router")]
+/// open when it is begun. Where chains grow (`grow-with-peers`) no chain has a deadline
+/// (`a_growing_sessions_step_leaves_a_best_effort_chain_open`).
+#[cfg(all(feature = "reassembly-router", not(feature = "grow-with-peers")))]
 #[test]
 fn the_sessions_step_ends_a_chain_past_its_deadline() {
     use wz_session_core::extfragment::FragmentMarkers;
@@ -2720,6 +2722,52 @@ fn the_sessions_step_ends_a_chain_past_its_deadline() {
     until(&engine, "the step to end the chain", || open_chains() == 0);
 }
 
+/// Where chains grow to the session's bound (`grow-with-peers`) the session's Router gives a
+/// best-effort chain no deadline, as upstream's defragmentation buffer keeps a chain until its
+/// next fragment, a gap in its sequence or the link's end ends it
+/// (`io/zenoh-transport/src/common/defragmentation.rs` @ `if sn != self.sn.get() {`): the Router
+/// is never due and the session's step leaves the chain open. The CONTROL is the chain, open when
+/// it is begun. Turned red by a growing session's Router that times its chains out, which would
+/// end a message of mebibytes for the time its fragments take to cross.
+#[cfg(all(feature = "reassembly-router", feature = "grow-with-peers"))]
+#[test]
+fn a_growing_sessions_step_leaves_a_best_effort_chain_open() {
+    use wz_session_core::extfragment::FragmentMarkers;
+    use wz_session_core::qos::Priority;
+    use wz_session_core::reassembly_dispatch::{Fragment, IngestOutcome};
+
+    let router = Router::start(CatchAll::None);
+    let config = config(&router);
+    let policy = in_routers(crate::engine::resolve_policy(&config));
+    let engine = open_with_policy(config, policy);
+    let begun = engine.with_chain_router(|reassembly, now_ms| {
+        reassembly.ingest(
+            Fragment {
+                peer_key: &[0x5a; 16],
+                reliable: false,
+                sn: 1,
+                more: 1,
+                payload: b"part",
+                priority: Priority::DEFAULT,
+                markers: FragmentMarkers::NONE,
+            },
+            wz_session_core::sn::mask_from_res(0x02),
+            now_ms,
+            |_| {},
+        )
+    });
+    assert_eq!(begun, IngestOutcome::Begun);
+    let open_chains = || engine.with_chain_router(|reassembly, _| reassembly.active_chains());
+    assert_eq!(open_chains(), 1, "CONTROL: the chain is open");
+    assert_eq!(
+        engine.with_chain_router(|reassembly, _| reassembly.due_ms()),
+        u64::MAX,
+        "the best-effort chain has no deadline"
+    );
+    let _ = SessionDrive::read(&*engine, false);
+    assert_eq!(open_chains(), 1, "the step leaves the chain open");
+}
+
 /// The samples a read takes from a link that leaves its datagram where it lies are handed to the
 /// subscriber's callback where they lie, each once, with the session free: their payloads are
 /// read in the datagram, which is held back only until the last callback returns. A read that
@@ -2739,19 +2787,16 @@ fn a_received_sample_is_handed_where_it_lies_and_an_empty_read_hands_nothing() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let count = count.clone();
-                    let free = free.clone();
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        if let Some(engine) = session.upgrade() {
-                            free.lock().unwrap().push(engine.session_is_free());
-                        }
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let count = count.clone();
+                let free = free.clone();
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    if let Some(engine) = session.upgrade() {
+                        free.lock().unwrap().push(engine.session_is_free());
+                    }
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
@@ -2819,15 +2864,12 @@ fn a_received_push_is_handed_to_the_subscribers_alone_under_one_lookup() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let count = count.clone();
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let count = count.clone();
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
@@ -2877,21 +2919,18 @@ fn a_subscriber_undeclared_inside_its_callback_is_handed_nothing_more() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let count = count.clone();
-                    let own_id = own_id.clone();
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        if count.fetch_add(1, Ordering::SeqCst) + 1 == 3 {
-                            let id = own_id.lock().unwrap().take();
-                            if let (Some(id), Some(engine)) = (id, session.upgrade()) {
-                                engine.undeclare_entity(id);
-                            }
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let count = count.clone();
+                let own_id = own_id.clone();
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    if count.fetch_add(1, Ordering::SeqCst) + 1 == 3 {
+                        let id = own_id.lock().unwrap().take();
+                        if let (Some(id), Some(engine)) = (id, session.upgrade()) {
+                            engine.undeclare_entity(id);
                         }
-                    })
-                },
-            },
+                    }
+                })
+            }),
         )
         .expect("declared")
         .id;
@@ -2958,19 +2997,16 @@ fn a_retraction_after_a_push_in_one_batch_is_applied_after_the_pushs_callback() 
             "demo/o",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let seen = seen.clone();
-                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                        if let Some(engine) = session.upgrade() {
-                            seen.lock()
-                                .unwrap()
-                                .push(engine.write_filter_active(filter));
-                        }
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let seen = seen.clone();
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    if let Some(engine) = session.upgrade() {
+                        seen.lock()
+                            .unwrap()
+                            .push(engine.write_filter_active(filter));
+                    }
+                })
+            }),
         )
         .expect("declared");
     until(&engine, "the router to see the subscriber", || {
@@ -3004,12 +3040,12 @@ fn the_samples_of_one_batch_are_handed_in_the_read_that_hands_the_first() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
@@ -3047,12 +3083,12 @@ fn settled_links_are_moved_only_once_a_link_ends() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
@@ -3110,12 +3146,12 @@ fn the_read_that_hands_what_one_receive_took_moves_the_links_once() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the subscriber", || {
@@ -3168,9 +3204,9 @@ fn a_sample_for_three_subscribers_is_handed_to_each_in_order_with_the_session_fr
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         handed.lock().unwrap().push((tag, sample.payload.to_vec()));
                         if tag != 2 {
                             return;
@@ -3188,7 +3224,7 @@ fn a_sample_for_three_subscribers_is_handed_to_each_in_order_with_the_session_fr
                             published.lock().unwrap().push(put.is_ok());
                         }
                     }),
-                },
+                ),
             )
             .expect("the session declares the subscriber");
     }
@@ -3882,15 +3918,12 @@ fn a_lost_link_is_dialled_again_and_the_session_declares_again() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let count = count.clone();
-                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let count = count.clone();
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the session declares the subscriber");
     let filter = engine
@@ -3999,15 +4032,12 @@ fn a_stepped_session_keeps_its_lease() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let count = count.clone();
-                    SubscriberSink::shared(move |_: &SampleRef<'_>| {
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let count = count.clone();
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the session declares the subscriber");
     let quiet = Instant::now() + Duration::from_millis(3 * lease_ms);
@@ -4318,12 +4348,12 @@ fn a_quiet_session_waits_on_its_link_and_wakes_for_a_push() {
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     noted.lock().unwrap().get_or_insert(WATCHED.ends());
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     SessionDrive::start_read_task(&*engine).expect("a read task");
@@ -4383,9 +4413,9 @@ fn a_put_another_thread_makes_inside_a_read_tasks_callback_is_sent_and_both_retu
             "demo/in/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     let _ = entered.send(());
                     let sent = put_seen
                         .lock()
@@ -4395,7 +4425,7 @@ fn a_put_another_thread_makes_inside_a_read_tasks_callback_is_sent_and_both_retu
                         after.fetch_add(1, Ordering::SeqCst);
                     }
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     SessionDrive::start_read_task(&*engine).expect("a read task");
@@ -4936,18 +4966,15 @@ fn a_sample_naming_an_id_the_session_declared_is_resolved_and_delivered() {
             "demo/named",
             WireKey::aliased(id, None),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let record = record.clone();
-                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        record
-                            .lock()
-                            .unwrap()
-                            .push((sample.keyexpr.to_string(), sample.payload.to_vec()));
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let record = record.clone();
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    record
+                        .lock()
+                        .unwrap()
+                        .push((sample.keyexpr.to_string(), sample.payload.to_vec()));
+                })
+            }),
         )
         .expect("the session declares the subscriber");
     until(&engine, "the router to see the declarations", || {
@@ -5040,7 +5067,7 @@ fn a_session_redeclares_over_each_link_that_is_up_and_a_closed_one_refuses() {
 /// declaration again, under the id it was declared with, and answers the count of links; an
 /// undeclared subscriber is refused by name and a closed session as closed. CONTROL: the first
 /// declaration the router reads. Turned red by a redeclare that tells nothing
-/// (`Core::reannounce`), one under another id, or one that tells a retracted row.
+/// (`Replays::reannounce`), one under another id, or one that tells a retracted row.
 #[test]
 fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
     use wz_capi_port::RedeclareRefusal;
@@ -5052,10 +5079,10 @@ fn a_subscriber_redeclared_alone_is_told_again_under_its_id() {
             "demo/again",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
         .expect("the session declares the subscriber");
     until(&engine, "CONTROL: the declaration", || {
@@ -6337,8 +6364,13 @@ mod reader_room;
 // A client's rounds of a put and its answer through a router, its read task beside its thread.
 #[cfg(feature = "threads")]
 mod routed_ping;
-// What a session tells its links of the policies of its links.
-#[cfg(any(feature = "dial-in-flight", feature = "dial-address-reader"))]
+// What a session tells its links of the policies of its links, and of the interfaces its process
+// lends a link.
+#[cfg(any(
+    feature = "dial-in-flight",
+    feature = "dial-address-reader",
+    feature = "link-interfaces"
+))]
 mod link_policies;
 
 /// The one-lock form (`wz_one_lock`, the crate's build script) is kept by exactly the builds whose

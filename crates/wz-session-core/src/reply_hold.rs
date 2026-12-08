@@ -29,13 +29,23 @@ use crate::reply_sink::{ReplyKind, ReplyRef};
 use crate::reply_stage::TimestampParts;
 use crate::sample::{QosLevel, SourceInfo};
 
-/// The bytes one held reply keeps in its row: its key and its payload, and with them its encoding
+/// The row one held reply keeps its bytes in: its key and its payload, and with them its encoding
 /// schema and its attachment, which share the room.
-pub const HOLD_ROW_BYTES: usize =
-    match caps::MAX_REPLY_PAYLOAD_BYTES.checked_add(caps::MAX_KEYEXPR_BYTES) {
-        Some(bytes) => bytes,
-        None => usize::MAX,
-    };
+type HoldRow<S> = BoundedVec<
+    u8,
+    {
+        let payload = caps::MAX_REPLY_PAYLOAD_BYTES;
+        let key = caps::MAX_KEYEXPR_BYTES;
+        match payload.checked_add(key) {
+            Some(bytes) => bytes,
+            None => usize::MAX,
+        }
+    },
+    S,
+>;
+
+/// The bytes one held reply keeps in its row ([`HoldRow`]).
+pub const HOLD_ROW_BYTES: usize = HoldRow::<crate::bounded::Static>::ROWS;
 
 /// The longest id a timestamp or a responder names on the wire.
 const ZID_BYTES: usize = 16;
@@ -191,7 +201,7 @@ pub struct HeldReply<P: Storage> {
     /// would refuse its bytes. Let go of with the row.
     #[cfg(all(feature = "transport-shm", feature = "rx-shared-bytes"))]
     shared: Option<crate::link::RxBytes>,
-    bytes: BoundedVec<u8, HOLD_ROW_BYTES, P::Scratch>,
+    bytes: HoldRow<P::Scratch>,
 }
 
 impl<P: Storage> HeldReply<P> {
@@ -471,7 +481,7 @@ impl<P: crate::bounded::Described> HeldReplies<P> {
         crate::bounded::set_column::<P, HeldReply<P>>(
             at.wrapping_add(core::mem::offset_of!(Self, rows))
                 .wrapping_add(<HeldColumn<P> as VecColumn<HeldReply<P>>>::LINE_AT),
-            caps::MAX_PENDING_REPLIES,
+            <HeldColumn<P> as VecColumn<HeldReply<P>>>::ROWS,
         )
     }
 }

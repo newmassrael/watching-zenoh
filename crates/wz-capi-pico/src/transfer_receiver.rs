@@ -1700,7 +1700,7 @@ mod tests {
                 .err()
                 .expect("refused");
             assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
-            let profile = SegmentProfile::parse("{}").err().expect("refused");
+            let profile = SegmentProfile::parse("{}").expect_err("refused");
             assert_eq!(text, alloc::format!("segment profile: {profile}"));
             assert_eq!(*told.drops.borrow(), 1, "the closure went with the refusal");
 

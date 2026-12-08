@@ -3385,12 +3385,12 @@ fn counting_subscriber<L: CoopLinks + 'static>(
             "demo/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     received
@@ -4088,7 +4088,7 @@ fn a_handed_session_is_stepped_by_the_turns_and_closed_when_let_go_of() {
 
 /// A read's wait is recorded as the session asked it: its bound, the config's idle wait where
 /// nothing falls due sooner, and the inputs it names, the one link of a session that dials one
-/// stand-in and, in a build with `threads`, the session's one wake its open made (`Core::wake`),
+/// stand-in and, in a build with `threads`, the session's one wake its open made (`EngineHalf::wake`),
 /// which the reader's seat waits on whatever the build asks. The
 /// CONTROL is the waits of the open and of the steps that brought the session to rest, taken
 /// before the read. Turned red by a record that leaves out a wait a read asks, or one that counts
@@ -4317,18 +4317,18 @@ fn a_stand_in_asks_a_query_and_hears_its_reply_and_final() {
             "demo/q/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: false,
-                allowed_origin: Locality::Remote,
-                sink: crate::tests::answering(&engine, move |query, out| {
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Remote,
+                false,
+                false,
+                crate::tests::answering(&engine, move |query, out| {
                     out.send(wz_session_core::query_sink::AnswerParts::keyed(
                         query.keyexpr,
                         b"one",
                     ))
                     .expect("a reply on the query's own key");
                 }),
-            },
+            ),
         )
         .expect("the engine has queryables in this build");
     sim.steps_until(&engine, 0, "the stand-in to see the queryable", || {

@@ -7,7 +7,8 @@
 //! The transport is an in-memory pipe (no socket), so every allocation a window counts is the
 //! library's or the test's own. The allocator counts every allocation made while a window is
 //! open, keeps the part the calling thread made apart, follows the blocks the window made until
-//! they are let go of, and can fail one of them on request. A
+//! they are let go of, and can fail one of them on request. It leaves out the process's main
+//! thread, the test harness's own (`on_the_harness_thread`). A
 //! test file includes this module and installs the allocator as its executable's own:
 //!
 //! ```text
@@ -79,6 +80,34 @@ thread_local! {
     /// `const` initialisation of a type with no destructor, so reading it inside the allocator
     /// does not itself allocate.
     static CALLING: Cell<bool> = const { Cell::new(false) };
+    /// Whether this thread is the process's main thread: 0 not read yet, 1 it is, 2 it is not.
+    /// A `const` initialisation with no destructor, as `CALLING`.
+    static PROCESS_MAIN: Cell<u8> = const { Cell::new(0) };
+}
+
+/// Whether the allocating thread is the process's main thread, which in a test executable is the
+/// test harness's: it starts each test on a thread of its own and, once one has run for a minute,
+/// prints that it has, an allocation on the harness's clock that lands in whatever window is open
+/// then and is no allocation of the library's. Read once a thread from the operating system, so
+/// no allocation is made to read it; where the main thread cannot be told so, none is left out.
+pub(crate) fn on_the_harness_thread() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        PROCESS_MAIN.with(|main| {
+            if main.get() == 0 {
+                // SAFETY: two system calls that read the thread's and the process's ids.
+                let is_main = unsafe {
+                    libc::syscall(libc::SYS_gettid) == libc::c_long::from(libc::getpid())
+                };
+                main.set(if is_main { 1 } else { 2 });
+            }
+            main.get() == 1
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
 }
 
 /// What the window makes of one allocation.
@@ -94,7 +123,7 @@ enum Counted {
 
 /// Count one allocation of `size` bytes.
 fn count_one(size: usize) -> Counted {
-    if !WINDOW_OPEN.load(Ordering::SeqCst) {
+    if !WINDOW_OPEN.load(Ordering::SeqCst) || on_the_harness_thread() {
         return Counted::Outside;
     }
     let n = WINDOW_SEEN.fetch_add(1, Ordering::SeqCst) + 1;

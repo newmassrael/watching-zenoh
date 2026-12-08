@@ -65,6 +65,15 @@ pub const READS: Reads = Reads {
     outside: &["the checkout of vendor/zenoh-pico"],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 const BASE_WAIT: &str = "wait_for_substring";
 /// A placeholder prints one token this long, at most.
 const VALUE_MAX: usize = 80;
@@ -2571,6 +2580,10 @@ impl Gate for BarrierNeedleGate {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check(&self, cx: &Context) -> Report {

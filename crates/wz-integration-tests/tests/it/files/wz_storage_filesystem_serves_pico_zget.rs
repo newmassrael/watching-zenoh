@@ -67,8 +67,7 @@ use wz_session_core::json5::Json5Value;
 use wz_session_core::sample::TimestampHint;
 use wz_session_core::session_timeouts::SessionTimeouts;
 use wz_storage::storage_config::StorageConfig;
-use wz_storage::storage_volume::Volume;
-use wz_storage_filesystem::FilesystemVolume;
+use wz_storage_volumes::volume_build::build_volume;
 
 const ITER_CAP: usize = 4096;
 /// The storage keyexpr the wz `StorageService` captures + answers on.
@@ -171,7 +170,13 @@ async fn wz_filesystem_storage_serves_a_durable_value_to_a_pico_zget() {
         String::from("dir"),
         Json5Value::String(String::from(STORAGE_NAME)),
     ));
-    let backend = FilesystemVolume::new(tmp.path().to_path_buf())
+    let root = tmp
+        .path()
+        .to_str()
+        .expect("the temporary root is UTF-8")
+        .to_owned();
+    let backend = build_volume("fs", &[(String::from("root"), root)])
+        .expect("the fs backend builds its volume")
         .create_storage(&mut config)
         .expect("filesystem volume creates the backend at the tempdir");
     let observer = Arc::new(wz_runtime_tokio::sync::PlainMutex::new(

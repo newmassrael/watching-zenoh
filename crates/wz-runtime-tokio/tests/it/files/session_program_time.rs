@@ -375,12 +375,9 @@ async fn a_lease_on_a_program_time_base_expires_only_when_that_time_passes_it() 
     );
 
     let outcome = match ended {
-        Some(outcome) => {
-            assert!(
-                !LEASE_EXPIRY_CLOSES,
-                "a session that tells the peer of the expiry ended before the close's bound"
-            );
-            outcome
+        Some(outcome) if !LEASE_EXPIRY_CLOSES => outcome,
+        Some(_) => {
+            panic!("a session that tells the peer of the expiry ended before the close's bound")
         }
         None => {
             if LEASE_EXPIRY_CLOSES {

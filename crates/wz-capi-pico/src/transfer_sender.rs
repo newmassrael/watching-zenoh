@@ -968,9 +968,8 @@ mod tests {
         unsafe {
             let (code, why) = made("{}", 4, None).err().expect("refused");
             assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);
-            let profile = wz_app_frame::segment_profile::SegmentProfile::parse("{}")
-                .err()
-                .expect("refused");
+            let profile =
+                wz_app_frame::segment_profile::SegmentProfile::parse("{}").expect_err("refused");
             assert_eq!(why, alloc::format!("segment profile {profile}"));
             let (code, why) = made(SEGMENTS, 0, None).err().expect("refused");
             assert_eq!(code, Z_ERR_CONFIG_INVALID_VALUE);

@@ -309,25 +309,22 @@ fn two_faces(
             "demo/in",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    let rejoined = rejoined.clone();
-                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        let payload = sample.payload;
-                        let mut rejoined = rejoined.lock().unwrap();
-                        match payload.first() {
-                            Some(&byte)
-                                if payload.len() == FIRST_ONE.len()
-                                    && payload.iter().all(|b| *b == byte) =>
-                            {
-                                rejoined.whole.push(byte)
-                            }
-                            _ => rejoined.torn += 1,
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                let rejoined = rejoined.clone();
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    let payload = sample.payload;
+                    let mut rejoined = rejoined.lock().unwrap();
+                    match payload.first() {
+                        Some(&byte)
+                            if payload.len() == FIRST_ONE.len()
+                                && payload.iter().all(|b| *b == byte) =>
+                        {
+                            rejoined.whole.push(byte)
                         }
-                    })
-                },
-            },
+                        _ => rejoined.torn += 1,
+                    }
+                })
+            }),
         )
         .expect("the session declares the subscriber");
     sim.reads_until(&engine, "both stand-ins to see the subscriber", || {

@@ -1045,6 +1045,7 @@ name = "wz-capi-c"
 version = "0.1.0"
 dependencies = [
  "wz-abi-stamp",
+ "wz-capi-coop",
  "wz-capi-port",
  "wz-capture",
  "wz-cdylib-build",
@@ -1052,6 +1053,7 @@ dependencies = [
  "wz-conformance-build",
  "wz-node-time",
  "wz-open-plan",
+ "wz-runtime-posix",
  "wz-session-core",
 ]
 
@@ -1064,6 +1066,7 @@ dependencies = [
  "wz-capi-port",
  "wz-host-sync",
  "wz-node-time",
+ "wz-open-plan",
  "wz-platform",
  "wz-router-core",
  "wz-runtime-coop",

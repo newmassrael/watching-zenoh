@@ -37,6 +37,15 @@ pub const READS: Reads = Reads {
     outside: &[],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 static BIND: LazyLock<Re> = LazyLock::new(|| {
     Re::new(
         r"bind_multicast\(\s*([A-Za-z_][\w:]*|Ipv4Addr::new\([^)]*\))\s*,\s*([A-Za-z_]\w*|\d+)\s*,",
@@ -348,6 +357,10 @@ impl Gate for MulticastAddressCollision {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

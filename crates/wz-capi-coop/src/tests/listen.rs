@@ -141,12 +141,12 @@ fn counting(session: &IpEngine, key: &'static str) -> Arc<AtomicUsize> {
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     heard
@@ -204,12 +204,12 @@ fn hearing(session: &IpEngine, key: &'static str) -> Arc<Mutex<Vec<Vec<u8>>>> {
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     heard
@@ -312,15 +312,15 @@ fn a_listener_hears_and_asks_every_client_it_has_taken() {
                 "demo/g/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Any,
-                    sink: crate::tests::answering(peer.holder(), move |_query, out| {
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    crate::tests::answering(peer.holder(), move |_query, out| {
                         out.send(wz_session_core::query_sink::AnswerParts::keyed(key, text))
                             .expect("a reply on a key under the query's");
                     }),
-                },
+                ),
             )
             .expect("the engine has queryables in this build");
         }
@@ -489,7 +489,7 @@ fn a_full_listener_takes_a_lost_faces_place_once_its_lease_ends_and_not_before()
 /// disturbed. Once that handshake is let go at its bound, the waiting connection is taken, and let
 /// go at its own bound in turn; a client that dials then is taken after them. CONTROL: the first
 /// connection is inside the bound and is kept. Turned red by a listener that takes a connection
-/// past its handshakes and closes it unread (`Core::hold_ports_while_handshaking`), or that does
+/// past its handshakes and closes it unread (`AddedFaces::hold_ports_while_handshaking`), or that does
 /// not take it once the handshake under way ends. Run under each seed of `SEEDS`: the world does
 /// not rest while a connection waits on a port, so the waiting one is read after a run of turns,
 /// and the bounds pass on a clock moved 10 ms a turn.
@@ -543,7 +543,7 @@ fn a_connection_past_accept_pending_waits_on_its_port_until_a_handshake_ends() {
 /// A client's port is bound and takes no connection, as zenoh's client routes over the one face it
 /// dialled: a connection to it waits on the port past the bound a taken one is let go at, where a
 /// peer's port takes it and lets it go at that bound. CONTROL: the peer. Turned red by a hold of
-/// the ports that does not read the session's role (`Core::hold_ports_while_handshaking`).
+/// the ports that does not read the session's role (`AddedFaces::hold_ports_while_handshaking`).
 #[test]
 fn a_clients_port_is_bound_and_takes_no_connection() {
     each_seed(|seed| {
@@ -581,7 +581,7 @@ fn a_clients_port_is_bound_and_takes_no_connection() {
 /// it, and waits on its port under the policy off, as zenoh-pico's accept task leaves it queued;
 /// the handshake under way is kept either way. CONTROL: the first connection is inside the bound
 /// and is kept. Turned red by a hold of the ports that does not read the policy
-/// (`Core::hold_ports_while_handshaking`). Run under each seed of `SEEDS`.
+/// (`AddedFaces::hold_ports_while_handshaking`). Run under each seed of `SEEDS`.
 #[cfg(feature = "accept-pending-close")]
 #[test]
 fn a_connection_past_accept_pending_is_closed_at_once_only_under_the_policy() {
@@ -1313,7 +1313,7 @@ fn a_listeners_batch_step_takes_the_session_once_and_each_face_alone() {
 /// dialled in, is held in the client's link until the window is flushed, as zenoh-pico's window
 /// holds what its transport sends to a peer it takes later: the window is the session's, and a link
 /// brought up while it is open opens its own. CONTROL: `a_window_stopped_before_a_client_dials_in_leaves_its_link_unbatched`.
-/// Turned red by a link that comes up unbatched (`DirectIo::bring_up`, `Core::bring_up`) or a
+/// Turned red by a link that comes up unbatched (`DirectIo::bring_up`, `FaceLinks::bring_up_with`) or a
 /// window step that records nothing (`CoopEngine::batch_all`). Run under each seed of `SEEDS`.
 #[test]
 fn a_window_opened_before_a_client_dials_in_holds_the_puts_to_it() {
@@ -1540,12 +1540,12 @@ fn a_composed_key_past_the_row_is_counted_where_the_session_reads_it() {
                 "**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock().unwrap().push(sample.keyexpr.to_owned());
                     }),
-                },
+                ),
             )
             .expect("the session declares the subscriber");
         let peer = world_client(&sim, &endpoint, 3, 0xc1);
@@ -1628,17 +1628,17 @@ fn beside_a_keeping_client(
             "demo/held/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: false,
-                allowed_origin: Locality::Any,
-                sink: QueryableSink::shared(
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                QueryableSink::shared(
                     move |_query: &QueryRef<'_>, row: QueryRow, _queryable: wz_capi_port::QblId| {
                         let engine = session.upgrade().expect("the session answering its query");
                         let _kept = engine.keep_query(row).expect("room to keep the query");
                     },
                 ),
-            },
+            ),
         )
         .expect("the engine has queryables in this build");
     let handed = sim.hand(client.clone());
@@ -2082,28 +2082,26 @@ fn a_departed_face_kept_for_its_tokens_holds_nothing_of_its_link() {
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::LivelinessSubscriber {
-                    history: false,
-                    sink: wz_capi_port::LivelinessSink::shared(
-                        move |sample: LivelinessSample<'_>| {
-                            if sample.kind != LivelinessSampleKind::Delete {
-                                put.fetch_add(1, Ordering::SeqCst);
-                                return;
-                            }
-                            let Some(engine) =
-                                <Holder as wz_capi_port::EngineHolder>::upgrade(&session)
-                            else {
-                                return;
-                            };
-                            let places = engine
-                                .departed_places()
-                                .iter()
-                                .map(|p| (p.at, p.link_held, p.facts_held, p.gate_live))
-                                .collect();
-                            into.lock().unwrap().push(places);
-                        },
-                    ),
-                },
+                wz_capi_port::EntityOrder::liveliness_subscriber(
+                    false,
+                    wz_capi_port::LivelinessSink::shared(move |sample: LivelinessSample<'_>| {
+                        if sample.kind != LivelinessSampleKind::Delete {
+                            put.fetch_add(1, Ordering::SeqCst);
+                            return;
+                        }
+                        let Some(engine) =
+                            <Holder as wz_capi_port::EngineHolder>::upgrade(&session)
+                        else {
+                            return;
+                        };
+                        let places = engine
+                            .departed_places()
+                            .iter()
+                            .map(|p| (p.at, p.link_held, p.facts_held, p.gate_live))
+                            .collect();
+                        into.lock().unwrap().push(places);
+                    }),
+                ),
             )
             .expect("the listener declares its liveliness subscriber");
         let at: SocketAddr = endpoint
@@ -2143,7 +2141,7 @@ fn a_departed_face_kept_for_its_tokens_holds_nothing_of_its_link() {
 /// A peer's declaration a step with no look reads is served by the session's own entry at the end
 /// of that step's pass, at the clock the declaration came at, with no look at the face: the
 /// declaration moves a count the bookkeeping follows, which the session's due word reads as owed
-/// now (`Core::quiet_due_ms`), and the pass's end reads the word (`CoopEngine::end_pass`). The
+/// now (`Timing::quiet_due_ms`), and the pass's end reads the word (`CoopEngine::end_pass`). The
 /// client declares a subscriber while the listener is quiet, which lands in the listener's link at
 /// once. CONTROL: the read's quiet pass waited and its wait came back at the declaration. Turned
 /// red by an end of the pass that serves the session only where it hands the buffer back

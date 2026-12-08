@@ -147,6 +147,14 @@ pub trait Gate: Sync {
         None
     }
 
+    /// What a run of the selftest alone ([`SELFTEST`]) reads, where the port declares it apart
+    /// (`const SELFTEST_READS`, read by the plan as `READS` is): a selftest drives its rules over
+    /// fixtures and reads of the tree only what its own lists name, so a lane that runs it is not
+    /// keyed by every file the check reads. The gate's [`Gate::reads`] where it declares none.
+    fn selftest_reads(&self) -> Option<Reads> {
+        self.reads()
+    }
+
     /// Hold the tree to the rule.
     fn check(&self, cx: &Context) -> Report;
 
@@ -372,15 +380,38 @@ impl Context {
     }
 }
 
+/// The argv of a run of a gate's selftest alone, the one run [`Gate::selftest_reads`] declares.
+pub const SELFTEST: &str = "--selftest";
+
+/// What the port of `gate` declares a run over `argv` reads: [`Gate::selftest_reads`] for a run
+/// whose argv is [`SELFTEST`] and nothing else, [`Gate::reads`] for any other.
+pub fn declared_reads<G: Gate + ?Sized>(gate: &G, argv: &[String]) -> Option<Reads> {
+    if selftest_alone(argv) {
+        gate.selftest_reads()
+    } else {
+        gate.reads()
+    }
+}
+
+/// Whether `argv` runs a gate's selftest alone ([`SELFTEST`]).
+fn selftest_alone(argv: &[String]) -> bool {
+    matches!(argv, [only] if only == SELFTEST)
+}
+
 /// `gate.main` over `argv` with what it reads recorded and, where its port declares what a run
-/// reads ([`Gate::reads`]), held to the declaration: each read it does not cover is a line
-/// `gate <name> read <what> outside its READS` on stderr, and fails the run.
+/// over that argv reads ([`declared_reads`]), held to the declaration: each read it does not
+/// cover is a line `gate <name> read <what> outside its READS` on stderr, and fails the run.
 pub fn held_main<G: Gate + ?Sized>(gate: &G, cx: &Context, argv: &[String]) -> Report {
     let (mut report, reads) = traced_main(gate, cx, argv);
-    if let Some(declared) = gate.reads() {
+    let which = if selftest_alone(argv) && gate.selftest_reads() != gate.reads() {
+        "SELFTEST_READS"
+    } else {
+        "READS"
+    };
+    if let Some(declared) = declared_reads(gate, argv) {
         for read in reads.iter().filter(|read| !declared.covers(read)) {
             report.err(format!(
-                "gate {} read {read} outside its READS",
+                "gate {} read {read} outside its {which}",
                 gate.name()
             ));
             report.code = report.code.max(1);
@@ -492,11 +523,30 @@ pub fn lane_file(scratch: &Path, name: &str, text: &str) -> String {
 }
 
 /// `gate` over this repository in each form a lane runs it in, its check, its selftest, its
-/// listing where it lists and its other lane forms ([`Gate::lane_forms`], [`Gate::lane_runs`]), held to what its
-/// port declares a run reads: a read the declaration does not cover fails, and so does a port
-/// that declares none, each with the declaration that covers what the runs read ([`covering`]).
+/// listing where it lists and its other lane forms ([`Gate::lane_forms`], [`Gate::lane_runs`]),
+/// held to what its port declares a run reads: `READS` covers every run, and the selftest alone
+/// is held to `SELFTEST_READS` too ([`declared_reads`]). A read a declaration does not cover
+/// fails, and so does a port that declares no `READS`, each with the declaration that covers what
+/// the runs read ([`covering`]), of every run and of the selftest alone.
 #[cfg(test)]
-pub fn hold_over_this_repository(gate: &dyn Gate) {
+pub fn hold_over_this_repository(gate: &'static dyn Gate) {
+    hold_within(gate, HOLD_RUN_LIMIT);
+}
+
+/// How long one run of a hold over this repository may take before the hold fails and leaves it
+/// running. A run that never ends would otherwise hold the whole test run, and with it every
+/// other hold's result, until whatever runs it gives up. Twelve minutes is over twice the
+/// longest run of a gate that ends, as each hold writes it: 348 s, `prose_named_identifier_gate
+/// --check` in a debug build with eight holds at once. It is under the fifteen minutes a run on
+/// a machine of the fleet may hold it alone (`alone_quiet_within` in bx.toml).
+#[cfg(test)]
+pub const HOLD_RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(720);
+
+/// [`hold_over_this_repository`] with each run given `limit`: a run past it is a finding of the
+/// gate, its argv and the time it was given. Each hold writes, beside its findings and as they
+/// are, the number of its runs and its longest, so the limit can be held to what runs take.
+#[cfg(test)]
+fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
     let words = |form: &[&str]| form.iter().map(|arg| arg.to_string()).collect();
     let mut forms: Vec<Vec<String>> = vec![words(gate.check_args()), words(&["--selftest"])];
     if gate.lists() {
@@ -513,33 +563,89 @@ pub fn hold_over_this_repository(gate: &dyn Gate) {
         })
         .chain(gate.lane_runs(&scratch.path));
     let mut every = BTreeSet::new();
+    let mut selftest = BTreeSet::new();
     let mut uncovered = Vec::new();
+    let mut longest = (std::time::Duration::ZERO, String::new());
+    let mut count = 0;
     for run in runs {
-        let cx = Context::new(this_repository()).fed(run.stdin);
-        let (_, reads) = traced_main(gate, &cx, &run.argv);
-        if let Some(declared) = gate.reads() {
+        let argv = run.argv.clone();
+        let traced = wz_corpus::hold::within(limit, move || {
+            let cx = Context::new(this_repository()).fed(run.stdin);
+            traced_main(gate, &cx, &run.argv).1
+        });
+        let (reads, took) = match traced {
+            Ok(done) => done,
+            Err(took) => wz_corpus::hold::failed(
+                HOLD,
+                gate.name(),
+                &format!(
+                    "the run `{}` was still going after {:.1}s, past the limit of {:?} of one run \
+                     (HOLD_RUN_LIMIT); it is left running",
+                    argv.join(" "),
+                    took.as_secs_f64(),
+                    limit
+                ),
+            ),
+        };
+        count += 1;
+        if took >= longest.0 {
+            longest = (took, argv.join(" "));
+        }
+        for (declared, which) in [
+            (gate.reads(), "READS"),
+            (declared_reads(gate, &argv), "SELFTEST_READS"),
+        ] {
+            let Some(declared) = declared else { continue };
             uncovered.extend(
                 reads
                     .iter()
                     .filter(|read| !declared.covers(read))
-                    .map(|read| format!("{} read {read}", run.argv.join(" "))),
+                    .map(|read| format!("{} read {read} outside its {which}", argv.join(" "))),
             );
+        }
+        if selftest_alone(&argv) {
+            selftest.extend(reads.iter().cloned());
         }
         every.extend(reads);
     }
+    uncovered.sort();
+    uncovered.dedup();
     let name = gate.name();
-    assert!(
-        gate.reads().is_some(),
-        "{name} declares no READS; what its runs over this repository read:\n{}",
-        covering(&every)
-    );
-    assert!(
-        uncovered.is_empty(),
-        "{name}: runs over this repository read outside its READS:\n{}\nwhat covers them:\n{}",
-        uncovered.join("\n"),
-        covering(&every)
-    );
+    wz_corpus::hold::note(&format!(
+        "{HOLD} hold {name}: {count} run(s), the longest `{}` {:.1}s of a limit of {:?}",
+        longest.1,
+        longest.0.as_secs_f64(),
+        limit
+    ));
+    if gate.reads().is_none() {
+        wz_corpus::hold::failed(
+            HOLD,
+            name,
+            &format!(
+                "declares no READS; what its runs over this repository read:\n{}",
+                covering(&every)
+            ),
+        );
+    }
+    if !uncovered.is_empty() {
+        wz_corpus::hold::failed(
+            HOLD,
+            name,
+            &format!(
+                "runs over this repository read outside what its port declares:\n{}\n\
+                 what covers every form (READS):\n{}\n\
+                 what covers the selftest alone (SELFTEST_READS):\n{}",
+                uncovered.join("\n"),
+                covering(&every),
+                covering(&selftest).replacen("const READS", "const SELFTEST_READS", 1)
+            ),
+        );
+    }
 }
+
+/// The tool a hold over this repository names in what it finds (`wz_corpus::hold::finding`).
+#[cfg(test)]
+const HOLD: &str = "wz-verify";
 
 /// A site a gate allows: a file pattern (`fnmatch`), the innermost item (`*` for any) and the
 /// reason.
@@ -623,7 +729,10 @@ pub fn list_holds(corpus: &Corpus, kind: &str, sites: &[Site]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{held_main, list_findings, prog, Context, Gate, Origin, Reads, Report, Site};
+    use super::{
+        declared_reads, held_main, hold_within, list_findings, prog, Context, Gate, Origin, Reads,
+        Report, Site, SELFTEST,
+    };
     use std::path::PathBuf;
     use wz_corpus::Read;
 
@@ -666,9 +775,11 @@ mod tests {
         Probe { lists }.main(&cx, &argv)
     }
 
-    /// A gate that reads what it is told to, under the declaration it is given.
+    /// A gate that reads what it is told to in each mode, under the declarations it is given:
+    /// its selftest's apart where `narrowed` is one.
     struct Reader {
         reads: Option<Reads>,
+        narrowed: Option<Reads>,
         reading: Vec<Read>,
     }
 
@@ -681,6 +792,10 @@ mod tests {
             self.reads
         }
 
+        fn selftest_reads(&self) -> Option<Reads> {
+            self.narrowed.or_else(|| self.reads())
+        }
+
         fn check(&self, cx: &Context) -> Report {
             for read in &self.reading {
                 cx.tracer().record(read.clone());
@@ -690,7 +805,10 @@ mod tests {
             report
         }
 
-        fn selftest(&self, _cx: &Context) -> Report {
+        fn selftest(&self, cx: &Context) -> Report {
+            for read in &self.reading {
+                cx.tracer().record(read.clone());
+            }
             Report::default()
         }
     }
@@ -737,6 +855,7 @@ mod tests {
         let argv = ["--check".to_string()];
         let gate = Reader {
             reads: Some(DECLARED),
+            narrowed: None,
             reading: vec![
                 Read::Path("crates/a/src/lib.rs".into()),
                 Read::Path("crates/b/src/lib.rs".into()),
@@ -756,10 +875,12 @@ mod tests {
         // a gate that declares nothing is held at all.
         let covered = Reader {
             reads: Some(DECLARED),
+            narrowed: None,
             reading: vec![Read::Path("crates/a/src/lib.rs".into())],
         };
         let undeclared = Reader {
             reads: None,
+            narrowed: None,
             reading: vec![Read::Env("HOME".into())],
         };
         for gate in [covered, undeclared] {
@@ -772,6 +893,104 @@ mod tests {
         let _ = cx.root();
         let got: Vec<Read> = cx.tracer().end().into_iter().collect();
         assert_eq!(got, [Read::Outside(wz_corpus::trace::LOCATION.into())]);
+    }
+
+    #[test]
+    fn a_selftest_alone_is_held_to_its_own_declaration_and_every_other_run_to_reads() {
+        let cx = Context::new(PathBuf::from("/nonexistent"));
+        let argv =
+            |words: &[&str]| -> Vec<String> { words.iter().map(|w| w.to_string()).collect() };
+        let narrowed = Reads {
+            graph: false,
+            paths: &["docs/x.md"],
+            env: &[],
+            outside: &[],
+        };
+        let gate = Reader {
+            reads: Some(DECLARED),
+            narrowed: Some(narrowed),
+            reading: vec![Read::Path("crates/a/src/lib.rs".into())],
+        };
+        let selftest = held_main(&gate, &cx, &argv(&[SELFTEST]));
+        // Red when the selftest alone is held to READS: its key would hold every file the check
+        // reads.
+        assert_eq!(
+            (selftest.code, selftest.stderr.as_str()),
+            (
+                1,
+                "gate reader_gate read crates/a/src/lib.rs outside its SELFTEST_READS\n"
+            )
+        );
+        // Red when a run with more words than the selftest's is held to the selftest's
+        // declaration: `--selftest --check` may run anything.
+        for other in [&["--check"][..], &[SELFTEST, "--check"][..]] {
+            let held = held_main(&gate, &cx, &argv(other));
+            assert_eq!((held.code, held.stderr.as_str()), (0, ""), "{other:?}");
+            assert_eq!(declared_reads(&gate, &argv(other)), Some(DECLARED));
+        }
+        assert_eq!(declared_reads(&gate, &argv(&[SELFTEST])), Some(narrowed));
+        // Red when a port that declares no selftest of its own has its selftest held to nothing.
+        let plain = Reader {
+            reads: Some(DECLARED),
+            narrowed: None,
+            reading: Vec::new(),
+        };
+        assert_eq!(declared_reads(&plain, &argv(&[SELFTEST])), Some(DECLARED));
+    }
+
+    /// A gate whose every run naps for `nap` and reads nothing.
+    struct Napper {
+        nap: std::time::Duration,
+    }
+
+    impl Gate for Napper {
+        fn origin(&self) -> Origin {
+            Origin::Script("scripts/lib/napping_gate.py")
+        }
+
+        fn reads(&self) -> Option<Reads> {
+            Some(Reads {
+                graph: false,
+                paths: &[],
+                env: &[],
+                outside: &[],
+            })
+        }
+
+        fn check(&self, _cx: &Context) -> Report {
+            std::thread::sleep(self.nap);
+            Report::default()
+        }
+
+        fn selftest(&self, _cx: &Context) -> Report {
+            Report::default()
+        }
+    }
+
+    #[test]
+    fn a_hold_fails_on_a_run_past_its_limit_and_names_it() {
+        use std::time::Duration;
+        static SLOW: Napper = Napper {
+            nap: Duration::from_secs(3),
+        };
+        static QUICK: Napper = Napper {
+            nap: Duration::ZERO,
+        };
+        let held = std::panic::catch_unwind(|| hold_within(&SLOW, Duration::from_millis(300)));
+        let finding = held
+            .expect_err("a run past the limit fails the hold")
+            .downcast::<String>()
+            .map(|text| *text)
+            .unwrap_or_default();
+        // Red when a run past the limit holds the hold until it ends, or fails it without naming
+        // the gate, the run and the limit.
+        assert!(
+            finding.starts_with("napping_gate: the run `--check` was still going after 0.")
+                && finding.contains("past the limit of 300ms of one run"),
+            "{finding}"
+        );
+        // Red when a run within its limit fails the hold.
+        hold_within(&QUICK, Duration::from_secs(60));
     }
 
     #[test]

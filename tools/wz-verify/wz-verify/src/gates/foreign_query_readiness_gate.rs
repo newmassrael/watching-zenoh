@@ -47,6 +47,15 @@ pub const READS: Reads = Reads {
     outside: &[],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 const DECLARER_BINS: [&str; 2] = ["z_queryable", "z_storage"];
 const QUERIER_BINS: [&str; 2] = ["z_get", "z_querier"];
 
@@ -422,6 +431,10 @@ impl Gate for ForeignQueryReadiness {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

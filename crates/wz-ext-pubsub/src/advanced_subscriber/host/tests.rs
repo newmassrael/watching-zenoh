@@ -17,8 +17,8 @@ use wz_capi_port::column::{Column, Entry};
 use wz_capi_port::IdentifiedLoan;
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
-    FilteredWrite, LivelinessSink, MatchId, MatchingSink, Refusal, ReplyCallback, SessionApi,
-    SubId, SubscriberSink, Tick, TickerId, WireKey,
+    FilteredWrite, LivelinessSink, MatchId, MatchingSink, OrderKind, Refusal, ReplyCallback,
+    SessionApi, SubId, SubscriberSink, Tick, TickerId, WireKey,
 };
 use wz_session_core::declare::liveliness_sample::{LivelinessSample, LivelinessSampleKind};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
@@ -222,7 +222,7 @@ impl Script {
                 return;
             }
             match row.sink.column_route() {
-                Some(route) => script.walk_column(route.row, Entry::Side(route.side, &*sample)),
+                Some(route) => script.walk_column(route.row, Entry::Side(route.side, sample)),
                 None => row.sink.call(sample),
             }
         })
@@ -373,8 +373,8 @@ impl wz_capi_port::SessionApi for Script {
         _retraction: Option<RetractionKey>,
         order: EntityOrder,
     ) -> Result<wz_capi_port::Declared<EntityRow>, Refusal> {
-        match order {
-            EntityOrder::Subscriber { sink, .. } => {
+        match order.into_kind() {
+            OrderKind::Subscriber { sink, .. } => {
                 if self.ids_spent.load(Ordering::SeqCst) {
                     return Err(Refusal::NoEntityId);
                 }
@@ -396,7 +396,7 @@ impl wz_capi_port::SessionApi for Script {
                 ));
                 Ok(wz_capi_port::Declared { id, key: lent }.by_id())
             }
-            EntityOrder::Token => {
+            OrderKind::Token => {
                 if self.tokens_refused.load(Ordering::SeqCst) {
                     return Err(Refusal::TableFull);
                 }
@@ -408,7 +408,7 @@ impl wz_capi_port::SessionApi for Script {
                     key: wz_capi_port::KeyView::ABSENT,
                 })
             }
-            EntityOrder::LivelinessSubscriber { history, sink } => {
+            OrderKind::LivelinessSubscriber { history, sink } => {
                 let id = self.next_entity_id().ok_or(Refusal::NoEntityId)?;
                 self.event(format!("declare liveliness {keyexpr}"));
                 let key = keyexpr.to_owned();
@@ -424,7 +424,7 @@ impl wz_capi_port::SessionApi for Script {
             }
             // A queryable is recorded and its callback let go of: no test of the script queries.
             #[cfg(feature = "publisher-host")]
-            EntityOrder::Queryable {
+            OrderKind::Queryable {
                 history, complete, ..
             } => {
                 let id = self.next_entity_id().ok_or(Refusal::NoEntityId)?;

@@ -1022,9 +1022,7 @@ fn the_refusals_are_said_in_these_words() {
         name: "broken.proto",
         text: b"message {",
     }];
-    let schema = Keyer::new(&broken, ZONE_LANE, LIMITS)
-        .err()
-        .expect("refused");
+    let schema = Keyer::new(&broken, ZONE_LANE, LIMITS).expect_err("refused");
     said.push(format!("{schema}"));
     said.extend([
         format!("{}", Refusal::Undecodable),

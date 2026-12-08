@@ -391,6 +391,13 @@ where
         self.links.dial_in_flight(in_flight);
     }
 
+    // The stack's own links and the IP links it wraps are held alike.
+    #[cfg(feature = "link-interfaces")]
+    fn hold_interfaces_to(&mut self, bounds: wz_session_core::link::InterfaceBounds) {
+        self.shape.interfaces = bounds;
+        self.links.hold_interfaces_to(bounds);
+    }
+
     // A dial the wrapped stack plans reads its endpoint as that stack was told.
     #[cfg(feature = "dial-address-reader")]
     fn read_dial_addresses(&mut self, reads: bool) {

@@ -128,14 +128,19 @@ impl Xorshift {
 /// captures would not tell the settled instant from the end of the feed.
 #[test]
 fn no_record_drained_after_a_reading_is_earlier_than_the_settled_instant() {
+    /// One stream (flow, direction): its port, its direction, and its bytes cut
+    /// into segments, each with the sequence number it starts at.
+    struct Stream {
+        port: u16,
+        from_client: bool,
+        segments: Vec<(u32, Vec<u8>)>,
+    }
     const FLOWS: u16 = 3;
     const BATCHES: usize = 24;
     let mut behind_the_latest = 0usize;
     for seed in 1..=8u64 {
         let mut rng = Xorshift(0x9E37_79B9_7F4A_7C15 ^ seed);
-        // Per stream (flow, direction): its bytes cut into segments, and the
-        // sequence number each segment starts at.
-        let mut streams: Vec<(u16, bool, Vec<(u32, Vec<u8>)>)> = Vec::new();
+        let mut streams: Vec<Stream> = Vec::new();
         let mut expected = 0usize;
         for flow in 0..FLOWS {
             for from_client in [true, false] {
@@ -155,7 +160,11 @@ fn no_record_drained_after_a_reading_is_earlier_than_the_settled_instant() {
                     seq += take as u32;
                     rest = tail;
                 }
-                streams.push((2000 + flow, from_client, segments));
+                streams.push(Stream {
+                    port: 2000 + flow,
+                    from_client,
+                    segments,
+                });
             }
         }
 
@@ -166,13 +175,17 @@ fn no_record_drained_after_a_reading_is_earlier_than_the_settled_instant() {
         let mut order: Vec<Vec<u8>> = Vec::new();
         loop {
             let open: Vec<usize> = (0..streams.len())
-                .filter(|&s| next[s] < streams[s].2.len())
+                .filter(|&s| next[s] < streams[s].segments.len())
                 .collect();
             if open.is_empty() {
                 break;
             }
             let stream = open[rng.below(open.len() as u64) as usize];
-            let (port, from_client, segments) = &streams[stream];
+            let Stream {
+                port,
+                from_client,
+                segments,
+            } = &streams[stream];
             let i = next[stream];
             let early = [i + 1, i];
             let take: &[usize] = if i >= 1 && i + 1 < segments.len() && rng.below(5) == 0 {
