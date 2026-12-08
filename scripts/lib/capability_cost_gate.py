@@ -1858,16 +1858,19 @@ CASES: tuple[Case, ...] = (
               "of the engine its program steps, its budget capic-router-node's until read"),
     # The crate's default: zenoh-c's own default build and nothing beyond it (owner, 2026-12-07;
     # `wz_config.default_build_findings` holds the manifest to it), on the tokio engine.
-    Case("capic-default", "wz-capi-c", "libwz_capi_c.so", None, None,
+    Case("capic-default", "wz-capi-c", "libwz_capi_c.so", None,
+         # 2026-12-08 -- set from its first reading at `79fcd320b2` (GNU ld 2.42), 10,469,152,
+         # by `budget_for`; hosted run of `e940ec1b2a` read 10,463,780.
+         10_678_600,
          # No extension of wz's is on: no door that judges a configuration (`config-verdict`), and
          # no advanced plane, which zenoh-c's own default build leaves off, so neither side's arms
          # of its rules nor the subscriber's job from its declaration is linked.
          forbid=(PICO_ADV_ARMS, ADVANCED, ZENOH_ADV_ARMS, PERIODIC_AT_DECLARE, CONFIG_VERDICT),
          require=(ROUTER_NODE, ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, MULTICAST,
                   ACCEPT_HANDSHAKE, COOKIE_MAC),
+         exports=719,
          note="zenoh-c's default build: its links and authentications, the router node, gossip, "
-              "the multicast transport and timestamps, with none of wz's extensions. No budget or "
-              "export count until the first run: --measure prints them"),
+              "the multicast transport and timestamps, with none of wz's extensions"),
     # The control of the extensions the crate's default carried until it became zenoh-c's own: the
     # advanced plane with the subscriber's one job from its declaration, the group, the end-to-end
     # sender and the doors that judge a configuration, over the default. Without it each `forbid`
