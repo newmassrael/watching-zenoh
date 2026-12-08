@@ -64,7 +64,7 @@ engine is instantiated. Fat LTO makes that location irrelevant to its size. What
 form: a generic body may be inlined into every caller and specialised to the link and clock types,
 and it is copied into every build that instantiates the engine with other types. That copying is
 the cost this lane removes. Section 1 of `docs/win-budget/text.md` measured 30% of the sessions
-area as inlined copies; cell CP-M1 reads the same figure for the control set before CP-4.
+area as inlined copies; cell CP-M1 reads the same figure for the control set before CP-6.
 
 ## 3. The boundary
 
@@ -147,11 +147,11 @@ link stack, a clock source or an ABI's callbacks: `wz-session-control` does not 
 `wz-session-control` and holds the shells.
 The crate does not make the code smaller (section 1); it makes "the plane names no `L`, `C` or
 `Abi`" a fact the build checks, because the plane cannot name a type of a crate it is not built
-against. Each step moves into the crate what names none of the three; what still names one (the
-rows, until CP-4) stays in the engine's crate until the step that frees it, and CP-8 moves the
-last of it. The rule that a product's name carries no `wz` is for products; this crate is internal.
+against. Each step moves into the crate what names none of the three; what still names one stays in the engine's
+crate until the step that frees it, and CP-8 moves the last of it. The rows name `Abi` for good:
+their callbacks are the ABI's, and the bodies that touch them stay with the shells (3.6). The rule that a product's name carries no `wz` is for products; this crate is internal.
 
-### 3.6 The rows' callback column (CP-4)
+### 3.6 The rows' callback column (CP-4, not needed)
 
 Read on 2026-12-09. `Abi` reaches the tables in one place: `CoopTables<Abi>` is
 `SessionTables<CoopRows<Abi>, RowPolicy>` (`crates/wz-capi-coop/src/engine.rs`), and
@@ -211,6 +211,15 @@ the column's place with the head's; the typed face gains a column view addressed
 handle. A removed callback is handed back by value to its caller, as `remove` hands back a row
 today, so its drop stays the program's and runs with no lock held.
 
+Neither form is built (coordinator, 2026-12-09). Every shipped image instantiates the engine with
+one `Abi`, so the type parameter is the right abstraction: the engine is statically polymorphic
+over the C ABI's form, and the column would pay nothing. One callback set for every ABI, with the
+parameter deleted (U-ABI), was read and rejected: a marshal builds the object the program is
+lent, whose layout the ABI's accessors read, so the set would take pico's object layer below the
+port (`bytes.rs`, `encoding.rs`, the loaned key expressions, about ten thousand lines), and the
+query's marshal names the cooperative engine's handle, which a crate below the port cannot; for
+0 B an image and a layer no other ABI shares, zenoh-c handing `Arc` closures over another layout.
+
 ## 4. Steps
 
 Each step lands alone and is judged by section 6's criteria.
@@ -219,14 +228,15 @@ Each step lands alone and is judged by section 6's criteria.
 |---|---|---|---|
 | CP-0 | cells CP-M1 (the inlined copies inside the control set, from the image's DWARF) and CP-M2 (a crate's level under `release`) read and written here | none | nothing; decides CP-4's and section 5's estimates |
 | CP-1 | one form for a replayed change: `Told` (what the plan keeps, its texts as spans of the plan) and `Delta` (what a face is sent, its texts borrowed) become one enum over the form of its texts, and `told_of` and `Told::delta` one map over its text fields, so each kind's fields are written once; the enum is generic over the text's form alone, never over `L`, `C` or `Abi`, and lives in the crate this step makes | none | the second walk over the kinds |
-| CP-5 | the replay as plane functions, `Abi` left in the rows until CP-4, in parts that land apart: (a) `ControlMsg` and `write_control`, the link-state list and the keep-alive messages beside a change; (b) the clock out, `redeclare` taking `now_ms` from its shell; (c) the transfer's walk over the places as a plane value the shell steps; (d) the walk of the faces, a face's step decided by the plane from its `FaceUp`, and `Replays<L, C, Abi>`'s methods split into plane functions over the tables and a face's facts and shells that walk and send | CP-1 | the replay's `L` and `C` |
+| CP-5 | the replay as plane functions, `Abi` left in the rows (3.6), in parts that land apart: (a) `ControlMsg` and `write_control`, the link-state list and the keep-alive messages beside a change; (b) the clock out, `redeclare` taking `now_ms` from its shell; (c) the transfer's walk over the places as a plane value the shell steps; (d) the walk of the faces, a face's step decided by the plane from its `FaceUp`, and `Replays<L, C, Abi>`'s methods split into plane functions over the tables and a face's facts and shells that walk and send | CP-1 | the replay's `L` and `C` |
 | T-ROWS | text.md S2 (`docs/c-abi-migration/size-steps.md` SS-10): a row written in its slot and read where it lies; opened by this lane | none | the rows moved by value through every caller |
-| CP-4 | the row heads: `CoopTables<Abi>` becomes a table of heads over a non-generic shape and `Columns<Abi>`, one slot and two arrays (section 3.6) | T-ROWS (the second rows column of 3.6), and a reading of an image of two ABIs; the entity relation of `docs/design/d9-entity-relation.md` was refused (its section 10) | the control code's `Abi` |
+| CP-4 | not needed: every shipped image instantiates one `Abi`, so the rows keep their callbacks and the engine stays generic over the ABI's form (3.6) | - | - |
+| U-ABI | rejected: one callback set for every ABI and the `Abi` parameter deleted would move pico's object layer below the port for 0 B an image (3.6) | - | - |
 | CP-6 | control in: the arms of the receive that are not a Push to a subscriber, as text.md S4 states them, `Abi` left in the rows as in CP-5 | CP-5 | the control arms of the generic receive |
 | CP-7 | open and close: the open plan and the teardown, as text.md S3 and U1 3.6 state them, `Abi` left in the rows as in CP-5 | CP-5 | the open's and the close's parameters |
-| CP-8 | scouting and the admin space's answers; the plane's last body moves into its crate | CP-5 to CP-7; the bodies that still name `Abi` move with CP-4 | the last control body that names `L`, `C` or `Abi` |
+| CP-8 | scouting and the admin space's answers; the plane's last body moves into its crate | CP-5 to CP-7 | the last control body that names `L` or `C`; the bodies that touch the rows stay with the shells (3.6) |
 
-The order is CP-1, CP-5, T-ROWS, CP-6, CP-7, CP-8; CP-4 comes with the reading of an image of two ABIs (3.6), and the bodies that name `Abi` stay in the engine's crate until then. CP-2 and CP-3 of the first draft are
+The order is CP-1, CP-5, T-ROWS, CP-6, CP-7, CP-8. CP-2 and CP-3 of the first draft are
 parts (a) and (b) of CP-5: the sends they were to gather were one body already but two, and the
 clock is read once, so neither removes a parameter before the walks do. CP-6 and CP-7 are the rows
 text.md names T-READ and T-OPEN. No lane holds those now, and this lane writes them, so one lane
@@ -243,15 +253,16 @@ of section 2:
 |---|---:|---:|---|
 | open, assembly, close (CP-7) | about 15,200 (text.md S3) | -8 to -10.7 K | text.md S3's estimate, which holds by P5's form alone |
 | replay and its writers (CP-1, CP-5) | to be read in CP-0 | 0 to -0.5 K | read 2026-12-09: the change's send is one body already and the replay is instantiated once in this image, so what moves out of the record's type is not copied less here; the two closures and the second walk over the kinds go |
-| the tables' heads and callback column (CP-4) | the three tables of rows that keep a callback | +0.1 to +2.2 K | one ABI is instantiated in this image, so the tables' bodies are not copied less here; form (A) of 3.6 adds its second place to four shared bodies, and a column view at the callers was read at +1,008 B client and +2,202 B api by D9.2. Each further ABI an image instantiates copies the heads' bodies no more |
+| the tables' heads and callback column (CP-4) | the three tables of rows that keep a callback | 0 | not built: one `Abi` an image (3.6) |
 | control in (CP-6) | part of text.md S4's 11,600 | -2 to -4 K | the control arms out of the generic receive |
 | scouting, admin (CP-8) | to be read in CP-0 | -1 to -3 K | the same form |
 | total on the pico image | 145 K of generic control code | -11 to -18 K | |
 
-Where the engine is instantiated more than once, each further instantiation now copies the whole
-control plane; after the split it copies the shells alone. That is the larger effect, and it is
-the one T9 needs (section 6). CP-M1 can move these numbers in either direction; it is read before
-CP-4, and this table is rewritten with it.
+Where the engine is instantiated more than once with other link or clock types, each further
+instantiation now copies the whole control plane; after the split it copies the shells alone.
+That is the larger effect, and it is the one T9 needs (section 6). No shipped image instantiates
+it with more than one `Abi` (3.6). CP-M1 can move these numbers in either direction; it is read
+before CP-6, and this table is rewritten with it.
 
 ## 6. Relation to D3, U1 and T9
 
@@ -260,8 +271,8 @@ CP-4, and this table is rewritten with it.
   nothing in the pico image (D3 4.3, G1). This lane changes nothing above that line: `SessionApi`
   keeps its methods, and the inherent methods it forwards to become the shells of section 3.2. The
   plane is part of L3, below the session's inherent methods, not a third layer between the doors and
-  L3 (D3 3.1). D3-8 and CP-1 and CP-5 are independent; CP-4 lands on the row layout of T-ROWS, which this lane
-  opens, D3-6 not being on main. D3-9 (the
+  L3 (D3 3.1). D3-8 and CP-1 and CP-5 are independent; T-ROWS, which this lane
+  opens, D3-6 not being on main, changes the rows and not the plane. D3-9 (the
   tokio path deleted with P5) is not a precondition: the tokio engine does not reach the cooperative
   session's control code.
 - **U1.** U1 3.6's open as a const region plan is CP-7's input: the plan is the plane's, the placing
@@ -297,3 +308,6 @@ CP-4, and this table is rewritten with it.
    which this lane opens, then CP-4 (coordinator, 2026-12-09).
 5. CP-6 and CP-7 come before CP-4, as plane functions with `Abi` left in the rows; CP-4 waits for
    the reading of an image of two ABIs (3.6) (coordinator, 2026-12-09).
+6. CP-4 is not needed and U-ABI is rejected: every shipped image instantiates one `Abi`, and the
+   engine's type parameter over the ABI's form is the abstraction kept (3.6) (coordinator,
+   2026-12-09).
