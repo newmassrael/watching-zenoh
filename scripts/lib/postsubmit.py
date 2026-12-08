@@ -683,32 +683,48 @@ def culprit(root: Path, provider, lane_id: str, tip: str, depth: int, next_out: 
         if next_out is not None:
             next_out.write_text(commit, encoding="utf-8")
         return JUDGE
-    judged = sum(1 for c in candidates[:-1] if verdicts[c] is not None)
     rows = [(good, digests[good], "pass")]
     rows += [(c, digests[c], str(verdicts[c])) for c in candidates if verdicts[c] is not None]
     if rows[-1][0] != tip_sha:
         rows.append((tip_sha, tip_digest, "fail"))
+    here, texts = keep_repay(root, lane_id, tip_sha, good, commit, candidates, verdicts, rows, len(span))
+    print(texts["decision.txt"].rstrip())
+    print(repay_line(here))
+    return NAMED
+
+
+def keep_repay(root: Path, lane_id: str, tip: str, good: str, commit: str, candidates: list[str],
+               verdicts: dict[str, str | None], rows: list[tuple[str, str, str]],
+               landings: int) -> tuple[Path, dict[str, str]]:
+    """Write the files of the round that repays a red whose culprit search named `commit`, under
+    `postsubmit/repay/<lane>/<tip>/` of the store, with `culprit.json` (which `first_red` reads
+    the culprit's Change-Id through); the directory and the texts. Every culprit search writes
+    here, the fleet's (`culprit`) and the hosted push runs' (`scripts/lib/hosted_ranges.py`), so a
+    repay has one shape whoever found it."""
+    judged = sum(1 for c in candidates[:-1] if verdicts.get(c) is not None)
     subject = ledger.git(root, "log", "-1", "--format=%s", commit).strip()
     first = ledger.git(root, "rev-parse", f"{commit}^1", check=False).strip()
     commits = ledger.git(root, "log", "--no-merges", "--format=%h %s", f"{first}..{commit}").splitlines() \
         if first else []
-    texts = repay_texts(lane_id, tip_sha, good, len(span), commit, subject, candidates, judged, rows,
-                        commits)
-    here = ledger.store_root(root) / TIPS_DIR / REPAY_DIR / ledger.safe(lane_id) / tip_sha
+    texts = repay_texts(lane_id, tip, good, landings, commit, subject, candidates, judged, rows, commits)
+    here = ledger.store_root(root) / TIPS_DIR / REPAY_DIR / ledger.safe(lane_id) / tip
     here.mkdir(parents=True, exist_ok=True)
     for name, text in texts.items():
         (here / name).write_text(text, encoding="utf-8")
     (here / "culprit.json").write_text(json.dumps({
-        "lane_id": lane_id, "tip": tip_sha, "good": good, "culprit": commit,
+        "lane_id": lane_id, "tip": tip, "good": good, "culprit": commit,
         "candidates": candidates, "verdicts": verdicts,
         "digests": {c: d for c, d, _ in rows}}, indent=1, sort_keys=True) + "\n",
         encoding="utf-8")
-    print(texts["decision.txt"].rstrip())
-    print(f"postsubmit: the round's files are in {here}; land the fix with")
-    print(f"  bash scripts/land.sh -- --decision-file {here}/decision.txt "
-          f"--verification-file {here}/verification.txt --carry-file {here}/carry.txt "
-          f"--changes-file <the fix's changes> --impact <store section ids>")
-    return NAMED
+    return here, texts
+
+
+def repay_line(here: Path) -> str:
+    """Where a repay's files are, and the `scripts/land.sh` line that files them with the fix."""
+    return (f"postsubmit: the round's files are in {here}; land the fix with\n"
+            f"  bash scripts/land.sh -- --decision-file {here}/decision.txt "
+            f"--verification-file {here}/verification.txt --carry-file {here}/carry.txt "
+            f"--changes-file <the fix's changes> --impact <store section ids>")
 
 
 def red_rows(rows: list[dict], record: dict, firsts: dict[str, tuple[str, str | None]],

@@ -40,6 +40,15 @@ pub const READS: Reads = Reads {
     outside: &[],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 /// The script's docstring, which it prints for an argv it does not take.
 pub const DOC: Docstring = r#"R4796 (no register item) -- every hosted job that may run on Windows lets git write long paths
 before it checks out.
@@ -318,6 +327,10 @@ impl Gate for WindowsLongpaths {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

@@ -2132,7 +2132,9 @@ mod egress_gate {
             )
         };
         let snapshot = |key: &str| actions.send_interest_liveliness_get(12, 0, Some(key));
-        let sends: [(&str, &dyn Fn(&str) -> Result<(), SendWireError>); 3] = [
+        /// A send of the session that asks its egress gate, by the key it sends on.
+        type KeySend<'a> = &'a dyn Fn(&str) -> Result<(), SendWireError>;
+        let sends: [(&str, KeySend<'_>); 3] = [
             ("query", &query),
             ("owned query", &owned_query),
             ("liveliness get", &snapshot),
@@ -9937,7 +9939,7 @@ mod link_place {
             })
         }
 
-        fn from_slot(&self) -> Vec<Vec<u8>> {
+        fn sent_from_slot(&self) -> Vec<Vec<u8>> {
             self.from_slot.lock().expect("the sends").clone()
         }
 
@@ -10081,7 +10083,7 @@ mod link_place {
         let mut lend = LinkLend::new();
         assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
         assert_eq!(link.as_bytes(), [alloc::vec![1, 2, 3, 4]]);
-        assert!(link.from_slot().is_empty());
+        assert!(link.sent_from_slot().is_empty());
         #[cfg(feature = "transport-tx-lend")]
         assert_eq!(
             (
@@ -10110,7 +10112,7 @@ mod link_place {
         let wire = LinkWire::new(&route);
         let mut lend = LinkLend::new();
         assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
-        assert_eq!(link.from_slot(), [alloc::vec![1, 2, 3, 4]]);
+        assert_eq!(link.sent_from_slot(), [alloc::vec![1, 2, 3, 4]]);
         assert!(link.as_bytes().is_empty(), "nothing was copied out");
         assert_eq!(link.aborted.load(Ordering::SeqCst), 0);
         assert_eq!(
@@ -10140,7 +10142,7 @@ mod link_place {
             "the short slot went back"
         );
         assert_eq!(link.as_bytes(), [alloc::vec![1, 2, 3, 4]]);
-        assert!(link.from_slot().is_empty());
+        assert!(link.sent_from_slot().is_empty());
         assert_eq!(lend.frame_counts().heap_frames, 1);
         #[cfg(feature = "transport-batching")]
         {
@@ -10167,10 +10169,10 @@ mod link_place {
         assert!(lend.claim(&wire, 4, FRAME));
         lend.release(&wire);
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
-        assert!(link.from_slot().is_empty() && link.as_bytes().is_empty());
+        assert!(link.sent_from_slot().is_empty() && link.as_bytes().is_empty());
         assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
         assert_eq!(link.acquired.load(Ordering::SeqCst), 2);
-        assert_eq!(link.from_slot().len(), 1);
+        assert_eq!(link.sent_from_slot().len(), 1);
     }
 
     /// A batch claimed on a conduit other than the default one has its slot recorded on its link
@@ -10201,7 +10203,7 @@ mod link_place {
         assert_eq!(link.aborted.load(Ordering::SeqCst), 1);
         assert_eq!(send_four(&mut lend, &wire, high), PlaceOffer::Sent);
         assert_eq!(
-            link.from_slot(),
+            link.sent_from_slot(),
             [alloc::vec![1, 2, 3, 4]],
             "sent as the slot"
         );
@@ -10230,7 +10232,7 @@ mod link_place {
                 1,
                 "one slot, lent with the room"
             );
-            assert_eq!(link.from_slot(), [alloc::vec![1, 2, 3, 4]]);
+            assert_eq!(link.sent_from_slot(), [alloc::vec![1, 2, 3, 4]]);
         }
         {
             let wire = LinkWire::new(&route);
@@ -10295,7 +10297,7 @@ mod link_place {
             );
             assert_eq!(send_four(&mut lend, &wire, FRAME), PlaceOffer::Sent);
             assert_eq!(
-                link.from_slot(),
+                link.sent_from_slot(),
                 [alloc::vec![1, 2, 3, 4]],
                 "the room's slot"
             );
@@ -10361,7 +10363,7 @@ mod link_place {
             PlaceOffer::Sent
         );
         assert_eq!(link.as_bytes(), [alloc::vec![1, 2, 3, 4]]);
-        assert!(link.from_slot().is_empty(), "nothing left in a slot");
+        assert!(link.sent_from_slot().is_empty(), "nothing left in a slot");
         assert_eq!(lend.batch_counts().moved_to_heap, 1);
     }
 }

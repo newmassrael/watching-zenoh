@@ -2298,6 +2298,16 @@ pub struct CoopEngine<
     /// Which owner of the pool owns each face, and in which run of read tasks (`owners`).
     #[cfg(wz_owners)]
     owners: owners::Owners,
+    /// Whether threads of the library's read team past its first come to the reader's seat beside
+    /// it (`CoopEngine::team_follows`): set by a start that made such a team, cleared by its
+    /// stop. A team whose threads own faces (`owners`), a read of the program's and a read with
+    /// no task have none.
+    #[cfg(all(
+        wz_leaders,
+        feature = "read-team",
+        any(feature = "listen", feature = "group")
+    ))]
+    followers: AtomicBool,
     /// The pool a test gave the session (`CoopEngine::use_pool`), null for the process's.
     #[cfg(all(test, wz_owners))]
     test_pool: core::sync::atomic::AtomicPtr<owners::OwnerPool>,
@@ -12648,18 +12658,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Have the session answer the Scouts of its scouting group from now on (`scout-answer`):
-    /// its open returned. A reader already waiting is woken, so its next wait names the group.
+    /// its open returned. A reader already waiting is woken, so its next wait names the group. A
+    /// session that answers no Scout has no group to name, and its reader is not woken: the wake
+    /// would end the next read's wait at once and serve the session's own entry for nothing.
     #[cfg(feature = "scout-answer")]
     fn begin_answering(&self) {
-        if let Some(mut core) = self.live() {
-            if let Some(answer) = core.0.engine.scout_answer.as_mut() {
-                answer.arm();
+        let armed = self.live().is_some_and(|mut core| {
+            let Some(answer) = core.0.engine.scout_answer.as_mut() else {
+                return false;
+            };
+            answer.arm();
+            true
+        });
+        #[cfg(feature = "threads")]
+        if armed {
+            if let Some(waker) = &self.reader_wake {
+                waker.wake_by_ref();
             }
         }
-        #[cfg(feature = "threads")]
-        if let Some(waker) = &self.reader_wake {
-            waker.wake_by_ref();
-        }
+        #[cfg(not(feature = "threads"))]
+        let _ = armed;
     }
 
     /// The engine [`Self::open_made_in`] opens, built where it is kept and not yet bound, joined
@@ -13642,6 +13660,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).claim_room).write(claim_room);
             #[cfg(wz_owners)]
             addr_of_mut!((*at).owners).write(owners::Owners::new());
+            #[cfg(all(
+                wz_leaders,
+                feature = "read-team",
+                any(feature = "listen", feature = "group")
+            ))]
+            addr_of_mut!((*at).followers).write(AtomicBool::new(false));
             #[cfg(all(test, wz_owners))]
             addr_of_mut!((*at).test_pool)
                 .write(core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()));
@@ -13786,6 +13810,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     claim_room: _,
                 #[cfg(wz_owners)]
                     owners: _,
+                #[cfg(all(
+                    wz_leaders,
+                    feature = "read-team",
+                    any(feature = "listen", feature = "group")
+                ))]
+                    followers: _,
                 #[cfg(all(test, wz_owners))]
                     test_pool: _,
                 #[cfg(all(wz_leaders, not(any(feature = "listen", feature = "group"))))]
@@ -14067,7 +14097,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// How many replies the session's groups dropped (`GroupTxCounts::dropped`). Compiled where
     /// its readers are, as [`Self::rooms`] is.
-    #[cfg(all(test, feature = "std", feature = "group", feature = "app-transport"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group",
+        feature = "app-transport",
+        feature = "threads",
+        feature = "multicast-send-hold",
+        feature = "tx-fragment-credit",
+        feature = "query",
+        feature = "queryable",
+        wz_finals_kept
+    ))]
     pub(crate) fn group_reply_drops(&self) -> u32 {
         self.live().map_or(0, |core| {
             core.0
@@ -20422,14 +20463,18 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         } else {
             0
         };
-        // Written under the reader's lock, which the stop clears it under: a pass of the seat
-        // reads whether the team leads and follows by it (`CoopEngine::team_follows`).
-        #[cfg(wz_owners)]
-        self.owners.set_width(owning);
         #[cfg(wz_owners)]
         let members = if owning == 0 { READ_TEAM - 1 } else { 0 };
         #[cfg(all(feature = "read-team", not(wz_owners)))]
         let members = READ_TEAM - 1;
+        // Written under the reader's lock, which the stop clears it under: a pass of the seat
+        // reads whether the team leads and follows by it (`CoopEngine::team_follows`).
+        #[cfg(all(
+            wz_leaders,
+            feature = "read-team",
+            any(feature = "listen", feature = "group")
+        ))]
+        self.followers.store(members > 0, Ordering::Release);
         #[cfg(feature = "read-team")]
         let (team, short) = {
             let mut team: Team = [const { None }; TEAM_PLACES];
@@ -20493,14 +20538,15 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             {
                                 team = members;
                             }
-                            #[cfg(wz_owners)]
-                            self.owners.set_width(0);
+                            #[cfg(all(
+                                wz_leaders,
+                                feature = "read-team",
+                                any(feature = "listen", feature = "group")
+                            ))]
+                            self.followers.store(false, Ordering::Release);
                             (Some(thread), stopped)
                         }
                         program => {
-                            // A driven read of the library's gives no face past its run.
-                            #[cfg(wz_owners)]
-                            self.owners.set_width(0);
                             *reader = program;
                             (None, stopped)
                         }

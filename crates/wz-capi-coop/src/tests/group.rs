@@ -2205,7 +2205,7 @@ mod watched {
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::Duration;
 
-    use wz_capi_port::{PeerLists, SessionApi, SessionDrive};
+    use wz_capi_port::{PeerLists, SessionDrive};
     use wz_session_core::face::{FaceEventKind, FaceEventSink, FaceSnapshot};
     use wz_session_core::link::LinkKind;
 
@@ -6815,7 +6815,7 @@ fn a_lend_only_build_refuses_a_member_of_a_compressing_group() {
 mod shared_memory {
     use std::sync::{Arc, Mutex};
 
-    use wz_capi_port::{SessionApi, SessionDrive, SubscriberSink, WireKey};
+    use wz_capi_port::{SessionDrive, SubscriberSink, WireKey};
     use wz_session_core::link::RxBytes;
     use wz_session_core::locality::Locality;
     use wz_session_core::publish_options::PublishOptions;

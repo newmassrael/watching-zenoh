@@ -47,6 +47,15 @@ pub const READS: Reads = Reads {
     outside: &[],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 const SCRIPT_REL: &str = "scripts/measure-codec-footprint.sh";
 const MAP_NAME: &str = "CODEC_ELISION_WITNESS";
 const BOUNDARY: &str = "#[inline(never)]";
@@ -519,6 +528,10 @@ impl Gate for WitnessBoundaryGate {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

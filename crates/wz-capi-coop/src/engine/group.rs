@@ -1711,7 +1711,18 @@ impl<
 
     /// How many replies the group dropped, for want of a slot or of room, or of a place in its
     /// row. Read only by `CoopEngine::group_reply_drops`, and compiled where it is.
-    #[cfg(all(test, feature = "std", feature = "app-transport"))]
+    #[cfg(all(
+        test,
+        feature = "std",
+        feature = "group",
+        feature = "app-transport",
+        feature = "threads",
+        feature = "multicast-send-hold",
+        feature = "tx-fragment-credit",
+        feature = "query",
+        feature = "queryable",
+        wz_finals_kept
+    ))]
     pub(super) fn reply_drops(&self) -> u32 {
         self.counts().dropped()
     }

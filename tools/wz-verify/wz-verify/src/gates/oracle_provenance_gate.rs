@@ -55,6 +55,15 @@ pub const READS: Reads = Reads {
     outside: &[],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 const RESOLVER_LIB: &str = "crates/wz-integration-tests/src/lib.rs";
 const RESOLVER_TESTS: &str = "crates/wz-integration-tests/tests";
 // The pico oracles' resolvers live in the build-helper crate, because the pico ABI crate's own
@@ -558,6 +567,10 @@ impl Gate for OracleProvenance {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {

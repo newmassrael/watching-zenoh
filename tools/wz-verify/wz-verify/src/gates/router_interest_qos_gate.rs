@@ -52,6 +52,15 @@ pub const READS: Reads = Reads {
     outside: &[],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 const BUILDER_FILE: &str = "crates/wz-session-core/src/interest_build.rs";
 const ROUTER_PLANE_BUILDER: &str = "build_interest_propagated";
 const ROUTER_FACE_ID_FILE: &str = "crates/wz-router-core/src/face.rs";
@@ -924,6 +933,10 @@ impl Gate for RouterInterestQos {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

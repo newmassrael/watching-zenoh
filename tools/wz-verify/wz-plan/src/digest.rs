@@ -200,29 +200,56 @@ fn upstream_re() -> &'static Re {
 }
 
 /// `_GATE_RUN`: a shell line's run of a gate through the wrapper, the word after the wrapper's
-/// name, read from the executed lines with a newline after them.
+/// name, read from the executed lines with a newline after them; and the words after it to the
+/// end of the command, which say the mode it runs in ([`selftest_alone`]).
 fn gate_run_re() -> &'static Re {
     static RE: OnceLock<Re> = OnceLock::new();
     re(
         &RE,
-        r#"wz-verify\.sh["']?[ \t]+["']?([a-z_][a-z0-9_]*)[\s"';)|&]"#,
+        concat!(
+            r#"wz-verify\.sh["']?[ \t]+["']?([a-z_][a-z0-9_]*)["']?"#,
+            r#"((?:[ \t]+[^\s;)|&<>]+)*)(?=[\s"';)|&<>])"#,
+        ),
     )
 }
 
-/// `_GATE_READS`: a port's declaration of what a run of its gate reads, in the form rustfmt
-/// writes it: whether it asks cargo about the graph, the paths it reads, the variables of the
-/// environment it reads and what it reads outside the tree, which no key holds.
-fn gate_reads_re() -> &'static Re {
-    static RE: OnceLock<Re> = OnceLock::new();
-    re(
-        &RE,
+/// `SELFTEST`: the argv of a run of a gate's selftest alone, the one run a port may declare
+/// apart (`const SELFTEST_READS`, `Gate::selftest_reads`).
+pub const SELFTEST: &str = "--selftest";
+
+/// `_selftest_alone`: whether a gate run with `words` after the gate's name (quotes about a word
+/// dropped) runs its selftest alone. Any other word, a redirection's, an expansion or a
+/// continuation, makes it a run of another mode, held to what the port declares every run reads.
+pub fn selftest_alone<S: AsRef<str>>(words: &[S]) -> bool {
+    matches!(words, [only] if only.as_ref().trim_matches(|c| c == '"' || c == '\'') == SELFTEST)
+}
+
+/// The form of a port's declaration of `name`, in the form rustfmt writes it: whether it asks
+/// cargo about the graph, the paths it reads, the variables of the environment it reads and what
+/// it reads outside the tree, which no key holds.
+fn reads_form(name: &str) -> String {
+    format!(
         concat!(
-            r#"\bconst READS: Reads = Reads \{\s*graph: (true|false),\s*"#,
+            r#"\bconst {}: Reads = Reads \{{\s*graph: (true|false),\s*"#,
             r#"paths: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],\s*"#,
             r#"env: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],\s*"#,
-            r#"outside: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],?\s*\};"#,
+            r#"outside: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],?\s*\}};"#,
         ),
+        name
     )
+}
+
+/// `_GATE_READS`: a port's declaration of what a run of its gate reads.
+fn gate_reads_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| Re::new(&reads_form("READS"), pyre::NONE))
+}
+
+/// `_GATE_SELFTEST_READS`: the selftest's own declaration, read where a run is of the selftest
+/// alone.
+fn gate_selftest_reads_re() -> &'static Re {
+    static RE: OnceLock<Re> = OnceLock::new();
+    RE.get_or_init(|| Re::new(&reads_form("SELFTEST_READS"), pyre::NONE))
 }
 
 fn gate_path_re() -> &'static Re {
@@ -248,17 +275,28 @@ pub struct GateReads {
 
 /// `gate_reads`: what a run of `gate` reads beside the binary's sources, as its port declares
 /// it (`const READS` of `gate_port(gate)`, which the binary's `Gate::reads` returns and every
-/// run of the gate is held to). What it reads outside the tree is declared beside it for whoever
-/// reads the port, and keyed by nothing. Err says why there is no declaration, so no plan keys a
-/// run of the gate.
-pub fn gate_reads(tree: &Corpus, gate: &str) -> Result<Result<GateReads, String>, Error> {
+/// run of the gate is held to). A run of the selftest alone (`selftest`) reads what `const
+/// SELFTEST_READS` declares where the port declares it (`Gate::selftest_reads`, which that run
+/// is held to). What it reads outside the tree is declared beside it for whoever reads the port,
+/// and keyed by nothing. Err says why there is no declaration: the tree holds no such port, or the
+/// port declares no READS, so no plan keys a run of the gate in any mode.
+pub fn gate_reads(
+    tree: &Corpus,
+    gate: &str,
+    selftest: bool,
+) -> Result<Result<GateReads, String>, Error> {
     let Some(text) = tree.text(&gate_port(gate))? else {
         return Ok(Err(format!("no gate {gate} is in {GATE_PORTS}")));
     };
-    let Some(m) = gate_reads_re().search(text) else {
+    let Some(every) = gate_reads_re().search(text) else {
         return Ok(Err(format!(
             "the port of {gate} declares no READS this reader reads"
         )));
+    };
+    let m = if selftest {
+        gate_selftest_reads_re().search(text).unwrap_or(every)
+    } else {
+        every
     };
     let items = |group: usize| -> Vec<String> {
         gate_path_re()
@@ -274,14 +312,15 @@ pub fn gate_reads(tree: &Corpus, gate: &str) -> Result<Result<GateReads, String>
     }))
 }
 
-/// `_reach_gate`: into `r`, what a run of `gate` reads as its port declares it: the port, the
-/// paths it names and the graph where it asks cargo about it, and each variable it reads that a
-/// program's key does not hold; why there is no declaration in `r.gates`.
-fn reach_gate(tree: &Corpus, gate: &str, r: &mut Reach) -> Result<(), Error> {
-    if r.gates.contains_key(gate) {
+/// `_reach_gate`: into `r`, what a run of `gate` reads as its port declares it (of the selftest
+/// alone where `selftest`): the port, the paths it names and the graph where it asks cargo about
+/// it, and each variable it reads that a program's key does not hold; why there is no declaration
+/// in `r.gates`.
+fn reach_gate(tree: &Corpus, gate: &str, r: &mut Reach, selftest: bool) -> Result<(), Error> {
+    if !r.gate_runs.insert((gate.to_string(), selftest)) {
         return Ok(());
     }
-    match gate_reads(tree, gate)? {
+    match gate_reads(tree, gate, selftest)? {
         Err(why) => {
             r.gates.insert(gate.to_string(), Some(why));
         }
@@ -710,6 +749,8 @@ struct Reach {
     /// Each gate a shell text runs through the wrapper, and why a plan has no declaration of what
     /// a run of it reads (None where its port declares one, which the reach holds).
     gates: IndexMap<String, Option<String>>,
+    /// Each gate run read, by the gate and whether it runs the selftest alone.
+    gate_runs: HashSet<(String, bool)>,
     /// The modes each script has been read in, keyed by the path and whether it is read as the
     /// planner's code, which names no input: a module the planner and a lane's script both
     /// import is read for each.
@@ -1307,7 +1348,8 @@ impl Digester {
                 }
                 let lines = format!("{body}\n");
                 for m in gate_run_re().finditer(&lines) {
-                    reach_gate(tree, m.g(1), r)?;
+                    let words: Vec<&str> = m.g(2).split_whitespace().collect();
+                    reach_gate(tree, m.g(1), r, selftest_alone(&words))?;
                 }
             }
             let named = self.names_in(b, &text, &base, kind, &modes, &used);
@@ -1443,7 +1485,8 @@ impl Digester {
                     .insert(refused, format!("it names no gate of {GATE_PORTS}"));
                 return Ok(None);
             }
-            reach_gate(tree, &gate, &mut r)?;
+            let words = argv.get(at + 2..).unwrap_or_default();
+            reach_gate(tree, &gate, &mut r, selftest_alone(words))?;
             if let Some(Some(why)) = r.gates.get(&gate) {
                 self.unkeyed.insert(refused, why.clone());
                 return Ok(None);

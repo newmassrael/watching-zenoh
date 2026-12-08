@@ -161,6 +161,15 @@ port's commit against the whole script. It follows five rules, in this order.
    `cx.elsewhere(root, <what>)`, whose reads are recorded as reads of `<what>`. A selftest's own
    scratch directory is read through `outside` too, under a name that says it is the selftest's.
 
+   A selftest drives its rules over fixtures and reads of the tree only what its own lists name,
+   so a port whose check reads more declares its selftest apart: `pub const SELFTEST_READS:
+   Reads`, in the same form, returned by `Gate::selftest_reads`. A run whose words are
+   `--selftest` alone is held to it (`gate::declared_reads`) and keyed by it; every other run,
+   `--selftest --check` too, is held to `READS`, which covers the selftest as well. The plan reads
+   it the same way (`lane_digest._selftest_alone`), so a word it cannot read beside the mode (a
+   redirection's descriptor, an expansion) keys the run by `READS`. The run over this repository
+   (`over_this_repository::<module>`) prints the declaration that covers the selftest alone.
+
 ## Patterns the backtracking VM still runs
 
 `wz_corpus::pyre` runs a pattern on the regex crate's automata whenever its syntax tree can be

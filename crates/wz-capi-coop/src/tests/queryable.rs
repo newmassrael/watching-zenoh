@@ -656,7 +656,7 @@ fn a_frame_of_queries_read_while_the_link_has_no_room_is_answered_whole() {
         let count = asked.clone();
         declare(&engine, "demo/full/**", move |engine, query, row| {
             *count.lock().unwrap() += 1;
-            // A reply the link has no room for now is the session's to send once it has.
+            // A reply the link has no room for yet is the session's to send once it has.
             let _ = reply_own(engine, query, row, b"one");
         });
         sim.steps_until(&engine, 0, "the router to see the queryable", || {

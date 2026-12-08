@@ -43,12 +43,16 @@
 //!    script prints Python's `repr`, and a failing population row prints neither.
 //! 5. A finding quotes a loop's iterable and the arguments it adds as the file writes them
 //!    (`ast.get_source_segment`), where the script prints `ast.unparse` of them.
+//! 6. The members run side by side, as many at once as the machine runs, each member's two runs
+//!    one after the other; the script runs one member at a time. The verdicts are printed in
+//!    path order either way, once every member has run.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, OnceLock};
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -722,7 +726,7 @@ struct Judged {
 
 /// What runs a member: its path, the environment it adds and the stall guard. Err when the
 /// interpreter cannot be started or waited for, which judges nothing.
-type Runner<'r> = dyn Fn(&str, &[(&str, String)], f64) -> Result<Run, String> + 'r;
+type Runner<'r> = dyn Fn(&str, &[(&str, String)], f64) -> Result<Run, String> + Sync + 'r;
 
 /// A float as Python's `format(x, "g")` writes the guards this gate is given: an integral value
 /// without its fraction, any other with six significant digits and no trailing zero.
@@ -1048,7 +1052,7 @@ fn judge(
     table_text: &str,
     guard: f64,
     on_result: &mut dyn FnMut(&Judged, bool),
-    resolve: &dyn Fn(&Path) -> String,
+    resolve: &(dyn Fn(&Path) -> String + Sync),
 ) -> Result<(Vec<Judged>, Vec<String>), String> {
     let (rows, mut found) = parse_table(table_text);
     let mut seen: BTreeMap<String, usize> = BTreeMap::new();
@@ -1071,11 +1075,37 @@ fn judge(
     }
     let parent = wz_corpus::scratch::TempDir::new("wz-selftest-twice-")
         .map_err(|e| format!("a scratch directory cannot be made: {e}"))?;
+    // The members are independent processes, which the lanes already run side by side: each
+    // member's two runs are made one after the other by one worker, the members are shared out
+    // over as many workers as the machine runs at once, and the results are read in path order.
+    // One at a time, the gate's time was the sum of every selftest run twice.
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(paths.len().max(1));
+    let next = AtomicUsize::new(0);
+    let slots: Vec<OnceLock<Result<Judged, String>>> =
+        paths.iter().map(|_| OnceLock::new()).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(path) = paths.get(i) else {
+                    break;
+                };
+                let scratch = parent.path.join(i.to_string());
+                let result = std::fs::create_dir(&scratch)
+                    .map_err(|e| format!("{}: {e}", scratch.display()))
+                    .and_then(|()| run_twice(path, runner, guard, &scratch, resolve));
+                // Each index is taken by one worker, so its slot is set once.
+                let _ = slots[i].set(result);
+            });
+        }
+    });
     let mut results = Vec::new();
-    for (i, path) in paths.iter().enumerate() {
-        let scratch = parent.path.join(i.to_string());
-        std::fs::create_dir(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
-        let result = run_twice(path, runner, guard, &scratch, resolve)?;
+    for (path, slot) in paths.iter().zip(slots) {
+        let result = slot
+            .into_inner()
+            .unwrap_or_else(|| Err(format!("{path}: no worker ran it")))?;
         on_result(&result, seen.contains_key(path));
         results.push(result);
     }
@@ -1113,13 +1143,13 @@ fn judge(
 fn host_runner<'a>(
     cx: &'a Context,
     cwd: &'a Path,
-) -> impl Fn(&str, &[(&str, String)], f64) -> Result<Run, String> + 'a {
+) -> impl Fn(&str, &[(&str, String)], f64) -> Result<Run, String> + Sync + 'a {
     move |path, env, guard| host_run(cx.tracer().outside(RUNNER), cwd, path, env, guard)
 }
 
 /// `os.path.realpath` of a run's temporary directory, read as [`RUNNER`]; a path that cannot
 /// be resolved is itself.
-fn host_resolve(cx: &Context) -> impl Fn(&Path) -> String + '_ {
+fn host_resolve(cx: &Context) -> impl Fn(&Path) -> String + Sync + '_ {
     move |path| {
         cx.tracer()
             .outside(RUNNER)
@@ -1720,5 +1750,44 @@ mod tests {
         assert!(report
             .stderr
             .contains("one of the arguments --check --selftest --list is required"));
+    }
+
+    #[test]
+    fn python_selftest_determinism_runs_members_side_by_side_and_reports_them_in_order() {
+        // The first member is the slowest, so a worker that finished the others first must not
+        // reorder what is reported.
+        let runner = |path: &str, env: &[(&str, String)], _: f64| -> Result<Run, String> {
+            if path == "a.py" {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            let tmp = env
+                .iter()
+                .find(|(name, _)| *name == "TMPDIR")
+                .map_or(String::new(), |(_, value)| value.clone());
+            Ok(Run {
+                rc: Some(0),
+                stdout: format!("tmp {tmp}\n"),
+                stderr: String::new(),
+                seconds: 0.0,
+            })
+        };
+        let paths: Vec<String> = ["a.py", "b.py", "c.py"].map(String::from).to_vec();
+        let mut reported = Vec::new();
+        let (results, found) = judge(
+            &paths,
+            &runner,
+            &format!("{}\n", HEADER.join("\t")),
+            STALL_S,
+            &mut |result, _| reported.push(result.path.clone()),
+            &itself,
+        )
+        .unwrap();
+        assert_eq!(reported, paths);
+        assert_eq!(
+            results.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+            ["a.py", "b.py", "c.py"]
+        );
+        assert!(results.iter().all(|r| r.verdict == Verdict::Same));
+        assert_eq!(found, Vec::<String>::new());
     }
 }
