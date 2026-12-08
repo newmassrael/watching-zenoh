@@ -1636,6 +1636,13 @@
 "wz-capi-coop:tests::lease_turn:::9baef017 lease-beside-read" = ""
 "wz-capi-coop:tests::lease_turn:::9baef017 open-plan" = ""
 
+# The NICs a link said, read back by where its row names them (`link-accessors`): the simulated
+# world's redialled link (`tests::link_accessors::`) and two ends over loopback
+# (`tests::link_accessors_host::`, which the listening end needs `listen` for). One filter, both.
+"wz-capi-coop:tests::link_accessors:fe7ffef6" = "wz-capi-coop|hook|tests::link_accessors|"
+"wz-capi-coop:tests::link_accessors:fe7ffef6 link-accessors" = ""
+"wz-capi-coop:tests::link_accessors:fe7ffef6 listen" = ""
+
 # What a connectivity reader is told of one link (`link-facts`): two ends over loopback, each
 # stepped by its read task (`tests::link_facts::`, which the listening end needs `listen` for).
 "wz-capi-coop:tests::link_facts:::dd3f2373" = "wz-capi-coop|hook|tests::link_facts::|"
@@ -2761,6 +2768,15 @@
 "wz-capi-pico:config_policy::tests::the_document_door_refuses_e2e_without_the_capability:f5c1be69 config-document" = ""
 "wz-capi-pico:config_policy::tests::the_document_door_refuses_key_ids_without_the_capability:f5c1be69" = "wz-capi-pico|hook|config_policy::tests::the_document_door_refuses_key_ids_without_the_capability|"
 "wz-capi-pico:config_policy::tests::the_document_door_refuses_key_ids_without_the_capability:f5c1be69 config-document" = ""
+
+# The link accessors pico leaves as stubs answering the link's facts (`link-accessors`): the
+# told rows' unit tests and a link value over the simulated world behind the ABI (`sim_world`),
+# which reaches its record while the link stands. The module's other tests ride along.
+"wz-capi-pico:connectivity:::c386e3e6" = "wz-capi-pico|hook|connectivity::|"
+"wz-capi-pico:connectivity:::c386e3e6 app-transport" = ""
+"wz-capi-pico:connectivity:::c386e3e6 config-drive" = ""
+"wz-capi-pico:connectivity:::c386e3e6 link-accessors" = ""
+"wz-capi-pico:connectivity:::c386e3e6 session-step" = ""
 
 # A listener's history over the simulated world behind the ABI (`sim_world`), whose sessions
 # open over the program's transport and are stepped from the test's thread.

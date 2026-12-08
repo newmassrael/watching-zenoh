@@ -1,0 +1,9 @@
+summary = '''
+The link accessors zenoh-pico leaves as stubs answer the link's facts (the link-accessors
+capability): z_link_interfaces the NICs the link's stack named as it came up, asked back of the
+session while that link stands and the null array once it went; z_link_group a member's group;
+z_link_reliability a unicast link's reliability. No door and no layout changes: off, each answers
+as zenoh-pico's stub does.
+'''
+change = "addition"
+adds = ["link-accessors"]
