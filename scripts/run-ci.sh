@@ -5480,7 +5480,10 @@ layer_c0s_test_lane_discipline() {
 layer_c0det_python_selftest_determinism() {
     _runci_legs_open C0det || return 1
     _runci_leg python_selftest_determinism.selftest -- python3 scripts/lib/python_selftest_determinism.py --selftest
-    _runci_leg python_selftest_determinism --after python_selftest_determinism.selftest -- python3 scripts/lib/python_selftest_determinism.py --check
+    # Every selftest runs here with the tools its own lane provisions: the C ABI baseline gate's
+    # needs the pinned zig, as in Layer C0, and fails without it where the interpreter is required.
+    _runci_leg zig -- bash scripts/provision-zig.sh >/dev/null
+    _runci_leg python_selftest_determinism --after python_selftest_determinism.selftest,zig -- python3 scripts/lib/python_selftest_determinism.py --check
     _runci_legs_close
 }
 
