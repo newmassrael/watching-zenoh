@@ -24,6 +24,9 @@ use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::qos::CongestionControl;
 use wz_session_core::session_init_params::TxQueueConf;
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use super::sim::{each_seed, IpEngine, Sim, StandIn, STAND_IN_AT};
 use super::{config_zid, CatchAll, Command, ROUTER_ZID};
 use crate::{CoopConfig, EngineHold};
@@ -40,6 +43,11 @@ const PUT_AT_MOST: usize = 4;
 const AFTER: usize = 3;
 /// The key every put of these tests is on.
 const KEY: &str = "demo/expiry";
+/// The key of the droppable put a test makes inside the blocking put's wait, as a second stream's
+/// thread puts while the first waits.
+const BESIDE_KEY: &str = "demo/beside";
+/// The payload of that put.
+const BESIDE: &[u8] = b"beside the wait";
 
 /// A blocking put on [`KEY`] with no subscriber of the session to reach.
 fn blocking() -> PublishOptions<'static> {
@@ -61,6 +69,13 @@ fn keeping(no_progress_us: Option<u64>) -> TxQueueConf {
             &wz_session_core::limits::SessionLimits::BUILD,
         )
     }
+}
+
+/// A droppable put on [`BESIDE_KEY`] with no subscriber of the session to reach.
+fn droppable() -> PublishOptions<'static> {
+    PublishOptions::put()
+        .with_locality(Locality::Remote)
+        .with_congestion_control(CongestionControl::Drop)
 }
 
 /// A client publisher whose queue is `tx_queue`, dialling a stand-in that listens on TCP at
@@ -170,13 +185,34 @@ struct Stalled {
     closed: bool,
     /// The payloads the peer's catch-all subscriber received, in order, once it read again.
     received: Vec<Vec<u8>>,
+    /// What the droppable put made inside the first wait for room was answered, where one was.
+    beside: Option<Result<(), FanoutError>>,
+    /// Whether the peer received that put.
+    beside_received: bool,
+}
+
+/// How a stall past the deadline is made.
+#[derive(Clone, Copy)]
+struct Stall {
+    /// The `tx-no-progress-deadline` window, `None` for the policy off.
+    no_progress_us: Option<u64>,
+    /// Whether the blocking puts go through a declared publisher.
+    declared: bool,
+    /// Whether a droppable put is made inside the first blocking put's wait for room.
+    beside: bool,
 }
 
 /// A client publisher whose queue keeps its session past an expiry (`keeping(no_progress_us)`)
 /// brings its session up with the stand-in, whose link then takes nothing more: blocking puts are
-/// made, `declared` saying how, until one is refused, at most [`PUT_AT_MOST`]. The peer then
-/// reads again, [`AFTER`] more puts are made, and the session is stepped until it rests.
-fn stall_past_the_deadline(seed: u64, no_progress_us: Option<u64>, declared: bool) -> Stalled {
+/// made, `declared` saying how, until one is refused, at most [`PUT_AT_MOST`], a droppable put
+/// made inside the first wait for room where `beside` says so. The peer then reads again,
+/// [`AFTER`] more puts are made, and the session is stepped until it rests.
+fn stall_past_the_deadline(seed: u64, stall: Stall) -> Stalled {
+    let Stall {
+        no_progress_us,
+        declared,
+        beside,
+    } = stall;
     let sim = Sim::new(seed);
     let peer = sim.tcp_stand_in(STAND_IN_AT, ROUTER_ZID, CatchAll::Held);
     let publisher = publisher(&sim, keeping(no_progress_us));
@@ -188,6 +224,17 @@ fn stall_past_the_deadline(seed: u64, no_progress_us: Option<u64>, declared: boo
     };
     sim.rest(&publisher);
     sim.withhold_room(STAND_IN_AT);
+    let beside_answer: Rc<RefCell<Option<Result<(), FanoutError>>>> = Rc::default();
+    if beside {
+        let into = Rc::clone(&beside_answer);
+        let beside_publisher = EngineHold::clone(&publisher);
+        sim.beside_withheld_room(move || {
+            let answer = beside_publisher
+                .publish_on_wire_all(BESIDE_KEY, &WireKey::literal(), BESIDE, &droppable())
+                .map(drop);
+            *into.borrow_mut() = Some(answer);
+        });
+    }
     let clock = sim.clock();
     let mut answered = Vec::new();
     let mut refused = None;
@@ -211,33 +258,49 @@ fn stall_past_the_deadline(seed: u64, no_progress_us: Option<u64>, declared: boo
         answered.push(payload);
     }
     sim.rest(&publisher);
-    let received = peer.seen(|seen| {
-        seen.samples
+    let (received, beside_received) = peer.seen(|seen| {
+        let received = seen
+            .samples
             .iter()
             .filter(|(key, _)| key == KEY)
             .map(|(_, payload)| payload.clone())
-            .collect()
+            .collect();
+        let beside_received = seen
+            .samples
+            .iter()
+            .any(|(key, payload)| key == BESIDE_KEY && payload == BESIDE);
+        (received, beside_received)
     });
+    let beside = beside_answer.borrow_mut().take();
     Stalled {
         answered,
         refused,
         closed,
         received,
+        beside,
+        beside_received,
     }
 }
 
 /// What every stall past the deadline holds: the put that found no room is refused, as the
-/// transport not available, after the bound that ends it; the session is kept; and the peer
-/// receives exactly the puts answered as sent, in order, the frames the link owed when the put
-/// was refused and the puts made after it alike.
-fn assert_answers_are_deliveries(stalled: Stalled, bound_us: u64) {
+/// transport not available, once the bound that ends it is spent, and where that bound is a
+/// no-progress window, before the whole wait is; the session is kept; and the peer receives
+/// exactly the puts answered as sent, in order, the frames the link owed when the put was refused
+/// and the puts made after it alike.
+fn assert_answers_are_deliveries(stalled: &Stalled, bound_us: u64) {
     let (refusal, took_us, payload) = stalled
         .refused
+        .as_ref()
         .expect("a blocking put that found no room within its deadline was answered as sent");
-    assert_eq!(refusal, FanoutError::Expired);
+    let took_us = *took_us;
+    assert_eq!(*refusal, FanoutError::Expired);
     assert!(
         took_us >= bound_us,
         "the refused put was refused after {took_us} us, before its {bound_us} us"
+    );
+    assert!(
+        bound_us == CLOSE_WAIT_US || took_us < CLOSE_WAIT_US,
+        "the put was refused after {took_us} us, its whole wait, not at its {bound_us} us window"
     );
     assert!(!stalled.closed, "the policy closed the session");
     assert!(
@@ -245,7 +308,7 @@ fn assert_answers_are_deliveries(stalled: Stalled, bound_us: u64) {
         "CONTROL: a put was answered as sent before the link filled"
     );
     assert!(
-        !stalled.received.contains(&payload),
+        !stalled.received.contains(payload),
         "the refused put reached the peer"
     );
     assert_eq!(
@@ -254,22 +317,37 @@ fn assert_answers_are_deliveries(stalled: Stalled, bound_us: u64) {
     );
 }
 
+/// The stall each test makes: the policy's window `no_progress_us`, `declared` saying how the
+/// blocking puts are made, and no put beside their wait.
+const fn alone(no_progress_us: Option<u64>, declared: bool) -> Stall {
+    Stall {
+        no_progress_us,
+        declared,
+        beside: false,
+    }
+}
+
 /// With the policy alone, a blocking put by options past `wait_before_close` is refused and the
 /// session kept, and every put answered as sent arrives. Turned red by a refusal a publish reads
 /// as a link that is down, which answers the dropped put as sent.
 #[test]
 fn a_blocking_put_past_its_deadline_is_refused_and_every_answered_put_arrives() {
     each_seed(|seed| {
-        assert_answers_are_deliveries(stall_past_the_deadline(seed, None, false), CLOSE_WAIT_US);
+        assert_answers_are_deliveries(
+            &stall_past_the_deadline(seed, alone(None, false)),
+            CLOSE_WAIT_US,
+        );
     });
 }
 
-/// The same with `tx-no-progress-deadline` beside it, whose window ends the put first.
+/// The same with `tx-no-progress-deadline` beside it, whose window ends the put first: refused
+/// once the window is spent and before the whole wait is. Turned red by a blocking put's wait that
+/// reads the whole wait alone and not the window.
 #[test]
 fn a_blocking_put_past_its_no_progress_window_is_refused_and_every_answered_put_arrives() {
     each_seed(|seed| {
         assert_answers_are_deliveries(
-            stall_past_the_deadline(seed, Some(NO_PROGRESS_US), false),
+            &stall_past_the_deadline(seed, alone(Some(NO_PROGRESS_US), false)),
             NO_PROGRESS_US,
         );
     });
@@ -280,10 +358,49 @@ fn a_blocking_put_past_its_no_progress_window_is_refused_and_every_answered_put_
 #[test]
 fn a_declared_publishers_blocking_put_past_its_deadline_is_refused() {
     each_seed(|seed| {
-        assert_answers_are_deliveries(stall_past_the_deadline(seed, None, true), CLOSE_WAIT_US);
         assert_answers_are_deliveries(
-            stall_past_the_deadline(seed, Some(NO_PROGRESS_US), true),
+            &stall_past_the_deadline(seed, alone(None, true)),
+            CLOSE_WAIT_US,
+        );
+        assert_answers_are_deliveries(
+            &stall_past_the_deadline(seed, alone(Some(NO_PROGRESS_US), true)),
             NO_PROGRESS_US,
         );
+    });
+}
+
+/// A droppable put made inside a blocking put's wait for room, as a second stream's thread puts
+/// while the first waits, leaves every blocking put answered as sent delivered, under the window
+/// and without it, and is itself delivered exactly when it is answered as sent. Turned red by a
+/// droppable send that takes or gives back the room or the slot the waiting put's link lent, so
+/// that a frame answered as sent never leaves.
+#[test]
+fn a_droppable_put_beside_the_wait_loses_no_answered_blocking_put() {
+    each_seed(|seed| {
+        for (no_progress_us, bound_us) in [
+            (None, CLOSE_WAIT_US),
+            (Some(NO_PROGRESS_US), NO_PROGRESS_US),
+        ] {
+            for declared in [false, true] {
+                let stalled = stall_past_the_deadline(
+                    seed,
+                    Stall {
+                        no_progress_us,
+                        declared,
+                        beside: true,
+                    },
+                );
+                assert_answers_are_deliveries(&stalled, bound_us);
+                let answer = stalled
+                    .beside
+                    .expect("CONTROL: the droppable put ran inside the blocking put's wait");
+                assert_eq!(
+                    answer.is_ok(),
+                    stalled.beside_received,
+                    "the droppable put was answered {answer:?} and received: {}",
+                    stalled.beside_received
+                );
+            }
+        }
     });
 }
