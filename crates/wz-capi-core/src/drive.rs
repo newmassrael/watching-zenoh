@@ -4151,9 +4151,10 @@ enum GroupLinkSpec {
         port: u16,
         opts: Box<wz_runtime_tokio::McastGroupOptions>,
     },
-    /// Open-debt item 911 — raw Ethernet, as the `reth/` endpoint configures it.
+    /// Open-debt item 911 — raw Ethernet, as the `reth/` endpoint configures it; held apart
+    /// as the UDP keys are, the locator being many times the size of a program transport's handle.
     #[cfg(all(feature = "raweth-transport", target_os = "linux"))]
-    RawEth(wz_runtime_tokio::raweth_link::RethLocator),
+    RawEth(Box<wz_runtime_tokio::raweth_link::RethLocator>),
     /// A group the program's transport joins, named by its endpoint: the program's stack holds
     /// the socket, and the group's link is held to the session's queue bound.
     #[cfg(feature = "app-transport")]
@@ -4215,7 +4216,7 @@ impl ResolvedGroup {
                 }),
             }),
             #[cfg(all(feature = "raweth-transport", target_os = "linux"))]
-            Ok(GroupLocator::RawEth(reth)) => Some(GroupLinkSpec::RawEth(reth)),
+            Ok(GroupLocator::RawEth(reth)) => Some(GroupLinkSpec::RawEth(Box::new(reth))),
             Ok(_) => {
                 log_open_failure(
                     &format!("group {endpoint}"),
@@ -4406,7 +4407,7 @@ async fn serve_beside_groups(setup: GroupSetup, role: impl Future<Output = ()>) 
                                     || {
                                         let reth = reth.clone();
                                         async move {
-                                            wz_runtime_tokio::raweth_group::RawEthGroupDriver::open_endpoint(reth)
+                                            wz_runtime_tokio::raweth_group::RawEthGroupDriver::open_endpoint(*reth)
                                         }
                                     },
                                     stop,
