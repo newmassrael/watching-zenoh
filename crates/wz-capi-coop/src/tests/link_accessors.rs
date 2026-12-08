@@ -3,7 +3,7 @@
 
 //! What a row of a face's link names of where the session keeps what the link said as it came up
 //! (`FaceLinkRow::said`), read back with no lock held between the two reads
-//! (`CoopEngine::with_said_interfaces`): the face's record while that link stands, and nothing once
+//! (`CoopEngine::with_said_link`): the face's record while that link stands, and nothing once
 //! it went or the link dialled again came up at its place. Each test runs in the simulated world
 //! (`tests::sim`) under each seed of its list, whose sockets name no NIC; the NICs a host's stack
 //! names are `tests::link_accessors_host`'s.
@@ -39,12 +39,12 @@ fn a_row_names_its_links_record_alone_and_only_while_it_stands() {
             "seed {seed:#x}: the row names its link"
         );
         assert_eq!(
-            engine.with_said_interfaces(first.said, |names| names.is_some()),
+            engine.with_said_link(first.said, |said| said.interfaces.is_some()),
             Some(false),
             "seed {seed:#x}: read while the link stands; the world's sockets name no NIC"
         );
         assert_eq!(
-            engine.with_said_interfaces(SaidAt::NONE, |_| ()),
+            engine.with_said_link(SaidAt::NONE, |_| ()),
             None,
             "seed {seed:#x}: a row that names no link reads nothing"
         );
@@ -55,7 +55,7 @@ fn a_row_names_its_links_record_alone_and_only_while_it_stands() {
             engine.face_link_at(0).is_none()
         });
         assert_eq!(
-            engine.with_said_interfaces(first.said, |_| ()),
+            engine.with_said_link(first.said, |_| ()),
             None,
             "seed {seed:#x}: the link went"
         );
@@ -74,12 +74,12 @@ fn a_row_names_its_links_record_alone_and_only_while_it_stands() {
             "seed {seed:#x}: a later link is a later generation"
         );
         assert_eq!(
-            engine.with_said_interfaces(first.said, |_| ()),
+            engine.with_said_link(first.said, |_| ()),
             None,
             "seed {seed:#x}: the first row names nothing at the place another link took"
         );
         assert_eq!(
-            engine.with_said_interfaces(again.said, |_| ()),
+            engine.with_said_link(again.said, |_| ()),
             Some(()),
             "seed {seed:#x}: the new row names the new link's record"
         );

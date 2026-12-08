@@ -184,6 +184,57 @@ fn two_sessions_over_streamed_quic_exchange_puts() {
     assert!(!endpoint.contains("rel="), "{endpoint}");
 }
 
+/// The client reads, by the row of its `quic/` link, streamed and of datagrams alike, the common
+/// name of the certificate the listener presented, as zenoh's QUIC link names its peer
+/// (`io/zenoh-link-commons/src/quic/utils.rs` @ `pub fn get_cert_common_name(`); the listener,
+/// whose client presented no certificate, reads none. Turned red by a connection that lends no
+/// certificate of its peer (`QuicConnection`'s `StreamSocket::peer_common_name`).
+#[cfg(feature = "link-accessors")]
+#[test]
+fn a_quic_link_names_the_common_name_its_peer_presented() {
+    let material = tls();
+    let name = |engine: &Engine| {
+        let (row, _) = engine.face_link_at(0).expect("a link");
+        engine.with_said_link(row.said, |said| said.cert_common_name.map(str::to_owned))
+    };
+    #[cfg(feature = "quic-datagram")]
+    let forms = ["", "?rel=0"];
+    #[cfg(not(feature = "quic-datagram"))]
+    let forms = [""];
+    for metadata in forms {
+        let listener = Stepped::new(open_on(
+            CoopConfig {
+                whatami: WhatAmI::Peer,
+                zid: config_zid(0xa1),
+                listen: vec![format!("quic/127.0.0.1:0{metadata}")],
+                ..client_config()
+            },
+            &material,
+        ));
+        let endpoint = listener.listening().pop().expect("one port is bound");
+        let at_lab = hear(&listener, "lab/**");
+        let client = Stepped::new(open_on(
+            CoopConfig {
+                endpoints: vec![endpoint],
+                zid: config_zid(0xc1),
+                ..client_config()
+            },
+            &material,
+        ));
+        put_until_heard(&client, "lab/named", b"named", &at_lab);
+        assert_eq!(
+            name(&client),
+            Some(Some(super::SERVER_COMMON_NAME.to_owned())),
+            "{metadata}: the listener's certificate"
+        );
+        assert_eq!(
+            name(&listener),
+            Some(None),
+            "{metadata}: the client presented none"
+        );
+    }
+}
+
 /// The listener's wait bound in the tests of its kept set: long, so a read that spends it is told
 /// from one woken at once.
 #[cfg(feature = "threads")]

@@ -55,14 +55,15 @@
 //! - `z_link_group`, `z_link_auth_identifier`, `z_link_interfaces`,
 //!   `z_link_priorities` and `z_link_reliability` are stubs in pico (empty
 //!   string, empty array, `false`). In the pico preset they are the same here.
-//!   With `link-accessors` (off by default) three answer what the link said:
-//!   `z_link_interfaces` the NICs its stack named as it came up, asked back of
-//!   the session by where the link's row names them while that link stands, and
-//!   the null array once it went or another link took its place; `z_link_group`
-//!   a member's group; `z_link_reliability` a unicast link's. The link value
-//!   keeps no block for them, only the words its texts leave unused
-//!   (`LinkReach`). `z_link_auth_identifier` and `z_link_priorities` stay
-//!   stubs: no link of the engine states either.
+//!   With `link-accessors` (off by default) four answer what the link said:
+//!   `z_link_interfaces` the NICs its stack named as it came up and
+//!   `z_link_auth_identifier` the common name of the certificate its TLS or QUIC
+//!   peer presented, each asked back of the session by where the link's row names
+//!   them while that link stands, and nothing once it went or another link took
+//!   its place; `z_link_group` a member's group; `z_link_reliability` a unicast
+//!   link's. The link value keeps no block for them, only the words its texts
+//!   leave unused (`LinkReach`). `z_link_priorities` stays a stub: no link of
+//!   the engine states a range of its own.
 //!
 //! ## Undeclaring waits for the callback, as pico does
 //!
@@ -675,8 +676,8 @@ impl LinkReach {
         handle
             .upgrade()
             .and_then(|engine| {
-                engine.with_said_interfaces(self.said, |names| {
-                    names.map(|names| {
+                engine.with_said_link(self.said, |said| {
+                    said.interfaces.map(|names| {
                         z_owned_string_array_t::of_copies(
                             names.len(),
                             names.iter().map(str::as_bytes),
@@ -686,6 +687,30 @@ impl LinkReach {
             })
             .flatten()
             .unwrap_or_else(z_owned_string_array_t::null_value)
+    }
+
+    /// Writes into `out` the common name of the end certificate the link's peer presented, as its
+    /// TLS or QUIC stack read it when the link came up, asked back of the session that handed the
+    /// link out while that link stands. `out` is left at the null string, as zenoh-pico's stub
+    /// answers, for a link that carries no certificate or whose peer presented none or one whose
+    /// subject names none, for a member of a group, once the link went or another link came up at
+    /// its place, once the session closed, and when the heap refuses the copy.
+    ///
+    /// # Safety
+    ///
+    /// `out` points at a string the caller may write, holding the null string.
+    unsafe fn write_auth_identifier(&self, out: *mut z_owned_string_t) {
+        // SAFETY: what a link keeps was written from a handle of this process's engines
+        // (`Self::of_row`), or is the null link's zero, which names no engine.
+        let handle = unsafe { crate::session::EngineHandle::at_row(self.engine) };
+        if let Some(engine) = handle.upgrade() {
+            // A refused copy leaves the null string, a call with no result's answer.
+            let _ = engine.with_said_link(self.said, |said| {
+                said.cert_common_name
+                    // SAFETY: `out` is the caller's to write (this function's contract).
+                    .map(|name| unsafe { store_owned_string(out, name.as_bytes()) })
+            });
+        }
     }
 }
 
@@ -2502,16 +2527,28 @@ pub unsafe extern "C" fn z_link_group(
     let _ = link;
 }
 
-/// The link's authenticated identity (pico `z_link_auth_identifier`): the null string, as
-/// pico's stub answers, with `link-accessors` too: no link of the engine states one.
+/// The link's authenticated identity (pico `z_link_auth_identifier`). With `link-accessors`, as
+/// zenoh's `Link::auth_identifier` answers it (`zenoh/src/api/info.rs` @
+/// `LinkAuthId::Tls(Some(s)) | LinkAuthId::Quic(Some(s)) => Some(s.clone()),`): the common name
+/// of the end certificate the peer of a TLS or QUIC link presented, asked back of the session
+/// while that link stands (`LinkReach::write_auth_identifier`); the null string for every other
+/// link, once the link went and where nothing names one. Without it the null string, as pico's
+/// stub answers. A null `str_out` is left alone.
 #[no_mangle]
 pub unsafe extern "C" fn z_link_auth_identifier(
-    _link: *const z_loaned_link_t,
+    link: *const z_loaned_link_t,
     str_out: *mut z_owned_string_t,
 ) {
-    if !str_out.is_null() {
-        *str_out = z_owned_string_t::null_value();
+    if str_out.is_null() {
+        return;
     }
+    *str_out = z_owned_string_t::null_value();
+    #[cfg(feature = "link-accessors")]
+    if let Some(link) = link.as_ref() {
+        LinkReach::of(link).write_auth_identifier(str_out);
+    }
+    #[cfg(not(feature = "link-accessors"))]
+    let _ = link;
 }
 
 /// The network interfaces the link uses (pico `z_link_interfaces`). With `link-accessors`, the
@@ -4805,14 +4842,15 @@ mod accessor_tests {
         let handle = unsafe { crate::session::EngineHandle::at_row(reach.engine) };
         handle
             .upgrade()
-            .and_then(|engine| engine.with_said_interfaces(reach.said, |_| ()))
+            .and_then(|engine| engine.with_said_link(reach.said, |_| ()))
             .is_some()
     }
 
     /// The dialler's link value names the record of its link while the link stands, and nothing
-    /// once the listener closed and the link went, the value itself unchanged. Turned red by a
-    /// value that keeps no reach of its session (the first read fails), or by a record read past
-    /// its link.
+    /// once the listener closed and the link went, the value itself unchanged; the world's links
+    /// carry no certificate, so the link names no identity. Turned red by a value that keeps no
+    /// reach of its session (the first read fails), by a record read past its link, or by an
+    /// identity answered for a link whose peer presented no certificate.
     #[test]
     fn a_link_reaches_its_record_while_it_stands_and_nothing_once_it_went() {
         let world = World::new();
@@ -4827,6 +4865,18 @@ mod accessor_tests {
             "the value names its link's record"
         );
         assert!(reaches_its_record(&kept[0]), "the link stands");
+        let mut name = MaybeUninit::<z_owned_string_t>::uninit();
+        // SAFETY: a link of the test's own, and a string the call writes.
+        let name = unsafe {
+            z_link_auth_identifier(&kept[0]._val, name.as_mut_ptr());
+            name.assume_init()
+        };
+        // SAFETY: the string the call wrote.
+        let named = unsafe { crate::bytes::z_internal_string_check(&name) };
+        assert!(
+            !named,
+            "a link that carries no certificate names no identity while it stands"
+        );
 
         assert_eq!(world.close(&mut listener), Z_OK);
         world.turns_until("the dialler's link to go", || count_links(&dialler) == 0);

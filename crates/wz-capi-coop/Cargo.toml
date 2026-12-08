@@ -897,9 +897,10 @@ connectivity = [
 link-interfaces = ["wz-runtime-coop/link-interfaces"]
 # What a program reads of a link it holds past every lock of the session, asked back of the session
 # by where the link's row names its facts (`wz-session-core`'s `row-said-at`): the NICs the link
-# sits on, as its stack named them when it came up (`link-interfaces`), kept in the face's record
-# while that link stands and named by no row once it went or another link took its place. The
-# pico ABI's `link-accessors`; without it a row names nothing and the record keeps no NIC.
+# sits on, as its stack named them when it came up (`link-interfaces`), and the common name of the
+# certificate a `tls/` or `quic/` link's peer presented, kept in the face's record while that link
+# stands and named by no row once it went or another link took its place. The pico ABI's
+# `link-accessors`; without it a row names nothing and the record keeps neither.
 link-accessors = ["connectivity", "link-interfaces", "wz-session-core/row-said-at"]
 # A face's departure tells whether its transport was closed whole rather than lost with its link
 # (`wz-session-core`'s `transport-closed-whole`), which zenoh-c's link doors read to tell no
