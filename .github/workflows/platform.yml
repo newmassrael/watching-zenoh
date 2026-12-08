@@ -44,6 +44,10 @@ on:
   # it had was given 1 run of 4 asked from 2026-12-04 to 2026-12-08
   # (docs/design/hosted-verdict-flow.md, 2.4). A red is printed on the push runs that follow it
   # by ci.yml's `nightly-verdict` job.
+  # A dispatch with `sha` judges that commit: every job checks it out (each checkout's `ref`), under
+  # this file as the dispatched branch holds it, and the run is named `<title> @ <sha>` so that
+  # scripts/lib/night_dispatch.py --verdict finds a candidate's runs by the commit and no reader of
+  # the branch's own runs takes it for one of them (docs/design/hosted-verdict-flow.md, 2.5).
   workflow_dispatch:
     inputs:
       host:
@@ -55,25 +59,31 @@ on:
         description: "Comma-separated test targets of the leg (a diagnosis; reported PARTIAL). Empty runs the whole leg."
         type: string
         default: ""
+      sha:
+        description: "A commit to judge instead of the branch's head (a release candidate); empty judges the head"
+        type: string
+        default: ""
 
 # A run over both hosts and every target of their legs is a night, and says so in its name, which
 # night-dispatch.yml and ci.yml's `nightly-verdict` job read to tell it from a narrowed run; a
-# narrowed run keeps GitHub's own name, which a name of whitespace alone leaves it.
-run-name: ${{ inputs.host == 'both' && inputs.only == '' && 'Platform night' || ' ' }}
+# narrowed run keeps GitHub's own name, which a name of whitespace alone leaves it. A run of a
+# commit given by `sha` names the commit after it.
+run-name: ${{ inputs.sha && format('{0} @ {1}', inputs.host == 'both' && inputs.only == '' && 'Platform night' || 'Platform', inputs.sha) || (inputs.host == 'both' && inputs.only == '' && 'Platform night' || ' ') }}
 
 # Latest-only and never cancelling a run in flight, the policy `ci.yml` records
 # (owner decision, 2026-10-01): a waiting run is replaced by the newest, a
 # running one is left to finish and be read. The group is one per event and per
 # whole run, as ci.yml's is per event and night: a waiting run is replaced only by
 # a newer run of its own kind, so a narrowed dispatch never takes the place of a
-# night, nor a night of a narrowed dispatch. On 2026-12-06, when a push still started this workflow, 82 of its
+# night, nor a night of a narrowed dispatch; and per commit given by `sha`, so a candidate's run
+# and the branch's night never replace each other. On 2026-12-06, when a push still started this workflow, 82 of its
 # 88 runs ended `cancelled` and every one of them had run no job: a waiting run
 # replaced by a newer push. The six that started all finished; a run in flight
 # was never cancelled, but a push lands more often than this workflow ends. A push
 # starts no run of it now; the one Windows question a push asks, whether the
 # pico DLL builds and passes its test, is ci.yml's `pico-dll-windows`.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.host == 'both' && inputs.only == '' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.host == 'both' && inputs.only == '' }}-${{ inputs.sha }}
   cancel-in-progress: false
 
 permissions:
@@ -122,6 +132,7 @@ jobs:
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -139,7 +150,7 @@ jobs:
           # copies of it.
           shared-key: host-workspace
           add-job-id-key: "false"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.sha }}
           # This lane is read while it is red; a cache saved only on success
           # would make every diagnostic run pay the cold build again.
           cache-on-failure: true
@@ -331,6 +342,7 @@ jobs:
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -385,7 +397,7 @@ jobs:
           # serve it.
           shared-key: platform-interop
           add-job-id-key: "false"
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' && !inputs.sha }}
           cache-on-failure: true
           workspaces: |
             crates -> target
@@ -564,6 +576,7 @@ jobs:
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -912,6 +925,7 @@ jobs:
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -1236,6 +1250,7 @@ jobs:
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Install Rust toolchain (pinned by rust-toolchain.toml)
@@ -1521,6 +1536,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       # The toolchain, the build and the package's test are the composite action the release
@@ -1532,26 +1548,30 @@ jobs:
           arch: ${{ matrix.arch }}
           form: ${{ matrix.form }}
 
+      # Uploaded whether or not the package passed its test, as ci.yml's push lane uploads its own:
+      # a package whose test failed is the one whose DLL and symbols are read to find why.
       - name: Upload the package
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-package-${{ matrix.arch }}-${{ matrix.form }}
           path: |
             ${{ steps.package.outputs.directory }}/*.zip
             ${{ steps.package.outputs.directory }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
       # The symbols of the package's DLLs, kept apart from the package (owner, 2026-12-01): a crash
       # dump of this build is read against them.
       - name: Upload the symbols kept apart
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: pico-windows-symbols-${{ matrix.arch }}-${{ matrix.form }}
           path: |
             ${{ steps.package.outputs.symbols }}/*.zip
             ${{ steps.package.outputs.symbols }}/*.zip.sha256
-          if-no-files-found: error
+          if-no-files-found: ${{ steps.package.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
       # The package's examples and check program compiled with MSVC's AddressSanitizer
@@ -1663,6 +1683,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: build the package and run its regression test
@@ -1719,6 +1740,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: build the package and run its regression test
@@ -1759,6 +1781,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: build the package and run its regression test
@@ -1807,6 +1830,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: build the package and run its regression test
@@ -1881,6 +1905,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Download the release package of this width
@@ -1930,6 +1955,7 @@ jobs:
       - name: Checkout (with submodules)
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.sha }}
           submodules: recursive
 
       - name: Download the single-threaded release package of this width

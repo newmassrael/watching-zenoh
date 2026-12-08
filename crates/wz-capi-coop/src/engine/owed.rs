@@ -2,23 +2,25 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! What the session's reader owes a link it found no room on (docs/design/reader-stops-for-room.md):
-//! each reply a callback made there, held whole as the network message the link is handed, and the
-//! Final of each Request refused for want of a row. A reader waits for no room, so what it cannot
-//! write now is held here, the read of that link stops at the record that left it owing, and the
-//! link is waited on for its room alone until all of it left (`CoopEngine::send_answers_owed`).
+//! each reply a callback made there, held whole as the network message the link is handed. A
+//! reader waits for no room, so what it cannot write now is held here, the read of that link stops
+//! at the record that left it owing, and the link is waited on for its room alone until all of it
+//! left (`CoopEngine::send_answers_owed`). The Final of a Request refused for want of a row waits
+//! in its face's send place (`direct::RowSend`), one a face, as the face's read stops at the
+//! first; each face marks whether its place keeps one ([`RefusedMark`]), and this store counts
+//! the marked faces, so a look for them costs nothing while none is.
 //!
 //! The store is fixed when the session opens: the bytes of one reply of the largest the session
 //! sends (a payload of `MAX_REPLY_PAYLOAD_BYTES` and its head), shared by at most
-//! `MAX_PENDING_REPLIES` replies held one after another, and one refused Final for each face, as a
-//! face's read stops at the first it owes. A read that stops holds what is left of one callback's
-//! replies, so one reply of any size the session allows is always held where nothing else is, and
-//! smaller ones share the same bytes. A reply past it is refused to its callback and counted
-//! ([`OwedAnswers::unheld`]); a refused Final past it is counted ([`OwedAnswers::unqueued`]) and,
-//! while the queue is full, no link's read takes another record.
+//! `MAX_PENDING_REPLIES` replies held one after another. A read that stops holds what is left of
+//! one callback's replies, so one reply of any size the session allows is always held where
+//! nothing else is, and smaller ones share the same bytes. A reply past it is refused to its
+//! callback and counted ([`OwedAnswers::unheld`]), as is a refused Request's Final a link's row
+//! had no place for.
 
 use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use wz_session_core::caps;
 use wz_session_core::query_plane::UnsentFinal;
@@ -32,23 +34,12 @@ const REPLY_HEAD_BYTES: usize = caps::MAX_KEYEXPR_BYTES + caps::MAX_ENCODING_SCH
 /// shares.
 pub(super) const HELD_REPLY_BYTES: usize = caps::MAX_REPLY_PAYLOAD_BYTES + REPLY_HEAD_BYTES;
 
-/// The most refused Finals held at once: one for each face, whose read stops at the first.
-const REFUSED_FINALS: usize = caps::MAX_FACES;
-
 /// What one held reply is beside its bytes: where it goes, and what its writer said of it, its
 /// length among it.
 #[derive(Clone, Copy)]
 struct HeldHead {
     to: UnsentFinal,
     written: WrittenReply,
-}
-
-/// What one owed answer is, as its sender is handed it (`OwedAnswers::send_first_at`).
-pub(super) enum Owed<'a> {
-    /// A held reply: what its writer said of it, and its bytes.
-    Reply(&'a WrittenReply, &'a [u8]),
-    /// The Final of a refused Request.
-    Final,
 }
 
 /// What a send of one owed answer came to.
@@ -71,16 +62,14 @@ struct Held {
     count: usize,
     bytes: [u8; HELD_REPLY_BYTES],
     used: usize,
-    refused: [Option<UnsentFinal>; REFUSED_FINALS],
     unheld: u64,
-    unqueued: u64,
     expired: u64,
 }
 
 impl Held {
     /// Whether anything is held.
     fn any(&self) -> bool {
-        self.count > 0 || self.refused.iter().any(Option::is_some)
+        self.count > 0
     }
 
     /// The heads of the replies held, in the order they came.
@@ -124,10 +113,60 @@ impl Held {
     }
 }
 
-/// The answers the session's reader owes its links, and whether there are any, read with no lock.
+/// Whether a face's send place keeps the Final of a refused Request (`direct::RowSend`), read with
+/// no lock by what looks for the faces that owe one, the place itself read only under its own lock.
+/// The low bit is the mark; the bits above it count the marks made, so a clear made with what was
+/// seen before the place was held ([`Self::clear`]) never clears a mark made after it, whose
+/// Final lies in another link's parts.
+pub(super) struct RefusedMark(AtomicUsize);
+
+impl RefusedMark {
+    /// No Final kept.
+    pub(super) const fn new() -> Self {
+        Self(AtomicUsize::new(0))
+    }
+
+    /// Whether a Final is marked kept: one the place keeps, or one its last link's parts took with
+    /// them, which the next holder of the place settles.
+    pub(super) fn is_set(&self) -> bool {
+        self.seen() & 1 != 0
+    }
+
+    /// The mark as it is now, for a later [`Self::clear`] of it.
+    pub(super) fn seen(&self) -> usize {
+        self.0.load(Ordering::Acquire)
+    }
+
+    /// Mark a Final kept, made by the holder of the face's send place as it puts one there:
+    /// whether the mark was set already, by a Final the place no longer keeps.
+    fn set(&self) -> bool {
+        let made = self
+            .0
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |was| {
+                Some(((was >> 1).wrapping_add(1) << 1) | 1)
+            });
+        // The closure never refuses, so both arms hold the mark before it.
+        let (Ok(was) | Err(was)) = made;
+        was & 1 != 0
+    }
+
+    /// Clear the mark if it is still the set one `seen` names: whether this call cleared it.
+    fn clear(&self, seen: usize) -> bool {
+        seen & 1 != 0
+            && self
+                .0
+                .compare_exchange(seen, seen & !1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+    }
+}
+
+/// The answers the session's reader owes its links, and whether there are any, read with no lock;
+/// and how many faces are marked as keeping the Final of a refused Request ([`RefusedMark`]), read
+/// with no lock too.
 pub(super) struct OwedAnswers {
     held: wz_platform::os::Mutex<Held>,
     any: AtomicBool,
+    refused_rows: AtomicUsize,
 }
 
 impl OwedAnswers {
@@ -143,6 +182,7 @@ impl OwedAnswers {
         // place the mutex hands back before it is taken.
         unsafe {
             addr_of_mut!((*at).any).write(AtomicBool::new(false));
+            addr_of_mut!((*at).refused_rows).write(AtomicUsize::new(0));
             wz_platform::os::mutex_in(
                 core::ptr::NonNull::new_unchecked(addr_of_mut!((*at).held)),
                 |place: &mut MaybeUninit<Held>| {
@@ -151,9 +191,7 @@ impl OwedAnswers {
                     addr_of_mut!((*held).count).write(0);
                     addr_of_mut!((*held).bytes).write_bytes(0, 1);
                     addr_of_mut!((*held).used).write(0);
-                    addr_of_mut!((*held).refused).write([None; REFUSED_FINALS]);
                     addr_of_mut!((*held).unheld).write(0);
-                    addr_of_mut!((*held).unqueued).write(0);
                     addr_of_mut!((*held).expired).write(0);
                     place.assume_init_mut()
                 },
@@ -200,21 +238,34 @@ impl OwedAnswers {
         })
     }
 
-    /// Keep the Final of a Request refused for want of a row, `to`: whether it is kept. Counted
-    /// ([`Self::unqueued`]) where every place is taken.
-    pub(super) fn refuse(&self, to: UnsentFinal) -> bool {
-        self.with(
-            |held| match held.refused.iter_mut().find(|kept| kept.is_none()) {
-                Some(place) => {
-                    *place = Some(to);
-                    true
-                }
-                None => {
-                    held.unqueued = held.unqueued.saturating_add(1);
-                    false
-                }
-            },
-        )
+    /// Set `mark`, the mark of a face whose send place its caller holds and has just put a refused
+    /// Request's Final in, counted among the marked faces before it is set, so no look that finds
+    /// the mark finds the count without it: whether the mark was set already, by a Final the
+    /// place's last link's parts took with them, which the caller counts as lost.
+    pub(super) fn mark_refused(&self, mark: &RefusedMark) -> bool {
+        self.refused_rows.fetch_add(1, Ordering::AcqRel);
+        let lost = mark.set();
+        if lost {
+            self.refused_rows.fetch_sub(1, Ordering::AcqRel);
+        }
+        lost
+    }
+
+    /// Clear `mark` as it was `seen` ([`RefusedMark::seen`]), its Final sent or gone: whether this
+    /// call cleared it, which a clear by another holder that saw the same mark, or a mark set
+    /// since, keeps from happening twice.
+    pub(super) fn unmark_refused(&self, mark: &RefusedMark, seen: usize) -> bool {
+        let cleared = mark.clear(seen);
+        if cleared {
+            self.refused_rows.fetch_sub(1, Ordering::AcqRel);
+        }
+        cleared
+    }
+
+    /// Whether any face is marked as keeping a refused Request's Final: what a look for one asks
+    /// first.
+    pub(super) fn refused_any(&self) -> bool {
+        self.refused_rows.load(Ordering::Acquire) > 0
     }
 
     /// Whether a reply of the query `of` names is held: its Final, and a reply made after them,
@@ -223,94 +274,63 @@ impl OwedAnswers {
         self.any() && self.with(|held| held.held().any(|head| head.to.same_query(of)))
     }
 
-    /// Whether an answer to place `at` is held, or the queue of refused Finals is full: what
-    /// stops the read of that place before its next record.
+    /// Whether a reply to place `at` is held: what stops the read of that place before its next
+    /// record.
     pub(super) fn owes_at(&self, at: usize) -> bool {
-        self.any()
-            && self.with(|held| {
-                held.oldest_at(at).is_some()
-                    || held.refused.iter().flatten().any(|to| to.place() == at)
-                    || held.refused.iter().all(Option::is_some)
-            })
+        self.any() && self.with(|held| held.oldest_at(at).is_some())
     }
 
-    /// The place past `after` the next held answer goes to, in the order of the places.
+    /// The place past `after` the next held reply goes to, in the order of the places.
     pub(super) fn next_place(&self, after: Option<usize>) -> Option<usize> {
         if !self.any() {
             return None;
         }
         self.with(|held| {
-            let replies = held.held().map(|head| head.to);
-            let refused = held.refused.iter().flatten().copied();
-            replies
-                .chain(refused)
-                .map(|to| to.place())
+            held.held()
+                .map(|head| head.to.place())
                 .filter(|&place| after.is_none_or(|after| place > after))
                 .min()
         })
     }
 
-    /// The query the next answer held for place `at` answers: its oldest reply held, or, with
-    /// none, the first refused Final kept for it.
+    /// The query the oldest reply held for place `at` answers.
     pub(super) fn first_at(&self, at: usize) -> Option<UnsentFinal> {
         if !self.any() {
             return None;
         }
-        self.with(|held| match held.oldest_at(at) {
-            Some((index, _)) => held.heads.get(index).copied().flatten().map(|head| head.to),
-            None => held
-                .refused
-                .iter()
-                .flatten()
-                .find(|to| to.place() == at)
-                .copied(),
+        self.with(|held| {
+            let (index, _) = held.oldest_at(at)?;
+            held.heads.get(index).copied().flatten().map(|head| head.to)
         })
     }
 
-    /// Hand `send` the next answer held for place `at` where it still answers the query `of`
-    /// names (`Self::first_at`), and let go of it unless it found no room: what came of it, `None`
-    /// where the next answer is another. `spent`: it is sent past its wait, and counted
-    /// ([`Self::expired`]) once it leaves. Made under the place's send place, which every holder
-    /// of a reply for it holds too; `send` takes no lock but the link's own.
+    /// Hand `send` the oldest reply held for place `at` where it still answers the query `of`
+    /// names (`Self::first_at`), what its writer said of it and its bytes, and let go of it unless
+    /// it found no room: what came of it, `None` where the oldest is another's. `spent`: it is
+    /// sent past its wait, and counted ([`Self::expired`]) once it leaves. Made under the place's
+    /// send place, which every holder of a reply for it holds too; `send` takes no lock but the
+    /// link's own.
     pub(super) fn send_first_at(
         &self,
         at: usize,
         of: &UnsentFinal,
         spent: bool,
-        send: impl FnOnce(Owed<'_>) -> Sent,
+        send: impl FnOnce(&WrittenReply, &[u8]) -> Sent,
     ) -> Option<Sent> {
         self.with(|held| {
-            let sent = match held.oldest_at(at) {
-                Some((index, start)) => {
-                    let head = held
-                        .heads
-                        .get(index)
-                        .copied()
-                        .flatten()
-                        .filter(|head| head.to.same_query(of))?;
-                    let end = start.saturating_add(head.written.len);
-                    let bytes = held.bytes.get(start..end).unwrap_or_default();
-                    let sent = send(Owed::Reply(&head.written, bytes));
-                    if sent != Sent::NoRoom {
-                        held.release(index, start);
-                    }
-                    sent
-                }
-                None => {
-                    let kept = held
-                        .refused
-                        .iter_mut()
-                        .find(|kept| kept.is_some_and(|to| to.place() == at))?;
-                    if !kept.is_some_and(|to| to.same_query(of)) {
-                        return None;
-                    }
-                    let sent = send(Owed::Final);
-                    if sent != Sent::NoRoom {
-                        *kept = None;
-                    }
-                    sent
-                }
-            };
+            let (index, start) = held.oldest_at(at)?;
+            let head = held
+                .heads
+                .get(index)
+                .copied()
+                .flatten()
+                .filter(|head| head.to.same_query(of))?;
+            let end = start.saturating_add(head.written.len);
+            let bytes = held.bytes.get(start..end).unwrap_or_default();
+            let sent = send(&head.written, bytes);
+            if sent != Sent::NoRoom {
+                held.release(index, start);
+            }
             if spent && sent == Sent::Took {
                 held.expired = held.expired.saturating_add(1);
             }
@@ -318,22 +338,23 @@ impl OwedAnswers {
         })
     }
 
-    /// Count an answer owed outside the store, a Final left in its query's row, sent past its
-    /// wait for room, as one of the store's is ([`Self::expired`]).
+    /// Count an answer the session had no place to hold outside the store, a refused Request's
+    /// Final a link's row had no place for, as a reply the store refuses is ([`Self::unheld`]).
+    pub(super) fn count_unheld(&self) {
+        self.with(|held| held.unheld = held.unheld.saturating_add(1));
+    }
+
+    /// Count an answer owed outside the store, a Final left in its query's row or in its face's,
+    /// sent past its wait for room, as one of the store's is ([`Self::expired`]).
     pub(super) fn count_expired(&self) {
         self.with(|held| held.expired = held.expired.saturating_add(1));
     }
 
-    /// How many replies were refused to their callbacks for want of a place.
+    /// How many answers found no place: replies refused to their callbacks for want of a head
+    /// or the bytes, and refused Requests' Finals a link's row had no place for.
     #[cfg(test)]
     pub(super) fn unheld(&self) -> u64 {
         self.held.lock().unheld
-    }
-
-    /// How many refused Finals found no place.
-    #[cfg(test)]
-    pub(super) fn unqueued(&self) -> u64 {
-        self.held.lock().unqueued
     }
 
     /// How many answers were sent past their wait, left to the session's expiry policy: the
@@ -373,11 +394,11 @@ mod tests {
         }
     }
 
-    /// Replies held for a place leave in the order they were held, the refused Finals after them,
-    /// and the first that finds no room keeps itself and every answer after it; a place's answers
-    /// leave apart from another's. The CONTROL is the store before anything is held, which owes
-    /// nothing. Turned red by a send out of the order held, one that goes on past a refusal of
-    /// room, or an answer of one place read as another's.
+    /// Replies held for a place leave in the order they were held, and the first that finds no
+    /// room keeps itself and every reply after it; a place's replies leave apart from another's.
+    /// The CONTROL is the store before anything is held, which owes nothing. Turned red by a send
+    /// out of the order held, one that goes on past a refusal of room, or a reply of one place
+    /// read as another's.
     #[test]
     fn held_answers_leave_in_their_order_and_stop_at_the_first_with_no_room() {
         let owed = store();
@@ -387,7 +408,6 @@ mod tests {
         assert!(owed.hold(first, reply(2, 0xa1)));
         assert!(owed.hold(other, reply(1, 0xb1)));
         assert!(owed.hold(first, reply(3, 0xa2)));
-        assert!(owed.refuse(UnsentFinal::of(1, 8, 3, QosLevel::DEFAULT)));
         assert!(owed.any() && owed.owes_at(3) && owed.owes_at(4));
         assert!(!owed.owes_at(5), "a place nothing is held for owes nothing");
         assert!(owed.holds_for(&first));
@@ -397,53 +417,40 @@ mod tests {
         let first_of_3 = owed.first_at(3).expect("place 3 owes");
         assert!(first_of_3.same_query(&first));
         let mut seen = None;
-        let sent = owed.send_first_at(3, &first, false, |answer| {
-            if let Owed::Reply(written, bytes) = answer {
-                seen = Some((written.len, bytes.first().copied()));
-            }
+        let sent = owed.send_first_at(3, &first, false, |written, bytes| {
+            seen = Some((written.len, bytes.first().copied()));
             Sent::Took
         });
         assert_eq!(sent, Some(Sent::Took));
         assert_eq!(seen, Some((2, Some(0xa1))), "the first held leaves first");
-        let sent = owed.send_first_at(3, &first, false, |_| Sent::NoRoom);
+        let sent = owed.send_first_at(3, &first, false, |_, _| Sent::NoRoom);
         assert_eq!(sent, Some(Sent::NoRoom));
         assert!(owed.holds_for(&first), "the reply with no room stays");
-        let refused = UnsentFinal::of(1, 8, 3, QosLevel::DEFAULT);
         assert_eq!(
-            owed.send_first_at(3, &refused, false, |_| Sent::Took),
+            owed.send_first_at(3, &other, false, |_, _| Sent::Took),
             None,
-            "the Final waits behind the reply"
+            "the oldest of the place is another query's"
         );
-        let sent = owed.send_first_at(3, &first, false, |answer| {
-            seen = match answer {
-                Owed::Reply(written, bytes) => Some((written.len, bytes.first().copied())),
-                Owed::Final => None,
-            };
+        let sent = owed.send_first_at(3, &first, false, |written, bytes| {
+            seen = Some((written.len, bytes.first().copied()));
             Sent::Took
         });
         assert_eq!(sent, Some(Sent::Took));
         assert_eq!(seen, Some((3, Some(0xa2))));
         assert!(!owed.holds_for(&first));
-        let next = owed.first_at(3).expect("the refused Final");
-        assert!(next.same_query(&refused));
-        let sent = owed.send_first_at(3, &next, false, |answer| {
-            assert!(matches!(answer, Owed::Final));
-            Sent::Took
-        });
-        assert_eq!(sent, Some(Sent::Took));
         assert!(
             !owed.owes_at(3) && owed.owes_at(4),
             "only the other place owes"
         );
         assert_eq!(
-            owed.send_first_at(4, &other, true, |_| Sent::Gone),
+            owed.send_first_at(4, &other, true, |_, _| Sent::Gone),
             Some(Sent::Gone)
         );
-        assert!(!owed.any(), "an answer whose session is gone is let go of");
+        assert!(!owed.any(), "a reply whose session is gone is let go of");
         assert_eq!(owed.expired(), 0, "one let go of is not sent past its wait");
         assert!(owed.hold(other, reply(1, 0xb2)));
         assert_eq!(
-            owed.send_first_at(4, &other, true, |_| Sent::Took),
+            owed.send_first_at(4, &other, true, |_, _| Sent::Took),
             Some(Sent::Took)
         );
         assert_eq!(owed.expired(), 1, "sent past its wait, counted");
@@ -472,20 +479,18 @@ mod tests {
         );
         assert_eq!(owed.unheld(), 1);
         assert_eq!(
-            owed.send_first_at(4, &other, false, |_| Sent::Took),
+            owed.send_first_at(4, &other, false, |_, _| Sent::Took),
             Some(Sent::Took),
             "the middle reply leaves"
         );
         let mut seen = alloc::vec::Vec::new();
         for _ in 0..2 {
-            let sent = owed.send_first_at(3, &first, false, |answer| {
-                if let Owed::Reply(written, bytes) = answer {
-                    seen.push((written.len, bytes.to_vec()));
-                }
+            let sent = owed.send_first_at(3, &first, false, |written, bytes| {
+                seen.push((written.len, bytes.to_vec()));
                 Sent::NoRoom
             });
             assert_eq!(sent, Some(Sent::NoRoom));
-            let _ = owed.send_first_at(3, &first, false, |_| Sent::Took);
+            let _ = owed.send_first_at(3, &first, false, |_, _| Sent::Took);
         }
         assert_eq!(
             seen,
@@ -499,9 +504,8 @@ mod tests {
         );
     }
 
-    /// A reply past the heads, or one its writer could not write, is refused and counted, and a
-    /// refused Final past its places is counted while a full queue stops every read. Turned red by
-    /// a hold that takes a head twice, or a refusal that is not counted.
+    /// A reply past the heads, or one its writer could not write, is refused and counted. Turned
+    /// red by a hold that takes a head twice, or a refusal that is not counted.
     #[test]
     fn answers_past_the_store_are_refused_and_counted() {
         let owed = store();
@@ -518,17 +522,47 @@ mod tests {
         );
         assert!(!owed.any(), "nothing is held of it");
         assert_eq!(owed.unheld(), 1);
-        for index in 0..REFUSED_FINALS {
-            assert!(
-                owed.refuse(UnsentFinal::of(1, 7, index, QosLevel::DEFAULT)),
-                "Final {index}"
-            );
-        }
-        assert!(!owed.refuse(to));
-        assert_eq!(owed.unqueued(), 1);
+    }
+
+    /// The faces marked as keeping a refused Request's Final are counted as each is marked and
+    /// cleared, a mark set again over one whose Final was lost is told so and counted once, and a
+    /// clear made with a mark seen before it was set again clears nothing. The CONTROL is the
+    /// store before any mark, which looks for none. Turned red by a count that does not follow the
+    /// marks (`mark_refused`'s add or sub dropped), or a clear by a stale sight (`RefusedMark::set`
+    /// leaving the bits above the mark alone, or `clear` storing without comparing).
+    #[test]
+    fn the_faces_marked_as_keeping_a_refused_final_are_counted() {
+        let owed = store();
+        let (one, two) = (RefusedMark::new(), RefusedMark::new());
+        assert!(!owed.refused_any(), "CONTROL: no face is marked");
         assert!(
-            owed.owes_at(usize::MAX - 1),
-            "a full queue stops every place's read"
+            !owed.unmark_refused(&one, one.seen()),
+            "CONTROL: nothing to clear"
         );
+        assert!(!owed.mark_refused(&one), "a first mark names no lost Final");
+        assert!(!owed.mark_refused(&two));
+        assert!(one.is_set() && two.is_set());
+        let seen = one.seen();
+        assert!(owed.unmark_refused(&one, seen));
+        assert!(!owed.unmark_refused(&one, seen), "cleared once");
+        assert!(!one.is_set());
+        assert!(owed.refused_any(), "the other face is still marked");
+        let stale = two.seen();
+        assert!(
+            owed.mark_refused(&two),
+            "set again over a Final its place let go of"
+        );
+        assert!(owed.refused_any(), "still one face, counted once");
+        assert!(
+            !owed.unmark_refused(&two, stale),
+            "a sight from before the mark was set again clears nothing"
+        );
+        assert!(two.is_set());
+        assert!(owed.unmark_refused(&two, two.seen()));
+        assert!(!owed.refused_any(), "every mark cleared");
+        assert_eq!(owed.unheld(), 0, "a mark counts no answer");
+        owed.count_unheld();
+        assert_eq!(owed.unheld(), 1);
+        assert!(!owed.any(), "the store holds no reply for a mark");
     }
 }

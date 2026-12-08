@@ -138,6 +138,9 @@ wz-codecs = { path = "../wz-codecs", features = ["codec-serial"] }
 # crates already depend on it. No prose in this tree records a decision to keep
 # it out; the omission is one.
 wz-capi-dissect = { path = "../wz-capi-dissect" }
+# zenoh's JSON5 document read into wz's typed form and its topology verdicts (`zenoh_config`), which
+# the legs that render a stock zenohd config and judge it read.
+wz-open-plan = { path = "../wz-open-plan", features = ["zenoh-config"] }
 # The usrpwd and pubkey methods the zenohd interop legs dial with (`UsrPwdMethod::initiator`,
 # `PubKeyMethod::initiator`), which the runtime does not re-export.
 wz-auth = { path = "../wz-auth" }

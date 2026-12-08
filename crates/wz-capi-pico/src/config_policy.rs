@@ -1765,8 +1765,8 @@ pub unsafe extern "C" fn zext_config_set_profile(
 /// `session-groups`, more than one unicast locator: the key takes it, else the first group, and
 /// each other group is an unnamed row), an `id` or a `namespace` other than
 /// `null` and a scouting interface other than `auto` are refused with
-/// `Z_ERR_CONFIG_INVALID_VALUE`; values the config's keys, or the heap the door lists them in,
-/// have no room for are refused with `Z_ERR_CONFIG_FAILED_INSERT`. Text that is no JSON5 object, a `zext` member whose shape is
+/// `Z_ERR_CONFIG_INVALID_VALUE`; values the config's keys have no room for are refused with
+/// `Z_ERR_CONFIG_FAILED_INSERT`. Text that is no JSON5 object, a `zext` member whose shape is
 /// refused (one that is not an object, a value that is not a string, a limit's value that is
 /// neither a whole number nor `unbounded`, a member wz does not read, `zext/key-ids` in a build
 /// without the capability, `zext/entity-links` in a build without the doors, a member stated
@@ -1840,15 +1840,19 @@ fn apply_document(state: &mut ConfigState, text: &str) -> ZResult {
     }
     // The all-or-none write walks the values several times, and each walk of `written.values()`
     // lexes the document's locator lists again, its code a copy in this body per walk: they are
-    // read once here and walked as a list.
-    let mut values = alloc::vec::Vec::new();
+    // read once here and walked as a slice. The list lies on the stack, as the door may be called
+    // after a session opens and takes no memory then; a config holds at most `CONFIG_ENTRIES`
+    // values, one a row, so a document naming more is refused as the write refuses it.
+    let mut values = [(0u8, crate::config_members::Value::Nothing); caps::CONFIG_ENTRIES];
+    let mut listed = 0usize;
     for value in written.values() {
-        if values.try_reserve(1).is_err() {
+        let Some(slot) = values.get_mut(listed) else {
             return crate::result::Z_ERR_CONFIG_FAILED_INSERT;
-        }
-        values.push(value);
+        };
+        *slot = value;
+        listed = listed.saturating_add(1);
     }
-    let code = state.insert_each(values.iter().copied());
+    let code = state.insert_each(values.get(..listed).unwrap_or_default().iter().copied());
     if code == Z_OK {
         state.policies = candidate;
     }
@@ -4246,6 +4250,37 @@ mod tests {
             "what fits is taken"
         );
         assert_eq!(config.key(0x40).as_deref(), Some("peer"));
+    }
+
+    /// A connect list of as many locators as the config has rows is taken whole, in its order, and
+    /// one of a locator more is refused with pico's code for an insert it could not make, the
+    /// config keeping what it held. Turned red by a door that lists a document's values in fewer
+    /// places than the config's rows, or that writes part of a list past them.
+    #[cfg(feature = "config-document")]
+    #[test]
+    fn a_connect_list_is_taken_up_to_the_configs_rows() {
+        let locators = |count: usize| -> Vec<String> {
+            (1..=count)
+                .map(|port| format!("tcp/192.0.2.1:{port}"))
+                .collect()
+        };
+        let document = |list: &[String]| {
+            let quoted: Vec<String> = list
+                .iter()
+                .map(|locator| format!("\"{locator}\""))
+                .collect();
+            format!("{{ connect: {{ endpoints: [{}] }} }}", quoted.join(", "))
+        };
+        let mut config = Config::new();
+        let whole = locators(wz_session_core::caps::CONFIG_ENTRIES);
+        assert_eq!(config.document(&document(&whole)), Z_OK);
+        assert_eq!(config.connect(), whole);
+        let past = locators(wz_session_core::caps::CONFIG_ENTRIES + 1);
+        assert_eq!(
+            config.document(&document(&past)),
+            crate::result::Z_ERR_CONFIG_FAILED_INSERT
+        );
+        assert_eq!(config.connect(), whole, "the config keeps what it held");
     }
 
     /// The keys follow the order of the calls: an insert after a document replaces its value, a

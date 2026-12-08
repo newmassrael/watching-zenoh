@@ -209,7 +209,6 @@ fn a_lost_group_is_joined_again_at_its_rows_due() {
 
 #[test]
 fn a_join_asked_between_two_beacons_is_sent_at_once() {
-    use wz_capi_port::SessionApi;
     let network = Arc::new(Network::default());
     let mut config = member_config(1, GROUP);
     config.groups[0].profile.lease_ms = 180_000;
@@ -1049,7 +1048,6 @@ fn a_close_leaves_the_group_through_its_rows_send_place() {
 #[cfg(all(feature = "threads", feature = "std", not(wz_one_lock)))]
 #[test]
 fn a_join_asked_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
-    use wz_capi_port::SessionApi;
     let network = Arc::new(Network::default());
     let mut config = member_config(1, GROUP);
     config.groups[0].profile.lease_ms = 180_000;
@@ -1111,7 +1109,6 @@ fn a_join_asked_while_the_groups_place_is_held_leaves_once_it_is_let_go() {
 #[cfg(all(feature = "threads", feature = "std"))]
 #[test]
 fn a_join_asked_from_a_callback_of_the_groups_data_leaves_inside_the_call() {
-    use wz_capi_port::SessionApi;
     type Answer = (Result<usize, wz_capi_port::Refusal>, usize, usize);
     let network = Arc::new(Network::default());
     let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
@@ -1767,9 +1764,7 @@ fn until_members_know_each_other(first: &Engine, second: &Engine) {
 mod asked {
     use std::sync::{Arc, Mutex};
 
-    use wz_capi_port::{
-        QueryRow, QueryableSink, Refusal, ReplyCallback, SessionApi, SessionDrive, WireKey,
-    };
+    use wz_capi_port::{QueryRow, QueryableSink, Refusal, ReplyCallback, SessionDrive, WireKey};
     use wz_session_core::locality::Locality;
     use wz_session_core::query_options::QueryOptions;
     use wz_session_core::query_sink::QueryRef;
@@ -3432,6 +3427,131 @@ mod cut {
     /// How long a test's socket stays full under a put that waits for it.
     const FULL_FOR: Duration = Duration::from_millis(100);
 
+    /// A group's read is never stopped for room, so where its socket has no room for the Final of
+    /// a Request refused for want of a row, the Final waits in the group's row, and the next
+    /// Request refused while it waits finds the row's one place taken: its Final is dropped and
+    /// counted as a reply the group's congestion drops. The CONTROL is the first refused Request,
+    /// whose Final the row keeps and nothing counts dropped. Turned red by a second Final that is
+    /// not counted (`GroupTx::count_reply_drop` left out of `CoopEngine::keep_refused_final`),
+    /// or one kept in the place of the first.
+    #[cfg(all(feature = "query", feature = "queryable", wz_finals_kept))]
+    #[test]
+    fn a_refused_final_the_groups_row_has_no_place_for_is_counted_a_reply_drop() {
+        use wz_capi_port::{QueryRow, QueryableSink, ReplyCallback};
+        use wz_session_core::limit_binding::Quota;
+        use wz_session_core::query_options::QueryOptions;
+        use wz_session_core::query_sink::QueryRef;
+        use wz_session_core::reply_sink::ReplyRef;
+
+        let network = Arc::new(Network::default());
+        let first = open_member(&network, 1, member_config(1, GROUP)).expect("the first joins");
+        SessionDrive::start_read_task(&*first).expect("the first's read task starts");
+        let second = GatedMember::open_with(&network, 2, MulticastSendHold::On, |config| {
+            config.limits = super::super::entity_tables::lowered(|l| {
+                l.select_max_pending_finals(Quota::at_most(2))
+            });
+        });
+        SessionDrive::start_read_task(&*second.engine).expect("the second's read task starts");
+        let kept: Arc<Mutex<Vec<QueryRow>>> = Arc::default();
+        let slot = Arc::clone(&kept);
+        let reach = crate::EngineHold::downgrade(&second.engine);
+        second
+            .engine
+            .declare_entity_on_wire(
+                "demo/group/**",
+                WireKey::literal(),
+                None,
+                wz_capi_port::EntityOrder::Queryable {
+                    history: false,
+                    complete: false,
+                    allowed_origin: Locality::Remote,
+                    sink: QueryableSink::shared(
+                        move |_query: &QueryRef<'_>,
+                              row: QueryRow,
+                              _queryable: wz_capi_port::QblId| {
+                            let engine = reach.upgrade().expect("the session answering its query");
+                            let held = engine.keep_query(row).expect("room to keep the query");
+                            slot.lock().unwrap().extend(held);
+                        },
+                    ),
+                },
+            )
+            .expect("the engine has queryables in this build");
+        until_members_know_each_other(&first, &second.engine);
+        let ask = |keyexpr: &str| {
+            let mut opts = QueryOptions::get();
+            opts.allowed_destination = Locality::Remote;
+            opts.timeout_ms = 3_000;
+            first.get(
+                wz_capi_port::GetAsk {
+                    keyexpr,
+                    wire: &WireKey::literal(),
+                    of: wz_capi_port::GetOf::Query(&opts),
+                },
+                None,
+                ReplyCallback::shared(|_view: &ReplyRef<'_>| {}),
+            )
+        };
+        assert_eq!(ask("demo/group/a"), Ok(1), "one leg: the group");
+        assert_eq!(ask("demo/group/b"), Ok(1), "one leg: the group");
+        eventually("the second to keep two queries", || {
+            kept.lock().unwrap().len() == 2
+        });
+
+        second.full.store(true, Ordering::SeqCst);
+        let before = second.engine.group_reply_drops();
+        let answered = |count: usize| {
+            eventually("the refused query's Final to be kept or dropped", || {
+                second
+                    .engine
+                    .takes
+                    .refusals_answered
+                    .load(Ordering::Relaxed)
+                    == count
+            });
+        };
+        assert_eq!(ask("demo/group/c"), Ok(1), "one leg: the group");
+        answered(1);
+        assert_eq!(
+            second.engine.group_reply_drops(),
+            before,
+            "CONTROL: the first refused Final is sent or waits in the group's row"
+        );
+        // The group's stage takes a Final while it has room of its own; once it holds what the
+        // socket refused, a refused Final waits in the row, and the one after it finds the row's
+        // place taken.
+        let mut asked = 1;
+        while second.engine.group_reply_drops() == before && asked < 8 {
+            asked += 1;
+            assert_eq!(
+                ask(&format!("demo/group/r{asked}")),
+                Ok(1),
+                "one leg: the group"
+            );
+            answered(asked);
+        }
+        assert_eq!(
+            second.engine.queries_refused(),
+            asked as u64,
+            "each one refused"
+        );
+        assert_eq!(
+            second.engine.group_reply_drops(),
+            before + 1,
+            "one refused Final the row had no place for, of {asked} refused, the socket refusing {}",
+            second.refused.lock().unwrap().len()
+        );
+        assert!(asked >= 2, "the first refused Final is never dropped");
+
+        second.writable();
+        let rows: Vec<QueryRow> = kept.lock().unwrap().drain(..).collect();
+        for row in rows {
+            second.engine.release_query(row);
+        }
+        SessionDrive::close(&*second.engine);
+        SessionDrive::close(&*first);
+    }
+
     /// Whether `wire` holds a datagram that carries `payload`.
     fn carried(wire: &Mutex<Vec<Vec<u8>>>, payload: &[u8]) -> bool {
         wire.lock()
@@ -3540,7 +3660,6 @@ mod cut {
     /// no `join_at_once`), the reader then asleep until the beacon.
     #[test]
     fn a_join_asked_while_the_read_task_waits_leaves_at_once() {
-        use wz_capi_port::SessionApi;
         let network = Arc::new(Network::default());
         let mut config = member_config(1, GROUP);
         config.groups[0].profile.lease_ms = 180_000;
@@ -3619,7 +3738,6 @@ mod cut {
     /// asked for while the socket was full among them.
     #[test]
     fn a_chain_the_lane_has_no_room_for_is_cut_with_the_drop_marker_and_dropped() {
-        use wz_capi_port::SessionApi;
         let network = Arc::new(Network::default());
         let second = open_member(&network, 2, member_config(2, GROUP)).expect("the second joins");
         SessionDrive::start_read_task(&*second).expect("the second's read task starts");
@@ -4342,7 +4460,7 @@ mod woken {
 mod in_place {
     use std::sync::Arc;
 
-    use wz_capi_port::{FilterPlane, SessionApi, SessionDrive, WireKey};
+    use wz_capi_port::{FilterPlane, SessionDrive, WireKey};
     use wz_session_core::declare_build::build_declare_subscriber;
     use wz_session_core::frame_encode::{encode_frame_with_declare, encode_frame_with_push};
     use wz_session_core::handshake_encode::encode_multicast_close_into_slice;

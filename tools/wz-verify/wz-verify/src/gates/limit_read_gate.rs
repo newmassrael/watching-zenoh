@@ -4,9 +4,19 @@
 //! `limit-read`: a table reads its limit from the snapshot its creator hands it, never from the
 //! build, except to size its storage.
 //!
-//! The port of `scripts/lib/limit_read_gate.py`, whose docstring states the rule, what a read is
-//! and the population. Its output is that gate's, byte for byte, on a tree where the two readers
-//! agree; `tools/wz-verify/README.md` lists where they do not.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh limit_read_gate`. It is
+//! the port of the script of the same name, whose output it gave byte for byte; that script is
+//! deleted, and the rule is this file's. `tools/wz-verify/README.md` lists where the script's
+//! reader of the tree and this one disagree.
+//!
+//! # The rule
+//!
+//! A table reads its limit from the snapshot its creator hands it (`SessionLimits`,
+//! `RuntimeLimits`), never from the build, except to size its storage. A read of the build's
+//! constant `caps::<LIMIT>` other than a const-generic argument or an array length is a finding,
+//! unless the site is in `ALLOWED` with its reason or the limit is declared read from the build
+//! (`read = "build"` in `deploy/wz-config.toml`). The declaration and `ALLOWED` are held to the
+//! code both ways, so both shrink with it.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -17,9 +27,17 @@ use wz_corpus::{is_integration_test, Corpus, Literals, SourceFile};
 
 use crate::decl::{declared_pending, limit_rows, LimitRow, DECL};
 use crate::gate::{
-    list_findings, list_holds, Arg, Cli, Context, Gate, Origin, Report, Site, SiteKey,
+    list_findings, list_holds, Arg, Cli, Context, Gate, Origin, Reads, Report, Site, SiteKey,
 };
 use crate::text::{captures_not_after, is_word, py_list, py_str, py_str_list, py_tuple};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["crates", "deploy/wz-config.toml"],
+    env: &[],
+    outside: &[],
+};
 
 /// The generated module, relative to the root: every limit with a snapshot field.
 pub const GENERATED: &str = "crates/wz-session-core/src/limits_generated.rs";
@@ -88,14 +106,9 @@ pub const ALLOWED: &[Site] = &[
         "a constant that sizes the registry's table of face table sets from the build's faces and task cells; a session's limits hold the faces it admits to fewer through ArenaPlan::of",
     ),
     Site::new(
-        "crates/wz-runtime-coop/src/transport.rs",
+        "crates/wz-session-core/src/transport_refusal.rs",
         "fmt",
         "a refusal read with its endpoint's text prints the text cut to a LocatorText row of the session's endpoints, whose length is the build's MAX_LOCATOR_LEN, so one refused for its length reads as the part of it a row holds",
-    ),
-    Site::new(
-        "crates/wz-session-core/src/round.rs",
-        "_",
-        "a build-time assertion on the storage the constant sizes: a record names its callbacks by a u32",
     ),
     Site::new(
         "crates/wz-runtime-coop/src/faces.rs",
@@ -148,6 +161,11 @@ pub const ALLOWED: &[Site] = &[
         "a constant that sizes a unixpipe base path's row, what a locator row of the build's MAX_LOCATOR_LEN leaves after its scheme and longest suffix",
     ),
     Site::new(
+        "crates/wz-runtime-coop/src/session_drive.rs",
+        "UNIXSOCK_PATH_LEN",
+        "a constant that sizes a Unix-domain socket path's row, what a locator row of the build's MAX_LOCATOR_LEN leaves after its scheme",
+    ),
+    Site::new(
         "crates/wz-runtime-coop/src/stream_link.rs",
         "fit",
         "a link's ends are named in rows of the build's MAX_LOCATOR_LEN, so a FIFO whose locator is longer than that row is refused where it is admitted",
@@ -188,6 +206,11 @@ pub const ALLOWED: &[Site] = &[
         "the longest locator a pair held in the link names: the length of the LocatorText row it keeps each end in, which a link's admission asks of its ends as stream_link's fit and udp_link's ends_fit do",
     ),
     Site::new(
+        "crates/wz-session-core/src/app_link_table.rs",
+        "longest_locator",
+        "the row every port holds a locator it is handed in is sized by the build, a group's endpoint to MAX_GROUP_ENDPOINT_LEN and any other link's to MAX_LOCATOR_LEN (LONGEST_LOCATOR sizes the C port's row and the engine's handed text), so a locator past its kind's bound is refused before the program is asked, whichever engine names it",
+    ),
+    Site::new(
         "crates/wz-session-core/src/ext_listeners.rs",
         "EXT_LISTENER_ROWS",
         "a constant that sizes the extension listener rows a table holds in its own place, the build's advanced subscribers each with its sample-miss listeners; a session's advanced subscribers are held to its limits where their places are taken, and a table on the heap adds blocks past those rows",
@@ -210,7 +233,32 @@ pub const ALLOWED: &[Site] = &[
     Site::new(
         "crates/wz-session-core/src/session_tables.rs",
         "PINNED_ROWS",
-        "a constant that sizes the stack array one pin of the subscribers' table fills, the larger of the build's bounds of the two kinds a fan reaches; a pin that finds it full leaves the rest of the fan to the next pin",
+        "a constant that sizes the stack array one pin of the one table of entities fills, the largest of the build's bounds of the kinds a pin reaches (subscribers, liveliness subscribers, queryables); a pin that finds it full leaves the rest of its walk to the next pin",
+    ),
+    Site::new(
+        "crates/wz-capi-coop/src/engine/decl_watch.rs",
+        "init_at",
+        "the table's rows are an array of the build's MAX_DECL_WATCHES, each written in place where it stays, and the session's quota of watches is held to at most those rows; the session's limit is the one the table answers by (its field most)",
+    ),
+    Site::new(
+        "crates/wz-capi-pico/src/connectivity.rs",
+        "ROWS",
+        "a constant that sizes a hub's rows in their own place (a const-generic argument of PlacedRows), one for each listener the build admits of the two planes together; a session makes as many of them as its own limits admit (Table::write_in)",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/decl_sink.rs",
+        "places",
+        "the description of the rows a pair's two lists are lent, the capacity of each column the build sizes; a pair is held to the session's limit once lent (DeclObserverPair::limit_to)",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/reply_hold.rs",
+        "_",
+        "a build-time assertion on the storage the constant sizes: a held row is linked by its place counted from one, in a u16",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/reply_hold.rs",
+        "place",
+        "the description of the rows a hold is lent, the capacity of the column the build sizes; a session's reply quota holds the replies to fewer (HeldReplies::count_to)",
     ),
 ];
 
@@ -651,7 +699,15 @@ pub const GATE: &dyn Gate = &LimitRead;
 
 impl Gate for LimitRead {
     fn origin(&self) -> Origin {
-        Origin::Script("scripts/lib/limit_read_gate.py")
+        Origin::Retired("wz-verify limit_read_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn lists(&self) -> bool {
@@ -1087,6 +1143,12 @@ mod tests {
     use std::collections::BTreeMap;
     use wz_corpus::Corpus;
 
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "limit_read_gate");
+    }
+
     fn holds(case: fn(&Corpus) -> Vec<String>) {
         assert_eq!(case(&fixture()), Vec::<String>::new());
     }
@@ -1196,7 +1258,7 @@ mod tests {
         let cli = super::GATE.cli();
         assert_eq!(
             cli.help_at(prog(super::GATE), 78),
-            "usage: limit_read_gate.py [-h] [--check] [--selftest] [--list [LIMIT]]\n\nR4557 (no register item) -- a table reads its limit from the snapshot its\ncreator hands it,\n\noptions:\n  -h, --help      show this help message and exit\n  --check         hold the crates to the declaration, ALLOWED and\n                  OWN_SNAPSHOTS\n  --selftest      drive every rule over a fixture tree\n  --list [LIMIT]  print every read outside storage, of LIMIT or of every limit\n"
+            "usage: wz-verify limit_read_gate [-h] [--check] [--selftest] [--list [LIMIT]]\n\nR4557 (no register item) -- a table reads its limit from the snapshot its\ncreator hands it,\n\noptions:\n  -h, --help      show this help message and exit\n  --check         hold the crates to the declaration, ALLOWED and\n                  OWN_SNAPSHOTS\n  --selftest      drive every rule over a fixture tree\n  --list [LIMIT]  print every read outside storage, of LIMIT or of every limit\n"
         );
         let argv = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
         let args = cli
@@ -1212,7 +1274,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             (explicit.code, explicit.stderr.as_str()),
-            (2, "usage: limit_read_gate.py [-h] [--check] [--selftest] [--list [LIMIT]]\nlimit_read_gate.py: error: argument --check: ignored explicit argument '1'\n")
+            (2, "usage: wz-verify limit_read_gate [-h] [--check] [--selftest] [--list [LIMIT]]\nwz-verify limit_read_gate: error: argument --check: ignored explicit argument '1'\n")
         );
     }
 }

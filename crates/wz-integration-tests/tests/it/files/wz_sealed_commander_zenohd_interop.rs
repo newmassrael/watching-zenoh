@@ -56,6 +56,7 @@ use wz_command_seal::{
     open_reply, seal, zid_of_point, Echo, Es256Signer, Object, Request, RingEs256, RingSigner,
     SealError, Verb, Zid, ECHO_LEN, MAX_SEALED_LEN,
 };
+use wz_host_test_support::key_named_identity;
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, graceful_terminate, read_captured, wait_for_substring,
     wait_for_tcp_accept, wz_ap_demo_binary, ChildGuard, PortReservation,
@@ -65,7 +66,7 @@ use wz_runtime_tokio::runtime_impl::TokioTime;
 use wz_runtime_tokio::session::{QueryOptions, TokioSession};
 use wz_runtime_tokio::session_glue::{drive_session_until_terminal, WhatAmI};
 use wz_runtime_tokio::session_open::{connect_and_open_session, DialConfig, DEFAULT_OPEN_TICK_MS};
-use wz_runtime_tokio_test_support::{key_named_identity, zenoh_interop_session_init_params};
+use wz_runtime_tokio_test_support::zenoh_interop_session_init_params;
 use wz_session_core::credential_identity::zid_from_spki_der;
 use wz_session_core::locator::parse_any_locator;
 use wz_session_core::session_timeouts::SessionTimeouts;

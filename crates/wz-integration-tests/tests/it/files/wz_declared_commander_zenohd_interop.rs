@@ -73,12 +73,12 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use wz_host_test_support::{free_port, key_named_identity, KeyNamedIdentity};
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{
     graceful_terminate, read_captured, wait_for_substring, zenoh_core_example_binary,
     zenohd_binary, ChildGuard,
 };
-use wz_runtime_tokio_test_support::{free_port, key_named_identity, KeyNamedIdentity};
 use wz_session_core::credential_identity::zid_from_spki_der;
 
 use super::wz_declared_commander_zenohd_target_matrix as matrix;

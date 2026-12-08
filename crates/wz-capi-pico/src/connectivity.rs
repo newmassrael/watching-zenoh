@@ -1320,12 +1320,21 @@ struct KeptListener(UnsafeCell<MaybeUninit<Listener>>);
 // counted, and is otherwise reached only through `&`, its delivery behind its own lock.
 unsafe impl Sync for KeptListener {}
 
+impl KeptListener {
+    /// Where the listener lies.
+    fn listener(&self) -> *mut Listener {
+        self.0.get().cast::<Listener>()
+    }
+}
+
 /// A call of the listener of a row of a hub, made out of the hub's lock: the row counts it, so
 /// its listener stands until it is dropped, which ends the listener if its row was taken off the
 /// hub meanwhile.
 struct Call<'h> {
     hub: &'h Connectivity,
     at: usize,
+    /// The storage of the row's listener.
+    kept: &'h KeptListener,
 }
 
 impl Call<'_> {
@@ -1333,7 +1342,7 @@ impl Call<'_> {
     fn listener(&self) -> &Listener {
         // SAFETY: the row counts this call, so its listener is whole and is not ended until the
         // call is dropped.
-        unsafe { &*self.hub.kept(self.at) }
+        unsafe { &*self.kept.listener() }
     }
 }
 
@@ -1459,11 +1468,6 @@ impl Connectivity {
         Some(unsafe { at.cast::<Self>().as_ref() })
     }
 
-    /// Where the listener of the row at `at` lies.
-    fn kept(&self, at: usize) -> *mut Listener {
-        self.kept[at].0.get().cast::<Listener>()
-    }
-
     /// The listener of `plane` owed change `change` of the first row from `at` on that holds
     /// one, counted as called in its row, with `at` moved past its row; `None` past the last row.
     /// A listener started past the change (`ListenerRow::since`) is not owed it: its history held
@@ -1471,7 +1475,7 @@ impl Connectivity {
     /// listener does not wait on it.
     fn next_listener(&self, plane: ListenerPlane, change: u64, at: &mut usize) -> Option<Call<'_>> {
         let mut table = lock(&self.listeners);
-        while let Some(row) = table.rows.get_mut(*at) {
+        while let Some((row, kept)) = table.rows.get_mut(*at).zip(self.kept.get(*at)) {
             let here = *at;
             *at = here.saturating_add(1);
             if row.tells(plane) && row.since <= change {
@@ -1479,6 +1483,7 @@ impl Connectivity {
                 return Some(Call {
                     hub: self,
                     at: here,
+                    kept,
                 });
             }
         }
@@ -1492,7 +1497,7 @@ impl Connectivity {
     #[inline(never)]
     fn let_go(&self, at: usize, why: LetGo) {
         let mut table = lock(&self.listeners);
-        let Some(row) = table.rows.get_mut(at) else {
+        let Some((row, kept)) = table.rows.get_mut(at).zip(self.kept.get(at)) else {
             return;
         };
         match why {
@@ -1503,7 +1508,7 @@ impl Connectivity {
             row.standing = Standing::Free;
             // SAFETY: the row was the listener's, which no call reaches now and none can reach
             // again while the lock held here is held.
-            unsafe { end_listener(self.kept(at)) };
+            unsafe { end_listener(kept.listener()) };
         }
     }
 
@@ -1513,10 +1518,10 @@ impl Connectivity {
     #[inline(never)]
     fn take(&self, id: Option<u64>) -> Option<usize> {
         let mut table = lock(&self.listeners);
-        let at = table.rows.iter().position(|row| {
+        let (at, row) = table.rows.iter_mut().enumerate().find(|(_, row)| {
             matches!(row.standing, Standing::Told { id: of, .. } if id.is_none_or(|want| want == of))
         })?;
-        table.rows[at].standing = Standing::Leaving;
+        row.standing = Standing::Leaving;
         Some(at)
     }
 
@@ -1529,8 +1534,10 @@ impl Connectivity {
             !wz_platform::sync::SessionHeld::any_here(),
             "a connectivity listener is let go of under a session's lock"
         );
-        // SAFETY: a leaving row's listener is ended only once this marks it left below.
-        unsafe { &*self.kept(at) }.delivery.retire();
+        if let Some(kept) = self.kept.get(at) {
+            // SAFETY: a leaving row's listener is ended only once this marks it left below.
+            unsafe { &*kept.listener() }.delivery.retire();
+        }
         self.let_go(at, LetGo::Retired);
     }
 
@@ -1548,28 +1555,38 @@ impl Connectivity {
         since: u64,
     ) -> Result<(u64, Call<'_>), CClosure<EventCall>> {
         let mut table = lock(&self.listeners);
+        let id = table.last_id.wrapping_add(1);
         let Some(at) = table.free_row(plane) else {
+            return Err(closure);
+        };
+        let Some((row, kept)) = table.rows.get_mut(at).zip(self.kept.get(at)) else {
             return Err(closure);
         };
         // SAFETY: a free row's storage holds no listener and nothing reaches it; the door erased a
         // callback of `plane`.
         unsafe {
             Listener::write_in(
-                NonNull::new_unchecked(self.kept(at)),
+                NonNull::new_unchecked(kept.listener()),
                 plane,
                 shape,
                 filter,
                 closure,
             );
         }
-        let id = table.last_id.wrapping_add(1);
-        table.last_id = id;
-        table.rows[at] = ListenerRow {
+        *row = ListenerRow {
             standing: Standing::Told { id, plane },
             since,
             calls: 1,
         };
-        Ok((id, Call { hub: self, at }))
+        table.last_id = id;
+        Ok((
+            id,
+            Call {
+                hub: self,
+                at,
+                kept,
+            },
+        ))
     }
 
     /// A row of a face that arrived or left: tell every listener, in pico's order.

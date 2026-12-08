@@ -153,7 +153,7 @@ every landing"); bx installs `[land.merge.size-ledger]` the same way.
   `R<landing>` on main (1d) and workspace SSOT validation (2). Every other check runs on hosted CI on each push to main
   (owner, 2026-12-05); the opt-in extended sweep that ran them below a policy
   boundary was deleted as a second copy of hosted CI.
-  `scripts/lib/hook_default_region_gate.py` holds the list: the checks every
+  The gate `hook_default_region_gate` (`scripts/wz-verify.sh`) holds the list: the checks every
   push runs, with each one's measured seconds, the checks left to hosted CI with
   the `run-ci.sh` lane each is left to, and a refusal of any switch
   (`WZ_PREPUSH_...`) that would bring a local sweep back.

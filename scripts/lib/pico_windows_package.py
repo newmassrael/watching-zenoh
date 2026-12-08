@@ -4067,10 +4067,15 @@ def size_features(reading_dir: pathlib.Path) -> int:
 
 def say(line: str) -> None:
     print(line, flush=True)
+    summarize([line])
+
+
+def summarize(lines: list[str]) -> None:
+    """`lines` added to the job's summary, where a job has one (`GITHUB_STEP_SUMMARY`)."""
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary:
+    if summary and lines:
         with open(summary, "a", encoding="utf-8") as f:
-            f.write(line + "\n")
+            f.write("".join(line + "\n" for line in lines))
 
 
 def vs_instances() -> list[dict]:
@@ -4227,9 +4232,16 @@ def run_verdict(src: pathlib.Path, exe: pathlib.Path, args: list[str], env: dict
 
 
 def run_pair_verdict(src: pathlib.Path, exe: pathlib.Path, roles: tuple[str, str], env: dict[str, str]) -> str:
-    """The verdict of a program of one session per process (`PAIRED_EXAMPLES`): `exe` run as two
-    processes on one port drawn at random, the first role started before the second, PASS when both
-    exit 0 and their output holds every line the source states; the output is printed once both end."""
+    """The verdict of a program of one session per process (`run_pair`)."""
+    return run_pair(src, exe, roles, env)[0]
+
+
+def run_pair(src: pathlib.Path, exe: pathlib.Path, roles: tuple[str, str],
+             env: dict[str, str]) -> tuple[str, str]:
+    """The verdict of a program of one session per process (`PAIRED_EXAMPLES`) and what its two
+    processes printed: `exe` run as two processes on one port drawn at random, the first role
+    started before the second, PASS when both exit 0 and their output holds every line the source
+    states; the output is printed once both end."""
     port = str(20000 + secrets.randbelow(20000))
     first = subprocess.Popen([str(exe), roles[0], port], env=env, stdout=subprocess.PIPE,
                              encoding="utf-8", errors="replace")
@@ -4240,17 +4252,17 @@ def run_pair_verdict(src: pathlib.Path, exe: pathlib.Path, roles: tuple[str, str
     except subprocess.TimeoutExpired:
         first.kill()
         first.communicate()
-        return "no answer within 600 s: FAIL"
+        return "no answer within 600 s: FAIL", ""
     output = first_out + second.stdout
     print(output, end="", flush=True)
     failed = [f"{role} exit {code}" for role, code in ((roles[0], first.returncode), (roles[1], second.returncode))
               if code != 0]
     if failed:
-        return ", ".join(failed) + ": FAIL"
+        return ", ".join(failed) + ": FAIL", output
     missing = missing_lines(expected_lines(src.read_text(encoding="utf-8")), output)
     if missing:
-        return "printed no line " + ", ".join(f"`{line}`" for line in missing) + ": FAIL"
-    return "PASS"
+        return "printed no line " + ", ".join(f"`{line}`" for line in missing) + ": FAIL", output
+    return "PASS", output
 
 
 def run_cl(vs: pathlib.Path, vcvars: str, work: pathlib.Path, name: str, args: str) -> bool:
@@ -4475,13 +4487,40 @@ def no_heap_reading(vs: pathlib.Path, vcvars: str, package: pathlib.Path, tmp: p
     verdict = run_pair_verdict(NO_HEAP_PROGRAM, exe, NO_HEAP_ROLES, env)
     if not verdict.startswith("PASS"):
         say(f"{said}: {verdict}")
+        no_heap_sites(exe, env, work, said)
         return 1
     text = reading.read_text(encoding="utf-8", errors="replace") if reading.is_file() else ""
     only = no_heap_ratchet_gate.program_arm_families(NO_HEAP_PROGRAM.read_text(encoding="utf-8"), multi)
     table = (ROOT / no_heap_ratchet_gate.TABLE).read_text(encoding="utf-8")
     status = no_heap_ratchet_gate.check(text, table, None, only)
     say(f"{said}: {'PASS' if status == 0 else 'FAIL'}")
+    if status != 0:
+        no_heap_sites(exe, env, work, said)
     return 0 if status == 0 else 1
+
+
+# What `NO_HEAP_PROGRAM` prints of each allocation it counted when `WZ_NO_HEAP_SITES` asks.
+NO_HEAP_SITE = "no-heap-site: "
+
+
+def site_lines(output: str) -> list[str]:
+    """The lines of a run of `NO_HEAP_PROGRAM` that say where its counted allocations were made,
+    in the order printed; none from a run that did not ask for them."""
+    return [line for line in output.splitlines() if line.startswith(NO_HEAP_SITE)]
+
+
+def no_heap_sites(exe: pathlib.Path, env: dict[str, str], work: pathlib.Path, said: str) -> None:
+    """A failed no-heap reading run once more with its sites asked for (`WZ_NO_HEAP_SITES`), so the
+    job that failed says where the allocations were made: the program has one family a role, so the
+    run is of the families that failed. The lines go to the log and the job's summary, each frame
+    a module and an address relative to it, which `llvm-symbolizer --relative-address` reads
+    against the uploaded DLL and PDB. The run's reading is a file of its own that nothing judges:
+    the records allocate nothing, but the verdict is the run before's."""
+    sited = {**env, "WZ_NO_HEAP_SITES": "1", "WZ_NO_HEAP_READING": str(work / "reading-sites.txt")}
+    verdict, output = run_pair(NO_HEAP_PROGRAM, exe, NO_HEAP_ROLES, sited)
+    lines = site_lines(output)
+    say(f"{said}: run again with WZ_NO_HEAP_SITES=1 ({verdict}): {len(lines)} site line(s)")
+    summarize(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -4607,6 +4646,26 @@ def selftest() -> int:
            stated_in_environment({"WZ_LIMIT_A": "1", "WZ_POLICY_B": "on", "WZ_ARTIFACT_ROOT": "/x", "PATH": "p"})
            == ["WZ_LIMIT_A", "WZ_POLICY_B"])
     expect("an empty environment states nothing", stated_in_environment({}) == [])
+    expect("the site lines of a no-heap run are read in their order, and no other line is",
+           site_lines("no-heap: put allocs=1\nno-heap-site: put #0 size=48\nput: 1 check(s)\n"
+                      "no-heap-site: put #0   wz.dll+0x10\n")
+           == ["no-heap-site: put #0 size=48", "no-heap-site: put #0   wz.dll+0x10"])
+    expect("a run that asked for no site has no site line", site_lines("no-heap: put allocs=0\n") == [])
+    with tempfile.TemporaryDirectory() as tmp:
+        summary = pathlib.Path(tmp) / "summary.md"
+        held = os.environ.get("GITHUB_STEP_SUMMARY")
+        os.environ["GITHUB_STEP_SUMMARY"] = str(summary)
+        try:
+            summarize(["no-heap-site: put #0 size=48", "no-heap-site: put #0   wz.dll+0x10"])
+            summarize([])
+        finally:
+            if held is None:
+                os.environ.pop("GITHUB_STEP_SUMMARY", None)
+            else:
+                os.environ["GITHUB_STEP_SUMMARY"] = held
+        expect("the summary takes each line it is handed, one a line, and nothing for none",
+               summary.read_text(encoding="utf-8")
+               == "no-heap-site: put #0 size=48\nno-heap-site: put #0   wz.dll+0x10\n")
     # The licence a package's maker gives it, which every check of what a package ships reads.
     licensing = Licensing((pathlib.Path("/p/LICENSE"), pathlib.Path("/p/NOTICE.txt")), "Pinned Pico",
                           "LicenseRef-pinned OR MIT", "Copyright (c) 2026 a maker")

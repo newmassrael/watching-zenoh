@@ -162,19 +162,11 @@ pub mod diag;
 // path, which is AP-retention per the Track 2 borrow boundary.
 pub mod keyexpr_canon;
 
-// R311dn / di-15-pre — keyexpr glob + intersection matchers
-// (zenoh `**` / `*` / `$*` DSL) lifted from
-// `wz-runtime-tokio::pubsub`. Its text entry points
-// (`keyexpr_matches`, `keyexpr_intersects`, `keyexpr_includes`)
-// back the inherent `has_matching` methods on
-// `Remote{Subscriber,Queryable}Registry` (R311do / R311dp).
-//
-// R311fz — un-gated from `alloc`: the matcher now backs its one
-// indexed buffer onto `bounded::BoundedVec<&str, MAX_KEYEXPR_CHUNKS>`
-// (the `$*`-split paths became allocation-free peekable / head-tail
-// walks), so keyexpr matching exists on the MCU no-heap profile. The
-// alloc-gated callers (`pubsub` / `query` / `declare`) are unaffected.
-pub mod keyexpr_match;
+// The keyexpr wildcard matcher (`keyexpr_matches`, `keyexpr_intersects`, `keyexpr_includes`),
+// a crate of its own beneath this one: it reads no build configuration, so a crate that needs
+// keys alone compiles it without this crate, whose policies and limits come from the build's
+// environment. Its storage backing is this crate's profile (`bounded::ENFORCES_CAPACITY`).
+pub use wz_keyexpr_match as keyexpr_match;
 
 // Ungated keyexpr non-wild-prefix SSOT (the `NonWildKeyExpr` newtype +
 // `strip_nonwild_prefix`, the wz port
@@ -255,6 +247,10 @@ pub mod slot_map;
 // [`slot_map::SlotMap`]. Unconditional, like [`slot_map`]; no engine drives it yet, so no build
 // links it.
 pub mod session_tables;
+
+// The tables a test makes of the policy its build gives a session's own.
+#[cfg(test)]
+mod built_tables;
 
 // The write filters' verdicts and plain ways, a word a row, read by a put that finds its session
 // held with nothing of the session taken. Unconditional, like [`session_tables`]; its plain ways

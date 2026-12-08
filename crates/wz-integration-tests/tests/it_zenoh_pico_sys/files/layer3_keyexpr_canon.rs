@@ -84,7 +84,7 @@ use proptest::prelude::*;
 // R311y544 — the outbound gate under differential test lives in
 // wz-session-core; the canon it wraps is re-exported through
 // wz-runtime-tokio, which is where the rest of this fixture reaches it.
-use wz_runtime_tokio::keyexpr_canon::{canonize_keyexpr, KeyexprCanonError};
+use wz_session_core::keyexpr_canon::{canonize_keyexpr, KeyexprCanonError};
 use wz_session_core::keyexpr_canon::{check_outbound_keyexpr_pico_safe, OutboundKeyexprError};
 
 /// Invoke zenoh-pico's `_z_keyexpr_canonize` against a writable copy

@@ -56,9 +56,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use wz_host_test_support::free_port;
 use wz_integration_tests::bounded::BoundedOutput as _;
 use wz_integration_tests::common::{graceful_terminate, read_captured, ChildGuard};
-use wz_runtime_tokio_test_support::free_port;
 
 use super::wz_declared_commander_zenohd_interop::{
     ask_within, dialling_router, printed_certificate, repo_root, zid_by_the_tool, Client, Party,

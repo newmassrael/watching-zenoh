@@ -243,7 +243,8 @@ impl MatchingRead {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bounded::{Arena, Profile, ARENA_ALIGN};
+    use crate::bounded::{Arena, ARENA_ALIGN};
+    use crate::built_tables::Built;
     use crate::key_arena::KeySpace;
     use crate::limits::SessionLimits;
     use crate::session_tables::Absent;
@@ -268,7 +269,7 @@ mod tests {
         type Published<Row> = crate::session_tables::Unpublished;
     }
 
-    type Tables = SessionTables<NoCallbacks, Profile>;
+    type Tables = SessionTables<NoCallbacks, Built>;
 
     /// The parts of an engine whose application's half is its tables alone, which builds no
     /// face's set, reports its faces to `$watchers` and keeps no other part.
@@ -279,7 +280,7 @@ mod tests {
             impl SessionParts for $name {
                 type App = Tables;
                 type Callbacks = NoCallbacks;
-                type Storage = Profile;
+                type Storage = Built;
                 type Keys = KeySpace;
                 type Watchers = $watchers;
                 type DeclWatches = ();
@@ -391,7 +392,7 @@ mod tests {
         P::Watchers: Default,
     {
         SessionState {
-            app: Tables::default(),
+            app: crate::built_tables::of_build::<NoCallbacks>(),
             departed: (),
             faces: (),
             watchers: Default::default(),

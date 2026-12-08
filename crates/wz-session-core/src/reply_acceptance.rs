@@ -313,11 +313,10 @@ mod tests {
     #[test]
     fn a_reply_keyed_as_its_query_is_covered_with_nothing_split() {
         use crate::keyexpr_canon::{CanonKey, KeyexprDialect};
-        use crate::keyexpr_match::INTERSECT_WALKS;
         fn key(text: &str) -> CanonKey<'_> {
             CanonKey::judge(text, KeyexprDialect::Pico).expect("canon")
         }
-        let walks = || INTERSECT_WALKS.with(|count| count.get());
+        let walks = crate::keyexpr_match::intersect_walks;
         let before = walks();
         assert!(canon_reply_intersects("thr", key("thr")));
         assert!(canon_reply_intersects("demo/**", key("demo/**")));
@@ -343,8 +342,7 @@ mod tests {
     /// shorter length only.
     #[test]
     fn a_get_admits_a_reply_keyed_with_its_own_text_before_the_walk() {
-        use crate::keyexpr_match::INTERSECT_WALKS;
-        let walks = || INTERSECT_WALKS.with(|count| count.get());
+        let walks = crate::keyexpr_match::intersect_walks;
         let before = walks();
         assert!(reply_key_admitted("a/b", "a/b"));
         assert!(reply_key_admitted("demo/**", "demo/**"));

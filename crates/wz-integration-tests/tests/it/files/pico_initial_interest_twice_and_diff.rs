@@ -189,7 +189,7 @@ fn run_arm(
     rust_log: &str,
     arm: &str,
 ) -> Arm {
-    let port = wz_runtime_tokio_test_support::free_port();
+    let port = wz_host_test_support::free_port();
     let mut listener_capture = tempfile::tempfile().expect("the listener's capture");
     let mut listener_errors = tempfile::tempfile().expect("the listener's error capture");
     let listener_child = ChildGuard::wrap(

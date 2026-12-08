@@ -335,7 +335,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     /// the group is under way.
     #[cfg(all(test, feature = "std", feature = "app-transport", feature = "listen"))]
     pub(crate) fn group_session_at(&self, row: usize) -> Option<(usize, bool)> {
-        let held = self.core.lock();
+        let held = self.lock();
         let slot = held.0.engine.groups.slot(row)?;
         // SAFETY: the place lies in the group's row while the session stands, and no step of the
         // group, its one writer, is under way while the session's lock is held between two steps.
@@ -353,7 +353,7 @@ impl<L: super::CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: Engin
     /// no session or the row no transmit state. Read as [`Self::group_session_at`] is.
     #[cfg(all(test, feature = "std", feature = "app-transport", feature = "listen"))]
     pub(crate) fn group_params_held_once(&self, row: usize) -> Option<bool> {
-        let held = self.core.lock();
+        let held = self.lock();
         let slot = held.0.engine.groups.slot(row)?;
         // SAFETY: as `Self::group_session_at`.
         let place = unsafe { slot.place().as_ref() };
@@ -1709,6 +1709,13 @@ impl<
         self.counts().drops(priority)
     }
 
+    /// How many replies the group dropped, for want of a slot or of room, or of a place in its
+    /// row. Read only by `CoopEngine::group_reply_drops`, and compiled where it is.
+    #[cfg(all(test, feature = "std", feature = "app-transport"))]
+    pub(super) fn reply_drops(&self) -> u32 {
+        self.counts().dropped()
+    }
+
     /// What the group's transmit state counts and tells of itself, read with no hold of the row's
     /// send place.
     fn counts(&self) -> &GroupTxCounts<super::LinkRuntime<C, K>> {
@@ -2519,8 +2526,9 @@ impl<K: ?Sized + DynSink, C: ClockSource + 'static, G: SplitGroup + 'static> Gro
 
     /// One reply dropped: a member's answer not kept to be written again
     /// (`GroupNotes::answer_member`), or a reply the group refused that nothing owes, a query's
-    /// answer among them (`StageReplies`).
-    fn count_reply_drop(&self) {
+    /// answer among them (`StageReplies`), or a refused Request's Final the row's send place had
+    /// no room for (`CoopEngine::keep_refused_final`).
+    pub(super) fn count_reply_drop(&self) {
         self.stage.counts().count_reply_drop();
     }
 

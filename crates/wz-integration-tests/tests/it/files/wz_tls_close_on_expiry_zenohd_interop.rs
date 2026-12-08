@@ -41,12 +41,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
+use wz_host_test_support::loopback_cert_key_pem_expiring_at;
 use wz_integration_tests::common::{
     assert_demo_binary_newer_than_sources, demo_log_filter, line_with, read_captured,
     spawn_zenohd_tcp_tls, wait_for_substring, wz_ap_demo_binary, zenohd_binary, ChildGuard,
     PortReservation,
 };
-use wz_runtime_tokio_test_support::loopback_cert_key_pem_expiring_at;
 
 /// How long the listener's certificate is valid from the moment it is made: room for zenohd to
 /// start, pass its readiness probe and be dialed, with the expiry still ahead.

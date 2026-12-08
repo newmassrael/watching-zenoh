@@ -26,7 +26,7 @@
 //! 2. A source that is not UTF-8 is read with replacement characters, where the script dies on
 //!    its `UnicodeDecodeError`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -87,9 +87,13 @@ const EXEMPT: &[(&str, &str)] = &[];
 /// Below this the scan resolved the wrong root or read the wrong crate.
 const MIN_PRODUCERS: usize = 3;
 
-/// `\b<name>\b`.
-fn word(name: &str) -> Re {
-    Re::new(&format!(r"\b{}\b", pyre::escape(name)), pyre::NONE)
+/// The words of `text`: its maximal runs of Python's `\w`. A name that is itself one word
+/// matches `\b<name>\b` in a text exactly when it is one of them, so each name is a set lookup
+/// rather than a pattern compiled for it; the tree holds tens of thousands of method names.
+fn words(text: &str) -> HashSet<&str> {
+    text.split(|c: char| !(py::is_alnum(c) || c == '_'))
+        .filter(|w| !w.is_empty())
+        .collect()
 }
 
 /// Every block an `opener` line opens, brace-counted line by line, keyed by the name it captures;
@@ -146,7 +150,8 @@ fn widen_population(texts: &[&str]) -> (Vec<String>, Vec<String>, Vec<String>) {
                 if known.contains(name) {
                     continue;
                 }
-                if known.iter().any(|k| word(k).is_match(rhs)) {
+                let rhs = words(rhs);
+                if known.iter().any(|k| rhs.contains(k.as_str())) {
                     known.insert(name.to_string());
                     aliases.insert(name.to_string());
                     grew = true;
@@ -163,7 +168,8 @@ fn widen_population(texts: &[&str]) -> (Vec<String>, Vec<String>, Vec<String>) {
             if known.contains(&name) {
                 continue;
             }
-            if known.iter().any(|k| word(k).is_match(&body)) {
+            let body = words(&body);
+            if known.iter().any(|k| body.contains(k.as_str())) {
                 dyn_traits.insert(name);
             }
         }
@@ -181,16 +187,30 @@ fn widen_population(texts: &[&str]) -> (Vec<String>, Vec<String>, Vec<String>) {
     )
 }
 
-/// Whether a field of type `field_type` holds a list of decoded messages: every mention behind a
-/// reference is a view onto a list some owner holds, so it is taken out first.
-fn holds_a_list(field_type: &str, patterns: &[String]) -> bool {
-    let names = patterns.join("|");
-    let borrowed = Re::new(
-        &format!(r"&\s*(?:'\w+\s+)?(?:mut\s+)?(?:\w+::)*(?:{names})\b"),
-        pyre::NONE,
-    );
-    let owned = borrowed.sub_str(field_type, "");
-    Re::new(&format!(r"\b(?:{names})\b"), pyre::NONE).is_match(&owned)
+/// Whether a field's type holds a list of decoded messages, for one population's spellings.
+struct Holds {
+    borrowed: Re,
+    named: Re,
+}
+
+impl Holds {
+    /// The two patterns of the population `patterns`, compiled once for every field.
+    fn new(patterns: &[String]) -> Holds {
+        let names = patterns.join("|");
+        Holds {
+            borrowed: Re::new(
+                &format!(r"&\s*(?:'\w+\s+)?(?:mut\s+)?(?:\w+::)*(?:{names})\b"),
+                pyre::NONE,
+            ),
+            named: Re::new(&format!(r"\b(?:{names})\b"), pyre::NONE),
+        }
+    }
+
+    /// Every mention behind a reference is a view onto a list some owner holds, so it is taken
+    /// out first.
+    fn holds(&self, field_type: &str) -> bool {
+        self.named.is_match(&self.borrowed.sub_str(field_type, ""))
+    }
 }
 
 /// The lint over `(path, text)` pairs in path order; `crates` is the directory it names when
@@ -211,6 +231,7 @@ fn evaluate(files: &[(&str, String)], crates: &Path) -> Report {
         &PRODUCER_TYPE_TEMPLATE.replace("%s", &patterns.join("|")),
         pyre::NONE,
     );
+    let holds = Holds::new(&patterns);
 
     // The type's own definition is not a field of it; found from the tree rather than by a
     // file name, comment lines excluded because prose names the struct all over the workspace.
@@ -254,7 +275,7 @@ fn evaluate(files: &[(&str, String)], crates: &Path) -> Report {
             }
             if in_struct {
                 if let Some(found) = producer_type.match_(line) {
-                    if holds_a_list(found.g(2), &patterns) {
+                    if holds.holds(found.g(2)) {
                         producers.push((*path, found.g(1).to_string()));
                     }
                 }
@@ -286,18 +307,18 @@ fn evaluate(files: &[(&str, String)], crates: &Path) -> Report {
     };
 
     // One hop: the enumeration's own text, plus the body of every method it names.
-    let mut reach = enumeration.clone();
+    let named = words(enumeration);
+    let mut reach = named.clone();
     for (name, body) in &bodies {
-        if name != ENUMERATION && word(name).is_match(enumeration) {
-            reach.push('\n');
-            reach.push_str(body);
+        if name != ENUMERATION && named.contains(name.as_str()) {
+            reach.extend(words(body));
         }
     }
 
     let findings: Vec<&(&str, String)> = producers
         .iter()
         .filter(|(_, field)| !EXEMPT.iter().any(|(exempt, _)| exempt == field))
-        .filter(|(_, field)| !word(field).is_match(&reach))
+        .filter(|(_, field)| !reach.contains(field.as_str()))
         .collect();
     if !findings.is_empty() {
         for (rel, field) in findings {
@@ -379,11 +400,11 @@ fn py_bool(b: bool) -> &'static str {
 }
 
 fn selftest() -> Report {
-    let names = ["MessageList".to_string(), "Frames".to_string()];
+    let holds = Holds::new(&["MessageList".to_string(), "Frames".to_string()]);
     let mut report = Report::default();
     let mut failed = 0;
     for (field_type, want) in CASES {
-        let got = holds_a_list(field_type, &names);
+        let got = holds.holds(field_type);
         if got != want {
             failed += 1;
             report.out(format!(
@@ -457,6 +478,30 @@ mod tests {
         assert_eq!(super::GATE.name(), "message_producer_lint");
     }
 
+    #[test]
+    fn a_name_is_a_word_of_a_text_where_python_word_bounds_it() {
+        let found: BTreeSet<&str> = words("self.frames_kept(&x.kept);\nlet été = r#raw+1x;")
+            .into_iter()
+            .collect();
+        let want: BTreeSet<&str> = [
+            "self",
+            "frames_kept",
+            "x",
+            "kept",
+            "let",
+            "été",
+            "r",
+            "raw",
+            "1x",
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(found, want);
+        // The name inside a longer word is not that word, as `\bframes\b` does not match it.
+        assert!(!words("self.frames_kept").contains("frames"));
+        assert!(words("").is_empty());
+    }
+
     const DEFINES: &str = "/// A list of decoded messages; `struct MessageList` in prose.\n\
         // pub struct MessageList {\n\
         pub struct MessageList {\n    frames: Vec<u8>,\n}\n";
@@ -499,8 +544,9 @@ mod tests {
             "message-producer selftest: OK (12 case(s))\n"
         );
         let with_trait = ["MessageList".to_string(), r"dyn\s+Source".to_string()];
-        assert!(holds_a_list("Box<dyn Source>", &with_trait));
-        assert!(!holds_a_list("&'a [u8]", &with_trait));
+        let holds = Holds::new(&with_trait);
+        assert!(holds.holds("Box<dyn Source>"));
+        assert!(!holds.holds("&'a [u8]"));
     }
 
     #[test]

@@ -850,6 +850,8 @@
 "off_axis wz-host-sync std" = ""
 "off_axis wz-host-test-support" = "a test-support crate: `publish = false`, and the libraries consuming it outside a `dev-dependency` are `wz-runtime-tokio-test-support`, which re-exports it, and that crate's own library consumers, each consumed only by packages with no library target, so no library a Rust consumer could name reaches its gated paths. Held to `TEST_ONLY_REACH` below"
 "off_axis wz-host-test-support tls-fixtures" = ""
+"off_axis wz-keyexpr-match" = "`publish = false`, and the only workspace edge that turns `walk-count` on is a `dev-dependency` (`wz-session-core`'s, whose registry tests read how many times the matcher walked two keys); no feature definition anywhere in this workspace enables it either, so the only sites that can name `intersect_walks` are test targets. The CRATE is not test-only -- the session core and `zenoh-keyexpr` take it as a normal dependency -- which is why this is held to `TEST_ONLY_FEATURE` and not to `TEST_ONLY_REACH`"
+"off_axis wz-keyexpr-match walk-count" = ""
 "off_axis wz-link-cause" = "why a link went, read by the engines: its one non-default feature gates the reading of a `std::io::Error` (`LinkCause::of_io_error`), a method a runtime with `std` reads its sockets' failures through; a program meets the kinds through the C ABI's `zext_link_cause_t`, never by this path. Held to `AXIS_REACHABLE` below rather than to this sentence"
 "off_axis wz-link-cause std" = ""
 "off_axis wz-link-lwip" = "an MCU link crate whose consumers are the deploy probes, not an external caller reaching for a path"

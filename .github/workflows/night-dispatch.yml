@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
 # Night dispatch -- the nights of main (scripts/lib/nights.json: nightly.yml, ci.yml dispatched
-# with `night`, platform.yml over both hosts) are started when main has moved and the last night
-# is a day old, one at a time, not by a schedule.
+# with `night`, platform.yml over both hosts, mutation.yml) are started when main has moved and the
+# last night is a day old, one at a time, not by a schedule.
 #
 # GitHub delays scheduled events under load and drops some: from 2026-12-04 to 2026-12-08 the
 # three nights' daily schedules were given one run each, of five, of four and of four, so every
