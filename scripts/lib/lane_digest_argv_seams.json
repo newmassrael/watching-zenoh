@@ -70,7 +70,7 @@
    ]
   },
   {
-   "case": "a parse given a parameter that defaults to another value is not read",
+   "case": "a parse given a parameter that defaults to another value decides no option",
    "edit": [
     [
      "def parse(argv=None):",
@@ -80,7 +80,7 @@
    "given": [
     "read"
    ],
-   "options": false,
+   "options": true,
    "reads": [
     "docs/audit.md",
     "docs/neither.md",
@@ -88,7 +88,7 @@
    ]
   },
   {
-   "case": "a parse given a parameter its function binds is not read",
+   "case": "a parse given a parameter its function binds decides no option",
    "edit": [
     [
      "    ap = argparse.ArgumentParser()\n",
@@ -98,7 +98,7 @@
    "given": [
     "read"
    ],
-   "options": false,
+   "options": true,
    "reads": [
     "docs/audit.md",
     "docs/neither.md",
@@ -106,7 +106,7 @@
    ]
   },
   {
-   "case": "a parse given a list its function builds is not read",
+   "case": "a parse given a list its function builds decides no option",
    "edit": [
     [
      "ap.parse_args(argv)",
@@ -116,7 +116,7 @@
    "given": [
     "read"
    ],
-   "options": false,
+   "options": true,
    "reads": [
     "docs/audit.md",
     "docs/neither.md",
@@ -124,7 +124,7 @@
    ]
   },
   {
-   "case": "a seam function named as a value is not read",
+   "case": "a seam function named as a value decides no option",
    "edit": [
     [
      "if __name__ == \"__main__\":",
@@ -134,7 +134,7 @@
    "given": [
     "read"
    ],
-   "options": false,
+   "options": true,
    "reads": [
     "docs/audit.md",
     "docs/neither.md",
@@ -142,11 +142,29 @@
    ]
   },
   {
-   "case": "a seam function's name bound by an import too is not read",
+   "case": "a seam function's name bound by an import too decides no option",
    "edit": [
     [
      "import argparse\n",
      "import argparse\nfrom shlex import split as parse\n"
+    ]
+   ],
+   "given": [
+    "read"
+   ],
+   "options": true,
+   "reads": [
+    "docs/audit.md",
+    "docs/neither.md",
+    "docs/read.md"
+   ]
+  },
+  {
+   "case": "a script whose code changes its command line is read whole",
+   "edit": [
+    [
+     "if __name__ == \"__main__\":",
+     "import sys\n\nsys.argv.append(\"--read\")\n\n\nif __name__ == \"__main__\":"
     ]
    ],
    "given": [

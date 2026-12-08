@@ -134,7 +134,7 @@ fn fixture() -> Vec<(String, String)> {
         (RUNCI, RUNCI_FIXTURE),
         (lane_decl::DECL_PATH, DECL_FIXTURE),
         (WORKFLOW, CI_FIXTURE),
-        ("scripts/lib/gate.py", "import helper\n\nTABLE = \"deploy/table.json\"\n"),
+        ("scripts/lib/gate.py", "import helper\n\nTABLE = \"deploy/table.json\"\nprint(TABLE)\n"),
         // A module imported for a name, with a build no importer reaches: its own computed cargo
         // call runs only when `build` is called.
         (
@@ -1898,7 +1898,7 @@ fn digest_a_program_is_keyed_by_what_it_reads() {
             .collect()
     };
     let reader: EnvReader = &one;
-    let prog = "import subprocess\n\nNOTES = \"docs/notes/a.md\"\n\nsubprocess.run([\"cargo\", \"metadata\", \"--no-deps\"], check=True)\n";
+    let prog = "import subprocess\n\nNOTES = \"docs/notes/a.md\"\nprint(NOTES)\n\nsubprocess.run([\"cargo\", \"metadata\", \"--no-deps\"], check=True)\n";
     let in_dir = "import subprocess\n\nsubprocess.run([\"cargo\", \"metadata\"], cwd=\"crates/core/src\", check=True)\n";
     let mut files = fixture();
     files.push(("scripts/lib/q.py".into(), prog.into()));
