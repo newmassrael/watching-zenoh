@@ -147,17 +147,18 @@ Carried in every build, as upstream's (`zenoh-ext/src/lib.rs:63`):
 |---|---|---|
 | `z_serialize`, `z_deserialize`, `Serialize`, `Deserialize`, `ZSerializer`, `ZDeserializer`, `ZReadIter`, `ZDeserializeError`; `VarInt` with `internal` | `zenoh-ext/src/serialization.rs:132`, `:152`, `:47`, `:92`, `:178`, `:245`, `:282`, `:28`, `:577` | upstream's file over the zenoh crate's `ZBytesWriter` and `ZBytesReader`, the same bytes (section 5.4) |
 
-Not carried by this lane:
+The group, carried (all `unstable`, as upstream's):
 
-| upstream item | where upstream has it | state |
+| upstream item | where upstream has it | here |
 |---|---|---|
-| the group | `zenoh-ext/src/group.rs:174` | row 25 of section 3.8; 51 lines of upstream's `unstable` surface, to be carried |
+| `Member`, `MemberLiveliness` and the builders of a member | `zenoh-ext/src/group.rs:101`, `:94`, `:111` | upstream's items; a member's record on the wire is the session core's (`wz_session_core::group_membership`), its priority kept out of it as upstream's `#[serde(skip)]` keeps it |
+| `GroupEvent`, `JoinEvent`, `LeaveEvent`, `LeaseExpiredEvent`, `NewLeaderEvent` | `zenoh-ext/src/group.rs:85`, `:46` | upstream's items, read off the events of the hosted group |
+| `Group`: `join`, `subscribe`, `group_id`, `local_member_id`, `view`, `wait_for_view_size`, `size`, `leader` | `zenoh-ext/src/group.rs:174`, `:368` | the group the C ABIs join over the session's engine (`wz_ext_pubsub::group::HostedGroup`): its event subscriber, its member's queryable, its beacon and its watchdog are the engine's entities and jobs, where upstream runs four tasks of its own over the session's API; `wait_for_view_size` waits on a thread of the blocking pool, so the caller's task holds no worker; the events of a receiver the program dropped go nowhere, where upstream's task panics |
 
-The row is the whole of the crate's ratchet in `scripts/lib/rust_api_surface.py` (51 lines of the
-`unstable` arm, none of the `default` one): every other line of upstream's surface is the crate's,
-and the crate has no line upstream has not. The ratchet is the count of what is still to be carried,
-not a place the crate rests at: a line of upstream's `unstable` surface is the preset's contract,
-whether or not upstream deprecates the item it describes.
+The crate's ratchet in `scripts/lib/rust_api_surface.py` is 0 on every arm: every line of
+upstream's surface is the crate's, and the crate has no line upstream has not. A line of upstream's
+`unstable` surface is the preset's contract, whether or not upstream deprecates the item it
+describes.
 
 ### 5.1 The publisher
 

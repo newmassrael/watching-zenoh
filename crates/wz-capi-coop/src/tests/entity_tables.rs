@@ -111,9 +111,13 @@ fn declare_queryable_as(
     use wz_session_core::query_sink::QueryRef;
 
     let guard = Dropped(dropped.clone());
-    let sink = QueryableSink::shared(move |_query: &QueryRef<'_>, _row: wz_capi_port::QueryRow| {
-        let _held = &guard;
-    });
+    let sink = QueryableSink::shared(
+        move |_query: &QueryRef<'_>,
+              _row: wz_capi_port::QueryRow,
+              _queryable: wz_capi_port::QblId| {
+            let _held = &guard;
+        },
+    );
     engine
         .declare_entity_on_wire(
             key,
@@ -1121,10 +1125,13 @@ fn a_queryable_in_a_build_without_queryables_is_refused_as_not_built() {
         let engine = open_under(&sim, SessionLimits::defaults());
         let dropped = Arc::new(AtomicUsize::new(0));
         let guard = Dropped(dropped.clone());
-        let sink =
-            QueryableSink::shared(move |_query: &QueryRef<'_>, _row: wz_capi_port::QueryRow| {
+        let sink = QueryableSink::shared(
+            move |_query: &QueryRef<'_>,
+                  _row: wz_capi_port::QueryRow,
+                  _queryable: wz_capi_port::QblId| {
                 let _held = &guard;
-            });
+            },
+        );
         let refused = engine
             .declare_entity_on_wire(
                 "demo/nq",

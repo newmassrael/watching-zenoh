@@ -216,20 +216,22 @@ where
         let record_key = member_keyexpr(&gid, &member.mid);
         let served = record_key.clone();
         let answerer = H::downgrade(&engine);
-        let answer = QueryableSink::shared(move |view: &QueryRef<'_>, row: QueryRow| {
-            // A call runs while the engine does: it holds the queryable and retracts it before it
-            // goes.
-            let Some(engine) = H::upgrade(&answerer) else {
-                return;
-            };
-            // Declared on the very key it answers under, so every query that reaches it
-            // intersects it and the reply cannot be refused.
-            let _ = engine.answer_query(row, view.keyexpr, &mut |out: &mut dyn ReplyOut| {
-                let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed(
-                    &served, &record,
-                ));
-            });
-        });
+        let answer = QueryableSink::shared(
+            move |view: &QueryRef<'_>, row: QueryRow, _queryable: wz_capi_port::QblId| {
+                // A call runs while the engine does: it holds the queryable and retracts it before it
+                // goes.
+                let Some(engine) = H::upgrade(&answerer) else {
+                    return;
+                };
+                // Declared on the very key it answers under, so every query that reaches it
+                // intersects it and the reply cannot be refused.
+                let _ = engine.answer_query(row, view.keyexpr, &mut |out: &mut dyn ReplyOut| {
+                    let _ = out.send(wz_session_core::query_sink::AnswerParts::keyed(
+                        &served, &record,
+                    ));
+                });
+            },
+        );
         let Ok(wz_capi_port::Declared { id: queryable, .. }) = engine.declare_entity_on_wire(
             &record_key,
             WireKey::literal(),

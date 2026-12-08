@@ -367,6 +367,9 @@ pub mod secure_material;
 pub mod scout_answer;
 #[cfg(feature = "scout-datagram")]
 pub mod scout_datagram;
+// A client's lookup of its node in its dial walk, beside the engine's dials.
+#[cfg(feature = "lookup-walk")]
+pub mod look_up;
 #[cfg(any(feature = "tls-mbedtls", feature = "tls-rustls"))]
 pub mod tls;
 /// The session shell's links over a transport the program supplies, which an ABI opens this
@@ -404,7 +407,6 @@ pub const CARRIES_ATOMIC_TX: bool = cfg!(wz_atomic_tx);
 
 #[cfg(feature = "time-base")]
 pub use engine::ClockMoves;
-/// A time base the program supplies as a session's clock and the word its reads wait on.
 #[cfg(feature = "time-base")]
 pub mod time_base;
 /// The process's owners of faces turned by a driver of the program's executor.
@@ -429,7 +431,7 @@ pub use engine::ProgramTaskRefused;
 pub use engine::RuntimeVariableRefused;
 pub use engine::{
     BlockedOwner, ClockMovesWord, ComposedLinks, CoopConfig, CoopDrive, CoopEngine, CoopLinks,
-    DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused,
+    DialFrom, DialSet, EndpointAt, EndpointRefusal, EngineHold, GossipAsk, KeyWireFormRefused,
     LeaseBesideRead, LivelinessToSelf, NodeAsk, NodeClockAsk, OpenError, OpenKeyIds,
     OpenPersistence, OpenRetry, OpenUntil, PaceRule, Refusal, ScoutAnswerAsk, SessionCompression,
     SessionMaxLinks, SessionNamespace, SessionPubKey, SessionSampleJudge, SessionShm,

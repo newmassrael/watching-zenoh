@@ -23,9 +23,6 @@
       "wz-integration-tests": [
         "dev"
       ],
-      "wz-rest": [
-        "dev"
-      ],
       "wz-runtime-tokio-multicast-tests": [
         "dev"
       ],
@@ -109,6 +106,7 @@
       ],
       "forward": [
         "advanced-host",
+        "declaration-watch",
         "shared-key-ids",
         "shared-memory",
         "tracing-instrument",

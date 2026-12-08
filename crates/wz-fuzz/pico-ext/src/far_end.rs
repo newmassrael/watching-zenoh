@@ -323,6 +323,7 @@ impl FarEnd {
             drained: None,
             drop: Some(on_drop),
             datagram_facts: 0,
+            reserved: 0,
         };
         let mut transport: Box<zext_owned_transport_t> = Box::new(core::mem::zeroed());
         assert_eq!(

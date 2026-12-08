@@ -16,12 +16,17 @@
 #ifndef INCLUDE_ZEXT_REVISION_H
 #define INCLUDE_ZEXT_REVISION_H
 
+/* The ABI major and the revision of this header, whose meaning
+ * zext/version.h states (THE VERSION). */
 #define ZEXT_ABI_MAJOR 1
-#define ZEXT_ABI_REVISION 37
+#define ZEXT_ABI_REVISION 38
 
 /* The retired capability ids, each with the revision that retired it:
  *   79  tx-probe, revision 18
  *   83  tx-stream-owed, revision 18 */
+
+/* The id of each capability not retired, the one zext_capability_present
+ * takes (zext/version.h). */
 #define ZEXT_CAP_LINK_UDP ((zext_capability_t)1)
 #define ZEXT_CAP_SCOUT ((zext_capability_t)2)
 #define ZEXT_CAP_PEER ((zext_capability_t)3)

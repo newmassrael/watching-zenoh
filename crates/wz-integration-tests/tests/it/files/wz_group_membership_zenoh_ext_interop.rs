@@ -375,6 +375,9 @@ fn wait_view_verdict(reader: &mut std::fs::File) -> String {
     })
 }
 
+// No cooperative form (docs/design/tokio-engine-exit.md, T9, demo-legs-coop): the cooperative
+// run refuses --group-join, by the row of its refusals that begins `--group-join` (section 3.11,
+// demo-run-group); the leg gains its form when that row is done.
 /// Leg 1 — the PROOF for wz's KEEP-ALIVE plus its per-member QUERYABLE. wz joins
 /// first, so by the time the oracle arrives wz is already a member it has never
 /// heard announce itself; wz's periodic keep-alive is what reveals it, and wz's

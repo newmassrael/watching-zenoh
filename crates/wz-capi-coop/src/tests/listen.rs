@@ -1633,10 +1633,12 @@ fn beside_a_keeping_client(
                 history: false,
                 complete: false,
                 allowed_origin: Locality::Any,
-                sink: QueryableSink::shared(move |_query: &QueryRef<'_>, row: QueryRow| {
-                    let engine = session.upgrade().expect("the session answering its query");
-                    let _kept = engine.keep_query(row).expect("room to keep the query");
-                }),
+                sink: QueryableSink::shared(
+                    move |_query: &QueryRef<'_>, row: QueryRow, _queryable: wz_capi_port::QblId| {
+                        let engine = session.upgrade().expect("the session answering its query");
+                        let _kept = engine.keep_query(row).expect("room to keep the query");
+                    },
+                ),
             },
         )
         .expect("the engine has queryables in this build");

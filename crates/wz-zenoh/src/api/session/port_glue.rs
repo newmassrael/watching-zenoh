@@ -72,6 +72,12 @@ use crate::api::{
 #[cfg(feature = "unstable")]
 use crate::api::{sample::SourceInfo, timestamp_stack::TimestampSource};
 use std::sync::Arc;
+#[cfg(feature = "declaration-watch")]
+use {
+    crate::api::declaration_watch::{DeclarationEvent, DeclarationKind},
+    wz_capi_port::{DeclWatchSink, EntityRow},
+    wz_session_core::decl_watch::{DeclPhase, DeclPlane, DeclWatchEvent, DeclWatchKey},
+};
 
 /// The quality of service `qos/publication` sets for a publication on `key_expr`, from `rules`,
 /// the engine's one reading of the key as the open compiled it: the settings of the first rule
@@ -396,6 +402,70 @@ pub(super) fn matching_sink(
 ) -> MatchingSink {
     let ordered = Ordered::new(callback, notifier);
     MatchingSink::shared(move |matching| ordered.deliver(MatchingStatus { matching }))
+}
+
+/// Declare on `engine` a watch of what the peers of the session's links declare and retract of
+/// `kind`, on a key that intersects `key` (every key with none), told to `callback` in the order the
+/// engine hands the events out; `notifier` is let go with the callback. The engine's word for the
+/// watch, which [`undeclare_decl_watch`] names it by.
+#[cfg(feature = "declaration-watch")]
+pub(super) fn declare_decl_watch<E>(
+    engine: &E,
+    kind: DeclarationKind,
+    key: Option<&str>,
+    callback: Callback<DeclarationEvent>,
+    notifier: Option<SyncGroupNotifier>,
+) -> ZResult<u64>
+where
+    E: wz_capi_port::SessionApi<Callbacks = wz_capi_port::PortCallbacks> + ?Sized,
+{
+    let plane = match kind {
+        DeclarationKind::Subscriber => DeclPlane::Subscribers,
+        DeclarationKind::Queryable => DeclPlane::Queryables,
+        DeclarationKind::Token => DeclPlane::Tokens,
+    };
+    let ordered = Ordered::new(callback, notifier);
+    let sink = DeclWatchSink::shared(move |event| ordered.deliver(declaration_event_of(event)));
+    engine
+        .declare_decl_watch(plane, DeclWatchKey { keyexpr: key }, sink)
+        .map(EntityRow::bits)
+        .map_err(|refused| zerror!("the engine refused a declaration watch: {refused}").into())
+}
+
+/// Undeclare on `engine` the watch [`declare_decl_watch`] answered `row` for. It does not wait for
+/// a call of the watch under way on another thread: the watch's own group waits for that where the
+/// program asks it to, as the other entities of the session are undeclared.
+#[cfg(feature = "declaration-watch")]
+pub(super) fn undeclare_decl_watch<E>(engine: &E, row: u64)
+where
+    E: wz_capi_port::SessionApi<Callbacks = wz_capi_port::PortCallbacks> + ?Sized,
+{
+    engine.undeclare_entity_detached(EntityRow::from_bits(row));
+}
+
+/// The event the program is told for `event`, which the engine lends for its call alone.
+#[cfg(feature = "declaration-watch")]
+fn declaration_event_of(event: DeclWatchEvent<'_>) -> DeclarationEvent {
+    let peer = event
+        .peer()
+        .and_then(|zid| zenoh_config::wrappers::ZenohId::try_from(zid).ok());
+    match event {
+        DeclWatchEvent::Declared {
+            id, keyexpr, phase, ..
+        } => DeclarationEvent::Declared {
+            id,
+            key_expr: keyexpr.to_owned(),
+            peer,
+            initial: phase == DeclPhase::Initial,
+        },
+        DeclWatchEvent::Undeclared { id, keyexpr, .. } => DeclarationEvent::Undeclared {
+            id,
+            key_expr: (!keyexpr.is_empty()).then(|| keyexpr.to_owned()),
+            peer,
+        },
+        DeclWatchEvent::Synced { .. } => DeclarationEvent::Synced { peer },
+        DeclWatchEvent::Lost { count } => DeclarationEvent::Lost { count },
+    }
 }
 
 /// The locality of the engine that is `locality`.

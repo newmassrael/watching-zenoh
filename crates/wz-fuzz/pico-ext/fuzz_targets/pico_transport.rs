@@ -233,6 +233,7 @@ fuzz_target!(|data: &[u8]| {
         drained: None,
         drop: Some(on_drop),
         datagram_facts: 0,
+        reserved: 0,
     };
     let mut transport: Box<zext_owned_transport_t> = Box::new(unsafe { core::mem::zeroed() });
     // SAFETY: `transport` is writable; `calls` is readable for the call.

@@ -1044,6 +1044,7 @@ pub const ORIGINAL_DEFAULTS: &[(&str, &str, &str)] = &[
     ("WZ_POLICY_INTEREST_FUTURE", "zenoh", "on"),
     ("WZ_POLICY_INTEREST_ANSWER", "zenoh-c", "on"),
     ("WZ_POLICY_INTEREST_ANSWER", "zenoh", "on"),
+    ("WZ_POLICY_LOOKUP_AFTER_LOSS", "zenoh-pico", "on"),
     ("WZ_POLICY_LISTEN_IN_BACKGROUND", "zenoh-c", "on"),
     ("WZ_POLICY_LISTEN_IN_BACKGROUND", "zenoh", "on"),
     ("WZ_POLICY_ACCEPT_PENDING_CLOSE", "zenoh-c", "on"),

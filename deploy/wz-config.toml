@@ -8410,9 +8410,16 @@ for none. On, it scouts again as its open did and opens a link to the first
 node that answers, which may be another node than the one it lost; a locator
 it reached before is not dialled again for its own sake, so a node that moved
 is found where it answers now. The open's own lookup is the same either way.
-Only the cooperative engine looks again, and only in a build whose sessions
-hold a link beside the one they opened with; a build without it refuses on.
+Only the cooperative engine looks again, as the first dial of the walk its
+session starts again after the loss, over sockets its arena holds.
 '''
+
+[policy.original_default]
+# zenoh-pico's client reopens a lost session by running its whole open again
+# (`vendor/zenoh-pico/src/net/session.c` @
+# `z_result_t ret = _z_open(&zs, &s->_config, &s->_local_zid);`), which scouts again for a config
+# that names no locator (`ret = _z_locators_by_scout(config, zid, &connect_locators);`).
+zenoh-pico = "on"
 
 [[policy]]
 id = "listen-in-background"

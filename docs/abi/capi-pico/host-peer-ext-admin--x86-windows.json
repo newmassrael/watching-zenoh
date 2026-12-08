@@ -2,7 +2,7 @@
  "format": "wz-capi-abi-baseline",
  "version": 2,
  "major": 1,
- "revision": 37,
+ "revision": 38,
  "open_enums": [
   "_z_reply_tag_t",
   "z_congestion_control_t",
@@ -2197,7 +2197,7 @@
   "struct <zext_transfer_result_t>": "struct <zext_transfer_result_t> size=24 {struct_size@0:size_t; reserved_size@4:uint32_t; transfer@8:uint64_t; segments@16:size_t; sent@20:size_t}",
   "struct <zext_transfer_sender_options_t>": "struct <zext_transfer_sender_options_t> size=24 {struct_size@0:size_t; reserved_size@4:uint32_t; first_transfer@8:uint64_t; stream@16:size_t; rollover@20:zext_transfer_rollover_t; reserved@21:uint8_t[3]}",
   "struct <zext_transfer_shape_t>": "struct <zext_transfer_shape_t> size=16 {struct_size@0:size_t; total_max@4:size_t; segment_bytes@8:size_t; streams@12:size_t}",
-  "struct <zext_transport_t>": "struct <zext_transport_t> size=32 {struct_size@0:size_t; context@4:void *; open@8:zext_link_result_t (*)(void *, zext_link_t, zext_link_kind_t, const char *); send@12:zext_link_result_t (*)(void *, zext_link_t, const uint8_t *, size_t, size_t *); close@16:void (*)(void *, zext_link_t); drained@20:void (*)(void *, zext_link_t); drop@24:void (*)(void *); datagram_facts@28:zext_datagram_facts_t}",
+  "struct <zext_transport_t>": "struct <zext_transport_t> size=36 {struct_size@0:size_t; context@4:void *; open@8:zext_link_result_t (*)(void *, zext_link_t, zext_link_kind_t, const char *); send@12:zext_link_result_t (*)(void *, zext_link_t, const uint8_t *, size_t, size_t *); close@16:void (*)(void *, zext_link_t); drained@20:void (*)(void *, zext_link_t); drop@24:void (*)(void *); datagram_facts@28:zext_datagram_facts_t; reserved@32:uint32_t}",
   "struct <zext_version_info_t>": "struct <zext_version_info_t> size=20 {struct_size@0:size_t; abi_major@4:uint32_t; revision@8:uint32_t; layout@12:zext_layout_t; engine@16:zext_engine_t}",
   "struct <zp_task_lease_options_t>": "struct <zp_task_lease_options_t> size=4 {task_attributes@0:z_task_attr_t *}",
   "struct <zp_task_read_options_t>": "struct <zp_task_read_options_t> size=4 {task_attributes@0:z_task_attr_t *}",
@@ -3082,7 +3082,7 @@
  },
  "macros": {
   "ZEXT_ABI_MAJOR": "= 1",
-  "ZEXT_ABI_REVISION": "= 37",
+  "ZEXT_ABI_REVISION": "= 38",
   "ZEXT_API": "text __declspec(dllimport)",
   "ZEXT_CALL": "text __cdecl",
   "ZEXT_CAP_ACCEPT_COOKIE": "= 94",

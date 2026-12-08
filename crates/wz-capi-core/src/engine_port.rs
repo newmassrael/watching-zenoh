@@ -1399,14 +1399,15 @@ impl SharedSession {
             allowed_origin,
             links,
             retraction,
-            Arc::new(move |face: &wz_runtime_tokio::session::TokioQueryHolder| {
-                let holder = FaceHolder {
-                    face: face.clone(),
-                    closed: closed.clone(),
-                    kept: kept.clone(),
-                };
-                let sink = Arc::clone(&sink);
-                Box::new(
+            Arc::new(
+                move |face: &wz_runtime_tokio::session::TokioQueryHolder, queryable| {
+                    let holder = FaceHolder {
+                        face: face.clone(),
+                        closed: closed.clone(),
+                        kept: kept.clone(),
+                    };
+                    let sink = Arc::clone(&sink);
+                    Box::new(
                     move |query: &wz_session_core::query_sink::QueryRef<'_>,
                           out: &mut dyn wz_session_core::query_sink::ReplyOut| {
                         let keep = |view: &wz_session_core::query_sink::QueryRef<'_>| {
@@ -1414,12 +1415,13 @@ impl SharedSession {
                         };
                         deliveries.within(|| {
                             wz_capi_port::answering::answering(engine, query, out, &keep, |row| {
-                                sink.call(query, row);
+                                sink.call(query, row, queryable);
                             });
                         });
                     },
                 ) as Box<_>
-            }),
+                },
+            ),
         )
     }
 }

@@ -15,14 +15,16 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::tests::{host_links, HostLinks};
 use crate::LinkCount;
 use wz_capi_port::SessionDrive;
 use wz_runtime_coop::link_cells::CountKind;
-use wz_runtime_coop::session_drive::{Locator, OpenedLink, SessionLinks};
+use wz_runtime_coop::session_drive::{
+    LinkWait, LinkWaits, LinksRefused, Locator, OpenedLink, SessionLinks, WaitOn,
+};
 use wz_runtime_posix::host;
 use wz_session_core::link_life::LinkPhase;
 use wz_session_core::policy::SessionPolicy;
@@ -197,6 +199,74 @@ struct Refusals {
     dials: Arc<AtomicUsize>,
     /// The times the session asked the links for their waits.
     waits_taken: Arc<AtomicUsize>,
+    /// What the session asked its waits to keep.
+    keeps: Arc<Keeps>,
+}
+
+/// What a session asked its links' waits to keep ([`LinkWaits::hold_links`]), and whether they
+/// refuse it.
+#[derive(Default)]
+struct Keeps {
+    /// The asks.
+    asks: AtomicUsize,
+    /// The handles the last ask named.
+    handles: AtomicUsize,
+    /// The dials made before the last ask.
+    dialled_before: AtomicUsize,
+    /// Whether the waits refuse the ask, as a heap with no room for it would.
+    refuse: AtomicBool,
+}
+
+/// The host's waits, which note what the session asks them to keep ([`Keeps`]).
+#[derive(Clone)]
+struct KeptWaits {
+    inner: <HostLinks as SessionLinks<LinkCount>>::Waits,
+    keeps: Arc<Keeps>,
+    dials: Arc<AtomicUsize>,
+}
+
+impl LinkWaits for KeptWaits {
+    type Wake = <<HostLinks as SessionLinks<LinkCount>>::Waits as LinkWaits>::Wake;
+
+    fn wait(&self, on: &[LinkWait], timeout_ms: u32) {
+        self.inner.wait(on, timeout_ms);
+    }
+
+    fn wait_ready(&self, on: &mut [LinkWait], timeout_ms: u32) -> usize {
+        self.inner.wait_ready(on, timeout_ms)
+    }
+
+    fn attach(&self, on: WaitOn) {
+        self.inner.attach(on);
+    }
+
+    fn hold_links(&self, links: usize) -> Result<(), LinksRefused> {
+        self.keeps.asks.fetch_add(1, Ordering::SeqCst);
+        self.keeps.handles.store(links, Ordering::SeqCst);
+        self.keeps
+            .dialled_before
+            .store(self.dials.load(Ordering::SeqCst), Ordering::SeqCst);
+        if self.keeps.refuse.load(Ordering::SeqCst) {
+            return Err(LinksRefused::NoMemory { bytes: links });
+        }
+        self.inner.hold_links(links)
+    }
+
+    fn wait_room(&self, on: WaitOn, timeout_us: u64) -> bool {
+        self.inner.wait_room(on, timeout_us)
+    }
+
+    fn wake(&self) -> Option<Self::Wake> {
+        self.inner.wake()
+    }
+
+    fn wake_beside(&self, waker: &core::task::Waker) -> bool {
+        self.inner.wake_beside(waker)
+    }
+
+    fn any_ready(&self, on: &[LinkWait]) -> bool {
+        self.inner.any_ready(on)
+    }
 }
 
 impl SessionLinks<LinkCount> for Refusals {
@@ -208,11 +278,15 @@ impl SessionLinks<LinkCount> for Refusals {
 
     type Listener = <HostLinks as SessionLinks<LinkCount>>::Listener;
 
-    type Waits = <HostLinks as SessionLinks<LinkCount>>::Waits;
+    type Waits = KeptWaits;
 
     fn waits(&self) -> Self::Waits {
         self.waits_taken.fetch_add(1, Ordering::SeqCst);
-        self.inner.waits()
+        KeptWaits {
+            inner: self.inner.waits(),
+            keeps: self.keeps.clone(),
+            dials: self.dials.clone(),
+        }
     }
 
     fn open_acceptor(&self, port: u16) -> Result<OpenedLink<Self::Pump, LinkCount>, LinkOpenError> {
@@ -553,7 +627,88 @@ fn refusing() -> Refusals {
         inner: host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         dials: Arc::new(AtomicUsize::new(0)),
         waits_taken: Arc::new(AtomicUsize::new(0)),
+        keeps: Arc::new(Keeps::default()),
     }
+}
+
+/// An open from a config of one endpoint over `links`, whose dial is refused: what it was refused
+/// with.
+fn open_refusing(links: Refusals) -> Option<OpenError> {
+    let config = || CoopConfig {
+        endpoints: vec![ONE[0].into()],
+        ..client_config()
+    };
+    CoopEngine::<_, _>::open_made_in(
+        links,
+        host::Clock,
+        host::Entropy,
+        config,
+        SessionPolicy::defaults(),
+        OpenKeyIds::none(),
+        crate::arena::OpenStorage {
+            memory: &AllocatorMemory,
+            plan: crate::arena::PlanFrom::config(&crate::arena::HeldPlaces::NONE),
+        },
+    )
+    .err()
+}
+
+/// An open asks its links' waits to keep what each handle its links may hold at once takes
+/// (`crate::arena::handles_of`: its links, its ports and the two sockets of each of its groups),
+/// once and before it dials, whether its tables are lent at the open or take their memory on use,
+/// so a link placed after the open takes nothing of the heap for its wait (on a Windows host, the
+/// slot its overlapped operation stands in). The CONTROL is the open refused at its dial, after the
+/// ask. Turned red by an open that asks for another count, asks twice or after it dials, or never
+/// asks.
+#[test]
+fn an_open_has_its_links_waits_keep_for_each_handle_before_it_dials() {
+    let handles = crate::arena::handles_of(&CoopConfig {
+        endpoints: vec![ONE[0].into()],
+        ..client_config()
+    })
+    .expect("a session the build admits");
+    let links = refusing();
+    let (dials, keeps) = (links.dials.clone(), links.keeps.clone());
+    let refused = open_refusing(links);
+    assert!(
+        matches!(refused, Some(OpenError::Unreachable(_))),
+        "CONTROL: the open was refused at its dial: {refused:?}"
+    );
+    assert!(dials.load(Ordering::SeqCst) >= 1, "CONTROL: it dialled");
+    assert_eq!(keeps.asks.load(Ordering::SeqCst), 1, "asked once");
+    assert_eq!(
+        keeps.handles.load(Ordering::SeqCst),
+        handles,
+        "for each handle its links may hold"
+    );
+    assert_eq!(
+        keeps.dialled_before.load(Ordering::SeqCst),
+        0,
+        "before any dial"
+    );
+}
+
+/// Waits that cannot keep what the session's handles take refuse its open as its arena's memory
+/// would, by the bytes asked, with nothing dialled. Turned red by an open that dials past the
+/// refusal, or reports it as another one.
+#[test]
+fn an_open_whose_links_waits_cannot_keep_for_its_handles_is_refused_before_it_dials() {
+    let handles = crate::arena::handles_of(&CoopConfig {
+        endpoints: vec![ONE[0].into()],
+        ..client_config()
+    })
+    .expect("a session the build admits");
+    let links = refusing();
+    links.keeps.refuse.store(true, Ordering::SeqCst);
+    let dials = links.dials.clone();
+    assert_eq!(
+        open_refusing(links),
+        Some(OpenError::Arena(crate::arena::ArenaRefused::NoMemory {
+            bytes: handles
+        })),
+        "refused as the memory refuses"
+    );
+    assert_eq!(dials.load(Ordering::SeqCst), 0, "nothing was dialled");
 }
 
 /// The allocations of an open from `source` whose dials are all refused, and that it was refused
@@ -727,6 +882,7 @@ fn links_without_a_resolver_refuse_a_host_name_before_any_dial() {
         inner: host_links(LOOPBACK, host::TcpDial::DEFAULT).waited_by_owner(),
         dials: dials.clone(),
         waits_taken: Arc::new(AtomicUsize::new(0)),
+        keeps: Arc::new(Keeps::default()),
     };
     assert!(!resolves::<Refusals>(), "these links have no resolver");
     let endpoint = "tcp/router.example:7447";

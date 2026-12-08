@@ -367,6 +367,19 @@ scout-datagram = [
     "wz-session-core/codec-scout",
     "wz-session-core/codec-hello",
 ]
+# A client whose node is looked up in its dial walk (`look_up`): a session that states no endpoint to
+# dial has its dial role's walk scout for the first node that answers and dial where it answers, at
+# its open, as zenoh's client and zenoh-pico's open do, and again after each loss under the session's
+# `lookup-after-loss` policy, as zenoh-pico's reopen does. One walk in the engine for every ABI: the
+# sockets it asks by are the ABI's (`look_up::LookupSockets`), opened in a place its held places lay
+# out (`HeldPlaces::with_lookup`) as each look begins and let go of as it ends, so a look after the
+# open takes no memory. The session's window rules and the two codecs, as `scout-datagram`'s.
+lookup-walk = [
+    "wz-runtime-coop/session-unicast",
+    "wz-session-core/scouting-active",
+    "wz-session-core/codec-scout",
+    "wz-session-core/codec-hello",
+]
 # The answering end of a query: a queryable, its replies (with their source info, encoding and
 # attachment, and the error reply) and a query a C program keeps past its callback. What
 # `wz-capi-core`'s `queryable` names on its runtime, named on session-core. A group's stage writes
@@ -1275,6 +1288,11 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # (`tests::host_ws`, `tests::host_unixsock`). On Windows a read team's owners wait on ports of their
 # own (`owner-ports`), as the presets with `read-team` build them.
 wz-runtime-posix = { path = "../wz-runtime-posix", features = ["ws", "unixsock-stream", "owner-ports"] }
+# A test binary is one process whose tests open their sessions beside each other, each with its
+# read team and its owners, as a zenoh preset's process opens as many as it needs: the host's pool
+# of threads takes that preset's size (`limits-zenoh`), where the declared default of one word ran
+# out under sixteen tests at once and refused the threads their owners asked for.
+wz-host-sync = { path = "../wz-host-sync", features = ["limits-zenoh"] }
 # The session's node clock is an HLC in a test build, so a test of the clock the open builds
 # reads its stamps.
 wz-node-time = { path = "../wz-node-time", default-features = false, features = ["std", "time-hlc"] }

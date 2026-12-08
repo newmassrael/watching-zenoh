@@ -822,7 +822,7 @@ unsafe fn querier_get_with_selector(
         ))]
         let (opts, value) = promoted_value(state.promotion.as_ref(), opts, value);
         issue_get(
-            &*state.engine,
+            state.engine.as_ref(),
             state.keyexpr.literal().to_owned(),
             params,
             opts,
@@ -1294,7 +1294,7 @@ mod engine_tests {
                         complete: true,
                         history: false,
                         allowed_origin: Locality::Any,
-                        sink: QueryableSink::shared(|_, _| {}),
+                        sink: QueryableSink::shared(|_, _, _queryable| {}),
                     },
                 )
                 .expect("an open session with ids left declares")

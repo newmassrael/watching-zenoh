@@ -85,6 +85,9 @@ pub enum Refusal {
     HandshakeEnded,
     /// Nothing answered by the deadline.
     NoAnswerInTime,
+    /// The endpoints to dial were to be those of the node a lookup finds, and no node answered
+    /// its scouting by its timeout.
+    NoNodeFound,
     /// The link was lost and the session dials no endpoint again.
     LinkLost,
     /// The endpoint is one to listen on, and this build does not listen.
@@ -165,6 +168,7 @@ impl core::fmt::Display for Refusal {
             Refusal::HandshakeClosed(reason) => write!(f, "the handshake ended: {reason:?}"),
             Refusal::HandshakeEnded => f.write_str("the handshake ended"),
             Refusal::NoAnswerInTime => f.write_str("no answer in time"),
+            Refusal::NoNodeFound => f.write_str("no node answered the scouting in time"),
             Refusal::LinkLost => f.write_str("the link was lost"),
             Refusal::ListeningNotBuilt => f.write_str("listening is not built"),
             Refusal::GroupsNotBuilt => f.write_str("joining a group is not built"),
@@ -355,6 +359,10 @@ mod tests {
         assert_eq!(
             EndpointRefusal::new(EndpointAt::Unnamed, Refusal::LinkLost).to_string(),
             "the link was lost"
+        );
+        assert_eq!(
+            EndpointRefusal::new(EndpointAt::Dial(0), Refusal::NoNodeFound).to_string(),
+            "endpoint 0 to dial: no node answered the scouting in time"
         );
     }
 
