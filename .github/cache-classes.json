@@ -488,7 +488,7 @@
       "id": "fuzz-corpus",
       "kind": "actions-cache",
       "prefixes": ["fuzz-corpus-"],
-      "owners": ["fuzz.yml:fuzz"],
+      "owners": ["fuzz.yml:fuzz", "fuzz.yml:fuzz-windows"],
       "budget_mb": 39,
       "measured_mb": 11.4,
       "measured_on": "2026-11-02",

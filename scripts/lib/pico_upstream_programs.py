@@ -2447,15 +2447,17 @@ def sanitizer_build_args(sanitizer: str, target: str, target_dir: pathlib.Path) 
             f"target.{target}.rustflags={sanitizer_flags(sanitizer)}", "--target-dir", str(target_dir)]
 
 
-def windows_sanitizer_configs(sanitizer: str, target: str, linker: pathlib.PurePath) -> tuple[str, ...]:
+def windows_sanitizer_configs(sanitizer: str, target: str, linker: pathlib.PurePath,
+                              coverage: tuple[str, ...] = ()) -> tuple[str, ...]:
     """The configuration past the release's own that links the DLL for the MSVC target `target`
     under `sanitizer`: the standard library rebuilt under it (`BUILD_STD`), the flags given to the
-    target, which cargo joins after the configuration's own, with the MSVC linker's flavor last so
-    it takes the place of the toolchain's own linker's, and that linker by its path `linker`.
+    target, which cargo joins after the configuration's own, with a fuzzer's `coverage` flags and
+    the MSVC linker's flavor last so it takes the place of the toolchain's own linker's, and that
+    linker by its path `linker`.
     rustc links MSVC's runtime of the sanitizer through the MSVC linker alone; with the toolchain's
     own linker it looks for a runtime of its own, which no toolchain ships for an MSVC target."""
     return (f"unstable.build-std={json.dumps(list(BUILD_STD))}",
-            f"target.{target}.rustflags={sanitizer_flags(sanitizer, '-Clinker-flavor=msvc')}",
+            f"target.{target}.rustflags={sanitizer_flags(sanitizer, *coverage, '-Clinker-flavor=msvc')}",
             f"target.{target}.linker={json.dumps(str(linker))}")
 
 
@@ -2592,11 +2594,11 @@ def host_library(profile: str, scratch: pathlib.Path, sanitizer: str = "") -> tu
                     sanitizer_runtime=runtime), features)
 
 
-def windows_host_library(profile: str, scratch: pathlib.Path, sanitizer: str,
-                         host: Windows) -> tuple[Library, list[str]]:
+def windows_host_library(profile: str, scratch: pathlib.Path, sanitizer: str, host: Windows,
+                         coverage: tuple[str, ...] = ()) -> tuple[Library, list[str]]:
     """The DLL of a registered profile built on a Windows host under `sanitizer` as the release builds
-    it (`pwp.release_link_commands`, with `windows_sanitizer_configs`) for the host's width, in a
-    target directory of its own, and its features, with zenoh-pico's headers carrying the config.h
+    it (`pwp.release_link_commands`, with `windows_sanitizer_configs`, given a fuzzer's `coverage`
+    flags) for the host's width, in a target directory of its own to each, and its features, with zenoh-pico's headers carrying the config.h
     the package of that build ships (`pwp.package_header`). The DLL is held to import the
     sanitizer's runtime (`windows_instrumented`); the programs built against it run with it and
     the toolset's runtime DLL of the sanitizer beside them."""
@@ -2626,8 +2628,8 @@ def windows_host_library(profile: str, scratch: pathlib.Path, sanitizer: str,
     refusal = build_std_refusal(nightly, toolchain_sysroot(env))
     if refusal:
         raise Refusal(refusal)
-    target_dir = artifact(f"crates/target/pico-upstream-{sanitizer}")
-    configs = windows_sanitizer_configs(sanitizer, target, linker)
+    target_dir = artifact(f"crates/target/pico-upstream-{sanitizer}{'-coverage' if coverage else ''}")
+    configs = windows_sanitizer_configs(sanitizer, target, linker, coverage)
     links = {where: (cmd, build_env) for where, cmd, build_env in pwp.release_link_commands(
         features, plan["env"], target, target_dir, configs)}
     if "release" not in links:
@@ -4575,6 +4577,12 @@ def selftest() -> int:
                                    '"-Cforce-frame-pointers=yes", "-Clinker-flavor=msvc"]')
            and windows_configs[2].startswith("target.x86_64-pc-windows-msvc.linker=")
            and json.loads(windows_configs[2].split("=", 1)[1]) == r"C:\VS\bin\link.exe", windows_configs)
+    covered = windows_sanitizer_configs("address", "x86_64-pc-windows-msvc", pathlib.PureWindowsPath(r"C:\l.exe"),
+                                        ("-Cpasses=sancov-module",))
+    expect("a fuzzer's coverage flags go after the sanitizer's and before the linker's flavor, which stays last",
+           json.loads(covered[1].split("=", 1)[1]) == ["-Zsanitizer=address", "-Cforce-frame-pointers=yes",
+                                                       "-Cpasses=sancov-module", "-Clinker-flavor=msvc"]
+           and covered[0] == windows_configs[0], covered)
 
     def windows_args(**given) -> argparse.Namespace:
         return argparse.Namespace(**{"package": None, "host_library": None, "zenohd": "d", **given})

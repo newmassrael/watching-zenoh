@@ -45,6 +45,17 @@ build the release package makes of the library:
 | `pico_links` | entities, keys, puts and gets limited to a set of a session's links and their sets read back, writes retried, a config's table of links, a link that fails for a cause told to a link events listener, channels and history caches in the program's own memory, the history clock and the share of rows kept for caches |
 | `pico_transfer` | the transfer receiver over storage the target lends and the transfer sender of the same profiles: frames the fuzzer writes, payloads a sender of the same protection protects and messages the transfer sender cuts, joined, polled and reset, every receipt's message held to the storage, every count to its last and every frame cut to the sender's largest |
 
+**The release library itself** (`pico-dll/`): the DLL of the release profile as
+the release links it, built on Windows under AddressSanitizer with libFuzzer's
+coverage, and a C program compiled with MSVC's `/fsanitize=address,fuzzer`
+that drives it (`scripts/lib/pico_windows_fuzz.py`, the `fuzz-windows` job of
+`.github/workflows/fuzz.yml`). No cargo package builds it, so `scripts/fuzz.sh`
+does not list it:
+
+| target | what it drives |
+|--------|----------------|
+| `pico-dll/pico_transport.c` | the input of `pico_transport`, read the same way by the release DLL: a session dialled over the program's transport, the handshake answered, the fuzzer's bytes handed in through `zext_transport_received` |
+
 **The network ingress, the bytes a peer sends into a session.** Each target
 reads its input as the units of a link, each behind its two-byte
 little-endian length, as a stream link frames them:
