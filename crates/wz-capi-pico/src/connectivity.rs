@@ -1236,15 +1236,33 @@ impl ListenerRow {
     }
 }
 
-/// The storage of a hub's rows: one for each listener the build's limits of the two planes admit
-/// together. A session makes as many of them as its own limits admit (`Table::write_in`).
-type ListenerRows = PlacedRows<
-    ListenerRow,
-    {
-        wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS
-            + wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS
-    },
+/// How the rows of a hub are shared between its two planes: `TRANSPORTS` rows the transport
+/// listeners' and `LINKS` the link listeners', each plane held to its own share whatever its
+/// session's limits leave unbounded.
+struct PlaneShares<const TRANSPORTS: usize, const LINKS: usize>;
+
+impl<const TRANSPORTS: usize, const LINKS: usize> PlaneShares<TRANSPORTS, LINKS> {
+    /// The rows of both shares.
+    const ROWS: usize = TRANSPORTS + LINKS;
+
+    /// The share of `plane`.
+    const fn of(plane: ListenerPlane) -> usize {
+        match plane {
+            ListenerPlane::Transports => TRANSPORTS,
+            ListenerPlane::Links => LINKS,
+        }
+    }
+}
+
+/// The shares of a hub's rows: the build's listeners of each plane.
+type HubShares = PlaneShares<
+    { wz_session_core::caps::MAX_TRANSPORT_EVENTS_LISTENERS },
+    { wz_session_core::caps::MAX_LINK_EVENTS_LISTENERS },
 >;
+
+/// The storage of a hub's rows: both planes' shares ([`HubShares`]). A session makes as many of
+/// them as its own limits admit (`Table::write_in`).
+type ListenerRows = PlacedRows<ListenerRow, { HubShares::ROWS }>;
 
 /// The rows of a hub ([`ListenerRows`]).
 const ROWS: usize = ListenerRows::ROWS;
@@ -1255,23 +1273,26 @@ const ROWS: usize = ListenerRows::ROWS;
 struct Table {
     rows: ListenerRows,
     /// The session's `MAX_TRANSPORT_EVENTS_LISTENERS`, as its limits state it, at most the
-    /// table's rows.
+    /// plane's share of the rows.
     transports: Quota,
-    /// The session's `MAX_LINK_EVENTS_LISTENERS`, as its limits state it, at most the table's
-    /// rows.
+    /// The session's `MAX_LINK_EVENTS_LISTENERS`, as its limits state it, at most the plane's
+    /// share of the rows.
     links: Quota,
     last_id: u64,
 }
 
 impl Table {
     /// The table of a session that holds at most `transports` transport listeners and `links`
-    /// link listeners, made in `place` and lent back: a row made for each, as many as the build's
-    /// storage holds, and no listener.
+    /// link listeners, each within its plane's share of the rows, made in `place` and lent back: a
+    /// row made for each, and no listener.
     fn write_in(
         place: &mut core::mem::MaybeUninit<Self>,
         transports: Quota,
         links: Quota,
     ) -> &mut Self {
+        let transports =
+            transports.tighter(Quota::at_most(HubShares::of(ListenerPlane::Transports)));
+        let links = links.tighter(Quota::at_most(HubShares::of(ListenerPlane::Links)));
         let at = place.as_mut_ptr();
         // SAFETY: `at` is valid for writes of a table, borrowed through `place`; each field is
         // written once through a pointer to it, the rows whole once `init_at` has made them, so the
@@ -1444,15 +1465,9 @@ impl Connectivity {
     /// the hub stands.
     unsafe fn init_at(at: NonNull<Self>, limits: &SessionLimits) {
         let at = at.as_ptr();
-        // A plane holds no more listeners than the table has rows, which a session whose limits
-        // a heap build leaves unbounded would pass; within them its limits alone bound it.
         let (transports, links) = (
-            limits
-                .max_transport_events_listeners()
-                .tighter(Quota::at_most(ROWS)),
-            limits
-                .max_link_events_listeners()
-                .tighter(Quota::at_most(ROWS)),
+            limits.max_transport_events_listeners(),
+            limits.max_link_events_listeners(),
         );
         // SAFETY: the caller's: the lock is made once through a pointer to it, not null as it is
         // inside the place, and its table is made where it stays.
@@ -4172,6 +4187,54 @@ mod history_tests {
             );
         }
         world.end([dialler, session]);
+    }
+}
+
+/// A hub's rows are shared between its planes by its storage's type.
+#[cfg(test)]
+mod share_tests {
+    use super::*;
+
+    /// A plane whose session's limits leave it unbounded, as a heap build's do, holds its own
+    /// share of the rows and no more, the other plane's share left free for it. Turned red by a
+    /// table that holds a plane to the rows of both shares.
+    #[test]
+    fn a_plane_is_held_to_its_share_of_the_rows() {
+        let mut place = core::mem::MaybeUninit::<Table>::uninit();
+        let table = Table::write_in(&mut place, Quota::UNBOUNDED, Quota::UNBOUNDED);
+        let share = HubShares::of(ListenerPlane::Transports);
+        assert_eq!(
+            table.limit(ListenerPlane::Transports),
+            Quota::at_most(share)
+        );
+        assert_eq!(
+            table.limit(ListenerPlane::Links),
+            Quota::at_most(HubShares::of(ListenerPlane::Links))
+        );
+        for id in 0..share {
+            let at = table
+                .free_row(ListenerPlane::Transports)
+                .expect("a row of the transports' share");
+            let row = table.rows.get_mut(at).expect("a free row is a row");
+            *row = ListenerRow {
+                standing: Standing::Told {
+                    id: id as u64,
+                    plane: ListenerPlane::Transports,
+                },
+                since: 0,
+                calls: 0,
+            };
+        }
+        assert_eq!(
+            table.free_row(ListenerPlane::Transports),
+            None,
+            "past its share"
+        );
+        assert_eq!(
+            table.free_row(ListenerPlane::Links).is_some(),
+            HubShares::of(ListenerPlane::Links) > 0,
+            "the other plane's share is its own"
+        );
     }
 }
 
