@@ -1448,8 +1448,6 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
     .iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))
     .collect();
-    let reading = |_: Option<&str>| machine.clone();
-    let reader: EnvReader = &reading;
     let changed = [
         "crates/wz-capi-coop/src/engine/registry.rs",
         "crates/wz-runtime-coop/src/owned_session.rs",
@@ -1461,42 +1459,76 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
         "crates/wz-session-mcu/src/dial.rs",
         "crates/wz-switchboard-example/src/lib.rs",
     ];
-    let mut dg = Digester::new(&root);
-    let units = dg
-        .lanes(&head, &Tables::default(), None, true)
-        .expect("the units of the changed tree");
-    let selected = dg
-        .select(&base, &head, Some(reader), &Tables::default())
-        .expect("a selection");
-    let mut wrong = vec![];
-    for id in &selected {
-        let why = dg
-            .explain(&base, &head, id, Some(reader))
-            .expect("an explanation");
-        let moved: Vec<&str> = why.lines().skip(1).collect();
-        let through = moved.iter().all(|l| {
-            l.starts_with("  files changed (") && {
-                let named = l.split_once("): ").map_or("", |(_, rest)| rest);
-                named.split(", ").all(|p| changed.contains(&p))
+    let read = wz_corpus::hold::within(ACCEPTANCE_LIMIT, move || {
+        let reading = |_: Option<&str>| machine.clone();
+        let reader: EnvReader = &reading;
+        let mut dg = Digester::new(&root);
+        let units = dg
+            .lanes(&head, &Tables::default(), None, true)
+            .expect("the units of the changed tree");
+        let selected = dg
+            .select(&base, &head, Some(reader), &Tables::default())
+            .expect("a selection");
+        let mut wrong = vec![];
+        for id in &selected {
+            let why = dg
+                .explain(&base, &head, id, Some(reader))
+                .expect("an explanation");
+            let moved: Vec<&str> = why.lines().skip(1).collect();
+            let through = moved.iter().all(|l| {
+                l.starts_with("  files changed (") && {
+                    let named = l.split_once("): ").map_or("", |(_, rest)| rest);
+                    named.split(", ").all(|p| changed.contains(&p))
+                }
+            });
+            if moved.is_empty() || !through {
+                wrong.push(why);
             }
-        });
-        if moved.is_empty() || !through {
-            wrong.push(why);
         }
-    }
-    eprintln!("{} of {} unit(s) selected", selected.len(), units.len());
-    assert!(
-        !selected.iter().any(|id| id == "C0:python_floor_lint"),
-        "a unit of static gates moved: {selected:?}"
-    );
-    assert!(
-        wrong.is_empty(),
-        "{} of {} selected unit(s) move for another reason than the changed sources; the first:\n{}",
-        wrong.len(),
+        (selected, units.len(), wrong)
+    });
+    let subject = "digest_a_test_only_change_of_this_repository";
+    let ((selected, units, wrong), took) = read.unwrap_or_else(|took| {
+        wz_corpus::hold::failed(
+            "wz-plan",
+            subject,
+            &format!(
+                "still going after {:.1}s, past its limit of {ACCEPTANCE_LIMIT:?}; it is left running",
+                took.as_secs_f64()
+            ),
+        )
+    });
+    wz_corpus::hold::note(&format!(
+        "wz-plan hold {subject}: {} of {units} unit(s) selected in {:.1}s of a limit of {ACCEPTANCE_LIMIT:?}",
         selected.len(),
-        wrong.iter().take(3).cloned().collect::<Vec<_>>().join("\n")
-    );
+        took.as_secs_f64()
+    ));
+    if selected.iter().any(|id| id == "C0:python_floor_lint") {
+        wz_corpus::hold::failed(
+            "wz-plan",
+            subject,
+            &format!("a unit of static gates moved: {selected:?}"),
+        );
+    }
+    if !wrong.is_empty() {
+        wz_corpus::hold::failed(
+            "wz-plan",
+            subject,
+            &format!(
+                "{} of {} selected unit(s) move for another reason than the changed sources; the first:\n{}",
+                wrong.len(),
+                selected.len(),
+                wrong.iter().take(3).cloned().collect::<Vec<_>>().join("\n")
+            ),
+        );
+    }
 }
+
+/// How long the acceptance case over this repository may read before it fails and is left
+/// running, so a reading that never ends cannot take the run's other findings with it
+/// (`wz_corpus::hold`). It is under the fifteen minutes a run on a machine of the fleet may hold
+/// it alone (`alone_quiet_within` in bx.toml) and over twice the time its run writes.
+const ACCEPTANCE_LIMIT: std::time::Duration = std::time::Duration::from_secs(720);
 
 /// The fixture's first commit, read by a new digester.
 fn first_commit() -> (Fixture, String) {
