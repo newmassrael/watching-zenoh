@@ -120,6 +120,12 @@ GATED = ("gate", "observed", "manual")
 RELEASE = {"host": ("windows",), "form": ("nostd",), "profile": ("host-peer-ext-admin", "host-peer-ext-admin-st"),
            "library": ("single",), "build": ("whole",)}
 DERIVED = ("proven", "observed", "unproven", "none")
+# A criterion that a release's own refusal proves names the refusal in its reading:
+# `release judgement \x60<name>\x60`, each name one of the judgements `pico_windows_package.py --release`
+# holds every package to (`RELEASE_JUDGEMENTS`). A name that is not one proves nothing, so its row's
+# lanes are read as none, and a judgement no criterion names is a finding: the release proof is red
+# the moment its release stops running what a criterion says it runs.
+JUDGEMENT = re.compile(r"release judgement \x60([a-z][a-z-]*)\x60")
 STATED = ("absent", "n/a")
 TEST_KINDS = ("api", "program", "internal", "script")
 PRIORITIES = ("P0", "P1", "P2")
@@ -396,11 +402,21 @@ def check(text: str, pops: dict, root: pathlib.Path) -> list[str]:
     cited_lanes |= program_rows(found.get("examples", []), pops["examples"], "examples", lanes, findings)
     cited_lanes |= program_rows(found.get("tests", []), pops["tests"], "tests", lanes, findings)
 
+    named_judgements: set[str] = set()
     for row in found.get("criteria", []):
         where = f"criterion {row['row']}"
         cited = lane_list(row["lanes"], where, findings)
         cited_lanes |= set(cited)
-        judge_status(where, row, cited, lanes, findings)
+        judgements = JUDGEMENT.findall(row["reading"])
+        named_judgements |= set(judgements)
+        unrun = [name for name in judgements if name not in pops["judgements"]]
+        if unrun and row["status"] != "none":
+            findings.append(f"{where}: release judgement {', '.join(unrun)} is not one "
+                            "`pico_windows_package.py --release` runs, so no lane proves it")
+        judge_status(where, row, [] if unrun else cited, lanes, findings)
+    for name in sorted(pops["judgements"] - named_judgements):
+        findings.append(f"release judgement {name}, which `pico_windows_package.py --release` runs, "
+                        "is named by no criterion")
 
     ext_rows = found.get("ext", [])
     claim(ext_rows, "row", "doors", pops["ext"], "the doors", findings)
@@ -465,6 +481,12 @@ def ext_doors(header: str) -> set[str]:
             if n.startswith(EXT_PREFIX) and not n.endswith(("_fn", "_t"))}
 
 
+def release_judgements() -> set[str]:
+    """The names of the judgements `pico_windows_package.py --release` runs."""
+    import pico_windows_package  # the packager is large; only a reading of the tree needs it
+    return {name for name, _ in pico_windows_package.RELEASE_JUDGEMENTS}
+
+
 def populations(root: pathlib.Path, pico: pathlib.Path, ext: pathlib.Path) -> tuple[dict, list[str]]:
     findings: list[str] = []
     upstream, more = dig.upstream_functions(pico)
@@ -500,6 +522,7 @@ def populations(root: pathlib.Path, pico: pathlib.Path, ext: pathlib.Path) -> tu
         "examples": examples,
         "tests": tests,
         "ext": ext_doors("\n".join(p.read_text(encoding="utf-8") for p in ext_headers(ext, findings))),
+        "judgements": release_judgements(),
     }, findings
 
 
@@ -566,6 +589,7 @@ def fixture_tables() -> dict[str, list[list[str]]]:
         ],
         "criteria": [
             ["C01", "size", "a reading", "L03", "unproven", "W01"],
+            ["C02", "a refusal", "release judgement \x60j-one\x60 of the packager", "L02", "proven", NOTHING],
         ],
         "ext": [
             ["E01", "f", "\x60zext_a*\x60", "yes", "\x60src/x.rs\x60", "none", "none", "none", "\x60src/x.rs\x60", "W01"],
@@ -604,6 +628,7 @@ def fixture_pops() -> dict:
         "examples": {"ex/z_put.c"},
         "tests": {"ts/z_api_t.c", "ts/z_priv.c"},
         "ext": {"zext_a1", "zext_a2", "zext_b"},
+        "judgements": {"j-one"},
     }
 
 
@@ -649,6 +674,22 @@ def cmd_selftest() -> int:
         expect("the release form's profiles are the libraries a release ships",
                RELEASE["profile"] == pico_windows_package.RELEASE_PROFILES,
                (RELEASE["profile"], pico_windows_package.RELEASE_PROFILES))
+        expect("the judgements read are the ones the packager's --release runs",
+               release_judgements() == {name for name, _ in pico_windows_package.RELEASE_JUDGEMENTS}
+               and "manual-translated" in release_judgements(), release_judgements())
+
+        def unrun(pops: dict) -> None:
+            pops["judgements"] = set()
+
+        dropped = run(pops_change=unrun)
+        expect("a criterion that names a judgement the release no longer runs is red, and says why",
+               has(dropped, "criterion C02: release judgement j-one is not one")
+               and has(dropped, "criterion C02: status proven, but its lanes make it none"), dropped)
+        honest = run(lambda t: t["criteria"][1].__setitem__(slice(4, 6), ["none", "W01"]), pops_change=unrun)
+        expect("that criterion holds once it says none and names its work item", honest == [], honest)
+        expect("a judgement the release runs that no criterion names",
+               has(run(pops_change=lambda p: p["judgements"].add("j-two")),
+                   "release judgement j-two, which"))
 
         def set_cell(table: str, index: int, column: str, value: str):
             def change(tabs):

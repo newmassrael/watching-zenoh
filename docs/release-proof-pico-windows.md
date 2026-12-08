@@ -438,6 +438,7 @@ door over the like-for-like library by its own budget; neither is a cell of this
 | C06 | the nostd package's regression test fails its run on a red | no row of `package-windows` carries `continue-on-error` (since 2026-11-23): a red build or test of the rows `single` fails the Platform run, as it fails the release run (L18) | L10 | proven | — |
 | C07 | load, faults, close and reopen, a memory checker, every allocation failing in turn | Layer S on Linux with std | L16 | unproven | W11 |
 | C08 | hostile bytes from a peer into the engine, under AddressSanitizer | the cooperative engine's fuzz target on Linux with std | L17 | unproven | W10 |
+| C09 | the manual a release ships is translated whole: every page and every comment of the reference has its Korean, made from the English the release ships | release judgement `manual-translated` of `pico_windows_package.py --release`: a package whose `manual.html` shows a translation pending (`capi_manual.pending_marks`) or ships no manual keeps the set off the release before anything is attached; a landing waits on no translation, its packages showing the English of a stale page or entry with the pending mark, and `capi_manual.py --check-translations` on the release's commit names what is pending | L18 | proven | — |
 
 ## 8. Criterion (c): the doors zenoh-pico does not have
 

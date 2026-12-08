@@ -245,7 +245,9 @@ exactly one package of every library a release ships (`RELEASE_PROFILES`: the re
 of zenoh-pico's two threading arms), every width and every form a release carries (`RELEASE_FORMS`),
 and none of another, each zip matching its `.zip.sha256` and its manifest, each of an ABI major the
 commit records as released (`released_majors`), each package of the arm its profile is, each built
-from `HEAD` with no change uncommitted and named as `--build` names it, all of one version, and `TAG` naming that version (`v<version>` or `v<version>-<suffix>`). Then
+from `HEAD` with no change uncommitted and named as `--build` names it, all of one version, and `TAG` naming that version (`v<version>` or `v<version>-<suffix>`),
+and each passing every judgement of `RELEASE_JUDGEMENTS`, which a criterion of the release proof
+cites by its name (`manual-translated`: a manual that shows no translation pending). Then
 it writes `DIR/SHA256SUMS`, the `.zip.sha256` lines of every zip in name order; nothing is written
 on a finding.
 
@@ -4579,6 +4581,27 @@ def sha256_line(archive: pathlib.Path) -> str:
     return f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n"
 
 
+def manual_findings(package: pathlib.Path) -> list[str]:
+    """What keeps the manual of the extracted `package` off a release: none shipped, or a page or an
+    entry of its Korean shown as its English, its translation pending. A build carries such a page
+    so that a landing waits on no translation; a release is where the translation is judged."""
+    manual = package / MANUAL_HTML
+    if not manual.is_file():
+        return [f"no {MANUAL_HTML}"]
+    pending = capi_manual.pending_marks(manual.read_text(encoding="utf-8"))
+    if pending:
+        return [f"{MANUAL_HTML} shows {pending} translation(s) pending in its Korean "
+                "(capi_manual.py --check-translations on the release's commit names them)"]
+    return []
+
+
+# The judgements `--release` holds every package it is about to attach to, beyond its files, its
+# build and its arm, each by the name the criterion of docs/release-proof-pico-windows.md that it
+# proves cites (release judgement `<name>`); release_proof_ledger_gate.py reads this table, and a
+# criterion naming a judgement not in it proves nothing.
+RELEASE_JUDGEMENTS = (("manual-translated", manual_findings),)
+
+
 def release_findings(directory: pathlib.Path, commit: str, tag: str, *,
                      released: tuple[int, ...]) -> tuple[list[str], str]:
     """What keeps the packages in `directory` off the release cut at `tag` from `commit`, and the
@@ -4612,6 +4635,8 @@ def release_findings(directory: pathlib.Path, commit: str, tag: str, *,
             findings += [f"{archive.name}: {finding}" for finding in verified]
             if verified:
                 continue
+            for _, judge in RELEASE_JUDGEMENTS:
+                findings += [f"{archive.name}: {finding}" for finding in judge(package)]
             manifest = json.loads((package / MANIFEST).read_text(encoding="utf-8"))
             statement = package_statement(package, manifest)
         try:
@@ -6920,6 +6945,9 @@ def selftest() -> int:
                 stage = pathlib.Path(tempfile.mkdtemp(dir=tmp)) / name
                 (stage / "include" / "zenoh-pico").mkdir(parents=True)
                 (stage / "README.md").write_text("r\n", encoding="utf-8")
+                manual = differs.get("manual", "<p>m</p>\n")
+                if manual is not None:
+                    (stage / MANUAL_HTML).write_text(manual, encoding="utf-8")
                 (stage / "include" / "zenoh-pico" / "config.h").write_text(
                     f"#define {THREAD_MACRO} {int(multi)}\n", encoding="utf-8")
                 features = ["query", "os-host", *([THREAD_SWITCH] if multi else [])]
@@ -6993,6 +7021,17 @@ def selftest() -> int:
                sums == "".join(p.read_text(encoding="ascii") for p in sorted(good.glob("*.zip.sha256")))
                and len(sums.splitlines()) == len(every))
         expect("a tag with a suffix names the version", release_in_major(good, commit, "v0.1.0-rc1")[0] == [])
+        pending = capi_manual.pending_mark("ko")
+        for differs, needle, what in (({"manual": f"<p>{pending} m</p><p>{pending} n</p>\n"},
+                                       f"{MANUAL_HTML} shows 2 translation(s) pending", "shows a translation pending"),
+                                      ({"manual": None}, f"no {MANUAL_HTML}", "ships no manual")):
+            judged, _ = release_in_major(release_dir([(every[0][0], every[0][1], {**every[0][2], **differs}),
+                                                      *every[1:]]), commit, "v0.1.0")
+            expect(f"a package whose manual {what} is kept off the release, alone ({judged})",
+                   len(judged) == 1 and needle in judged[0])
+        expect("the judgements a release runs are named once each, the manual's among them",
+               [name for name, _ in RELEASE_JUDGEMENTS] == ["manual-translated"]
+               and manual_findings(pathlib.Path(tmp)) == [f"no {MANUAL_HTML}"])
         unrecorded, _ = release_findings(good, commit, "v0.1.0", released=())
         expect("a package of a major the release's commit does not record as released is a finding, "
                "one for each package",

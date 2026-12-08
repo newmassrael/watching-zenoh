@@ -41,7 +41,13 @@ from the English as it is now (the hash of the English page its first comment st
 headings of the English and names and links that hold; every comment of the reference has its
 catalog entry made from the comment as it is now, and no entry translates what is gone. A page or
 an entry that is missing or stale is shown in the Korean manual as the English with a mark that
-its translation is pending, so a landing never waits on a translation.
+its translation is pending, so a landing never waits on a translation, and a package of any commit
+carries a whole manual.
+
+A release is where the translation is judged: `pico_windows_package.py --release` refuses a package
+whose manual shows any such mark (`pending_marks`), the release judgement `manual-translated` that
+criterion C09 of docs/release-proof-pico-windows.md cites, so a release is cut only from a commit
+whose '--check-translations' passes, and that run names what is pending.
 
 ## A package's own pages
 
@@ -1460,8 +1466,20 @@ def badges(manual: Manual, guard: list[str], lang: str) -> str:
     return f'<div class="badges">{"".join(out)}</div>' if out else ""
 
 
+# How a page or an entry shown as its English instead of its Korean opens its mark (`pending_mark`):
+# what a release reads off a package's manual (`pending_marks`). Every other `<` of a page is its
+# markup or escaped text, so nothing else of the manual writes it.
+PENDING_OPEN = '<span class="pending">'
+
+
 def pending_mark(lang: str) -> str:
-    return f'<span class="pending">{UI[lang]["pending"]}</span>'
+    return f'{PENDING_OPEN}{UI[lang]["pending"]}</span>'
+
+
+def pending_marks(site: str) -> int:
+    """How many pages and entries of a built manual `site` are shown as their English, their
+    translation pending."""
+    return site.count(PENDING_OPEN)
 
 
 def heading(level: int, lang: str, page: str, aid: str, inner: str) -> str:
@@ -2149,6 +2167,11 @@ def selftest() -> int:
         ko_ref = site[site.index('data-page="ref-a" data-l="ko"'):]
         expect("a stale catalog entry is shown as its English with the pending mark",
                "A handle, see below." in ko_ref and UI["ko"]["pending"] in ko_ref)
+        whole = pending_marks(render_site(load(root), "multi"))
+        expect("a stale page and a stale entry each add one mark a release reads, and nothing else "
+               "of a site counts as one",
+               pending_marks(stale_site) == whole + 1 and pending_marks(site) == whole + 1,
+               (whole, pending_marks(stale_site), pending_marks(site)))
         catalog = root / MANUAL / "ko" / "reference" / "a.toml"
         found = findings_with(catalog, catalog.read_text(encoding="utf-8")
                               + '\n[[entry]]\nid = "zext_gone"\nsource = "0000000000000000"\ntext = \'\'\'x\'\'\'\n',
