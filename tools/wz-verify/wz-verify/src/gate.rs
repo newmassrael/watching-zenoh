@@ -138,6 +138,14 @@ pub trait Gate: Sync {
         None
     }
 
+    /// What a run of the selftest alone ([`SELFTEST`]) reads, where the port declares it apart
+    /// (`const SELFTEST_READS`, read by the plan as `READS` is): a selftest drives its rules over
+    /// fixtures and reads of the tree only what its own lists name, so a lane that runs it is not
+    /// keyed by every file the check reads. The gate's [`Gate::reads`] where it declares none.
+    fn selftest_reads(&self) -> Option<Reads> {
+        self.reads()
+    }
+
     /// Hold the tree to the rule.
     fn check(&self, cx: &Context) -> Report;
 
@@ -335,15 +343,38 @@ impl Context {
     }
 }
 
+/// The argv of a run of a gate's selftest alone, the one run [`Gate::selftest_reads`] declares.
+pub const SELFTEST: &str = "--selftest";
+
+/// What the port of `gate` declares a run over `argv` reads: [`Gate::selftest_reads`] for a run
+/// whose argv is [`SELFTEST`] and nothing else, [`Gate::reads`] for any other.
+pub fn declared_reads<G: Gate + ?Sized>(gate: &G, argv: &[String]) -> Option<Reads> {
+    if selftest_alone(argv) {
+        gate.selftest_reads()
+    } else {
+        gate.reads()
+    }
+}
+
+/// Whether `argv` runs a gate's selftest alone ([`SELFTEST`]).
+fn selftest_alone(argv: &[String]) -> bool {
+    matches!(argv, [only] if only == SELFTEST)
+}
+
 /// `gate.main` over `argv` with what it reads recorded and, where its port declares what a run
-/// reads ([`Gate::reads`]), held to the declaration: each read it does not cover is a line
-/// `gate <name> read <what> outside its READS` on stderr, and fails the run.
+/// over that argv reads ([`declared_reads`]), held to the declaration: each read it does not
+/// cover is a line `gate <name> read <what> outside its READS` on stderr, and fails the run.
 pub fn held_main<G: Gate + ?Sized>(gate: &G, cx: &Context, argv: &[String]) -> Report {
     let (mut report, reads) = traced_main(gate, cx, argv);
-    if let Some(declared) = gate.reads() {
+    let which = if selftest_alone(argv) && gate.selftest_reads() != gate.reads() {
+        "SELFTEST_READS"
+    } else {
+        "READS"
+    };
+    if let Some(declared) = declared_reads(gate, argv) {
         for read in reads.iter().filter(|read| !declared.covers(read)) {
             report.err(format!(
-                "gate {} read {read} outside its READS",
+                "gate {} read {read} outside its {which}",
                 gate.name()
             ));
             report.code = report.code.max(1);
@@ -428,8 +459,10 @@ pub fn covering(reads: &BTreeSet<Read>) -> String {
 
 /// `gate` over this repository in each form a lane runs it in, its check, its selftest, its
 /// listing where it lists and its other lane forms ([`Gate::lane_forms`]), held to what its
-/// port declares a run reads: a read the declaration does not cover fails, and so does a port
-/// that declares none, each with the declaration that covers what the runs read ([`covering`]).
+/// port declares a run reads: `READS` covers every form, and the selftest alone is held to
+/// `SELFTEST_READS` too ([`declared_reads`]). A read a declaration does not cover fails, and so
+/// does a port that declares no `READS`, each with the declaration that covers what the runs
+/// read ([`covering`]), of every form and of the selftest alone.
 #[cfg(test)]
 pub fn hold_over_this_repository(gate: &dyn Gate) {
     let check: Vec<String> = gate
@@ -447,19 +480,29 @@ pub fn hold_over_this_repository(gate: &dyn Gate) {
             .map(|form| form.iter().map(|arg| arg.to_string()).collect()),
     );
     let mut every = BTreeSet::new();
+    let mut selftest = BTreeSet::new();
     let mut uncovered = Vec::new();
     for argv in &forms {
         let (_, reads) = traced_main(gate, &Context::new(this_repository()), argv);
-        if let Some(declared) = gate.reads() {
+        for (declared, which) in [
+            (gate.reads(), "READS"),
+            (declared_reads(gate, argv), "SELFTEST_READS"),
+        ] {
+            let Some(declared) = declared else { continue };
             uncovered.extend(
                 reads
                     .iter()
                     .filter(|read| !declared.covers(read))
-                    .map(|read| format!("{} read {read}", argv.join(" "))),
+                    .map(|read| format!("{} read {read} outside its {which}", argv.join(" "))),
             );
+        }
+        if selftest_alone(argv) {
+            selftest.extend(reads.iter().cloned());
         }
         every.extend(reads);
     }
+    uncovered.sort();
+    uncovered.dedup();
     let name = gate.name();
     assert!(
         gate.reads().is_some(),
@@ -468,9 +511,11 @@ pub fn hold_over_this_repository(gate: &dyn Gate) {
     );
     assert!(
         uncovered.is_empty(),
-        "{name}: runs over this repository read outside its READS:\n{}\nwhat covers them:\n{}",
+        "{name}: runs over this repository read outside what its port declares:\n{}\n\
+         what covers every form (READS):\n{}\nwhat covers the selftest alone (SELFTEST_READS):\n{}",
         uncovered.join("\n"),
-        covering(&every)
+        covering(&every),
+        covering(&selftest).replacen("const READS", "const SELFTEST_READS", 1)
     );
 }
 
@@ -556,7 +601,10 @@ pub fn list_holds(corpus: &Corpus, kind: &str, sites: &[Site]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{held_main, list_findings, prog, Context, Gate, Origin, Reads, Report, Site};
+    use super::{
+        declared_reads, held_main, list_findings, prog, Context, Gate, Origin, Reads, Report, Site,
+        SELFTEST,
+    };
     use std::path::PathBuf;
     use wz_corpus::Read;
 
@@ -599,9 +647,11 @@ mod tests {
         Probe { lists }.main(&cx, &argv)
     }
 
-    /// A gate that reads what it is told to, under the declaration it is given.
+    /// A gate that reads what it is told to in each mode, under the declarations it is given:
+    /// its selftest's apart where `narrowed` is one.
     struct Reader {
         reads: Option<Reads>,
+        narrowed: Option<Reads>,
         reading: Vec<Read>,
     }
 
@@ -614,6 +664,10 @@ mod tests {
             self.reads
         }
 
+        fn selftest_reads(&self) -> Option<Reads> {
+            self.narrowed.or_else(|| self.reads())
+        }
+
         fn check(&self, cx: &Context) -> Report {
             for read in &self.reading {
                 cx.tracer().record(read.clone());
@@ -623,7 +677,10 @@ mod tests {
             report
         }
 
-        fn selftest(&self, _cx: &Context) -> Report {
+        fn selftest(&self, cx: &Context) -> Report {
+            for read in &self.reading {
+                cx.tracer().record(read.clone());
+            }
             Report::default()
         }
     }
@@ -670,6 +727,7 @@ mod tests {
         let argv = ["--check".to_string()];
         let gate = Reader {
             reads: Some(DECLARED),
+            narrowed: None,
             reading: vec![
                 Read::Path("crates/a/src/lib.rs".into()),
                 Read::Path("crates/b/src/lib.rs".into()),
@@ -689,10 +747,12 @@ mod tests {
         // a gate that declares nothing is held at all.
         let covered = Reader {
             reads: Some(DECLARED),
+            narrowed: None,
             reading: vec![Read::Path("crates/a/src/lib.rs".into())],
         };
         let undeclared = Reader {
             reads: None,
+            narrowed: None,
             reading: vec![Read::Env("HOME".into())],
         };
         for gate in [covered, undeclared] {
@@ -705,6 +765,49 @@ mod tests {
         let _ = cx.root();
         let got: Vec<Read> = cx.tracer().end().into_iter().collect();
         assert_eq!(got, [Read::Outside(wz_corpus::trace::LOCATION.into())]);
+    }
+
+    #[test]
+    fn a_selftest_alone_is_held_to_its_own_declaration_and_every_other_run_to_reads() {
+        let cx = Context::new(PathBuf::from("/nonexistent"));
+        let argv =
+            |words: &[&str]| -> Vec<String> { words.iter().map(|w| w.to_string()).collect() };
+        let narrowed = Reads {
+            graph: false,
+            paths: &["docs/x.md"],
+            env: &[],
+            outside: &[],
+        };
+        let gate = Reader {
+            reads: Some(DECLARED),
+            narrowed: Some(narrowed),
+            reading: vec![Read::Path("crates/a/src/lib.rs".into())],
+        };
+        let selftest = held_main(&gate, &cx, &argv(&[SELFTEST]));
+        // Red when the selftest alone is held to READS: its key would hold every file the check
+        // reads.
+        assert_eq!(
+            (selftest.code, selftest.stderr.as_str()),
+            (
+                1,
+                "gate reader_gate read crates/a/src/lib.rs outside its SELFTEST_READS\n"
+            )
+        );
+        // Red when a run with more words than the selftest's is held to the selftest's
+        // declaration: `--selftest --check` may run anything.
+        for other in [&["--check"][..], &[SELFTEST, "--check"][..]] {
+            let held = held_main(&gate, &cx, &argv(other));
+            assert_eq!((held.code, held.stderr.as_str()), (0, ""), "{other:?}");
+            assert_eq!(declared_reads(&gate, &argv(other)), Some(DECLARED));
+        }
+        assert_eq!(declared_reads(&gate, &argv(&[SELFTEST])), Some(narrowed));
+        // Red when a port that declares no selftest of its own has its selftest held to nothing.
+        let plain = Reader {
+            reads: Some(DECLARED),
+            narrowed: None,
+            reading: Vec::new(),
+        };
+        assert_eq!(declared_reads(&plain, &argv(&[SELFTEST])), Some(DECLARED));
     }
 
     #[test]

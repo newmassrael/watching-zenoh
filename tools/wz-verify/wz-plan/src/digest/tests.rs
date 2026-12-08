@@ -1896,3 +1896,96 @@ fn digest_a_gate_run_is_keyed_by_the_wrapper_its_build_and_its_ports_declaration
     ];
     assert_eq!(found, [0, 1]);
 }
+
+#[test]
+fn digest_a_gate_selftest_alone_is_keyed_by_its_own_declaration() {
+    let one = |_: Option<&str>| -> Machine {
+        ["rustc", "cargo", "cc", "python", "machine"]
+            .iter()
+            .map(|k| (k.to_string(), "one".to_string()))
+            .collect()
+    };
+    let reader: EnvReader = &one;
+    let (fx, _) = first_commit();
+    let wrapper = "cd \"$(dirname \"$0\")/..\"\ncargo build --release -q -p support --manifest-path crates/Cargo.toml\n";
+    let declared = "pub const READS: Reads = Reads {\n    graph: true,\n    paths: &[\"docs/notes\"],\n    env: &[\"WZ_NOTES\"],\n    outside: &[\"the upstream checkout\"],\n};\n";
+    let own = "\npub const SELFTEST_READS: Reads = Reads {\n    graph: false,\n    paths: &[\"docs/own\"],\n    env: &[],\n    outside: &[],\n};\n";
+    let port_s = gate_port("s");
+    let port_g = gate_port("g");
+    let s_text = format!("pub struct S;\n\n{declared}{own}");
+    let g_text = format!("pub struct G;\n\n{declared}");
+    let revs = [
+        fx.commit(
+            &[
+                (WZ_VERIFY, Some(wrapper)),
+                (port_s.as_str(), Some(s_text.as_str())),
+                (port_g.as_str(), Some(g_text.as_str())),
+                ("docs/own/f.md", Some("o\n")),
+            ],
+            &[],
+        ),
+        fx.commit(&[("docs/notes/a.md", Some("e\n"))], &[]),
+        fx.commit(&[("docs/own/f.md", Some("p\n"))], &[]),
+    ];
+    let mut dg = Digester::new(fx.root());
+    let argv = |words: &[&str]| -> Vec<String> { words.iter().map(|w| w.to_string()).collect() };
+    let modes = [
+        argv(&["bash", WZ_VERIFY, "s", SELFTEST]),
+        argv(&["bash", WZ_VERIFY, "s", "--check"]),
+        argv(&["bash", WZ_VERIFY, "g", SELFTEST]),
+        argv(&["bash", WZ_VERIFY, "s", SELFTEST, "--check"]),
+    ];
+    let mut moved = Vec::new();
+    for run in &modes {
+        let keys: Vec<Option<String>> = revs
+            .iter()
+            .map(|rev| {
+                dg.program_digest(rev, WZ_VERIFY, run, "", &[], Some(reader))
+                    .expect("a gate run's key")
+            })
+            .collect();
+        assert!(keys.iter().all(Option::is_some), "{run:?} {keys:?}");
+        moved.push((keys[0] != keys[1], keys[1] != keys[2]));
+    }
+    // Red if the selftest alone is keyed by what only the gate's other runs read, or not by what
+    // its own declaration names; or if a run of another mode, or a port that declares no
+    // selftest of its own, is keyed by the selftest's declaration.
+    assert_eq!(
+        moved,
+        [(false, true), (true, false), (true, false), (true, false)]
+    );
+    let lines: [(&str, &[(&str, bool)]); 6] = [
+        ("bash scripts/wz-verify.sh s --selftest\n", &[("s", true)]),
+        (
+            "bash \"scripts/wz-verify.sh\" \"s\" \"--selftest\" >/dev/null\n",
+            &[("s", true)],
+        ),
+        (
+            "bash scripts/wz-verify.sh s --selftest 2>&1\n",
+            &[("s", false)],
+        ),
+        (
+            "bash scripts/wz-verify.sh s --selftest --check; bash scripts/wz-verify.sh g\n",
+            &[("s", false), ("g", false)],
+        ),
+        (
+            "x=$(bash scripts/wz-verify.sh s --selftest)\n",
+            &[("s", true)],
+        ),
+        ("bash scripts/wz-verify.sh s \"$mode\"\n", &[("s", false)]),
+    ];
+    for (line, want) in lines {
+        let got: Vec<(String, bool)> = gate_run_re()
+            .finditer(line)
+            .iter()
+            .map(|m| {
+                let words: Vec<&str> = m.g(2).split_whitespace().collect();
+                (m.g(1).to_string(), selftest_alone(&words))
+            })
+            .collect();
+        let want: Vec<(String, bool)> = want.iter().map(|(g, s)| (g.to_string(), *s)).collect();
+        // Red if a shell line's run reads as the selftest alone where a word beside the mode (a
+        // redirection's descriptor, another mode, an expansion) may run more, or not where it is.
+        assert_eq!(got, want, "{line}");
+    }
+}
