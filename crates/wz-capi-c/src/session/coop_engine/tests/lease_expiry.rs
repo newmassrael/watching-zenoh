@@ -52,58 +52,51 @@ struct Relay {
     frozen: Arc<AtomicBool>,
     /// When the session ended its side of the link.
     ended: Arc<Mutex<Option<Instant>>>,
+    /// Set when the relay is dropped, which lets its number go.
+    stopped: Arc<AtomicBool>,
 }
 
 impl Relay {
-    /// A relay to the session listening on `session_port`.
+    /// A relay to the session listening on `session_port`. One link: the first connection is
+    /// relayed and every later one, a redial of the client, is closed as it comes, so it finds no
+    /// relay. The listener is kept until the relay is dropped: a number let go while the client
+    /// may still dial it is one another socket of the process can be handed, and would answer.
     fn to(session_port: u16) -> Relay {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("the relay binds");
         let port = listener.local_addr().expect("its address").port();
+        listener
+            .set_nonblocking(true)
+            .expect("a listener the relay polls, so its drop can end it");
         let written = Arc::new(Mutex::new(Vec::new()));
         let frozen = Arc::new(AtomicBool::new(false));
         let ended = Arc::new(Mutex::new(None));
-        let (record, freeze, end) = (written.clone(), frozen.clone(), ended.clone());
+        let stopped = Arc::new(AtomicBool::new(false));
+        let mut link = Some((written.clone(), frozen.clone(), ended.clone()));
+        let stop = stopped.clone();
         std::thread::spawn(move || {
-            let Ok((client, _)) = listener.accept() else {
-                return;
-            };
-            // One link: a redial of the client finds no relay.
-            drop(listener);
-            let session = TcpStream::connect(("127.0.0.1", session_port))
-                .expect("the relay dials the session");
-            let (mut from_client, mut to_session) = (
-                client.try_clone().expect("clone"),
-                session.try_clone().expect("clone"),
-            );
-            std::thread::spawn(move || {
-                let mut buf = [0u8; 8192];
-                while let Ok(n) = from_client.read(&mut buf) {
-                    if n == 0 {
-                        break;
+            while !stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((client, _)) => match link.take() {
+                        Some((record, freeze, end)) => {
+                            std::thread::spawn(move || {
+                                relay_link(client, session_port, record, freeze, end)
+                            });
+                        }
+                        None => drop(client),
+                    },
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(10));
                     }
-                    if !freeze.load(Ordering::SeqCst) && to_session.write_all(&buf[..n]).is_err() {
-                        break;
-                    }
+                    Err(_) => return,
                 }
-                let _ = to_session.shutdown(Shutdown::Write);
-            });
-            let (mut from_session, mut to_client) = (session, client);
-            let mut buf = [0u8; 8192];
-            while let Ok(n) = from_session.read(&mut buf) {
-                if n == 0 {
-                    break;
-                }
-                record.lock().unwrap().extend_from_slice(&buf[..n]);
-                let _ = to_client.write_all(&buf[..n]);
             }
-            end.lock().unwrap().get_or_insert_with(Instant::now);
-            let _ = to_client.shutdown(Shutdown::Both);
         });
         Relay {
             port,
             written,
             frozen,
             ended,
+            stopped,
         }
     }
 
@@ -112,6 +105,57 @@ impl Relay {
         self.frozen.store(true, Ordering::SeqCst);
         self.written.lock().unwrap().len()
     }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Relay the one link between `client` and the session listening on `session_port`: every byte
+/// the session writes is recorded in `record` and passed on; what the client sends is passed on
+/// until `freeze` is set; `end` is when the session ended its side.
+fn relay_link(
+    client: TcpStream,
+    session_port: u16,
+    record: Arc<Mutex<Vec<u8>>>,
+    freeze: Arc<AtomicBool>,
+    end: Arc<Mutex<Option<Instant>>>,
+) {
+    // An accepted socket takes the listener's non-blocking mode on some hosts.
+    client
+        .set_nonblocking(false)
+        .expect("the relayed link blocks on its reads");
+    let session =
+        TcpStream::connect(("127.0.0.1", session_port)).expect("the relay dials the session");
+    let (mut from_client, mut to_session) = (
+        client.try_clone().expect("clone"),
+        session.try_clone().expect("clone"),
+    );
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        while let Ok(n) = from_client.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            if !freeze.load(Ordering::SeqCst) && to_session.write_all(&buf[..n]).is_err() {
+                break;
+            }
+        }
+        let _ = to_session.shutdown(Shutdown::Write);
+    });
+    let (mut from_session, mut to_client) = (session, client);
+    let mut buf = [0u8; 8192];
+    while let Ok(n) = from_session.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        record.lock().unwrap().extend_from_slice(&buf[..n]);
+        let _ = to_client.write_all(&buf[..n]);
+    }
+    end.lock().unwrap().get_or_insert_with(Instant::now);
+    let _ = to_client.shutdown(Shutdown::Both);
 }
 
 /// The batches of a stream link from byte `from` on, each without the 2-byte little-endian
