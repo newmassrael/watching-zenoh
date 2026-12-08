@@ -25,9 +25,17 @@ ahead of it, which is the group working. A run whose jobs cannot be read is repo
 Cancelling loses that run's verdict and nothing else: it never started, so it graded nothing,
 and the next run of the group grades a tree that holds its commit.
 
+## A run the cancel does not take
+
+On 2026-12-08 the cancel of run 47900405510, queued with no job since 2026-12-07 19:24Z, exited 1,
+and the watch raised there: no later run was looked at, and the run failed on every schedule after.
+A run in a state the ordinary cancel refuses is what GitHub's `force-cancel` is for, so the watch
+asks for it next (`cancel_run`); a run neither takes is named and left, the watch goes on to the
+next run, and it exits 1 naming each one.
+
     stalled_run_watch.py --repo <owner/name> [--patience-min N] [--apply]
         lists what it would cancel; cancels it with --apply; exit 0, or 1 when a run
-        could not be read
+        could not be read or could not be cancelled
     stalled_run_watch.py --selftest
 """
 
@@ -38,6 +46,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from hosted_pending_kind import NOJOBS, classify  # noqa: E402
@@ -65,10 +74,37 @@ def gh(*args: str) -> str:
     return subprocess.run(["gh", *args], capture_output=True, text=True, check=True).stdout
 
 
+#: The two ways to end a run, in the order they are asked: the ordinary cancel, then the one
+#: GitHub gives for a run in a state the ordinary cancel refuses.
+CANCELS = ("cancel", "force-cancel")
+
+
+def cancel_run(post: Callable[[str], tuple[bool, str]]) -> tuple[str | None, list[str]]:
+    """Ends a run through `post(endpoint)`, which asks for one of `CANCELS` and answers whether
+    GitHub took it and what it said. Returns the endpoint that took it, or None, and what each
+    refusal said."""
+    refused = []
+    for endpoint in CANCELS:
+        ok, said = post(endpoint)
+        if ok:
+            return endpoint, refused
+        refused.append(f"{endpoint}: {said.strip() or 'no message'}")
+    return None, refused
+
+
+def post_run(repo: str, run_id: int) -> Callable[[str], tuple[bool, str]]:
+    def post(endpoint: str) -> tuple[bool, str]:
+        done = subprocess.run(["gh", "api", "-X", "POST", f"repos/{repo}/actions/runs/{run_id}/{endpoint}"],
+                              capture_output=True, text=True)
+        return done.returncode == 0, done.stderr or done.stdout
+    return post
+
+
 def watch(repo: str, patience_min: int, apply: bool) -> int:
     runs = json.loads(gh("api", f"repos/{repo}/actions/runs?status=queued&per_page=100"))["workflow_runs"]
     now = dt.datetime.now(dt.timezone.utc)
     unread = 0
+    uncancelled = []
     for run in runs:
         if run.get("name") not in WATCHED:
             continue
@@ -84,12 +120,18 @@ def watch(repo: str, patience_min: int, apply: bool) -> int:
             continue
         age = now - dt.datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
         what = f"run {run['id']} ({run['name']}, {run['head_sha'][:12]}) queued {int(age.total_seconds() // 60)} min with no job"
-        if apply:
-            gh("run", "cancel", str(run["id"]), "--repo", repo)
-            print(f"stalled-run-watch: CANCELLED {what}")
-        else:
+        if not apply:
             print(f"stalled-run-watch: would cancel {what} (dry run)")
-    return 1 if unread else 0
+            continue
+        took, refused = cancel_run(post_run(repo, run["id"]))
+        if took is None:
+            print(f"stalled-run-watch: NOT CANCELLED {what}: {'; '.join(refused)}")
+            uncancelled.append(str(run["id"]))
+        else:
+            print(f"stalled-run-watch: CANCELLED ({took}) {what}")
+    if uncancelled:
+        print(f"stalled-run-watch: {len(uncancelled)} stalled run(s) could not be cancelled: {', '.join(uncancelled)}")
+    return 1 if unread or uncancelled else 0
 
 
 def selftest() -> int:
@@ -119,7 +161,27 @@ def selftest() -> int:
         failed += 1
     except Exception:  # noqa: BLE001 -- the classifier's refusal, whatever its type
         print("  ok   a payload with no job list is refused, not read as no job")
-    total = len(arms) + 1
+    def answering(*answers: bool) -> tuple[Callable[[str], tuple[bool, str]], list[str]]:
+        asked: list[str] = []
+
+        def post(endpoint: str) -> tuple[bool, str]:
+            asked.append(endpoint)
+            return answers[len(asked) - 1], "" if answers[len(asked) - 1] else "HTTP 409"
+        return post, asked
+
+    cancel_arms = [
+        ("a run the ordinary cancel takes is not force-cancelled", (True,), "cancel", ["cancel"]),
+        ("a run the ordinary cancel refuses is force-cancelled", (False, True), "force-cancel",
+         ["cancel", "force-cancel"]),
+        ("a run neither takes is named, not raised", (False, False), None, ["cancel", "force-cancel"]),
+    ]
+    for name, answers, want, want_asked in cancel_arms:
+        post, asked = answering(*answers)
+        took, refused = cancel_run(post)
+        ok = took == want and asked == want_asked and len(refused) == len(want_asked) - (want is not None)
+        failed += 0 if ok else 1
+        print(f"  {'ok  ' if ok else 'FAIL'} {name}")
+    total = len(arms) + 1 + len(cancel_arms)
     print(f"stalled-run-watch selftest: {total - failed}/{total} arm(s) pass")
     return 1 if failed else 0
 
