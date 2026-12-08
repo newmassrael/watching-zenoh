@@ -192,6 +192,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-capi-coop/src/advertised.rs` | S7 | |
 | `crates/wz-capi-coop/src/arena.rs` | S7 | |
 | `crates/wz-capi-coop/src/calls.rs` | S7 | |
+| `crates/wz-capi-coop/src/dep_statements.rs` | S7 | |
 | `crates/wz-capi-coop/src/endpoint_tails.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine.rs` | S7 | |
 | `crates/wz-capi-coop/src/engine/aggregation.rs` | S7 | |
