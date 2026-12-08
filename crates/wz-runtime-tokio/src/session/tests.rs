@@ -20781,10 +20781,13 @@ fn a_query_tells_its_deadline_as_its_options_say() {
 }
 
 /// A get that asks for the latest reply of each key hands what it held when its deadline ends it
-/// as the session's `held-replies-at-deadline` policy says, whichever value the build holds by
-/// default: `deliver` hands the held reply ahead of the timeout, `discard` lets it go unread.
-/// The reply held is the session's own queryable's, and the deadline is the wire leg's, whose
-/// final never comes. Red on a query sink built over the build's value.
+/// as the session's `held-replies-at-deadline` policy says: `deliver` hands the held reply ahead
+/// of the timeout, `discard` lets it go unread. The reply held is the session's own queryable's,
+/// and the deadline is the wire leg's, whose final never comes. Red on a query sink built over
+/// the build's value. Which values the build's domain holds is the generated domain's, made of
+/// the words the build states, so a value outside it must be refused, the snapshot keeping what it
+/// held, and the session is judged on that; a value inside must be selected and held. The default
+/// build holds `deliver` alone; the leg that allows `discard` runs both.
 #[cfg(all(
     feature = "query-get",
     feature = "query-timeout",
@@ -20794,28 +20797,34 @@ fn a_query_tells_its_deadline_as_its_options_say() {
 #[test]
 fn a_latest_query_hands_what_it_held_at_its_deadline_as_the_sessions_policy_says() {
     use wz_session_core::policy::HeldRepliesAtDeadline;
+    use wz_session_core::policy_binding::PolicyValue;
     use wz_session_core::reply_sink::{DeadlineTold, ReplyRef};
-    for (value, told) in [
-        (
-            HeldRepliesAtDeadline::Deliver,
-            vec![
+    for value in [
+        HeldRepliesAtDeadline::Deliver,
+        HeldRepliesAtDeadline::Discard,
+    ] {
+        let in_domain = <HeldRepliesAtDeadline as PolicyValue>::DOMAIN.contains(value);
+        let mut params = fixture_session_init_params();
+        let before = params.policy.held_replies_at_deadline();
+        let selected = params.policy.select_held_replies_at_deadline(value);
+        let held = params.policy.held_replies_at_deadline();
+        if in_domain {
+            assert!(selected.is_ok(), "{value:?} is in the build's domain");
+            assert_eq!(held, value, "the snapshot holds what was selected");
+        } else {
+            assert!(selected.is_err(), "{value:?} is outside the build's domain");
+            assert_eq!(
+                held, before,
+                "a refused value leaves the snapshot as it was"
+            );
+        }
+        let told = match held {
+            HeldRepliesAtDeadline::Deliver => vec![
                 (ReplyKind::Put, b"22.5".to_vec()),
                 (ReplyKind::Err, b"Timeout".to_vec()),
             ],
-        ),
-        (
-            HeldRepliesAtDeadline::Discard,
-            vec![(ReplyKind::Err, b"Timeout".to_vec())],
-        ),
-    ] {
-        let mut params = fixture_session_init_params();
-        if params
-            .policy
-            .select_held_replies_at_deadline(value)
-            .is_err()
-        {
-            continue;
-        }
+            HeldRepliesAtDeadline::Discard => vec![(ReplyKind::Err, b"Timeout".to_vec())],
+        };
         let (actions, _driver) = recording_actions_with_params(params);
         let observer = Arc::new(crate::sync::PlainMutex::new(ApplicationLayerObserver::new()));
         let session = TokioSession::new(actions, observer, Arc::new(TokioTime::new()));
