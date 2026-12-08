@@ -8557,10 +8557,6 @@ fn owned_filter<Abi: EngineCallbacks>(
     listener.owns_filter().then(|| listener.filter())
 }
 
-/// The session's tables whose rows hold a program's callback, which its close lets go of. The one
-/// table of entities holds every kind of them, so one walk of its slots lets go of each.
-const CALLED_TABLES: &[DeclaredTable] = &[DeclaredTable::Subscribers];
-
 /// Whether the session's own entities of `plane`'s kind count for a write filter or a matching
 /// listener: only for one that asked them to, and where the session delivers to them locally:
 /// its subscribers and its queryables in a build carrying each while `policy` turns
@@ -18846,44 +18842,42 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// taken out under the session's lock, and the row let go of after the lock, one at a time, so
     /// the last holder of a callback, a C program's `drop`, never runs under it. A row a call of
     /// which runs is let go of once the call ends, as an undeclaration waits for it
-    /// ([`Self::undeclare_row`]). The kinds with a callback the build keeps are walked by one
-    /// loop, the kind read off each table ([`CALLED_TABLES`]).
+    /// ([`Self::undeclare_row`]): of every kind, background ones among them, each row named by
+    /// its own kind's table, which the join of its calls reads
+    /// ([`wz_session_core::session_tables::SessionTables::first_entity`]).
     fn let_go_of_rows(&self) {
         let joins = self.joins();
-        for &table in CALLED_TABLES {
-            loop {
-                let undeclared = {
-                    let mut guard = self.core.lock_called();
-                    let tables = tables_mut(&mut guard.0.session.app);
-                    let Some(row) = tables.slots_of(table).nth_live(0) else {
-                        break;
-                    };
-                    let row = DeclaredRow { table, row };
-                    let joined = joins.then(|| join_latch(tables.join_entity(row))).flatten();
-                    tables.undeclare_row(row).map(|undeclared| {
-                        let taken = undeclared.taken.map(|taken| (taken, self.under_way()));
-                        (row, taken, joined)
-                    })
+        loop {
+            let undeclared = {
+                let mut guard = self.core.lock_called();
+                let tables = tables_mut(&mut guard.0.session.app);
+                let Some(row) = tables.first_entity() else {
+                    break;
                 };
-                match undeclared {
-                    Some((_, Some((taken, _releasing)), _)) => {
-                        drop(taken);
-                        #[cfg(feature = "threads")]
-                        drop(_releasing);
-                        #[cfg(feature = "threads")]
-                        self.deliveries.tell_let_go();
-                    }
-                    Some((row, None, joined)) => {
-                        self.let_go_when_joined(joined, |tables| {
-                            tables
-                                .release_entity(row)
-                                .map(|taken| (taken, self.under_way()))
-                        });
-                        #[cfg(feature = "threads")]
-                        self.deliveries.tell_let_go();
-                    }
-                    None => {}
+                let joined = joins.then(|| join_latch(tables.join_entity(row))).flatten();
+                tables.undeclare_row(row).map(|undeclared| {
+                    let taken = undeclared.taken.map(|taken| (taken, self.under_way()));
+                    (row, taken, joined)
+                })
+            };
+            match undeclared {
+                Some((_, Some((taken, _releasing)), _)) => {
+                    drop(taken);
+                    #[cfg(feature = "threads")]
+                    drop(_releasing);
+                    #[cfg(feature = "threads")]
+                    self.deliveries.tell_let_go();
                 }
+                Some((row, None, joined)) => {
+                    self.let_go_when_joined(joined, |tables| {
+                        tables
+                            .release_entity(row)
+                            .map(|taken| (taken, self.under_way()))
+                    });
+                    #[cfg(feature = "threads")]
+                    self.deliveries.tell_let_go();
+                }
+                None => {}
             }
         }
     }
