@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  A VarInt of the serialization format read back, the record serde_leb128_value returns: the
+  value, and the count of bytes it took, from 1 to 10. No machine sends it as an event; the
+  event-schema kind is how SCE declares a record (SCE_FORGE.md, "Records").
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       version="1.0"
+       sce:kind="event-schema"
+       name="serde_leb128_read"
+       sce:event-name="serde.leb128_read">
+  <datamodel>
+    <data id="value" sce:type="uint64" sce:direction="in"/>
+    <data id="length" sce:type="uint32" sce:direction="in"/>
+  </datamodel>
+</scxml>

@@ -662,21 +662,42 @@ impl Codegen {
         if let Err(refusal) = self.codegen.run(args) {
             panic!("sce-codegen generate --with-imports for {stems:?}: {refusal}");
         }
-        let written = std::fs::read_dir(staging)
-            .unwrap_or_else(|e| panic!("read {}: {e}", staging.display()));
-        for entry in written {
-            let from = entry
-                .unwrap_or_else(|e| panic!("read {}: {e}", staging.display()))
-                .path();
-            // The generator's side artifact, never included (see the sourcemap note in xtask).
-            if from.extension().and_then(OsStr::to_str) != Some("rs") {
-                continue;
-            }
-            strip_inner_attrs_file(&from);
-            let to = out_dir.join(from.file_name().expect("a generated file has a name"));
-            std::fs::copy(&from, &to)
-                .unwrap_or_else(|e| panic!("copy {} to {}: {e}", from.display(), to.display()));
+        copy_stripped(staging, out_dir);
+    }
+
+    /// Codegen the instance of the generic `sce:kind="algorithm"` document `stem` of
+    /// `resource_dir` at `type_args`, each `(parameter, type)` bound as the root's
+    /// `--type-arg`, into `$OUT_DIR` with its inner attributes stripped.
+    ///
+    /// The generator names the unit by the generic and an encoding of its arguments (SCE ADR
+    /// 0166, D6), so the file is read from the listing of a directory of its own, as
+    /// [`Self::emit_algorithm_set`] reads a set's. One document per run: the generator refuses
+    /// the flags on a set.
+    pub fn emit_instance(
+        &self,
+        stem: &str,
+        type_args: &[(&str, &str)],
+        resource_dir: &Path,
+        out_dir: &Path,
+    ) {
+        let scratch = ScratchDir::new(&format!("wz-codegen-instance-{stem}"));
+        let staging = scratch.path();
+        let document = resource_dir.join(format!("{stem}.scxml"));
+        let flags = type_arg_flags(type_args);
+        let mut args: Vec<&OsStr> = vec![
+            OsStr::new("generate"),
+            OsStr::new("--language"),
+            OsStr::new("rust"),
+            OsStr::new("--no-std"),
+            OsStr::new("--output-dir"),
+            staging.as_os_str(),
+        ];
+        args.extend(flags.iter().map(OsStr::new));
+        args.push(document.as_os_str());
+        if let Err(refusal) = self.codegen.run(args) {
+            panic!("sce-codegen generate for {stem} at {type_args:?}: {refusal}");
         }
+        copy_stripped(staging, out_dir);
     }
 
     /// Codegen one `sce:kind="event-schema"` document into `$OUT_DIR/{stem}.rs`, stripping
@@ -742,6 +763,35 @@ impl Codegen {
     }
 }
 
+/// Every `.rs` file the generator wrote into `staging`, its inner attributes stripped, copied
+/// into `out_dir`. The generator's side artifacts are left behind (see the sourcemap note in
+/// xtask).
+fn copy_stripped(staging: &Path, out_dir: &Path) {
+    let written =
+        std::fs::read_dir(staging).unwrap_or_else(|e| panic!("read {}: {e}", staging.display()));
+    for entry in written {
+        let from = entry
+            .unwrap_or_else(|e| panic!("read {}: {e}", staging.display()))
+            .path();
+        if from.extension().and_then(OsStr::to_str) != Some("rs") {
+            continue;
+        }
+        strip_inner_attrs_file(&from);
+        let to = out_dir.join(from.file_name().expect("a generated file has a name"));
+        std::fs::copy(&from, &to)
+            .unwrap_or_else(|e| panic!("copy {} to {}: {e}", from.display(), to.display()));
+    }
+}
+
+/// The `--type-arg NAME=TYPE` flags that bind a root document's type parameters, one pair per
+/// argument, in the order given.
+fn type_arg_flags(type_args: &[(&str, &str)]) -> Vec<String> {
+    type_args
+        .iter()
+        .flat_map(|(name, ty)| ["--type-arg".to_owned(), format!("{name}={ty}")])
+        .collect()
+}
+
 /// Drop the trailing `#[cfg(test)] mod generated_tests { ... }` block —
 /// returns the line index to truncate at (the block is the last in the
 /// template, so this also drops everything after it). Cuts from the
@@ -793,4 +843,22 @@ fn read(path: &Path) -> String {
 
 fn write(path: &Path, contents: &str) {
     std::fs::write(path, contents).unwrap_or_else(|e| panic!("write {}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::type_arg_flags;
+
+    #[test]
+    fn each_type_argument_binds_as_one_flag_in_the_order_given() {
+        assert_eq!(
+            type_arg_flags(&[("W", "uint16"), ("E", "string[32]")]),
+            ["--type-arg", "W=uint16", "--type-arg", "E=string[32]"]
+        );
+    }
+
+    #[test]
+    fn no_type_argument_adds_no_flag() {
+        assert!(type_arg_flags(&[]).is_empty());
+    }
 }

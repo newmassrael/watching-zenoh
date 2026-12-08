@@ -732,7 +732,6 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-rest/src/lib.rs` | S10 | |
 | `crates/wz-rest/src/sse.rs` | S10 | |
 | `crates/wz-router-core/src/client_store.rs` | S5 | |
-| `crates/wz-router-core/src/counter.rs` | S5 | |
 | `crates/wz-router-core/src/face.rs` | S4 | |
 | `crates/wz-router-core/src/face_io.rs` | S4 | |
 | `crates/wz-router-core/src/future_interest.rs` | S4 | |
@@ -1087,6 +1086,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/column_out.rs` | S10 | |
 | `crates/wz-session-core/src/compression.rs` | S1 | |
 | `crates/wz-session-core/src/connect_endpoints.rs` | S1 | |
+| `crates/wz-session-core/src/counter.rs` | S3 | |
 | `crates/wz-session-core/src/credential_identity.rs` | S1 | |
 | `crates/wz-session-core/src/datagram_peer.rs` | S1 | |
 | `crates/wz-session-core/src/decl_sink.rs` | S2 | |
@@ -1374,6 +1374,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/send_gate.rs` | S1 | |
 | `crates/wz-session-core/src/send_wire_error.rs` | S3 | |
 | `crates/wz-session-core/src/serde_codec.rs` | S3 | |
+| `crates/wz-session-core/src/serde_format.rs` | S3 | |
 | `crates/wz-session-core/src/serial_link.rs` | S1 | |
 | `crates/wz-session-core/src/session_actions.rs` | S1 | |
 | `crates/wz-session-core/src/session_actions/bundle_tests.rs` | excluded: test | Test-only file by its name. |

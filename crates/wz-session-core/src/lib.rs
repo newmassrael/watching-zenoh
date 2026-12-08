@@ -286,6 +286,10 @@ pub mod byte_cells;
 // session's arena, bytes a program lent. Unconditional, as `byte_cells` is: it allocates nothing.
 pub mod chunks;
 
+// Witnesses: counts that rise and are read from any thread, each an atomic with `Relaxed` ordering.
+// The router's and the serialization codec's. Unconditional: it allocates nothing.
+pub mod counter;
+
 // R311gb (Track 2 no-alloc gating) — deploy-declared capacity
 // constants: the SSOT for the bounded backing sizes (`N`) the
 // registries pin onto [`bounded::BoundedVec`] / [`bounded::BoundedString`].
@@ -1320,6 +1324,12 @@ pub mod vle;
 // feature implies `alloc`, so the gate subsumes the allocator need.
 #[cfg(feature = "ext-pubsub-serde-codec")]
 pub mod serde_codec;
+
+// The serialization format's rules over any storage (a `Sink` written, a `Source` read): the bytes
+// of a number, a `VarInt` and a `bool` by the SCE documents, which `serde_codec` writes into a
+// `Vec<u8>`, zenoh-ext into `ZBytes` and an image without an allocator into storage it lends.
+#[cfg(feature = "ext-pubsub-serde-codec")]
+pub mod serde_format;
 
 // R74 / R311di-11 — `NetworkMessage` application-layer envelope batch
 // + `parse_frame_payload` dispatcher. Uses `Box<Request>` etc. so
