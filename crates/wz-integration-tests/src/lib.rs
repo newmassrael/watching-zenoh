@@ -14,6 +14,8 @@
 //! the same `cargo test` invocation cannot pick the same port.
 
 pub mod bounded;
+#[cfg(target_os = "linux")]
+pub mod serial_wire;
 
 /// The name libtest knows test function `$test` of the calling file by, for a test binary that
 /// runs one of its own tests again as a child (`<exe> --exact <name>`).

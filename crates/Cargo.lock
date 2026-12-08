@@ -4369,7 +4369,6 @@ dependencies = [
  "socket2",
  "tempfile",
  "tokio",
- "tokio-serial",
  "wz",
  "wz-abi-stamp",
  "wz-auth",

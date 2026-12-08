@@ -253,6 +253,8 @@ zenoh = { path = "../wz-zenoh", default-features = false, features = [
     # A wz session's shared memory against zenoh's own SHM programs, and the chunk a payload names
     # read back through `ZBytes::shm_descriptor` (`internal`).
     "shared-memory",
+    # The pico serial leg's wz end listens on a `serial/` endpoint, a tty of the host.
+    "transport_serial",
 ] }
 zenoh-pico-sys = { path = "../zenoh-pico-sys" }
 sce-forge-runtime = { path = "../../vendor/sce/backends/rust/forge-runtime" }
@@ -543,12 +545,6 @@ proptest = "1"
 # it binds an in-test TcpListener acceptor and drives the wz session loop
 # async while an external zenoh-pico z_put client fragments a Put.
 tokio = { version = "1", features = ["net", "rt-multi-thread", "macros", "time"] }
-# The pico SERIAL interop e2e builds its own wire: two `openpty` pairs whose
-# masters are pumped into each other, so each stack gets a real device PATH
-# to open (the point of a locator-grammar witness). `default-features =
-# false` matches the wz-runtime-tokio pin — the only default is serialport's
-# libudev port-enumeration backend, which nothing here calls.
-tokio-serial = { version = "5.4", default-features = false }
 # R2046 (open-debt item 419) — the usrpwd foreign witness recomputes the
 # handshake digest so it can assert the dissected `hmac` by VALUE rather than
 # by framing. Upstream's `zenoh_crypto::hmac::sign` is `Hmac::<Sha3_256>`
