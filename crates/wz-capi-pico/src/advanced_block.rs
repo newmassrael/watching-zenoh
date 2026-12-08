@@ -1156,8 +1156,8 @@ mod time_head_tests {
 /// A time is read with a point whatever locale the program set: under a locale whose radix is
 /// `,`, which the plain `strtod` follows (`in_comma_locale` holds that it does), the readers
 /// read `1.5` and the grammar's literals as the C locale reads them. Turned red by a reader that
-/// follows the program's locale. A host with no such locale installed reads nothing here and says
-/// so.
+/// follows the program's locale. A Unix host with no such locale installed reads nothing here and
+/// says so; every Windows has one.
 #[cfg(all(
     test,
     feature = "os-host",
@@ -1168,6 +1168,8 @@ mod time_locale_tests {
     fn a_time_is_read_with_a_point_whatever_locale_the_program_set() {
         let read =
             crate::os::in_comma_locale(|| (super::time_head("1.5s"), super::time_head("0.25ms")));
+        #[cfg(windows)]
+        assert!(read.is_some(), "every Windows has the de-DE locale");
         let Some((head, short)) = read else {
             std::eprintln!("no locale with a comma radix on this host: nothing read");
             return;
@@ -1181,6 +1183,8 @@ mod time_locale_tests {
     fn a_time_literal_is_read_with_a_point_whatever_locale_the_program_set() {
         let read =
             crate::os::in_comma_locale(|| (super::time_number("2.25"), super::time_number("1e-3")));
+        #[cfg(windows)]
+        assert!(read.is_some(), "every Windows has the de-DE locale");
         let Some(numbers) = read else {
             std::eprintln!("no locale with a comma radix on this host: nothing read");
             return;
