@@ -292,7 +292,10 @@ fn retracting_a_matching_listener_leaves_the_subscriber_of_its_number() {
 /// A write filter and a matching listener that count the session's own subscribers match
 /// once one is declared and no more once it is retracted, with no peer subscribing at all; the
 /// ones that do not count them match nothing, and a plain put that a subscriber of the session
-/// wants gives way to the general publish.
+/// wants gives way to the general publish. A subscriber that admits only a peer's put opens no
+/// filter, which counts where the session's own put goes, and matches the listener, which counts
+/// the session's own whatever their origin, as zenoh's matching status does
+/// (`zenoh/src/api/session.rs` @ `fn matching_status_local(`).
 #[test]
 fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
     let router = Router::start(CatchAll::None);
@@ -376,10 +379,19 @@ fn a_filter_and_a_listener_count_the_sessions_own_subscribers_when_asked() {
     assert!(engine.write_filter_active(counting_filter));
     assert!(heard(&blind).is_empty());
 
-    // A subscriber that admits only a peer's put is no match for one of the session's own.
-    let (_, _) = subscribe(&engine, "demo/l/**", Locality::Remote);
-    assert_eq!(heard(&counting), [true, false]);
-    assert!(engine.write_filter_active(counting_filter));
+    let (remote_only, _) = subscribe(&engine, "demo/l/**", Locality::Remote);
+    assert!(
+        engine.write_filter_active(counting_filter),
+        "a subscriber of the peers' puts alone hears none of the session's own"
+    );
+    assert_eq!(
+        heard(&counting),
+        [true, false, true],
+        "the listener counts the session's own subscriber whatever its origin"
+    );
+    assert!(heard(&blind).is_empty());
+    engine.undeclare_entity(remote_only);
+    assert_eq!(heard(&counting), [true, false, true, false]);
 }
 
 /// A write filter whose entity sends to its own session alone is opened by no peer's subscriber,
