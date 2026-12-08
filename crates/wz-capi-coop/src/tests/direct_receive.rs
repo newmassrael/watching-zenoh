@@ -21,7 +21,7 @@ use wz_session_core::locality::Locality;
 use wz_session_core::publish_options::PublishOptions;
 use wz_session_core::sink::SampleRef;
 
-use super::sim::{each_seed, Sim};
+use super::sim::{each_seed, Sim, STAND_IN_AT};
 use super::{CatchAll, Command};
 use crate::{CoopConfig, EngineHold};
 
@@ -1525,6 +1525,29 @@ fn a_keep_alive_runs_no_bookkeeping() {
             engine.services() - before,
             0,
             "the bookkeeping ran at a keep-alive"
+        );
+    });
+}
+
+/// A keep-alive the program asks for leaves on the session's link at once, with no tick of its
+/// lease passed and no read, and a closed session refuses it. Turned red by a write of the control
+/// plane's keep-alive (`ControlMsg::KeepAlive`) that sends nothing, or one a closed session takes.
+#[test]
+fn a_keep_alive_asked_for_leaves_on_the_link_at_once() {
+    each_seed(|seed| {
+        let sim = Sim::new(seed);
+        let _router = sim.stand_in(CatchAll::None);
+        let engine = sim.open(sim.config());
+        let before = sim.addressed_to(STAND_IN_AT);
+        assert_eq!(SessionDrive::send_keep_alive(&*engine), Ok(()));
+        assert!(
+            sim.addressed_to(STAND_IN_AT) > before,
+            "the keep-alive asked for did not leave"
+        );
+        SessionDrive::close(&*engine);
+        assert_eq!(
+            SessionDrive::send_keep_alive(&*engine),
+            Err(wz_capi_port::SessionClosed)
         );
     });
 }

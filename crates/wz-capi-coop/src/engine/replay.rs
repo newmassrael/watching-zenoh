@@ -82,9 +82,9 @@ use wz_session_core::row_callback::ListenerKind;
 #[cfg(feature = "group")]
 use wz_session_core::wireexpr_resolve::KeyexprBuf;
 // The trait of the one send that reads it, the initial interest's Final.
-use wz_session_control::Change;
 #[cfg(wz_plans)]
 use wz_session_control::Texts;
+use wz_session_control::{Change, ControlMsg};
 #[cfg(wz_plans)]
 use wz_session_core::named_key::KeyShape;
 #[cfg(wz_initial_final)]
@@ -1344,26 +1344,39 @@ impl<'t, Abi: EngineCallbacks> Scan<'t, Abi> {
 /// A change of the session's declarations as a link is told it, its texts borrowed from the
 /// tables ([`Change`]): a declaration, read off its row while the tables hold it, or a retraction,
 /// read before its row went and borrowing nothing of the tables, or the end of a transfer. One send
-/// for all of them (its `SendTo`), so a change fanned out to the faces and a turn of a transfer
-/// build each kind's message there alone.
+/// for all of them ([`ControlMsg`]'s `SendTo`), so a change fanned out to the faces and a turn of a
+/// transfer build each kind's message there alone.
 pub(super) type Delta<'t> = Change<&'t str, NamedKey<'t>>;
 
-/// The one send of a change, the fan-out's and the transfer's alike, reached through the send's
-/// table (`send_through`), so its body is made once for each link's actions.
-impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for Delta<'_> {
-    /// Send it over `actions`: whether the link took it. A retraction and a Final count as taken
-    /// once they are handed to the link, as one always has here. Every kind's message is built by
-    /// the session's one send of that kind.
+/// The one write of every message of the control plane, a change of the fan-out's and the
+/// transfer's alike, a link-state list and a keep-alive, reached through the send's table
+/// (`send_through`), so its body is made once for each link's actions.
+impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for ControlMsg<'_> {
+    /// Send it over `actions`: whether the link took it. A retraction, a Final and a keep-alive
+    /// count as taken once they are handed to the link, as one always has here. Every kind's
+    /// message is built by the session's one send of that kind.
     fn send_to(&self, actions: &LinkActions<C, D>) -> bool {
-        match *self {
-            Self::Keyexpr(id, key) => actions.send_declare_keyexpr(id, key).is_ok(),
+        let change = match *self {
+            ControlMsg::Change(change) => change,
+            #[cfg(feature = "gossip")]
+            ControlMsg::LinkState(list) => return actions.send_linkstate_list(list, true).is_ok(),
+            // A build without a peer's gossip makes no list.
+            #[cfg(not(feature = "gossip"))]
+            ControlMsg::LinkState(_) => return false,
+            ControlMsg::KeepAlive => {
+                actions.send_keep_alive();
+                return true;
+            }
+        };
+        match *change {
+            Delta::Keyexpr(id, key) => actions.send_declare_keyexpr(id, key).is_ok(),
             #[cfg(not(feature = "group"))]
-            Self::Interest(interest) => super::send_interest(interest.into(), actions),
+            Delta::Interest(interest) => super::send_interest(interest.into(), actions),
             #[cfg(feature = "group")]
-            Self::Filter { links, .. } => {
+            Delta::Filter { links, .. } => {
                 links.is_none_or(|interest| super::send_interest(interest.into(), actions))
             }
-            Self::Entity {
+            Delta::Entity {
                 kind,
                 id,
                 key,
@@ -1373,30 +1386,30 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> SendTo<C, D> for Delta<'_> {
                 .send_declare_entity(kind, id, super::key_on_link(actions, key), complete)
                 .is_ok(),
             #[cfg(feature = "liveliness")]
-            Self::Ask {
+            Delta::Ask {
                 id,
                 key,
                 form,
                 history,
             } => super::liveliness::ask(actions, id, key, form.into(), history),
-            Self::Unnamed => false,
+            Delta::Unnamed => false,
             #[cfg(wz_initial_final)]
-            Self::Final(id) => {
+            Delta::Final(id) => {
                 actions.send_declare_final_reply(id);
                 true
             }
             // A build that owes no face the Final makes none.
             #[cfg(not(wz_initial_final))]
-            Self::Final(_) => false,
-            Self::KeyexprGone(id) => {
+            Delta::Final(_) => false,
+            Delta::KeyexprGone(id) => {
                 actions.send_undeclare_kexpr(id);
                 true
             }
-            Self::InterestEnds { id, .. } => {
+            Delta::InterestEnds { id, .. } => {
                 actions.send_interest_final(id);
                 true
             }
-            Self::EntityGone {
+            Delta::EntityGone {
                 kind, id, names, ..
             } => {
                 actions.send_undeclare_entity(kind, u64::from(id), names);
@@ -2565,7 +2578,7 @@ impl<'a, C: ClockSource + 'static, L: CoopLinks + 'static, Abi: EngineCallbacks>
             return Some(true);
         }
         let _ = (at, row, entry);
-        super::send_through(wire, self.tx, delta)
+        super::send_through(wire, self.tx, &ControlMsg::Change(delta))
     }
 }
 
@@ -2692,7 +2705,7 @@ impl Told {
 
     /// Write it to the link whose actions are `actions`, its texts read off `plan`, the
     /// operation's own message by `own`: whether the link took it, by the one send of a change
-    /// (`Delta`'s `send_to`). A retraction and the Final count as taken, as a send of them does
+    /// ([`ControlMsg`]'s `send_to`). A retraction and the Final count as taken, as a send of them does
     /// where it is made now.
     pub(super) fn tell_link<C: ClockSource + 'static, D: ?Sized + DynSink>(
         &self,
@@ -2701,7 +2714,7 @@ impl Told {
         own: Option<&dyn SendTo<C, D>>,
     ) -> bool {
         match self.delta(plan) {
-            Some(delta) => delta.send_to(actions),
+            Some(delta) => ControlMsg::Change(&delta).send_to(actions),
             None => own.is_none_or(|own| own.send_to(actions)),
         }
     }

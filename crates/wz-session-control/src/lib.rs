@@ -10,12 +10,15 @@
 //! [`Change`] is a change of the session's declarations as a peer is told it, generic over the
 //! form of its texts alone: borrowed from the tables that keep them, or kept by a holder that needs
 //! them after the tables are let go of. [`Change::in_form`] carries a change from one form into
-//! another by the one walk over its text fields ([`Texts`]).
+//! another by the one walk over its text fields ([`Texts`]). [`ControlMsg`] is what a link is
+//! written: a change, or one of the messages a link is sent beside the declarations.
 
 #![no_std]
 
 mod change;
+mod message;
 
 #[cfg(feature = "group")]
 pub use change::{Asked, FilterAsk, GroupGone};
 pub use change::{Change, Interest, Texts, Wire};
+pub use message::ControlMsg;

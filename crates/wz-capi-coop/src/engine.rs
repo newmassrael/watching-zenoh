@@ -197,6 +197,7 @@ pub use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, Refusa
 
 use crate::open_source::{Counted, EndpointList, OpenInput, OpenSource};
 use wz_runtime_coop::locator_text::parse_listen_locator;
+use wz_session_control::ControlMsg;
 #[cfg(all(feature = "admission-retry", feature = "listen"))]
 use wz_session_core::admission_retry::{AdmissionRetry, Offered, RetryPasses};
 use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
@@ -22488,11 +22489,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
 
     /// The session's [`SessionDrive::send_keep_alive`].
     pub fn send_keep_alive(&self) -> Result<(), SessionClosed> {
-        let keep_alive = |actions: &LinkActions<C, SinkOf<L>>| {
-            actions.send_keep_alive();
-            true
-        };
-        self.planned_with(Some(&keep_alive), |core, legs| {
+        self.planned_with(Some(&ControlMsg::KeepAlive), |core, legs| {
             // A link that is down has no lease to keep; the session is not closed.
             let mut entry = None;
             for (at, wire) in core.established_wires_at() {
