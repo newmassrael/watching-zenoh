@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+  SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+-->
+<!--
+  A fixed-width number as the serialization format writes it (docs/design/sce-generic-instances.md,
+  section 5): byte k of the value of the unsigned integer W, the bytes counted from the least
+  significant, of which the format writes bits / 8. A signed integer is written as the unsigned
+  integer of its bits and a float as the unsigned integer of its IEEE 754 bits, so the instances
+  at uint8, uint16, uint32 and uint64 write every fixed-width number of 64 bits or fewer; the
+  caller hands the bits and writes bytes 0 to bits / 8 - 1 in that order.
+
+  A byte past the width is 0: no byte of the format stands there. Below it, the value is shifted
+  right by a multiple of 8 below its width and held to its low 8 bits, so the shift is proved
+  within the width and the byte within a uint8; the document declares no failure of its own.
+
+  The bytes are answered one at a time, not built into a byte string, so the caller writes them
+  into whatever storage its preset gives (docs/design/sce-generic-instances.md, section 3).
+
+  Vectors: uint16 0x0201 -> byte 0 01, byte 1 02, byte 2 00 ·
+  uint64 0x0807060504030201 -> byte 0 01, byte 7 08 · uint8 0xAB -> byte 0 AB, byte 1 00.
+-->
+<scxml xmlns="http://www.w3.org/2005/07/scxml"
+       xmlns:sce="http://sce.dev/ext"
+       sce:kind="algorithm"
+       name="serde_unsigned_byte"
+       version="1.0">
+  <sce:type-param name="W" of="unsigned"/>
+  <sce:signature>
+    <sce:param name="value" type="$W"/>
+    <sce:param name="k" type="uint32"/>
+    <sce:return type="uint8"/>
+  </sce:signature>
+  <sce:body>
+    <sce:if cond="k &lt; _x.types.$W.bits / 8">
+      <sce:var name="b" type="uint8" init="(value &gt;&gt; (8 * k)) &amp; 255"/>
+      <sce:return expr="b"/>
+    </sce:if>
+    <sce:return expr="0"/>
+  </sce:body>
+</scxml>

@@ -6,7 +6,7 @@
 <!--
   A fixed-width number read back as the serialization format writes it
   (docs/design/sce-generic-instances.md, section 5): the unsigned integer W of the first bits / 8
-  bytes of `bytes`, the least significant first, the inverse of serde_unsigned_bytes. The caller
+  bytes of `bytes`, the least significant first, the inverse of serde_unsigned_byte. The caller
   hands the bytes left to read, at most 8 of them, and reads a signed integer or a float back from
   the unsigned integer of its bits.
 

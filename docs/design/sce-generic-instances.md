@@ -136,9 +136,11 @@ argument outside its class) panics with the binary's own diagnostic, unchanged.
 ## 5. The first unit: the fixed-width numbers
 
 The numbers of `impl_num!` are the first unit: two generic algorithm documents with
-`<sce:type-param name="W" of="unsigned"/>`, `serde_unsigned_bytes`, which writes a value of
-`$W` as its `_x.types.$W.bits / 8` bytes, least significant first, and `serde_unsigned_value`,
-which reads them back and refuses fewer bytes than the width. wz's build instantiates each at
+`<sce:type-param name="W" of="unsigned"/>`, `serde_unsigned_byte`, which answers byte `k` of a
+value of `$W`, of the `_x.types.$W.bits / 8` bytes the format writes least significant first,
+and `serde_unsigned_value`, which reads them back and refuses fewer bytes than the width. The
+bytes are answered one at a time rather than built into a byte string, so the caller writes
+them into the storage its preset gives (section 3). wz's build instantiates each at
 `uint8`, `uint16`, `uint32` and `uint64`.
 
 The eight instances serve ten of the twelve number types. The bytes of a signed integer are the
