@@ -156,7 +156,8 @@ impl Source for &[u8] {
     }
 
     fn advance(&mut self, n: usize) {
-        *self = &self[n.min(self.len())..];
+        let rest: &[u8] = self;
+        *self = &rest[n.min(rest.len())..];
     }
 }
 
