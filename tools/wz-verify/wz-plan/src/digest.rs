@@ -947,6 +947,8 @@ pub struct Digester {
     machine: HashMap<Option<String>, Machine>,
     refs: HashMap<RefsKey, Option<Rc<PyRefs>>>,
     options: HashMap<String, Option<PyOptions>>,
+    /// the planner's units of each tree, by its commit and the tables it was planned under
+    plans: Vec<(String, runci_plan::LaneTables, Rc<Vec<J>>)>,
     /// each text a walk read, by [`TextKey`]
     texts: HashMap<TextKey, Rc<Vec<Step>>>,
     /// each blob a walk decoded, by its object id
@@ -968,6 +970,7 @@ impl Digester {
             machine: HashMap::new(),
             refs: HashMap::new(),
             options: HashMap::new(),
+            plans: Vec::new(),
             texts: HashMap::new(),
             decoded: HashMap::new(),
             built: HashMap::new(),
@@ -1200,6 +1203,7 @@ impl Digester {
             return Ok(found.clone());
         }
         let tree = &b.tree;
+        let since = Instant::now();
         let mut files: BTreeSet<String> = BTreeSet::new();
         let mut links: IndexMap<String, String> = IndexMap::new();
         let mut lock: BTreeSet<String> = BTreeSet::new();
@@ -1209,8 +1213,11 @@ impl Digester {
             links.extend(ws_links);
             lock.extend(entries.into_iter().map(|e| format!("{root}: {e}")));
         }
+        self.spent.add("built: inputs", since);
+        let since = Instant::now();
         let (dropped, views) =
             lane_graph::test_free(tree, &b.spaces, builds, &files, &mut self.scans)?;
+        self.spent.add("built: test_free", since);
         let got = Rc::new(Built {
             files,
             links,
@@ -2225,6 +2232,7 @@ impl Digester {
             ),
         ]);
         let tree = &b.tree;
+        let since = Instant::now();
         let (mut files, mut links, lock): (Vec<[String; 3]>, Vec<[String; 2]>, Vec<String>) =
             if !a.opaque.is_empty() {
                 (
@@ -2262,7 +2270,10 @@ impl Digester {
             };
         files.sort();
         links.sort();
+        self.spent.add("record: listing", since);
+        let since = Instant::now();
         let env = self.env(&b, &entry, reader)?;
+        self.spent.add("record: env", since);
         Ok(J::Dict(vec![
             ("schema".into(), J::s(SCHEMA)),
             ("lane".into(), J::s(lane_id)),
@@ -2313,6 +2324,69 @@ impl Digester {
         Ok(out)
     }
 
+    /// The planner's units of `b`'s tree under `planned`; once per tree and tables, since its
+    /// parted lanes' listers run programs.
+    fn plan(
+        &mut self,
+        rev: &str,
+        b: &Base,
+        planned: runci_plan::LaneTables,
+    ) -> Result<Rc<Vec<J>>, Error> {
+        let commit = commit_of(&b.tree);
+        if let Some((_, _, found)) = self
+            .plans
+            .iter()
+            .find(|(c, t, _)| c == commit && *t == planned)
+        {
+            return Ok(found.clone());
+        }
+        let parted = &planned.parted;
+        // The parted lanes' listers run in a checkout of the tree: the root itself when its HEAD
+        // is that tree and nothing tracked is modified, else the tree unpacked, whose gates build
+        // in the root's artifact directory (`runci_plan::BUILD_CHECKOUT`).
+        let mut unpacked: Option<TempDir> = None;
+        let mut build_checkout: Option<PathBuf> = None;
+        let cwd: PathBuf = if parted.is_empty() {
+            std::env::current_dir().map_err(|e| Error::Uncaught(format!("OSError: {e}")))?
+        } else {
+            let head = git_line(&self.root, &["rev-parse", "HEAD^{tree}"])?;
+            let dirty = git(
+                &self.root,
+                &["status", "--porcelain", "--untracked-files=no"],
+            )?;
+            if Some(head.as_str()) == b.tree.tree_id() && bytes_strip(&dirty).is_empty() {
+                self.root.clone()
+            } else {
+                let tmp = unpack(&self.root, commit)?;
+                let path = tmp.path.clone();
+                unpacked = Some(tmp);
+                build_checkout = Some(
+                    std::fs::canonicalize(&self.root)
+                        .map_err(|e| Error::Uncaught(format!("OSError: {e}")))?,
+                );
+                path
+            }
+        };
+        let units = runci_plan::plan(
+            &b.text,
+            &b.hosted,
+            &planned,
+            &cwd,
+            build_checkout.as_deref(),
+        )
+        .map_err(|err| match err {
+            PlanError::Refused(m) => {
+                digest_error(format!("the planner refuses the tree of {rev}: {m}"))
+            }
+            PlanError::Uncaught(m) => Error::Uncaught(m),
+        })?;
+        drop(unpacked);
+        let units = Rc::new(units);
+        self.plans
+            .push((commit.to_string(), planned, units.clone()));
+        Ok(units)
+    }
+
     /// `lanes`: G(t), one dict per unit, in the dispatch table's order. `judged` is the tree a
     /// verdict is asked of, refused when a parted lane's function never reads its key; a tree
     /// only compared with it (a base) is planned by the parting its own script supports
@@ -2343,49 +2417,9 @@ impl Digester {
         if !judged {
             planned.parted = own_parting(&b.text, &planned.parted);
         }
-        let parted = &planned.parted;
-        // The parted lanes' listers run in a checkout of the tree: the root itself when its HEAD
-        // is that tree and nothing tracked is modified, else the tree unpacked, whose gates build
-        // in the root's artifact directory (`runci_plan::BUILD_CHECKOUT`).
-        let mut unpacked: Option<TempDir> = None;
-        let mut build_checkout: Option<PathBuf> = None;
-        let cwd: PathBuf = if parted.is_empty() {
-            std::env::current_dir().map_err(|e| Error::Uncaught(format!("OSError: {e}")))?
-        } else {
-            let head = git_line(&self.root, &["rev-parse", "HEAD^{tree}"])?;
-            let dirty = git(
-                &self.root,
-                &["status", "--porcelain", "--untracked-files=no"],
-            )?;
-            if Some(head.as_str()) == b.tree.tree_id() && bytes_strip(&dirty).is_empty() {
-                self.root.clone()
-            } else {
-                let tmp = unpack(&self.root, commit_of(&b.tree))?;
-                let path = tmp.path.clone();
-                unpacked = Some(tmp);
-                build_checkout = Some(
-                    std::fs::canonicalize(&self.root)
-                        .map_err(|e| Error::Uncaught(format!("OSError: {e}")))?,
-                );
-                path
-            }
-        };
         let since = Instant::now();
-        let units = runci_plan::plan(
-            &b.text,
-            &b.hosted,
-            &planned,
-            &cwd,
-            build_checkout.as_deref(),
-        )
-        .map_err(|err| match err {
-            PlanError::Refused(m) => {
-                digest_error(format!("the planner refuses the tree of {rev}: {m}"))
-            }
-            PlanError::Uncaught(m) => Error::Uncaught(m),
-        })?;
+        let units = self.plan(rev, &b, planned)?;
         self.spent.add("lanes: plan", since);
-        drop(unpacked);
         let name = |u: &J| u.get("name").and_then(J::as_str).unwrap_or("").to_string();
         let undeclared: BTreeSet<String> = units
             .iter()
@@ -2400,7 +2434,7 @@ impl Digester {
             )));
         }
         let mut out = Vec::new();
-        for u in units {
+        for u in units.iter().cloned() {
             let id = name(&u);
             let (lane, part) = split_id(&id);
             let Some(entry) = ctx.decls.get(&lane) else {
