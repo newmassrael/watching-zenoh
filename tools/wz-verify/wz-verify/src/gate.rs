@@ -529,7 +529,24 @@ pub fn lane_file(scratch: &Path, name: &str, text: &str) -> String {
 /// fails, and so does a port that declares no `READS`, each with the declaration that covers what
 /// the runs read ([`covering`]), of every run and of the selftest alone.
 #[cfg(test)]
-pub fn hold_over_this_repository(gate: &dyn Gate) {
+pub fn hold_over_this_repository(gate: &'static dyn Gate) {
+    hold_within(gate, HOLD_RUN_LIMIT);
+}
+
+/// How long one run of a hold over this repository may take before the hold fails and leaves it
+/// running. A run that never ends would otherwise hold the whole test run, and with it every
+/// other hold's result, until whatever runs it gives up. Ten minutes is over twice the longest
+/// run of any gate over this repository measured for it (the time each hold writes,
+/// [`hold_over_this_repository`]), and under the fifteen minutes a run on a machine of the fleet
+/// may hold it alone (`alone_quiet_within` in bx.toml).
+#[cfg(test)]
+pub const HOLD_RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// [`hold_over_this_repository`] with each run given `limit`: a run past it is a finding of the
+/// gate, its argv and the time it was given. Each hold writes, beside its findings and as they
+/// are, the number of its runs and its longest, so the limit can be held to what runs take.
+#[cfg(test)]
+fn hold_within(gate: &'static dyn Gate, limit: std::time::Duration) {
     let words = |form: &[&str]| form.iter().map(|arg| arg.to_string()).collect();
     let mut forms: Vec<Vec<String>> = vec![words(gate.check_args()), words(&["--selftest"])];
     if gate.lists() {
@@ -548,22 +565,40 @@ pub fn hold_over_this_repository(gate: &dyn Gate) {
     let mut every = BTreeSet::new();
     let mut selftest = BTreeSet::new();
     let mut uncovered = Vec::new();
+    let mut longest = (std::time::Duration::ZERO, String::new());
+    let mut count = 0;
     for run in runs {
-        let cx = Context::new(this_repository()).fed(run.stdin);
-        let (_, reads) = traced_main(gate, &cx, &run.argv);
+        let argv = run.argv.clone();
+        let (reads, took) = match traced_within(gate, run, limit) {
+            Ok(done) => done,
+            Err(took) => hold_failed(
+                gate.name(),
+                &format!(
+                    "the run `{}` was still going after {:.1}s, past the limit of {:?} of one run \
+                     (HOLD_RUN_LIMIT); it is left running",
+                    argv.join(" "),
+                    took.as_secs_f64(),
+                    limit
+                ),
+            ),
+        };
+        count += 1;
+        if took >= longest.0 {
+            longest = (took, argv.join(" "));
+        }
         for (declared, which) in [
             (gate.reads(), "READS"),
-            (declared_reads(gate, &run.argv), "SELFTEST_READS"),
+            (declared_reads(gate, &argv), "SELFTEST_READS"),
         ] {
             let Some(declared) = declared else { continue };
             uncovered.extend(
                 reads
                     .iter()
                     .filter(|read| !declared.covers(read))
-                    .map(|read| format!("{} read {read} outside its {which}", run.argv.join(" "))),
+                    .map(|read| format!("{} read {read} outside its {which}", argv.join(" "))),
             );
         }
-        if selftest_alone(&run.argv) {
+        if selftest_alone(&argv) {
             selftest.extend(reads.iter().cloned());
         }
         every.extend(reads);
@@ -571,6 +606,12 @@ pub fn hold_over_this_repository(gate: &dyn Gate) {
     uncovered.sort();
     uncovered.dedup();
     let name = gate.name();
+    hold_note(&format!(
+        "wz-verify hold {name}: {count} run(s), the longest `{}` {:.1}s of a limit of {:?}",
+        longest.1,
+        longest.0.as_secs_f64(),
+        limit
+    ));
     if gate.reads().is_none() {
         hold_failed(
             name,
@@ -602,11 +643,45 @@ pub fn hold_over_this_repository(gate: &dyn Gate) {
 /// never ends would take every other hold's finding with it.
 #[cfg(test)]
 pub fn hold_finding(gate: &str, finding: &str) {
+    hold_note(&format!("wz-verify hold FAIL {gate}: {finding}"));
+}
+
+/// `line` and a newline in one write to the process's standard error, past libtest's capture.
+#[cfg(test)]
+fn hold_note(line: &str) {
     use std::io::Write as _;
     std::io::stderr()
         .lock()
-        .write_all(format!("wz-verify hold FAIL {gate}: {finding}\n").as_bytes())
-        .expect("a hold's finding written to the standard error");
+        .write_all(format!("{line}\n").as_bytes())
+        .expect("a hold's line written to the standard error");
+}
+
+/// `run` of `gate` over this repository on a thread of its own, given `limit`: what it read and
+/// the time it took, or the time it was given when it is still going (it is left running; a
+/// hold cannot stop a run inside a gate).
+#[cfg(test)]
+fn traced_within(
+    gate: &'static dyn Gate,
+    run: LaneRun,
+    limit: std::time::Duration,
+) -> Result<(BTreeSet<Read>, std::time::Duration), std::time::Duration> {
+    use std::sync::mpsc::RecvTimeoutError;
+    let started = std::time::Instant::now();
+    let (sent, got) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let cx = Context::new(this_repository()).fed(run.stdin);
+        let (_, reads) = traced_main(gate, &cx, &run.argv);
+        // The hold has stopped waiting when nobody receives it; what the run read is then moot.
+        let _ = sent.send(reads);
+    });
+    match got.recv_timeout(limit) {
+        Ok(reads) => Ok((reads, started.elapsed())),
+        Err(RecvTimeoutError::Timeout) => Err(started.elapsed()),
+        Err(RecvTimeoutError::Disconnected) => match worker.join() {
+            Err(panicked) => std::panic::resume_unwind(panicked),
+            Ok(()) => unreachable!("a run that ended sent what it read"),
+        },
+    }
 }
 
 /// [`hold_finding`], then the test fails with the finding.
@@ -699,8 +774,8 @@ pub fn list_holds(corpus: &Corpus, kind: &str, sites: &[Site]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        declared_reads, held_main, hold_finding, list_findings, prog, Context, Gate, Origin, Reads,
-        Report, Site, SELFTEST,
+        declared_reads, held_main, hold_finding, hold_within, list_findings, prog, Context, Gate,
+        Origin, Reads, Report, Site, SELFTEST,
     };
     use std::path::PathBuf;
     use wz_corpus::Read;
@@ -970,6 +1045,61 @@ mod tests {
             )
         );
         assert!(ended.success(), "{ended}");
+    }
+
+    /// A gate whose every run naps for `nap` and reads nothing.
+    struct Napper {
+        nap: std::time::Duration,
+    }
+
+    impl Gate for Napper {
+        fn origin(&self) -> Origin {
+            Origin::Script("scripts/lib/napping_gate.py")
+        }
+
+        fn reads(&self) -> Option<Reads> {
+            Some(Reads {
+                graph: false,
+                paths: &[],
+                env: &[],
+                outside: &[],
+            })
+        }
+
+        fn check(&self, _cx: &Context) -> Report {
+            std::thread::sleep(self.nap);
+            Report::default()
+        }
+
+        fn selftest(&self, _cx: &Context) -> Report {
+            Report::default()
+        }
+    }
+
+    #[test]
+    fn a_hold_fails_on_a_run_past_its_limit_and_names_it() {
+        use std::time::Duration;
+        static SLOW: Napper = Napper {
+            nap: Duration::from_secs(3),
+        };
+        static QUICK: Napper = Napper {
+            nap: Duration::ZERO,
+        };
+        let held = std::panic::catch_unwind(|| hold_within(&SLOW, Duration::from_millis(300)));
+        let finding = held
+            .expect_err("a run past the limit fails the hold")
+            .downcast::<String>()
+            .map(|text| *text)
+            .unwrap_or_default();
+        // Red when a run past the limit holds the hold until it ends, or fails it without naming
+        // the gate, the run and the limit.
+        assert!(
+            finding.starts_with("napping_gate: the run `--check` was still going after 0.")
+                && finding.contains("past the limit of 300ms of one run"),
+            "{finding}"
+        );
+        // Red when a run within its limit fails the hold.
+        hold_within(&QUICK, Duration::from_secs(60));
     }
 
     #[test]
