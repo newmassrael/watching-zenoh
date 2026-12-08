@@ -3161,6 +3161,54 @@ def reference_held(work: pathlib.Path) -> Iterator[None]:
         yield
 
 
+# zenoh-pico's TLS link (`Z_FEATURE_LINK_TLS`) resolves Mbed TLS through pkg-config when CMake
+# configures, and a distribution's package ships no `.pc` for it; scripts/install-mbedtls.sh
+# provisions the pinned release with one into a prefix of this checkout's artifacts, the Mbed TLS
+# every other lane that builds that link reads (scripts/build-zenoh-pico-cli.sh).
+TLS_SWITCH = "Z_FEATURE_LINK_TLS"
+MBEDTLS_INSTALL = ROOT / "scripts" / "install-mbedtls.sh"
+MBEDTLS_PREFIX = artifact("target/mbedtls")
+
+
+def asks_tls(asked: Mapping[str, int]) -> bool:
+    """Whether a reference build of `asked` compiles zenoh-pico's TLS link, and so needs Mbed TLS."""
+    return bool(asked.get(TLS_SWITCH))
+
+
+def provision_mbedtls(env: Mapping[str, str], prefix: pathlib.Path = MBEDTLS_PREFIX) -> None:
+    """Provision the Mbed TLS of `MBEDTLS_INSTALL` into `prefix` (a prefix that holds its pin is
+    kept), or raise a RuntimeError that names the script and the end of what it printed: a
+    reference with the TLS link cannot be configured without it, so the run stops before any build
+    rather than in the middle of one."""
+    proc = subprocess.run(["bash", str(MBEDTLS_INSTALL)], capture_output=True, text=True,
+                          env={**env, "WZ_MBEDTLS_PREFIX": str(prefix)})
+    if proc.returncode != 0:
+        tail = "\n".join((proc.stdout + proc.stderr).splitlines()[-10:])
+        raise RuntimeError(f"a zenoh-pico reference with {TLS_SWITCH} on needs Mbed TLS with its "
+                           f"pkg-config file, and {MBEDTLS_INSTALL.relative_to(ROOT)} exited "
+                           f"{proc.returncode} provisioning it into {prefix}:\n{tail}")
+
+
+def mbedtls_env(env: Mapping[str, str],
+                prefix: pathlib.Path = MBEDTLS_PREFIX) -> tuple[dict[str, str], str]:
+    """`env` with the provisioned Mbed TLS (`provision_mbedtls`) first on pkg-config's search path,
+    and the version pkg-config reads there; a RuntimeError naming the provisioning script when
+    `prefix` holds no pkg-config file of it."""
+    pc = prefix / "lib" / "pkgconfig"
+    if not (pc / "mbedtls.pc").is_file():
+        raise RuntimeError(f"a zenoh-pico reference with {TLS_SWITCH} on needs Mbed TLS with its "
+                           f"pkg-config file, and {pc} holds none: "
+                           f"{MBEDTLS_INSTALL.relative_to(ROOT)} provisions it")
+    found = {**env, "PKG_CONFIG_PATH": os.pathsep.join(
+        p for p in (str(pc), env.get("PKG_CONFIG_PATH", "")) if p)}
+    version = subprocess.run(["pkg-config", "--modversion", "mbedtls"], capture_output=True,
+                             text=True, env=found)
+    if version.returncode != 0:
+        raise RuntimeError(f"pkg-config does not read the Mbed TLS of {pc}: "
+                           f"{version.stderr.strip()}")
+    return found, version.stdout.strip()
+
+
 def pico_reference_tree(asked: dict[str, int], env: Mapping[str, str],
                         link: tuple[str, ...] = (),
                         cflags: tuple[str, ...] = (),
@@ -3173,12 +3221,17 @@ def pico_reference_tree(asked: dict[str, int], env: Mapping[str, str],
     `build_env` too, so the library it times is the one whose size this gate prints. `link` and
     `cflags` are what `reference_build` adds; the C flags join the rule's in `CFLAGS`, which
     CMake reads when it first configures the tree and the key holds. `jobs` is how many compilers
-    its build runs at once, every core of the host when not given."""
+    its build runs at once, every core of the host when not given. A build with the TLS link
+    finds the provisioned Mbed TLS (`mbedtls_env`), whose version joins its toolchain and so its
+    key."""
     if cflags:
         env = {**env, "CFLAGS": " ".join(f for f in (env.get("CFLAGS", ""), *cflags) if f)}
     pin = subprocess.run(["git", "-C", str(PICO_SOURCE), "rev-parse", "HEAD"], capture_output=True,
                          text=True, check=True).stdout.strip()
     toolchain = f"{first_line(['cc', '--version'])}; {first_line(['cmake', '--version'])}"
+    if asks_tls(asked):
+        env, mbedtls = mbedtls_env(env)
+        toolchain = f"{toolchain}; Mbed TLS {mbedtls}"
     flags = reference_args(asked, link)
     work = PICO_BUILDS / reference_key(pin, toolchain, flags, env)
     lib = work / "build" / "lib" / "libzenohpico.so"
@@ -3525,6 +3578,9 @@ def cmd_check(measure_only: bool, only: list[str], shard: tuple[int, int] | None
     try:
         linker = gnu_ld_version(env)
         strip_tool()
+        if any(asks_tls(wz_config.pico_reference(wz_config.load_decl(), case_features(case)))
+               for case in sized if case.package == "wz-capi-pico"):
+            provision_mbedtls(env)
     except RuntimeError as e:
         print(f"  capability-cost: {e}", file=sys.stderr)
         return 2
@@ -4497,6 +4553,27 @@ def cmd_selftest() -> int:
                     reference_key("pin", "cc", off, rule),
                     reference_key("other", "cc", flags, rule),
                     reference_key("pin", "other", flags, rule)}) == 4)
+
+    def mbedtls_read(pc_text: str | None) -> str:
+        with tempfile.TemporaryDirectory() as d:
+            prefix = pathlib.Path(d)
+            if pc_text is not None:
+                (prefix / "lib" / "pkgconfig").mkdir(parents=True)
+                (prefix / "lib" / "pkgconfig" / "mbedtls.pc").write_text(pc_text)
+            try:
+                found, version = mbedtls_env({"PKG_CONFIG_PATH": "/elsewhere"}, prefix)
+            except RuntimeError as e:
+                return f"refused: {e}"
+            first = found["PKG_CONFIG_PATH"].split(os.pathsep)
+            return version if first == [str(prefix / "lib" / "pkgconfig"), "/elsewhere"] else ""
+
+    expect("a reference asks for Mbed TLS by its TLS link alone",
+           asks_tls({TLS_SWITCH: 1, "Z_FEATURE_QUERY": 0})
+           and not asks_tls({TLS_SWITCH: 0}) and not asks_tls({"Z_FEATURE_QUERY": 1}))
+    expect("Mbed TLS is read from its prefix first, and a prefix without it names its provisioner",
+           mbedtls_read("Name: mbedtls\nDescription: d\nVersion: 3.6.4\n") == "3.6.4"
+           and mbedtls_read(None).startswith("refused: ")
+           and "scripts/install-mbedtls.sh" in mbedtls_read(None))
     expect("a case's features are its package's as cargo resolves them",
            "os-host" in case_features(next(c for c in CASES if c.id == "pico-client"))
            and not {"engine-tokio", "serial-drive-own-thread", "rx-busy-poll"}
