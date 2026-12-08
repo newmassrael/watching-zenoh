@@ -127,3 +127,55 @@ fn a_key_two_clients_hold_goes_with_the_last_of_them() {
     assert_eq!(gone.key_expr().as_str(), KEY);
     quiet(&subscriber, "the key went once");
 }
+
+/// The control of [`a_key_two_clients_hold_goes_with_the_last_of_them`]: the second client
+/// declares a token on another key first, so its token on the key reaches the node under another
+/// id than the first client's. Green where the scenario above is red names the shared id as what
+/// turns it red, and not the two holders.
+#[test]
+fn a_key_two_clients_hold_under_two_ids_goes_with_the_last_of_them() {
+    zenoh::init_log_from_env_or("error");
+    let port = unbound_unautoselected();
+    let watcher = node("peer", Some(port), None);
+    let subscriber = watcher
+        .liveliness()
+        .declare_subscriber(KEY)
+        .wait()
+        .expect("the subscriber is declared");
+
+    let first = node("client", None, Some(port));
+    let first_token = first
+        .liveliness()
+        .declare_token(KEY)
+        .wait()
+        .expect("the first token is declared");
+    let put = next(&subscriber, "the key's Put");
+    assert_eq!(put.kind(), SampleKind::Put);
+
+    let second = node("client", None, Some(port));
+    let _elsewhere = second
+        .liveliness()
+        .declare_token("test/liveliness/two/elsewhere")
+        .wait()
+        .expect("a token on another key is declared");
+    let second_token = second
+        .liveliness()
+        .declare_token(KEY)
+        .wait()
+        .expect("the second token is declared");
+    quiet(&subscriber, "a second holder of a live key is no news");
+
+    first_token
+        .undeclare()
+        .wait()
+        .expect("the first token is retracted");
+    quiet(&subscriber, "the key is still held by the second client");
+
+    second_token
+        .undeclare()
+        .wait()
+        .expect("the second token is retracted");
+    let gone = next(&subscriber, "the key's Delete");
+    assert_eq!(gone.kind(), SampleKind::Delete);
+    quiet(&subscriber, "the key went once");
+}
