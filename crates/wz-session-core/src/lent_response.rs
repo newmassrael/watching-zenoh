@@ -301,11 +301,13 @@ fn lent_run<'r, const MAX: usize>(
 ) -> Result<Bounded<FrameRun<'r>, MAX>, CodecError> {
     match run {
         RunRef::Flat(bytes) => Ok(Bounded::lent(held.insert(crate::codec_owned::sent(bytes)?))),
+        #[cfg(feature = "advanced-cache")]
         RunRef::Walked(walk) => walked_run(walk),
     }
 }
 
 /// A walked run within its bound. PIN: written by the codec's walked form once the pin carries it.
+#[cfg(feature = "advanced-cache")]
 fn walked_run<'r, const MAX: usize>(
     walk: &'r dyn crate::byte_run::RunWalk,
 ) -> Result<Bounded<FrameRun<'r>, MAX>, CodecError> {

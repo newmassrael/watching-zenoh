@@ -1747,8 +1747,12 @@ features = [
 
 [dev-dependencies]
 # The tests select every value of a policy, with or without the config doors, which
-# `policy-selection` keeps in its domain for the test build alone.
-wz-session-core = { path = "../wz-session-core", default-features = false, features = ["policy-selection"] }
+# `policy-selection` keeps in its domain for the test build alone. A test lends a reply walked
+# (`advanced-cache`), as an advanced publisher's cache of the session answers a get.
+wz-session-core = { path = "../wz-session-core", default-features = false, features = [
+    "advanced-cache",
+    "policy-selection",
+] }
 # The `tls/` link on the cooperative engine (`tests/tls_coop_roundtrip.rs`) states its certificate
 # keys inline, as the stock examples do: the test encodes the PEM of the fixture's certificate.
 base64 = "0.22"

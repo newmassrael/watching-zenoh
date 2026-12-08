@@ -4932,6 +4932,12 @@
 "wz-session-core:byte_cells::tests:::d0d5d718" = "wz-session-core|hook|byte_cells::tests::|"
 "wz-session-core:byte_cells::tests:::d0d5d718 growing-chains" = ""
 
+# A byte string lent in several slices (`advanced-cache`, which `wz-ext-pubsub` turns on where it
+# builds the cache that answers out of chunks): a walked run read, copied and compared slice by
+# slice, and copied whole (`byte_run::tests::`).
+"wz-session-core:byte_run::tests:::2daa451b" = "wz-session-core|hook|byte_run::tests::|"
+"wz-session-core:byte_run::tests:::2daa451b advanced-cache" = ""
+
 # The endpoint list a node dials (`connect_endpoints::`, a module built with `connect-endpoints`
 # alone): a group's count of its entries and the bounds that refuse on every backing.
 "wz-session-core:connect_endpoints:::14392e7c" = "wz-session-core|hook|connect_endpoints::|"

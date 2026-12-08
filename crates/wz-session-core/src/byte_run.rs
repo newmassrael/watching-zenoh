@@ -6,9 +6,13 @@
 //! ([`crate::query_sink::AnswerParts`]) and as a get of this session is handed them
 //! ([`crate::reply_sink::ReplyRef`]). A sample kept as a chain of fixed chunks is answered out of
 //! its chunks, so nothing is copied together on its way to the wire or to a local get.
+//!
+//! The walked form is built only with `advanced-cache`, the one capability that lends a run in
+//! several slices: without it a run is one slice, and every reader of it is a reader of a slice.
 
 /// A byte string its holder hands slice by slice, in order: the walk of a chain of chunks. Its
 /// `len` is the bytes `each` hands, the same each time it is asked; `each` hands each slice once.
+#[cfg(feature = "advanced-cache")]
 pub trait RunWalk: Sync {
     /// The bytes of every slice together.
     fn len(&self) -> usize;
@@ -28,6 +32,7 @@ pub enum RunRef<'a> {
     /// The bytes, in one slice.
     Flat(&'a [u8]),
     /// The bytes as their holder walks them.
+    #[cfg(feature = "advanced-cache")]
     Walked(&'a dyn RunWalk),
 }
 
@@ -36,11 +41,13 @@ impl<'a> RunRef<'a> {
     pub const EMPTY: Self = Self::Flat(&[]);
 
     /// The bytes of the run.
-    // Out of line: every reader asks a run its length, most of them for several runs.
-    #[inline(never)]
+    // Out of line where a run may be walked: every reader asks a run its length, most of them for
+    // several runs.
+    #[cfg_attr(feature = "advanced-cache", inline(never))]
     pub fn len(&self) -> usize {
         match self {
             Self::Flat(bytes) => bytes.len(),
+            #[cfg(feature = "advanced-cache")]
             Self::Walked(walk) => walk.len(),
         }
     }
@@ -51,12 +58,20 @@ impl<'a> RunRef<'a> {
     }
 
     /// Hand each slice of the run to `f`, in order.
-    // Out of line: every reader of a run, one slice or walked, walks it through this one body.
-    #[inline(never)]
+    // Out of line where a run may be walked: a reader of a run, one slice or walked, that walks it
+    // through a callback of its own walks it through this one body.
+    #[cfg_attr(feature = "advanced-cache", inline(never))]
     pub fn each(&self, f: &mut dyn FnMut(&[u8])) {
+        self.slices(f);
+    }
+
+    /// Hand each slice of the run to `f`, in order: a call of `f` itself for a run of one slice,
+    /// so a reader of one slice reads it with no call through a callback.
+    fn slices(&self, mut f: impl FnMut(&[u8])) {
         match self {
             Self::Flat(bytes) => f(bytes),
-            Self::Walked(walk) => walk.each(f),
+            #[cfg(feature = "advanced-cache")]
+            Self::Walked(walk) => walk.each(&mut f),
         }
     }
 
@@ -65,6 +80,7 @@ impl<'a> RunRef<'a> {
     pub const fn flat(&self) -> Option<&'a [u8]> {
         match self {
             Self::Flat(bytes) => Some(bytes),
+            #[cfg(feature = "advanced-cache")]
             Self::Walked(_) => None,
         }
     }
@@ -72,12 +88,12 @@ impl<'a> RunRef<'a> {
     /// The run's first bytes copied into the start of `out`, as many as `out` holds, and how
     /// many: the run's length when `out` holds it whole. The one copy every reader that keeps a
     /// run where it has room for it makes, whichever form the run lies in.
-    // Out of line: as `each`.
-    #[inline(never)]
+    // Out of line where a run may be walked: as `each`.
+    #[cfg_attr(feature = "advanced-cache", inline(never))]
     pub fn copy_into(&self, out: &mut [u8]) -> usize {
         let mut rest = out;
         let mut copied = 0usize;
-        self.each(&mut |slice| {
+        self.slices(|slice| {
             let take = slice.len().min(rest.len());
             let (to, after) = core::mem::take(&mut rest).split_at_mut(take);
             if let Some(from) = slice.get(..take) {
@@ -93,7 +109,7 @@ impl<'a> RunRef<'a> {
     #[cfg(feature = "alloc")]
     pub fn to_vec(&self) -> alloc::vec::Vec<u8> {
         let mut bytes = alloc::vec::Vec::with_capacity(self.len());
-        self.each(&mut |slice| bytes.extend_from_slice(slice));
+        self.slices(|slice| bytes.extend_from_slice(slice));
         bytes
     }
 
@@ -111,7 +127,7 @@ impl<'a> RunRef<'a> {
     fn holds_at(&self, at: usize, bytes: &[u8]) -> bool {
         let mut start = 0usize;
         let mut same = true;
-        self.each(&mut |slice| {
+        self.slices(|slice| {
             let end = start.saturating_add(slice.len());
             let (from, to) = (at.max(start), at.saturating_add(bytes.len()).min(end));
             if from < to {
@@ -146,7 +162,7 @@ impl PartialEq for RunRef<'_> {
         }
         let mut at = 0usize;
         let mut same = true;
-        self.each(&mut |slice| {
+        self.slices(|slice| {
             same = same && other.holds_at(at, slice);
             at = at.saturating_add(slice.len());
         });
@@ -184,7 +200,7 @@ impl<const N: usize> PartialEq<&[u8; N]> for RunRef<'_> {
 impl core::fmt::Debug for RunRef<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let mut list = f.debug_list();
-        self.each(&mut |slice| {
+        self.slices(|slice| {
             list.entries(slice);
         });
         list.finish()
@@ -195,9 +211,31 @@ impl core::fmt::Debug for RunRef<'_> {
 mod tests {
     use super::*;
 
+    /// A run of one slice answers its length, lends its slice, is copied as far as the buffer it
+    /// is copied into holds, and is equal to its bytes and prints as them. Turned red by a copy
+    /// that writes past a short buffer, or a comparison that reads past a run's end.
+    #[test]
+    fn a_flat_run_is_its_slice_and_is_copied_as_far_as_it_fits() {
+        let flat = RunRef::from(&b"xy"[..]);
+        assert_eq!((flat.len(), flat.flat()), (2, Some(&b"xy"[..])));
+        let mut short = [9u8; 1];
+        assert_eq!(flat.copy_into(&mut short), 1);
+        assert_eq!(short, *b"x");
+        let mut long = [0u8; 3];
+        assert_eq!(flat.copy_into(&mut long), 2);
+        assert_eq!(&long, b"xy\0");
+        assert_eq!(flat, &b"xy"[..]);
+        assert_ne!(flat, RunRef::from(&b"xz"[..]));
+        assert_ne!(flat, RunRef::from(&b"x"[..]));
+        assert_eq!(std::format!("{flat:?}"), std::format!("{:?}", &b"xy"[..]));
+        assert!(RunRef::EMPTY.is_empty());
+    }
+
     /// A run of several slices, as a chain of chunks hands it.
+    #[cfg(feature = "advanced-cache")]
     struct Pieces(&'static [&'static [u8]]);
 
+    #[cfg(feature = "advanced-cache")]
     impl RunWalk for Pieces {
         fn len(&self) -> usize {
             self.0.iter().map(|piece| piece.len()).sum()
@@ -209,9 +247,10 @@ mod tests {
     }
 
     /// A walked run answers its length and hands its bytes in order, lends no slice of its own,
-    /// and is copied as far as the buffer it is copied into holds, a flat run as a walked one.
-    /// Turned red by a length that counts one slice, a copy that writes past a short buffer or
-    /// skips a slice's bytes, or `flat` lending a walked run's first slice.
+    /// and is copied as far as the buffer it is copied into holds. Turned red by a length that
+    /// counts one slice, a copy that writes past a short buffer or skips a slice's bytes, or
+    /// `flat` lending a walked run's first slice.
+    #[cfg(feature = "advanced-cache")]
     #[test]
     fn a_walked_run_is_read_slice_by_slice_and_copied_as_far_as_it_fits() {
         let pieces = Pieces(&[b"ab", b"", b"cde"]);
@@ -223,16 +262,11 @@ mod tests {
         let mut short = [9u8; 3];
         assert_eq!(run.copy_into(&mut short), 3, "cut inside the last slice");
         assert_eq!(&short, b"abc");
-        let mut flat_short = [9u8; 1];
-        assert_eq!(RunRef::Flat(b"xy").copy_into(&mut flat_short), 1);
-        assert_eq!(flat_short, *b"x");
-        let flat = RunRef::from(&b"xy"[..]);
-        assert_eq!((flat.len(), flat.flat()), (2, Some(&b"xy"[..])));
-        assert!(RunRef::EMPTY.is_empty());
     }
 
     /// Runs are equal by their bytes across forms and slice breaks, and unequal by a byte or a
     /// length. Turned red by a comparison of the forms or of the first slice alone.
+    #[cfg(feature = "advanced-cache")]
     #[test]
     fn runs_are_equal_by_their_bytes_whatever_their_slices() {
         let three = Pieces(&[b"ab", b"c", b"de"]);
@@ -255,7 +289,7 @@ mod tests {
     }
 
     /// A walked run is copied into a vector of its own in order.
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", feature = "advanced-cache"))]
     #[test]
     fn a_walked_run_is_copied_into_a_vector_in_order() {
         let pieces = Pieces(&[b"ab", b"cd"]);
@@ -264,7 +298,7 @@ mod tests {
 
     /// A run read whole is borrowed where it lies in one slice and copied together, in order, when
     /// it is walked. Turned red by a flat run copied, or a walked one read as its first slice.
-    #[cfg(feature = "alloc")]
+    #[cfg(all(feature = "alloc", feature = "advanced-cache"))]
     #[test]
     fn a_run_read_whole_borrows_one_slice_and_copies_a_walk() {
         let flat = RunRef::Flat(b"abcd");
