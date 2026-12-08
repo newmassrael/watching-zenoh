@@ -171,16 +171,16 @@ own on this rule, with its own period.
 - **The pool.** Every hosted verdict of this tree waits on the account's twenty jobs, most of which
   the other repository holds; the lever is in that repository (latest-only groups and a push tier
   of its own), and this tree can only ask for it.
-- **The record run: the recommendation is to remove it.** It was added because `main` had no
+- **The record run is removed (owner, 2026-12-08).** It was added because `main` had no
   successful push run in 60 (2026-12-07); section 1 shows why: every push run that started ran to
-  its end (59 of 59) and each found a content red, and none was cut. A record run judges the push
+  its end (59 of 59) and each found a content red, and none was cut. A record run judged the push
   tier on the commit `main` is at, which the next push run judges too: the push run in flight is
-  never cancelled and the newest landing's run starts when it ends (2.1). It costs what a push run
+  never cancelled and the newest landing's run starts when it ends (2.1). It cost what a push run
   costs, 69 to 90 job-minutes on six runners for 72 to 114 minutes, eight times a day asked (550 to
-  720 job-minutes, 8 to 10 % of the 7,200 left to this tree), and it was given 2 of 6. It adds no
-  verdict a push run does not give and takes runners from the push runs that do. Removing it is the
-  owner's decision (2026-12-07); with it go `RECORD_CRON` in `lanes_gate.py` and
-  `soft_job_gate.py` and the `run-name` that names it.
+  720 job-minutes, 8 to 10 % of the 7,200 left to this tree), and it was given 2 of 6. It added no
+  verdict a push run does not give and took runners from the push runs that do. With it went its
+  cron and `run-name` in `ci.yml`, the cron in the concurrency group's key, and `RECORD_CRON` in
+  `lanes_gate.py` and `soft_job_gate.py`; a push job's `if` is `(github.event_name != 'schedule')`.
 - **One run per landing.** At the landing rate measured in `docs/verdicts-in-the-fleet.md` (Hosted
   runs on main) a group per commit needs more runners than the pool has; the group judges the
   newest landing each time its run ends, and that run answers for every landing it contains.

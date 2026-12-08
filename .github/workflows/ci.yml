@@ -53,15 +53,9 @@ on:
   # The scheduled run of the jobs a push does not start (PUSH TIER below). 12:13 UTC is twelve
   # hours from nightly.yml's 00:13, whose runs took up to 11.3 h, so the two nights of a day
   # queue for the account's runners one after the other instead of together.
-  # And the record run of main (RECORD RUN below), every three hours.
   schedule:
     - cron: "13 12 * * *"
-    - cron: "47 */3 * * *"
   workflow_dispatch:
-
-# The record run says so in its name, which the `nightly-verdict` job reads to tell it from the
-# night; every other run keeps GitHub's own name, which a name of whitespace alone leaves it.
-run-name: ${{ github.event.schedule == '47 */3 * * *' && 'CI record run of main' || ' ' }}
 
 # PUSH TIER. A push to main may hold at most six of the account's twenty runners, and its run
 # may take at most 60 minutes (owner decision 2026-12-06: no paid plan and no runner of this
@@ -89,10 +83,10 @@ run-name: ${{ github.event.schedule == '47 */3 * * *' && 'CI record run of main'
 #
 # Every job says which run it belongs to, and scripts/lib/lanes_gate.py (CADENCE) holds that to
 # each lane's declared cadence: a push job's `if` holds
-# `(github.event_name != 'schedule' || github.event.schedule == '47 */3 * * *')` (or
+# `(github.event_name != 'schedule')` (or
 # `github.event_name == 'push'`), a nightly job's
 # `(github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')`. So the
-# nightly run runs only the nightly jobs, a push and the record run only the others, and a manual
+# nightly run runs only the nightly jobs, a push only the others, and a manual
 # dispatch everything. scripts/lib/soft_job_gate.py fails a push that could hold more than six runners
 # at once (PUSH_JOBS) or whose longest chain of jobs by `timeout-minutes` passes 60 minutes
 # (PUSH_TIME).
@@ -103,16 +97,9 @@ run-name: ${{ github.event.schedule == '47 */3 * * *' && 'CI record run of main'
 # scripts/lib/soft_job_gate.py (OVERSIZE) holds every workflow file under that limit with room
 # to spare. A red of either night is printed on the next push run by the `nightly-verdict` job.
 #
-# RECORD RUN. Every three hours (the second cron above) the push tier's jobs run on the commit
-# main is at then, and that run's result is main's verdict of record (owner, 2026-12-07). A
-# push run cannot be one: main had no successful run of this file in 60 (31 failed, 27
-# cancelled), because each landing's run waits pending behind the one in flight and the next
-# landing replaces it. The record run is in a concurrency group of its own (the group's key
-# carries the cron), which no push and no night replaces, and it is never cancelled in progress;
-# one every three hours of a run under 60 minutes never waits behind another. It runs the push
-# tier and nothing else, so it holds the six runners and the 60 minutes a push run holds, on the
-# account's free hosted runners; `nightly-verdict` is a push's alone.
-# Its runs are named "CI record run of main" (`run-name`).
+# No record run (owner, 2026-12-08). A scheduled run of the push tier was tried from 2026-12-07:
+# GitHub gave it 2 of the 6 times asked, and each judged what the next push run judges too, since
+# a push run that starts is never cut and runs to its end (docs/design/hosted-verdict-flow.md, 3).
 
 # Latest-only, and a run in flight is never cancelled (owner decision,
 # 2026-10-01).
@@ -151,9 +138,7 @@ run-name: ${{ github.event.schedule == '47 */3 * * *' && 'CI record run of main'
 # scheduled run shares main's ref with the pushes, and in one group a push would replace it
 # while it waited, so that on a busy day no night would be judged, and a night in flight
 # would hold every push behind it for hours. nightly.yml is another workflow and so another
-# group, which no push replaces while it waits. And by cron (`github.event.schedule`, empty but
-# for a scheduled run): the night and the record run are both scheduled runs, and in one group a
-# night in flight would hold the record runs behind it, each replacing the last. A job that ended
+# group, which no push replaces while it waits. A job that ended
 # `cancelled` is read by whether it started (`scripts/lib/hosted_cancelled_kind.py`).
 #
 # Why no push run of main was judged to its end (2026-12-06, 22:38Z to 23:43Z): the run in
@@ -169,7 +154,7 @@ run-name: ${{ github.event.schedule == '47 */3 * * *' && 'CI record run of main'
 # (Hosted runs on main). `scripts/lib/workflow_cache_save_gate.py` (rule 4) holds
 # this block and `platform.yml`'s.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ github.event.schedule }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: false
 
 env:
@@ -226,7 +211,7 @@ env:
 jobs:
   ci:
     name: validate + verify + test
-    if: (github.event_name != 'schedule' || github.event.schedule == '47 */3 * * *')
+    if: (github.event_name != 'schedule')
     # Ubuntu 22.04 ships gcc 11 + libclang-14 + cmake 3.22 (sufficient
     # for zenoh-pico CMakeLists.txt) + bash 5. Pinning the runner OS
     # version keeps Layer 2 byte-golden output deterministic across
@@ -797,7 +782,7 @@ jobs:
   # says `codegen`. Earlier ledger rounds name it as it was.
   validate-codegen:
     name: validate (Layers A + C0)
-    if: (github.event_name != 'schedule' || github.event.schedule == '47 */3 * * *')
+    if: (github.event_name != 'schedule')
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -1697,7 +1682,7 @@ jobs:
   # package here, protobuf-compiler, for the mnemosyne-cli install that arms C0.
   gate-provenance:
     name: gate provenance (Layer C0)
-    if: (github.event_name != 'schedule' || github.event.schedule == '47 */3 * * *')
+    if: (github.event_name != 'schedule')
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -1956,7 +1941,7 @@ jobs:
   # are `package-windows`' own steps, every night.
   pico-dll-windows:
     name: pico DLL packages x64 of host-peer-all, both arms, and zenoh-pico's programs on them (windows-latest)
-    if: (github.event_name != 'schedule' || github.event.schedule == '47 */3 * * *')
+    if: (github.event_name != 'schedule')
     runs-on: windows-latest
     timeout-minutes: 60
     continue-on-error: true
@@ -4887,7 +4872,7 @@ jobs:
   # cache, as that one does, so its first run is not cold.
   feature-gates-peel-2:
     name: feature-gate NEG lanes, workspace sets and C ABI legs (peeled for budget)
-    if: (github.event_name != 'schedule' || github.event.schedule == '47 */3 * * *')
+    if: (github.event_name != 'schedule')
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -7250,7 +7235,7 @@ jobs:
           # night, and it is dispatched (night-dispatch.yml), so its runs are read by no event.
           for spec in "ci.yml:unnamed:event=schedule&" "nightly.yml:unnamed:" "platform.yml:Platform:event=schedule&"; do
             IFS=: read -r wf fallback event <<<"$spec"
-            # ci.yml's record run is scheduled too, and is no night: it is told apart by its name.
+            # A scheduled run of ci.yml named so is the record run removed on 2026-12-08, no night.
             newest="$(gh api "repos/$REPO/actions/workflows/$wf/runs?${event}branch=main&status=completed&per_page=20" \
               --jq '[.workflow_runs[] | select(.display_title != "CI record run of main")][0] | select(. != null) | "\(.id) \(.head_sha)"')"
             if [ -z "$newest" ]; then
