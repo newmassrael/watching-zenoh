@@ -168,6 +168,8 @@ impl<'t> Chunks<'t> {
     /// # Safety
     /// The chunks stand, and the table is not laid again, for as long as the answer or anything
     /// made of it is read.
+    // The hold-back alone keeps its chunks past a borrow of its table.
+    #[cfg(feature = "advanced-recovery")]
     pub(crate) unsafe fn standing(table: &CacheTable) -> Chunks<'static> {
         let chunks = Chunks::of(table);
         Chunks {

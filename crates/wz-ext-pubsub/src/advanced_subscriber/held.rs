@@ -527,8 +527,11 @@ mod tests {
         }
     }
 
-    /// The sample `runs` reads, its parts copied whole: key, payload, attachment, schema.
-    fn parts_of(runs: &HeldRuns<'_>) -> (Vec<u8>, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>) {
+    /// A sample's parts copied whole: key, payload, attachment, schema.
+    type Parts = (Vec<u8>, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
+
+    /// The sample `runs` reads, its parts copied whole.
+    fn parts_of(runs: &HeldRuns<'_>) -> Parts {
         let sample = runs.sample();
         let mut whole = alloc::vec![0u8; sample.whole_len()];
         let view = sample.copy_whole(&mut whole);
