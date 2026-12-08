@@ -2694,10 +2694,6 @@ pub(crate) fn derived_zid<T: AsRef<str>>(
     wire_zid(&zid)
 }
 
-/// The types an engine is made of, named as a function's return so that the engine owns none of
-/// them.
-type EngineTypes<L, C, Abi> = fn() -> (L, C, Abi);
-
 /// One session the program steps; see the module doc.
 pub struct CoopEngine<
     L: CoopLinks + 'static,
