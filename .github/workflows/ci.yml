@@ -7239,11 +7239,11 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           # The lanes of ci.yml's and nightly.yml's nights are named by their `Layer <lane>`
-          # job; platform.yml's jobs are one lane, Platform. A night of ci.yml is a dispatch
-          # named "CI night" (night-dispatch.yml); every run of nightly.yml is a night; a night
-          # of platform.yml is a scheduled run (its dispatches may run less).
+          # job; platform.yml's jobs are one lane, Platform. Every run of nightly.yml is a night;
+          # a night of ci.yml or of platform.yml is a dispatch named so (scripts/lib/nights.json),
+          # their other dispatches running the push run's jobs or a narrowed leg.
           for spec in "ci.yml:unnamed:event=workflow_dispatch&:CI night" "nightly.yml:unnamed::" \
-              "platform.yml:Platform:event=schedule&:"; do
+              "platform.yml:Platform:event=workflow_dispatch&:Platform night"; do
             IFS=: read -r wf fallback event title <<<"$spec"
             newest="$(TITLE="$title" gh api "repos/$REPO/actions/workflows/$wf/runs?${event}branch=main&status=completed&per_page=20" \
               --jq '[.workflow_runs[] | select(env.TITLE == "" or .display_title == env.TITLE)][0] | select(. != null) | "\(.id) \(.head_sha)"')"

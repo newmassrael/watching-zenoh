@@ -25,12 +25,13 @@
 # decision 2026-12-05). That is the intended coupling: a host that does not run
 # wz is a red, not a note.
 #
-# Triggers. A nightly schedule over the whole tree, and a manual dispatch for a
-# narrowed or repeated run (see `on:` below). Until 2026-12-07 a push to main that
-# touched what the leg builds started it, under a path list
-# `scripts/lib/platform_trigger_paths_gate.py` derived from the leg's dependency
-# closure; a scheduled run builds the whole tree, so that gate now holds only that
-# the workflow keeps its schedule.
+# Triggers. A dispatch alone: its night, over the whole tree, is dispatched by
+# night-dispatch.yml once main has moved and the last night is a day old, and a
+# manual dispatch makes a narrowed or repeated run (see `on:` below). Until
+# 2026-12-07 a push to main that touched what the leg builds started it, under a
+# path list derived from the leg's dependency closure; a night builds the whole
+# tree, so the trigger-paths gate (platform_trigger_paths_gate) now holds that this
+# workflow is a whole night of scripts/lib/nights.json instead.
 
 name: Platform
 
@@ -38,11 +39,11 @@ on:
   # Once a night over the whole tree, and a manual dispatch for a narrowed or repeated run.
   # A push to main may hold about six of the account's twenty concurrent jobs
   # (docs/verdicts-in-the-fleet.md, "One push in six slots") and a run of this workflow is
-  # 23 jobs, so the hosts this tree's machines cannot run are judged once a day, at 02:43 UTC,
-  # off the hour every schedule asks for. A red is printed
-  # on the push runs that follow it by ci.yml's `nightly-verdict` job.
-  schedule:
-    - cron: "43 2 * * *"
+  # 23 jobs, so the hosts this tree's machines cannot run are judged once a day. The night is
+  # night-dispatch.yml's (one night of any workflow at a time), not a schedule's: the schedule
+  # it had was given 1 run of 4 asked from 2026-12-04 to 2026-12-08
+  # (docs/design/hosted-verdict-flow.md, 2.4). A red is printed on the push runs that follow it
+  # by ci.yml's `nightly-verdict` job.
   workflow_dispatch:
     inputs:
       host:
@@ -55,19 +56,24 @@ on:
         type: string
         default: ""
 
+# A run over both hosts and every target of their legs is a night, and says so in its name, which
+# night-dispatch.yml and ci.yml's `nightly-verdict` job read to tell it from a narrowed run; a
+# narrowed run keeps GitHub's own name, which a name of whitespace alone leaves it.
+run-name: ${{ inputs.host == 'both' && inputs.only == '' && 'Platform night' || ' ' }}
+
 # Latest-only and never cancelling a run in flight, the policy `ci.yml` records
 # (owner decision, 2026-10-01): a waiting run is replaced by the newest, a
-# running one is left to finish and be read. The group is one per event, as
-# ci.yml's is: a waiting run is replaced only by a newer run of its own kind, so
-# a manual dispatch never takes the place of the night's run, nor the night's of
-# a dispatch. On 2026-12-06, when a push still started this workflow, 82 of its
+# running one is left to finish and be read. The group is one per event and per
+# whole run, as ci.yml's is per event and night: a waiting run is replaced only by
+# a newer run of its own kind, so a narrowed dispatch never takes the place of a
+# night, nor a night of a narrowed dispatch. On 2026-12-06, when a push still started this workflow, 82 of its
 # 88 runs ended `cancelled` and every one of them had run no job: a waiting run
 # replaced by a newer push. The six that started all finished; a run in flight
 # was never cancelled, but a push lands more often than this workflow ends. A push
 # starts no run of it now; the one Windows question a push asks, whether the
 # pico DLL builds and passes its test, is ci.yml's `pico-dll-windows`.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.host == 'both' && inputs.only == '' }}
   cancel-in-progress: false
 
 permissions:

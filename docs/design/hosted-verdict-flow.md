@@ -172,9 +172,18 @@ queued for the pool one after the other. The dispatcher keeps that by rule, not 
 a night of any workflow is in flight it dispatches none, and of the nights due the one whose last
 night is oldest goes first (`night_dispatch.py`, `choose`).
 
-**Not yet moved:** `platform.yml`. Its dispatch takes inputs that narrow a run, and the
-trigger-paths gate holds that it keeps its schedule; that gate's reason is re-read before the
-move.
+**`platform.yml`'s night** moved as a third step. Its dispatch takes inputs that narrow a run
+(`host`, `only`); a run over both hosts and every target is the night, named "Platform night",
+and the concurrency group is keyed by that too. The trigger-paths gate held that the workflow
+kept its schedule; its reason is that the lane judges every change to a crate it builds, which a
+push path list over the lane's dependency closure did until 2026-12-07 and a run over the whole
+tree does once a night. A schedule promised that night and gave it 1 time of 4, so the gate now
+holds the workflow to a whole night of the dispatcher's table instead.
+
+**The table.** Which workflows have nights, the inputs that dispatch each and the name it is read
+by are data, `scripts/lib/nights.json`, read by the dispatcher and by the trigger-paths gate.
+`night_dispatch.py --check` holds each workflow to it: the workflow takes the dispatch with the
+inputs named, its `run-name` names the night, and no schedule starts it beside the dispatcher.
 
 ## 3. What this leaves
 
