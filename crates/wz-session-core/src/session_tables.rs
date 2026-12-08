@@ -66,8 +66,8 @@ use core::sync::atomic::AtomicU32;
 use portable_atomic::AtomicU32;
 
 use crate::bounded::{
-    ByteBacking, CapacityFull, Described, KeyBacking, KeyFound, KeyLength, KeyMaker, KeyUnkept,
-    Profile, Region, RegionLines, RowCount, RowCounts, SeqPlace, Storage, ZeroEmpty,
+    ByteBacking, Described, KeyBacking, KeyFound, KeyLength, KeyMaker, KeyUnkept, Profile, Region,
+    RegionLines, RowCount, RowCounts, SeqPlace, Storage, ZeroEmpty,
 };
 use crate::caps;
 use crate::declare_form::RetractionKey;
@@ -4084,10 +4084,7 @@ impl<'a, P: Storage> Declaring<'a, P> {
         )?;
         // A table that has no slot after all (a growable one that could not grow) refuses as a
         // full one; the key is let go of here, and nothing was held or numbered.
-        let vacant = table
-            .lend_for_insert(lend)
-            .into_vacant()
-            .ok_or(RegisterError::TableFull)?;
+        let vacant = table.vacant_in(lend).ok_or(RegisterError::TableFull)?;
         Ok(EntityPlace {
             vacant,
             ids: next_entity,
@@ -4851,16 +4848,15 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
         };
         let id = self.mint_expr(usable).ok_or(RegisterError::IdsExhausted)?;
         // The first hold is taken on the row where it is put, with no second look at the table.
+        let lend = self.keyexprs_lend();
         let (handle, row) = self
-            .keyexprs_for_insert()
-            .into_insert_with_row(
-                KeyexprRow {
-                    key: kept,
-                    head: KeyexprHead::new(id, key_len, links, table),
-                },
-                core::convert::identity,
-            )
-            .map_err(|_| RegisterError::TableFull)?;
+            .keyexprs
+            .vacant_in(lend)
+            .ok_or(RegisterError::TableFull)?
+            .insert(KeyexprRow {
+                key: kept,
+                head: KeyexprHead::new(id, key_len, links, table),
+            });
         row.head.count().first_hold(handle);
         Ok(KeyexprDeclared {
             handle,
@@ -6373,7 +6369,16 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
                 }
             }
         };
-        let row = PendingGetRow {
+        // The row is built in the slot it is kept in, once one is found: a refusal hands back the
+        // callback it would have held, and no row is moved out of a refused insert.
+        let lend = self.pending_gets_lend();
+        let Some(vacant) =
+            <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)
+                .and_then(|gets| gets.vacant_in(lend))
+        else {
+            return Err(Refused::new(RegisterError::TableFull, callback));
+        };
+        let (handle, _) = vacant.insert(PendingGetRow {
             gate,
             mode,
             legs,
@@ -6386,23 +6391,12 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
             #[cfg(feature = "storage-profile")]
             held: crate::reply_hold::HeldChain::default(),
             callback,
-        };
-        let lend = self.pending_gets_lend();
-        let Some(gets) =
-            <F::GetPresence as Presence>::get_mut::<PendingGets<F, P>>(&mut self.pending_gets)
-        else {
-            return Err(Refused::new(RegisterError::TableFull, row.callback));
-        };
-        match gets.lend_for_insert(lend).insert(row) {
-            Ok(handle) => {
-                self.lower_get_due(deadline);
-                Ok(GetBegun {
-                    handle,
-                    request: request_of(handle),
-                })
-            }
-            Err(CapacityFull(row)) => Err(Refused::new(RegisterError::TableFull, row.callback)),
-        }
+        });
+        self.lower_get_due(deadline);
+        Ok(GetBegun {
+            handle,
+            request: request_of(handle),
+        })
     }
 
     /// The query whose legs carry `request`: what a peer's Response is handed to, whatever face
@@ -7187,12 +7181,6 @@ impl<F: RowCallbacks, P: Storage> SessionTables<F, P> {
     fn keyexprs_mut(&mut self) -> KeyexprsMut<'_, P> {
         let lend = self.keyexprs_lend();
         self.keyexprs.lend(lend)
-    }
-
-    /// The key expression declarations, to insert into: a slot added first when none is free.
-    fn keyexprs_for_insert(&mut self) -> KeyexprsMut<'_, P> {
-        let lend = self.keyexprs_lend();
-        self.keyexprs.lend_for_insert(lend)
     }
 
     /// The one table of entities and the key expression declarations, both to change: what an

@@ -425,6 +425,10 @@ impl Core {
     }
 
     /// Put the slot at `at` back on the free list.
+    ///
+    /// Out of line: a slot taken and let go of unwritten ([`Vacant`]) frees it at each insert's
+    /// caller, which carried this body again where one call does.
+    #[inline(never)]
     fn free(&mut self, meta: &mut [Meta], at: usize) {
         let Some(slot) = meta.get_mut(at) else {
             return;
@@ -2111,6 +2115,16 @@ impl<K, T, const N: usize, P: Storage> SlotMap<K, T, N, P> {
         self.lend(lend)
     }
 
+    /// A free slot taken for one row ([`Vacant`]), `lend` what the table's set lends it, a slot
+    /// added first where none is free ([`Self::lend_for_insert`]): `None`, nothing taken, when the
+    /// table is at its bound or has no slot to add. The caller writes its row in the slot, built
+    /// there, so no row is moved through a refusal. One body per table type: each insert carried
+    /// the lend and the take of its slot again.
+    #[inline(never)]
+    pub fn vacant_in(&mut self, lend: SlotsLend<T, N, P>) -> Option<Vacant<'_, K, T>> {
+        self.lend_for_insert(lend).into_vacant()
+    }
+
     /// Add a slot after every slot there is, on the free list, when the table is under its bound
     /// and both columns have a place for it. Out of line, so an insert reaches it by one call.
     #[inline(never)]
@@ -2864,7 +2878,7 @@ where
     }
 
     pub(crate) fn vacant(&mut self) -> Option<Vacant<'_, K, T>> {
-        self.lend_for_insert(Default::default()).into_vacant()
+        self.vacant_in(Default::default())
     }
 
     pub(crate) fn get(&self, handle: Handle<K>) -> Option<&T> {

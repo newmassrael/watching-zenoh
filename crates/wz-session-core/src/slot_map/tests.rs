@@ -134,7 +134,8 @@ impl<T, const N: usize> RegionMap<T, N> {
     }
 
     fn vacant(&mut self) -> Option<Vacant<'_, Test, T>> {
-        self.for_insert().into_vacant()
+        let lend = self.lend();
+        self.table_mut().vacant_in(lend)
     }
 
     fn get(&self, handle: Handle<Test>) -> Option<&T> {
@@ -419,6 +420,24 @@ fn a_slot_taken_and_dropped_unwritten_is_free_again() {
         first, unskipped,
         "the dropped slot came back at its next generation"
     );
+}
+
+/// The one body that takes a slot for a row takes it under the table's limit alone: at the limit
+/// it takes nothing and the table is left as it was, and a slot it took and let go of unwritten
+/// is taken by it again. Turned red by `SlotMap::vacant_in` taking a slot past the limit, or
+/// counting one it answered `None` for.
+#[test]
+fn the_one_slot_taker_stops_at_the_limit_and_takes_back_a_slot_let_go_of() {
+    let mut map = Map::<4>::new();
+    map.limit_to(1);
+    let (first, _) = map.vacant_in(()).expect("a slot under the limit").insert(1);
+    assert!(map.vacant_in(()).is_none(), "the limit is reached");
+    assert_eq!(map.len(), 1);
+    assert_eq!(map.remove(first), Some(Removal::Taken(1)));
+    drop(map.vacant_in(()).expect("the freed slot"));
+    let (again, row) = map.vacant_in(()).expect("the slot let go of").insert(2);
+    assert_eq!((again.place(), *row), (first.place(), 2));
+    assert_eq!(map.len(), 1);
 }
 
 #[test]
