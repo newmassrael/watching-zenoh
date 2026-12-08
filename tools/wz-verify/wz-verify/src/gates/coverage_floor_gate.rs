@@ -53,8 +53,19 @@ use super::no_heap_ratchet_gate::{os_error, path_str};
 use super::unhonoured_kind_evidence_gate::decode_error;
 #[cfg(test)]
 use crate::gate::{lane_file, LaneRun};
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::pylib::verify_plan;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[
+        "the coverage export --check or --fill names",
+        "the location of the tree",
+    ],
+};
 
 const TABLE: &str = "deploy/coverage_floor.json";
 const SCHEMA: &str = "wz-coverage-floor/2";
@@ -1084,6 +1095,10 @@ impl Gate for CoverageFloor {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

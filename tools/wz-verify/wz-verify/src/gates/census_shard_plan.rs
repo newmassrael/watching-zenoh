@@ -33,10 +33,22 @@ use wz_corpus::{py, Corpus};
 
 #[cfg(test)]
 use crate::gate::LaneRun;
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::py_str_list;
 
 use super::no_heap_ratchet_gate::{os_error, path_str};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "scripts/lib/c1bnl_leg_weights.tsv",
+        "scripts/lib/c1cn_census_weights.tsv",
+        "scripts/lib/c1cs_case_weights.tsv",
+    ],
+    env: &[],
+    outside: &["the location of the tree", "the standard input"],
+};
 
 const WEIGHTS: &str = "scripts/lib/c1cn_census_weights.tsv";
 /// A weights file named on the command line, read from the disk.
@@ -586,6 +598,10 @@ impl Gate for CensusShardPlan {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

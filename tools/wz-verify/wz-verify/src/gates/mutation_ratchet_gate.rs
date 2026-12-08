@@ -41,11 +41,22 @@ use wz_corpus::{py, Corpus};
 
 #[cfg(test)]
 use crate::gate::{lane_file, LaneRun};
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 
 use super::no_heap_ratchet_gate::pyjson::{self, Pj};
 use super::no_heap_ratchet_gate::{os_error, path_str};
 use super::unhonoured_kind_evidence_gate::decode_error;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[
+        "the location of the tree",
+        "the outcomes --check or --rows names",
+    ],
+};
 
 const TABLE: &str = "deploy/mutation_ratchet.json";
 /// The cargo workspace cargo-mutants copies; its outcomes name files relative to it.
@@ -1533,6 +1544,10 @@ impl Gate for MutationRatchet {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

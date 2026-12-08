@@ -52,8 +52,19 @@ use wz_corpus::Corpus;
 
 #[cfg(test)]
 use crate::gate::{lane_file, LaneRun};
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::{py_list, py_str, py_tuple};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["scripts/lib/reduced_docs_ledger.txt"],
+    env: &[],
+    outside: &[
+        "the location of the tree",
+        "the shard files the command line names",
+    ],
+};
 
 const PROG: &str = "reduced_docs_gate.py";
 
@@ -1165,6 +1176,10 @@ impl Gate for ReducedDocs {
 
     fn wired(&self) -> bool {
         true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
