@@ -158,13 +158,23 @@ One night of `nightly.yml` a day is 860 job-minutes, 12 % of the 7,200 left, and
 takes at least 172 minutes of wall time. The dispatcher moves no cost: it runs the night the
 schedule asked for, once a day at most, and only when `main` moved.
 
-**Not yet moved, the same defect:** `ci.yml`'s night and `platform.yml`. A dispatch of `ci.yml`
-runs every job, the push tier with the night (`lanes_gate.py` `NIGHTLY_RUN`), so its night needs
-a dispatch input the jobs' `if` read, a change of those words in `lanes_gate.py` and
-`soft_job_gate.py` and of every nightly job's `if`. `platform.yml`'s dispatch takes inputs that
-narrow a run, so a reader must tell a whole run from a narrowed one, and
-`platform_trigger_paths_gate.py` holds that the workflow keeps its schedule. Each is a step of its
-own on this rule, with its own period.
+**`ci.yml`'s night** moved the same way, as a second step. Its dispatch takes one input,
+`night`; a job's `if` names its run in the words `lanes_gate.py` holds (`PUSH_RUN`
+`(github.event_name != 'workflow_dispatch' || !inputs.night)`, `NIGHTLY_RUN`
+`(github.event_name == 'workflow_dispatch' && inputs.night)`), and `soft_job_gate.py` and its
+port count a push's jobs by the same words. The night is named "CI night" (`run-name`), which is
+how the dispatcher and `nightly-verdict` tell it from a push run, and the concurrency group is
+keyed by `night` too, so a manual dispatch of the push run's jobs does not replace a waiting
+night. A schedule beside the push is now a CADENCE finding: its run would be neither.
+
+**One night at a time.** The two schedules sat twelve hours apart so that the nights of a day
+queued for the pool one after the other. The dispatcher keeps that by rule, not by clock: while
+a night of any workflow is in flight it dispatches none, and of the nights due the one whose last
+night is oldest goes first (`night_dispatch.py`, `choose`).
+
+**Not yet moved:** `platform.yml`. Its dispatch takes inputs that narrow a run, and the
+trigger-paths gate holds that it keeps its schedule; that gate's reason is re-read before the
+move.
 
 ## 3. What this leaves
 
