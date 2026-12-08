@@ -196,6 +196,14 @@ here in an image of one ABI, where no body is instantiated twice: the column pay
 image instantiates more than one ABI over the same tables (T9). CP-4 is therefore built only on a
 reading of such an image, and the column of (A) with it, not before.
 
+Which images instantiate more than one: the zenoh-c library on the cooperative engine
+(`wz-capi-c` `os-host`) and the zenoh crate on it (`wz` `zenoh-engine-coop`) both take
+`wz_capi_port::PortCallbacks`, the default `Abi` of the engine, so a program of both is one
+instantiation; the pico library takes `PicoCallbacks` (`crates/wz-capi-pico/src/callbacks.rs`),
+and the facade refuses it beside the zenoh-c library (`crates/wz/src/lib.rs`, `api-compat-pico`
+with `api-compat-c`). The one build of two is the facade with `api-compat-pico` and
+`zenoh-engine-coop`, which no size case builds today.
+
 (A) is chosen. What it asks of T-ROWS: `RawSlots` carries an optional second rows column
 (`RowsAt` and its stride, none for a table without one), laid out by the region plan beside the
 heads as one more line of the table; `take`, `remove`, `unpin` and `release_over` hand back
@@ -214,11 +222,11 @@ Each step lands alone and is judged by section 6's criteria.
 | CP-5 | the replay as plane functions, `Abi` left in the rows until CP-4, in parts that land apart: (a) `ControlMsg` and `write_control`, the link-state list and the keep-alive messages beside a change; (b) the clock out, `redeclare` taking `now_ms` from its shell; (c) the transfer's walk over the places as a plane value the shell steps; (d) the walk of the faces, a face's step decided by the plane from its `FaceUp`, and `Replays<L, C, Abi>`'s methods split into plane functions over the tables and a face's facts and shells that walk and send | CP-1 | the replay's `L` and `C` |
 | T-ROWS | text.md S2 (`docs/c-abi-migration/size-steps.md` SS-10): a row written in its slot and read where it lies; opened by this lane | none | the rows moved by value through every caller |
 | CP-4 | the row heads: `CoopTables<Abi>` becomes a table of heads over a non-generic shape and `Columns<Abi>`, one slot and two arrays (section 3.6) | T-ROWS (the second rows column of 3.6), and a reading of an image of two ABIs; the entity relation of `docs/design/d9-entity-relation.md` was refused (its section 10) | the control code's `Abi` |
-| CP-6 | control in: the arms of the receive that are not a Push to a subscriber, as text.md S4 states them | CP-5 | the control arms of the generic receive |
-| CP-7 | open and close: the open plan and the teardown, as text.md S3 and U1 3.6 state them | CP-4 | the open's and the close's parameters |
-| CP-8 | scouting and the admin space's answers; the plane's last body moves into its crate | CP-5 to CP-7 | the last control body that names `L`, `C` or `Abi` |
+| CP-6 | control in: the arms of the receive that are not a Push to a subscriber, as text.md S4 states them, `Abi` left in the rows as in CP-5 | CP-5 | the control arms of the generic receive |
+| CP-7 | open and close: the open plan and the teardown, as text.md S3 and U1 3.6 state them, `Abi` left in the rows as in CP-5 | CP-5 | the open's and the close's parameters |
+| CP-8 | scouting and the admin space's answers; the plane's last body moves into its crate | CP-5 to CP-7; the bodies that still name `Abi` move with CP-4 | the last control body that names `L`, `C` or `Abi` |
 
-The order is CP-1, CP-5, T-ROWS, CP-4, then CP-6 to CP-8. CP-2 and CP-3 of the first draft are
+The order is CP-1, CP-5, T-ROWS, CP-6, CP-7, CP-8; CP-4 comes with the reading of an image of two ABIs (3.6), and the bodies that name `Abi` stay in the engine's crate until then. CP-2 and CP-3 of the first draft are
 parts (a) and (b) of CP-5: the sends they were to gather were one body already but two, and the
 clock is read once, so neither removes a parameter before the walks do. CP-6 and CP-7 are the rows
 text.md names T-READ and T-OPEN. No lane holds those now, and this lane writes them, so one lane
@@ -287,3 +295,5 @@ CP-4, and this table is rewritten with it.
 3. This lane writes CP-6 and CP-7 (coordinator, 2026-12-09).
 4. CP-2 and CP-3 are parts of CP-5; CP-5 goes first with `Abi` left in the rows, then T-ROWS,
    which this lane opens, then CP-4 (coordinator, 2026-12-09).
+5. CP-6 and CP-7 come before CP-4, as plane functions with `Abi` left in the rows; CP-4 waits for
+   the reading of an image of two ABIs (3.6) (coordinator, 2026-12-09).
