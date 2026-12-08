@@ -3783,12 +3783,20 @@ def size_plan(package: pathlib.Path) -> dict:
     """The plan of a reading of the reference for the package zip `package` (`--size-plan`)."""
     manifest, statement, _ = read_package(package)
     facts = package_facts(manifest, statement)
-    commit = manifest["built_from"]["commit"]
+    return package_plan(package, manifest, facts,
+                        git("rev-parse", f"{manifest['built_from']['commit']}:vendor/zenoh-pico"))
+
+
+def package_plan(package: pathlib.Path, manifest: dict, facts: dict, reference_pin: str) -> dict:
+    """The plan `size_plan` writes for the package zip `package` of the manifest `manifest`,
+    `facts` what this tree derives for it and `reference_pin` the zenoh-pico commit its commit
+    pins. The two are given because deriving them reads this repository at the package's commit,
+    which a package laid out by the selftest is not built from."""
     return {"schema": SIZE_PLAN_SCHEMA, **facts,
             "package": {"name": manifest.get("name"), "zip": package.name,
-                        "sha256": hashlib.sha256(package.read_bytes()).hexdigest(), "commit": commit,
-                        "target": manifest.get("target")},
-            "reference_pin": git("rev-parse", f"{commit}:vendor/zenoh-pico")}
+                        "sha256": hashlib.sha256(package.read_bytes()).hexdigest(),
+                        "commit": manifest["built_from"]["commit"], "target": manifest.get("target")},
+            "reference_pin": reference_pin}
 
 
 def read_reading(reading_dir: pathlib.Path) -> tuple[dict, dict]:
@@ -6761,7 +6769,8 @@ def selftest() -> int:
             Each package's build statement, config.h and DLLs state the threading arm of its profile,
             or the one `arm_multi` names, and its DLLs export `exports_multi`'s arm's door. Its
             manifest names its statement by the digest `statement_digest` gives, the statement's own
-            unless given, and none when it is None, as `--build` lays a package out."""
+            unless given, and none when it is None, as `--build` lays a package out. Its DLLs are
+            named after the first of its libraries, or after `dll_library` when given."""
             out = pathlib.Path(tempfile.mkdtemp(dir=tmp))
             for arch, form, differs in rows:
                 built = {"commit": differs.get("commit", commit), "tree_clean": differs.get("clean", True)}
@@ -6783,7 +6792,7 @@ def selftest() -> int:
                 (stage / STATEMENT).write_text(render_json(statement), encoding="utf-8", newline="\n")
                 major = differs.get("major", 1) if form == "single" else None
                 for where, _ in NOSTD_BUILDS:
-                    dll = stage / shipped_dll(where, libraries[0], major)
+                    dll = stage / shipped_dll(where, differs.get("dll_library", libraries[0]), major)
                     dll.parent.mkdir(parents=True)
                     dll.write_bytes(pe_with_tables([], [THREAD_EXPORTS[differs.get("exports_multi", multi)]]))
                 named = differs.get("statement_digest", statement["digest"])
@@ -6924,6 +6933,37 @@ def selftest() -> int:
                and read_facts == size_facts({"target": ARCHES["x64"][0], "stdlib": "nostd", "form": "single",
                                              "features": ["query", "os-host", THREAD_SWITCH]},
                                             at_defaults, feature_table, switch_rows))
+        # A package of another library's name, as a pinning repository's build lays it out: the plan
+        # and the judge read the release DLL the manifest's `libraries` names, and the case from the
+        # package's build, so it is planned and held to the row wz's own package of its width is.
+        pinned_dll = shipped_dll("release", "pinned_pico", 1)
+        pinned_zip = next(release_dir([("x64", "single", {"libraries": ["pinned_pico"]})]).glob("*.zip"))
+        try:
+            pinned_manifest, pinned_statement, pinned_image = read_package(pinned_zip)
+            pinned_facts = size_facts(pinned_manifest, pinned_statement, feature_table, switch_rows)
+            pinned_plan = package_plan(pinned_zip, pinned_manifest, pinned_facts, "0" * 40)
+        except Refusal as err:
+            pinned_manifest, pinned_image, pinned_facts, pinned_plan = {}, b"", {"refused": str(err)}, {}
+        with zipfile.ZipFile(pinned_zip) as archive:
+            carried = archive.read(f"{pinned_zip.name[: -len('.zip')]}/{pinned_dll}")
+        expect(f"--size-plan reads a package of another library's name: the release DLL its manifest "
+               f"names ({pinned_dll}), the case and the reference of wz's own package of the width, and "
+               f"a plan the judge takes for it ({pinned_facts})",
+               pinned_zip.name.startswith(package_stem("pinned_pico") + "-")
+               and manifest_libraries(pinned_manifest) == ("pinned_pico",)
+               and pinned_image == carried
+               and "refused" not in read_facts and pinned_facts == read_facts
+               and pinned_facts.get("case") == "pico-release-windows-x64"
+               and plan_mismatch(pinned_plan, pinned_facts) == []
+               and pinned_plan.get("package", {}).get("name") == pinned_manifest.get("name"))
+        misnamed = next(release_dir([("x64", "single", {"libraries": ["pinned_pico"],
+                                                         "dll_library": LIBRARY})]).glob("*.zip"))
+        try:
+            read_package(misnamed)
+            expect("a package whose DLL is not of the library its manifest names is refused", False)
+        except Refusal as err:
+            expect(f"a package whose DLL is not of the library its manifest names is refused, not read "
+                   f"under wz's own name ({err})", f"no {pinned_dll}" in str(err))
         for differs, word in (({"statement_digest": "sha256:" + "0" * 64}, "not of the build the manifest states"),
                               ({"statement_digest": None}, "names no statement_digest")):
             unnamed = next(release_dir([("x64", "single", differs)]).glob("*.zip"))

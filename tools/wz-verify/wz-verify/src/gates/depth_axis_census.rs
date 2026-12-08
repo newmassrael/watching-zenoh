@@ -4,6 +4,10 @@
 //! `depth-axis-census`: what the PARTIAL grades of the inventory say, as numbers rather than a
 //! sentence, each held to a pin.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! depth_axis_census`, in place of its script. The script stays for the modules that import it
+//! (`completeness_gate`, `reason_review_pin_gate`), until they are ported.
+//!
 //! The port of `scripts/lib/depth_axis_census.py`, whose comments give each pin's history. The
 //! PARTIAL atoms are split by whether an executing test reaches their code (the join is
 //! [`atom_test_graph::graph`]'s), and every file their reasons cite is counted once, by which oracle
@@ -29,10 +33,18 @@ use wz_corpus::py;
 use wz_corpus::pyre::{Re, NONE};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::gates::atom_test_graph;
 use crate::gates::upstream_citation_anchor_gate::{resolved_spans, UPSTREAM_ROOTS};
 use crate::pylib::test_sources;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 /// The SSOT the inventory grades are read from.
 pub const STORE: &str = "docs/.atomic/workspace.atomic.json";
@@ -389,8 +401,16 @@ pub struct DepthAxisCensus;
 pub const GATE: &dyn Gate = &DepthAxisCensus;
 
 impl Gate for DepthAxisCensus {
-    fn python(&self) -> &'static str {
-        "scripts/lib/depth_axis_census.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/depth_axis_census.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     /// The lane runs the script with no argument.
@@ -440,6 +460,12 @@ impl Gate for DepthAxisCensus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "depth_axis_census");
+    }
 
     fn corpus() -> Corpus {
         Corpus::in_memory([

@@ -33,9 +33,22 @@ A run in a state the ordinary cancel refuses is what GitHub's `force-cancel` is 
 asks for it next (`cancel_run`); a run neither takes is named and left, the watch goes on to the
 next run, and it exits 1 naming each one.
 
+## A run neither cancel takes, judged by the group it would hold
+
+From 2026-12-08 08:25Z both endpoints answered run 47900405510 with HTTP 409, "Cannot cancel a
+workflow run that has not been queued yet", on every run of the watch, so the watch was red on each
+schedule for a run nothing can end. GitHub's REST reference gives 409 for both endpoints and says no
+more; its delete endpoint says nothing of a run that has not ended, so the watch deletes nothing.
+The watch exists to free a concurrency group, so a run both refuse is judged by that and not by the
+refusal's words: when a later run of its group (same workflow, branch and event) has a job, the
+group took that run past it, the stalled one holds nothing, and it is named and passed
+(`passed_by`). When none has, it may hold the group and the watch exits 1 naming it. A scheduled
+run is never passed this way: the REST run names no cron, and a workflow's crons are groups of
+their own (`ci.yml`'s group holds `github.event.schedule`).
+
     stalled_run_watch.py --repo <owner/name> [--patience-min N] [--apply]
         lists what it would cancel; cancels it with --apply; exit 0, or 1 when a run
-        could not be read or could not be cancelled
+        could not be read, or could not be cancelled and may hold its group
     stalled_run_watch.py --selftest
 """
 
@@ -92,6 +105,36 @@ def cancel_run(post: Callable[[str], tuple[bool, str]]) -> tuple[str | None, lis
     return None, refused
 
 
+def passed_by(run: dict, later: list[tuple[dict, int]]) -> int | None:
+    """The id of a run of `run`'s group created after it that has a job, from `later` (REST run
+    objects, each with its job count), or None. Such a run shows the group went on past `run`."""
+    if run.get("event") == "schedule":
+        return None
+    key = (run.get("name"), run.get("head_branch"), run.get("event"))
+    for other, jobs in later:
+        if ((other.get("name"), other.get("head_branch"), other.get("event")) == key
+                and other.get("id") != run.get("id") and other["created_at"] > run["created_at"] and jobs > 0):
+            return other["id"]
+    return None
+
+
+def later_runs(repo: str, run: dict) -> list[tuple[dict, int]]:
+    """Runs of `run`'s workflow, branch and event created after it, each with its job count, read
+    until one has a job. A group whose landings outrun its runs replaces most pending runs, which
+    end cancelled with no job, so the runs that ran or are running are read first."""
+    query = (f"repos/{repo}/actions/workflows/{run['workflow_id']}/runs?branch={run['head_branch']}"
+             f"&event={run['event']}&created=>{run['created_at']}&per_page=100")
+    found = json.loads(gh("api", query))["workflow_runs"]
+    found.sort(key=lambda r: r.get("status") != "in_progress" and r.get("conclusion") in (None, "cancelled"))
+    out = []
+    for other in found:
+        jobs = json.loads(gh("api", f"repos/{repo}/actions/runs/{other['id']}/jobs?per_page=1"))
+        out.append((other, int(jobs["total_count"])))
+        if out[-1][1] > 0:
+            break
+    return out
+
+
 def post_run(repo: str, run_id: int) -> Callable[[str], tuple[bool, str]]:
     def post(endpoint: str) -> tuple[bool, str]:
         done = subprocess.run(["gh", "api", "-X", "POST", f"repos/{repo}/actions/runs/{run_id}/{endpoint}"],
@@ -125,12 +168,22 @@ def watch(repo: str, patience_min: int, apply: bool) -> int:
             continue
         took, refused = cancel_run(post_run(repo, run["id"]))
         if took is None:
-            print(f"stalled-run-watch: NOT CANCELLED {what}: {'; '.join(refused)}")
-            uncancelled.append(str(run["id"]))
+            try:
+                past = passed_by(run, later_runs(repo, run))
+            except (subprocess.CalledProcessError, KeyError, ValueError) as err:
+                print(f"stalled-run-watch: run {run['id']}: its group's later runs could not be read ({err})")
+                past = None
+            if past is not None:
+                print(f"stalled-run-watch: LEFT {what}: {'; '.join(refused)}; it holds no group: "
+                      f"run {past} of its group has a job")
+            else:
+                print(f"stalled-run-watch: NOT CANCELLED {what}: {'; '.join(refused)}")
+                uncancelled.append(str(run["id"]))
         else:
             print(f"stalled-run-watch: CANCELLED ({took}) {what}")
     if uncancelled:
-        print(f"stalled-run-watch: {len(uncancelled)} stalled run(s) could not be cancelled: {', '.join(uncancelled)}")
+        print(f"stalled-run-watch: {len(uncancelled)} stalled run(s) could not be cancelled and may hold their "
+              f"group: {', '.join(uncancelled)}")
     return 1 if unread or uncancelled else 0
 
 
@@ -181,7 +234,28 @@ def selftest() -> int:
         ok = took == want and asked == want_asked and len(refused) == len(want_asked) - (want is not None)
         failed += 0 if ok else 1
         print(f"  {'ok  ' if ok else 'FAIL'} {name}")
-    total = len(arms) + 1 + len(cancel_arms)
+    ghost = {"id": 1, "name": "CI", "head_branch": "main", "event": "push", "created_at": "2026-12-07T19:24:35Z"}
+
+    def after(run_id: int, jobs: int, **over: str) -> tuple[dict, int]:
+        return {**ghost, "id": run_id, "created_at": "2026-12-08T04:55:10Z", **over}, jobs
+
+    group_arms = [
+        ("a later run of its group with a job passes it", ghost, [after(2, 0), after(3, 36)], 3),
+        ("a later run of its group with no job does not", ghost, [after(2, 0)], None),
+        ("an earlier run of its group with a job does not", ghost,
+         [after(2, 36, created_at="2026-12-07T19:00:00Z")], None),
+        ("a run of another branch does not", ghost, [after(2, 36, head_branch="dev")], None),
+        ("a run of another event does not", ghost, [after(2, 36, event="workflow_dispatch")], None),
+        ("a run of another workflow does not", ghost, [after(2, 36, name="Platform")], None),
+        ("a scheduled run is never passed: its cron is not read", {**ghost, "event": "schedule"},
+         [after(2, 36, event="schedule")], None),
+        ("no later run leaves it holding", ghost, [], None),
+    ]
+    for name, run, later, want in group_arms:
+        ok = passed_by(run, later) == want
+        failed += 0 if ok else 1
+        print(f"  {'ok  ' if ok else 'FAIL'} {name}")
+    total = len(arms) + 1 + len(cancel_arms) + len(group_arms)
     print(f"stalled-run-watch selftest: {total - failed}/{total} arm(s) pass")
     return 1 if failed else 0
 

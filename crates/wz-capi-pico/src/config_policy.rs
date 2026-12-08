@@ -1765,8 +1765,8 @@ pub unsafe extern "C" fn zext_config_set_profile(
 /// `session-groups`, more than one unicast locator: the key takes it, else the first group, and
 /// each other group is an unnamed row), an `id` or a `namespace` other than
 /// `null` and a scouting interface other than `auto` are refused with
-/// `Z_ERR_CONFIG_INVALID_VALUE`; values the config's keys have no room for are refused with
-/// `Z_ERR_CONFIG_FAILED_INSERT`. Text that is no JSON5 object, a `zext` member whose shape is
+/// `Z_ERR_CONFIG_INVALID_VALUE`; values the config's keys, or the heap the door lists them in,
+/// have no room for are refused with `Z_ERR_CONFIG_FAILED_INSERT`. Text that is no JSON5 object, a `zext` member whose shape is
 /// refused (one that is not an object, a value that is not a string, a limit's value that is
 /// neither a whole number nor `unbounded`, a member wz does not read, `zext/key-ids` in a build
 /// without the capability, `zext/entity-links` in a build without the doors, a member stated
@@ -1838,7 +1838,17 @@ fn apply_document(state: &mut ConfigState, text: &str) -> ZResult {
         Ok(rows) => candidate.document.listened_groups = rows,
         Err(code) => return code,
     }
-    let code = state.insert_each(written.values());
+    // The all-or-none write walks the values several times, and each walk of `written.values()`
+    // lexes the document's locator lists again, its code a copy in this body per walk: they are
+    // read once here and walked as a list.
+    let mut values = alloc::vec::Vec::new();
+    for value in written.values() {
+        if values.try_reserve(1).is_err() {
+            return crate::result::Z_ERR_CONFIG_FAILED_INSERT;
+        }
+        values.push(value);
+    }
+    let code = state.insert_each(values.iter().copied());
     if code == Z_OK {
         state.policies = candidate;
     }
@@ -2051,6 +2061,16 @@ mod tests {
         POLICIES
             .iter()
             .filter(|entry| entry.binding() != Binding::Build)
+    }
+
+    /// The origin `profile`'s layer gives `entry`: no profile states a policy only the build
+    /// decides, so it keeps the build default under every profile.
+    fn origin_under_profile(entry: &PolicyEntry, profile: &'static str) -> Origin {
+        if entry.binding() == Binding::Build {
+            Origin::BuildDefault
+        } else {
+            Origin::Profile(profile)
+        }
     }
 
     /// What the open's reading answers for `config`, before any engine is asked.
@@ -2538,14 +2558,13 @@ mod tests {
             Z_ERR_CONFIG_INVALID_VALUE
         );
         let resolved = config.resolved();
-        let expected = match standard {
-            Some(_) => Origin::Profile("standard"),
-            None => Origin::BuildDefault,
-        };
-        assert!(resolved
-            .provenance
-            .iter()
-            .all(|(_, origin)| origin == expected));
+        assert!(resolved.provenance.iter().all(|(entry, origin)| {
+            origin
+                == match standard {
+                    Some(_) => origin_under_profile(entry, "standard"),
+                    None => Origin::BuildDefault,
+                }
+        }));
     }
 
     /// Every shape step 4a refuses in a document's `zext` member, and text that is no JSON5 object,
@@ -3320,7 +3339,7 @@ mod tests {
             } else if policy.id() == other.id() {
                 Origin::Document
             } else {
-                Origin::Profile("standard")
+                origin_under_profile(policy, "standard")
             };
             assert_eq!(origin, expected, "{}", policy.id());
         }
@@ -3400,7 +3419,7 @@ mod tests {
             .resolved()
             .provenance
             .iter()
-            .all(|(_, origin)| origin == Origin::Profile("standard")));
+            .all(|(entry, origin)| origin == origin_under_profile(entry, "standard")));
     }
 
     /// One document, through this door and through the reader of the zenoh document over the

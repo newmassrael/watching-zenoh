@@ -5,18 +5,28 @@
 //! ordinary step, every step that reaches the build configuration reader has the pinned Kconfig
 //! interpreter prepared before it, and a run in flight on main is never cancelled.
 //!
-//! The port of `scripts/lib/workflow_cache_save_gate.py`, whose docstring states the four rules.
-//! It is run with no argument (`run-ci.sh` does) or with `--selftest` alone, as the script reads
-//! its argv.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! workflow_cache_save_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's. It is run with no argument
+//! or with `--selftest` alone.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every cache saves as an ordinary step, every step that reaches the build configuration reader
+//! has the pinned Kconfig interpreter prepared before it, and a run in flight on main is never
+//! cancelled. No step uses the combined `actions/cache`; every `actions/cache/restore` has, in the
+//! same job, an `actions/cache/save` whose key references the restore or repeats its key, read per
+//! matrix cell; a step that reaches the configuration reader runs after the interpreter's preparing
+//! step; and a workflow's concurrency never cancels a run on main.
+//!
+//! # Differences from the script
 //!
 //! 1. The workflows and actions are the corpus's `.github/workflows/*.yml` and
 //!    `.github/actions/**/action.yml`, and the scripts rule 3 derives its callers from are the
 //!    corpus's files under `scripts/`, not a glob of the disk: a file git ignores is not read.
 //! 2. A value of a type the script does not expect where it would raise (a workflow that is not
 //!    a mapping, a step or a `strategy` that is not one) is read as absent, where the script dies.
-//! 3. Any other argument prints `usage: scripts/lib/workflow_cache_save_gate.py [--selftest]`,
+//! 3. Any other argument prints `usage: wz-verify workflow_cache_save_gate [--selftest]`,
 //!    the script's `sys.argv[0]` as `run-ci.sh` runs it, whatever path it was run by.
 //! 4. A python script under `scripts/` that the parser refuses is read as not reaching the
 //!    reader, as the script reads a `SyntaxError`; the script dies on the `ValueError` a null
@@ -35,7 +45,15 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{self, Y};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 const KCONFIG_ACTION: &str = "./.github/actions/kconfig-interpreter";
 const KCONFIG_ACTION_FILE: &str = ".github/actions/kconfig-interpreter/action.yml";
@@ -899,8 +917,16 @@ pub struct WorkflowCacheSave;
 pub const GATE: &dyn Gate = &WorkflowCacheSave;
 
 impl Gate for WorkflowCacheSave {
-    fn python(&self) -> &'static str {
-        "scripts/lib/workflow_cache_save_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify workflow_cache_save_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -941,7 +967,7 @@ impl Gate for WorkflowCacheSave {
         }
         if !argv.is_empty() {
             let mut report = Report::default();
-            report.err(format!("usage: {} [--selftest]", self.python()));
+            report.err(format!("usage: {} [--selftest]", prog(self)));
             report.code = 2;
             return report;
         }
@@ -1522,6 +1548,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "workflow_cache_save_gate");
+    }
+
+    #[test]
     fn workflow_cache_save_fixture_arms_behave_as_claimed() {
         let (lines, bad) = selftest_lines(None).expect("the fixtures read");
         assert_eq!(bad, 0, "{}", lines.join("\n"));
@@ -1622,7 +1654,7 @@ mod tests {
             (refused.code, refused.stderr.as_str()),
             (
                 2,
-                "usage: scripts/lib/workflow_cache_save_gate.py [--selftest]\n"
+                "usage: wz-verify workflow_cache_save_gate [--selftest]\n"
             )
         );
     }

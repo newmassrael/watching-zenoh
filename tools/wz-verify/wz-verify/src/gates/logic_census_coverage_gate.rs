@@ -5,6 +5,10 @@
 //! reason; every file of a crate a slice reads is cited by a slice's rows, or left out with a
 //! reason.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! logic_census_coverage_gate`, in place of its script. The script stays for the modules that
+//! import it (`completeness_gate`), until they are ported.
+//!
 //! The port of `scripts/lib/logic_census_coverage_gate.py`, whose docstring states both levels
 //! and their findings. Its output is that script's, byte for byte, on a tree where the two
 //! readers agree.
@@ -25,8 +29,16 @@ use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 const CENSUS_DIR: &str = "docs/zenoh-logic-as-sce-kinds";
 const TABLE: &str = "docs/zenoh-logic-as-sce-kinds/crates.md";
@@ -761,8 +773,16 @@ const CLI: Cli = Cli::new(&[
 pub const GATE: &dyn Gate = &LogicCensusCoverage;
 
 impl Gate for LogicCensusCoverage {
-    fn python(&self) -> &'static str {
-        "scripts/lib/logic_census_coverage_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/logic_census_coverage_gate.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -841,6 +861,12 @@ impl Gate for LogicCensusCoverage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "logic_census_coverage_gate");
+    }
 
     #[test]
     fn logic_census_coverage_gate_every_selftest_expectation_holds() {

@@ -4,6 +4,11 @@
 //! `resource-budget`: the resource budget of an image is a committed figure, and a change that
 //! moves it moves the row.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! resource_budget_gate`, in place of its script. The script stays for `--measure`, which reads a
+//! kit run's serial log, and for the modules that import it (`scripts/kit-lane.sh`), until they are
+//! ported.
+//!
 //! The port of the static modes of `scripts/lib/resource_budget_gate.py`, whose docstring states
 //! what each row of `deploy/resource_budget.json` holds: `--check` (the table covers the stack
 //! gate's population, copies its figure, and a measured peak lies under the static chain and the
@@ -34,8 +39,28 @@ use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::py::{self, py_repr, py_repr_str, J};
 use wz_corpus::pyre::{self, Re};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::gates::stack_frame_gate::{committed_peaks, declared_stack, IMAGES};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "deploy/mcu-freertos-demo/src/main.rs",
+        "deploy/mcu-freertos-demo/src/two_session/main.rs",
+        "deploy/resource_budget.json",
+        "deploy/zephyr-admin-node/overlays/t2g_admin_fixed_tls.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_client_batching.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_client_fixed.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_client_get.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_client_heap.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_client_tls.conf",
+        "deploy/zephyr-admin-node/overlays/t2g_fixed.conf",
+        "scripts/lib/stack_frame_gate.py",
+    ],
+    env: &[],
+    outside: &[],
+};
 
 const TABLE: &str = "deploy/resource_budget.json";
 const STACK_SCRIPT: &str = "scripts/lib/stack_frame_gate.py";
@@ -1001,8 +1026,16 @@ struct ResourceBudget;
 pub const GATE: &dyn Gate = &ResourceBudget;
 
 impl Gate for ResourceBudget {
-    fn python(&self) -> &'static str {
-        "scripts/lib/resource_budget_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/resource_budget_gate.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -1055,6 +1088,12 @@ impl Gate for ResourceBudget {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "resource_budget_gate");
+    }
 
     #[test]
     fn resource_budget_gate_table_rules_hold() {

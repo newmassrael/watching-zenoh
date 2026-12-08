@@ -560,7 +560,7 @@ PY
     # The stack bound with the calls through a register followed, held to the rows of deploy/resource_budget.json
     # that commit one; it is the figure the quarter of free stack applies to, and the kit's reading lies under it.
     local bound_rows
-    bound_rows="$(python3 "$ROOT/scripts/lib/stack_bound_gate.py" --list)"
+    bound_rows="$(bash "$ROOT/scripts/wz-verify.sh" stack_bound_gate --list)"
     if [[ "$KIND" == measure ]] || is_compare_image "$key" || [[ "${BUILD_VARIANT:-}" == compare ]]; then
         :
     elif [[ $'\n'"$bound_rows"$'\n' == *$'\n'"$key"$'\n'* ]]; then
@@ -577,7 +577,7 @@ PY
     # The text of the image told by who owns it, held to the rows of deploy/text_budget.json; an image
     # with no row is not held, and a compare build is not the gate's.
     local text_rows
-    text_rows="$(python3 "$ROOT/scripts/lib/text_owner_gate.py" --list)"
+    text_rows="$(bash "$ROOT/scripts/wz-verify.sh" text_owner_gate --list)"
     if is_compare_image "$key" || [[ "${BUILD_VARIANT:-}" == compare ]]; then
         :
     elif [[ $'\n'"$text_rows"$'\n' == *$'\n'"$key"$'\n'* ]]; then

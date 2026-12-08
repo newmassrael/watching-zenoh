@@ -95,7 +95,12 @@ pub const PARTED_LANES: &[(&str, &str, &[&str])] = &[
     (
         "Cmut",
         "WZ_CMUT_PART",
-        &["python3", "scripts/lib/mutation_ratchet_gate.py", "--parts"],
+        &[
+            "bash",
+            "scripts/wz-verify.sh",
+            "mutation_ratchet_gate",
+            "--parts",
+        ],
     ),
     (
         "C1cs",
@@ -217,8 +222,15 @@ pub fn leg_slice(body: &str, part: &str) -> Result<String, String> {
         .join("\n"))
 }
 
+/// A row of `CENSUS_ROWS`: the flag, the test file and its oracles, each (kind, name).
+pub type CensusRow = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+);
+
 /// `armed_oracle_census.ROWS`: flag -> (test file, oracles of (kind, name)).
-pub const CENSUS_ROWS: &[(&str, &str, &[(&str, &str)])] = &[
+pub const CENSUS_ROWS: &[CensusRow] = &[
     (
         "WZ_TCPDUMP_REQUIRE",
         "bsd_af_tcpdump_adjudicator.rs",

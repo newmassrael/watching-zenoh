@@ -4,13 +4,24 @@
 //! `close-reason`: the discriminants of wz's `CloseReason` are the numbers upstream's `reason`
 //! module gives the same reasons, and zenoh-pico's `_Z_CLOSE_*` defines agree with upstream.
 //!
-//! The port of `scripts/lib/close_reason_gate.py`, whose docstring names the upstream file, the
-//! defect this gate exists for and how the two sides are matched (by name, not position). The
-//! pinned checkout is [`pinned`]'s, the anchor gate's resolver, as the script delegates to it.
-//! The script reads its argv by hand (`--selftest`, `--check`, `--require`, any order), and
-//! so does this port: it always runs its selftest first.
+//! The gate Layers C0 and Z of `scripts/run-ci.sh` run, as
+//! `scripts/wz-verify.sh close_reason_gate`. It is the port of the script of the same name, whose
+//! output it gave byte for byte; that script is deleted, and the rule is this file's. The pinned
+//! checkout is [`pinned`]'s, the anchor gate's resolver, as the script delegated to it. The script
+//! read its argv by hand (`--selftest`, `--check`, `--require`, any order), and so does this port:
+//! it always runs its selftest first.
 //!
-//! Differences:
+//! # The rule
+//!
+//! wz's `CloseReason` numbers are upstream's. Upstream names the reason byte's values in one place,
+//! `commons/zenoh-protocol/src/transport/close.rs` @ `pub const UNRESPONSIVE`; each upper-case
+//! const is matched by name to the
+//! camel-case variant of wz's enum (`crates/wz-session-core/src/close_reason.rs`), whose
+//! discriminants go onto the wire unchanged. A reason upstream has and wz lacks, a variant upstream
+//! lacks, and a number that differs are each a finding, and so is either side yielding no entry,
+//! since a parser that matched nothing reads like an enum that matches everything.
+//!
+//! # Differences from the script
 //! 1. The zenoh-pico header is the file at the submodule's own HEAD (`Corpus::submodule`),
 //!    where the script reads its working tree; an uninitialised submodule defers in both.
 //! 2. A missing `close_reason.rs` reads as no variant (a finding), where the script dies with a
@@ -24,10 +35,33 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::gates::rust_comments::strip_comments;
 use crate::gates::upstream_citation_anchor_gate::{pinned, Pin};
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-session-core/src/close_reason.rs",
+        "scripts/lib/upstream_feature_census.py",
+        "vendor/zenoh-pico",
+    ],
+    env: &[
+        "CARGO_HOME",
+        "HOME",
+        "WZ_ARTIFACT_ROOT",
+        "WZ_ORACLE_STORE",
+        "XDG_CACHE_HOME",
+        "ZENOHD_SRC",
+    ],
+    outside: &[
+        "the checkout of vendor/zenoh-pico",
+        "the location of the tree",
+        "the pinned upstream checkout",
+    ],
+};
 
 const LABEL: &str = "close-reason";
 /// The upstream file, in segments, so no literal here reads as a citation.
@@ -432,8 +466,16 @@ pub struct CloseReasonGate;
 pub const GATE: &dyn Gate = &CloseReasonGate;
 
 impl Gate for CloseReasonGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/close_reason_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify close_reason_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -470,6 +512,12 @@ impl Gate for CloseReasonGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "close_reason_gate");
+    }
 
     fn argv(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()

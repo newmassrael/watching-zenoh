@@ -4,6 +4,10 @@
 //! `armed-oracle`: every adjudicator `run-ci.sh` arms names what a machine must already have,
 //! and `--probe` asks a machine whether it has it.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! armed_oracle_census`, in place of its script. The script stays for the modules that import it
+//! (`runci_plan`), until they are ported.
+//!
 //! The port of `scripts/lib/armed_oracle_census.py`, whose docstring states the rule, the
 //! population and the closed set of oracle kinds. `--check` reads `scripts/run-ci.sh`,
 //! `.github/workflows/ci.yml` and the rows' test sources through the corpus. `--probe` and
@@ -18,17 +22,25 @@
 //! 2. A row's test is located among the corpus's files (`pylib::test_sources`, difference 1).
 
 use std::collections::BTreeSet;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::LazyLock;
 
 use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
-use wz_corpus::Corpus;
+use wz_corpus::{Corpus, Tracer};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::pylib::test_sources;
 use crate::text::{py_str_list, py_tuple};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &["the oracles installed on this machine or on the host a probe names"],
+};
 
 const RUN_CI: &str = "scripts/run-ci.sh";
 const TESTS: &str = "crates/wz-integration-tests/tests";
@@ -462,16 +474,20 @@ fn check(corpus: &Corpus) -> Report {
 }
 
 /// Is this oracle present, here or on `host`? One shell command either way.
-fn run_probe(kind: &str, name: &str, host: Option<&str>) -> bool {
+/// What a probe reads outside the tree: what is installed here, or on the host it names.
+const PROBED: &str = "the oracles installed on this machine or on the host a probe names";
+
+fn run_probe(tracer: &Tracer, kind: &str, name: &str, host: Option<&str>) -> bool {
     let cmd = probe_command(kind, name);
+    let outside = tracer.outside(PROBED);
     let mut command = match host {
         Some(host) => {
-            let mut ssh = Command::new("ssh");
+            let mut ssh = outside.command("ssh");
             ssh.args(["-o", "ConnectTimeout=10", host, &cmd]);
             ssh
         }
         None => {
-            let mut bash = Command::new("bash");
+            let mut bash = outside.command("bash");
             bash.args(["-c", &cmd]);
             bash
         }
@@ -484,7 +500,7 @@ fn run_probe(kind: &str, name: &str, host: Option<&str>) -> bool {
         .is_ok_and(|status| status.success())
 }
 
-fn probe(tables: &Tables, host: Option<&str>) -> Report {
+fn probe(tracer: &Tracer, tables: &Tables, host: Option<&str>) -> Report {
     let mut report = Report::default();
     if tables.rows.is_empty() {
         report.out(
@@ -502,7 +518,7 @@ fn probe(tables: &Tables, host: Option<&str>) -> Report {
             if !seen.insert((kind, name)) {
                 continue;
             }
-            let ok = run_probe(kind, name, host);
+            let ok = run_probe(tracer, kind, name, host);
             report.out(format!(
                 "  {:8} {kind:13} {name}",
                 if ok { "present" } else { "ABSENT " }
@@ -714,7 +730,7 @@ fn selftest_failures(corpus: &Corpus, presence: bool) -> (Vec<String>, usize) {
     }
     if presence {
         for (kind, name, want) in PRESENCE {
-            let got = run_probe(kind, name, None);
+            let got = run_probe(corpus.tracer(), kind, name, None);
             if got != want {
                 failures.push(format!(
                     "the presence test for {kind} `{name}` answered {} and \
@@ -730,7 +746,7 @@ fn selftest_failures(corpus: &Corpus, presence: bool) -> (Vec<String>, usize) {
         rows: &[],
         provided: PROVIDED_BY,
     };
-    if probe(&empty, None).code == 0 {
+    if probe(corpus.tracer(), &empty, None).code == 0 {
         failures.push("an empty ROWS table reported the machine as ready".to_string());
     }
     (failures, cases.len())
@@ -771,8 +787,16 @@ const CLI: Cli = Cli::new(&[
 }]);
 
 impl Gate for ArmedOracle {
-    fn python(&self) -> &'static str {
-        "scripts/lib/armed_oracle_census.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/armed_oracle_census.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn main(&self, cx: &Context, argv: &[String]) -> Report {
@@ -791,7 +815,7 @@ impl Gate for ArmedOracle {
             return self.selftest(cx);
         }
         if args.flag("probe") {
-            probe(&REAL, host)
+            probe(cx.tracer(), &REAL, host)
         } else {
             self.check(cx)
         }
@@ -846,6 +870,12 @@ mod tests {
         selftest_failures, shlex_quote, unclassifiable, Tables, CONTROL, REAL,
     };
     use wz_corpus::Corpus;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "armed_oracle_census");
+    }
 
     /// The files the selftest reads from the tree: the row's test and a ci.yml that arms the
     /// nested flag of the control.

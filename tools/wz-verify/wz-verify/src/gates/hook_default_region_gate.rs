@@ -17,7 +17,7 @@
 //!    hosted CI runs: <why>`, `<why>` the path and the corpus's sentence, where the script gives
 //!    Python's `OSError` text.
 
-use crate::gate::{prog, Context, Gate, Report, HOSTED_WORKFLOWS};
+use crate::gate::{prog, Context, Gate, Origin, Report, HOSTED_WORKFLOWS};
 use crate::text::{py_str, py_str_list};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
@@ -193,10 +193,10 @@ const DEFERRED: &[Deferred] = &[
         runs: "store_reason_citation_gate",
     },
     Deferred {
-        needle: "scripts/lib/prose_feature_gate.py",
+        needle: "scripts/wz-verify.sh prose_feature_gate",
         why: SELDOM,
         lane: Some("C0"),
-        runs: "prose_feature_gate.py",
+        runs: "prose_feature_gate",
     },
     Deferred {
         needle: "scripts/run-ci.sh --layer C0e",
@@ -217,10 +217,10 @@ const DEFERRED: &[Deferred] = &[
         runs: "count_guard_lint.py",
     },
     Deferred {
-        needle: "scripts/lib/build_evidence_lint.py",
+        needle: "scripts/wz-verify.sh build_evidence_lint",
         why: SELDOM,
         lane: Some("C0"),
-        runs: "build_evidence_lint.py",
+        runs: "build_evidence_lint",
     },
     Deferred {
         needle: "scripts/lib/hook_default_region_gate.py",
@@ -234,8 +234,9 @@ const DEFERRED: &[Deferred] = &[
         why: "reads the releases snapshot the tree carries, not the network (1.7s, 2026-11-07), \
               and refuses only a pin moved without refreshing that snapshot, which seldom \
               happens; hosted CI runs it on every push. Whether upstream has published since is \
-              a fact about the world, judged by \x60--watch\x60 on a schedule (upstream-watch.yml) \
-              and by no push",
+              a fact about the world, judged on a schedule \
+              (\x60.github/workflows/upstream-watch.yml\x60 @ \
+              \x60upstream_release_distance.py --watch\x60) and by no push",
         lane: Some("U"),
         runs: "layer_u_upstream_release_distance",
     },
@@ -917,8 +918,8 @@ pub struct HookDefaultRegion;
 pub const GATE: &dyn Gate = &HookDefaultRegion;
 
 impl Gate for HookDefaultRegion {
-    fn python(&self) -> &'static str {
-        "scripts/lib/hook_default_region_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/hook_default_region_gate.py")
     }
 
     fn check_args(&self) -> &'static [&'static str] {

@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh zephyr_board_table_gate by
+# every caller of the gate. This file stays for the modules that import it
+# until they are ported: lib/admin_node_verdict.py.
 """R3082 (no register item) -- the Zephyr BOARD TABLE and what its grades may claim.
 
 The debt it answers for, open-debt item 867 (and 864, which makes a board an

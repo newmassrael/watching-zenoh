@@ -5,6 +5,10 @@
 //! command's failure into a warning) is declared in `deploy/soft_jobs.json` with a promise and an
 //! expiry, and keeps it.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate's check as `scripts/wz-verify.sh
+//! soft_job_gate`, in place of its script. The script stays for `--hosted` and `--hosted-last`,
+//! which ask GitHub, and for its selftest.
+//!
 //! The port of `scripts/lib/soft_job_gate.py` in its pure modes: `--check [--today YYYY-MM-DD]`
 //! and `--selftest`, whose hosted arms drive the hosted reading over fixtures. `--hosted` and
 //! `--hosted-last` ask GitHub's API through `gh`; they stay with the script, and the port refuses
@@ -49,9 +53,18 @@ use std::sync::LazyLock;
 use wz_corpus::py::{self, J};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{self, Y};
+use wz_corpus::Tracer;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &["the clock"],
+};
 
 const WORKFLOWS_DIR: &str = ".github/workflows";
 const DECLARATIONS: &str = "deploy/soft_jobs.json";
@@ -206,9 +219,10 @@ fn date_of(value: Option<&J>) -> Option<i64> {
     }
 }
 
-/// Today, in UTC, as days from the epoch.
-fn today_utc() -> i64 {
-    let secs = std::time::SystemTime::now()
+/// Today, in UTC, as days from the epoch, read from the clock through `tracer`.
+fn today_utc(tracer: &Tracer) -> i64 {
+    let secs = tracer
+        .now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     i64::try_from(secs / 86_400).unwrap_or(0)
@@ -3009,12 +3023,20 @@ pub const GATE: &dyn Gate = &SoftJobGate;
 pub struct SoftJobGate;
 
 impl Gate for SoftJobGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/soft_job_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/soft_job_gate.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
-        run_check(cx, today_utc())
+        run_check(cx, today_utc(cx.tracer()))
     }
 
     fn selftest(&self, _cx: &Context) -> Report {
@@ -3025,7 +3047,7 @@ impl Gate for SoftJobGate {
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
         match argv[..] {
             ["--selftest"] => selftest(),
-            ["--check"] => run_check(cx, today_utc()),
+            ["--check"] => run_check(cx, today_utc(cx.tracer())),
             ["--check", "--today", day] => match date_str(day) {
                 Some(day) => run_check(cx, day),
                 None => usage(),
@@ -3045,6 +3067,12 @@ impl Gate for SoftJobGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "soft_job_gate");
+    }
 
     fn arms_of(f: impl FnOnce(&mut Arms)) -> Arms {
         let mut arms = Arms::new();

@@ -38,7 +38,8 @@
         of the store files it wrote; every command but --selftest and --check prints it on stderr.
     program_digest(root, rev, path, argv, *, cwd="", env=(), env_reader=None) -> str | None
         the digest of what a run of the python program `path` of `rev`'s tree reads, run as
-        `argv`; None where this reader cannot say all it reads. `program_record` (same
+        `argv`, or of a gate run through `WZ_VERIFY` (`path` is the wrapper, and the word
+        after it in `argv` the gate); None where this reader cannot say all it reads. `program_record` (same
         arguments) -> dict | None is what it hashes.
     stored_output(key) -> str | int | None / store_output(key, argv, got) -> None
         what a program's run printed (or its exit status when it failed), kept by its
@@ -92,8 +93,10 @@ to HEAD and are anything `git rev-parse` reads.
   inputs(L, t) is the union of: the cargo closure (`lane_graph.py`) of every package the lane's
   cargo calls name (`-p`, `--manifest-path`, `--workspace` after a `cd` to a workspace, or a
   script's argv list of constants) and of its declared `packages` and `legs`; every tracked file
-  and directory its executed lines name; its declared `decl` globs; and, when it reads the
-  package graph without building (`cargo metadata`, `cargo tree`), `lane_graph.manifest_inputs`.
+  and directory its executed lines name; its declared `decl` globs; what the port of each gate
+  its executed lines run through `scripts/wz-verify.sh` declares a run of the gate reads
+  (`gate_reads`); and, when it reads the package graph without building (`cargo metadata`,
+  `cargo tree`, or a gate that declares it), `lane_graph.manifest_inputs`.
   Of a package the lane builds only as a dependency (none of its cargo calls, declared `packages`
   or `legs` names it), the build compiles no test: the files below its `tests`, `benches` and
   `examples` and the sources of its test-only modules are no input, and each other source is
@@ -233,6 +236,10 @@ from git_tree import Fixture, GitError, GitTree, clean_env, git  # noqa: E402
 SCHEMA = "wz-lane-digest/3"
 RUNCI = "scripts/run-ci.sh"
 PLANNER = "scripts/lib/runci_plan.py"
+#: The one way a lane, a hook or a script runs a gate of tools/wz-verify, and the directory of the
+#: gates' ports, each of which may declare what a run of its gate reads (`gate_reads`).
+WZ_VERIFY = "scripts/wz-verify.sh"
+GATE_PORTS = "tools/wz-verify/wz-verify/src/gates"
 WORKFLOWS = tuple(str(p) for p in runci_plan.HOSTED_WORKFLOWS)
 TOOLCHAIN = "rust-toolchain.toml"
 BX_TOML = "bx.toml"
@@ -2828,6 +2835,41 @@ def report() -> str:
 
 
 
+#: A shell line's run of a gate through the wrapper: the word after the wrapper's name, read from
+#: the executed lines with a newline after them, so a name ends at a blank, a quote or an operator.
+_GATE_RUN = re.compile(r"wz-verify\.sh[\"']?[ \t]+[\"']?([a-z_][a-z0-9_]*)[\s\"';)|&]")
+#: A port's declaration of what a run of its gate reads, in the form rustfmt writes it: whether it
+#: asks cargo about the graph, the paths it reads (files or directories, from the root), the
+#: variables of the environment it reads and what it reads outside the tree, which no key holds.
+_GATE_READS = re.compile(r'\bconst READS: Reads = Reads \{\s*graph: (true|false),\s*'
+                         r'paths: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],\s*'
+                         r'env: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],\s*'
+                         r'outside: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],?\s*\};')
+_GATE_PATH = re.compile(r'"([^"\\\n]*)"')
+
+
+def gate_port(gate: str) -> str:
+    """The file of the port of `gate`, a gate of tools/wz-verify."""
+    return f"{GATE_PORTS}/{gate}.rs"
+
+
+def gate_reads(tree, gate: str) -> tuple[bool, list[str], list[str]] | str:
+    """What a run of `gate` reads beside the binary's sources, as its port declares it (`const
+    READS` of `gate_port(gate)`, which the binary's `Gate::reads` returns and every run of the gate
+    is held to): whether it asks cargo about the graph, the files and directories of the tree it
+    reads, and the variables of the environment it reads. What it reads outside the tree is
+    declared beside them for whoever reads the port, and keyed by nothing. A string says why there
+    is no declaration: the tree holds no such port, or the port declares none, so no plan keys a
+    run of the gate."""
+    text = tree.text(gate_port(gate))
+    if text is None:
+        return f"no gate {gate} is in {GATE_PORTS}"
+    m = _GATE_READS.search(text)
+    if m is None:
+        return f"the port of {gate} declares no READS this reader reads"
+    return m.group(1) == "true", _GATE_PATH.findall(m.group(2)), _GATE_PATH.findall(m.group(3))
+
+
 class _Reach:
     """What a walk of texts from their seeds reached (`_walk`)."""
 
@@ -2846,6 +2888,9 @@ class _Reach:
         #: what a python text reads of the environment that a program's key does not hold: a lane
         #: does not read it (its env is its unit's), a program's run is keyed by none of it
         self.environ: list[str] = []
+        #: each gate a shell text runs through the wrapper, and why a plan has no declaration of
+        #: what a run of it reads (None where its port declares one, which the reach holds)
+        self.gates: dict[str, str | None] = {}
         # The modes each script has been read in; a call site that adds one reads it again. Keyed
         # by the path and whether it is read as the planner's code, which names no input: a module
         # the planner and a lane's script both import is read for each.
@@ -2853,6 +2898,27 @@ class _Reach:
         # The names each module imported and not run has been read for; an importer that uses
         # another reads it again.
         self.names_read: dict[tuple[str, bool], frozenset[str]] = {}
+
+
+def _reach_gate(tree, gate: str, r: _Reach) -> None:
+    """Into `r`, what a run of `gate` reads as its port declares it (`gate_reads`): the port, the
+    paths it names and the graph where it asks cargo about it; why there is no declaration in
+    `r.gates`. A gate whose port declares none adds nothing: a lane that runs it states what it
+    reads in its entry, and a plan keys no captured run of it."""
+    if gate in r.gates:
+        return
+    declared = gate_reads(tree, gate)
+    if isinstance(declared, str):
+        r.gates[gate] = declared
+        return
+    r.gates[gate] = None
+    graph, paths, env = declared
+    r.reads_graph = r.reads_graph or graph
+    r.files.add(gate_port(gate))
+    for path in paths:
+        (r.files if path in tree.entries else r.named_dirs).add(path)
+    r.environ.extend(f"{gate_port(gate)}: reads {name} of the environment"
+                     for name in env if not _PROGRAM_ENVIRON.match(name))
 
 
 def _walk(ctx: Ctx, queue: list[tuple[str, str, str, str, frozenset[str] | None, frozenset[str] | None]],
@@ -2911,6 +2977,8 @@ def _walk(ctx: Ctx, queue: list[tuple[str, str, str, str, frozenset[str] | None,
                     r.links[link] = gitlinks[link]
                 if why:
                     r.unresolved.append(why)
+            for gate in _GATE_RUN.findall(body + "\n"):
+                _reach_gate(tree, gate, r)
         named = names_in(text, base, tree, ctx.dirs, kind, modes, used)
         for link in named.links:
             r.links[link] = gitlinks[link]
@@ -3598,7 +3666,12 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
     machine (`machine_reader` at the tree's toolchain) and the variables `_PROGRAM_ENVIRON`
     matches. None for a path that is not a python program of the tree, and for a program that
     builds, runs a lane or does what this reader cannot read. A file outside the tree it reads
-    is not in the digest, as it is in no lane's."""
+    is not in the digest, as it is in no lane's.
+
+    `path` the wrapper (`WZ_VERIFY`) is a run of the gate the word after it in `argv` names: it
+    reads the wrapper and the code it sources, the sources of what the wrapper builds (the binary
+    the gate runs in), and what the gate's port declares (`gate_reads`). A gate whose port
+    declares nothing has no key."""
     ctx = context(root, rev)
     tree = ctx.tree
     refused = (path, tuple(argv), cwd)
@@ -3606,15 +3679,33 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
         UNKEYED[refused] = "it is not in the tree"
         return None
     data = tree.read(path) or b""
-    if not (path.endswith(".py") or data.startswith(b"#!/usr/bin/env python")):
-        UNKEYED[refused] = "it is no python program"
-        return None
     text = data.decode("utf-8", "replace")
-    mode = call_modes(" ".join(argv), path, py_options(text))
     r = _Reach()
     r.scripts[path] = tree.entries[path].oid
-    r.modes_read[(path, False)] = mode
-    _walk(ctx, [(text, posixpath.dirname(path), "python", path, mode, None)], r)
+    if path == WZ_VERIFY:
+        at = next((k for k, w in enumerate(argv) if w == path or w.endswith("/" + path)), len(argv))
+        gate = argv[at + 1] if at + 1 < len(argv) else ""
+        if not gate:
+            UNKEYED[refused] = f"it names no gate of {GATE_PORTS}"
+            return None
+        _reach_gate(tree, gate, r)
+        if r.gates[gate] is not None:
+            UNKEYED[refused] = r.gates[gate]
+            return None
+        _walk(ctx, [(text, posixpath.dirname(path), "shell", path, None, None)], r)
+        # What the wrapper builds is the binary the gate runs in: its sources are read by the run.
+        for space, keys in sorted(r.builds.items()):
+            built, space_links, _ = lane_graph.inputs(tree, ctx.spaces[space], keys)
+            r.files |= built
+            r.links.update(space_links)
+        r.builds = {}
+    elif not (path.endswith(".py") or data.startswith(b"#!/usr/bin/env python")):
+        UNKEYED[refused] = "it is no python program"
+        return None
+    else:
+        mode = call_modes(" ".join(argv), path, py_options(text))
+        r.modes_read[(path, False)] = mode
+        _walk(ctx, [(text, posixpath.dirname(path), "python", path, mode, None)], r)
     if r.unresolved or r.builds or r.runs_runci or r.environ:
         built = sorted({k for keys in r.builds.values() for k in keys})
         UNKEYED[refused] = "; ".join(
@@ -5308,6 +5399,48 @@ def selftest() -> int:
             _MACHINE.pop(channel4, None)
             if held4 is not None:
                 _MACHINE[channel4] = held4
+        # A gate's run through the wrapper is keyed by the wrapper, the sources of what it builds and
+        # what the gate's port declares a run of it reads.
+        wrapper = 'cd "$(dirname "$0")/.."\ncargo build --release -q -p support --manifest-path crates/Cargo.toml\n'
+        declared = ('pub const READS: Reads = Reads {\n    graph: true,\n    paths: &["docs/notes"],\n'
+                    '    env: &["WZ_NOTES"],\n    outside: &["the upstream checkout"],\n};\n')
+        home = ('pub const READS: Reads = Reads {\n    graph: false,\n    paths: &[],\n    env: &["HOME"],\n'
+                '    outside: &[],\n};\n')
+        gates5 = fx4.commit({WZ_VERIFY: wrapper, gate_port("g"): "pub struct G;\n\n" + declared,
+                             gate_port("h"): "pub struct H;\n", gate_port("e"): "pub struct E;\n\n" + home,
+                             gate_port("o"): "pub struct O;\n\n" + declared.replace("    env: &[\"WZ_NOTES\"],\n", "")})
+        gate_run = ["bash", WZ_VERIFY, "g"]
+        gate_key = pd(gates5, WZ_VERIFY, gate_run)
+        steps5 = [("crates/core/src/inner.rs", "pub fn m() {}\n"), ("docs/notes/a.md", "d\n"),
+                  ("crates/support/src/lib.rs", "pub fn h() { }\n"),
+                  ("tool/Cargo.toml", lane_graph.FIXTURE["tool/Cargo.toml"] + "\n[features]\ny = []\n"),
+                  (gate_port("g"), "pub struct G2;\n\n" + declared), (WZ_VERIFY, wrapper + "true\n")]
+        gate_keys = [pd(fx4.commit({p: t}), WZ_VERIFY, gate_run) for p, t in steps5]
+        # Red if a source the gate does not read moves its key, or if a path its port declares, the
+        # source of the binary, a manifest of the graph it declares, its port or the wrapper leaves it.
+        expect("a gate's run is keyed by the wrapper, the binary's sources and what its port declares",
+               gate_key is not None and gate_keys[0] == gate_key and None not in gate_keys
+               and all(a != b for a, b in zip(gate_keys, gate_keys[1:])), (gate_key, gate_keys))
+        expect("a gate run's words are in its key",
+               pd(gates5, WZ_VERIFY, [*gate_run, "--x"]) not in (None, gate_key))
+        no_gates = [["bash", WZ_VERIFY, "h"], ["bash", WZ_VERIFY, "none"], ["bash", WZ_VERIFY],
+                    ["bash", WZ_VERIFY, "o"], ["bash", WZ_VERIFY, "e"]]
+        # Red if a gate whose port declares nothing, one with no port, a wrapper run naming no gate,
+        # a declaration short of the variables it reads or one reading a variable no program's key
+        # holds is keyed, or is not said why: a plan would read back what reads it does not know.
+        expect("a gate run with no declaration, or one reading what no key holds, has no key, and says why",
+               [pd(gates5, WZ_VERIFY, a) for a in no_gates] == [None] * 5
+               and [UNKEYED.get((WZ_VERIFY, tuple(a), "")) for a in no_gates]
+               == ["the port of h declares no READS this reader reads", f"no gate none is in {GATE_PORTS}",
+                   f"it names no gate of {GATE_PORTS}", "the port of o declares no READS this reader reads",
+                   f"{gate_port('e')}: reads HOME of the environment"], UNKEYED)
+        ctx5 = context(fx4.root, gates5)
+        with contextlib.redirect_stderr(io.StringIO()):
+            gate_guard = [_guard_programs(fx4.root, ctx5, programs=(f"{WZ_VERIFY} {g}",), source="crates/core/src/inner.rs",
+                                          keyed=(), unkeyed=(), env_reader=reader) for g in ("g", "h")]
+        # Red if the guard reads a gate's run as a python program, or passes one with no key.
+        expect("the program guard holds a declared gate's run and finds one with no declaration", gate_guard == [0, 1],
+               gate_guard)
         store_output(key, run, "out\n")
         store_output(keys[1], run, 2)
         expect("a run's output and a failed run's exit are read back by its key, and by no other",
@@ -5409,7 +5542,7 @@ _GUARD_UNMOVED = "C0:python_floor_lint"
 #: The programs a plan runs for a value a lane captures whose output `--check` holds kept across a
 #: change to a crate's source (`_guard_programs`), each a path and the words it is given: each
 #: reads the tree's declarations, or asks cargo about the graph, alone.
-_GUARD_PROGRAMS = ("scripts/lib/nostd_workspace_members.py",)
+_GUARD_PROGRAMS = ("scripts/wz-verify.sh nostd_workspace_members",)
 #: The runs `--check` holds keyed, each printing what it reads of the tree's declarations (the
 #: platform declaration reads crate sources too): a plan reads each back while those stand.
 _GUARD_KEYED = ("scripts/lib/wz_package.py --required-platforms", "scripts/lib/wz_package.py --lane-plan linux-x86_64-glibc",
@@ -5421,6 +5554,13 @@ _GUARD_KEYED = ("scripts/lib/wz_package.py --required-platforms", "scripts/lib/w
 #: key of the tree holds.
 _GUARD_UNKEYED = ("scripts/lib/wz_package.py --ready", "scripts/lib/wz_config.py --pico-config-h query")
 _GUARD_SOURCE = "crates/wz-session-core/src/lib.rs"
+
+
+def _guard_argv(command: str) -> tuple[str, list[str]]:
+    """The program of a guarded run (a path and the words it is given) and the argv a lane runs it
+    with: a shell script, as the wrapper of the gates is, under bash, and any other under python3."""
+    path, *words = command.split()
+    return path, ["bash" if path.endswith(".sh") else "python3", path, *words]
 
 
 def _guard_programs(root: Path, ctx: Ctx, *, programs: tuple[str, ...] = _GUARD_PROGRAMS,
@@ -5438,8 +5578,7 @@ def _guard_programs(root: Path, ctx: Ctx, *, programs: tuple[str, ...] = _GUARD_
         return 1
     findings = 0
     for command in programs:
-        path, *words = command.split()
-        argv = ["python3", path, *words]
+        path, argv = _guard_argv(command)
         try:
             recs = [program_record(root, rev, path, argv, env_reader=env_reader) for rev in (ctx.tree.commit, changed)]
         except (DigestError, lane_graph.GraphError, GitError) as err:
@@ -5457,8 +5596,7 @@ def _guard_programs(root: Path, ctx: Ctx, *, programs: tuple[str, ...] = _GUARD_
                   f"{', '.join(json.loads(x)[0] for x in moved[:6]) or 'none'})", file=sys.stderr)
             findings += 1
     for command in (*keyed, *unkeyed):
-        path, *words = command.split()
-        argv = ["python3", path, *words]
+        path, argv = _guard_argv(command)
         try:
             rec = program_record(root, ctx.tree.commit, path, argv, env_reader=env_reader)
         except (DigestError, lane_graph.GraphError, GitError) as err:

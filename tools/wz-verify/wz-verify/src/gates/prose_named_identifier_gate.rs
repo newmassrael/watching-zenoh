@@ -4,9 +4,20 @@
 //! `prose-name`: a name this tree's tooling prose spells as code must be a name this tree carries,
 //! and the upstream-family names its Rust prose cites are held as a set.
 //!
-//! The port of `scripts/lib/prose_named_identifier_gate.py`, whose docstring states the rule, the
-//! two derivations (where prose is, what a code span is) and the classification. Its output is
-//! that script's, byte for byte, on a tree where the two readers agree.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! prose_named_identifier_gate`. It is the port of the script of the same name, whose output it
+//! gave byte for byte; that script is deleted, and the rule is this file's.
+//!
+//! # The rule
+//!
+//! A name this tree's tooling prose spells as code is a name this tree carries. Prose is a Python
+//! file's comments and docstrings, a hash-comment file's `#` lines, and Markdown, text and the
+//! atomic store whole; a code span is a backticked span holding one identifier (an UPPER_SNAKE
+//! constant or a `name()` call, optionally `$`-sigilled or carrying `=value`). A name that resolves
+//! nowhere is classified in [`ABSENT`] or fails, and the table is judged back: a row whose name now
+//! resolves fails, a row's paths equal the files whose prose names it, and a foreign row names an
+//! owner the tree really talks to. The upstream-family names the Rust prose cites and the tree does
+//! not carry are held as the set [`UPSTREAM_UNCARRIED`].
 //!
 //! This file is a tracked file of the tree the gate reads, and a line of it that is no prose can
 //! carry a name. So the names the gate holds absent (the keys of the absent table and the
@@ -14,7 +25,7 @@
 //! `spelled`: as written they match no name, and the verdict on the tree does not move because
 //! this file exists. For the same reason no test here spells one of them whole.
 //!
-//! Deliberate differences:
+//! # Differences from the script
 //!
 //! 1. The files are the corpus's tracked files; the script splits `git ls-files` on whitespace,
 //!    so a path with a space is two paths to it.
@@ -37,11 +48,16 @@ use wz_corpus::py::{basename, lstrip, strip, universal_newlines};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{pyparse, pytok, Corpus, SourceFile};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list, py_tuple};
 
-/// The script, whose pinned data resolves nothing.
-const SELF: &str = "scripts/lib/prose_named_identifier_gate.py";
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 static CODE_SPAN: LazyLock<Re> = LazyLock::new(|| Re::new(r"`([^`]{1,160})`", pyre::NONE));
 static CONST: LazyLock<Re> =
@@ -64,8 +80,13 @@ const SLASH_SUFFIX: [&str; 5] = [".rs", ".c", ".h", ".cpp", ".hpp"];
 /// The Rust verifier (the gates' ports): never a carrier of a name it reads.
 const VERIFIER: &str = "tools/wz-verify/";
 
-const TOOLING: [(&str, &[&str]); 3] = [
+const TOOLING: [(&str, &[&str]); 5] = [
     ("scripts/", &[".py", ".sh"]),
+    // The row tables (`scripts/lib/row_table.py`) keep the comments the legs of the non-default
+    // tests gate and the census's off-axis rows carried when they were code, so their prose stays
+    // tooling prose.
+    ("scripts/lib/nondefault_test_legs.toml", &[]),
+    ("scripts/lib/feature_surface_rows.toml", &[]),
     (".githooks/", &[]),
     (".github/", &[".yml", ".yaml"]),
 ];
@@ -86,24 +107,12 @@ type AbsentRow = (
     &'static [&'static str],
 );
 
-const ABSENT: [AbsentRow; 3] = [
-    (
-        "RTLD__LOCAL",
-        "foreign",
-        Some("libloading"),
-        &[
-            "scripts/lib/crossimpl_corpus.py",
-            "scripts/lib/prose_named_identifier_gate.py",
-        ],
-    ),
+const ABSENT: [AbsentRow; 2] = [
     (
         "SCE__WORKSPACE_ROOT",
         "foreign",
         Some("sce-codegen"),
-        &[
-            "scripts/lib/prose_named_identifier_gate.py",
-            "scripts/verify-codegen.sh",
-        ],
+        &["scripts/verify-codegen.sh"],
     ),
     (
         "ALGORITHM__MAP_BACKENDS",
@@ -136,17 +145,6 @@ const UPSTREAM_UNCARRIED: [&str; 19] = [
     "Z__SAMPLE_KIND_DEFAULT",
     "Z__SELECTOR_TIME",
     "Z__ZID_LENGTH",
-];
-
-/// The script's module-level assignments whose content is pinned data.
-const PINNED_DATA: [&str; 7] = [
-    "ABSENT",
-    "UPSTREAM_UNCARRIED",
-    "FIXTURES",
-    "BASE_UPSTREAM",
-    "BASE_TOOLING",
-    "BASE_ABSENT",
-    "FIXTURE_PINS",
 ];
 
 /// One row of the absent table, read.
@@ -239,30 +237,6 @@ fn python_prose(text: &str) -> BTreeSet<usize> {
     lines
 }
 
-/// The lines the script's pinned-data assignments cover.
-fn pinned_data_lines(text: &str) -> BTreeSet<usize> {
-    let mut lines = BTreeSet::new();
-    let Ok(tree) = pyparse::parse(text) else {
-        return lines;
-    };
-    for &node in tree.body() {
-        let targets: Vec<usize> = match tree.kind(node) {
-            K::Assign { targets, .. } => targets.clone(),
-            K::AnnAssign { target, .. } => vec![*target],
-            _ => continue,
-        };
-        let pinned = targets
-            .iter()
-            .any(|t| tree.name_id(*t).is_some_and(|id| PINNED_DATA.contains(&id)));
-        if pinned {
-            if let Some(span) = tree.span(node) {
-                lines.extend(span.line as usize..=span.end_line.max(span.line) as usize);
-            }
-        }
-    }
-    lines
-}
-
 fn hash_lines(body: &[&str]) -> BTreeSet<usize> {
     body.iter()
         .enumerate()
@@ -318,11 +292,10 @@ fn span_name(span: &str) -> Option<String> {
     CALL.match_(&text).map(|call| call.g(1).to_string())
 }
 
-/// One file as the gate reads it: its lines, its prose lines and its pinned-data lines.
+/// One file as the gate reads it: its lines and its prose lines.
 struct Read {
     lines: Vec<String>,
     prose: BTreeSet<usize>,
-    pinned: BTreeSet<usize>,
 }
 
 /// `name -> files`.
@@ -367,9 +340,8 @@ fn word_index(files: &[SourceFile]) -> BTreeMap<String, Vec<usize>> {
 /// The tracked files, read once, split into prose lines and code lines.
 struct Tree<'a> {
     corpus: &'a Corpus,
-    /// The tree the gate guards, read as the script reads its own root: the files a name is
-    /// searched in are those git greps, and the script's pinned data resolves nothing. A
-    /// fixture searches every file and has no pinned data.
+    /// The tree the gate guards: the files a name is searched in are those git greps. A fixture
+    /// searches every file.
     real: bool,
     cache: RefCell<HashMap<String, Rc<Read>>>,
     carried: RefCell<HashMap<String, bool>>,
@@ -406,15 +378,9 @@ impl<'a> Tree<'a> {
             return Rc::clone(read);
         }
         let text = self.text(rel);
-        let pinned = if self.real && rel == SELF {
-            pinned_data_lines(&text)
-        } else {
-            BTreeSet::new()
-        };
         let read = Rc::new(Read {
             lines: text.split('\n').map(str::to_string).collect(),
             prose: prose_lines(rel, &text),
-            pinned,
         });
         self.cache
             .borrow_mut()
@@ -507,7 +473,7 @@ impl<'a> Tree<'a> {
             }
             let read = self.read(&rel);
             for (i, line) in read.lines.iter().enumerate() {
-                if read.prose.contains(&(i + 1)) || read.pinned.contains(&(i + 1)) {
+                if read.prose.contains(&(i + 1)) {
                     continue;
                 }
                 if pattern.search(line).is_some() {
@@ -1149,8 +1115,16 @@ const CLI: Cli = Cli::new(&[
 .description("prose-named identifier gate");
 
 impl Gate for ProseNamedIdentifier {
-    fn python(&self) -> &'static str {
-        SELF
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify prose_named_identifier_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -1193,6 +1167,12 @@ impl Gate for ProseNamedIdentifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "prose_named_identifier_gate");
+    }
 
     fn fixture(name: &str) -> Vec<(&'static str, &'static str)> {
         fixtures()
@@ -1290,15 +1270,6 @@ mod tests {
         assert!(is_tooling(".githooks/pre-push"));
         assert!(is_tooling("scripts/x.sh"));
         assert!(!is_tooling("scripts/x.rs"));
-    }
-
-    #[test]
-    fn prose_named_identifier_gate_skips_the_scripts_pinned_data() {
-        let text = "ABSENT = {\n    \"X\": 1,\n}\nY = 2\nFIXTURES: dict = {}\n";
-        assert_eq!(
-            pinned_data_lines(text).into_iter().collect::<Vec<_>>(),
-            [1, 2, 3, 5]
-        );
     }
 
     #[test]

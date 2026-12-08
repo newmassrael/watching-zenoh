@@ -10,7 +10,7 @@ NOTHING.
 
 The debt this answers, 530, lives in the register half that is NOT the store,
 so there is no `debt-` id to cite and the provenance convention's explicit
-declaration is the only true one available. Its sibling `prose_feature_gate.py`
+declaration is the only true one available. Its sibling `prose_feature_gate`
 stands in the same place for the same reason. The item is named below in full
 instead, which is what a reader grepping for it will find.
 
@@ -94,7 +94,7 @@ A site whose subject or object this gate cannot fix — a pronoun, a relative
 clause, a name the graph does not carry — is NOT waved through. It has to be
 declared with the reason, and a declaration that no longer matches a site is
 also a FAIL, so the list cannot rot into a permission slip. That is the shape
-`prose_feature_gate.py` and `ext_name::DECLARED_EMPTY` already use here.
+`prose_feature_gate` and `ext_name::DECLARED_EMPTY` already use here.
 
 Three discriminators were added after the scan got a site WRONG, and each one
 is a real sentence in this tree rather than a hypothetical: a subject fixed by
@@ -196,15 +196,6 @@ UNRESOLVED_DECLARED: dict[tuple[str, str, str], str] = {
         "docs/rfc-sce-protocol-synthesis.md",
         "sce-rust-runtime->no_std",
     ): "the object is a Rust compilation mode, not a package",
-    (
-        "clause",
-        "scripts/lib/analysis_surface_parity.py",
-        "wz-analyze->wz-tls-record",
-    ): (
-        "a relative clause: the ticked name is the OBJECT of the denial and "
-        "the subject is an unticked noun phrase, so both roles this gate needs "
-        "belong to something it did not read"
-    ),
     (
         "arrow",
         "crates/wz-integration-tests/src/lib.rs",

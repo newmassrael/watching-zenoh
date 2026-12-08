@@ -5,11 +5,22 @@
 //! expansion of `args.rs` has no emission site for, or one it emits only behind a guard that
 //! names the partner.
 //!
-//! The port of `scripts/lib/flag_precondition_gate.py`, whose docstring states where the rules
-//! and the sites are derived from and what the gate does not claim. Its output is that script's,
-//! byte for byte, on a tree where the two readers agree.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! flag_precondition_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A flag the demo binary refuses without a partner is either one the config expansion has no site
+//! for, or one it emits only behind a guard. The rules come from the files the Rust
+//! argv-precondition test reads, named by its `REFUSAL_SOURCES`; the sites come from `args.rs`:
+//! every `Expansion::pair` and `Expansion::presence` call and every raw `added.push`, table-driven
+//! ones resolved through the literal they loop over. For every guarded site it prints whether the
+//! partner is named in the guard directly, through one binding, or not textually. Whether a guard
+//! is the right one is the dynamic test's half, and a precondition the binary does not enforce by
+//! refusing is not in the rule set.
+//!
+//! # Differences from the script
 //!
 //! 1. Comments are blanked by the language's lexer (`wz_corpus::strip`), not by
 //!    `rust_comments.py`.
@@ -27,8 +38,24 @@ use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus, Literals};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Docstring, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[
+        "crates/wz-ap-demo/src/args.rs",
+        "crates/wz-ap-demo/src/main.rs",
+        "crates/wz-open-plan/src/lib.rs",
+        "crates/wz-open-plan/src/zenoh_config.rs",
+        "crates/wz-runtime-tokio/src/lib.rs",
+        "crates/wz-runtime-tokio/src/zenoh_config.rs",
+        "crates/wz-runtime-tokio/src/zenoh_config/mod.rs",
+    ],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const DEMO_SRC: &str = "crates/wz-ap-demo/src";
 const ARGS_RS: &str = "crates/wz-ap-demo/src/args.rs";
@@ -961,7 +988,7 @@ fn run(tree: &Tree, verbose: bool) -> Report {
 const CLI: Cli = Cli::new(&[Arg::flag(&["--verbose"], "verbose")]).description(DOC);
 
 /// The script's docstring, which its argparse prints as the description.
-const DOC: &str = r#"R2144 (no register item) — THE PRECONDITION SET, DERIVED FROM BOTH SIDES.
+const DOC: Docstring = r#"R2144 (no register item) — THE PRECONDITION SET, DERIVED FROM BOTH SIDES.
 
 The citation is `no register item` for the reason its siblings give: the item
 this closes -- unregistered open-debt item 218 -- lives in the agent-memory
@@ -1036,7 +1063,7 @@ a failure rather than a clean run. A gate that cannot find its subject must not
 report on it.
 
 Usage:
-    python3 scripts/lib/flag_precondition_gate.py [--verbose]
+    bash scripts/wz-verify.sh flag_precondition_gate [--verbose]
 "#;
 
 /// The gate.
@@ -1056,8 +1083,16 @@ fn tree_of(cx: &Context) -> Result<Tree<'_>, Report> {
 }
 
 impl Gate for FlagPrecondition {
-    fn python(&self) -> &'static str {
-        "scripts/lib/flag_precondition_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify flag_precondition_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -1096,6 +1131,12 @@ impl Gate for FlagPrecondition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "flag_precondition_gate");
+    }
 
     const MAIN_RS: &str = concat!(
         "fn main() {\n",
@@ -1328,12 +1369,12 @@ mod tests {
         assert_eq!(report.code, 2);
         assert_eq!(
             report.stderr,
-            "usage: flag_precondition_gate.py [-h] [--verbose]\n\
-             flag_precondition_gate.py: error: unrecognized arguments: --selftest\n"
+            "usage: wz-verify flag_precondition_gate [-h] [--verbose]\n\
+             wz-verify flag_precondition_gate: error: unrecognized arguments: --selftest\n"
         );
         let help = GATE.main(&cx, &["--help".to_string()]);
         assert!(help.stdout.starts_with(
-            "usage: flag_precondition_gate.py [-h] [--verbose]\n\nR2144 (no register item)"
+            "usage: wz-verify flag_precondition_gate [-h] [--verbose]\n\nR2144 (no register item)"
         ));
         assert!(help
             .stdout

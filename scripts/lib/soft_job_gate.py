@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh soft_job_gate by every
+# caller of its check. This file stays for --hosted and --hosted-last, which
+# ask GitHub, and for its selftest.
 """R4583 (no register item) -- every soft job of a workflow carries a promise, and keeps it.
 
 ## The defect this closes
@@ -1333,6 +1337,20 @@ def origin_repo() -> tuple:
 MAIN_EVENTS = ("push", "schedule")
 
 
+def main_events(doc) -> tuple:
+    """The events whose runs on main are the workflow's main runs. A dispatch that takes no input
+    runs the whole workflow, as its push or schedule does (nightly.yml's night is dispatched once
+    main moved, docs/design/hosted-verdict-flow.md 2.4), so its runs are main runs too; one that
+    takes inputs may narrow its run, and a narrowed run would read as jobs that did not run."""
+    triggers = _triggers(doc) if isinstance(doc, dict) else {}
+    if "workflow_dispatch" not in triggers:
+        return MAIN_EVENTS
+    filters = triggers["workflow_dispatch"]
+    if isinstance(filters, dict) and filters.get("inputs"):
+        return MAIN_EVENTS
+    return (*MAIN_EVENTS, "workflow_dispatch")
+
+
 def newest_first(by_event) -> list:
     """The runs of every event in one list, newest first, each run once."""
     seen: dict = {}
@@ -1352,10 +1370,10 @@ class Api:
             raise Unreadable(f"run {run_id}: the answer carries no run")
         return doc
 
-    def main_runs(self, workflow: str, n: int) -> list:
+    def main_runs(self, workflow: str, n: int, events: tuple = MAIN_EVENTS) -> list:
         name = workflow.rsplit("/", 1)[-1]
         by_event = []
-        for event in MAIN_EVENTS:
+        for event in events:
             doc = _gh_json(
                 f"{self.base}/workflows/{name}/runs?branch=main&event={event}"
                 f"&status=completed&per_page={n}"
@@ -1419,8 +1437,9 @@ def run_hosted(argv: list) -> int:
         else:
             n = int(argv[1]) if len(argv) == 2 else window
             for wf in sorted({s.workflow for s, _ in entries}):
-                runs_by_wf[wf] = api.main_runs(wf, n)
-                print(f"soft-job hosted: {wf}: {len(runs_by_wf[wf])} completed main push or scheduled run(s)")
+                events = main_events(_yaml_load(texts.get(wf) or "", wf))
+                runs_by_wf[wf] = api.main_runs(wf, n, events)
+                print(f"soft-job hosted: {wf}: {len(runs_by_wf[wf])} completed main run(s) of {', '.join(events)}")
     except Unreadable as exc:
         print(f"soft-job hosted NOT-MEASURED: {exc}", file=sys.stderr)
         return EXIT_NOT_MEASURED
@@ -1829,6 +1848,13 @@ def _selftest_hosted(say) -> None:
         [r["id"] for r in newest_first([pushes, nights])] == [3, 2, 1],
     )
     say("main runs: a workflow with no scheduled run reads its push runs", newest_first([pushes, []]) == pushes)
+    # Red if a dispatch that narrows its run is read as a main run, or a whole one is not.
+    say("main events: a dispatch with no input is a main run",
+        main_events({"on": {"workflow_dispatch": None}}) == (*MAIN_EVENTS, "workflow_dispatch"))
+    say("main events: a dispatch with inputs may narrow its run and is not read",
+        main_events({"on": {"schedule": [], "workflow_dispatch": {"inputs": {"only": {}}}}}) == MAIN_EVENTS)
+    say("main events: a workflow with no dispatch reads its push and scheduled runs",
+        main_events({"on": {"push": None}}) == MAIN_EVENTS)
 
     def reading(site, job, log=no_log):
         return read_site(site, job, log)[0]

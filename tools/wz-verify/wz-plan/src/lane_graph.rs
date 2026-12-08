@@ -431,7 +431,7 @@ fn workspace(
     } else {
         format!("{root}/Cargo.lock")
     };
-    let lock = parse_lock(&tree.text(&lock_path)?.unwrap_or_default(), &lock_path)?;
+    let lock = parse_lock(tree.text(&lock_path)?.unwrap_or_default(), &lock_path)?;
     let nested: Vec<&String> = manifests
         .keys()
         .filter(|d| {

@@ -4,6 +4,10 @@
 //! `nondefault-feature-legs`: every non-default feature of the engine and session crates is turned
 //! on by a leg of the non-default tests gate, or a row here says where else it is exercised.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! nondefault_feature_legs_gate`, in place of its script. The script stays for the modules that
+//! import it (`capi_library_build`, `pinned_library_gate`), until they are ported.
+//!
 //! The port of `scripts/lib/nondefault_feature_legs_gate.py`, whose docstring states the defect,
 //! how the population is derived and what a row of each kind must hold. `--check` (or no
 //! argument) and `--selftest` print what the script prints, on the same streams, with the same
@@ -28,8 +32,16 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list, py_tuple};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["scripts/lib/nondefault-tests-gate.sh"],
+    env: &[],
+    outside: &[],
+};
 
 pub const LEGS_FILE: &str = "scripts/lib/nondefault-tests-gate.sh";
 
@@ -1194,8 +1206,16 @@ pub struct NondefaultFeatureLegsGate;
 pub const GATE: &dyn Gate = &NondefaultFeatureLegsGate;
 
 impl Gate for NondefaultFeatureLegsGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/nondefault_feature_legs_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/nondefault_feature_legs_gate.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -1234,6 +1254,12 @@ impl Gate for NondefaultFeatureLegsGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "nondefault_feature_legs_gate");
+    }
 
     fn argv(args: &[&str]) -> Vec<String> {
         args.iter().map(|a| a.to_string()).collect()

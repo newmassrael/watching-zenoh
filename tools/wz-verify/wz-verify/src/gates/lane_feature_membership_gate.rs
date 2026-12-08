@@ -5,13 +5,23 @@
 //! `#[ignore]` note declares, every ignored test must be selected by some lane, and every owner a note
 //! names (`Layer <X> runs via`) must be a registered layer that selects the test.
 //!
-//! The port of `scripts/lib/lane_feature_membership_gate.py`, whose docstring states the defect,
-//! both sides of the comparison, the cfg-site filter and the owner arm. run-ci.sh's builds are read
-//! by [`feature_closure::cargo_builds`], its helper calls by [`retarget_test_refs::expand`], the test
-//! files by [`test_sources::files`], and a feature closure is `cargo tree` through the corpus
-//! ([`feature_closure::closure`]).
+//! The gate Layer C0s of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! lane_feature_membership_gate`. It is the port of the script of the same name, whose output it
+//! gave byte for byte; that script is deleted, and the rule is this file's. run-ci.sh's builds are
+//! read by [`feature_closure::cargo_builds`], its helper calls by [`retarget_test_refs::expand`],
+//! the test files by [`test_sources::files`], and a feature closure is `cargo tree` through the
+//! corpus ([`feature_closure::closure`]).
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! An e2e test does not run against a binary that lacks a feature its own `#[ignore]` note
+//! declares, every ignored test is selected by some lane, and every owner a note names (`Layer <X>
+//! runs via`) is a registered layer that selects the test. The lanes' builds and their feature
+//! closures are read from `scripts/run-ci.sh` and `cargo tree`; a test selected by a lane whose
+//! build lacks a feature the test's cfg sites need, an ignored test no lane selects, and an owner
+//! that does not select its test are findings.
+//!
+//! # Differences from the script
 //!
 //! 1. The test files, the manifests and the cfg sites are the corpus's, where the script walks
 //!    the disk (`rglob`, `glob`): an ignored file is read there and not here.
@@ -28,9 +38,17 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
 use super::crossimpl_corpus::unescape_rust_string;
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::pylib::{feature_closure, retarget_test_refs, test_sources};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 const TESTS_DIR: &str = "crates/wz-integration-tests/tests";
 const RUN_CI: &str = "scripts/run-ci.sh";
@@ -962,8 +980,16 @@ pub struct LaneFeatureMembershipGate;
 pub const GATE: &dyn Gate = &LaneFeatureMembershipGate;
 
 impl Gate for LaneFeatureMembershipGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/lane_feature_membership_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify lane_feature_membership_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -993,6 +1019,12 @@ impl Gate for LaneFeatureMembershipGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "lane_feature_membership_gate");
+    }
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()

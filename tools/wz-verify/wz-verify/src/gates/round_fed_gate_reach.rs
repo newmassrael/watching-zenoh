@@ -29,7 +29,7 @@ use wz_corpus::pyparse::parse;
 use wz_corpus::pyre::{self, escape, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Report};
 use crate::text::py_str_list;
 
 const LIB_REL: &str = "scripts/lib";
@@ -48,7 +48,7 @@ pub const DEFERRED: &[(&str, &str)] = &[
         concat!(
             "R3951 -- its subject is one BUILT ELF named on the command line, and no ",
             "lane builds an image for it. It reaches the round only through its ",
-            "import of `stack_frame_gate.py`, whose frame reader it runs over the ",
+            "import of `scripts/lib/stack_frame_gate.py`, whose frame reader it runs over the ",
             "disassembly. It is an instrument, run by hand on the images of the tree ",
             "before a change and the tree after, and it grades nothing, so a round ",
             "that moves its subject loses no verdict by no lane running it.",
@@ -1130,8 +1130,8 @@ const CLI: Cli = Cli::new(&[Arg::flag(&["--selftest"], "selftest").help("drive t
     .description("a gate fed by what a round changes must run where the round happens");
 
 impl Gate for RoundFedGateReach {
-    fn python(&self) -> &'static str {
-        "scripts/lib/round_fed_gate_reach.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/round_fed_gate_reach.py")
     }
 
     fn check_args(&self) -> &'static [&'static str] {

@@ -45,7 +45,7 @@ sitting in that exception the whole time. What a round changes is tracked
 files, so the class is: A GATE IS ROUND-FED WHEN IT READS TRACKED FILES,
 whether it finds them by enumerating a corpus or by naming one.
 
-The fourth instance, R2652: `hook_gate_boundary_gate.py` reads exactly one
+The fourth instance, R2652: `hook_gate_boundary_gate` reads exactly one
 tracked file, `.githooks/pre-push`, and every round that adds a gate changes
 it. It enumerates nothing, so it sat outside the class, ran only in hosted CI,
 and refused the gate R2652 had just added -- for a NAME its own grammar could
@@ -173,7 +173,7 @@ DEFERRED: dict[str, str] = {
     "image_top_report.py": (
         "R3951 -- its subject is one BUILT ELF named on the command line, and no "
         "lane builds an image for it. It reaches the round only through its "
-        "import of `stack_frame_gate.py`, whose frame reader it runs over the "
+        "import of `scripts/lib/stack_frame_gate.py`, whose frame reader it runs over the "
         "disassembly. It is an instrument, run by hand on the images of the tree "
         "before a change and the tree after, and it grades nothing, so a round "
         "that moves its subject loses no verdict by no lane running it."
@@ -323,7 +323,7 @@ def invocations(text: str) -> set[str]:
     Most gates spell the path on their own invocation line
     (`python3 scripts/lib/x.py`). The hook's gate 2z ran a LIST, and that list held BARE
     names with the prefix on the invocation instead -- which is not cosmetic:
-    `hook_gate_boundary_gate.py` grades a section by matching
+    `hook_gate_boundary_gate` grades a section by matching
     `(python3|bash)\\s+scripts/` against its code, so a loop expanding a full
     path out of an array reads to that gate as a section that runs NOTHING.
     MEASURED rather than supposed: R2576 shipped the array form and hosted

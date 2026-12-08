@@ -5,6 +5,10 @@
 //! read another's corpus derive that target's seeds, and the resolved packages' manifests
 //! forward every feature under its own name and build their targets.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh fuzz_seeds`, in
+//! place of its script's pure modes. The seed writer and `--features-of`, which `scripts/fuzz.sh`
+//! runs, stay with the script.
+//!
 //! The port of `scripts/lib/fuzz_seeds.py`'s `--selftest` only. The script is the fuzz lane's
 //! seed generator: it writes each target's seeds into a directory (`write`), and
 //! `--features-of` resolves the release profile through `verify_plan`. Those stay the
@@ -34,8 +38,16 @@ use std::collections::HashSet;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 const CAPTURES: &str = "captures/";
 const PROTOS: &str = "crates/wz-capture/testdata/nanopb/";
@@ -635,8 +647,16 @@ pub struct FuzzSeeds;
 pub const GATE: &dyn Gate = &FuzzSeeds;
 
 impl Gate for FuzzSeeds {
-    fn python(&self) -> &'static str {
-        "scripts/lib/fuzz_seeds.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/fuzz_seeds.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -671,6 +691,12 @@ impl Gate for FuzzSeeds {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "fuzz_seeds");
+    }
 
     use super::*;
 

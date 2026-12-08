@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh crossimpl_corpus by every
+# caller of the gate. This file stays for the modules that import it until they
+# are ported: lib/binary_freshness_lint.py, lib/crossimpl_audit.py,
+# lib/test_discipline_gate.py.
 """R311y259 (no register item) — the CROSS-IMPL PROOF corpus: one predicate, two consumers.
 
 This module answers two questions about `crates/wz-integration-tests/tests/*.rs`,

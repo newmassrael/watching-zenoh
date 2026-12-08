@@ -3,11 +3,21 @@
 
 //! `armed_skip_guard`: an arming flag has to be read on every branch that declines to run.
 //!
-//! The port of `scripts/lib/armed_skip_guard.py`, whose docstring states the GUARD, CONSUME and
-//! LIVE axes and why each population must be non-empty. Its findings and its OK line go to
-//! stdout, as the script prints them.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! armed_skip_guard`. It is the port of the script of the same name, whose output it gave byte for
+//! byte; that script is deleted, and the rule is this file's. Its findings and its OK line go to
+//! stdout.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! An arming flag is read on every branch that declines to run. A lane that needs a machine-local
+//! oracle skips when it is absent, and its `WZ_..._REQUIRE` flag turns that skip into a failure on
+//! the job that provisions it; the flag read at one decline and not at another lets an armed lane
+//! pass having run nothing. Three populations are derived, with no exemption table: the declines
+//! guarded by a flag (GUARD), the flags each lane consumes (CONSUME) and the lanes that run (LIVE),
+//! and each must be non-empty; a decline in an armed lane that does not read the flag is a finding.
+//!
+//! # Differences from the script
 //!
 //! 1. The files are the corpus's: the tracked ones and the untracked ones git does not ignore. The
 //!    script lists the shell scripts and the lane surface with `git ls-files` (tracked only) and
@@ -31,9 +41,15 @@ use wz_corpus::ast::{Id, Tree, C, K};
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, pyparse, Corpus};
 
-use crate::gate::{prog, Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 
-const SELF_PATH: &str = "scripts/lib/armed_skip_guard.py";
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[".github", "crates", "scripts"],
+    env: &[],
+    outside: &[],
+};
 
 static HANDLE: LazyLock<Re> = LazyLock::new(|| Re::new(r"\bWZ_[A-Z0-9_]*_REQUIRE\b", pyre::NONE));
 static FUNC: LazyLock<Re> = LazyLock::new(|| {
@@ -682,7 +698,7 @@ fn tree_inputs(corpus: &Corpus) -> Inputs {
     shell.sort();
     let mut python: Vec<String> = files("scripts")
         .into_iter()
-        .filter(|p| p.ends_with(".py") && p != SELF_PATH)
+        .filter(|p| p.ends_with(".py"))
         .collect();
     by_components(&mut python);
     let mut listed: Vec<String> = ["scripts", ".github", "crates"]
@@ -1057,14 +1073,22 @@ const CLI: Cli = Cli::new(&[
     Arg::flag(&["--check"], "check").help("walk this tree"),
     Arg::flag(&["--selftest"], "selftest").help("drive the fixtures"),
 ])
-.description("R2247 (no register item) -- an arming flag has to be read on EVERY branch\nthat declines to run.\n\nCloses item 598 of the unregistered register, which lives outside this\nrepository -- which is why the citation above reads \"no register item\", the\nsame position `armed_oracle_census.py` records for 562 and\n`cdylib_soname_gate.py` for 521. The item is named in full here, which is what\na reader grepping for it will find.\n\n## The failure this ends\n\nA lane that needs a machine-local oracle SKIPs when the oracle is absent, and a\n`WZ_..._REQUIRE` flag turns that skip into a failure on the job that PROVISIONS\nit. That is the tree's standing answer to \"a population of zero reports green\".\n\nThe flag is read at one branch, and lanes decline at several. Layer C1ce had two\ndeclines and consulted `WZ_C1CE_REQUIRE` at the first: with the flag armed and\nthe examples clone moved away, the lane printed `pass (0s)` and `run-ci: all\nrequired layers pass`, having compiled nothing. Layer Q was the same shape at\nscale -- thirteen declines, two of which consulted `WZ_Q_REQUIRE`, under a job\nwhose own comment says \"any footprint SKIP here is a provisioning regression\".\n\nSo the flag existing is not the property anybody wanted. The property is that\nevery decline is behind it, and nothing measured that.\n\n## Why this is a different gate from `armed_oracle_census.py`\n\nThat file walks the armings run-ci.sh SETS -- `WZ_..._REQUIRE=1 cargo ...` --\nand asks what the machine must already have. This one walks the armings a lane\nREADS. The two populations are disjoint by construction, which is exactly why\nthe census was green across every round C1ce was broken.\n\n## What is derived, and what would be an escape hatch\n\nThe population is derived twice over and there is no exemption table:\n\n  * GUARD -- every tracked `scripts/**.sh`, parsed into scopes (a function, or\n    the file's top level). A scope that reads a handle is ARMED; in an armed\n    scope every SKIP notice must have the handle read on a path that DOMINATES\n    it (the same block, or an enclosing one, lexically earlier). A read through\n    a variable the handle was assigned to counts -- `lint_required` and\n    `m_required` are that shape and they are real guards.\n\n  * GUARD, Python -- the same question of `scripts/lib/*.py`, over the AST\n    rather than the text. Two gates read a flag from `os.environ` and decline\n    in Python, and a rule that only walked shell would have said \"no finding\"\n    about a language it never opened. Both were measured correct on the day\n    this was written; that is a fact about today, and the reason to walk them\n    is that nothing was keeping it true.\n\n  * CONSUME -- the tree's answer to a lane with many declines is a helper\n    (`_z_unavailable`, `_q_unavailable`), which moves the SKIP text out of the\n    lane and would move it out of the GUARD population with it. A helper whose\n    non-zero return nobody reads is the same hole one level up, so every call to\n    an arming helper must consume its status: a `||`/`&&` list, an `if`/`while`\n    condition, a `!`, or a following `return $?`.\n\n  * LIVE -- a `WZ_..._REQUIRE` NAMED on the lane surface must be read or set\n    somewhere in the tree. `run-ci.sh` claimed a WZ_C1BC_REQUIRE=1 prefix turned\n    a skip into a failure; no such name is read anywhere, and the paragraph is\n    about C1ce's neighbour C1cc. A flag nobody reads arms nothing, and prose is\n    where that is invisible.\n\nPython sources are on the LIVE axis's naming side too, minus their string\nliterals -- tokenized, not regexed. That distinction is structural rather than\nan exemption: `armed_oracle_census.py` carries WZ_X_REQUIRE and WZ_NEW_REQUIRE\ninside a docstring and a selftest fixture, which are names of nothing on\npurpose, while a typo in a `#` comment is a claim like any other.\n\n⚠ Those three flag names are deliberately NOT written as code spans here.\nR2253 (open-debt item 601) removed the `hypothetical` kind from\n`prose_named_identifier_gate.py`, which had been the way a nonexistent name\nkept a code span: a span holding one identifier asserts the identifier exists,\nso a sentence ABOUT a name's absence spells it in plain text.\n\nAn empty population FAILs. Every assertion here is about a set, an empty set\nagrees with everything, and if the last armed lane genuinely goes then this\nfloor comes down in the commit that removed it.\n");
+.description("R2247 (no register item) -- an arming flag has to be read on EVERY branch\nthat declines to run.\n\nCloses item 598 of the unregistered register, which lives outside this\nrepository -- which is why the citation above reads \"no register item\", the\nsame position `armed_oracle_census.py` records for 562 and\n`cdylib_soname_gate.py` for 521. The item is named in full here, which is what\na reader grepping for it will find.\n\n## The failure this ends\n\nA lane that needs a machine-local oracle SKIPs when the oracle is absent, and a\n`WZ_..._REQUIRE` flag turns that skip into a failure on the job that PROVISIONS\nit. That is the tree's standing answer to \"a population of zero reports green\".\n\nThe flag is read at one branch, and lanes decline at several. Layer C1ce had two\ndeclines and consulted `WZ_C1CE_REQUIRE` at the first: with the flag armed and\nthe examples clone moved away, the lane printed `pass (0s)` and `run-ci: all\nrequired layers pass`, having compiled nothing. Layer Q was the same shape at\nscale -- thirteen declines, two of which consulted `WZ_Q_REQUIRE`, under a job\nwhose own comment says \"any footprint SKIP here is a provisioning regression\".\n\nSo the flag existing is not the property anybody wanted. The property is that\nevery decline is behind it, and nothing measured that.\n\n## Why this is a different gate from `armed_oracle_census.py`\n\nThat file walks the armings run-ci.sh SETS -- `WZ_..._REQUIRE=1 cargo ...` --\nand asks what the machine must already have. This one walks the armings a lane\nREADS. The two populations are disjoint by construction, which is exactly why\nthe census was green across every round C1ce was broken.\n\n## What is derived, and what would be an escape hatch\n\nThe population is derived twice over and there is no exemption table:\n\n  * GUARD -- every tracked `scripts/**.sh`, parsed into scopes (a function, or\n    the file's top level). A scope that reads a handle is ARMED; in an armed\n    scope every SKIP notice must have the handle read on a path that DOMINATES\n    it (the same block, or an enclosing one, lexically earlier). A read through\n    a variable the handle was assigned to counts -- `lint_required` and\n    `m_required` are that shape and they are real guards.\n\n  * GUARD, Python -- the same question of `scripts/lib/*.py`, over the AST\n    rather than the text. Two gates read a flag from `os.environ` and decline\n    in Python, and a rule that only walked shell would have said \"no finding\"\n    about a language it never opened. Both were measured correct on the day\n    this was written; that is a fact about today, and the reason to walk them\n    is that nothing was keeping it true.\n\n  * CONSUME -- the tree's answer to a lane with many declines is a helper\n    (`_z_unavailable`, `_q_unavailable`), which moves the SKIP text out of the\n    lane and would move it out of the GUARD population with it. A helper whose\n    non-zero return nobody reads is the same hole one level up, so every call to\n    an arming helper must consume its status: a `||`/`&&` list, an `if`/`while`\n    condition, a `!`, or a following `return $?`.\n\n  * LIVE -- a `WZ_..._REQUIRE` NAMED on the lane surface must be read or set\n    somewhere in the tree. `run-ci.sh` claimed a WZ_C1BC_REQUIRE=1 prefix turned\n    a skip into a failure; no such name is read anywhere, and the paragraph is\n    about C1ce's neighbour C1cc. A flag nobody reads arms nothing, and prose is\n    where that is invisible.\n\nPython sources are on the LIVE axis's naming side too, minus their string\nliterals -- tokenized, not regexed. That distinction is structural rather than\nan exemption: `armed_oracle_census.py` carries WZ_X_REQUIRE and WZ_NEW_REQUIRE\ninside a docstring and a selftest fixture, which are names of nothing on\npurpose, while a typo in a `#` comment is a claim like any other.\n\n⚠ Those three flag names are deliberately NOT written as code spans here.\nR2253 (open-debt item 601) removed the `hypothetical` kind from\n`wz-verify prose_named_identifier_gate`, which had been the way a nonexistent name\nkept a code span: a span holding one identifier asserts the identifier exists,\nso a sentence ABOUT a name's absence spells it in plain text.\n\nAn empty population FAILs. Every assertion here is about a set, an empty set\nagrees with everything, and if the last armed lane genuinely goes then this\nfloor comes down in the commit that removed it.\n");
 
 /// The gate, as the registry finds it.
 pub const GATE: &dyn Gate = &ArmedSkipGuard;
 
 impl Gate for ArmedSkipGuard {
-    fn python(&self) -> &'static str {
-        "scripts/lib/armed_skip_guard.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify armed_skip_guard")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -1121,6 +1145,12 @@ impl Gate for ArmedSkipGuard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "armed_skip_guard");
+    }
 
     fn case(name: &str) -> (u8, Report, bool) {
         let (_, files, want) = cases()
@@ -1265,7 +1295,7 @@ mod tests {
             assert_eq!(out.code, 2);
             assert_eq!(
                 out.stderr,
-                "usage: armed_skip_guard.py [-h] [--check] [--selftest]\narmed_skip_guard.py: error: pass exactly one of --check / --selftest\n"
+                "usage: wz-verify armed_skip_guard [-h] [--check] [--selftest]\nwz-verify armed_skip_guard: error: pass exactly one of --check / --selftest\n"
             );
         }
     }

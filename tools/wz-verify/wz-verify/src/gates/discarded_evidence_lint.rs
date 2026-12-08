@@ -3,13 +3,19 @@
 
 //! `discarded-evidence lint`: refuse a child process whose stdout is captured and stderr binned.
 //!
-//! The port of `scripts/lib/discarded_evidence_lint.py`, whose docstring states the defect, the
-//! shape flagged (inside one `Command::new(` chain, ended by its `.spawn()` / `.status()` /
-//! `.output()`: `.stdout(Stdio::from(..))` together with `.stderr(Stdio::null())`) and the shapes
-//! deliberately left alone. Its output is that script's, byte for byte, on a tree where the two
-//! readers agree.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! discarded_evidence_lint`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! A child process whose stdout is captured must not have its stderr binned. Inside one `Command`
+//! builder chain, bounded by the `.spawn()`, `.status()` or `.output()` that ends it,
+//! `.stdout(Stdio::from(..))` together with `.stderr(Stdio::null())` is a finding, in either order.
+//! The reverse (stdout nulled, stderr captured) is the deliberate shape for the programs that log
+//! on stderr, and a chain that nulls both has no reader to mislead, so neither is flagged.
+//!
+//! # Differences from the script
 //!
 //! 1. The files scanned are the corpus's `crates/**.rs`: the tracked ones and the untracked ones
 //!    git does not ignore, where the Python walks the directory, so the count of sources scanned
@@ -24,7 +30,15 @@ use std::sync::LazyLock;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 const CRATES: &str = "crates";
 
@@ -136,8 +150,16 @@ pub struct DiscardedEvidence;
 pub const GATE: &dyn Gate = &DiscardedEvidence;
 
 impl Gate for DiscardedEvidence {
-    fn python(&self) -> &'static str {
-        "scripts/lib/discarded_evidence_lint.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify discarded_evidence_lint")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -163,6 +185,12 @@ impl Gate for DiscardedEvidence {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "discarded_evidence_lint");
+    }
 
     const CHAINS: &str = "fn f() {\n    let a = Command::new(\"pico\")\n        .stderr(Stdio::null())\n        .stdout(Stdio::from(out))\n        .spawn();\n    let b = Command::new(\"zenohd\")\n        .stdout(Stdio::null())\n        .stderr(Stdio::from(log))\n        .spawn();\n    let c = Command::new(\"x\").stdout(Stdio::null()).stderr(Stdio::null()).status();\n    let d = Command::new(\"y\").stdout(Stdio::from(o)).status();\n    let e = Command::new(\"z\").stderr(Stdio::null()).output();\n}\n";
 

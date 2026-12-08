@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The gate is its port, run as scripts/wz-verify.sh
+# nondefault_feature_legs_gate by every caller of the gate. This file stays for
+# the modules that import it until they are ported: lib/capi_library_build.py,
+# lib/pinned_library_gate.py.
 """R4607 (no register item) -- every non-default feature of the engine and session crates is turned
 on by a leg of the non-default tests gate, or a row here says where else it is exercised.
 

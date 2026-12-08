@@ -3,18 +3,33 @@
 
 //! `workflow-cache-budget`: every hosted cache key class is declared, owned and budgeted.
 //!
-//! The port of `scripts/lib/workflow_cache_budget_gate.py`, whose docstring states the eight
-//! rules it holds the workflows and `.github/cache-classes.json` to. It is run with no argument
-//! (`run-ci.sh` does) or with `--selftest` alone, as the script reads its argv.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! workflow_cache_budget_gate`. It is the port of the script of the same name, whose output it gave
+//! byte for byte; that script is deleted, and the rule is this file's. It is run with no argument
+//! or with `--selftest` alone.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every hosted cache key class is declared, owned and budgeted in `.github/cache-classes.json`.
+//! Over every cache use in the workflows and the composite actions they call: each use falls in
+//! exactly one declared class and each class has a use; the jobs that save a class are its declared
+//! owners and the jobs that only read a shared key are its declared readers; a key that names a
+//! commit or a run is refused unless its class allows it; and the declared sizes stay under the
+//! repository's cache cap. The pruner, `.github/workflows/cache-prune.yml`, holds only a
+//! schedule, a manual dispatch and a default-branch `workflow_run`, with one job whose token is
+//! `actions: write` and `contents: read`. Its `workflow_run` follows `ci.yml`, `nightly.yml`
+//! and `platform.yml`, whose superseded generations it deletes after each run, and no job of
+//! those runs deletes a cache: one would wait for every saver and then hold the run and its
+//! concurrency group open for a runner of its own.
+//!
+//! # Differences from the script
 //!
 //! 1. The workflows and actions are the corpus's `.github/workflows/*.yml` and
 //!    `.github/actions/**/action.yml`, not a glob of the disk: a file git ignores is not read.
 //! 2. A `generation_suffix` or `stale_patterns` entry is held to the `regex` crate's syntax,
 //!    not to Python's `re.compile`, and a refused one is worded with that crate's error. Every
 //!    entry the registry carries is valid to both.
-//! 3. Any other argument prints `usage: scripts/lib/workflow_cache_budget_gate.py [--selftest]`,
+//! 3. Any other argument prints `usage: wz-verify workflow_cache_budget_gate [--selftest]`,
 //!    the script's `sys.argv[0]` as `run-ci.sh` runs it, whatever path it was run by.
 //! 4. A value of a type the script does not expect where it would raise (a workflow that is not
 //!    a mapping, a step that is not one) is read as absent, where the script dies.
@@ -25,10 +40,18 @@ use std::sync::LazyLock;
 use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::yaml::{self, Y};
-use wz_corpus::Corpus;
+use wz_corpus::{Corpus, Tracer};
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::{py_str, py_str_list, py_tuple};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &["GITHUB_ACTIONS"],
+    outside: &["the clock"],
+};
 
 pub const REGISTRY: &str = ".github/cache-classes.json";
 pub const PRUNE_WORKFLOW: &str = ".github/workflows/cache-prune.yml";
@@ -542,9 +565,10 @@ pub fn iso_text(days: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-/// Today, in UTC, as days from the epoch.
-pub fn today() -> i64 {
-    let secs = std::time::SystemTime::now()
+/// Today, in UTC, as days from the epoch, read from the clock through `tracer`.
+pub fn today(tracer: &Tracer) -> i64 {
+    let secs = tracer
+        .now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     (secs / 86_400) as i64
@@ -1370,8 +1394,9 @@ fn run_check(corpus: &Corpus) -> Report {
         report.code = 1;
         return report;
     }
-    let github = std::env::var("GITHUB_ACTIONS").is_ok_and(|v| v == "true");
-    for notice in stale_measurements(&reg, today()) {
+    let tracer = corpus.tracer();
+    let github = tracer.var("GITHUB_ACTIONS").is_ok_and(|v| v == "true");
+    for notice in stale_measurements(&reg, today(tracer)) {
         report.out(format!("workflow-cache-budget NOTICE: {notice}"));
         if github {
             report.out(format!("::warning title=stale cache measurement::{notice}"));
@@ -1883,8 +1908,16 @@ pub struct WorkflowCacheBudget;
 pub const GATE: &dyn Gate = &WorkflowCacheBudget;
 
 impl Gate for WorkflowCacheBudget {
-    fn python(&self) -> &'static str {
-        "scripts/lib/workflow_cache_budget_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify workflow_cache_budget_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -1914,7 +1947,7 @@ impl Gate for WorkflowCacheBudget {
         }
         if !argv.is_empty() {
             let mut report = Report::default();
-            report.err(format!("usage: {} [--selftest]", self.python()));
+            report.err(format!("usage: {} [--selftest]", prog(self)));
             report.code = 2;
             return report;
         }
@@ -1925,6 +1958,12 @@ impl Gate for WorkflowCacheBudget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "workflow_cache_budget_gate");
+    }
 
     #[test]
     fn every_selftest_arm_behaves_as_claimed() {
@@ -2021,7 +2060,7 @@ mod tests {
         assert_eq!(report.code, 2);
         assert_eq!(
             report.stderr,
-            "usage: scripts/lib/workflow_cache_budget_gate.py [--selftest]\n"
+            "usage: wz-verify workflow_cache_budget_gate [--selftest]\n"
         );
     }
 }

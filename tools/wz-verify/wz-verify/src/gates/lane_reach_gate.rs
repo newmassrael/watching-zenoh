@@ -4,6 +4,10 @@
 //! `lane-reach`: every integration-test fixture with tests is run by some lane, either by name
 //! (`--test <stem>` in `run-ci.sh`) or by Layer E's `--ignored` sweep.
 //!
+//! The pre-push hook and `scripts/run-ci.sh` run this gate as `scripts/wz-verify.sh
+//! lane_reach_gate`, in place of its script. The script stays for the modules that import it
+//! (`test_discipline_gate`), until they are ported.
+//!
 //! The port of `scripts/lib/lane_reach_gate.py`, whose docstring states the two routes and why
 //! an unreadable input exits 2. It is run with `--check` or `--selftest` alone, as the script
 //! reads its argv.
@@ -22,10 +26,18 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::pylib::retarget_test_refs;
 use crate::pylib::test_sources;
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const TESTS_REL: &str = "crates/wz-integration-tests/tests";
 const RUNCI_REL: &str = "scripts/run-ci.sh";
@@ -361,8 +373,16 @@ fn report(got: Result<(Vec<String>, u8), String>) -> Report {
 }
 
 impl Gate for LaneReach {
-    fn python(&self) -> &'static str {
-        "scripts/lib/lane_reach_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Script("scripts/lib/lane_reach_gate.py")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {
@@ -393,6 +413,12 @@ impl Gate for LaneReach {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "lane_reach_gate");
+    }
 
     #[test]
     fn lane_reach_every_selftest_arm_behaves_as_claimed() {

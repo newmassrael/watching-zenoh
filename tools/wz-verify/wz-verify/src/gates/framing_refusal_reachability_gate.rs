@@ -5,14 +5,24 @@
 //! carries a `// REACHED-BY: <test> (<LostCause>)` marker naming a test in the same file that
 //! mentions that cause, and a population of zero is a failure.
 //!
-//! The port of `scripts/lib/framing_refusal_reachability_gate.py`, whose docstring states the
-//! class (a guard that cannot fire looks exactly like one that works) and the six checks. No
-//! argument is the check, `--selftest` first is the selftest (mutations of the live source), and
-//! any other first argument is refused with exit 2, as the script reads its argv; each prints
-//! what the script prints, on the same streams, with the same exit codes. A `SystemExit` the
-//! script raises (the subject not found, its braces unbalanced) is its message on stderr, exit 1.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh
+//! framing_refusal_reachability_gate`. It is the port of the script of the same name, whose output
+//! it gave byte for byte; that script is deleted, and the rule is this file's. No argument is the
+//! check, `--selftest` first is the selftest (mutations of the live source), and any other first
+//! argument is refused with exit 2, as the script read its argv; each prints what the script
+//! printed, on the same streams, with the same exit codes. The subject not found, or its braces
+//! unbalanced, is a message on stderr, exit 1.
 //!
-//! Deliberate differences:
+//! # The rule
+//!
+//! Every refusal the framing loop can return has a test that fires it. The population is every
+//! `LinkEvent::Lost` returned inside `poll_framed`, parsed out of the source by its signature and
+//! braces. Each carries `// REACHED-BY: <test> (<LostCause>)` above it; an unmarked refusal is a
+//! finding. The named test exists as a `fn` in the same file, the cause in the marker matches the
+//! one the site returns, and the test mentions that cause in its own body. A population of zero is
+//! a failure.
+//!
+//! # Differences from the script
 //!
 //! 1. The subject is read from the corpus, not the disk; a subject the corpus does not have is
 //!    the `FileNotFoundError` line the script's traceback ends with, on stderr, exit 1, and a
@@ -31,8 +41,16 @@ use wz_corpus::py;
 use wz_corpus::pyre::{self, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{Context, Gate, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 use crate::text::py_str;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["crates/wz-runtime-tokio/src/lib.rs"],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 const SUBJECT: &str = "crates/wz-runtime-tokio/src/lib.rs";
 const FUNCTION: &str = "poll_framed";
@@ -386,8 +404,16 @@ pub struct FramingRefusalReachabilityGate;
 pub const GATE: &dyn Gate = &FramingRefusalReachabilityGate;
 
 impl Gate for FramingRefusalReachabilityGate {
-    fn python(&self) -> &'static str {
-        "scripts/lib/framing_refusal_reachability_gate.py"
+    fn origin(&self) -> Origin {
+        Origin::Retired("wz-verify framing_refusal_reachability_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -430,6 +456,12 @@ impl Gate for FramingRefusalReachabilityGate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "framing_refusal_reachability_gate");
+    }
 
     /// The live subject's shape: a refusal per arm, each under its marker, and the tests the
     /// markers name.
