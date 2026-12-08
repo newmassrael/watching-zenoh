@@ -5951,6 +5951,63 @@ mod member_keyexprs {
         SessionDrive::close(&*session);
     }
 
+    /// The first member leaves after both declared a subscriber under the id 2: its subscriber goes
+    /// with it, handed to the session as the undeclaration it would have sent, so the write filter
+    /// on its key closes again, while the member that stays keeps the filter on its own key open.
+    /// Turned red by a departure that hands the session nothing of what the member declared
+    /// (`DirectSink::retract_member`), or that retracts the other member's subscriber of one id.
+    #[test]
+    fn a_member_that_leaves_takes_its_subscriber_and_the_other_keeps_its_own() {
+        let network = Arc::new(Network::default());
+        let session = open_member(&network, 1, member_config(1, GROUP)).expect("the member joins");
+        SessionDrive::start_read_task(&*session).expect("the read task starts");
+        let filter = |key: &str| {
+            session
+                .declare_write_filter(
+                    FilterPlane::Subscribers,
+                    key,
+                    &WireKey::literal(),
+                    None,
+                    Locality::Remote,
+                    None,
+                )
+                .expect("a session with ids left declares")
+                .id
+        };
+        let (on_a, on_b) = (filter("demo/alias/a"), filter("demo/alias/b"));
+        declare_one_id_for_two_keys(&network);
+        for (member, _) in MEMBERS {
+            let subscriber = build_declare_subscriber(
+                wz_session_core::policy::DeclareQosExt::Stamped,
+                2,
+                1,
+                None,
+            )
+            .expect("a subscriber by the id");
+            hand_in(
+                &network,
+                1,
+                member,
+                &encode_frame_with_declare(1, subscriber, true),
+            );
+        }
+        eventually("CONTROL: each member's subscriber opens its filter", || {
+            !session.write_filter_active(on_a) && !session.write_filter_active(on_b)
+        });
+        let [(leaving, _), _] = MEMBERS;
+        let mut close = [0u8; 8];
+        let len = encode_multicast_close_into_slice(&mut close).expect("a close");
+        hand_in(&network, 1, leaving, &close[..len]);
+        eventually("the leaving member's subscriber goes with it", || {
+            session.write_filter_active(on_a)
+        });
+        assert!(
+            !session.write_filter_active(on_b),
+            "the staying member's subscriber of the same id keeps its filter open"
+        );
+        SessionDrive::close(&*session);
+    }
+
     /// The first member leaves after both declared the id 1: what it declared goes with it, and
     /// the member that stays keeps its own declaration of the same id, so its put by the id still
     /// reaches the key it declared, and only that one.
