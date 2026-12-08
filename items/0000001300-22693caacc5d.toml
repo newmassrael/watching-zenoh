@@ -1,0 +1,8 @@
+seq = 1300
+id = "22693caacc5d"
+
+[submit]
+commit = "14023a39215aeb3f7178390cc9ed19b60e821b19"
+base = "7cb288d99a1298640477eab244a3ba394607a228"
+machine = "mf977c53d872e"
+at = 1796742420
