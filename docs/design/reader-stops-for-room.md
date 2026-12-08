@@ -85,8 +85,30 @@ and the read goes on from the kept batch.
   where a send may wait.
 - A Request that finds every row held by the program's kept queries is not handed to a callback
   but is answered by its Final, so its requester ends with no reply instead of a timeout (ruling
-  D1). The Final's request id waits in a small fixed queue of refused Finals; the queue fills only
-  while the link has no room, and then the read stops as above. Refusals are counted.
+  D1). Refusals are counted. The Final waits in one place of the row of the face it came by
+  (`DirectFace::refused`), named by the link's generation, so one sent after the place came to
+  hold another session is let go of and counted stale. A face's read stops at the first answer
+  it owes, so one place a face is enough, and the room grows with the faces made, not with the
+  most the face table holds: no fixed array of `MAX_FACES` Finals sits in the engine, the read
+  of every link is not stopped where such an array fills, and no count of Finals the array had
+  no place for is kept. The store counts the rows that hold one, so the senders look at the rows
+  only while one does.
+
+### A group's read is not stopped
+
+A group's walk could stop the same way: it already stops before a record its hand takes no
+other of and walks the kept datagram on from there (`GroupStep::read_one`, `ReadOne::Kept`, on
+a transport that keeps its input). It is not used for room, by decision. A group is one socket
+read for every member, over datagrams: a stopped read slows no sender, as a stream's does, and the
+socket's buffer drops what every member sends past it, the members' JOINs (their leases) and
+their reliable data among it. A stop for one Final's room would turn the group's send congestion
+into loss on every member's receive. A group therefore answers as its congestion does every other
+reply (`GroupTx::count_reply_drop`, and upstream's multicast, which drops on congestion and
+closes nothing): its read goes on, the refused Request's Final waits in the group's row while the
+socket has no room, and one refused while that place is taken is dropped and counted among the
+group's dropped replies (`RecordActions::count_answer_drop`). A link whose read cannot stop
+inside a unit counts such a Final with the replies the store had no place for
+(`OwedAnswers::unheld`).
 
 ### The expiry
 
