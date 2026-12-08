@@ -47,9 +47,9 @@
 #        - resolved ledger entries (entry stale, drift catch)
 #      (R408: round-trip dimension retired; scan is store-direct)
 #
-# Checks 5, 6, 7 and 8 follow: the identity and the home paths a commit would
-# publish, the locks a staged manifest moves, and that every staged shell
-# script parses. Owner decision 2026-12-05: local verification takes minutes,
+# Checks 5, 6, 7, 8 and 9 follow: the identity and the home paths a commit would
+# publish, the locks a staged manifest moves, that every staged shell script
+# parses, and that no caller is left of a python module the commit removes. Owner decision 2026-12-05: local verification takes minutes,
 # and every other check is judged by hosted CI on each push to main. The lock
 # freshness check over every lock (hosted Layer L) and the pico C ABI register
 # check (`abi_register --check`, a leg of hosted Layer C0; the landing's
@@ -552,6 +552,23 @@ if [[ -n "$staged_shell" ]]; then
         echo "  Fix the script and stage it again." >&2
         exit 1
     fi
+fi
+
+# ─── Check 9: no caller is left of a python module this commit removes ─
+# grades: index-content
+#
+# A module a commit deletes or renames while a file it carries still imports it
+# or names its path fails every lane that loads that file, and no check here
+# asked: on 2026-12-08 a branch deleted two gates under scripts/lib while three
+# other gates still imported them, and lanes found it one at a time. The gate
+# reads the commit's own deletions and renames and the STAGED bytes of every
+# python, shell, YAML, TOML and Rust file and of the hooks, and names each call
+# it finds by file and line (scripts/lib/removed_module_callers_gate.py).
+removed_callers_rc=0
+python3 -I scripts/lib/removed_module_callers_gate.py ':' || removed_callers_rc=$?
+if (( removed_callers_rc )); then
+    echo "  Move each caller named above off the module and stage it, or keep the module." >&2
+    exit 1
 fi
 
 # ─── Check 4: Mnemosyne SSOT gate ──────────────────────────────────
