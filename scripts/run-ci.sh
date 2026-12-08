@@ -1614,9 +1614,12 @@ run_layer() {
             FAILED_LAYERS+=("$name (leg ledger)")
             return 1
         fi
+        # The rows the layer's legs ran, for the verification run to judge against the layer's
+        # record (scripts/lib/test_sets.py --pend): a lane does not read deploy/test-sets, whose
+        # every landing would otherwise move the lane's digest.
         if ! python3 -I scripts/lib/test_sets.py close --layer "$name" --sets "$_RUNCI_TEST_SETS"; then
-            echo "[$(_runci_ts)] ERROR Layer $name FAIL (a test its record holds is gone, above;" \
-                 "$((SECONDS - start))s)" >&2
+            echo "[$(_runci_ts)] ERROR Layer $name FAIL (the rows its legs ran could not be" \
+                 "printed, above; $((SECONDS - start))s)" >&2
             FAILED_LAYERS+=("$name (test record)")
             return 1
         fi

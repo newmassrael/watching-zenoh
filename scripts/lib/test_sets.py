@@ -31,20 +31,26 @@ A name is `<package>|<target>|<test path>`: the package the command names (`-p`,
 or the directory of `--manifest-path`), else the binary's crate; the target as cargo prints it
 (`src/lib.rs`, `tests/x.rs`, `doc`); the test path as libtest lists it.
 
-## The record of a layer (`close`)
+## The record of a layer, judged outside the lane (`close`, `--pend`, `--file-pending`)
 
 `deploy/test-sets/<layer>.txt` is a row table (`scripts/lib/row_table.py`) of the names each leg
-of the layer has run, a row `"<label> :: <name>"`. It only grows. When a layer ends, every name
-the record holds under a label that ran this time must be among the names some leg of the layer
-listed now: a test moved from one leg to another has not gone. A name that has gone is red unless
-`deploy/test-sets/removed.toml` holds the row `"<layer> :: <name>" = "<why>"`, which stays as the
-reason the record still names it. A label that did not run this time (a leg its host declined)
-is not judged. The names the layer ran that the record does not hold are no failure: they are
-printed as lines (`grown`) the verification run turns into a pending file (`--pend`,
-`deploy/test-sets/pending/`, committed by it), which the landing queue's `test-sets` action files
-into the record with the landing (`--file-pending`), a function of the candidate's tree alone. A
-pending file is a set of rows and filing is a union, so two landings whose pending files overlap
-file the same record in either order.
+of the layer has run, a row `"<label> :: <name>"`. No lane reads it: a lane's digest keys its
+verdict by what it reads, and a record that moves with every landing would make each lane run
+again for nothing. When a layer ends, `close` prints the rows its legs ran (`test-sets ran:`) and
+a line that closes the block with their count and digest (`test-sets closed:`), and judges
+nothing. The judgement is `--pend`'s, over the log of a verification run
+(`scripts/verify-once.sh`): every name the record holds under a label that ran this time must be
+among the names some leg of the layer ran now, so a test moved from one leg to another has not
+gone. A name that has gone is red unless `deploy/test-sets/removed.toml` holds the row
+`"<layer> :: <name>" = "<why>"`; a name listed again while its row stands is red too. A label
+that did not run this time (a leg its host declined) is not judged, nor a layer whose block the
+log holds only part of. The names ran that the record lacks are no failure. `--pend` writes the
+grown rows to `deploy/test-sets/pending/` and the gone ones to `pending/gone/`, replacing the
+layer's pending files of an earlier run, and the verification run commits them. The landing
+queue's `test-sets` action (`--file-pending`), a function of the candidate's tree alone, refuses
+a gone row with no removed row, and makes each record its rows and the grown ones less the
+names removed.toml lets the layer drop: a union and a difference, so two landings whose pending
+files overlap file the same record in either order.
 
 ## The count guards are refused (`--check`)
 
@@ -104,7 +110,6 @@ _SHELL_STOP = {"||", "&&", "|", ";", "&"}
 _SOURCED = re.compile(r"^source (scripts/lib/[A-Za-z0-9_.-]+\.sh)$", re.M)
 RECORD_DIR = ROOT / "deploy" / "test-sets"
 PENDING_DIR = RECORD_DIR / "pending"
-REMOVED = RECORD_DIR / "removed.toml"
 RECORD_HEADER = ("# The names the legs of one layer of scripts/run-ci.sh have run, a row each:",
                  "# \"<leg label> :: <package>|<target>|<test path>\" (scripts/lib/test_sets.py).",
                  "# Filed by the landing queue's test-sets action; a name leaves only by a row of",
@@ -113,7 +118,9 @@ REMOVED_HEADER = ("# A test a layer's record names and its legs no longer list: 
                   "# \"<layer> :: <package>|<target>|<test path>\" = \"<why it went>\"",
                   "# (scripts/lib/test_sets.py, close).")
 SEP = " :: "
-GROWN = "test-sets grown"
+RAN = "test-sets ran"
+CLOSED = "test-sets closed"
+GONE_DIR = "gone"
 TIMED = "test-sets timed"
 # What a leg of a layer took, the latest reading a key: a row "<key>" = "<stamp> <seconds>", the
 # stamp ISO 8601 UTC to the second, so the larger value of two is the later reading.
@@ -393,53 +400,74 @@ def render_record(keys: set[str], header: tuple[str, ...] = RECORD_HEADER) -> st
     return row_table.render(row_table.Table(header, tuple(row_table.Row(k, "") for k in sorted(keys))))
 
 
-def close(layer: str, legs: dict[str, set[str]], record: set[str],
-          removed: dict[str, str]) -> tuple[list[str], set[str], list[str]]:
-    """(findings, the rows the layer ran that the record lacks, notes) of one layer's run."""
-    now = {escape(name) for names in legs.values() for name in names}
-    ran_labels = {escape(label) for label in legs}
+def judge_layer(layer: str, ran: set[str], record: set[str],
+                removed: set[str]) -> tuple[list[str], set[str], set[str]]:
+    """(findings, grown rows, gone rows) of the rows a layer ran against its record and the names
+    removed.toml lets it drop. Only a label that ran is judged: a leg a layer skipped says nothing
+    of its tests. A recorded name no leg lists now is gone, red without its removed row; a name
+    listed again while its removed row stands is red too, since the fold would drop it."""
+    labels = {row.partition(SEP)[0] for row in ran}
+    now = {row.partition(SEP)[2] for row in ran}
     findings: list[str] = []
-    notes: list[str] = []
+    gone = set()
     for key in sorted(record):
         label, _, name = key.partition(SEP)
-        if label not in ran_labels or name in now:
+        if label not in labels or name in now:
             continue
-        if f"{escape(layer)}{SEP}{name}" in removed:
-            continue
-        findings.append(f"{layer}: {name} (leg {label}) is in deploy/test-sets/{layer}.txt and no "
-                        f"leg of the layer lists it now; a row \"{layer}{SEP}{name}\" = \"<why>\" "
-                        "in deploy/test-sets/removed.toml says why it went")
-    for key in sorted(removed):
-        lay, _, name = key.partition(SEP)
-        if lay == escape(layer) and name in now:
-            notes.append(f"{layer}: {name} is listed again; its row in removed.toml can go")
-    grown = {row_key(label, name) for label, names in legs.items() for name in names} - record
-    return findings, grown, notes
+        gone.add(key)
+        if name not in removed:
+            findings.append(f"{layer}: {name} (leg {label}) is in deploy/test-sets/{layer}.txt and no "
+                            f"leg of the layer lists it now; a row \"{layer}{SEP}{name}\" = \"<why>\" "
+                            "in deploy/test-sets/removed.toml says why it went")
+    for name in sorted(now & removed):
+        findings.append(f"{layer}: {name} is listed again; delete its row from "
+                        "deploy/test-sets/removed.toml")
+    grown = {row for row in ran - record if row.partition(SEP)[2] not in removed}
+    return findings, grown, gone
 
 
-def grown_lines(layer: str, rows: set[str]) -> str:
-    return "".join(f"{GROWN}: {layer} {key}\n" for key in sorted(rows))
+def _rows_digest(rows: set[str]) -> str:
+    return hashlib.sha256("".join(f"{k}\n" for k in sorted(rows)).encode()).hexdigest()[:12]
 
 
-def pend_from_log(text: str) -> dict[str, set[str]]:
-    """The grown rows of each layer a run's log printed (`grown_lines`)."""
-    out: dict[str, set[str]] = {}
-    prefix = f"{GROWN}: "
+def ran_lines(layer: str, legs: dict[str, set[str]]) -> str:
+    """What a layer prints of the tests its legs ran, a row a line, and the line that closes the
+    block with its count and digest, so a reader of a log that lost lines knows it did."""
+    rows = {row_key(label, name) for label, names in legs.items() for name in names}
+    return ("".join(f"{RAN}: {layer} {key}\n" for key in sorted(rows))
+            + f"{CLOSED}: {layer} {len(rows)} {_rows_digest(rows)}\n")
+
+
+def ran_from_log(text: str) -> tuple[dict[str, set[str]], list[str]]:
+    """The rows each layer a log printed (`ran_lines`), the last whole block of each, and a line
+    for each layer whose block the log holds only part of (a runner that kept the start and the
+    end of a long output and left out its middle)."""
+    blocks: dict[str, set[str]] = {}
+    open_: dict[str, set[str]] = {}
+    cut: set[str] = set()
+    ran, closed = f"{RAN}: ", f"{CLOSED}: "
     for line in text.splitlines():
-        at = line.find(prefix)
+        at = line.find(ran)
+        if at >= 0:
+            layer, _, key = line[at + len(ran):].rstrip().partition(" ")
+            if layer and SEP in key:
+                open_.setdefault(layer, set()).add(key)
+            continue
+        at = line.find(closed)
         if at < 0:
             continue
-        layer, _, key = line[at + len(prefix):].rstrip().partition(" ")
-        if layer and SEP in key:
-            out.setdefault(layer, set()).add(key)
-    return out
-
-
+        layer, count, digest = (line[at + len(closed):].split() + ["", "", ""])[:3]
+        rows = open_.pop(layer, set())
+        if count == str(len(rows)) and digest == _rows_digest(rows):
+            blocks[layer] = rows
+            cut.discard(layer)
+        else:
+            cut.add(layer)
+    cut |= set(open_) - set(blocks)
+    return blocks, [f"{layer}: the log holds part of the tests the layer ran, so it is not judged; "
+                    "read the lane's whole output" for layer in sorted(cut)]
 def pending_name(layer: str, rows: set[str]) -> str:
-    digest = hashlib.sha256("".join(f"{k}\n" for k in sorted(rows)).encode()).hexdigest()[:12]
-    return f"{layer}.{digest}.txt"
-
-
+    return f"{layer}.{_rows_digest(rows)}.txt"
 def write_pending(directory: pathlib.Path, grown: dict[str, set[str]]) -> list[pathlib.Path]:
     """One pending file a layer, named by its rows, so two runs that grew alike write one file."""
     written = []
@@ -453,6 +481,46 @@ def write_pending(directory: pathlib.Path, grown: dict[str, set[str]]) -> list[p
     return written
 
 
+
+
+def write_gone(directory: pathlib.Path, gone: dict[str, set[str]]) -> list[pathlib.Path]:
+    """The gone rows of each layer, under `directory/gone/`, as `write_pending` writes grown ones."""
+    return write_pending(directory / GONE_DIR, gone)
+
+
+def removed_names(table: dict[str, str], layer: str) -> set[str]:
+    """The names removed.toml's rows let `layer` drop."""
+    return {key.partition(SEP)[2] for key in table if key.partition(SEP)[0] == escape(layer)}
+
+
+def pend_logs(texts: list[str], records: pathlib.Path,
+         pending: pathlib.Path) -> tuple[list[str], list[pathlib.Path]]:
+    """Judge the rows each layer the logs printed against its record, and write what the landing
+    files: the grown rows and the gone ones, a layer's pending files of an earlier run replaced,
+    and the timings. (findings, files written)."""
+    blocks: dict[str, set[str]] = {}
+    findings: list[str] = []
+    times: dict[str, dict[str, str]] = {}
+    for text in texts:
+        got, cut = ran_from_log(text)
+        blocks.update(got)
+        findings += cut
+        for layer, table in times_from_log(text).items():
+            times[layer] = fold_times(times.get(layer, {}), table)
+    removed_path = records / "removed.toml"
+    removed = row_table.parse(removed_path.read_text(encoding="utf-8")).values() \
+        if removed_path.is_file() else {}
+    grown: dict[str, set[str]] = {}
+    gone: dict[str, set[str]] = {}
+    for layer, rows in sorted(blocks.items()):
+        target = records / f"{layer}.txt"
+        record = record_rows(target.read_text(encoding="utf-8")) if target.is_file() else set()
+        said, grown[layer], gone[layer] = judge_layer(layer, rows, record, removed_names(removed, layer))
+        findings += said
+        for old in [*pending.glob(f"{layer}.*.txt"), *(pending / GONE_DIR).glob(f"{layer}.*.txt")]:
+            old.unlink()
+    written = write_pending(pending, grown) + write_gone(pending, gone)
+    return findings, written + write_times_pending(pending / "times", times)
 def time_value(value: str) -> bool:
     """Whether `value` is a timing row's value, `<stamp> <seconds>`."""
     stamp, _, seconds = value.partition(" ")
@@ -572,20 +640,44 @@ def timed_report(records: pathlib.Path, layer: str, tier: str,
         for other, (r, n) in sorted(ratios(by_tier, tier).items()))
     return "".join(f"{key} {math.ceil(seconds)}\n" for key, seconds in sorted(rows.items())), said
 
-def file_pending(pending: pathlib.Path, records: pathlib.Path) -> list[str]:
-    """File every pending file into its layer's record and delete it. A union, so the order the
-    files are filed in, and how many landings they came in, give the same record."""
-    said = []
-    for path in sorted(pending.glob("*.txt")) if pending.is_dir() else []:
+def file_pending(pending: pathlib.Path, records: pathlib.Path) -> tuple[list[str], list[str]]:
+    """File every pending file into its layer's record and delete it: (what it filed, findings).
+    A layer's record becomes its rows and the grown ones less the names removed.toml lets it drop,
+    a union and a difference, so the order the files are filed in, and how many landings they
+    came in, give the same record. A gone row whose name has no removed row is a finding, and then
+    nothing is filed."""
+    removed_path = records / "removed.toml"
+    removed = row_table.parse(removed_path.read_text(encoding="utf-8")).values() \
+        if removed_path.is_file() else {}
+    grown_files = sorted(pending.glob("*.txt")) if pending.is_dir() else []
+    gone_files = sorted((pending / GONE_DIR).glob("*.txt")) if (pending / GONE_DIR).is_dir() else []
+    findings = []
+    for path in gone_files:
         layer = path.name.rsplit(".", 2)[0]
-        rows = record_rows(path.read_text(encoding="utf-8"))
+        let_go = removed_names(removed, layer)
+        for key in sorted(record_rows(path.read_text(encoding="utf-8"))):
+            name = key.partition(SEP)[2]
+            if name not in let_go:
+                findings.append(f"{layer}: {name} went (pending/{GONE_DIR}/{path.name}) and "
+                                f"deploy/test-sets/removed.toml has no row \"{layer}{SEP}{name}\"")
+    if findings:
+        return [], findings
+    said = []
+    grown: dict[str, set[str]] = {}
+    for path in grown_files:
+        grown.setdefault(path.name.rsplit(".", 2)[0], set()).update(
+            record_rows(path.read_text(encoding="utf-8")))
+    layers = set(grown) | {p.name.rsplit(".", 2)[0] for p in gone_files}
+    for layer in sorted(layers):
         target = records / f"{layer}.txt"
         old = record_rows(target.read_text(encoding="utf-8")) if target.is_file() else set()
-        new = old | rows
+        let_go = removed_names(removed, layer)
+        new = {row for row in old | grown.get(layer, set()) if row.partition(SEP)[2] not in let_go}
         records.mkdir(parents=True, exist_ok=True)
         target.write_text(render_record(new), encoding="utf-8")
+        said.append(f"{layer}: {len(new - old)} name(s) filed, {len(old - new)} let go")
+    for path in grown_files + gone_files:
         path.unlink()
-        said.append(f"{layer}: {len(new) - len(old)} name(s) filed from {path.name}")
     times = pending / "times"
     for path in sorted(times.glob("*.txt")) if times.is_dir() else []:
         layer = path.name.rsplit(".", 2)[0]
@@ -597,9 +689,7 @@ def file_pending(pending: pathlib.Path, records: pathlib.Path) -> list[str]:
         path.unlink()
         said.append(f"{layer}: {sum(old_times.get(k) != v for k, v in folded.items())} timing(s) "
                     f"filed from times/{path.name}")
-    return said
-
-
+    return said, findings
 def recorded(records: pathlib.Path, layer: str) -> set[str]:
     """The names a layer's record and its pending files hold, less the names removed.toml lets go:
     what the tree says the layer's legs run, read without running them."""
@@ -774,7 +864,8 @@ def _times_findings(rel: str, text: str) -> list[str]:
             for row in table.rows if not keyed(row.key) or not time_value(row.value)]
 
 
-RECORD_FILES = ("deploy/test-sets/*.txt", "deploy/test-sets/pending/*.txt", "deploy/test-sets/times/*.txt",
+RECORD_FILES = ("deploy/test-sets/*.txt", "deploy/test-sets/pending/*.txt",
+                "deploy/test-sets/pending/gone/*.txt", "deploy/test-sets/times/*.txt",
                 "deploy/test-sets/pending/times/*.txt", "deploy/test-sets/removed.toml")
 
 
@@ -833,7 +924,8 @@ def check(root: pathlib.Path = ROOT, texts: dict[str, str] | None = None) -> lis
         if f"scripts/lib/{name}.py" in files:
             findings.append(f"scripts/lib/{name}.py: a count gate the record retired is back")
     for rel in sorted(files):
-        if _glob("deploy/test-sets/*.txt").match(rel) or _glob("deploy/test-sets/pending/*.txt").match(rel):
+        if any(_glob(p).match(rel) for p in ("deploy/test-sets/*.txt", "deploy/test-sets/pending/*.txt",
+                                             "deploy/test-sets/pending/gone/*.txt")):
             findings += _table_findings(rel, files[rel], False)
     for rel in sorted(files):
         if rel.startswith(("deploy/test-sets/times/", "deploy/test-sets/pending/times/")):
@@ -1021,36 +1113,80 @@ def selftest() -> int:
         expect("a layer's recorded names are its record and pending files less its removed rows",
                recorded(records, "C1x") == {"p|t|a", "p|t|c"}, recorded(records, "C1x"))
 
+    def rows(legs: dict[str, set[str]]) -> set[str]:
+        return {row_key(label, name) for label, names in legs.items() for name in names}
+
     legs = {"C1x one": {"p|src/lib.rs|a", "p|src/lib.rs|b"}, "C1x two": {"p|tests/t.rs|c"}}
-    record = {row_key("C1x one", "p|src/lib.rs|a"), row_key("C1x one", "p|src/lib.rs|b"),
-              row_key("C1x two", "p|tests/t.rs|c")}
-    findings, grown, _ = close("C1x", legs, record, {})
-    expect("a layer that ran its record passes and grows nothing", (findings, grown) == ([], set()),
-           (findings, grown))
+    record = rows(legs)
+    findings, grown, gone = judge_layer("C1x", rows(legs), record, set())
+    expect("a layer that ran its record passes and grows nothing",
+           (findings, grown, gone) == ([], set(), set()), (findings, grown, gone))
     moved = {"C1x one": {"p|src/lib.rs|a"}, "C1x two": {"p|tests/t.rs|c", "p|src/lib.rs|b"}}
-    findings, grown, _ = close("C1x", moved, record, {})
+    findings, grown, gone = judge_layer("C1x", rows(moved), record, set())
     expect("a test moved to another leg has not gone, and the move is recorded",
-           findings == [] and grown == {row_key("C1x two", "p|src/lib.rs|b")}, (findings, grown))
-    gone = {"C1x one": {"p|src/lib.rs|a", "p|src/lib.rs|d"}, "C1x two": {"p|tests/t.rs|c"}}
-    findings, grown, _ = close("C1x", gone, record, {})
+           findings == [] and grown == {row_key("C1x two", "p|src/lib.rs|b")} and gone == set(),
+           (findings, grown, gone))
+    went = {"C1x one": {"p|src/lib.rs|a", "p|src/lib.rs|d"}, "C1x two": {"p|tests/t.rs|c"}}
+    findings, grown, gone = judge_layer("C1x", rows(went), record, set())
     expect("a test gone without a row is red, and a new one is grown, not red",
            len(findings) == 1 and "p|src/lib.rs|b" in findings[0]
-           and grown == {row_key("C1x one", "p|src/lib.rs|d")}, (findings, grown))
-    findings, _, _ = close("C1x", gone, record, {f"C1x{SEP}p|src/lib.rs|b": "merged into a"})
-    expect("a removed row lets the test go", findings == [], findings)
-    findings, _, notes = close("C1x", legs, record, {f"C1x{SEP}p|src/lib.rs|b": "merged into a"})
-    expect("a removed test listed again is a note", findings == [] and len(notes) == 1, notes)
-    findings, _, _ = close("C1x", {"C1x one": {"p|src/lib.rs|a", "p|src/lib.rs|b"}}, record, {})
-    expect("a label that did not run is not judged", findings == [], findings)
+           and grown == {row_key("C1x one", "p|src/lib.rs|d")}
+           and gone == {row_key("C1x one", "p|src/lib.rs|b")}, (findings, grown, gone))
+    findings, _, gone = judge_layer("C1x", rows(went), record, {"p|src/lib.rs|b"})
+    expect("a removed row lets the test go, and the row still goes to the landing",
+           findings == [] and gone == {row_key("C1x one", "p|src/lib.rs|b")}, (findings, gone))
+    findings, grown, _ = judge_layer("C1x", rows(legs), record - {row_key("C1x one", "p|src/lib.rs|b")},
+                                     {"p|src/lib.rs|b"})
+    expect("a removed test listed again is red, and is not grown",
+           len(findings) == 1 and "listed again" in findings[0] and grown == set(), (findings, grown))
+    findings, _, gone = judge_layer("C1x", rows({"C1x one": {"p|src/lib.rs|a", "p|src/lib.rs|b"}}),
+                                    record, set())
+    expect("a label that did not run is not judged", (findings, gone) == ([], set()), (findings, gone))
     expect("a name with a quote or a backslash is a key a row table takes",
            record_rows(render_record({row_key("l", 'p|doc|src/a.rs - "x\\y" (line 1)')}))
            == {"l :: p|doc|src/a.rs - %22x%5Cy%22 (line 1)"})
 
-    log = ("noise\n" + grown_lines("C1x", {row_key("l", "p|t|a")}) + "  "
-           + grown_lines("C1y", {row_key("m", "p|t|b")}))
-    expect("the grown rows are read back from a log, by layer",
-           pend_from_log(log) == {"C1x": {row_key("l", "p|t|a")}, "C1y": {row_key("m", "p|t|b")}},
-           pend_from_log(log))
+    block = ran_lines("C1x", legs)
+    log = "noise\n" + "".join(f"    | {line}\n" for line in block.splitlines()) \
+        + ran_lines("C1y", {"m": {"p|t|b"}})
+    expect("the rows a layer ran are read back from a log, by layer, whatever leads each line",
+           ran_from_log(log) == ({"C1x": rows(legs), "C1y": {row_key("m", "p|t|b")}}, []),
+           ran_from_log(log))
+    lines = block.splitlines()
+    cut_log = "\n".join(lines[:1] + lines[2:]) + "\n" + ran_lines("C1y", {"m": {"p|t|b"}})
+    blocks, said = ran_from_log(cut_log + "\n".join(lines[:2]) + "\n")
+    expect("a block the log lost a line of, or never closed, is not judged and is named",
+           blocks == {"C1y": {row_key("m", "p|t|b")}} and len(said) == 1 and said[0].startswith("C1x:"),
+           (blocks, said))
+    expect("a later whole block of a layer stands for it",
+           ran_from_log(cut_log + block)[0]["C1x"] == rows(legs) and not ran_from_log(cut_log + block)[1])
+    with tempfile.TemporaryDirectory() as scratch:
+        base = pathlib.Path(scratch)
+        records, pending = base / "records", base / "pending"
+        records.mkdir()
+        (records / "C1x.txt").write_text(render_record(record), encoding="utf-8")
+        write_pending(pending, {"C1x": {row_key("old", "p|t|z")}})
+        findings, written = pend_logs([ran_lines("C1x", went)], records, pending)
+        names = sorted(p.relative_to(pending).as_posix() for p in pending.rglob("*.txt"))
+        expect("--pend judges a layer's rows, and writes its grown and gone rows in place of its "
+               "earlier pending files",
+               len(findings) == 1 and "p|src/lib.rs|b" in findings[0]
+               and len(names) == 2 and names[0].startswith("C1x.") and names[1].startswith("gone/C1x.")
+               and record_rows((pending / names[0]).read_text()) == {row_key("C1x one", "p|src/lib.rs|d")}
+               and record_rows((pending / names[1]).read_text()) == {row_key("C1x one", "p|src/lib.rs|b")}
+               and sorted(p.relative_to(pending).as_posix() for p in written) == names, (findings, names))
+        said, findings = file_pending(pending, records)
+        expect("the landing refuses a gone row with no removed row, and files nothing",
+               said == [] and len(findings) == 1 and "p|src/lib.rs|b" in findings[0]
+               and record_rows((records / "C1x.txt").read_text()) == record
+               and len(list(pending.rglob("*.txt"))) == 2, (said, findings))
+        (records / "removed.toml").write_text(row_table.render(row_table.Table(
+            REMOVED_HEADER, (row_table.Row(f"C1x{SEP}p|src/lib.rs|b", "merged into a"),))))
+        said, findings = file_pending(pending, records)
+        expect("with its removed row the landing files the grown row and lets the gone one go",
+               findings == [] and record_rows((records / "C1x.txt").read_text())
+               == (record | {row_key("C1x one", "p|src/lib.rs|d")}) - {row_key("C1x one", "p|src/lib.rs|b")}
+               and not list(pending.rglob("*.txt")), (said, findings))
 
     with tempfile.TemporaryDirectory() as scratch:
         base = pathlib.Path(scratch)
@@ -1217,12 +1353,6 @@ def selftest() -> int:
 # main
 # ---------------------------------------------------------------------------
 
-def read_removed() -> dict[str, str]:
-    if not REMOVED.is_file():
-        return {}
-    return row_table.parse(REMOVED.read_text(encoding="utf-8")).values()
-
-
 def split_command(argv: list[str]) -> tuple[list[str], list[str]]:
     """The options before the first `--` and the command after it."""
     if "--" not in argv:
@@ -1271,20 +1401,9 @@ def main_close(argv: list[str]) -> int:
     p.add_argument("--sets", type=pathlib.Path, required=True)
     args = p.parse_args(argv)
     legs = read_legs(args.sets / args.layer)
-    if not legs:
-        return 0
-    target = RECORD_DIR / f"{args.layer}.txt"
-    record = record_rows(target.read_text(encoding="utf-8")) if target.is_file() else set()
-    findings, grown, notes = close(args.layer, legs, record, read_removed())
-    for line in notes:
-        print(f"  test-sets: {line}")
-    if grown:
-        print(f"  test-sets: {args.layer}: {len(grown)} name(s) the record lacks, filed with the "
-              "landing (scripts/lib/test_sets.py --pend)")
-        sys.stdout.write(grown_lines(args.layer, grown))
-    for line in findings:
-        print(f"  test-sets FAIL: {line}")
-    return 1 if findings else 0
+    if legs:
+        sys.stdout.write(ran_lines(args.layer, legs))
+    return 0
 
 
 def main(argv: list[str]) -> int:
@@ -1317,18 +1436,13 @@ def main(argv: list[str]) -> int:
         if not args.log or args.pending is None:
             print("test-sets: --pend takes --log FILE (one or more) and --pending DIR", file=sys.stderr)
             return 2
-        grown: dict[str, set[str]] = {}
-        times: dict[str, dict[str, str]] = {}
-        for log in args.log:
-            text = log.read_text(encoding="utf-8", errors="replace")
-            for layer, rows in pend_from_log(text).items():
-                grown.setdefault(layer, set()).update(rows)
-            for layer, table in times_from_log(text).items():
-                times[layer] = fold_times(times.get(layer, {}), table)
-        for path in write_pending(args.pending, grown) + write_times_pending(args.pending / "times",
-                                                                              times):
+        findings, written = pend_logs([log.read_text(encoding="utf-8", errors="replace")
+                                  for log in args.log], RECORD_DIR, args.pending)
+        for path in written:
             print(f"test-sets: pending {path}")
-        return 0
+        for line in findings:
+            print(f"test-sets: FAIL {line}")
+        return 1 if findings else 0
     if args.timed:
         if not args.tier or not _TIER.match(args.tier):
             print("test-sets: --timed takes --tier TIER ([a-z0-9][a-z0-9.-]*)", file=sys.stderr)
@@ -1340,9 +1454,12 @@ def main(argv: list[str]) -> int:
     if args.bootstrap:
         return bootstrap(args.bootstrap, plan=args.plan)
     if args.file_pending is not None:
-        for line in file_pending(args.file_pending, RECORD_DIR):
+        said, findings = file_pending(args.file_pending, RECORD_DIR)
+        for line in said:
             print(f"test-sets: {line}")
-        return 0
+        for line in findings:
+            print(f"test-sets: FAIL {line}")
+        return 1 if findings else 0
     findings = check(ROOT, index_texts(ROOT) if args.tree == ":" else None)
     for line in findings:
         print(f"test-sets: FAIL {line}")

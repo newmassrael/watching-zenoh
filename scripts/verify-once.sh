@@ -281,23 +281,31 @@ started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 started_s=$SECONDS
 echo "verify-once: running ${ids//,/ } in one \`bx --checks ci\` call"
 bx_rc=0
-# `--show-passing`: a passing lane's output is where its layers name the tests their records lack
-# (`test-sets grown:`) and the timings they took (`test-sets timed:`), pended below.
+# `--show-passing`: a passing lane's output is where its layers print the tests they ran
+# (`test-sets ran:`) and the timings they took (`test-sets timed:`), judged and pended below.
 "$bx_bin" --checks ci --show-passing --results "$work/results.jsonl" -- \
     python3 -I "$ledger" units --head "$head" --ids "$ids" 2>&1 | tee "$work/bx.out" || bx_rc=$?
 echo "verify-once: bx --checks ended $bx_rc after $(( (SECONDS - started_s + 59) / 60 )) min of lanes" \
     "($(( (SECONDS + 59) / 60 )) min in all, tier $tier); recording what it measured"
 
-# What the lanes printed for the test records becomes pending files under deploy/test-sets/pending/,
-# committed here whatever the verdicts, since a lane that passed is not run again; the landing
-# files them into the records (the `test-sets` action of bx.toml, scripts/lib/test_sets.py).
-python3 -I scripts/lib/test_sets.py --pend --log "$work/bx.out" --pending deploy/test-sets/pending
+# The tests each layer ran are judged here against its record, which no lane reads (a test gone
+# with no row in deploy/test-sets/removed.toml is red), and what grew and went becomes pending
+# files under deploy/test-sets/pending/, committed whatever the verdicts, since a lane that passed
+# is not run again; the landing checks and files them (the `test-sets` action of bx.toml,
+# scripts/lib/test_sets.py).
+pend_rc=0
+python3 -I scripts/lib/test_sets.py --pend --log "$work/bx.out" --pending deploy/test-sets/pending \
+    || pend_rc=$?
 if [[ -n "$(git status --porcelain -- deploy/test-sets/pending)" ]]; then
     git add -- deploy/test-sets/pending
     printf '%s\n' "chore(ci): Pend the tests and timings the verified lanes printed" \
         | git commit -q -F - -- deploy/test-sets/pending
     echo "verify-once: committed the pending test records as $(git rev-parse --short HEAD);" \
         "the landing files them"
+fi
+if [[ $pend_rc -ne 0 ]]; then
+    echo "verify-once: a layer's tests disagree with its record (above): add the row the line" >&2
+    echo "             names to deploy/test-sets/removed.toml, or restore the test" >&2
 fi
 
 record_args=(record --mode "$mode" --head "$head" --started "$started"
@@ -315,6 +323,9 @@ fi
 if [[ -s "$work/flaky" ]]; then
     echo "verify-once: the lanes that ran passed, and $(tr ',' ' ' <"$work/flaky") is flaky at its" >&2
     echo "             digest (above): it passed and failed at these inputs; change its inputs" >&2
+    exit 1
+fi
+if [[ $pend_rc -ne 0 ]]; then
     exit 1
 fi
 echo "verify-once: every lane the branch moved has a pass at its digest or is quarantined (above)"
