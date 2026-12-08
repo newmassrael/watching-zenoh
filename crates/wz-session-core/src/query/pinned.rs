@@ -427,11 +427,11 @@ mod tests {
     fn a_pinned_queryables_callback_holds_the_id_its_declaration_returned() {
         use crate::bounded::{BoundedVec, Static};
         use crate::locality::Locality;
-        use crate::session_tables::{KeyForm, PinReach, SessionTables};
+        use crate::session_tables::{KeyForm, PinReach};
         let (request, peer, _) = fixture();
         let mut own = HashMap::new();
         own.insert(7, String::from("q/a"));
-        let mut tables = SessionTables::<ToldRows>::new();
+        let mut tables = crate::built_tables::of_build::<ToldRows>();
         let mut declare = |key: &str| {
             tables
                 .declare_queryable(key, Locality::Any, false, KeyForm::default(), Told(0))
@@ -476,11 +476,11 @@ mod tests {
     fn a_querys_pin_takes_every_queryable_it_reaches_in_one_hold() {
         use crate::bounded::{BoundedVec, Static};
         use crate::locality::Locality;
-        use crate::session_tables::{KeyForm, PinReach, SessionTables};
+        use crate::session_tables::{KeyForm, PinReach};
         let (request, peer, _) = fixture();
         let mut own = HashMap::new();
         own.insert(7, String::from("q/a"));
-        let mut tables = SessionTables::<NumberedRows>::new();
+        let mut tables = crate::built_tables::of_build::<NumberedRows>();
         for (n, key) in [(1, "q/a"), (2, "q/b"), (3, "q/a"), (4, "q/a")] {
             assert!(tables
                 .declare_queryable(key, Locality::Any, false, KeyForm::default(), Numbered(n))
@@ -560,11 +560,11 @@ mod tests {
         use crate::bounded::{BoundedVec, Static};
         use crate::locality::Locality;
         use crate::row_callback::ListenerKind;
-        use crate::session_tables::{KeyForm, PinReach, SessionTables};
+        use crate::session_tables::{KeyForm, PinReach};
         let (request, peer, _) = fixture();
         let mut own = HashMap::new();
         own.insert(7, String::from("q/a"));
-        let mut tables = SessionTables::<NumberedRows>::new();
+        let mut tables = crate::built_tables::of_build::<NumberedRows>();
         assert!(tables
             .declare_queryable("q/a", Locality::Any, false, KeyForm::default(), Numbered(1))
             .is_ok());

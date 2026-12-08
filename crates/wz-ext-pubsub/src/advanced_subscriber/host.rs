@@ -1158,10 +1158,7 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
             engine,
             base,
             EntityRole::Subscriber,
-            EntityOrder::Subscriber {
-                allowed_origin: options.allowed_origin,
-                sink: own_sink(shared, on_live::<E>),
-            },
+            EntityOrder::subscriber(options.allowed_origin, own_sink(shared, on_live::<E>)),
         )?;
         rows.subscriber = Some(subscriber);
         // The machine is the column of the subscription's row: every entry of it is walked under
@@ -1227,10 +1224,7 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
                 engine,
                 keyexpr,
                 EntityRole::LatePublishers,
-                EntityOrder::LivelinessSubscriber {
-                    history: true,
-                    sink: LivelinessOf::<E>::column(subscriber),
-                },
+                EntityOrder::liveliness_subscriber(true, LivelinessOf::<E>::column(subscriber)),
             )?;
             rows.late_publishers = Some(row);
         }
@@ -1244,10 +1238,10 @@ impl<E: SubscriberHost> EngineSubscriber<E> {
                     engine,
                     keyexpr,
                     EntityRole::Heartbeat,
-                    EntityOrder::Subscriber {
-                        allowed_origin: options.allowed_origin,
-                        sink: SampleOf::<E>::column(subscriber, Side::Heartbeat),
-                    },
+                    EntityOrder::subscriber(
+                        options.allowed_origin,
+                        SampleOf::<E>::column(subscriber, Side::Heartbeat),
+                    ),
                 )?;
                 rows.heartbeat = Some(row);
             } else {
@@ -1479,7 +1473,7 @@ fn declare_detection_token<E: SubscriberHost, D: Declarer<E>>(
         .finish()
         .map_err(|_| HostError::Declined(Refusal::KeyTooLong))?;
     declarer
-        .entity(engine, ke, EntityRole::Token, EntityOrder::Token)
+        .entity(engine, ke, EntityRole::Token, EntityOrder::token())
         .map(Some)
 }
 

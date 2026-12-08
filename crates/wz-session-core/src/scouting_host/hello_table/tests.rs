@@ -298,6 +298,22 @@ fn a_lookups_record_keeps_the_first_hello_and_passes_over_the_rest() {
     );
 }
 
+/// A lookup's record holds one Hello of the build's `SCOUT_HELLO_LOCATORS` locators of
+/// `MAX_LOCATOR_LEN`, the largest a table's row is sized for, and the record's bytes are its
+/// storage's. Turned red by a record sized by another bound than the Hello's, or bytes that are
+/// not its storage's.
+#[test]
+fn a_lookups_record_holds_one_hello_of_the_builds_largest() {
+    assert_eq!(
+        FIRST_HELLO_BYTES,
+        hello_wire_bytes(caps::SCOUT_HELLO_LOCATORS, caps::MAX_LOCATOR_LEN)
+    );
+    assert_eq!(
+        core::mem::size_of_val(&FirstHello::new().bytes),
+        FIRST_HELLO_BYTES
+    );
+}
+
 /// A lookup's record does not advance its window on a Hello it cannot use or keep: one with no
 /// locator, one naming a zero zid, and one longer than its bytes, so the window waits for one it
 /// can keep; the CONTROL, a Hello that fits, is taken. Turned red by a record that stages a Hello

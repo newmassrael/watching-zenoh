@@ -182,21 +182,23 @@ impl crate::session_drive::MakeRouter<LentReassembly> for LentReassemblyMaker {
 /// and the session keeps the pair, reserved when it opens, for its links together.
 pub const SESSION_REASSEMBLY_SLOTS: usize = LENT_CHAINS;
 
-/// The longest chain a session's Routers and its faces' buffers stage, whatever the session's
-/// `transport/link/rx/max_message_size` lowers it to: the build's `PICO_FRAG_MAX_BYTES`, the
-/// buffer every chain is staged in, lent at the open or taken at its first fragment.
+/// The staging of a session's one Router: the session's chain table, each chain at most the
+/// build's `PICO_FRAG_MAX_BYTES`, the buffer every chain is staged in, lent at the open or taken
+/// at its first fragment, whatever the session's `transport/link/rx/max_message_size` lowers it
+/// to. Only the build sizes that buffer, so the type is the one place that reads its bound.
 #[cfg(not(feature = "growing-chains"))]
-pub const SESSION_CHAIN_CAP: usize = caps::PICO_FRAG_MAX_BYTES;
+pub type SessionChains = LentStaging<SESSION_REASSEMBLY_SLOTS, { caps::PICO_FRAG_MAX_BYTES }>;
 
-/// The longest chain a session's Routers and its faces' buffers stage: no ceiling of the build's,
-/// each chain's buffer growing as it is written, so the session's
+/// The staging of a session's one Router: the session's chain table, with no ceiling of the
+/// build's, each chain's buffer growing as it is written, so the session's
 /// `transport/link/rx/max_message_size` alone bounds it, as upstream's defragmentation buffer is
 /// bounded (`io/zenoh-transport/src/common/defragmentation.rs` @ `if new_len > self.capacity {`).
 #[cfg(feature = "growing-chains")]
-pub const SESSION_CHAIN_CAP: usize = usize::MAX;
+pub type SessionChains = LentStaging<SESSION_REASSEMBLY_SLOTS, { usize::MAX }>;
 
-/// The staging of a session's one Router: the session's chain table.
-pub type SessionChains = LentStaging<SESSION_REASSEMBLY_SLOTS, SESSION_CHAIN_CAP>;
+/// The longest chain a session's Routers and its faces' buffers stage: the ceiling of the
+/// session's chain table ([`SessionChains`]).
+pub const SESSION_CHAIN_CAP: usize = SessionChains::CHAIN_CAP;
 
 /// The staging of a Router of a session whose tables take their memory on use: each chain a
 /// buffer of the session's table of the allocator's buffers, taken at its first fragment and
@@ -969,6 +971,17 @@ mod tests {
     use wz_session_core::reassembly_dispatch::OnePeer;
 
     const ZID: &[u8] = &[0x11; 16];
+
+    /// The ceiling a session's chains are staged under is the one its chain table's type names:
+    /// the build's `PICO_FRAG_MAX_BYTES`, or none where the chains grow. Turned red by a chain table
+    /// of the other form's ceiling (`SessionChains`).
+    #[test]
+    fn a_sessions_chain_ceiling_is_its_chain_tables() {
+        #[cfg(not(feature = "growing-chains"))]
+        assert_eq!(SESSION_CHAIN_CAP, caps::PICO_FRAG_MAX_BYTES);
+        #[cfg(feature = "growing-chains")]
+        assert_eq!(SESSION_CHAIN_CAP, usize::MAX);
+    }
 
     /// A Router built in its place is the one built as a value: its bound, its free slots and its
     /// open chains, and it reassembles as that one does.

@@ -1030,6 +1030,10 @@ pub(crate) fn look_ask(
         names_session: true,
         asks_again: false,
         after_loss: policy.lookup_after_loss(),
+        // A pico session's open states no runtime limit of its own: it opens under the build's.
+        dials: wz_capi_coop::look_up::LookAsk::dials_under(
+            &wz_session_core::limits::RuntimeLimits::defaults(),
+        ),
     })
 }
 

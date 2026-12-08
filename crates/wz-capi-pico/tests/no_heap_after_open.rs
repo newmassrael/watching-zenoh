@@ -407,11 +407,18 @@ enum Round {
     LinkTls,
     LeaseExpiryClose,
     ConfigE2e,
+    BehavedPut,
+    BehavedPutDroppable,
+    BehavedFragments,
+    BehavedGet,
+    BehavedSubscriberDeclare,
+    BehavedAdvancedPut,
+    BehavedAdvancedHistory,
 }
 
 impl Round {
     /// Every round, in the order they are counted.
-    const ALL: [Round; 74] = [
+    const ALL: [Round; 81] = [
         Round::Idle,
         Round::PublisherDeclare,
         Round::PutSmall,
@@ -486,6 +493,13 @@ impl Round {
         Round::LinkTls,
         Round::LeaseExpiryClose,
         Round::ConfigE2e,
+        Round::BehavedPut,
+        Round::BehavedPutDroppable,
+        Round::BehavedFragments,
+        Round::BehavedGet,
+        Round::BehavedSubscriberDeclare,
+        Round::BehavedAdvancedPut,
+        Round::BehavedAdvancedHistory,
     ];
 
     /// The stage whose pair the round calls through.
@@ -534,6 +548,13 @@ impl Round {
             Round::LinkTls => Stage::Tls,
             Round::LeaseExpiryClose => Stage::LeaseExpiry,
             Round::ConfigE2e => Stage::E2eDocument,
+            Round::BehavedPut
+            | Round::BehavedPutDroppable
+            | Round::BehavedFragments
+            | Round::BehavedGet
+            | Round::BehavedSubscriberDeclare
+            | Round::BehavedAdvancedPut
+            | Round::BehavedAdvancedHistory => Stage::Behaviours,
             _ => Stage::Pipe,
         }
     }
@@ -622,6 +643,14 @@ impl Round {
                 feature = "link-facts"
             )),
             Round::ConfigE2e => cfg!(feature = "config-e2e"),
+            Round::BehavedPut
+            | Round::BehavedPutDroppable
+            | Round::BehavedFragments
+            | Round::BehavedGet
+            | Round::BehavedSubscriberDeclare => cfg!(feature = "config-policy"),
+            Round::BehavedAdvancedPut | Round::BehavedAdvancedHistory => {
+                cfg!(all(feature = "config-policy", feature = "advanced"))
+            }
             Round::InstanceKey => {
                 cfg!(all(
                     feature = "instance-key",
@@ -659,7 +688,7 @@ enum Part {
 }
 
 /// The operation families the gate holds, each named as `deploy/no_heap_ratchet.json` names it.
-const FAMILIES: [(&str, Round, Part); 78] = [
+const FAMILIES: [(&str, Round, Part); 89] = [
     ("idle", Round::Idle, Part::All),
     ("publisher-declare", Round::PublisherDeclare, Part::All),
     ("put-small", Round::PutSmall, Part::Calling),
@@ -771,6 +800,49 @@ const FAMILIES: [(&str, Round, Part); 78] = [
     ("lease-expiry-close", Round::LeaseExpiryClose, Part::All),
     // A put the dialler's document protects and the frame the listener's document judges.
     ("config-e2e", Round::ConfigE2e, Part::All),
+    // The rounds of sessions whose policies turn on every behaviour of wz's own the build carries
+    // (`Stage::Behaviours`), each read as its twin of the pipe's pair is.
+    ("behaviours-put", Round::BehavedPut, Part::Calling),
+    ("behaviours-receive", Round::BehavedPut, Part::Others),
+    // A put the session may drop, not waited for: what a droppable message's send takes.
+    (
+        "behaviours-put-droppable",
+        Round::BehavedPutDroppable,
+        Part::Calling,
+    ),
+    // A put larger than a batch, cut into fragments and rejoined by the listener.
+    (
+        "behaviours-fragmented-put",
+        Round::BehavedFragments,
+        Part::Calling,
+    ),
+    (
+        "behaviours-fragmented-receive",
+        Round::BehavedFragments,
+        Part::Others,
+    ),
+    ("behaviours-get", Round::BehavedGet, Part::Calling),
+    ("behaviours-reply", Round::BehavedGet, Part::Others),
+    (
+        "behaviours-subscriber-declare",
+        Round::BehavedSubscriberDeclare,
+        Part::All,
+    ),
+    (
+        "behaviours-advanced-put",
+        Round::BehavedAdvancedPut,
+        Part::Calling,
+    ),
+    (
+        "behaviours-advanced-receive",
+        Round::BehavedAdvancedPut,
+        Part::Others,
+    ),
+    (
+        "behaviours-advanced-history",
+        Round::BehavedAdvancedHistory,
+        Part::All,
+    ),
 ];
 
 /// The allocations and bytes of `part` of what a window saw.
@@ -1780,6 +1852,8 @@ struct Bench {
     pair: Pair,
     /// The payload of a put near the batch limit.
     batch: Vec<u8>,
+    /// The payload of a put longer than a batch, which crosses as fragments.
+    fragments: Vec<u8>,
     /// The dialling session's publisher on the key the listener hears, which a publisher's put
     /// goes through and a matching listener is declared on.
     publisher: z_owned_publisher_t,
@@ -1854,12 +1928,72 @@ unsafe fn bench_config(config: &mut wz_capi_pico::z_owned_config_t) {
     );
 }
 
+/// What the sessions of `Stage::Behaviours` are opened with: the bench's config, and every
+/// behaviour of wz's own the build carries turned on by its policy, the stateless acceptor by the
+/// cookie's. A listener's own two, `listen-in-background` and `accept-pending-close`, act only
+/// where a link is accepted, which no round of this stage does after the open.
+#[cfg(feature = "config-policy")]
+unsafe fn behaved_config(config: &mut wz_capi_pico::z_owned_config_t) {
+    bench_config(config);
+    #[cfg(feature = "accept-cookie")]
+    state_policy(config, c"handshake-cookie", c"stateless");
+    #[cfg(feature = "advanced-miss-self-retract")]
+    state_policy(config, c"advanced-miss-self-retract", c"on");
+    #[cfg(feature = "advanced-node-clock")]
+    state_policy(config, c"advanced-node-clock", c"on");
+    #[cfg(feature = "advanced-source-retention")]
+    state_policy(config, c"advanced-source-retention", c"on");
+    #[cfg(feature = "advanced-time-grammar")]
+    state_policy(config, c"advanced-time-grammar", c"on");
+    #[cfg(feature = "concurrent-reads")]
+    state_policy(config, c"concurrent-reads", c"on");
+    #[cfg(feature = "dial-address-reader")]
+    state_policy(config, c"dial-address-reader", c"on");
+    #[cfg(feature = "dial-in-flight")]
+    state_policy(config, c"dial-in-flight", c"on");
+    #[cfg(feature = "ext-body-rules")]
+    state_policy(config, c"ext-body-rules", c"on");
+    #[cfg(feature = "handshake-regions")]
+    state_policy(config, c"handshake-regions", c"on");
+    #[cfg(feature = "interest-answer")]
+    state_policy(config, c"interest-answer", c"on");
+    #[cfg(feature = "interest-future")]
+    state_policy(config, c"interest-future", c"on");
+    #[cfg(feature = "link-admission")]
+    state_policy(config, c"link-admission", c"on");
+    #[cfg(feature = "multicast-send-hold")]
+    state_policy(config, c"multicast-send-hold", c"on");
+    #[cfg(feature = "outbound-key-canon")]
+    state_policy(config, c"outbound-key-canon", c"on");
+    #[cfg(feature = "query-replies-with-final")]
+    state_policy(config, c"query-replies-with-final", c"on");
+    #[cfg(feature = "reassembly-router")]
+    state_policy(config, c"reassembly-router", c"on");
+    #[cfg(feature = "scout-group-socket")]
+    state_policy(config, c"scout-group-socket", c"on");
+    #[cfg(feature = "scout-rx-verdicts")]
+    state_policy(config, c"scout-rx-verdicts", c"on");
+    #[cfg(feature = "scouting-ext-read-past")]
+    state_policy(config, c"scouting-ext-read-past", c"on");
+    #[cfg(feature = "tx-fragment-credit")]
+    state_policy(config, c"tx-fragment-credit", c"on");
+    #[cfg(feature = "tx-held-wait")]
+    state_policy(config, c"tx-held-wait", c"on");
+}
+
 impl Bench {
     unsafe fn open() -> Self {
-        let pair = Pair::open_shaped(true, bench_config);
+        Self::open_with(bench_config)
+    }
+
+    /// As `open`, each session's config handed `shape` before it opens.
+    unsafe fn open_with(shape: pipe_pair::Shape) -> Self {
+        let pair = Pair::open_shaped(true, shape);
         let batch_len =
             wz_session_core::caps::PICO_UNICAST_BATCH_BYTES.saturating_sub(BATCH_HEADROOM);
         assert!(batch_len > 0, "the build's batch leaves room for a payload");
+        let fragments_len = (wz_session_core::caps::PICO_UNICAST_BATCH_BYTES * 2)
+            .min(wz_session_core::caps::PICO_FRAG_MAX_BYTES.saturating_sub(BATCH_HEADROOM));
         #[cfg(feature = "liveliness-get")]
         let alive = {
             use wz_capi_pico::liveliness::{
@@ -1929,6 +2063,7 @@ impl Bench {
         Self {
             pair,
             batch: vec![0x5A; batch_len],
+            fragments: vec![0x5A; fragments_len],
             publisher,
             composed,
             #[cfg(feature = "query")]
@@ -1961,10 +2096,12 @@ impl Bench {
         match round {
             Round::Idle => std::thread::sleep(IDLE_SLICE),
             Round::PublisherDeclare => self.publisher_declare(),
-            Round::PutSmall => {
+            Round::PutSmall | Round::BehavedPut => {
                 let mut bytes = payload();
                 self.put_and_hear(&mut bytes);
             }
+            Round::BehavedPutDroppable => self.put_droppable(),
+            Round::BehavedFragments => self.put_fragments(),
             Round::PutBatch => {
                 let mut bytes: z_owned_bytes_t = std::mem::zeroed();
                 assert_eq!(
@@ -1973,7 +2110,7 @@ impl Bench {
                 );
                 self.put_and_hear(&mut bytes);
             }
-            Round::Get => self.get_and_reply(),
+            Round::Get | Round::BehavedGet => self.get_and_reply(),
             Round::KeyexprDeclare => self.keyexpr_declare(),
             Round::LivelinessToken => {
                 #[cfg(feature = "liveliness")]
@@ -1995,7 +2132,7 @@ impl Bench {
                 #[cfg(feature = "config-document")]
                 config_document();
             }
-            Round::SubscriberDeclare => self.subscriber_declare(),
+            Round::SubscriberDeclare | Round::BehavedSubscriberDeclare => self.subscriber_declare(),
             Round::QueryableDeclare => {
                 #[cfg(feature = "queryable")]
                 self.queryable_declare();
@@ -2019,11 +2156,11 @@ impl Bench {
             Round::PutEncoded => self.put_encoded(),
             Round::PutTimestamped => self.put_timestamped(),
             Round::PutComposed => self.put_composed(),
-            Round::AdvancedPut => {
+            Round::AdvancedPut | Round::BehavedAdvancedPut => {
                 #[cfg(feature = "advanced")]
                 self.advanced.put_and_hear(&self.pair.counts);
             }
-            Round::AdvancedHistory => {
+            Round::AdvancedHistory | Round::BehavedAdvancedHistory => {
                 #[cfg(feature = "advanced")]
                 self.advanced.history(&self.pair);
             }
@@ -2477,6 +2614,33 @@ impl Bench {
             wait_for(WAIT_BOUND, || counts.heard.load(Ordering::SeqCst) > heard),
             "a put did not cross within {WAIT_BOUND:?}"
         );
+    }
+
+    /// Put a sample the session may drop, as a put of the default options is, and do not wait for
+    /// it: a droppable put that finds its link or its session held is let go, and only what the
+    /// call takes is read.
+    unsafe fn put_droppable(&self) {
+        let mut bytes = payload();
+        let taken = pipe_pair::put(self.pair.dialler(), &mut bytes);
+        assert!(
+            taken == Z_OK || taken == wz_capi_pico::result::Z_ERR_TRANSPORT_TX_FAILED,
+            "a droppable put is taken or dropped, and answers {taken}"
+        );
+    }
+
+    /// Put a sample longer than a batch, which leaves as fragments, and wait for the listener to
+    /// hear it rejoined.
+    unsafe fn put_fragments(&self) {
+        assert!(
+            self.fragments.len() > wz_session_core::caps::PICO_UNICAST_BATCH_BYTES,
+            "the build reassembles a put longer than one batch"
+        );
+        let mut bytes: z_owned_bytes_t = std::mem::zeroed();
+        assert_eq!(
+            z_bytes_copy_from_buf(&mut bytes, self.fragments.as_ptr(), self.fragments.len()),
+            Z_OK
+        );
+        self.put_and_hear(&mut bytes);
     }
 
     /// Ask the listener's queryable from the dialler and wait for the answer and the get's end.
@@ -3952,11 +4116,14 @@ enum Stage {
     /// Two sessions over the program's pipe whose configs' document states the protection of the
     /// key the listener hears.
     E2eDocument,
+    /// Two sessions over the program's pipe whose policies turn on every behaviour of wz's own the
+    /// build carries.
+    Behaviours,
 }
 
 impl Stage {
     /// Every stage, in the order its pair is opened.
-    const ALL: [Stage; 16] = [
+    const ALL: [Stage; 17] = [
         Stage::Pipe,
         Stage::Group,
         Stage::SharedKeyIds,
@@ -3973,6 +4140,7 @@ impl Stage {
         Stage::Tls,
         Stage::LeaseExpiry,
         Stage::E2eDocument,
+        Stage::Behaviours,
     ];
 
     /// The stage's pair, open; `None` in a build without the stage's capability, whose rounds are
@@ -4152,6 +4320,16 @@ impl Stage {
                     None
                 }
             }
+            Stage::Behaviours => {
+                #[cfg(feature = "config-policy")]
+                {
+                    Some(Open::Behaviours(Box::new(Bench::open_with(behaved_config))))
+                }
+                #[cfg(not(feature = "config-policy"))]
+                {
+                    None
+                }
+            }
         }
     }
 }
@@ -4205,6 +4383,9 @@ enum Open {
     LeaseExpiry(TimeBasePair),
     #[cfg(feature = "config-e2e")]
     E2eDocument(Pair),
+    /// Boxed, as the bench is.
+    #[cfg(feature = "config-policy")]
+    Behaviours(Box<Bench>),
 }
 
 impl Open {
@@ -4255,6 +4436,8 @@ impl Open {
             Open::LeaseExpiry(pair) => pair.expire_and_redial(),
             #[cfg(feature = "config-e2e")]
             Open::E2eDocument(pair) => pair_put_and_hear(pair),
+            #[cfg(feature = "config-policy")]
+            Open::Behaviours(bench) => bench.run(round),
         }
     }
 
@@ -4321,6 +4504,8 @@ impl Open {
             Open::LeaseExpiry(pair) => pair.close(),
             #[cfg(feature = "config-e2e")]
             Open::E2eDocument(pair) => pair.close(),
+            #[cfg(feature = "config-policy")]
+            Open::Behaviours(bench) => bench.close(),
         }
     }
 }
@@ -4950,7 +5135,29 @@ static TABLE_ROWS: TableRows = TableRows([wz_capi_pico::link_table::zext_entity_
         feature = "get-to-peer",
         feature = "keyexpr-on-links",
         feature = "entity-link-table",
-        feature = "key-set-closed"
+        feature = "key-set-closed",
+        feature = "accept-cookie",
+        feature = "advanced-miss-self-retract",
+        feature = "advanced-node-clock",
+        feature = "advanced-source-retention",
+        feature = "advanced-time-grammar",
+        feature = "concurrent-reads",
+        feature = "dial-address-reader",
+        feature = "dial-in-flight",
+        feature = "ext-body-rules",
+        feature = "handshake-regions",
+        feature = "interest-answer",
+        feature = "interest-future",
+        feature = "link-admission",
+        feature = "multicast-send-hold",
+        feature = "outbound-key-canon",
+        feature = "query-replies-with-final",
+        feature = "reassembly-router",
+        feature = "scout-group-socket",
+        feature = "scout-rx-verdicts",
+        feature = "scouting-ext-read-past",
+        feature = "tx-fragment-credit",
+        feature = "tx-held-wait"
     )
 ))]
 unsafe fn state_policy(config: &mut wz_capi_pico::z_owned_config_t, policy: &CStr, value: &CStr) {

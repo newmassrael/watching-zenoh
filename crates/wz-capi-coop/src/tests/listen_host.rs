@@ -341,14 +341,11 @@ fn a_quiet_read_of_two_faces_turns_them_once_a_deadline_not_once_a_batch() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the listener declares the subscriber");
     let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
@@ -395,14 +392,11 @@ fn a_quiet_read_turns_its_face_once_a_deadline_not_once_a_batch() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the listener declares the subscriber");
     let peer = client(&endpoint, 0xc1);
@@ -458,14 +452,11 @@ fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the listener declares the subscriber");
     let peer = client(&endpoint, 0xc3);
@@ -528,8 +519,10 @@ fn a_chain_staged_in_a_quiet_faces_router_costs_the_face_no_look_a_batch() {
 /// step that comes when the face's pump is due ends the chains past theirs, the
 /// chain's deadline being part of that due. CONTROL: the chain is open once staged. Turned red by
 /// a step that neither ends the chains past their deadline nor counts their deadline in the
-/// pump's due (`CoopEngine::walk`), whose chain would then stand for the face's life.
-#[cfg(feature = "reassembly-router")]
+/// pump's due (`CoopEngine::walk`), whose chain would then stand for the face's life. Where
+/// chains grow (`grow-with-peers`) no chain has a deadline, as upstream's has none
+/// (`tests::a_growing_sessions_step_leaves_a_best_effort_chain_open`).
+#[cfg(all(feature = "reassembly-router", not(feature = "grow-with-peers")))]
 #[test]
 fn a_chain_staged_in_a_quiet_faces_router_ends_at_its_deadline() {
     use wz_session_core::extfragment::FragmentMarkers;
@@ -548,14 +541,11 @@ fn a_chain_staged_in_a_quiet_faces_router_ends_at_its_deadline() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the listener declares the subscriber");
     let peer = client(&endpoint, 0xc4);
@@ -658,14 +648,11 @@ fn kept_waits_over_puts(listen: &str) -> (usize, usize) {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the listener declares the subscriber");
     let peer = client(&endpoint, 0xc1);
@@ -712,14 +699,11 @@ fn a_kept_pass_steps_its_face_with_no_walk_of_the_rows() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the listener declares the subscriber");
     let peer = client(&endpoint, 0xc3);
@@ -778,14 +762,11 @@ fn a_pass_on_the_kept_set_reads_no_due_of_the_faces() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the listener declares the subscriber");
     let peer = client(&endpoint, 0xc2);
@@ -906,14 +887,11 @@ fn connection_arriving_during_a_quiet_read(listen: &str) -> Arrival {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the listener declares the subscriber");
     let first = Stepped::new(open_with(CoopConfig {
@@ -1104,14 +1082,11 @@ fn a_client_putting_back_to_back_keeps_its_link_and_every_put_is_heard() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the listener declares the subscriber");
     let peer = Stepped::new(open_with(CoopConfig {
@@ -1189,18 +1164,18 @@ fn a_run_of_answered_gets_turns_its_face_once_a_deadline_not_once_a_get() {
         "demo/qg/**",
         WireKey::literal(),
         None,
-        wz_capi_port::EntityOrder::Queryable {
-            history: false,
-            complete: false,
-            allowed_origin: Locality::Any,
-            sink: crate::tests::answering(&peer.0, move |query, out| {
+        wz_capi_port::EntityOrder::queryable(
+            Locality::Any,
+            false,
+            false,
+            crate::tests::answering(&peer.0, move |query, out| {
                 out.send(wz_session_core::query_sink::AnswerParts::keyed(
                     query.keyexpr,
                     b"a",
                 ))
                 .expect("a reply on the query's key");
             }),
-        },
+        ),
     )
     .expect("the engine has queryables in this build");
     until("the client's face", || listener.faces_up() == 1);
@@ -1242,15 +1217,15 @@ fn a_move_made_as_a_read_gathers_its_wait_leaves_the_gets_answered() {
             "demo/mv/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: false,
-                allowed_origin: Locality::Any,
-                sink: crate::tests::answering(&listener.0, |query, out| {
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                crate::tests::answering(&listener.0, |query, out| {
                     out.send(AnswerParts::keyed(query.keyexpr, b"a"))
                         .expect("a reply on the query's key");
                 }),
-            },
+            ),
         )
         .expect("the engine has queryables in this build");
     let peer = Stepped::new(open_with(CoopConfig {
@@ -1458,23 +1433,20 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         PING,
         WireKey::literal(),
         None,
-        wz_capi_port::EntityOrder::Subscriber {
-            allowed_origin: Locality::Any,
-            sink: {
-                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    let Some(engine) = session.upgrade() else {
-                        return;
-                    };
-                    if engine
-                        .publish_on_wire_all(PONG, &WireKey::literal(), sample.payload, &remote())
-                        .is_err()
-                    {
-                        refused.fetch_add(1, Ordering::SeqCst);
-                    }
-                    after.store(engine.takes.core.load(Ordering::SeqCst), Ordering::SeqCst);
-                })
-            },
-        },
+        wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                let Some(engine) = session.upgrade() else {
+                    return;
+                };
+                if engine
+                    .publish_on_wire_all(PONG, &WireKey::literal(), sample.payload, &remote())
+                    .is_err()
+                {
+                    refused.fetch_add(1, Ordering::SeqCst);
+                }
+                after.store(engine.takes.core.load(Ordering::SeqCst), Ordering::SeqCst);
+            })
+        }),
     )
     .expect("the listener declares the subscriber");
     let heard = Arc::new(AtomicUsize::new(0));
@@ -1484,17 +1456,14 @@ fn a_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         PONG,
         WireKey::literal(),
         None,
-        wz_capi_port::EntityOrder::Subscriber {
-            allowed_origin: Locality::Any,
-            sink: {
-                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                    if let Some(engine) = session.upgrade() {
-                        after.store(engine.takes.core.load(Ordering::SeqCst), Ordering::SeqCst);
-                    }
-                    count.fetch_add(1, Ordering::SeqCst);
-                })
-            },
-        },
+        wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                if let Some(engine) = session.upgrade() {
+                    after.store(engine.takes.core.load(Ordering::SeqCst), Ordering::SeqCst);
+                }
+                count.fetch_add(1, Ordering::SeqCst);
+            })
+        }),
     )
     .expect("the client declares the subscriber");
     until("the client's face", || {
@@ -1642,18 +1611,15 @@ fn a_read_that_leads_while_a_face_is_lent_wakes_when_it_is_given_back() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        into.store(true, Ordering::SeqCst);
-                        let stalled = Instant::now() + STALL;
-                        while !held.load(Ordering::SeqCst) && Instant::now() < stalled {
-                            std::thread::sleep(Duration::from_millis(1));
-                        }
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    into.store(true, Ordering::SeqCst);
+                    let stalled = Instant::now() + STALL;
+                    while !held.load(Ordering::SeqCst) && Instant::now() < stalled {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                })
+            }),
         )
         .expect("the listener declares the subscriber");
     let peer = client(&endpoint, 0xc3);
@@ -1830,18 +1796,15 @@ fn two_program_threads_read(open: impl FnOnce(CoopConfig) -> EngineHold<Engine>,
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        if let [from, high, low] = *sample.payload {
-                            into.lock()
-                                .unwrap()
-                                .push((from, u16::from_be_bytes([high, low])));
-                        }
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    if let [from, high, low] = *sample.payload {
+                        into.lock()
+                            .unwrap()
+                            .push((from, u16::from_be_bytes([high, low])));
+                    }
+                })
+            }),
         )
         .expect("the listener declares the subscriber");
     let count = || heard.lock().unwrap().len();
@@ -1959,21 +1922,18 @@ fn two_faces_are_processed_in_parallel() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
-                        highest.fetch_max(now, Ordering::SeqCst);
-                        let stalled = Instant::now() + Duration::from_secs(10);
-                        while highest.load(Ordering::SeqCst) < 2 && Instant::now() < stalled {
-                            std::thread::sleep(Duration::from_millis(1));
-                        }
-                        calls.fetch_sub(1, Ordering::SeqCst);
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    highest.fetch_max(now, Ordering::SeqCst);
+                    let stalled = Instant::now() + Duration::from_secs(10);
+                    while highest.load(Ordering::SeqCst) < 2 && Instant::now() < stalled {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    calls.fetch_sub(1, Ordering::SeqCst);
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the listener declares the subscriber");
     let stop = std::sync::atomic::AtomicBool::new(false);
@@ -2091,13 +2051,13 @@ fn the_threads_of_many_sessions_are_their_seats_and_the_pools_width() {
                 QUIET,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         into.lock().unwrap().insert(wz_platform::os::current_word());
                         count.fetch_add(1, Ordering::SeqCst);
                     }),
-                },
+                ),
             )
             .expect("the listener declares the subscriber");
         for k in 0..CLIENTS {
@@ -2218,16 +2178,16 @@ fn puts_heard_while_a_subscriber_churns(readers: usize) -> Churned {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     if let [from, high, low] = *sample.payload {
                         into.lock()
                             .unwrap()
                             .push((from, u16::from_be_bytes([high, low])));
                     }
                 }),
-            },
+            ),
         )
         .expect("the listener declares the steady subscriber");
     let (late, churned_calls) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
@@ -2261,15 +2221,15 @@ fn puts_heard_while_a_subscriber_churns(readers: usize) -> Churned {
                         QUIET,
                         WireKey::literal(),
                         None,
-                        wz_capi_port::EntityOrder::Subscriber {
-                            allowed_origin: Locality::Any,
-                            sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+                        wz_capi_port::EntityOrder::subscriber(
+                            Locality::Any,
+                            SubscriberSink::shared(move |_: &SampleRef<'_>| {
                                 calls.fetch_add(1, Ordering::SeqCst);
                                 if seen.load(Ordering::SeqCst) {
                                     late.fetch_add(1, Ordering::SeqCst);
                                 }
                             }),
-                        },
+                        ),
                     )
                     .expect("the listener declares a churned subscriber")
                     .id;
@@ -2405,21 +2365,18 @@ fn a_read_teams_threads_run_two_peers_callbacks_at_once() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
-                        highest.fetch_max(now, Ordering::SeqCst);
-                        let stalled = Instant::now() + Duration::from_secs(10);
-                        while highest.load(Ordering::SeqCst) < 2 && Instant::now() < stalled {
-                            std::thread::sleep(Duration::from_millis(1));
-                        }
-                        calls.fetch_sub(1, Ordering::SeqCst);
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    highest.fetch_max(now, Ordering::SeqCst);
+                    let stalled = Instant::now() + Duration::from_secs(10);
+                    while highest.load(Ordering::SeqCst) < 2 && Instant::now() < stalled {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    calls.fetch_sub(1, Ordering::SeqCst);
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the listener declares the subscriber");
     let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
@@ -2500,14 +2457,11 @@ fn two_peers_flood(puts: u32) -> Flood {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        count.fetch_add(1, Ordering::Relaxed);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::Relaxed);
+                })
+            }),
         )
         .expect("the listener declares the subscriber");
     let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
@@ -2693,26 +2647,23 @@ fn two_peers_callbacks_meet_though_the_teams_second_thread_comes_late() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        enters
-                            .lock()
-                            .unwrap()
-                            .push((since.elapsed(), std::thread::current().id()));
-                        let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
-                        highest.fetch_max(now, Ordering::SeqCst);
-                        open.store(true, Ordering::SeqCst);
-                        let bound = Instant::now() + BOUND;
-                        while highest.load(Ordering::SeqCst) < 2 && Instant::now() < bound {
-                            std::thread::sleep(Duration::from_millis(1));
-                        }
-                        calls.fetch_sub(1, Ordering::SeqCst);
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    enters
+                        .lock()
+                        .unwrap()
+                        .push((since.elapsed(), std::thread::current().id()));
+                    let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    highest.fetch_max(now, Ordering::SeqCst);
+                    open.store(true, Ordering::SeqCst);
+                    let bound = Instant::now() + BOUND;
+                    while highest.load(Ordering::SeqCst) < 2 && Instant::now() < bound {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    calls.fetch_sub(1, Ordering::SeqCst);
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the listener declares the subscriber");
     let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
@@ -2825,22 +2776,19 @@ fn a_read_team_hands_each_peers_puts_out_once_and_in_order() {
             "demo/quiet/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                        if let [from, high, low] = *sample.payload {
-                            let n = u16::from_be_bytes([high, low]);
-                            into.lock().unwrap().push((from, n));
-                            // A callback that takes a while now and then, so a face's step
-                            // overlaps the next pass.
-                            if n % 16 == 0 {
-                                std::thread::sleep(Duration::from_millis(1));
-                            }
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    if let [from, high, low] = *sample.payload {
+                        let n = u16::from_be_bytes([high, low]);
+                        into.lock().unwrap().push((from, n));
+                        // A callback that takes a while now and then, so a face's step
+                        // overlaps the next pass.
+                        if n % 16 == 0 {
+                            std::thread::sleep(Duration::from_millis(1));
                         }
-                    })
-                },
-            },
+                    }
+                })
+            }),
         )
         .expect("the listener declares the subscriber");
     let peers = [
@@ -2967,18 +2915,15 @@ fn a_team_that_owns_no_face_opens_a_link_while_another_faces_callback_blocks() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        into.store(true, Ordering::SeqCst);
-                        let stalled = Instant::now() + STALL;
-                        while !held.load(Ordering::SeqCst) && Instant::now() < stalled {
-                            std::thread::sleep(Duration::from_millis(1));
-                        }
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    into.store(true, Ordering::SeqCst);
+                    let stalled = Instant::now() + STALL;
+                    while !held.load(Ordering::SeqCst) && Instant::now() < stalled {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                })
+            }),
         )
         .expect("the listener declares the subscriber");
     let first = client(&endpoint, 0xc1);
@@ -3046,12 +2991,12 @@ fn hearing(listener: &Engine) -> Arc<AtomicUsize> {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 }),
-            },
+            ),
         )
         .expect("the listener declares the subscriber");
     heard
@@ -3221,23 +3166,20 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         PING,
         WireKey::literal(),
         None,
-        wz_capi_port::EntityOrder::Subscriber {
-            allowed_origin: Locality::Any,
-            sink: {
-                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                    let Some(engine) = session.upgrade() else {
-                        return;
-                    };
-                    if engine
-                        .publish_on_wire_all(PONG, &WireKey::literal(), sample.payload, &remote())
-                        .is_err()
-                    {
-                        refused.fetch_add(1, Ordering::SeqCst);
-                    }
-                    after.store(engine.takes.core.load(Ordering::SeqCst), Ordering::SeqCst);
-                })
-            },
-        },
+        wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+            SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                let Some(engine) = session.upgrade() else {
+                    return;
+                };
+                if engine
+                    .publish_on_wire_all(PONG, &WireKey::literal(), sample.payload, &remote())
+                    .is_err()
+                {
+                    refused.fetch_add(1, Ordering::SeqCst);
+                }
+                after.store(engine.takes.core.load(Ordering::SeqCst), Ordering::SeqCst);
+            })
+        }),
     )
     .expect("the listener declares the subscriber");
     let heard = Arc::new(AtomicUsize::new(0));
@@ -3247,15 +3189,15 @@ fn an_owned_round_trip_costs_each_side_one_wait_one_read_and_one_write() {
         PONG,
         WireKey::literal(),
         None,
-        wz_capi_port::EntityOrder::Subscriber {
-            allowed_origin: Locality::Any,
-            sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+        wz_capi_port::EntityOrder::subscriber(
+            Locality::Any,
+            SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                 if let Some(engine) = session.upgrade() {
                     after.store(engine.takes.core.load(Ordering::SeqCst), Ordering::SeqCst);
                 }
                 count.fetch_add(1, Ordering::SeqCst);
             }),
-        },
+        ),
     )
     .expect("the client declares the subscriber");
     until("the client's face", || {
@@ -3488,9 +3430,9 @@ fn a_link_comes_up_while_every_owners_callback_is_blocked() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     if block.load(Ordering::SeqCst) {
                         calls.fetch_add(1, Ordering::SeqCst);
                         // Past the test's own stall, so a run that stalls fails there first.
@@ -3502,7 +3444,7 @@ fn a_link_comes_up_while_every_owners_callback_is_blocked() {
                     }
                     count.fetch_add(1, Ordering::SeqCst);
                 }),
-            },
+            ),
         )
         .expect("the listener declares the subscriber");
     let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
@@ -3855,21 +3797,18 @@ fn a_callback_on_any_thread_of_the_team_is_refused_the_read_tasks_doors() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        // SAFETY: the listener's engine, alive while its read task runs.
-                        let engine = unsafe { &*(at as *const Engine) };
-                        let refused = SessionDrive::stop_read_task(engine).is_err()
-                            && SessionDrive::start_read_task(engine)
-                                == Err(ReadTaskStartRefused::CalledFromReadTask);
-                        into.lock()
-                            .unwrap()
-                            .push((wz_platform::os::current_word(), refused));
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    // SAFETY: the listener's engine, alive while its read task runs.
+                    let engine = unsafe { &*(at as *const Engine) };
+                    let refused = SessionDrive::stop_read_task(engine).is_err()
+                        && SessionDrive::start_read_task(engine)
+                            == Err(ReadTaskStartRefused::CalledFromReadTask);
+                    into.lock()
+                        .unwrap()
+                        .push((wz_platform::os::current_word(), refused));
+                })
+            }),
         )
         .expect("the listener declares the subscriber");
     let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
@@ -3935,28 +3874,25 @@ fn a_callback_that_marks_its_wait_leaves_its_owners_other_face_to_another() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        // SAFETY: the listener's engine, alive while its faces are read.
-                        let engine = unsafe { &*(at as *const Engine) };
-                        let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
-                        highest.fetch_max(now, Ordering::SeqCst);
-                        let blocked = engine.blocking_in_callback();
-                        if blocked.holds() {
-                            marks.fetch_add(1, Ordering::SeqCst);
-                        }
-                        let bound = Instant::now() + BOUND;
-                        while highest.load(Ordering::SeqCst) < 2 && Instant::now() < bound {
-                            std::thread::sleep(Duration::from_millis(1));
-                        }
-                        drop(blocked);
-                        calls.fetch_sub(1, Ordering::SeqCst);
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    // SAFETY: the listener's engine, alive while its faces are read.
+                    let engine = unsafe { &*(at as *const Engine) };
+                    let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    highest.fetch_max(now, Ordering::SeqCst);
+                    let blocked = engine.blocking_in_callback();
+                    if blocked.holds() {
+                        marks.fetch_add(1, Ordering::SeqCst);
+                    }
+                    let bound = Instant::now() + BOUND;
+                    while highest.load(Ordering::SeqCst) < 2 && Instant::now() < bound {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    drop(blocked);
+                    calls.fetch_sub(1, Ordering::SeqCst);
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the listener declares the subscriber");
     let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
@@ -4013,21 +3949,18 @@ fn in_the_one_lock_form_a_read_team_hands_two_peers_callbacks_out_in_turn() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
-                        highest.fetch_max(now, Ordering::SeqCst);
-                        let waited = Instant::now() + Duration::from_millis(300);
-                        while highest.load(Ordering::SeqCst) < 2 && Instant::now() < waited {
-                            std::thread::sleep(Duration::from_millis(1));
-                        }
-                        calls.fetch_sub(1, Ordering::SeqCst);
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    let now = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    highest.fetch_max(now, Ordering::SeqCst);
+                    let waited = Instant::now() + Duration::from_millis(300);
+                    while highest.load(Ordering::SeqCst) < 2 && Instant::now() < waited {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    calls.fetch_sub(1, Ordering::SeqCst);
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the listener declares the subscriber");
     let peers = [client(&endpoint, 0xc1), client(&endpoint, 0xc2)];
@@ -4068,10 +4001,10 @@ fn subscribe(session: &Engine, key: &str) {
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_sample: &SampleRef<'_>| {}),
+            ),
         )
         .expect("the listener declares the subscriber");
 }
@@ -4319,11 +4252,11 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
                 "demo/back/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Any,
-                    sink: crate::tests::answering(
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Any,
+                    false,
+                    false,
+                    crate::tests::answering(
                         &peer.as_ref().expect("the peer stands").0,
                         move |query, out| {
                             asked.fetch_add(1, Ordering::SeqCst);
@@ -4331,7 +4264,7 @@ fn a_gets_leg_to_a_face_that_went_before_its_write_is_taken_back_by_place() {
                                 .expect("a reply on the query's key");
                         },
                     ),
-                },
+                ),
             )
             .expect("the engine has queryables in this build");
     }
@@ -4450,11 +4383,11 @@ fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kep
             "demo/kept/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: false,
-                allowed_origin: Locality::Any,
-                sink: crate::tests::answering(&peer.0, move |query, out| {
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Any,
+                false,
+                false,
+                crate::tests::answering(&peer.0, move |query, out| {
                     asked.fetch_add(1, Ordering::SeqCst);
                     out.send(wz_session_core::query_sink::AnswerParts::keyed(
                         query.keyexpr,
@@ -4462,7 +4395,7 @@ fn a_gets_leg_refused_at_its_write_is_taken_back_by_the_report_with_the_face_kep
                     ))
                     .expect("a reply on the query's key");
                 }),
-            },
+            ),
         )
         .expect("the engine has queryables in this build");
     }
@@ -4534,14 +4467,11 @@ fn a_step_after_the_read_task_stops_takes_the_seat() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the listener declares the subscriber");
     let peer = client(&endpoint, 0xc5);
@@ -4605,14 +4535,11 @@ fn the_programs_steps_keep_the_wait_set_across_reads() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the listener declares the subscriber");
     let stop = std::sync::atomic::AtomicBool::new(false);
@@ -4681,14 +4608,11 @@ fn a_reach_of_a_faces_slot_beside_the_read_task_is_not_held_by_its_wait() {
             QUIET,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: {
-                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
-                        count.fetch_add(1, Ordering::SeqCst);
-                    })
-                },
-            },
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                    count.fetch_add(1, Ordering::SeqCst);
+                })
+            }),
         )
         .expect("the listener declares the subscriber");
     let peer = client(&endpoint, 0xc6);

@@ -1,5 +1,5 @@
 {
-  "about": "The line, branch and function coverage of the cooperative engine's crates, one row per crate, and one row per door module of the pico C ABI's own doors (the doors zenoh-pico does not have, docs/release-proof-pico-windows.md section 8): a module is the path of a source file under a crate's src/, its figure that file and the files of its directory. Layer Vcov runs the tests of each unit of scripts/lib/verify_plan.py (each crate in the feature sets the C library and the MCU kit images build it in) instrumented with -Cinstrument-coverage -Zcoverage-options=branch on the nightly crates/wz-fuzz/rust-toolchain.toml pins, merges the profiles, and `scripts/lib/coverage_floor_gate.py --check` judges the merged llvm-cov export against these rows. A row holds each measure as the covered share in percent, rounded down to two places, to that floor less `tolerance` percentage points: a reading below it fails, a reading above it passes and prints the tighter row to commit. A null measure is not measured yet and reads NOT-MEASURED, never a pass; `--fill <export>` prints the rows an export writes, and never loosens a filled one. A crate's sources, and a module's, are its files under crates/<crate>/src/ without the files that hold only tests; a line counts once whichever test executable reached it. A row is written from the gate's own output for an export, never by hand.",
+  "about": "The line, branch and function coverage of the cooperative engine's crates, one row per crate, and one row per door module of the pico C ABI's own doors (the doors zenoh-pico does not have, docs/release-proof-pico-windows.md section 8): a module is the path of a source file under a crate's src/, its figure that file and the files of its directory. Layer Vcov runs the tests of each unit of scripts/lib/verify_plan.py (each crate in the feature sets the C library and the MCU kit images build it in) instrumented with -Cinstrument-coverage -Zcoverage-options=branch on the nightly crates/wz-fuzz/rust-toolchain.toml pins, merges the profiles, and `scripts/wz-verify.sh coverage_floor_gate --check` judges the merged llvm-cov export against these rows. A row holds each measure as the covered share in percent, rounded down to two places, to that floor less `tolerance` percentage points: a reading below it fails, a reading above it passes and prints the tighter row to commit. A null measure is not measured yet and reads NOT-MEASURED, never a pass; `--fill <export>` prints the rows an export writes, and never loosens a filled one. A crate's sources, and a module's, are its files under crates/<crate>/src/ without the files that hold only tests; a line counts once whichever test executable reached it. A row is written from the gate's own output for an export, never by hand.",
   "schema": "wz-coverage-floor/2",
   "tolerance": 0.1,
   "crates": {
@@ -176,6 +176,21 @@
       "functions": null
     },
     "crates/wz-capi-pico/src/segment_sender.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/config_e2e.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/log_sink.rs": {
+      "lines": null,
+      "branches": null,
+      "functions": null
+    },
+    "crates/wz-capi-pico/src/session_groups.rs": {
       "lines": null,
       "branches": null,
       "functions": null

@@ -55,16 +55,16 @@ fn declare(
             keyexpr,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: false,
-                allowed_origin: origin,
-                sink: QueryableSink::shared(move |query, row, _queryable| {
+            wz_capi_port::EntityOrder::queryable(
+                origin,
+                false,
+                false,
+                QueryableSink::shared(move |query, row, _queryable| {
                     if let Some(engine) = session.upgrade() {
                         answer(&engine, query, row);
                     }
                 }),
-            },
+            ),
         )
         .expect("the engine has queryables in this build")
         .id
@@ -476,8 +476,10 @@ fn a_kept_local_query_holds_its_get_open_until_it_is_dropped() {
 
 /// A matching listener and a write filter on the queryables' plane that count the session's own
 /// queryables match once one is declared and no more once it is retracted, with no peer declaring
-/// any; the ones that do not count them match nothing, and a queryable that admits only a peer's
-/// query is no match for the session's own get.
+/// any; the ones that do not count them match nothing. A queryable that admits only a peer's query
+/// opens no filter, which counts where the session's own get goes, and matches the listener, which
+/// counts the session's own whatever their origin, as zenoh's matching status does
+/// (`zenoh/src/api/session.rs` @ `fn matching_status_local(`).
 #[test]
 fn a_filter_and_a_listener_count_the_sessions_own_queryables_when_asked() {
     let router = Router::start(CatchAll::None);
@@ -552,9 +554,19 @@ fn a_filter_and_a_listener_count_the_sessions_own_queryables_when_asked() {
     assert!(engine.write_filter_active(counting_filter));
     assert!(blind.lock().unwrap().is_empty());
 
-    answering(&engine, "demo/lq/**", Locality::Remote, b"v");
-    assert_eq!(*counting.lock().unwrap(), [true, false]);
-    assert!(engine.write_filter_active(counting_filter));
+    let remote_only = answering(&engine, "demo/lq/**", Locality::Remote, b"v");
+    assert!(
+        engine.write_filter_active(counting_filter),
+        "a queryable of the peers' queries alone answers none of the session's own"
+    );
+    assert_eq!(
+        *counting.lock().unwrap(),
+        [true, false, true],
+        "the listener counts the session's own queryable whatever its origin"
+    );
+    assert!(blind.lock().unwrap().is_empty());
+    engine.undeclare_entity(remote_only);
+    assert_eq!(*counting.lock().unwrap(), [true, false, true, false]);
 }
 
 /// A get a queryable of the session makes from inside its own callback, on a key that queryable
@@ -899,9 +911,9 @@ fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
             "demo/inside/sub",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_: &SampleRef<'_>| {
                     let _held = &guard;
                     let _ = entered.lock().unwrap().send(());
                     let _ = released
@@ -909,7 +921,7 @@ fn an_undeclare_inside_a_queryable_callback_of_the_session_returns_at_once() {
                         .unwrap()
                         .recv_timeout(Duration::from_secs(5));
                 }),
-            },
+            ),
         )
         .expect("declared")
         .id;

@@ -76,13 +76,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
         // Read under the reader's lock, which every stop moves the run under too.
         let run = self.reader_run.load(Ordering::Acquire);
-        // Written under the reader's lock, as the library's start writes it: a pass of the seat
-        // reads whether the team leads and follows by it (`CoopEngine::team_follows`).
         #[cfg(wz_owners)]
         let pooled = team && self.makes_owner_sets();
-        #[cfg(wz_owners)]
-        self.owners
-            .set_width(if pooled { self.pool().width() } else { 0 });
         #[cfg(not(wz_owners))]
         let _ = team;
         *reader = Some(ReadTask::Driven {
@@ -131,8 +126,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             Some(ReadTask::Driven { run: armed, .. }) if *armed == run.get()
         ) {
             *reader = None;
-            #[cfg(wz_owners)]
-            self.owners.set_width(0);
         }
         self.reader_ended.notify_all();
     }

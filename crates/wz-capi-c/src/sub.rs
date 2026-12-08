@@ -448,10 +448,7 @@ pub(crate) unsafe fn declare_subscriber_delivered(
             WireKey::literal(),
             links,
             None,
-            EntityOrder::Subscriber {
-                allowed_origin,
-                sink,
-            },
+            EntityOrder::subscriber(allowed_origin, sink),
         ) {
             Ok(declared) => declared.id,
             Err(Refusal::Closed) => return crate::result::Z_EGENERIC,

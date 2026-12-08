@@ -62,6 +62,23 @@ pub struct LookAsk {
     /// `lookup-after-loss` policy. Off, as zenoh's client, the session goes on without the node it
     /// lost.
     pub after_loss: bool,
+    /// The most endpoints of the node it finds the walk dials, which the session's dial rows hold
+    /// (`engine::dial_rows`): as its creator's runtime limits state them ([`Self::dials_under`]).
+    pub dials: usize,
+}
+
+impl LookAsk {
+    /// The most endpoints a walk that looks its node up dials under `limits`, the node's runtime
+    /// limits: those of the node's Hello a lookup keeps (`SCOUT_HELLO_LOCATORS`), within the
+    /// endpoints the node dials at most (`MAX_STATIC_CONNECT`), which a statement may hold to
+    /// fewer than the build's.
+    pub fn dials_under(limits: &wz_session_core::limits::RuntimeLimits) -> usize {
+        let hello = caps::SCOUT_HELLO_LOCATORS;
+        limits
+            .max_static_connect()
+            .most()
+            .map_or(hello, |most| most.min(hello))
+    }
 }
 
 /// How a host's lookup sockets are opened, as zenoh's scout reads them from its config

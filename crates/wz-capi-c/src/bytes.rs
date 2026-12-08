@@ -2274,16 +2274,16 @@ mod outbound_chunk_tests {
                 WireKey::literal(),
                 LinkRestriction::Any,
                 None,
-                EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         let unique = sample
                             .payload_shared
                             .and_then(|bytes| bytes.shm_chunk().map(|view| view.is_unique()))
                             .unwrap_or(false);
                         log.lock().expect("test mutex").push(unique);
                     }),
-                },
+                ),
             )
             .expect("an open session with ids left declares");
         let declared = shared

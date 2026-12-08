@@ -410,6 +410,11 @@
         "door_bytes": 131120
       }
     },
+    "pico-api-windows-x64-with-multicast-beside-unicast": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
     "pico-api-windows-x64-with-remote-declaration-watch": {
       "target": "budget",
       "budget": 7000,
@@ -692,6 +697,11 @@
         "door_bytes": 116236
       }
     },
+    "pico-api-windows-x86-with-multicast-beside-unicast": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
     "pico-api-windows-x86-with-remote-declaration-watch": {
       "target": "budget",
       "budget": 7000,
@@ -831,6 +841,11 @@
         "door_bytes": 64
       }
     },
+    "pico-api-windows-x64-with-config-e2e": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
     "pico-api-windows-x64-with-get-to-peer": {
       "target": "budget",
       "verdict": "budget",
@@ -908,6 +923,11 @@
         "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x86; cmake version 4.5.1; generator Visual Studio 18 2026 Win32; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)",
         "door_bytes": 80
       }
+    },
+    "pico-api-windows-x86-with-config-e2e": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
     },
     "pico-api-windows-x86-with-get-to-peer": {
       "target": "budget",
@@ -1052,6 +1072,11 @@
         "door_bytes": 112
       }
     },
+    "pico-api-windows-x64-with-log-sink": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
     "pico-api-windows-x64-with-object-pool": {
       "target": "budget",
       "budget": 5720,
@@ -1155,6 +1180,11 @@
         "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x64; cmake version 4.5.1; generator Visual Studio 18 2026 x64; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)",
         "door_bytes": 57520
       }
+    },
+    "pico-api-windows-x64-with-session-groups": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
     },
     "pico-api-windows-x64-with-session-memory": {
       "target": "budget",
@@ -1351,6 +1381,11 @@
         "door_bytes": 108
       }
     },
+    "pico-api-windows-x86-with-log-sink": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
+    },
     "pico-api-windows-x86-with-object-pool": {
       "target": "budget",
       "budget": 5068,
@@ -1454,6 +1489,11 @@
         "toolchain": "Microsoft (R) C/C++ Optimizing Compiler Version 19.52.37029 for x86; cmake version 4.5.1; generator Visual Studio 18 2026 Win32; linker LLD 22.1.6 (https://github.com/rust-lang/llvm-project.git 08c84e69a84d95936296dfcab0e38b34100725d5)",
         "door_bytes": 49604
       }
+    },
+    "pico-api-windows-x86-with-session-groups": {
+      "target": "budget",
+      "budget": null,
+      "ratio_at_most": null
     },
     "pico-api-windows-x86-with-session-memory": {
       "target": "budget",

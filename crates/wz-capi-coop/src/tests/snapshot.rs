@@ -180,7 +180,7 @@ fn a_session_that_answers_itself_hands_a_snapshot_its_own_tokens() {
                     key,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Token,
+                    wz_capi_port::EntityOrder::token(),
                 )
                 .map(|declared| declared.id)
                 .expect("the engine has liveliness")

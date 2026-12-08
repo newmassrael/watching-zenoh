@@ -528,17 +528,18 @@ THREAD_WORDS = {True: "multi-threaded", False: "single-threaded"}
 # names each behaviour the release leaves out, and why.
 RELEASE_DOORS = (
     "app-transport", "callbacks-refused", "capability-query", "clock-source", "config-document",
-    "config-drive", "config-limits", "config-policy", "conformance-digest",
+    "config-drive", "config-e2e", "config-limits", "config-policy", "conformance-digest",
     "declarations-synced-event", "device-requires",
     "e2e-receiver", "e2e-sender", "e2e-sender-demux", "e2e-supervision", "encoding-parts",
     "entity-link-table", "event-ring", "get-options", "get-to-peer", "instance-key",
     "key-set-closed", "keyexpr-on-links", "link-event-cause", "link-facts", "link-peer",
-    "link-set-reads", "link-settings", "locality-check", "matching-links", "message-catalog",
-    "message-payload", "multicast-locator-keys", "object-pool", "object-pool-region",
+    "link-set-reads", "link-settings", "locality-check", "log-sink", "matching-links",
+    "message-catalog", "message-payload", "multicast-beside-unicast", "multicast-locator-keys",
+    "object-pool", "object-pool-region",
     "open-declared", "placed-channels",
     "proto-text", "publication-options", "publish-retry", "publisher-settings", "redeclare",
     "remote-declaration-watch", "replay-cache", "resource-snapshot", "segment-sender",
-    "session-memory", "session-step", "shared-key-ids", "supervision", "switch-doors", "time-base",
+    "session-groups", "session-memory", "session-step", "shared-key-ids", "supervision", "switch-doors", "time-base",
     "tls-mbedtls", "token-state", "transfer-receiver", "transfer-sender", "tx-expiry-run",
     "udp-listen",
 )

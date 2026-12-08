@@ -58,20 +58,17 @@ fn a_subscriber_sees_the_timestamp_as_the_sessions_policy_says() {
                 "demo/ts/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: {
-                        let into = into.clone();
-                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
-                            // Read as the pico ABI reads it (`wz-capi-pico`'s `with_metadata`): where the
-                            // view holds it first, since a sample of the delivery lane carries its
-                            // timestamp as parts and no hint.
-                            let stamped =
-                                sample.timestamp.is_some() || sample.timestamp_hint().is_some();
-                            into.lock().unwrap().push(stamped);
-                        })
-                    },
-                },
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, {
+                    let into = into.clone();
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                        // Read as the pico ABI reads it (`wz-capi-pico`'s `with_metadata`): where the
+                        // view holds it first, since a sample of the delivery lane carries its
+                        // timestamp as parts and no hint.
+                        let stamped =
+                            sample.timestamp.is_some() || sample.timestamp_hint().is_some();
+                        into.lock().unwrap().push(stamped);
+                    })
+                }),
             )
             .expect("the session declares the subscriber");
         until(&engine, "the router to see the subscriber", || {
@@ -184,12 +181,12 @@ fn a_bare_put_received_is_stamped_where_the_sessions_role_stamps() {
                 "demo/ts/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock().unwrap().push(sample.timestamp_hint());
                     }),
-                },
+                ),
             )
             .expect("the session declares the subscriber");
         until(&engine, "the router to see the subscriber", || {

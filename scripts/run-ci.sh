@@ -3902,6 +3902,10 @@ layer_c0_test_discipline() {
     # makes and the name it reads the night by, which only a hosted run would show otherwise.
     _runci_leg night_dispatch.selftest -- python3 scripts/lib/night_dispatch.py --selftest
     _runci_leg night_dispatch --after night_dispatch.selftest -- python3 scripts/lib/night_dispatch.py --check
+    # A push run judges the commits since the push run before it that ran (hosted_ranges.py); a red
+    # unit's culprit search reads the runs and the digests, and asks the dispatcher above for the
+    # runs it bisects with. Its rules are pure functions of runs and jobs, offline here.
+    _runci_leg hosted_ranges.selftest -- python3 scripts/lib/hosted_ranges.py --selftest
     # R2193 (open-debt item 532) — how many of this workspace's non-default
     # features gate a public item, DERIVED rather than estimated.
     #
@@ -7108,10 +7112,18 @@ layer_c0d_doclink_dependents() {
         return 1
     fi
 
-    if bash scripts/wz-verify.sh doclink_dependents >/dev/null 2>&1; then
-        echo "  Layer C0d FAIL: an EMPTY crate set was accepted" >&2
+    # The refusal is read for its usage line: a run that failed to build the gate, or died for any
+    # other reason, also exits non-zero and must not read as the refusal.
+    local c0d_empty
+    c0d_empty="$(mktemp)"
+    if bash scripts/wz-verify.sh doclink_dependents >"$c0d_empty" 2>&1 \
+        || ! grep -Fq "doclink_dependents: usage:" "$c0d_empty"; then
+        echo "  Layer C0d FAIL: an EMPTY crate set was not refused with the gate's usage" >&2
+        wz_build_evidence "$c0d_empty" 20 >&2
+        rm -f "$c0d_empty"
         return 1
     fi
+    rm -f "$c0d_empty"
 
     # R311y796 — THE BLIND SPOT IS PINNED AT ZERO rather than described. A doc
     # link emitted by a macro, or written into a `#[doc = "..."]` attribute,
@@ -25360,12 +25372,10 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)" || return 1
     # documented at the helper: `--ignored` selecting ZERO tests still exits 0,
     # and because both names carry the `zenohd` token that Layer E skips by
     # substring, an elided test would then run in NO lane with every lane green.
-    # R2238 (open-debt item 580) — 3: the abandon leg joined the pair. It
-    # publishes under a finite fragment budget so the chain is cut part-way,
-    # and asserts the `0x3 Drop` stop fragment reached a real zenohd (the
-    # calibration twin's zero on the same walk is what makes that a reading).
+    # The leg that set a fragment budget retired with the tokio engine
+    # (docs/design/tokio-engine-exit.md section 1.4), so the pair is 2 again.
     wz_test_args wz-integration-tests wz_fragment_tx_zenohd_interop
-    _runci_guarded_test Z 3 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-integration-tests \
+    _runci_guarded_test Z 2 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-integration-tests \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 || return 1
     # R2358 — the storage-history version legs, registered in the lane that
     # PROVISIONS their oracle. They drive the zenoh CORE EXAMPLE `z_get`, which
@@ -25403,11 +25413,11 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)" || return 1
     # fragmenter: pico splits at a compiled constant with no router in the path,
     # zenohd's is the full Rust pipeline splitting a message it is ROUTING. TWO
     # legs: the proof plus its option-atom TWIN at the default batch (same
-    # route, MTU far above the payload, ZERO fragments on the wire AND zero RX
-    # reassembly, still delivered). Two independent halves: the shared counting
-    # relay observes ZENOHD's chain on the wire (here the tag is produced by the
-    # FOREIGN side, not merely recognised by wz), and wz's own drive loop
-    # reports the reassembly branch plus a chain terminator. No `--features`:
+    # route, MTU far above the payload, ZERO fragments on the wire, still
+    # delivered). Two independent halves: the shared counting relay observes
+    # ZENOHD's chain on the wire, its batches within 64 and its terminator
+    # (here the tag is produced by the FOREIGN side, not merely recognised by
+    # wz), and wz's byte-exact Sample is the completion. No `--features`:
     # the test opens the session in-process, and this crate's dev-dep already
     # pins transport-fragmentation.
     wz_test_args wz-integration-tests wz_fragment_rx_zenohd_interop
@@ -28730,11 +28740,10 @@ layer_c1cc_api_compat_c() {
     # library the build above made, and is told what that build added to the default.
     (cd crates && cargo build -p wz-capi-c \
         --target-dir "$WZ_ARTIFACTS/crates/target/wz-capi-c-default" --quiet) || return 1
-    wz_test_args wz-integration-tests zenoh_c_abi_capability_doors
+    wz_test_args wz-integration-tests zenoh_c_abi_capability_doors a_wz_capi_c_library_
     WZ_CAPI_C_CAPABILITIES_ON="$_runci_capi_c_over_default" _runci_guarded_test \
         "C1cc capability doors" 15 \
-        cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored --quiet \
-        "${WZ_TEST_PREFIX}a_wz_capi_c_library_" || return 1
+        cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored --quiet || return 1
     (cd crates && cargo clippy -p wz-capi-core --all-targets --quiet -- -D warnings) || return 1
     # BOTH ABI arms are clippy-gated, not just the one this oracle selects: the
     # other arm is still shipped code and a `#[cfg]` that stops compiling is
