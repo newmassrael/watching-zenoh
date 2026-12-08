@@ -3131,6 +3131,10 @@ layer_c0_test_discipline() {
     # dissector's verdict with the one reason the capture's kernel status answers. The scenarios run on a
     # build host, in the namespace sandbox.
     _runci_leg upstream_traces.selftest -- python3 scripts/formal/upstream_traces.py --selftest
+    # The supply path of the TLA+ tools the trace checker of docs/formal/api-trace runs on: the
+    # toolchain SCE pins read, and the admission by digest and the unpacking over literals. The
+    # checker's own selftest needs those tools and runs in Layer FM, after the judge installs them.
+    _runci_leg formal_tools.selftest -- python3 scripts/lib/formal_tools.py --selftest
     # Where a router's heap peak lies (the AP matrix's heap cell): the massif reader and the attribution of
     # every byte of the peak to the code that asked, over synthetic output. The runs (heap_sites.py) are a
     # quiet host's.
@@ -5446,6 +5450,23 @@ layer_fm_formal_models() {
     fi
     if [[ -n "${WZ_FM_SHARDS:-}" ]]; then
         shard=(--shard "$(( ${WZ_FM_SHARD:-0} + 1 ))/${WZ_FM_SHARDS}")
+    fi
+    # The recorded runs of docs/formal/api-trace, each judged against WzApi by the trace checker
+    # with the TLC the judge installed (formal_tools.py reads the same cache), once: on the first
+    # part, or when the lane is not sharded. Exit 2 is "a tool is missing", read as 15 is below.
+    if [[ "${WZ_FM_SHARD:-0}" == "0" ]]; then
+        python3 scripts/lib/api_trace_check.py --selftest
+        rc=$?
+        case $rc in
+            0) ;;
+            2) if [[ "${WZ_SCE_ORACLE_REQUIRE:-0}" == "1" ]]; then
+                    echo "Layer FM FAIL: docs/formal/api-trace: the trace checker could not run" >&2
+                    failed=1
+                else
+                    echo "Layer FM SKIP (docs/formal/api-trace: the trace checker could not run; run: $bin formal install --tool tlc)"
+                fi ;;
+            *) echo "Layer FM FAIL: docs/formal/api-trace (exit $rc)" >&2; failed=1 ;;
+        esac
     fi
     for manifest in docs/formal/models.json docs/formal/*/models.json; do
         "$bin" formal models --manifest "$manifest" "${shard[@]}"

@@ -110,8 +110,9 @@ class = "E"
 tier = "postsubmit"
 cadence = "nightly"
 reason = "its hosted job (formal-models) builds the pinned sce-codegen and installs the TLA+ tools its judge runs, which the key does not hold"
-# The judge reads the manifests and every module and configuration beside them.
-decl = ["docs/formal/**"]
+# The judge reads the manifests and every module and configuration beside them; the trace checker
+# reads the recorded runs there and the TLA+ tools through formal_tools.py.
+decl = ["docs/formal/**", "scripts/lib/api_trace_check.py", "scripts/lib/formal_tools.py"]
 
 [[lane]]
 id = "C0"
