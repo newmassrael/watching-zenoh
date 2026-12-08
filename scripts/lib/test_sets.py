@@ -70,7 +70,7 @@ Usage:
     test_sets.py --file-pending DIR
     test_sets.py --timed LAYER
     test_sets.py --bootstrap LAYER [--plan]
-    test_sets.py --check
+    test_sets.py --check [--tree :]
     test_sets.py --selftest
 """
 
@@ -79,6 +79,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import math
+import os
 import pathlib
 import re
 import shlex
@@ -696,10 +697,9 @@ def guard_findings(path: str, text: str) -> list[str]:
     return out
 
 
-def _table_findings(root: pathlib.Path, path: pathlib.Path, removed: bool) -> list[str]:
-    rel = path.relative_to(root).as_posix()
+def _table_findings(rel: str, text: str, removed: bool) -> list[str]:
     try:
-        table = row_table.parse(path.read_text(encoding="utf-8"))
+        table = row_table.parse(text)
     except ValueError as err:
         return [f"{rel}: {err}"]
     out = []
@@ -711,37 +711,82 @@ def _table_findings(root: pathlib.Path, path: pathlib.Path, removed: bool) -> li
     return out
 
 
-def _times_findings(root: pathlib.Path, path: pathlib.Path) -> list[str]:
-    rel = path.relative_to(root).as_posix()
+def _times_findings(rel: str, text: str) -> list[str]:
     try:
-        table = row_table.parse(path.read_text(encoding="utf-8"))
+        table = row_table.parse(text)
     except ValueError as err:
         return [f"{rel}: {err}"]
     return [f"{rel}: the row {row.key!r} is not \"<key>\" = \"<YYYY-MM-DDTHH:MM:SSZ> <seconds>\""
             for row in table.rows if " " in row.key.strip() or not time_value(row.value)]
 
 
-def check(root: pathlib.Path = ROOT) -> list[str]:
+RECORD_FILES = ("deploy/test-sets/*.txt", "deploy/test-sets/pending/*.txt", "deploy/test-sets/times/*.txt",
+                "deploy/test-sets/pending/times/*.txt", "deploy/test-sets/removed.toml")
+
+
+def _glob(pattern: str) -> re.Pattern[str]:
+    """A path pattern whose `*` matches within one directory, as a regex of the whole path."""
+    return re.compile(re.escape(pattern).replace(r"\*", "[^/]*") + r"\Z")
+
+
+_CHECKED = tuple(_glob(p) for p in GUARDED_FILES + RECORD_FILES)
+
+
+def worktree_texts(root: pathlib.Path) -> dict[str, str]:
+    """The checked files of the checkout at `root`, by their path from it."""
+    out = {}
+    for pattern in GUARDED_FILES + RECORD_FILES:
+        for path in root.glob(pattern):
+            if path.is_file():
+                out[path.relative_to(root).as_posix()] = path.read_text(encoding="utf-8",
+                                                                        errors="replace")
+    return out
+
+
+def index_texts(root: pathlib.Path, env: dict[str, str] | None = None) -> dict[str, str]:
+    """The checked files as the index of the repository at `root` holds them: what a commit
+    carries, read in one `git cat-file --batch`. In a hook the inherited GIT_INDEX_FILE names the
+    index being committed (`git commit -- <paths>` builds one of its own)."""
+    listed = subprocess.run(["git", "ls-files", "-z", "--cached"], cwd=root, check=True, env=env,
+                            stdout=subprocess.PIPE).stdout.decode("utf-8", "replace").split("\0")
+    wanted = [p for p in listed if p and any(rx.match(p) for rx in _CHECKED)]
+    blob = subprocess.run(["git", "cat-file", "--batch"], cwd=root, check=True, env=env,
+                          input="".join(f":{p}\n" for p in wanted).encode(),
+                          stdout=subprocess.PIPE).stdout
+    out, at = {}, 0
+    for path in wanted:
+        end = blob.index(b"\n", at)
+        head = blob[at:end].split()
+        at = end + 1
+        if len(head) != 3:
+            continue
+        size = int(head[2])
+        out[path] = blob[at:at + size].decode("utf-8", "replace")
+        at += size + 1
+    return out
+
+
+def check(root: pathlib.Path = ROOT, texts: dict[str, str] | None = None) -> list[str]:
+    """The findings over the checked files: `texts` (path -> text) when given, else the checkout's."""
+    files = worktree_texts(root) if texts is None else texts
     findings = []
-    me = pathlib.Path(__file__).name
-    for pattern in GUARDED_FILES:
-        for path in sorted(root.glob(pattern)):
-            if not path.is_file() or path.name == me:
-                continue
-            rel = path.relative_to(root).as_posix()
-            findings += guard_findings(rel, path.read_text(encoding="utf-8", errors="replace"))
+    me = f"scripts/lib/{pathlib.Path(__file__).name}"
+    guarded = tuple(_glob(p) for p in GUARDED_FILES)
+    for rel in sorted(files):
+        if rel != me and any(rx.match(rel) for rx in guarded):
+            findings += guard_findings(rel, files[rel])
     for name in RETIRED:
-        if (root / "scripts" / "lib" / f"{name}.py").exists():
+        if f"scripts/lib/{name}.py" in files:
             findings.append(f"scripts/lib/{name}.py: a count gate the record retired is back")
-    records = root / "deploy" / "test-sets"
-    for directory in (records, records / "pending"):
-        for path in sorted(directory.glob("*.txt")) if directory.is_dir() else []:
-            findings += _table_findings(root, path, False)
-    for directory in (records / "times", records / "pending" / "times"):
-        for path in sorted(directory.glob("*.txt")) if directory.is_dir() else []:
-            findings += _times_findings(root, path)
-    if (records / "removed.toml").is_file():
-        findings += _table_findings(root, records / "removed.toml", True)
+    for rel in sorted(files):
+        if _glob("deploy/test-sets/*.txt").match(rel) or _glob("deploy/test-sets/pending/*.txt").match(rel):
+            findings += _table_findings(rel, files[rel], False)
+    for rel in sorted(files):
+        if rel.startswith(("deploy/test-sets/times/", "deploy/test-sets/pending/times/")):
+            findings += _times_findings(rel, files[rel])
+    if "deploy/test-sets/removed.toml" in files:
+        findings += _table_findings("deploy/test-sets/removed.toml",
+                                    files["deploy/test-sets/removed.toml"], True)
     return findings
 
 
@@ -1059,6 +1104,25 @@ def selftest() -> int:
             render_times({"k": "2026-12-08T10:00:00Z 3", "a key": "2026-12-08T10:00:00Z 1",
                           "m": "yesterday 4"}))
         found = [f for f in check(root) if f.startswith("deploy/test-sets/times/")]
+        expect("the files a commit carries are checked as the checkout's are",
+               check(root, worktree_texts(root)) == check(root)
+               and check(root, {"scripts/x.sh": "    grep -q 'test result: ok. 3 passed' log\n",
+                                "docs/y.sh": "    grep -q 'test result: ok. 3 passed' log\n"})
+               == ["scripts/x.sh:1: a libtest summary is matched for a number of passed tests; run "
+                   "the command through _runci_guarded_test, which judges the names it lists"],
+               check(root, worktree_texts(root)))
+        # A hook's GIT_DIR and GIT_INDEX_FILE would aim these at the repository being committed.
+        alone = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        git = ["git", "-C", str(root)]
+        subprocess.run(git + ["init", "-q"], check=True, env=alone)
+        subprocess.run(git + ["add", "-A"], check=True, env=alone)
+        (root / "scripts" / "late.sh").write_text("    grep -q 'test result: ok. 3 passed' log\n")
+        staged = index_texts(root, alone)
+        expect("the index's texts are what is staged, not what the checkout has since",
+               "scripts/late.sh" not in staged
+               and staged == {k: v for k, v in worktree_texts(root).items() if k != "scripts/late.sh"},
+               sorted(staged))
+        (root / "scripts" / "late.sh").unlink()
         expect("a timing row whose key holds a space or whose value is not a stamp and seconds "
                "is refused", len(found) == 2 and "'a key'" in found[0] and "'m'" in found[1], found)
 
@@ -1156,6 +1220,8 @@ def main(argv: list[str]) -> int:
                       help="write a pending record of LAYER from its legs' listings, the layer not run")
     p.add_argument("--plan", action="store_true",
                    help="with --bootstrap: print each leg's listing command and list nothing")
+    p.add_argument("--tree", choices=[":"],
+                   help="with --check: read the files the index holds (what a commit carries)")
     p.add_argument("--log", type=pathlib.Path, action="append", default=[])
     p.add_argument("--pending", type=pathlib.Path)
     args = p.parse_args(argv)
@@ -1186,7 +1252,7 @@ def main(argv: list[str]) -> int:
         for line in file_pending(args.file_pending, RECORD_DIR):
             print(f"test-sets: {line}")
         return 0
-    findings = check()
+    findings = check(ROOT, index_texts(ROOT) if args.tree == ":" else None)
     for line in findings:
         print(f"test-sets: FAIL {line}")
     if findings:

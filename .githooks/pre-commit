@@ -610,6 +610,25 @@ if (( plan_rc )); then
     exit 1
 fi
 
+# ─── Check 12: no test leg counts its tests by hand (2026-12-08) ─
+# grades: index-content
+#
+# A test leg is judged by the names its harness lists (scripts/lib/test_sets.py);
+# a `passed` count matched out of libtest's summary, or a count handed to
+# `_runci_guarded_test`, is the hand-kept number that judgement replaced, and the
+# record tables have one form. The check reads the index (`--tree ':'`), so it
+# grades what this commit carries, in under a second, and only when this commit
+# stages a script, a workflow, a hook or a record.
+staged_test_sets=$(_staged_matching '^(scripts/[^/]+\.sh|scripts/lib/[^/]+\.(py|sh)|\.github/workflows/|\.githooks/|deploy/test-sets/)') || exit 1
+if [[ -n "$staged_test_sets" ]]; then
+    test_sets_rc=0
+    python3 -I scripts/lib/test_sets.py --check --tree ':' || test_sets_rc=$?
+    if (( test_sets_rc )); then
+        echo "  Run the command through _runci_guarded_test, or put the record row in its form." >&2
+        exit 1
+    fi
+fi
+
 # ─── Check 4: Mnemosyne SSOT gate ──────────────────────────────────
 # grades: worktree
 #

@@ -3370,6 +3370,10 @@ layer_c0_test_discipline() {
     # in the form its readers take.
     _runci_leg row_table.selftest -- python3 scripts/lib/row_table.py --selftest
     _runci_leg row_table --after row_table.selftest -- python3 scripts/lib/row_table.py --check
+    # The test records (scripts/lib/test_sets.py): the judge's fixtures, then no script or workflow
+    # counts its tests by hand and every record, removal and timing row is in its form.
+    _runci_leg test_sets.selftest -- python3 scripts/lib/test_sets.py --selftest
+    _runci_leg test_sets --after test_sets.selftest -- python3 scripts/lib/test_sets.py --check
     # The row tables of the notes (scripts/lib/doc_rows.py): the driver's fixtures and the replay of
     # the merges that met in them, then every row id closed or a name and the driver declared.
     _runci_leg doc_rows.selftest -- python3 scripts/lib/doc_rows.py --selftest
