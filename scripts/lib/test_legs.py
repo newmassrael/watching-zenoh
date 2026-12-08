@@ -15,7 +15,7 @@ ran, the landing's fold and the static check are the test_sets module's, run out
 ## The verdict of a leg (`--verdict`)
 
 The harness says what a command selects. `_runci_guarded_test <label> <command>`
-(`scripts/lib/guarded-test.sh`) runs the command twice, as `--list-argv` and `--run-argv` write it: once listing
+(`scripts/lib/guarded-test.sh`) runs the command twice, as `--argv-list` and `--argv-run` write it: once listing
 (`--list` among libtest's arguments) and once running, both with `--format pretty`, so the names
 are printed whatever a `-q` after the `--` asked (libtest's `get_format` lets an explicit format
 win), and without cargo's own `-q`, which hides the `Running <target>` line that says which
@@ -38,7 +38,7 @@ its rows (`test-sets closed: <layer> <count> <digest>`), so a reader of a log th
 of the block knows it. It judges nothing.
 
 Usage:
-    test_legs.py --list-argv|--run-argv -- ARGV...
+    test_legs.py --argv-list|--argv-run -- ARGV...
     test_legs.py --verdict --list LIST --run RUN --rc N --label L --layer Y --sets DIR -- ARGV...
     test_legs.py --close --layer Y --sets DIR
     test_legs.py --selftest
@@ -449,7 +449,7 @@ def selftest() -> int:
                                   encoding="utf-8")
         said = io.StringIO()
         with contextlib.redirect_stdout(said):
-            rcs = [main(["--list-argv", "--", "cargo", "test", "-p", "a", "-q"]),
+            rcs = [main(["--argv-list", "--", "cargo", "test", "-p", "a", "-q"]),
                    main(["--verdict", "--list", str(base / "list"), "--run", str(base / "run"),
                          "--rc", "0", "--label", "L1", "--layer", "C9", "--sets", str(base / "sets"),
                          "--ran", str(base / "ran"), "--", "cargo", "test", "-p", "a"]),
@@ -457,7 +457,7 @@ def selftest() -> int:
         out = said.getvalue()
         said2 = io.StringIO()
         with contextlib.redirect_stdout(said2):
-            main(["--run-argv", "--", "cargo", "test", "-p", "a", "--", "--ignored"])
+            main(["--argv-run", "--", "cargo", "test", "-p", "a", "--", "--ignored"])
         expect("a command's own -- survives the one that ends the options",
                said2.getvalue().split("\0")[:-1]
                == ["cargo", "test", "-p", "a", "--", "--ignored", "--format", "pretty"], said2.getvalue())
@@ -479,9 +479,9 @@ def selftest() -> int:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="test_legs.py", description=(__doc__ or "").splitlines()[0])
     mode = p.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--list-argv", action="store_true",
+    mode.add_argument("--argv-list", action="store_true",
                       help="print, NUL-separated, the command after -- as a leg lists its tests")
-    mode.add_argument("--run-argv", action="store_true",
+    mode.add_argument("--argv-run", action="store_true",
                       help="print, NUL-separated, the command after -- as a leg runs its tests")
     mode.add_argument("--verdict", action="store_true",
                       help="judge a leg's listing and run, and leave its names in --sets")
@@ -500,11 +500,11 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     if args.selftest:
         return selftest()
-    if args.list_argv or args.run_argv:
+    if args.argv_list or args.argv_run:
         if not args.command:
-            print("test-legs: --list-argv and --run-argv take -- ARGV...", file=sys.stderr)
+            print("test-legs: --argv-list and --argv-run take -- ARGV...", file=sys.stderr)
             return 2
-        sys.stdout.write("".join(f"{w}\0" for w in leg_argv(args.command, args.list_argv)))
+        sys.stdout.write("".join(f"{w}\0" for w in leg_argv(args.command, args.argv_list)))
         return 0
     if args.close:
         if not args.layer or args.sets is None:

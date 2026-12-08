@@ -16,7 +16,7 @@
 #
 # The command (a `cargo test`, or a test binary run by itself, behind any wrapper
 # such as `env`, `sudo` or `valgrind`) runs in `crates/` twice: once listing its
-# tests and once running them, both as `scripts/lib/test_legs.py --list-argv` and `--run-argv` write them.
+# tests and once running them, both as `scripts/lib/test_legs.py --argv-list` and `--argv-run` write them.
 # The names the run printed must be the names the listing gave, none failed, at
 # least one listed and one passed (`test_legs.py --verdict`). Inside a layer of
 # `run-ci.sh` (`_RUNCI_TEST_LAYER`) the names are left in `_RUNCI_TEST_SETS` for
@@ -52,11 +52,11 @@ _runci_guarded_test() {
         python3() { command "$WZ_PYTHON" "$@"; }
     fi
     while IFS= read -r -d '' word; do list_argv+=("$word"); done \
-        < <(python3 -I "$_wz_gt_root/scripts/lib/test_legs.py" --list-argv -- "$@")
+        < <(python3 -I "$_wz_gt_root/scripts/lib/test_legs.py" --argv-list -- "$@")
     while IFS= read -r -d '' word; do run_argv+=("$word"); done \
-        < <(python3 -I "$_wz_gt_root/scripts/lib/test_legs.py" --run-argv -- "$@")
+        < <(python3 -I "$_wz_gt_root/scripts/lib/test_legs.py" --argv-run -- "$@")
     if (( ${#list_argv[@]} == 0 || ${#run_argv[@]} == 0 )); then
-        echo "  ${label} FAIL: `$*` gives no command to list and run (test_legs.py --list-argv)"
+        echo "  ${label} FAIL: `$*` gives no command to list and run (test_legs.py --argv-list)"
         rm -rf "$work"
         return 1
     fi
