@@ -54,6 +54,11 @@ static GENERATED_HEADER: LazyLock<Re> =
 /// a row needs both strings, a script of the population, and that script in no other class.
 const DECLARED: &[(&str, &str, &str)] = &[
     (
+        "scripts/abi-file.sh",
+        "files the pico C ABI's pending records on a landing candidate and writes its baselines with the pinned zig, which no lane may; the filer it runs, abi_register.py, is selftested in Layer C0",
+        "run by the landing queue's integrator as the abi-file action (bx.toml)",
+    ),
+    (
         "scripts/capture-validation.sh",
         "captures the validation corpus of the flow verdict in docker containers, once per corpus revision; no lane has docker or the pinned release's programs",
         "run by hand when the validation corpus is recaptured (docs/flow-zenoh-verdict.md 6.12)",
@@ -92,6 +97,11 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "scripts/install-mnemosyne-mcp.sh",
         "installs the store's MCP server for agent sessions; no lane speaks MCP",
         "run by hand when the store tool pin moves (CLAUDE.md, the stale MCP server)",
+    ),
+    (
+        "scripts/install-rust-toolchain.sh",
+        "installs an upstream zenoh release's rust toolchain on a fleet machine that lacks it; hosted runners install it with rustup from the release record",
+        "run by bx as the rust-upstream-zenoh tool's install (bx.toml), on a machine a lane that builds the upstream router or zenoh-c lands on without that toolchain",
     ),
     (
         "scripts/install-shellcheck.sh",
@@ -159,6 +169,11 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "sourced by hand, or through scripts/with-sdk-env.sh, on a machine with the SDP",
     ),
     (
+        "scripts/refresh-image-locks.sh",
+        "writes the lockfile of every image under deploy/, which a lane must not write; tokio_exit_ratchet.py --check reads the images' lockfiles with --locked and its refusal names this script",
+        "run by hand by a commit that changes a dependency of a crate an image builds",
+    ),
+    (
         "scripts/regen-calibration.sh",
         "regenerates the calibration module from the capture corpus; a crate test of the lanes checks that the committed module is current",
         "run by hand after a capture is added to captures/corpus/",
@@ -172,6 +187,11 @@ const DECLARED: &[(&str, &str, &str)] = &[
         "scripts/round-runner.sh",
         "drives one debt round per agent session on the operator's machine",
         "run by hand by the operator",
+    ),
+    (
+        "scripts/size-verdict.sh",
+        "builds the three judged images of a commit and of its merge base through bx, which no lane may call; the builder it runs, capability_cost_gate.py, is selftested in Layer C0",
+        "run by an author on its tip and by the main session on a landing candidate",
     ),
     (
         "scripts/sweep-target.sh",

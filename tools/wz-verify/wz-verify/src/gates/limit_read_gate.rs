@@ -88,7 +88,7 @@ pub const ALLOWED: &[Site] = &[
         "a constant that sizes the registry's table of face table sets from the build's faces and task cells; a session's limits hold the faces it admits to fewer through ArenaPlan::of",
     ),
     Site::new(
-        "crates/wz-runtime-coop/src/transport.rs",
+        "crates/wz-session-core/src/transport_refusal.rs",
         "fmt",
         "a refusal read with its endpoint's text prints the text cut to a LocatorText row of the session's endpoints, whose length is the build's MAX_LOCATOR_LEN, so one refused for its length reads as the part of it a row holds",
     ),
@@ -148,6 +148,11 @@ pub const ALLOWED: &[Site] = &[
         "a constant that sizes a unixpipe base path's row, what a locator row of the build's MAX_LOCATOR_LEN leaves after its scheme and longest suffix",
     ),
     Site::new(
+        "crates/wz-runtime-coop/src/session_drive.rs",
+        "UNIXSOCK_PATH_LEN",
+        "a constant that sizes a Unix-domain socket path's row, what a locator row of the build's MAX_LOCATOR_LEN leaves after its scheme",
+    ),
+    Site::new(
         "crates/wz-runtime-coop/src/stream_link.rs",
         "fit",
         "a link's ends are named in rows of the build's MAX_LOCATOR_LEN, so a FIFO whose locator is longer than that row is refused where it is admitted",
@@ -188,6 +193,11 @@ pub const ALLOWED: &[Site] = &[
         "the longest locator a pair held in the link names: the length of the LocatorText row it keeps each end in, which a link's admission asks of its ends as stream_link's fit and udp_link's ends_fit do",
     ),
     Site::new(
+        "crates/wz-session-core/src/app_link_table.rs",
+        "longest_locator",
+        "the row every port holds a locator it is handed in is sized by the build, a group's endpoint to MAX_GROUP_ENDPOINT_LEN and any other link's to MAX_LOCATOR_LEN (LONGEST_LOCATOR sizes the C port's row and the engine's handed text), so a locator past its kind's bound is refused before the program is asked, whichever engine names it",
+    ),
+    Site::new(
         "crates/wz-session-core/src/ext_listeners.rs",
         "EXT_LISTENER_ROWS",
         "a constant that sizes the extension listener rows a table holds in its own place, the build's advanced subscribers each with its sample-miss listeners; a session's advanced subscribers are held to its limits where their places are taken, and a table on the heap adds blocks past those rows",
@@ -210,7 +220,32 @@ pub const ALLOWED: &[Site] = &[
     Site::new(
         "crates/wz-session-core/src/session_tables.rs",
         "PINNED_ROWS",
-        "a constant that sizes the stack array one pin of the subscribers' table fills, the larger of the build's bounds of the two kinds a fan reaches; a pin that finds it full leaves the rest of the fan to the next pin",
+        "a constant that sizes the stack array one pin of the one table of entities fills, the largest of the build's bounds of the kinds a pin reaches (subscribers, liveliness subscribers, queryables); a pin that finds it full leaves the rest of its walk to the next pin",
+    ),
+    Site::new(
+        "crates/wz-capi-coop/src/engine/decl_watch.rs",
+        "init_at",
+        "the table's rows are an array of the build's MAX_DECL_WATCHES, each written in place where it stays, and the session's quota of watches is held to at most those rows; the session's limit is the one the table answers by (its field most)",
+    ),
+    Site::new(
+        "crates/wz-capi-pico/src/connectivity.rs",
+        "ROWS",
+        "a constant that sizes a hub's rows in their own place (a const-generic argument of PlacedRows), one for each listener the build admits of the two planes together; a session makes as many of them as its own limits admit (Table::write_in)",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/decl_sink.rs",
+        "places",
+        "the description of the rows a pair's two lists are lent, the capacity of each column the build sizes; a pair is held to the session's limit once lent (DeclObserverPair::limit_to)",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/reply_hold.rs",
+        "_",
+        "a build-time assertion on the storage the constant sizes: a held row is linked by its place counted from one, in a u16",
+    ),
+    Site::new(
+        "crates/wz-session-core/src/reply_hold.rs",
+        "place",
+        "the description of the rows a hold is lent, the capacity of the column the build sizes; a session's reply quota holds the replies to fewer (HeldReplies::count_to)",
     ),
 ];
 

@@ -50,7 +50,7 @@ pub const ALLOWED: &[Site] = &[
         "creator: resolves the snapshot (build defaults until a run-time document is read)",
     ),
     Site::new(
-        "crates/wz-capi-core/src/open_plan.rs",
+        "crates/wz-open-plan/src/open_plan.rs",
         "resolve_snapshot",
         "creator: the snapshots the document's zext member resolved, else the build defaults",
     ),
@@ -85,11 +85,6 @@ pub const ALLOWED: &[Site] = &[
         "creator: resolves the snapshot (build defaults until a run-time document is read)",
     ),
     Site::new(
-        "crates/wz-mesh-client/src/lib.rs",
-        "resolve_policy",
-        "creator: resolves the snapshot (build defaults until a run-time document is read)",
-    ),
-    Site::new(
         "crates/wz-node-time/src/event_log.rs",
         "resolve_policy",
         "creator: resolves the snapshot (build defaults until a run-time document is read)",
@@ -105,7 +100,7 @@ pub const ALLOWED: &[Site] = &[
         "creator: resolves the snapshot (build defaults until a run-time document is read); a test fixture",
     ),
     Site::new(
-        "crates/wz-runtime-tokio/src/router_forward.rs",
+        "crates/wz-router-core/src/router_forward.rs",
         "resolve_policy",
         "creator: resolves the snapshot (build defaults until a run-time document is read)",
     ),

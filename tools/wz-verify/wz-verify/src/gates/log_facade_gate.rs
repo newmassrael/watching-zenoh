@@ -97,18 +97,25 @@ const EXEMPT: &Reasons = &[
         "an end-to-end test binary whose log lines are what its lane reads",
     ),
     ("wz-host-net", "the host network layer of the tokio runtime"),
-    ("wz-replay", "the capture replayer's live mode, a host tool"),
-    (
-        "wz-routing-graph",
-        "the link-state graph of the tokio runtime's router",
-    ),
-    (
+    ("wz-replay", "the capture replayer's live mode, a host tool"),    (
         "wz-runtime-tokio",
         "the tokio runtime, whose hosts install a logger",
     ),
     (
         "wz-storage",
         "the storage plane of the tokio runtime's router",
+    ),
+    (
+        "wz-storage-host",
+        "the drivers of a storage hosted by a program on the Rust API",
+    ),
+    (
+        "wz-storage-filesystem",
+        "the filesystem volume, which reports a key it refuses and a file it cannot read",
+    ),
+    (
+        "wz-storage-volumes",
+        "the volumes every host of the storage manager resolves, a loaded one reporting a row it could not take",
     ),
 ];
 
@@ -287,7 +294,8 @@ fn grade(
             findings.push(format!(
                 "the exempt crate {name} is in the cooperative C ABI's graph, so a library \
                  without a logger compiles its facade calls; call `wz_session_core::diag_warn!` \
-                 or `diag_debug!` and take it off EXEMPT"
+                 or a sibling (`diag_error!`, `diag_info!`, `diag_debug!`) and take it off \
+                 EXEMPT"
             ));
         }
         if places(corpus, &src_of(corpus, package))?.is_empty() {
@@ -331,8 +339,8 @@ fn grade(
         }
         findings.push(format!(
             "{rel}:{line} names the `log` facade ({text}); write \
-             `wz_session_core::diag_warn!` or `diag_debug!`, which a build without \
-             `wz-session-core/log` compiles to nothing"
+             `wz_session_core::diag_warn!` or a sibling (`diag_error!`, `diag_info!`, \
+             `diag_debug!`), which a build without `wz-session-core/log` compiles to nothing"
         ));
     }
     let mut by_path: Vec<(&str, usize)> = lists
@@ -815,8 +823,8 @@ mod tests {
             [concat!(
                 "crates/shell/src/lib",
                 ".rs:22 names the `log` facade (log::warn!); write ",
-                "`wz_session_core::diag_warn!` or `diag_debug!`, which a build without ",
-                "`wz-session-core/log` compiles to nothing"
+                "`wz_session_core::diag_warn!` or a sibling (`diag_error!`, `diag_info!`, ",
+                "`diag_debug!`), which a build without `wz-session-core/log` compiles to nothing"
             )]
         );
     }
