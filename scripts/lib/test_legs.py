@@ -453,7 +453,8 @@ def selftest() -> int:
                    main(["--verdict", "--list", str(base / "list"), "--run", str(base / "run"),
                          "--rc", "0", "--label", "L1", "--layer", "C9", "--sets", str(base / "sets"),
                          "--ran", str(base / "ran"), "--", "cargo", "test", "-p", "a"]),
-                   main(["--close", "--layer", "C9", "--sets", str(base / "sets")])]
+                   main(["--close", "--layer", "C9", "--sets", str(base / "sets")]),
+                   main(["--close", "--layer", "C8", "--sets", str(base / "sets")])]
         out = said.getvalue()
         said2 = io.StringIO()
         with contextlib.redirect_stdout(said2):
@@ -461,8 +462,10 @@ def selftest() -> int:
         expect("a command's own -- survives the one that ends the options",
                said2.getvalue().split("\0")[:-1]
                == ["cargo", "test", "-p", "a", "--", "--ignored", "--format", "pretty"], said2.getvalue())
-        expect("the three modes a lane runs: the command, the verdict and the rows the layer ran",
-               rcs == [0, 0, 0]
+        expect("the three modes a lane runs: the command, the verdict and the rows the layer ran, "
+               "a layer with no guarded leg closing an empty block",
+               rcs == [0, 0, 0, 0]
+               and out.endswith(f"{CLOSED}: C8 0 {rows_digest(set())}\n")
                and out.startswith("cargo\0test\0-p\0a\0--\0--format\0pretty\0--list\0")
                and "  L1: 1 test(s) listed, run and passed\n" in out
                and f"{RAN}: C9 L1{SEP}a|src/lib.rs|m::x\n" in out
@@ -510,9 +513,9 @@ def main(argv: list[str] | None = None) -> int:
         if not args.layer or args.sets is None:
             print("test-legs: --close takes --layer Y --sets DIR", file=sys.stderr)
             return 2
-        legs = read_legs(args.sets / args.layer)
-        if legs:
-            sys.stdout.write(ran_lines(args.layer, legs))
+        # A layer with no guarded leg closes an empty block: a reader of a log that kept only its
+        # start and end finds the closing line of every layer that passed.
+        sys.stdout.write(ran_lines(args.layer, read_legs(args.sets / args.layer)))
         return 0
     if args.verdict:
         if None in (args.list, args.run, args.rc, args.label, args.layer, args.sets) or not args.command:

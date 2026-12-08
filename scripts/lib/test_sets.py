@@ -27,16 +27,27 @@ legs ran. A name is `<package>|<target>|<test path>`, a row `<label> :: <name>`.
 of the layer has run, a row `"<label> :: <name>"`. No lane reads it: a lane's digest keys its
 verdict by what it reads, and a record that moves with every landing would make each lane run
 again for nothing. When a layer ends, `close` prints the rows its legs ran (`test-sets ran:`) and
-a line that closes the block with their count and digest (`test-sets closed:`), and judges
-nothing. The judgement is `--pend`'s, over the log of a verification run
+a line that closes the block with their count and digest (`test-sets closed:`), an empty block
+for a layer with no guarded leg, and judges nothing. The judgement is `--pend`'s, over the log of a verification run
 (`scripts/verify-once.sh`): every name the record holds under a label that ran this time must be
 among the names some leg of the layer ran now, so a test moved from one leg to another has not
 gone. A name that has gone is red unless `deploy/test-sets/removed.toml` holds the row
 `"<layer> :: <name>" = "<why>"`; a name listed again while its row stands is red too. A label
-that did not run this time (a leg its host declined) is not judged, nor a layer whose block the
-log holds only part of. The names ran that the record lacks are no failure. `--pend` writes the
-grown rows to `deploy/test-sets/pending/` and the gone ones to `pending/gone/`, replacing the
-layer's pending files of an earlier run, and the verification run commits them. The landing
+that did not run this time (a leg its host declined) is not judged. The names ran that the
+record lacks are no failure. `--pend` writes the grown rows to `deploy/test-sets/pending/` and
+the gone ones to `pending/gone/`, in place of an earlier run's rows of the labels it ran (the
+rows of a label it did not run, another part of the layer, stay), and the verification run
+commits them.
+
+## A unit whose tests cannot be read is refused (`--unjudged`)
+
+The log is bx's report of a set (`[<state>] <name>` a unit, its output under it). bx keeps the
+start and the end of a long output and of its middle only the lines that say a verdict, so a
+block can lose rows. A unit whose block lost a line or never closed, or whose output bx cut and
+kept no closing line, is named by `--unjudged`, and `scripts/verify-once.sh` writes its pass as
+no verdict (`gate_ledger.py record --unjudged`): a pass is not run again, and nothing would
+compare the tests it ran with the record. The blocks of every other unit are judged, those of a
+layer's parts together. The landing
 queue's `test-sets` action (`--file-pending`), a function of the candidate's tree alone, refuses
 a gone row with no removed row, and makes each record its rows and the grown ones less the
 names removed.toml lets the layer drop: a union and a difference, so two landings whose pending
@@ -45,8 +56,8 @@ files overlap file the same record in either order.
 ## The count guards are refused (`--check`)
 
 `--check` refuses what the record replaces: a `_runci_guarded_test` given a count before its
-command, a libtest summary matched for a number of passed tests in a script or workflow, and the
-four retired gates. It also reads the record tables and `removed.toml`. It builds and runs
+command, a libtest summary matched for a number of passed tests in a script or workflow, a
+count of a listing held equal to a written number, and the four retired gates. It also reads the record tables and `removed.toml`. It builds and runs
 nothing.
 
 ## Timings
@@ -186,15 +197,50 @@ def judge_layer(layer: str, ran: set[str], record: set[str],
 
 
 
-def ran_from_log(text: str) -> tuple[dict[str, set[str]], list[str]]:
-    """The rows each layer a log printed (`ran_lines`), the last whole block of each, and a line
-    for each layer whose block the log holds only part of (a runner that kept the start and the
-    end of a long output and left out its middle)."""
+#: A unit's line in a bx set's report (bx-fleet `unit_head`): `[<state>] <name>` or
+#: `[<state> <code>] <name>`, then where it ran. The lines under it are indented four blanks.
+_UNIT_HEAD = re.compile(r"^\[(?:pass|fail|not-measured|skipped)(?: -?\d+)?\] (\S+)")
+#: What bx writes in a unit's output where it left out its middle (bx-agent `read_capped`), and
+#: under the output that lacks it (bx-fleet `where_whole`).
+_LEFT_OUT = re.compile(r"^\[\.\.\. \d+ byte\(s\) of output left out|^\[the middle of the output was left out")
+
+
+def unit_outputs(text: str) -> dict[str | None, tuple[list[str], bool]]:
+    """The output each unit of a bx set's report printed (its lines `    | `; what a run whose
+    status bx did not take printed, `    ! | `, is not the unit's), the last report of a unit
+    standing, and whether bx left out part of it. A text with no unit line is the output of no unit."""
+    units: dict[str | None, tuple[list[str], bool]] = {}
+    name: str | None = None
+    lines: list[str] = []
+    cut = False
+    for line in text.splitlines():
+        head = _UNIT_HEAD.match(line)
+        if head is not None or (name is not None and not line.startswith("    ")):
+            if name is not None:
+                units[name] = (lines, cut)
+            name, lines, cut = (head.group(1) if head else None), [], False
+            continue
+        if name is not None and line.startswith("    |"):
+            body = line[6:]
+            cut = cut or bool(_LEFT_OUT.match(body))
+            lines.append(body)
+    if name is not None:
+        units[name] = (lines, cut)
+    if not units:
+        lines = text.splitlines()
+        units[None] = (lines, any(_LEFT_OUT.match(line.lstrip()) for line in lines))
+    return units
+
+
+def _blocks(lines: list[str]) -> tuple[dict[str, set[str]], set[str], bool]:
+    """The rows of each layer's whole block in one unit's output (`ran_lines`), the layers whose
+    block lost a line or never closed, and whether any block closed."""
     blocks: dict[str, set[str]] = {}
     open_: dict[str, set[str]] = {}
-    cut: set[str] = set()
+    partial: set[str] = set()
+    closed_any = False
     ran, closed = f"{RAN}: ", f"{CLOSED}: "
-    for line in text.splitlines():
+    for line in lines:
         at = line.find(ran)
         if at >= 0:
             layer, _, key = line[at + len(ran):].rstrip().partition(" ")
@@ -204,16 +250,37 @@ def ran_from_log(text: str) -> tuple[dict[str, set[str]], list[str]]:
         at = line.find(closed)
         if at < 0:
             continue
+        closed_any = True
         layer, count, digest = (line[at + len(closed):].split() + ["", "", ""])[:3]
         rows = open_.pop(layer, set())
         if count == str(len(rows)) and digest == rows_digest(rows):
-            blocks[layer] = rows
-            cut.discard(layer)
+            blocks.setdefault(layer, set()).update(rows)
         else:
-            cut.add(layer)
-    cut |= set(open_) - set(blocks)
-    return blocks, [f"{layer}: the log holds part of the tests the layer ran, so it is not judged; "
-                    "read the lane's whole output" for layer in sorted(cut)]
+            partial.add(layer)
+    return blocks, partial | set(open_), closed_any
+
+
+def judge_report(text: str) -> tuple[dict[str, set[str]], dict[str | None, str]]:
+    """The rows each layer ran, over every unit whose output holds them whole, and why each other
+    unit's tests cannot be judged: a block that lost a line or never closed, or an output bx cut
+    that kept no closing line (every layer that passes closes its block, `test_legs.py --close`).
+    Such a unit's pass is no verdict (`gate_ledger.py record --unjudged`): it runs again."""
+    blocks: dict[str, set[str]] = {}
+    unjudged: dict[str | None, str] = {}
+    for unit, (lines, cut) in unit_outputs(text).items():
+        got, partial, closed_any = _blocks(lines)
+        if partial:
+            unjudged[unit] = (f"its output lacks part of the tests {', '.join(sorted(partial))} ran "
+                              f"({'bx left out its middle' if cut else 'a block lost a line'})")
+            continue
+        if cut and not closed_any:
+            unjudged[unit] = "bx left out the middle of its output and kept no layer's closing line"
+            continue
+        for layer, rows in got.items():
+            blocks.setdefault(layer, set()).update(rows)
+    return blocks, unjudged
+
+
 def pending_name(layer: str, rows: set[str]) -> str:
     return f"{layer}.{rows_digest(rows)}.txt"
 def write_pending(directory: pathlib.Path, grown: dict[str, set[str]]) -> list[pathlib.Path]:
@@ -244,15 +311,15 @@ def removed_names(table: dict[str, str], layer: str) -> set[str]:
 def pend_logs(texts: list[str], records: pathlib.Path,
          pending: pathlib.Path) -> tuple[list[str], list[pathlib.Path]]:
     """Judge the rows each layer the logs printed against its record, and write what the landing
-    files: the grown rows and the gone ones, a layer's pending files of an earlier run replaced,
-    and the timings. (findings, files written)."""
+    files: the grown rows and the gone ones, with the rows an earlier run's pending files hold of
+    the labels this one did not run, and the timings. (findings, files written)."""
     blocks: dict[str, set[str]] = {}
     findings: list[str] = []
     times: dict[str, dict[str, str]] = {}
     for text in texts:
-        got, cut = ran_from_log(text)
-        blocks.update(got)
-        findings += cut
+        got, _ = judge_report(text)
+        for layer, rows in got.items():
+            blocks.setdefault(layer, set()).update(rows)
         for layer, table in times_from_log(text).items():
             times[layer] = fold_times(times.get(layer, {}), table)
     removed_path = records / "removed.toml"
@@ -265,8 +332,14 @@ def pend_logs(texts: list[str], records: pathlib.Path,
         record = record_rows(target.read_text(encoding="utf-8")) if target.is_file() else set()
         said, grown[layer], gone[layer] = judge_layer(layer, rows, record, removed_names(removed, layer))
         findings += said
-        for old in [*pending.glob(f"{layer}.*.txt"), *(pending / GONE_DIR).glob(f"{layer}.*.txt")]:
-            old.unlink()
+        # This run judged the labels it ran: their rows in an earlier run's pending files are
+        # replaced, and the rows of a label it did not run (another part of the layer) are kept.
+        ran_labels = {row.partition(SEP)[0] for row in rows}
+        for directory, now in ((pending, grown[layer]), (pending / GONE_DIR, gone[layer])):
+            for old in directory.glob(f"{layer}.*.txt"):
+                now.update(row for row in record_rows(old.read_text(encoding="utf-8"))
+                           if row.partition(SEP)[0] not in ran_labels)
+                old.unlink()
     written = write_pending(pending, grown) + write_gone(pending, gone)
     return findings, written + write_times_pending(pending / "times", times)
 def time_value(value: str) -> bool:
@@ -787,32 +860,55 @@ def selftest() -> int:
            == {"l :: p|doc|src/a.rs - %22x%5Cy%22 (line 1)"})
 
     block = ran_lines("C1x", legs)
-    log = "noise\n" + "".join(f"    | {line}\n" for line in block.splitlines()) \
-        + ran_lines("C1y", {"m": {"p|t|b"}})
-    expect("the rows a layer ran are read back from a log, by layer, whatever leads each line",
-           ran_from_log(log) == ({"C1x": rows(legs), "C1y": {row_key("m", "p|t|b")}}, []),
-           ran_from_log(log))
+    y_block = ran_lines("C1y", {"m": {"p|t|b"}})
+
+    def unit(state: str, name: str, out: str, *, pressure: str = "") -> str:
+        said = f"[{state}] {name} on h, 1.0s\n"
+        said += "".join(f"    ! | {line}\n" for line in pressure.splitlines())
+        return said + "".join(f"    | {line}\n" for line in out.splitlines())
+
+    left_out = "[... 9 byte(s) of output left out; none of their lines says a verdict ...]\n"
     lines = block.splitlines()
-    cut_log = "\n".join(lines[:1] + lines[2:]) + "\n" + ran_lines("C1y", {"m": {"p|t|b"}})
-    blocks, said = ran_from_log(cut_log + "\n".join(lines[:2]) + "\n")
-    expect("a block the log lost a line of, or never closed, is not judged and is named",
-           blocks == {"C1y": {row_key("m", "p|t|b")}} and len(said) == 1 and said[0].startswith("C1x:"),
-           (blocks, said))
-    expect("a later whole block of a layer stands for it",
-           ran_from_log(cut_log + block)[0]["C1x"] == rows(legs) and not ran_from_log(cut_log + block)[1])
+    report = ("bx: a line of bx's own\n" + unit("pass", "C1x", "noise\n" + block)
+              + unit("pass", "C1y:a", y_block) + unit("pass", "C1y:b", ran_lines("C1y", {"n": {"p|t|c"}}))
+              + "ci: 3 unit(s): 3 pass, 0 fail\n")
+    expect("the rows each layer ran are read from a set's report, over every unit of the layer",
+           judge_report(report) == ({"C1x": rows(legs),
+                                     "C1y": {row_key("m", "p|t|b"), row_key("n", "p|t|c")}}, {}),
+           judge_report(report))
+    expect("a raw log is one output of no unit",
+           judge_report("noise\n" + block) == ({"C1x": rows(legs)}, {}), judge_report(block))
+    lost = "\n".join(lines[:1] + [left_out.rstrip()] + lines[2:]) + "\n"
+    blocks, unjudged = judge_report(unit("pass", "C1x", lost) + unit("pass", "C1y:a", y_block))
+    expect("a unit whose block lost a line is not judged and is named, the others are",
+           blocks == {"C1y": {row_key("m", "p|t|b")}} and list(unjudged) == ["C1x"]
+           and "C1x" in unjudged["C1x"] and "bx left out" in unjudged["C1x"], (blocks, unjudged))
+    blocks, unjudged = judge_report(unit("pass", "C1x", "start\n" + left_out + "Layer C1x pass\n"))
+    expect("a unit bx cut that kept no closing line is not judged",
+           blocks == {} and list(unjudged) == ["C1x"], (blocks, unjudged))
+    blocks, unjudged = judge_report(unit("pass", "C1x", "start\n" + left_out + ran_lines("C1x", {})))
+    expect("a unit bx cut whose closing line is whole is judged",
+           (blocks, unjudged) == ({"C1x": set()}, {}), (blocks, unjudged))
+    blocks, unjudged = judge_report(unit("pass", "C1x", block, pressure=lost))
+    expect("a run whose status bx did not take is not the unit's output",
+           (blocks, unjudged) == ({"C1x": rows(legs)}, {}), (blocks, unjudged))
+    blocks, unjudged = judge_report(unit("pass", "C1x", lost) + unit("pass", "C1x", block))
+    expect("the last report of a unit stands for it",
+           (blocks, unjudged) == ({"C1x": rows(legs)}, {}), (blocks, unjudged))
     with tempfile.TemporaryDirectory() as scratch:
         base = pathlib.Path(scratch)
         records, pending = base / "records", base / "pending"
         records.mkdir()
         (records / "C1x.txt").write_text(render_record(record), encoding="utf-8")
-        write_pending(pending, {"C1x": {row_key("old", "p|t|z")}})
+        write_pending(pending, {"C1x": {row_key("C1x one", "p|t|stale"), row_key("C1x other", "p|t|z")}})
         findings, written = pend_logs([ran_lines("C1x", went)], records, pending)
         names = sorted(p.relative_to(pending).as_posix() for p in pending.rglob("*.txt"))
-        expect("--pend judges a layer's rows, and writes its grown and gone rows in place of its "
-               "earlier pending files",
+        expect("--pend judges a layer's rows, and writes its grown and gone rows in place of an "
+               "earlier run's rows of the labels it ran, keeping those of a label it did not run",
                len(findings) == 1 and "p|src/lib.rs|b" in findings[0]
                and len(names) == 2 and names[0].startswith("C1x.") and names[1].startswith("gone/C1x.")
-               and record_rows((pending / names[0]).read_text()) == {row_key("C1x one", "p|src/lib.rs|d")}
+               and record_rows((pending / names[0]).read_text())
+               == {row_key("C1x one", "p|src/lib.rs|d"), row_key("C1x other", "p|t|z")}
                and record_rows((pending / names[1]).read_text()) == {row_key("C1x one", "p|src/lib.rs|b")}
                and sorted(p.relative_to(pending).as_posix() for p in written) == names, (findings, names))
         said, findings = file_pending(pending, records)
@@ -825,7 +921,8 @@ def selftest() -> int:
         said, findings = file_pending(pending, records)
         expect("with its removed row the landing files the grown row and lets the gone one go",
                findings == [] and record_rows((records / "C1x.txt").read_text())
-               == (record | {row_key("C1x one", "p|src/lib.rs|d")}) - {row_key("C1x one", "p|src/lib.rs|b")}
+               == (record | {row_key("C1x one", "p|src/lib.rs|d"), row_key("C1x other", "p|t|z")})
+               - {row_key("C1x one", "p|src/lib.rs|b")}
                and not list(pending.rglob("*.txt")), (said, findings))
 
     with tempfile.TemporaryDirectory() as scratch:
@@ -1004,6 +1101,9 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--selftest", action="store_true")
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--pend", action="store_true")
+    mode.add_argument("--unjudged", action="store_true",
+                      help="print '<unit>\\t<why>' for each unit of the --log reports whose tests "
+                           "cannot be judged, for `gate_ledger.py record --unjudged`")
     mode.add_argument("--file-pending", type=pathlib.Path, metavar="DIR")
     mode.add_argument("--timed", metavar="LAYER",
                       help="print each timed key of LAYER and its seconds on --tier, rounded up")
@@ -1032,6 +1132,20 @@ def main(argv: list[str]) -> int:
         for line in findings:
             print(f"test-sets: FAIL {line}")
         return 1 if findings else 0
+    if args.unjudged:
+        if not args.log:
+            print("test-sets: --unjudged takes --log FILE (one or more)", file=sys.stderr)
+            return 2
+        refused = 0
+        for log in args.log:
+            for unit, why in sorted(judge_report(log.read_text(encoding="utf-8", errors="replace"))[1].items(),
+                                    key=lambda item: str(item[0])):
+                if unit is None:
+                    print(f"test-sets: FAIL {log} names no unit, and {why}", file=sys.stderr)
+                    refused = 1
+                else:
+                    print(f"{unit}\t{why}")
+        return refused
     if args.timed:
         if not args.tier or not _TIER.match(args.tier):
             print("test-sets: --timed takes --tier TIER ([a-z0-9][a-z0-9.-]*)", file=sys.stderr)
