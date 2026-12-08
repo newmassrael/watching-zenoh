@@ -1,0 +1,35 @@
+impact = ["watching-zenoh/local-ci-gates", "feature-inventory--composable-framework-atomic--preset-catalog/5-atomic-feature-catalog/5-14-platform"]
+decision = '''
+The three release-blocking C library shipping debts are paid.
+A pinning repository builds the library from wz definitions by path.
+The Windows package takes the library and header names as inputs.
+No shipped DLL, import library or header holds a build path.
+Each paid condition was read on hosted runs, not on a local build.
+No selftest or hosted run yet judges a renamed package by size.
+The remainder is filed as debt-capi-named-package-size-ceiling-unjudged.
+'''
+changes = '''
+docs/design/capi-library-shipping.md states the design is built.
+Its section 6 step 6 names the runs and jobs of each paid condition.
+Store: debt-capi-library-build-not-reusable-by-pinning-repo is PAID.
+Store: debt-capi-package-library-name-fixed is PAID.
+Store: debt-capi-shipped-library-carries-source-paths is PAID.
+Store: debt-capi-named-package-size-ceiling-unjudged is filed OPEN.
+'''
+verification = '''
+Nightly 47775651872 C1pl job 146482178273 read PASS for both pins.
+Platform 47994178989 pinned-library job 147233381297 read success.
+That job read imports, exports, names, layouts and examples PASS.
+Platform 47994178989 x64 single job 147233381186 step 4 read success.
+Its five shipped-names lines read PASS for bin, lib and include.
+Platform 47740171324 x64 and x86 single read the same five PASS.
+Static gates on the tip: 15 of 16 exit 0.
+tokio_exit_ratchet could not resolve profiles without kconfiglib.
+validate-workspace before the store change: T1 orphans 14, new +0.
+'''
+carry = '''
+Grade the pinned-library package by --size-plan and --size-judge.
+Add a selftest case that reads a renamed package through --size-plan.
+The release DLL ceiling of run 47994178989 is red in steps 9 and 10.
+That red belongs to the size lane and debt-pico-host-size-ceiling.
+'''
