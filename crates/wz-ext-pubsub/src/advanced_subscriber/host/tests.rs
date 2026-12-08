@@ -3950,12 +3950,12 @@ fn a_sample_in_order_goes_on_while_another_sources_samples_fill_the_lent_ring() 
     assert_eq!(given.load(Ordering::SeqCst), 1, "the core goes back once");
 }
 
-/// A recovered sample that finds the lent ring full of what waits for it cannot be handed after
-/// its walk, whose reply is lent for the walk alone: it is told as a hole of its source, before
-/// the samples that waited for it. Turned red by a walk that drops a sample its copy finds no room
-/// for and tells nothing (`Outlet::deliver`).
+/// A recovered sample that comes in order while the lent ring is full of what waits for it is
+/// handed on where its reply lies, in its walk, and what waited goes on after it: it needs no
+/// room in the ring, so nothing is told lost. Turned red by a walk that holds an in-order reply
+/// back, or tells it as a hole when the ring has no room for it.
 #[test]
-fn a_recovered_sample_the_lent_ring_has_no_room_for_is_told_as_a_hole() {
+fn a_recovered_sample_in_order_goes_on_while_the_lent_ring_is_full() {
     let given = AtomicU64::new(0);
     let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
     let mut words = Vec::new();
@@ -3976,8 +3976,8 @@ fn a_recovered_sample_the_lent_ring_has_no_room_for_is_told_as_a_hole() {
     assert_eq!(script.get_count(), 1, "the hole at sn 1 is asked for");
     script.reply(0, 0, &reply(1, 11));
     script.end_leg(0, 0);
-    assert_eq!(*delivered.lock().unwrap(), [10, 12, 13]);
-    assert_eq!(*misses.lock().unwrap(), [1], "sn 1 is told as lost");
+    assert_eq!(*delivered.lock().unwrap(), [10, 11, 12, 13]);
+    assert!(misses.lock().unwrap().is_empty(), "nothing was lost");
 
     drop(subscriber);
     drop(callback);
