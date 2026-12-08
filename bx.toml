@@ -701,6 +701,16 @@ capabilities = ["userns-netns"]
 # play's own, over the CAP_NET_RAW that userns-netns already gives.
 needs = ["bwrap"]
 
+# Layer FM, the pinned judge of every manifest under docs/formal: `bx --command formal-models`. The
+# judge gives TLC and Apalache the memory of the cgroup it runs in (`formal models --memory auto`),
+# so it sizes itself to what bx grants and states its need as a range, not as a learned peak: the
+# floor is this repository's peak of one task, which the build of the pinned sce-codegen the run
+# starts with needs (a grant of 2498MB ended it there), and the want is what the judge took on its
+# own on a 32GB machine: a heap of 10815MB and 5408MB off it.
+[commands.formal-models]
+run = "env WZ_FORMAL_INSTALL=1 WZ_SCE_ORACLE_REQUIRE=1 bash scripts/run-ci.sh --layer FM"
+memory = { floor_mb = 8192, want_mb = 16384 }
+
 # Regenerating the committed `out/**` from the SCXML sources (`scripts/regen-codegen.sh`): it builds
 # the pinned `sce-codegen` and then the xtask, which compiles `wz-session-core`, so it is a heavy
 # build that used to be refused a build machine because it writes the tree. Declared as an action,
