@@ -1351,12 +1351,14 @@ zenoh-transport-unixpipe = ["zenoh?/transport_unixpipe"]
 # above are.
 zenoh-shared-memory = ["zenoh?/shared-memory"]
 # R311y498 — api-compat-c BUILT (slice 1: upstream's own z_put.c links and runs
-# against the wz cdylib). Pulls the wz-capi-c cdylib and the tokio runtime it
-# wraps, rather than the no-op `= []` facade it was — the
-# facade-forward-separate-edit dead-stub trap. AP/std-only.
+# against the wz cdylib). Pulls the wz-capi-c cdylib, rather than the no-op `= []` facade it
+# was — the facade-forward-separate-edit dead-stub trap. AP/std-only. The C library runs its
+# sessions on an engine of its own, the cooperative one on a host (`os-host`), as its pico twin
+# below does and for the same reason: the tokio runtime refuses that engine's lend-only session
+# in one build graph, so the feature turns on no runtime of the facade.
 api-compat-c = [
     "dep:wz-capi-c",
-    "runtime-tokio",
+    "wz-capi-c/os-host",
     "wz-capi-c/link-udp",
     "wz-capi-c/timestamping",
     "wz-capi-c/peer",
