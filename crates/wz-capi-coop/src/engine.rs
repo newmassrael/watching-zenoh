@@ -7143,6 +7143,12 @@ struct UpFacts {
     /// takes them as it keeps these facts (`Core::bring_up_with`), the one holder of them after.
     #[cfg(feature = "connectivity")]
     names: EndNames,
+    /// The NICs the link's stack named for its own end as it came up, as its subject keeps them,
+    /// copied here as the rest is: a program that holds the link's row past the session's lock
+    /// reads them back by the place the row names (`Core::said_interfaces`), and the link is not
+    /// lent for it.
+    #[cfg(feature = "link-accessors")]
+    interfaces: Option<wz_session_core::link::InterfaceNames>,
 }
 
 impl UpFacts {
@@ -7187,6 +7193,10 @@ impl UpFacts {
             row,
             #[cfg(feature = "connectivity")]
             names,
+            #[cfg(feature = "link-accessors")]
+            interfaces: actions.with_link_subject(|subject| {
+                subject.and_then(|subject| subject.interfaces.clone())
+            }),
         }
     }
 
@@ -12241,6 +12251,26 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // The link is now one the session's sends go through: what was planned over the links
         // before it no longer holds (`LinkSupervisor::generation`).
         self.transport.links.establish(&session.faces, at);
+        // The count of the faces' changes its coming up made is the link's alone: a link that
+        // comes up later at the same place moves the count on, so the row this link is told by
+        // names its facts and no other link's. Truncated to a word, it names another link only
+        // after a word's width of changes; one that truncates to zero names none.
+        #[cfg(feature = "link-accessors")]
+        {
+            let said = wz_session_core::face::SaidAt {
+                place: at,
+                generation: self.transport.links.generation() as usize,
+            };
+            if let Some(row) = self
+                .transport
+                .links
+                .place_mut(&mut session.faces, at)
+                .and_then(|place| place.face.up.facts.as_mut())
+                .and_then(|facts| facts.row.as_mut())
+            {
+                row.said = said;
+            }
+        }
         // What an open told to reach every endpoint it dials reads (`Core::besides_short`).
         #[cfg(feature = "listen")]
         self.note_besides_up(session, at);
@@ -22489,6 +22519,21 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             .and_then(|core| core.0.face_link_facts_at(at, &self.direct))
     }
 
+    /// What the link whose row names `said` (`FaceLinkRow::said`) said of the NICs it sits on as it
+    /// came up, lent to `read` (`None` where its stack could not say), while the session is open
+    /// and that link stands: `None`, `read` not called, once it went or another link came up at
+    /// its place, for a row that names none, and for a closed session. The session's lock is held
+    /// while `read` runs.
+    #[cfg(feature = "link-accessors")]
+    pub fn with_said_interfaces<X>(
+        &self,
+        said: wz_session_core::face::SaidAt,
+        read: impl FnOnce(Option<&wz_session_core::link::InterfaceNames>) -> X,
+    ) -> Option<X> {
+        self.live()
+            .and_then(|core| core.0.said_interfaces(said, read))
+    }
+
     /// The session's [`SessionApi::begin_face_history`].
     // The number a history starts at is read, and its watcher registered, in the span of the core
     // lock the hand-out takes each change out under, so no change falls between the two.
@@ -24323,6 +24368,8 @@ mod up_facts_tests {
             ended: false,
             row: Some(row),
             names: EndNames::default(),
+            #[cfg(feature = "link-accessors")]
+            interfaces: None,
         };
         (facts, texts)
     }

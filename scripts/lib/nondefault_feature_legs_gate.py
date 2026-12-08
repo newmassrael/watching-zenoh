@@ -168,6 +168,19 @@ EXEMPT: dict[tuple[str, str], Exemption] = {
             ("scripts/run-ci.sh", "run_layer C1pl layer_c1pl_pinned_library"),
         ),
     ),
+    ("wz-session-core", "row-said-at"): Exemption(
+        "lane",
+        "where the engine that made a face's link row keeps what the link said, a field of the row "
+        "with no reader in this crate; the cooperative engine's `link-accessors` turns it on and "
+        "that engine's leg with it runs the tests that stamp and read it",
+        (
+            ("crates/wz-capi-coop/Cargo.toml", '"wz-session-core/row-said-at"'),
+            (
+                "scripts/lib/nondefault_test_legs.toml",
+                '"wz-capi-coop:tests::link_accessors:fe7ffef6 link-accessors" = ""',
+            ),
+        ),
+    ),
     # The session's transport state, which the cooperative engine holds in this runtime
     # (`transport::TransportState`), has no test of its own: each feature below is the engine's
     # feature of the same name, forwarded here, and the engine's legs run the tests that read it.
