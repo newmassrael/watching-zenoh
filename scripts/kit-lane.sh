@@ -72,7 +72,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/lib/artifact-root.sh
 source "$ROOT/scripts/lib/artifact-root.sh"
 # shellcheck source=scripts/lib/guarded-test.sh
-source "$ROOT/scripts/lib/guarded-test.sh"
+source "$ROOT/scripts/lib/guarded-test.sh" || exit 2
 wz_artifact_root_init "$ROOT" || exit 2
 LAB_ENV="${KIT_LAB_ENV:-$HOME/.config/wz-kit-lab.env}"
 LANE_HOME="${KIT_LANE_HOME:-$HOME/wz-kit-lane}"

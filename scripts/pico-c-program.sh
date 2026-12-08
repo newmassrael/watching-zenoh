@@ -97,6 +97,8 @@
 # directory, and where that directory is stays this script's.
 
 set -u
+# shellcheck source=scripts/lib/bash-floor.sh
+source "$(dirname "$0")/lib/bash-floor.sh" || exit 2
 
 if [ "$#" -lt 2 ]; then
     echo "usage: $0 <source.c> <what the program shows> [<wz-capi-pico features> [<argument>...]]" >&2
@@ -166,8 +168,8 @@ if [ ! -f "$src" ]; then
     echo "pico-c-program: no such source: $src" >&2
     exit 2
 fi
-# Read as bash 3.2 reads a list (no `mapfile`); [[:space:]] takes a CR of a source checked out
-# with CRLF line ends too.
+# A list is read with `while read`, which the bash floor has (scripts/lib/bash-floor.sh);
+# [[:space:]] takes a CR of a source checked out with CRLF line ends too.
 expected=()
 while IFS= read -r line; do
     expected+=("$line")
@@ -216,7 +218,8 @@ fi
 # the wrong arm whenever cargo kept this build's script output from an earlier run, and a program
 # compiled against another arm's struct sizes than the library's smashed its stack.
 build_report="$(mktemp)"
-# Expanded as `${a[@]+...}`: macOS's bash 3.2 reads an empty array as unbound under `set -u`.
+# Expanded as `${a[@]+...}`: a bash before 4.4, the floor among them, reads an empty array as
+# unbound under `set -u`.
 if ! (cd crates && cargo build --message-format=json-render-diagnostics -p zenoh-pico-sys \
     -p wz-capi-pico-lib ${engine_args[@]+"${engine_args[@]}"} \
     ${feature_args[@]+"${feature_args[@]}"}) > "$build_report"; then

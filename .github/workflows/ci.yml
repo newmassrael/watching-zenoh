@@ -7672,7 +7672,7 @@ jobs:
         run: |
           set -o pipefail
           source scripts/lib/guarded-test.sh
-          WZ_PYTHON=python _runci_guarded_test "portability wz-session-core on ${{ runner.os }}" \
+          _runci_guarded_test "portability wz-session-core on ${{ runner.os }}" \
             cargo test -p wz-session-core 2>&1 | tee "$RUNNER_TEMP/session-core.log"
           grep -E 'skip: WZ_DEPLOY_REPORT_REQUIRE' "$RUNNER_TEMP/session-core.log" || true
 
@@ -7685,7 +7685,7 @@ jobs:
         shell: bash
         run: |
           source scripts/lib/guarded-test.sh
-          WZ_PYTHON=python _runci_guarded_test "portability wz-runtime-tokio --lib on ${{ runner.os }}" \
+          _runci_guarded_test "portability wz-runtime-tokio --lib on ${{ runner.os }}" \
             cargo test -p wz-runtime-tokio --lib
 
       - name: cargo test — a REAL wz<->wz session over loopback TCP
@@ -7705,9 +7705,9 @@ jobs:
           source scripts/lib/guarded-test.sh
           # One leg a fixture: each must list and pass its own tests, which one leg
           # over both would not ask of either.
-          WZ_PYTHON=python _runci_guarded_test "portability accept_and_open_session on ${{ runner.os }}" \
+          _runci_guarded_test "portability accept_and_open_session on ${{ runner.os }}" \
             cargo test -p wz-runtime-tokio --test accept_and_open_session
-          WZ_PYTHON=python _runci_guarded_test "portability connect_and_open_session on ${{ runner.os }}" \
+          _runci_guarded_test "portability connect_and_open_session on ${{ runner.os }}" \
             cargo test -p wz-runtime-tokio --test connect_and_open_session
 
       # ── R2973 — every link upstream serves on this host, not only TCP ────
@@ -7728,8 +7728,8 @@ jobs:
       #
       # `setup-python` rather than the image's `python3`: the gate is python, and
       # whether a bare `python3` resolves in bash on the Windows image is not a
-      # fact this file can check. `RUNNER_OS` is lower-cased with `tr` because
-      # macOS ships bash 3.2, which has no `${var,,}`.
+      # fact this file can check. `RUNNER_OS` is lower-cased with `tr`, which
+      # any bash reads (`${var,,}` needs bash 4).
       - name: Set up Python (the platform-surface matrix gate is python)
         uses: actions/setup-python@v5
         with:

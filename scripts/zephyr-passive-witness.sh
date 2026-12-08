@@ -31,7 +31,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # (decision D25 of docs/session-lifecycle-intent.md), each booting the image afresh.
 MATRIX_TESTS="files::wz_declared_commander_zenohd_target_matrix::zenohd_zephyr_image_"
 # shellcheck source=scripts/lib/guarded-test.sh
-source "$ROOT/scripts/lib/guarded-test.sh"
+source "$ROOT/scripts/lib/guarded-test.sh" || exit 2
 
 usage() {
     sed -n '10,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2

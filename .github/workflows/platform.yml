@@ -174,8 +174,8 @@ jobs:
         run: python scripts/lib/platform_surface_matrix.py --selftest
 
       - name: platform surface matrix, the leg this host is owed
-        # `RUNNER_OS` is lower-cased with `tr`: macOS ships bash 3.2, which has
-        # no `${var,,}`. The dispatch input travels through the environment, not
+        # `RUNNER_OS` is lower-cased with `tr`, which any bash reads (`${var,,}`
+        # needs bash 4). The dispatch input travels through the environment, not
         # through the script text.
         if: ${{ env.WZ_HOST_SELECTED == 'true' }}
         timeout-minutes: 20
@@ -518,7 +518,7 @@ jobs:
               exit 1
             fi
             log="$RUNNER_TEMP/promoted-$count.log"
-            if ! WZ_PYTHON=python _runci_guarded_test "interop $test on $RUNNER_OS" \
+            if ! _runci_guarded_test "interop $test on $RUNNER_OS" \
               env WZ_ZENOHD_BIN="$bin" cargo test -p wz-host-interop-tests --test "$target" \
               -- --ignored --exact "$test" --nocapture > "$log" 2>&1; then
               cat "$log"
@@ -1003,7 +1003,7 @@ jobs:
           heap=FAIL
           heap_log="$(mktemp)"
           source scripts/lib/guarded-test.sh
-          if WZ_PYTHON=python _runci_guarded_test "capi-coop wz-cdylib-runtime on $RUNNER_OS" \
+          if _runci_guarded_test "capi-coop wz-cdylib-runtime on $RUNNER_OS" \
               cargo test -p wz-cdylib-runtime --lib > "$heap_log" 2>&1; then
             heap=PASS
           fi
@@ -1042,7 +1042,7 @@ jobs:
           links=PASS
           links_log="$(mktemp)"
           for filter in "$@"; do
-            WZ_PYTHON=python _runci_guarded_test "capi-coop wz-capi-c $filter on $RUNNER_OS" \
+            _runci_guarded_test "capi-coop wz-capi-c $filter on $RUNNER_OS" \
               cargo test -p wz-capi-c --no-default-features --features "$features" --lib -- "$filter" \
               >> "$links_log" 2>&1 || links=FAIL
           done
@@ -1065,7 +1065,7 @@ jobs:
           # (scripts/lib/guarded-test.sh).
           source scripts/lib/guarded-test.sh
           verdict=FAIL
-          if WZ_PYTHON=python _runci_guarded_test "capi-coop teardown over tcp on $RUNNER_OS" \
+          if _runci_guarded_test "capi-coop teardown over tcp on $RUNNER_OS" \
             cargo test -p wz-capi-pico --no-default-features \
             --features os-host,peer,multi-thread,object-pool --test it files::coop_tcp_teardown::; then
             verdict=PASS

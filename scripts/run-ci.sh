@@ -469,7 +469,7 @@ source scripts/lib/sce-codegen-oracle.sh
 # shellcheck source=scripts/lib/test_target.sh
 source scripts/lib/test_target.sh
 # shellcheck source=scripts/lib/guarded-test.sh
-source scripts/lib/guarded-test.sh
+source scripts/lib/guarded-test.sh || exit 2
 # `wz_build_evidence <log> <lines>` is what a failed build prints: its first error lines, then its
 # tail. `build_evidence_lint` refuses a bare `tail` of a build's log.
 # shellcheck source=scripts/lib/build-evidence.sh
