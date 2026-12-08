@@ -58,7 +58,7 @@ pub mod socket {
     pub const IPPROTO_UDP: c_int = 17;
     /// `ZSOCK_MSG_DONTWAIT` (`include/zephyr/net/socket.h`): a read that
     /// returns at once when nothing is queued, a send that takes only what the
-    /// stack has room for now.
+    /// stack has room for.
     pub const MSG_DONTWAIT: c_int = 0x40;
     /// `ZSOCK_SHUT_RDWR`: end a connection in both directions.
     pub const SHUT_RDWR: c_int = 2;

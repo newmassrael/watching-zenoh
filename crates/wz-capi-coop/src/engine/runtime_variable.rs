@@ -46,8 +46,8 @@ pub enum RuntimeVariableRefused {
         /// Where.
         at: usize,
     },
-    /// A count of zero threads, which upstream's runtime is not built with (`tokio` refuses a
-    /// runtime of no worker or no blocking thread).
+    /// A count of zero threads, which upstream refuses to build its runtime with (`tokio` refuses
+    /// a runtime of no worker or no blocking thread).
     NoThreads {
         /// Where.
         at: usize,
