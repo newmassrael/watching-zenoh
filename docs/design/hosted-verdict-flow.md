@@ -89,8 +89,21 @@ What moves it, in order:
    a measurement (rule 3).
 2. At most 300 s: its entry declares `tier = "presubmit"`. Over: it is parted by profile, each
    part a unit of its own, and each part is measured again.
-3. Its interpreter is the pinned kconfiglib bx's tool store provides (`[tools.kconfiglib]`, the
-   copy the landing's `abi-file` action already uses), so its reason line goes with the move.
+3. The machine it is placed on can make the venv its provisioner installs the pinned kconfiglib
+   into (`python3-venv`). Its unit did not ask for it: the planner's hand list named the package
+   for E, C1st, C1p32 and Qz, and seven lanes that run the provisioner (C1pc, C1pw, C1pd, C1cs,
+   C1tw, C1pl, C1nh) asked nothing, so a machine without it took their units and failed them
+   before they built. The planner now reads it off the lane's function
+   (`runci_plan.py`, `KCONFIG_PROVISIONER`), for every lane that provisions, in the same edit
+   that starts provisioning.
+
+   The tool store's copy (`[tools.kconfiglib]`, the one the landing's `abi-file` action uses)
+   is not used for this. Its entry is keyed by its install inputs, the provisioner among them, so
+   teaching the provisioner to reuse it would make every machine's entry stale and leave the
+   landing's action no machine until each is provisioned again; and the lane's verdict is the
+   same either way, since the key holds the pin and its hashes (`scripts/requirements-kconfig.txt`
+   and the provisioner are among the files its analysis reads). The lane's `reason` stays: the
+   installed copy is the machine's.
 
 The landing then pays nothing for it, and a branch that moves nothing the library reads pays
 nothing either.

@@ -662,7 +662,8 @@ id = "C1pw"
 fn = "layer_c1pw_pico_windows_release_check"
 class = "E"
 # Never measured: postsubmit until a run on main measures it under the unit budget
-# (docs/design/two-tier-verification.md, section 4).
+# (docs/design/two-tier-verification.md, section 4). It is to be presubmit once measured: it is
+# the one lane that compiles the release profiles (docs/design/hosted-verdict-flow.md, 2.3).
 tier = "postsubmit"
 cadence = "nightly"
 reason = "it resolves the profiles with kconfiglib, which provision-kconfiglib.sh installs on the machine and the key does not hold"
