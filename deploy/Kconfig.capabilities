@@ -320,8 +320,8 @@ config WZ_CAP_LINK_ACCESSORS
 	default n
 	select WZ_CAP_CONNECTIVITY
 	help
-	  z_link_interfaces, z_link_group and z_link_reliability answer the link's facts in place of pico's stubs.
-	  Exported by: pico.
+	  Each link's NICs, auth identifier, priorities, group and reliability, answered from the link's facts (z_link_interfaces, z_link_auth_identifier, z_link_priorities, z_link_group, z_link_reliability).
+	  Exported by: pico, c.
 
 config WZ_CAP_ADMIN_SPACE
 	bool "admin-space"

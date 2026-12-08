@@ -547,6 +547,13 @@ connectivity = ["wz-session-core?/face-departures"]
 # bounded list (`wz_session_core::link::InterfaceNames`), a fixed table in the slot profile, to the
 # bounds the runtime lends (`LINK_INTERFACES`, `LINK_INTERFACE_NAME_BYTES`).
 link-interfaces = []
+# A link over a secure channel names its peer by the common name of the end certificate the peer
+# presented (`StreamSocket::peer_common_name`), kept in the link's subject beside its NICs, which
+# a rule narrowed by `cert_common_names` and a link's auth identifier read; a stream whose peer's
+# end certificate does not read as one is refused at its handshake's end, as upstream's links
+# refuse it. It takes effect with `secure-stream` and `alloc`, where the name is held. Without it
+# no link reads a certificate, and none of it is in the build.
+peer-cert-names = ["link-interfaces"]
 
 # A host with `std`'s thread-locals, which a debug build keeps its marks of the locks each thread
 # holds in (`sync::RankHeld`): the order a session's locks are taken in, and the lockset check of

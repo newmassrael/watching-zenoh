@@ -80,6 +80,7 @@ mod stream_supervision_doors;
 mod teardown_drain;
 mod time_base_accept;
 mod tls_coop_roundtrip;
+mod tls_link_auth_identifier;
 mod transfer_doors;
 mod udp_batches_fit_a_datagram;
 mod unixpipe_link_refused;

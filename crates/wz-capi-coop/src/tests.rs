@@ -70,9 +70,16 @@ pub(crate) fn host_links(local: impl Into<std::net::IpAddr>, dial: host::TcpDial
         .closed()
 }
 
+/// The common name of the subject of the server certificate of [`tls_material`].
+#[cfg(all(
+    any(feature = "tls-rustls", feature = "tls-mbedtls"),
+    feature = "listen"
+))]
+pub(crate) const SERVER_COMMON_NAME: &str = "router.example";
+
 /// The TLS block of both ends of a test's secure link (`tls/`, `quic/`): the roots of an
-/// authority, and the chain and key of a server it issued for 127.0.0.1, which a dial of that
-/// address checks.
+/// authority, and the chain and key of a server it issued for 127.0.0.1, named
+/// [`SERVER_COMMON_NAME`], which a dial of that address checks.
 #[cfg(all(
     any(feature = "tls-rustls", feature = "tls-mbedtls"),
     feature = "listen"
@@ -108,6 +115,9 @@ pub(crate) fn tls_material_ending(
         params.not_after =
             rcgen::date_time_ymd(1970, 1, 1) + core::time::Duration::from_secs(ends_at);
     }
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, SERVER_COMMON_NAME);
     let cert = params.signed_by(&key, &ca, &ca_key).expect("a server");
     wz_platform::tls_material::CapiTlsConfig {
         root_ca_pem: Some(ca.pem().into_bytes()),

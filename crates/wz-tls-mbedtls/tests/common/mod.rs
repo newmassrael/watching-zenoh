@@ -112,10 +112,32 @@ impl Authority {
         loopback: bool,
         window: Option<(i32, i32)>,
     ) -> End {
+        self.issue_as(usage, dns, loopback, window, None)
+    }
+
+    /// As [`Authority::issue`], its subject's common name `name`.
+    pub fn issue_named(&self, usage: ExtendedKeyUsagePurpose, name: &str) -> End {
+        self.issue_as(usage, &["localhost"], true, None, Some(name))
+    }
+
+    /// As [`Authority::issue_for`], its subject's common name `name` when given, else rcgen's.
+    fn issue_as(
+        &self,
+        usage: ExtendedKeyUsagePurpose,
+        dns: &[&str],
+        loopback: bool,
+        window: Option<(i32, i32)>,
+        name: Option<&str>,
+    ) -> End {
         let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("a key");
         let mut params =
             CertificateParams::new(dns.iter().map(ToString::to_string).collect::<Vec<_>>())
                 .expect("parameters");
+        if let Some(name) = name {
+            params
+                .distinguished_name
+                .push(rcgen::DnType::CommonName, name);
+        }
         if loopback {
             params
                 .subject_alt_names

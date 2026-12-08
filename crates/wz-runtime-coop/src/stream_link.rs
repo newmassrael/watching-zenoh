@@ -86,6 +86,17 @@ use wz_session_core::runtime_cell::FlagCell;
 /// the batch behind it.
 pub const STREAM_RX_CAPACITY: usize = u16::MAX as usize + STREAM_BATCH_LENGTH_BYTES;
 
+/// Whether a link over a stream names its peer by the certificate it presented
+/// ([`StreamSocket::peer_common_name`], the subject's `cert_common_name`): a build that names
+/// them (`peer-cert-names`) over a secure channel. Where it does, a stream whose
+/// peer's end certificate cannot be read as one is refused at its handshake's end, before a link
+/// is made of it, as upstream's links refuse it; a build that names no peer reads no certificate.
+pub const NAMES_PEERS_BY_CERTIFICATE: bool = cfg!(all(
+    feature = "peer-cert-names",
+    feature = "secure-stream",
+    feature = "alloc"
+));
+
 /// A wall clock: the seconds and nanoseconds since the Unix epoch, `None` when it reads no time.
 /// What a stream that closes at a date reads the date against ([`StreamSocket::expiry_left_ms`]):
 /// the clock its certificates' dates were verified on, which is not the session's, a monotonic
@@ -326,6 +337,16 @@ pub trait StreamSocket: Sized {
     /// secure channel (decision D1); `None` for a plain connection, which proves nobody.
     fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
         None
+    }
+
+    /// Hand `read` the common name of the certificate the peer presented, for a stream that is a
+    /// secure channel whose peer presented one naming one
+    /// (`wz_session_core::credential_identity::end_common_name`): asked once, when the link over
+    /// the stream is made, for the subject the link reports. A stream whose peer's certificate
+    /// does not read was refused before (`NAMES_PEERS_BY_CERTIFICATE`). The provided form, a
+    /// plain connection's, names none.
+    fn peer_common_name(&self, read: &mut dyn FnMut(&str)) {
+        let _ = read;
     }
 
     /// How long, in milliseconds, until the certificate chain the peer presented is no longer
@@ -1963,6 +1984,21 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
         #[cfg(feature = "link-interfaces")]
         let subject = framing.made_subject(socket.ends(), |address, each| {
             socket.interfaces_of(address, each)
+        });
+        // A secure channel's peer is named by its certificate, which the subject carries for a
+        // rule narrowed by `cert_common_names` and for the link's facts, as upstream's TLS link
+        // reports it (`io/zenoh-links/zenoh-link-tls/src/unicast.rs` @
+        // `let auth_identifier = get_server_cert_common_name(tls_conn)?;`).
+        #[cfg(all(
+            feature = "peer-cert-names",
+            feature = "secure-stream",
+            feature = "alloc"
+        ))]
+        let subject = subject.map(|mut subject| {
+            socket.peer_common_name(&mut |name| {
+                subject.cert_common_name = Some(alloc::string::String::from(name));
+            });
+            subject
         });
         let rx_len = rx_buf.capacity();
         let at = place.as_mut_ptr();
@@ -3805,6 +3841,84 @@ mod tests {
         assert_eq!(ms_until_unix(12, at_the_end), 0, "no time overflows");
         assert_eq!(ms_until_unix(u64::MAX, before), u64::MAX - 10_500);
         assert_eq!(ms_until_unix(12, unset), u64::MAX);
+    }
+
+    /// A stream link over a secure channel keeps the common name its stream names for the peer, in
+    /// the subject it reports, asked once where the link was made; a stream that names none leaves
+    /// none, as a plain connection's does. Turned red by a link that does not ask its stream
+    /// (`StreamSocket::peer_common_name` unread in `StreamFlow::erased_in`), or an erased socket
+    /// that does not pass the question on (`erased_socket::no_common_name` in a stream's table).
+    #[cfg(all(
+        feature = "peer-cert-names",
+        feature = "secure-stream",
+        feature = "alloc",
+        not(feature = "session-slot")
+    ))]
+    #[test]
+    fn a_stream_link_keeps_the_common_name_its_peer_presented() {
+        /// The test's pipe, whose peer presented a certificate naming `.1`, counting what it was
+        /// asked. Boxed, so it fits the place of the pipe.
+        struct Certified(std::boxed::Box<(Pipe, Option<&'static str>, Cell<u32>)>);
+
+        impl StreamSocket for Certified {
+            type Error = Broken;
+
+            fn ends(&self) -> StreamEnds<'_> {
+                self.0 .0.ends()
+            }
+
+            fn peer_common_name(&self, read: &mut dyn FnMut(&str)) {
+                self.0 .2.set(self.0 .2.get() + 1);
+                if let Some(name) = self.0 .1 {
+                    read(name);
+                }
+            }
+
+            fn write(&self, bytes: &[u8]) -> Result<usize, Broken> {
+                self.0 .0.write(bytes)
+            }
+
+            fn wait_readable(&self, timeout_ms: c_int) {
+                self.0 .0.wait_readable(timeout_ms);
+            }
+
+            fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Broken> {
+                self.0 .0.try_read(buf)
+            }
+
+            fn shutdown(&self) {
+                self.0 .0.shutdown();
+            }
+        }
+
+        let named: StreamFlow = link_over(
+            Certified(std::boxed::Box::new((
+                Pipe::default(),
+                Some("router.example"),
+                Cell::new(0),
+            ))),
+            buffer(),
+            slots(),
+        );
+        let subject = named.link_subject().expect("a stream link reports itself");
+        assert_eq!(subject.cert_common_name.as_deref(), Some("router.example"));
+        assert!(named.link_subject().is_some());
+        assert_eq!(
+            named.held::<Certified>().0 .2.get(),
+            1,
+            "asked once, where the link was made"
+        );
+
+        let unnamed: StreamFlow = link_over(
+            Certified(std::boxed::Box::new((Pipe::default(), None, Cell::new(0)))),
+            buffer(),
+            slots(),
+        );
+        let subject = unnamed
+            .link_subject()
+            .expect("a stream link reports itself");
+        assert_eq!(subject.cert_common_name, None, "a peer that named none");
+        assert_eq!(unnamed.held::<Certified>().0 .2.get(), 1);
     }
 
     /// A link its owner waits for, over a stream that holds input of its own unread (a secure

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The NICs a link of the host's loopback names, read back by its row
-//! (`CoopEngine::with_said_interfaces`): what the host's stack names for the link's own end, read
+//! (`Session::with_said_link`): what the host's stack names for the link's own end, read
 //! when the link came up, while the link stands, and nothing once its peer closed it. Each session
 //! is stepped by its read task, as an ABI's session is.
 
@@ -74,8 +74,9 @@ fn a_link_over_loopback_names_the_loopback_nics_while_it_stands() {
     });
     let (row, _) = client.face_link_at(0).expect("the client's link");
     let names = |said| {
-        client.with_said_interfaces(said, |names| {
-            names.map(|names| names.iter().map(str::to_owned).collect::<Vec<_>>())
+        client.with_said_link(said, |said| {
+            said.interfaces
+                .map(|names| names.iter().map(str::to_owned).collect::<Vec<_>>())
         })
     };
     assert_eq!(names(row.said), Some(Some(loopback)), "the link stands");

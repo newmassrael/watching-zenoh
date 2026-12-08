@@ -388,11 +388,16 @@ SHIPPED_PICO = pathlib.Path("shipped") / "libzenohpico.so"
 
 def v0_body(module: str, names: str) -> str:
     """A body called one of `names` (an alternation) defined under `module`, as v0 names it: a
-    function of the module or of one below it (`module::m::f`), or a method of a type defined there,
-    inherent or of a trait (`<module::T<..>>::f`, `<module::T as Tr>::f`). v0 names a method by its
-    type's path alone, never by the module its impl block is written in, and the type must lead
-    the name: a type of another crate whose generic arguments name one of `module` is not it."""
-    return rf"^(?:<{module}(?:::\w+)+\b.*>|{module}(?:::\w+)*)::(?:{names})\b"
+    function of the module or of one below it (`module::m::f`), a method of a type defined there,
+    inherent or of a trait (`<module::T<..>>::f`, `<module::T as Tr>::f`), or a method of a trait
+    defined there on a type of anywhere (`<T as module::Tr<..>>::f`). v0 names a method by its
+    type's path, and a trait's method by its trait's path too, never by the module its impl block is
+    written in. Either path is read where it qualifies the name: a type of another crate whose
+    generic arguments name one of `module` is not it, nor is a qualified path of `module` in the
+    generic arguments of another crate's type or trait (no ` as ` and no `>::` follows the trait)."""
+    return (rf"^(?:<{module}(?:::\w+)+\b.*>"
+            rf"|<.* as {module}(?:::\w+)+\b(?:(?! as |>::).)*>"
+            rf"|{module}(?:::\w+)*)::(?:{names})\b")
 
 
 def v0_method(type_path: str, names: str) -> str:
@@ -677,11 +682,12 @@ COOP_ENGINE = r"wz_capi_coop::"
 # The cooperative engine's listening role (`wz-capi-coop`'s `listen`): the listeners its links open
 # on a port, which the session's driver holds (`wz_runtime_coop::faces::LinkSupervisor::listen`)
 # since d781d9310 moved the ports out of the engine. The witness is what only an open port makes.
-# The IP stack's port is held by value as one enum (`ip_stack::IpListenerOf`, 106c92481c), so its
-# calls inline into the driver and the type is named only by what holds it (the driver's table of
+# The IP stack's port is held by value, a port of one protocol (`ip_stack::StreamPort`,
+# `ip_stack::DatagramPort`) or one enum of them (`ip_stack::LinkPort`, 83c5abbc52), so its calls
+# inline into the driver and the type is named only by what holds it (the driver's table of
 # ports); the stream listener under a `tcp/` or `tls/` port stays behind its table of functions
 # (`stream_link::StreamListen`), whose `accept` is linked by a build that opens such a port alone.
-COOP_LISTEN = (r"wz_runtime_coop::ip_stack::Ip(Udp|Tls)?Listener(Of)?<"
+COOP_LISTEN = (r"wz_runtime_coop::ip_stack::(?:Stream|Datagram|Link)Port<"
                r"|as wz_runtime_coop::stream_link::StreamListen>::accept")
 # The cooperative engine's scouting window (`wz_capi_coop::scout`) and the session's window it
 # pumps: what a cooperative build that scouts has and the tokio engine's `SCOUTING` is not.
@@ -696,9 +702,10 @@ ROUTER_NODE = r"drive::router_node::"
 # cooperative build without the feature does not instantiate. The witness names the cooperative
 # face as its first argument, so the tokio engine's router, the same type over its own face, is not.
 COOP_ROUTER = r"\bwz_router_core::router_forward::FaceRouter<wz_capi_coop::engine::router_role::CoopFace<"
-# The sans-I/O gossip core both engines run (`wz-router-core`'s `gossip`), which a build with
-# `gossip` holds and one without it does not link.
-GOSSIP_CORE = r"wz_router_core::gossip::GossipCore\b"
+# The sans-I/O gossip core both engines run (`wz-router-core`'s `gossip`), held as its table over
+# a store of rows (`gossip::rows::GossipTable`, 708f21c070), which a build with `gossip` holds and
+# one without it does not link.
+GOSSIP_CORE = r"\bwz_router_core::gossip::rows::GossipTable<"
 # The cooperative engine's groups joined on the host's sockets (`wz-capi-coop`'s `group-host`),
 # named wherever a group's drive is instantiated over them: what a cooperative build with
 # `multicast-transport` has and the tokio engine's `MULTICAST` is not.
@@ -1580,7 +1587,10 @@ CASES: tuple[Case, ...] = (
     # The crate's default: zenoh-pico's own default build and nothing beyond it (owner, 2026-12-07;
     # `wz_config.default_build_findings` holds the manifest to it), so the case is that bundle
     # like for like and is held to WIN as the client and peer cases are.
-    Case("pico-default", "wz-capi-pico", "libwz_capi_pico.so", None, None,
+    Case("pico-default", "wz-capi-pico", "libwz_capi_pico.so", None,
+         # 2026-12-08 -- set from its first reading at `ef3659c8ad` (GNU ld 2.42), 650,297 against
+         # zenoh-pico's 506,925 as the same build, by `budget_for`.
+         663_400,
          # No extension of wz's is on, so none of the planes `pico-peer-all` is the control of is
          # linked, nor the port's shared callbacks and the paced transfer, which the like-for-like
          # library leaves out with more on than this one; nor the advanced plane and the
@@ -1593,15 +1603,19 @@ CASES: tuple[Case, ...] = (
                  *COOP_REMOVED),
          # Its tables take their memory at their first row, as zenoh-pico's do (`tables-on-use`).
          require=(UDP, THREADED, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, ON_USE_ROWS),
-         profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
+         exports=612, profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
          note="zenoh-pico's default build: the peer role, the multicast transport, the query and "
-              "liveliness planes and the multi-threaded arm, with none of wz's extensions. No "
-              "budget, export count or ceiling reading until the first run: --measure prints them"),
+              "liveliness planes and the multi-threaded arm, with none of wz's extensions. Its "
+              "first reading is a loss, 1.2828 times zenoh-pico's text, held as a ratchet under "
+              "the size debt its ceiling row names"),
     # The control of wz's own planes of the pico ABI. The crate's default was their control while it
     # turned them on; a build that has them is named now: `host-peer-all`, the registered profile
     # with every extension of this ABI on, of which a library a repository ships turns on a part.
     # Without it each `forbid` of those planes above would be held to no symbol that exists.
-    Case("pico-peer-all", "wz-capi-pico", "libwz_capi_pico.so", None, None,
+    Case("pico-peer-all", "wz-capi-pico", "libwz_capi_pico.so", None,
+         # 2026-12-08 -- set from its first reading at `79fcd320b2` (GNU ld 2.42), 2,267,046
+         # against zenoh-pico's 1,507,594 as the same build with its TLS link, by `budget_for`.
+         2_312_400,
          # The tokio engine's planes are in no library of this ABI: the gossip this build runs is
          # the cooperative engine's, over the sans-I/O core, not that engine's plane.
          forbid=(SINGLE_THREADED, ACCEPT, RESPONDER, SCOUTING, GOSSIP, TOKIO_ENGINE, KECCAK,
@@ -1617,14 +1631,14 @@ CASES: tuple[Case, ...] = (
          require=(UDP, THREADED, CONNECTIVITY, COOP_ENGINE, COOP_SCOUT, COOP_LISTEN, CONFIG_LIMITS,
                   CONCURRENT_READS, REFUSAL_EXCLUDES, REASSEMBLY_ROUTER, POOL_COUNTS),
          profile="capi-nostd", cargo_configs=(NOSTD_CONFIG,),
-         features_from="host-peer-all",
+         exports=1225, features_from="host-peer-all",
          # It carries work zenoh-pico has no switch of, so it is no zenoh-pico bundle and has no
          # win target: it may not grow (owner, 2026-11-28, docs/upstream-parity.md D9 rule 10).
          ceiling_target=TARGET_RATCHET,
          note="pico-default's form with the features of the profile that turns every extension "
               "on, resolved when it is built, and the limits of the ABI's own preset as every "
-              "size case. No budget, export count or ceiling reading until the first run: "
-              "--measure prints them"),
+              "size case. Its first reading is 1.5038 times zenoh-pico's text with its TLS link, "
+              "held as a ratchet that refuses growth"),
     # 2026-11-21 -- step 4b rounds 2 to 4, as pico-client's note of this day says: +18,362 on
     # one machine.
     # 2026-11-23 -- one session drive, dial and open for every caller, as pico-client's note of
@@ -1847,16 +1861,19 @@ CASES: tuple[Case, ...] = (
               "of the engine its program steps, its budget capic-router-node's until read"),
     # The crate's default: zenoh-c's own default build and nothing beyond it (owner, 2026-12-07;
     # `wz_config.default_build_findings` holds the manifest to it), on the tokio engine.
-    Case("capic-default", "wz-capi-c", "libwz_capi_c.so", None, None,
+    Case("capic-default", "wz-capi-c", "libwz_capi_c.so", None,
+         # 2026-12-08 -- set from its first reading at `79fcd320b2` (GNU ld 2.42), 10,469,152,
+         # by `budget_for`; hosted run of `e940ec1b2a` read 10,463,780.
+         10_678_600,
          # No extension of wz's is on: no door that judges a configuration (`config-verdict`), and
          # no advanced plane, which zenoh-c's own default build leaves off, so neither side's arms
          # of its rules nor the subscriber's job from its declaration is linked.
          forbid=(PICO_ADV_ARMS, ADVANCED, ZENOH_ADV_ARMS, PERIODIC_AT_DECLARE, CONFIG_VERDICT),
          require=(ROUTER_NODE, ACCEPT, RESPONDER, SCOUTING, GOSSIP, UDP, CLOCK, MULTICAST,
                   ACCEPT_HANDSHAKE, COOKIE_MAC),
+         exports=719,
          note="zenoh-c's default build: its links and authentications, the router node, gossip, "
-              "the multicast transport and timestamps, with none of wz's extensions. No budget or "
-              "export count until the first run: --measure prints them"),
+              "the multicast transport and timestamps, with none of wz's extensions"),
     # The control of the extensions the crate's default carried until it became zenoh-c's own: the
     # advanced plane with the subscriber's one job from its declaration, the group, the end-to-end
     # sender and the doors that judge a configuration, over the default. Without it each `forbid`
@@ -3132,10 +3149,18 @@ def reference_build(link_args: tuple[str, ...]) -> tuple[tuple[str, ...], tuple[
     return tuple(link), tuple(cflags)
 
 
+# The library zenoh-pico ships is the installed one, which holds no directory of the tree that
+# built it; CMake writes each link directory a target names (pico's Mbed TLS prefix) into the
+# build tree's copy as its RUNPATH, a host path counted in the text and refused as a leak.
+REFERENCE_NO_BUILD_RPATH = "-DCMAKE_SKIP_BUILD_RPATH=ON"
+
+
 def reference_args(asked: dict[str, int], link: tuple[str, ...] = ()) -> list[str]:
-    """The CMake arguments of zenoh-pico built with `asked` set: each switch, and `link`, the
-    linker arguments `reference_build` gives it."""
+    """The CMake arguments of zenoh-pico built with `asked` set: each switch, the build tree's
+    library without a RUNPATH (`REFERENCE_NO_BUILD_RPATH`), and `link`, the linker arguments
+    `reference_build` gives it."""
     args = [f"-D{s}={v}" for s, v in sorted(asked.items())]
+    args.append(REFERENCE_NO_BUILD_RPATH)
     if link:
         args.append(f"-DCMAKE_SHARED_LINKER_FLAGS={' '.join(link)}")
     return args
@@ -3155,6 +3180,54 @@ def reference_held(work: pathlib.Path) -> Iterator[None]:
         yield
 
 
+# zenoh-pico's TLS link (`Z_FEATURE_LINK_TLS`) resolves Mbed TLS through pkg-config when CMake
+# configures, and a distribution's package ships no `.pc` for it; scripts/install-mbedtls.sh
+# provisions the pinned release with one into a prefix of this checkout's artifacts, the Mbed TLS
+# every other lane that builds that link reads (scripts/build-zenoh-pico-cli.sh).
+TLS_SWITCH = "Z_FEATURE_LINK_TLS"
+MBEDTLS_INSTALL = ROOT / "scripts" / "install-mbedtls.sh"
+MBEDTLS_PREFIX = artifact("target/mbedtls")
+
+
+def asks_tls(asked: Mapping[str, int]) -> bool:
+    """Whether a reference build of `asked` compiles zenoh-pico's TLS link, and so needs Mbed TLS."""
+    return bool(asked.get(TLS_SWITCH))
+
+
+def provision_mbedtls(env: Mapping[str, str], prefix: pathlib.Path = MBEDTLS_PREFIX) -> None:
+    """Provision the Mbed TLS of `MBEDTLS_INSTALL` into `prefix` (a prefix that holds its pin is
+    kept), or raise a RuntimeError that names the script and the end of what it printed: a
+    reference with the TLS link cannot be configured without it, so the run stops before any build
+    rather than in the middle of one."""
+    proc = subprocess.run(["bash", str(MBEDTLS_INSTALL)], capture_output=True, text=True,
+                          env={**env, "WZ_MBEDTLS_PREFIX": str(prefix)})
+    if proc.returncode != 0:
+        tail = "\n".join((proc.stdout + proc.stderr).splitlines()[-10:])
+        raise RuntimeError(f"a zenoh-pico reference with {TLS_SWITCH} on needs Mbed TLS with its "
+                           f"pkg-config file, and {MBEDTLS_INSTALL.relative_to(ROOT)} exited "
+                           f"{proc.returncode} provisioning it into {prefix}:\n{tail}")
+
+
+def mbedtls_env(env: Mapping[str, str],
+                prefix: pathlib.Path = MBEDTLS_PREFIX) -> tuple[dict[str, str], str]:
+    """`env` with the provisioned Mbed TLS (`provision_mbedtls`) first on pkg-config's search path,
+    and the version pkg-config reads there; a RuntimeError naming the provisioning script when
+    `prefix` holds no pkg-config file of it."""
+    pc = prefix / "lib" / "pkgconfig"
+    if not (pc / "mbedtls.pc").is_file():
+        raise RuntimeError(f"a zenoh-pico reference with {TLS_SWITCH} on needs Mbed TLS with its "
+                           f"pkg-config file, and {pc} holds none: "
+                           f"{MBEDTLS_INSTALL.relative_to(ROOT)} provisions it")
+    found = {**env, "PKG_CONFIG_PATH": os.pathsep.join(
+        p for p in (str(pc), env.get("PKG_CONFIG_PATH", "")) if p)}
+    version = subprocess.run(["pkg-config", "--modversion", "mbedtls"], capture_output=True,
+                             text=True, env=found)
+    if version.returncode != 0:
+        raise RuntimeError(f"pkg-config does not read the Mbed TLS of {pc}: "
+                           f"{version.stderr.strip()}")
+    return found, version.stdout.strip()
+
+
 def pico_reference_tree(asked: dict[str, int], env: Mapping[str, str],
                         link: tuple[str, ...] = (),
                         cflags: tuple[str, ...] = (),
@@ -3167,12 +3240,17 @@ def pico_reference_tree(asked: dict[str, int], env: Mapping[str, str],
     `build_env` too, so the library it times is the one whose size this gate prints. `link` and
     `cflags` are what `reference_build` adds; the C flags join the rule's in `CFLAGS`, which
     CMake reads when it first configures the tree and the key holds. `jobs` is how many compilers
-    its build runs at once, every core of the host when not given."""
+    its build runs at once, every core of the host when not given. A build with the TLS link
+    finds the provisioned Mbed TLS (`mbedtls_env`), whose version joins its toolchain and so its
+    key."""
     if cflags:
         env = {**env, "CFLAGS": " ".join(f for f in (env.get("CFLAGS", ""), *cflags) if f)}
     pin = subprocess.run(["git", "-C", str(PICO_SOURCE), "rev-parse", "HEAD"], capture_output=True,
                          text=True, check=True).stdout.strip()
     toolchain = f"{first_line(['cc', '--version'])}; {first_line(['cmake', '--version'])}"
+    if asks_tls(asked):
+        env, mbedtls = mbedtls_env(env)
+        toolchain = f"{toolchain}; Mbed TLS {mbedtls}"
     flags = reference_args(asked, link)
     work = PICO_BUILDS / reference_key(pin, toolchain, flags, env)
     lib = work / "build" / "lib" / "libzenohpico.so"
@@ -3519,6 +3597,9 @@ def cmd_check(measure_only: bool, only: list[str], shard: tuple[int, int] | None
     try:
         linker = gnu_ld_version(env)
         strip_tool()
+        if any(asks_tls(wz_config.pico_reference(wz_config.load_decl(), case_features(case)))
+               for case in sized if case.package == "wz-capi-pico"):
+            provision_mbedtls(env)
     except RuntimeError as e:
         print(f"  capability-cost: {e}", file=sys.stderr)
         return 2
@@ -4248,9 +4329,10 @@ def cmd_selftest() -> int:
            and link_findings("t", Reference(text=1, pin="p", toolchain="cc", refused=(),
                                             link_args=(absolute,))) == [])
     expect("a reference is linked with its case's linker arguments, and keyed by them",
-           reference_args({"Z_A": 1}) == ["-DZ_A=1"]
+           reference_args({"Z_A": 1}) == ["-DZ_A=1", REFERENCE_NO_BUILD_RPATH]
            and reference_args({"Z_A": 1}, (PACKED_RELOCS_LINK, "-Wl,-x"))
-           == ["-DZ_A=1", f"-DCMAKE_SHARED_LINKER_FLAGS={PACKED_RELOCS_LINK} -Wl,-x"]
+           == ["-DZ_A=1", REFERENCE_NO_BUILD_RPATH,
+               f"-DCMAKE_SHARED_LINKER_FLAGS={PACKED_RELOCS_LINK} -Wl,-x"]
            and reference_key("pin", "cc", reference_args({"Z_A": 1}), {})
            != reference_key("pin", "cc", reference_args({"Z_A": 1}, (PACKED_RELOCS_LINK,)), {}))
     expect("an unpinned export count is not graded",
@@ -4336,12 +4418,15 @@ def cmd_selftest() -> int:
         (COOP_ENGINE, "<wz_capi_coop::engine::Session<L, C>>::open"),
         (COOP_LISTEN, "<wz_runtime_posix::stream::PosixTcpListener as "
                       "wz_runtime_coop::stream_link::StreamListen>::accept"),
+        (COOP_LISTEN, "wz_session_core::bounded::drop_row::<wz_runtime_coop::faces::Listening<"
+                      "wz_runtime_coop::ip_stack::StreamPort<S, T, P, N, X>>>"),
         (COOP_SCOUT, "wz_session_core::scouting_host::read_hello"),
         (ROUTER_NODE, "wz_capi_core::drive::router_node::run"),
         (COOP_ROUTER, "<wz_router_core::router_forward::FaceRouter<wz_capi_coop::engine::"
                       "router_role::CoopFace<L, C, A>, wz_router_core::host_router::HostRouter<"
                       "wz_capi_coop::engine::router_role::CoopHost<L, C>>>>::publish_shm_with"),
-        (GOSSIP_CORE, "<wz_router_core::gossip::GossipCore>::graph_text"),
+        (GOSSIP_CORE, "<wz_router_core::gossip::rows::GossipTable<"
+                      "wz_router_core::gossip::rows::GrowingGossipStore>>::write_entry"),
         (COOP_GROUP, "<wz_capi_coop::host_group::HostGroups<S> as "
                      "wz_runtime_coop::group_transport::GroupJoiner>::join"),
         (ACCEPT_HANDSHAKE, "wz_session_core::accept_cookie::encode_accept_cookie"),
@@ -4371,14 +4456,16 @@ def cmd_selftest() -> int:
         (HELD_REPLY, "<wz_capi_coop::engine::Session<L, C>>::release_held"),
         (PACED_TRANSFER, "<wz_session_core::replay_cursor::ReplayCursor>::inserted"),
         (FAN_OUT, "wz_capi_coop::engine::replay::fan_out::<C, L>"),
-        (FAN_OUT, "<wz_capi_coop::engine::Core<L, C, A>>::fan_out"),
-        (TRANSFER, "<wz_capi_coop::engine::EngineHalf<L, C, A>>::transfer"),
+        (FAN_OUT, "<wz_capi_coop::engine::Session<L, C, A>>::fan_out"),
+        (TRANSFER, "<wz_session_core::session_state::SessionState<wz_capi_coop::engine::CoopSession<"
+                   "R, A, E, H>> as wz_capi_coop::engine::replay::Replays<L, C, A>>::transfer"),
         (REFUSAL_EXCLUDES, "wz_capi_coop::engine::replay::exclude_refusing::<F>"),
-        (TURN_BODIES, "<wz_capi_coop::engine::Core<L, C>>::tell_turn"),
+        (TURN_BODIES, "<wz_capi_coop::engine::Session<L, C>>::tell_turn"),
         (ANNOUNCE_ON, "wz_capi_coop::engine::replay::announce_on"),
-        (RETRACT_AT, "<wz_capi_coop::engine::Core<L, C>>::retract_at"),
+        (RETRACT_AT, "<wz_capi_coop::engine::Session<L, C>>::retract_at"),
         (TELL_LAP, "wz_capi_coop::engine::replay::declared_at"),
-        (TELL_LAP, "<wz_capi_coop::engine::Core<L, C>>::tell_lap"),
+        (TELL_LAP, "<wz_session_core::session_state::SessionState<S> as "
+                   "wz_capi_coop::engine::replay::Replays<L, C, A>>::tell_lap"),
         (GROUP_DECLARATION_ARMS, "<wz_capi_coop::engine::group::GroupFace<K, C, G>>::ask_filter"),
         (GROUP_KEYEXPR_RETRACTION, "<wz_capi_coop::engine::group::GroupFace<K, C, G>>::retract_keyexpr"),
         (GROUP_RETRACTION_BEFORE_ROW, "wz_capi_coop::engine::replay::retract_from_group"),
@@ -4419,6 +4506,19 @@ def cmd_selftest() -> int:
                (DOOR_CLOSURE_WAIT, "<wz_capi_pico::ffi::OpenClosures>::wait_some"))))
     expect("the scan of a transfer is not the transfer it serves",
            not re.search(TRANSFER, "wz_capi_coop::engine::replay::transfer_rows"))
+    expect("a method of a trait of the module is read on a type of anywhere, as is a type's own",
+           all(re.search(TRANSFER, s) for s in (
+               "<wz_session_core::session_state::SessionState<S> as "
+               "wz_capi_coop::engine::replay::Replays<L, C, A>>::transfer",
+               "<wz_session_core::session_state::SessionState<S> as wz_capi_coop::engine::Tr>::transfer",
+               "<wz_capi_coop::engine::Session<L, C, A> as core::ops::Tr>::transfer")))
+    expect("the module named in another crate's type or trait arguments is not a trait of it",
+           not any(re.search(TRANSFER, s) for s in (
+               "<a::B<wz_capi_coop::engine::Session<L>> as c::Tr>::transfer",
+               "<a::B as c::Tr<<d::E as wz_capi_coop::engine::replay::Replays<L>>::Out>>::transfer",
+               "<a::B<<d::E as wz_capi_coop::engine::Tr>::Out> as c::Tr>::transfer",
+               "<a::B as c::Tr<wz_capi_coop::engine::Session<L>>>::transfer",
+               "<a::B as wz_capi_coop::enginex::Tr>::transfer")))
     expect("the one reader's read and the session's wait are not the reads that lead others",
            not any(re.search(CONCURRENT_READS, s) for s in (
                "<wz_capi_coop::engine::Session<L, C>>::read_direct",
@@ -4474,6 +4574,27 @@ def cmd_selftest() -> int:
                     reference_key("pin", "cc", off, rule),
                     reference_key("other", "cc", flags, rule),
                     reference_key("pin", "other", flags, rule)}) == 4)
+
+    def mbedtls_read(pc_text: str | None) -> str:
+        with tempfile.TemporaryDirectory() as d:
+            prefix = pathlib.Path(d)
+            if pc_text is not None:
+                (prefix / "lib" / "pkgconfig").mkdir(parents=True)
+                (prefix / "lib" / "pkgconfig" / "mbedtls.pc").write_text(pc_text)
+            try:
+                found, version = mbedtls_env({"PKG_CONFIG_PATH": "/elsewhere"}, prefix)
+            except RuntimeError as e:
+                return f"refused: {e}"
+            first = found["PKG_CONFIG_PATH"].split(os.pathsep)
+            return version if first == [str(prefix / "lib" / "pkgconfig"), "/elsewhere"] else ""
+
+    expect("a reference asks for Mbed TLS by its TLS link alone",
+           asks_tls({TLS_SWITCH: 1, "Z_FEATURE_QUERY": 0})
+           and not asks_tls({TLS_SWITCH: 0}) and not asks_tls({"Z_FEATURE_QUERY": 1}))
+    expect("Mbed TLS is read from its prefix first, and a prefix without it names its provisioner",
+           mbedtls_read("Name: mbedtls\nDescription: d\nVersion: 3.6.4\n") == "3.6.4"
+           and mbedtls_read(None).startswith("refused: ")
+           and "scripts/install-mbedtls.sh" in mbedtls_read(None))
     expect("a case's features are its package's as cargo resolves them",
            "os-host" in case_features(next(c for c in CASES if c.id == "pico-client"))
            and not {"engine-tokio", "serial-drive-own-thread", "rx-busy-poll"}

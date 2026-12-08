@@ -440,6 +440,17 @@ impl Session {
     fn peer_chain_expiry(&self) -> Result<Option<u64>, RustlsError> {
         chain_expiry(self.conn.common().peer_certificates().unwrap_or_default())
     }
+
+    fn lend_peer_end(&self, read: &mut dyn FnMut(&[u8])) {
+        if let Some(end) = self
+            .conn
+            .common()
+            .peer_certificates()
+            .and_then(|chain| chain.first())
+        {
+            read(end.as_ref());
+        }
+    }
 }
 
 /// One rustls session and the ciphertext it holds on each side: the channel a
@@ -509,6 +520,11 @@ impl SealedChannel for RustlsChannel {
     // rustls verified the chain's dates and hands none out: each is read off its certificate.
     fn peer_chain_expiry(&self) -> Result<Option<u64>, RustlsError> {
         self.state.lock().peer_chain_expiry()
+    }
+
+    // rustls keeps the chain the peer presented for the session's life, its end first.
+    fn lend_peer_end(&self, read: &mut dyn FnMut(&[u8])) {
+        self.state.lock().lend_peer_end(read);
     }
 
     fn suite(&self) -> Option<&'static str> {

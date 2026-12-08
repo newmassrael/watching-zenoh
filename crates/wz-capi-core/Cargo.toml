@@ -103,6 +103,9 @@ default = [
     # One transport to a node, as zenoh's session holds (deploy/wz-config.toml, `link-admission`):
     # the name this crate carries for the capability, which zenoh's original turns on.
     "link-admission",
+    # Each link's auth identifier and priorities, as zenoh's link reports them
+    # (deploy/wz-config.toml, `link-accessors`).
+    "link-accessors",
 ]
 # The roles beyond the CLIENT: a session that listens, that accepts the sessions of others, that
 # is a peer or a router, and what those roles bring with them: the accept loop, the listener's
@@ -698,10 +701,11 @@ log-sink = ["unstable-api"]
 # frames the link did not write, which its transmit half counts (`wz-session-core`'s
 # `link-loss-count`).
 link-facts = ["connectivity", "wz-session-core/link-loss-count"]
-# The link accessors pico leaves as stubs answering the link's facts (`z_link_interfaces`,
-# `z_link_group`, `z_link_reliability`): each row names where its engine keeps what the link said
-# (`wz-session-core`'s `row-said-at`).
-link-accessors = ["connectivity", "wz-session-core/row-said-at"]
+# The link accessors answering each link's facts (`z_link_interfaces`, `z_link_auth_identifier`,
+# `z_link_priorities`, `z_link_group`, `z_link_reliability`): the name alone, as each engine keeps
+# what its links said in a place of its own (the cooperative engine's `link-accessors`, which
+# turns on `wz-session-core`'s `row-said-at`), and the tokio engine names them whatever is named.
+link-accessors = []
 # wz's own doors of the pico ABI, each a capability, so each is a feature here as every capability
 # is (`deploy/wz-config.toml`); the model has what each door reaches either way.
 session-step = ["multi-thread"]

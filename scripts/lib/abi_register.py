@@ -95,6 +95,12 @@ docs/abi/pending/<name>.toml, the change a lane declares, with exactly these key
     retires = ["<catalog name>", ...]    rows of the register to retire
     release = true                       the current major has shipped
     corrects = <n>                       a correction's: the filed revision it corrects
+    korean = '''...'''                   the Korean of what the revision says of this record: its
+                                         summary and, of a meaning or a break, its approval line.
+                                         Required of a record of the family whose revision history
+                                         the package's manual translates (capi_manual.py REGISTER)
+                                         that makes a revision, refused of any other: a correction's
+                                         Korean is the catalog's entry itself, in its commit
 
 The kinds of change, which capi_abi_baseline_gate.py holds to what the pico headers show (its
 section Declared changes):
@@ -125,9 +131,14 @@ A landing runs `file` on the candidate: for each family that has a pending recor
 (assign), writes the register and the generated files and puts the new revision where a header or
 a source of the family's token directories holds the token @abi-revision; for capi-pico it writes
 the baselines with `capi_abi_baseline_gate.py --write` from the headers as filed (the breaks'
-reasons are the baseline's reason). Then it deletes the records. The baselines need the pinned
-compiler, which bx places the action by; when the gate refuses, every file the filing wrote is put
-back as it was and the item is returned. A tree with no pending record writes nothing.
+reasons are the baseline's reason). For the family whose revision history the package's manual
+translates, it appends the new revision's entry to the Korean catalog of that history: its id
+`revision-<n>`, the manual's key of the English it was filed with, and its records' Korean, joined as
+their summaries are; the number is the landing's, so the entry is the filing's to write and the
+Korean the lane's, carried by its record. Then it deletes the records. The baselines need the pinned
+compiler, which bx places the action by; when the gate refuses, or a record of that family carries
+no Korean, every file the filing wrote is put back as it was and the item is returned. A tree with
+no pending record writes nothing.
 
 ## Corrections
 
@@ -155,11 +166,15 @@ For each family:
    The merge base's corrections are the first rows of the register's, as its revisions are;
 8. for each family a package ships (SHIPPED_ABI_FAMILIES of pico_windows_package.py), what every
    revision says to a reader, its pending records numbered and corrections applied, holds no name
-   of the core by the package's own judge of a shipped text (shipped_core_names).
+   of the core by the package's own judge of a shipped text (shipped_core_names); nor, where the
+   package's manual translates that history, does the Korean a reader is told: each revision's
+   entry of the catalog and each pending record's korean (korean_core_name_findings).
 9. for the family whose revision history the package's manual translates (capi_manual.py REGISTER),
    what every filed revision says to a reader, its pending corrections applied, is what the Korean
    catalog of that history translates (translation_findings): its entry names the English by the
-   manual's own key, so a correction lands in one commit with its translation.
+   manual's own key, so a correction lands in one commit with its translation; and each pending
+   record of that family that makes a revision carries its Korean (korean), which the filing writes
+   as the new revision's entry, while a record of a family no manual translates carries none.
 
 7. (--landed) main holds no pending record: a filing deletes the ones it numbers.
 
@@ -203,7 +218,7 @@ SYMBOL_KEYS = ("name", "since", "retired")
 CORRECTION_KEYS = ("revision", "records", "summary", "reason", "approved_by")
 CORRECTION_REQUIRED = ("revision", "summary", "reason", "approved_by")
 RECORD_KEYS = ("summary", "change", "family", "reason", "approved_by", "adds", "retires", "release",
-               "corrects")
+               "corrects", "korean")
 # The family of a record that names none: every record was the pico ABI's before capi-c joined.
 DEFAULT_FAMILY = "capi-pico"
 #: What a ''' string cannot hold as it is (round_descriptor.py says why).
@@ -500,6 +515,12 @@ def read_record(text: str, name: str, trees: dict[str, dict]) -> dict:
             raise Refusal(f"{where}: a correction numbers nothing: no adds, retires or release")
     elif corrects is not None:
         raise Refusal(f"{where}: corrects is a correction's; a {change} makes a revision of its own")
+    korean = data.get("korean")
+    if korean is not None and not _prose(korean):
+        raise Refusal(f"{where}: korean must be prose a ''' string holds")
+    if korean is not None and change == CORRECTION:
+        raise Refusal(f"{where}: a correction carries no korean: its Korean is the entry of the revision "
+                      "it corrects in the catalog of the history's translation, in the same commit")
     held = {row["name"]: row for row in register["rows"]}
     # A record the register's last revision names is one a landing is filing: file_tree writes the
     # register, then has the baseline gate read the records against the headers, then deletes them.
@@ -526,7 +547,8 @@ def read_record(text: str, name: str, trees: dict[str, dict]) -> dict:
         raise Refusal(f"{where}: releases major {major}, which the register records as released")
     return {"name": name, "family": family_name, "summary": data["summary"].strip("\n") + "\n",
             "change": change, "reason": data.get("reason"), "approved_by": data.get("approved_by"),
-            "adds": lists["adds"], "retires": lists["retires"], "release": release, "corrects": corrects}
+            "adds": lists["adds"], "retires": lists["retires"], "release": release, "corrects": corrects,
+            "korean": None if korean is None else korean.strip("\n") + "\n"}
 
 
 def approval(record: dict) -> str:
@@ -837,6 +859,35 @@ def core_name_findings(register: dict, family: Family, judge: Callable[[str], li
     return out
 
 
+def korean_core_name_findings(catalog_text: str | None, where: str, records: list[dict],
+                              judge: Callable[[str], list[str]]) -> list[str]:
+    """The Korean of the revision history that holds a name of the core by 'judge', as the English
+    of a family a package ships is held (core_name_findings): each revision's entry of the catalog
+    of that history, 'catalog_text' at 'where', and the korean of each pending record in 'records',
+    which the filing writes as its revision's entry. A catalog that does not read is
+    translation_findings' to report."""
+    out = []
+    try:
+        entries = _toml(catalog_text, where).get("entry", []) if catalog_text is not None else []
+    except Refusal:
+        entries = []
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict) or not str(entry.get("id", "")).startswith("revision-"):
+            continue
+        names = judge(str(entry.get("text", "")))
+        if names:
+            out.append(f"{where}: {entry['id']} says {', '.join(map(repr, names))} to a reader in Korean, a "
+                       "name of the core no package ships: the entry is written again without it, with a "
+                       'record of change = "correction" in the same commit where the English says it too')
+    for record in records:
+        names = judge(record["korean"]) if record["korean"] is not None else []
+        if names:
+            out.append(f"{(PENDING / (record['name'] + '.toml')).as_posix()}: its korean says "
+                       f"{', '.join(map(repr, names))} to a reader, a name of the core no package ships: "
+                       "a pending one is written without it")
+    return out
+
+
 def translation_judge() -> tuple[Path, Path, Callable[[str], str]]:
     """The register whose revision history the package's manual translates, the catalog of that
     history's Korean, and the key an entry of it names the English it translates by, all the
@@ -873,6 +924,37 @@ def translation_findings(register: dict, catalog_text: str | None, where: str,
             out.append(f"{where}: {uid} translates the English of {sources[uid]}; the English is now "
                        f"{key(words)}: a correction lands with its translation, in one commit")
     return out
+
+
+def korean_findings(records: list[dict], translated: bool) -> list[str]:
+    """The pending records of one family whose Korean is missing or out of place (check 9): each that
+    makes a revision of the family whose history the manual translates ('translated') carries it, as
+    the filing writes the revision's entry from it; a record of any other family carries none."""
+    out = []
+    for record in records:
+        where = (PENDING / f"{record['name']}.toml").as_posix()
+        if translated and record["change"] != CORRECTION and record["korean"] is None:
+            out.append(f"{where}: carries no korean, the Korean of what its revision says, which the "
+                       "filing writes as the revision's entry of the history's translation")
+        elif not translated and record["korean"] is not None:
+            out.append(f"{where}: korean is the Korean of a revision a manual translates, and no manual "
+                       f"translates {record['family']}'s")
+    return out
+
+
+def translation_entry(row: dict, records: list[dict], key: Callable[[str], str]) -> str:
+    """The entry of the history's Korean catalog that the filing of 'row' from 'records' appends: its
+    id, the key of the English it was filed with, and the records' Korean joined as assign joins
+    their summaries; Refusal when a record that makes it carries none, as the revision would then be
+    filed with no translation of what it says."""
+    makers = [record for record in records if record["change"] != CORRECTION]
+    missing = [record["name"] for record in makers if record["korean"] is None]
+    if missing:
+        raise Refusal(f"{', '.join(missing)}: carries no korean, so revision {row['revision']} would be "
+                      "filed with no translation of what it says")
+    source = json.dumps(key(row["summary"].strip("\n")), ensure_ascii=False)
+    text = "\n".join(record["korean"] for record in makers)
+    return f"[[entry]]\nid = \"revision-{row['revision']}\"\nsource = {source}\ntext = '''\n{text}'''\n"
 
 
 def _trees(read, families: tuple[Family, ...] = FAMILIES) -> dict[str, dict]:
@@ -954,6 +1036,9 @@ def check(read, names: list[str], tokens: dict[str, list[str]], bases: dict[str,
                          for path in tokens.get(family.name, [])]
         if family.name in shipped_families:
             findings += core_name_findings(assign(register, mine, family), family, judge)
+            if family.register == translated_register:
+                findings += korean_core_name_findings(read(translation), translation.as_posix(), mine, judge)
+        findings += korean_findings(mine, family.register == translated_register)
         if family.register == translated_register:
             fixes = [record for record in mine if record["change"] == CORRECTION]
             findings += translation_findings(assign(register, fixes, family), read(translation),
@@ -1006,12 +1091,15 @@ def stated_register(root: Path, family: str) -> dict:
     return register
 
 
-def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILIES) -> list[tuple[str, dict]]:
+def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILIES,
+              translated: tuple[Path, Path, Callable[[str], str]] | None = None) -> list[tuple[str, dict]]:
     """File the pending records of the checkout at 'root', as a landing does (section Filing): the
     family and revision row of each family it filed, none when there is no pending record and
     nothing is written. 'write_baselines(root, reason)' writes the pico baselines from the headers
-    as they now stand and raises Refusal when it cannot. On any refusal every file is put back as it
-    was."""
+    as they now stand and raises Refusal when it cannot; 'translated' is the register a manual
+    translates, its catalog and key (`translation_judge` when None). On any refusal every file is
+    put back as it was."""
+    translated_register, translation, key = translated if translated is not None else translation_judge()
     read = read_fs(root)
     trees = _trees(read, families)
     records = pending_records(read, pending_fs(root), trees)
@@ -1033,6 +1121,14 @@ def file_tree(root: Path, write_baselines, families: tuple[Family, ...] = FAMILI
             continue
         row = filed["revisions"][-1]
         writes.update(generated(filed, family))
+        if family.register == translated_register:
+            catalog_text = read(translation)
+            if catalog_text is None:
+                raise Refusal(f"{translation.as_posix()}: no catalog of the revision history's translation")
+            if re.search(rf'^id = "revision-{row["revision"]}"$', catalog_text, re.M):
+                raise Refusal(f"{translation.as_posix()}: revision-{row['revision']} is translated before "
+                              "the landing filed it")
+            writes[translation] = catalog_text.rstrip("\n") + "\n\n" + translation_entry(row, mine, key)
         for name in tokens_fs(root, family):
             text = read(Path(name))
             if text is not None:
@@ -1420,6 +1516,7 @@ def selftest() -> int:
     arm("check 7: a commit holding a pending record may not",
         len(found) == 1 and "docs/abi/pending/lane.toml" in found[0], found)
     filing_arms(arm, base, text)
+    korean_arms(arm, base, text)
     correction_arms(arm, base, text)
     landing_arms(arm, base, text)
     capi_c_arms(arm, base, text)
@@ -1456,7 +1553,7 @@ def filing_arms(arm, base: dict, text: str) -> None:
             (at / baseline).write_text('{"revision": 3}\n', encoding="utf-8")
 
         lay(("lane", record_text(adds=["delta"])), ("fix", record_text("break", reason="why", approved_by="the coordinator")))
-        filed_rows = file_tree(root, writer, (PICO,))
+        filed_rows = file_tree(root, writer, (PICO,), UNTRANSLATED)
         row = filed_rows[0][1] if len(filed_rows) == 1 and filed_rows[0][0] == PICO.name else filed_rows
         filed = read_register((root / PICO_REGISTER).read_text(encoding="utf-8"))
         arm("file: the records are one revision, numbered on the tree",
@@ -1476,7 +1573,7 @@ def filing_arms(arm, base: dict, text: str) -> None:
                       translated=UNTRANSLATED)
         arm("file: the filed tree passes the check and grew from the one before", found == [], found)
         arm("file: a tree with no pending record files nothing",
-            file_tree(root, writer, (PICO,)) == [] and reasons == [approved])
+            file_tree(root, writer, (PICO,), UNTRANSLATED) == [] and reasons == [approved])
 
         lay(("lane", record_text(adds=["delta"])))
         read_back: list[object] = []
@@ -1489,7 +1586,7 @@ def filing_arms(arm, base: dict, text: str) -> None:
             except Refusal as err:
                 read_back.append(str(err))
 
-        file_tree(root, rereading, (PICO,))
+        file_tree(root, rereading, (PICO,), UNTRANSLATED)
         arm("file: the records being filed read on the tree that filed them",
             read_back == [["lane"]] and pending_fs(root) == [], read_back)
 
@@ -1502,11 +1599,112 @@ def filing_arms(arm, base: dict, text: str) -> None:
             raise Refusal("the baseline gate refused")
 
         try:
-            file_tree(root, refusing, (PICO,))
+            file_tree(root, refusing, (PICO,), UNTRANSLATED)
             refused = False
         except Refusal:
             refused = True
         arm("file: a refused filing leaves every file as it was", refused and tree() == held)
+
+
+def korean_arms(arm, base: dict, text: str) -> None:
+    """The Korean of the revision history: a record that makes a revision of the translated family
+    carries it, and the filing writes it as the new revision's entry of the catalog."""
+    key = translation_judge()[2]
+    translated = (PICO_REGISTER, Path("ko/revisions.toml"), key)
+    catalog_text = CATALOG_FIXTURE.replace('id = "epsilon"\nabis = ["pico", "c"]', 'id = "epsilon"\nabis = ["c"]')
+    history = "".join(f'[[entry]]\nid = "revision-{n}"\nsource = "{key(words)}"\ntext = \'\'\'\n{words}\n\'\'\'\n\n'
+                      for n, words in ((1, "First."), (2, "Second.")))
+    trees = {PICO.name: {"family": PICO, "register": base, "catalog": catalog_pico(catalog_text)}}
+    for name, body, needle in (
+            ("on a correction", record_text(CORRECTION, corrects=1, reason="why", approved_by="the coordinator",
+                                            korean="고침."), "a correction carries no korean"),
+            ("that a ''' string cannot hold", record_text(korean="a ''' b"), "korean must be prose")):
+        try:
+            read_record(body, "r", trees)
+            ok, detail = False, "not refused"
+        except Refusal as err:
+            ok, detail = needle in str(err), str(err)
+        arm(f"korean: a record's korean {name} is refused", ok, detail)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+
+        def lay(*pending: tuple[str, str]) -> None:
+            for path in sorted(root.rglob("*"), reverse=True):
+                path.unlink() if path.is_file() else path.rmdir()
+            files = {PICO_REGISTER: text, CATALOG: catalog_text, translated[1]: history, **generated(base)}
+            files.update({PENDING / f"{name}.toml": body for name, body in pending})
+            for path, content in files.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(content, encoding="utf-8")
+
+        def core(words: str) -> list[str]:
+            return ["core"] if "core" in words else []
+
+        def findings(judged: tuple[Path, Path, Callable[[str], str]] = translated,
+                     shipped: tuple[str, ...] = ()) -> list[str]:
+            return check(read_fs(root), pending_fs(root), {PICO.name: tokens_fs(root)}, {}, (PICO,),
+                         (shipped, core), judged)
+
+        def tree() -> dict:
+            return {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+
+        lay(("lane", record_text(adds=["delta"])))
+        found = findings()
+        arm("korean: check refuses a record of the translated family that carries no korean",
+            len(found) == 1 and "docs/abi/pending/lane.toml: carries no korean" in found[0], found)
+        lay(("lane", record_text(adds=["delta"], korean="델타를 더합니다.")))
+        arm("korean: the record with its korean passes", findings() == [], findings())
+        found = findings(UNTRANSLATED)
+        arm("korean: check refuses korean on a record of a family no manual translates",
+            len(found) == 1 and "no manual translates capi-pico's" in found[0], found)
+        arm("korean: Korean of no core name passes a shipped family's judge",
+            findings(shipped=(PICO.name,)) == [], findings(shipped=(PICO.name,)))
+        lay(("lane", record_text(adds=["delta"], korean="core 의 함수를 더합니다.")))
+        found = findings(shipped=(PICO.name,))
+        arm("korean: a pending record whose korean names the core is refused, as its English would be",
+            len(found) == 1 and "lane.toml: its korean says 'core'" in found[0], found)
+        arm("korean: a family no package ships is not judged", findings() == [], findings())
+        lay(("lane", record_text(adds=["delta"], korean="델타를 더합니다.")))
+        (root / translated[1]).write_text(history.replace("Second.\n'''", "core 의 두 번째.\n'''"), encoding="utf-8")
+        found = findings(shipped=(PICO.name,))
+        arm("korean: a filed revision's entry that names the core is refused, its English apart",
+            len(found) == 1 and "revision-2 says 'core' to a reader in Korean" in found[0], found)
+
+        lay(("lane", record_text(adds=["delta"], korean="델타를 더합니다.")),
+            ("fix", record_text("break", reason="why", approved_by="the coordinator",
+                                korean="깨지는 변경입니다. 조정자가 승인했습니다.")))
+        rows = file_tree(root, lambda at, reason: None, (PICO,), translated)
+        filed = read_register((root / PICO_REGISTER).read_text(encoding="utf-8"))
+        words = filed["revisions"][-1]["summary"].strip("\n")
+        want = (history.rstrip("\n") + '\n\n[[entry]]\nid = "revision-3"\nsource = "' + key(words) + '"\n'
+                "text = '''\n깨지는 변경입니다. 조정자가 승인했습니다.\n\n델타를 더합니다.\n'''\n")
+        written = (root / translated[1]).read_text(encoding="utf-8")
+        arm("korean: the filing appends the revision's entry: its id, the key of its English, the Korean "
+            "of its records in their order",
+            [row["revision"] for _, row in rows] == [3] and written == want, written)
+        arm("korean: the filed tree's history is translated as it reads", findings() == [], findings())
+
+        lay(("lane", record_text(adds=["delta"], korean="델타를 더합니다.")), ("bare", record_text()))
+        held = tree()
+        try:
+            file_tree(root, lambda at, reason: None, (PICO,), translated)
+            ok, detail = False, "not refused"
+        except Refusal as err:
+            ok, detail = "bare: carries no korean, so revision 3" in str(err), str(err)
+        arm("korean: a filing with a record that carries no korean refuses, and nothing is written",
+            ok and tree() == held, detail)
+
+        lay(("lane", record_text(adds=["delta"], korean="델타를 더합니다.")))
+        (root / translated[1]).write_text(history + '[[entry]]\nid = "revision-3"\nsource = "0"\ntext = "t"\n',
+                                          encoding="utf-8")
+        held = tree()
+        try:
+            file_tree(root, lambda at, reason: None, (PICO,), translated)
+            ok, detail = False, "not refused"
+        except Refusal as err:
+            ok, detail = "revision-3 is translated before the landing filed it" in str(err), str(err)
+        arm("korean: a filing whose revision the catalog already translates refuses, and nothing is written",
+            ok and tree() == held, detail)
 
 
 def correction_arms(arm, base: dict, text: str) -> None:
@@ -1647,7 +1845,7 @@ def correction_arms(arm, base: dict, text: str) -> None:
         lay(named_text, ("fix", fix()), token=True)
         held = generated(base)
         reasons: list[object] = []
-        rows = file_tree(root, lambda at, reason: reasons.append(reason), (PICO,))
+        rows = file_tree(root, lambda at, reason: reasons.append(reason), (PICO,), UNTRANSLATED)
         filed = read_register((root / PICO_REGISTER).read_text(encoding="utf-8"))
         arm("file: a correction alone is filed as a correction row, and numbers nothing",
             rows == [(PICO.name, filed["corrections"][0])] and filed["revisions"] == named["revisions"]
@@ -1702,7 +1900,7 @@ def landing_arms(arm, base: dict, text: str) -> None:
             findings, filed = [], []
             for lane in order:
                 codes.append(git("merge", "-q", "--no-edit", lane))
-                rows = file_tree(repo, lambda at, reason: None, (PICO,))
+                rows = file_tree(repo, lambda at, reason: None, (PICO,), UNTRANSLATED)
                 row = rows[0][1] if rows else None
                 codes += [git("add", "-A"), git("commit", "-q", "-m", f"filed {lane}")]
                 register = read_register((repo / PICO_REGISTER).read_text(encoding="utf-8"))
@@ -1918,7 +2116,7 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
         put(door, "/// Since revision " + TOKEN + ".\n")
         put(pico_door, "/// Since revision " + TOKEN + ".\n")
         reasons: list[str | None] = []
-        rows = file_tree(root, lambda at, reason: reasons.append(reason))
+        rows = file_tree(root, lambda at, reason: reasons.append(reason), translated=UNTRANSLATED)
         c_filed = read_register((root / C_REGISTER).read_text(encoding="utf-8"), CAPI_C)
         arm("capi-c: file: one revision a family, the baselines written once, for the pico family",
             [(name, row["revision"], row["records"]) for name, row in rows]
@@ -1945,7 +2143,7 @@ def capi_c_arms(arm, pico_base: dict, pico_text: str) -> None:
             file_tree(root, broken, (PICO, CAPI_C, Family(
                 name="capi-x", register=Path("docs/abi/capi-x/register.toml"), rows="symbol", head="",
                 catalog=C_HEADER, read_catalog=catalog_capi_c, catalog_noun="door", row_re=C_DOOR_RE,
-                render=lambda register: {}, token_dirs=(), baselines=None)))
+                render=lambda register: {}, token_dirs=(), baselines=None)), UNTRANSLATED)
             gone = False
         except Refusal:
             gone = True
