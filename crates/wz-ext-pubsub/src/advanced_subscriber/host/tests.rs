@@ -3954,10 +3954,12 @@ fn a_walk_made_inside_a_walk_the_ring_has_no_room_for_is_counted_lost() {
     let mut core = SubscriberCore::<Arc<wz_capi_port::PortEngine>>::vacant();
     let mut words = Vec::new();
     let script = Script::new(1);
-    assert!(
-        super::AFTER_ENTRIES >= 3,
-        "the bound is not what refuses here"
-    );
+    const {
+        assert!(
+            super::AFTER_ENTRIES >= 3,
+            "the bound is not what refuses here"
+        )
+    };
     let (subscriber, delivered) = putting_from_its_callback(
         &script,
         &mut core,
