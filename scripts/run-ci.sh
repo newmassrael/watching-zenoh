@@ -31699,6 +31699,18 @@ layer_fz_fuzz_regress() {
     bash scripts/fuzz.sh regress
 }
 
+# ─── Layer Fzl — the fuzz workspace through clippy, at the landing ──
+# Every package of `crates/wz-fuzz`, all its targets, in the features its build
+# takes (the pico targets' are the release profile's, resolved), through clippy
+# with every warning denied (`fuzz.sh lint`). Layer Fz builds the same targets
+# instrumented on their pinned nightly and runs them, which costs too much for
+# every landing; this compiles them only, on the product's toolchain, so a
+# capability the release profile gains that no row of the pico package forwards,
+# or a door that moves out from under a target, is red on the landing that does it.
+layer_fzl_fuzz_lint() {
+    bash scripts/fuzz.sh lint
+}
+
 # ─── Layers Vcov, Vtsan, Vasan, Vmiri — measured verification of the engine's crates ──
 # What the tests reach and whether the code they run is sound, measured over the crates of the
 # cooperative engine (wz-session-core, wz-session-mcu, wz-runtime-coop, wz-capi-coop, wz-capi-pico
@@ -31968,6 +31980,7 @@ run_layer E17 layer_e17_stats_registry_writes_upstreams_document || overall=1
 run_layer E18 layer_e18_zenoh_family_conformance || overall=1
 run_layer F layer_f_codec_footprint || overall=1
 run_layer Fz layer_fz_fuzz_regress || overall=1
+run_layer Fzl layer_fzl_fuzz_lint || overall=1
 run_layer Vcov layer_vcov_coverage || overall=1
 run_layer Vtsan layer_vtsan_thread_sanitizer || overall=1
 run_layer Vasan layer_vasan_address_sanitizer || overall=1
