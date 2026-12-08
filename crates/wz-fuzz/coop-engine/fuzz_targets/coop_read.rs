@@ -182,8 +182,7 @@ fn config() -> CoopConfig {
         timeouts: SessionTimeouts::spec_defaults(),
         open_timeout_ms: 5_000,
         redial_ms: None,
-        dial_for: None,
-        looks_up: false,
+        dial_from: wz_capi_coop::DialFrom::Listed,
         idle_wait_ms: 0,
         listen: Vec::new(),
         accept_pending: admitted_handshakes(&SessionLimits::defaults())

@@ -662,20 +662,9 @@ pub struct CoopConfig<E = Vec<String>> {
     /// them failed, in milliseconds; the first round is dialled as soon as the loss is seen.
     /// `None` for a session that ends with its link.
     pub redial_ms: Option<u64>,
-    /// The node every endpoint the session dials is dialled for, in its sixteen-byte zid: a link
-    /// to them whose InitAck carries another zid closes before its Open, as upstream opens a
-    /// link to a node it found (`zenoh/src/net/runtime/orchestrator.rs` @
-    /// `match manager.open_transport_unicast_with_zid(endpoint, zid).await {`). A client that
-    /// opens to the node its scouting found states it (`crate::scout::lookup`); `None` for a
-    /// session whose endpoints may answer as any node.
-    pub dial_for: Option<[u8; 16]>,
-    /// Whether the session's node is looked up behind its open (`crate::scout::scouted`), as
-    /// zenoh's client finds the node it connects to when it states none
-    /// (`zenoh/src/net/runtime/orchestrator.rs` @ `if listen || peers.is_empty() {`): a client that
-    /// states nothing to dial opens alone, and its lookup attaches a face to the node it finds,
-    /// which a build without faces beside the dial role's (`listen`) cannot, and so opens no such
-    /// session. `false` for a session whose open is its endpoints'.
-    pub looks_up: bool,
+    /// Where the dial role's walk takes the endpoints it dials ([`DialFrom`]): those `endpoints`
+    /// lists, or those of the node a lookup finds.
+    pub dial_from: DialFrom,
     /// The longest a read waits for its link to have something to read before it steps the
     /// session, in milliseconds; a read returns as soon as something is there. The wait is made
     /// with nothing of the session held, on a link whose network stack lets its owner wait
@@ -887,16 +876,71 @@ impl<E> CoopConfig<E> {
     }
 }
 
+/// Where the dial role's walk takes the endpoints it dials ([`CoopConfig::dial_from`]).
+#[derive(Clone, Default)]
+pub enum DialFrom {
+    /// The endpoints the config lists ([`CoopConfig::endpoints`]), each answering as any node.
+    #[default]
+    Listed,
+    /// Those of the first node that answers the session's scouting, looked up each time the walk
+    /// starts: at the open, and after a loss where the session's `lookup-after-loss` policy says
+    /// so ([`crate::look_up`]). A link to them whose InitAck carries another zid than the node's
+    /// closes before its Open, as upstream opens a link to a node it found
+    /// (`zenoh/src/net/runtime/orchestrator.rs` @
+    /// `match manager.open_transport_unicast_with_zid(endpoint, zid).await {`). The config lists
+    /// no endpoint to dial; the walk goes over as many as a Hello names
+    /// (`caps::SCOUT_HELLO_LOCATORS`).
+    #[cfg(feature = "lookup-walk")]
+    LookedUp(crate::look_up::LookAsk),
+}
+
+impl DialFrom {
+    /// Whether the walk looks its node up ([`Self::LookedUp`]).
+    pub const fn looks_up(&self) -> bool {
+        match self {
+            Self::Listed => false,
+            #[cfg(feature = "lookup-walk")]
+            Self::LookedUp(_) => true,
+        }
+    }
+}
+
+/// The rows of endpoints to dial a session of `config` holds: those its config lists, or, for one
+/// whose node is looked up, as many as a Hello names within those a session dials at most.
+pub(crate) fn dial_rows<E: EndpointList>(config: &CoopConfig<E>) -> usize {
+    if config.looks_up() {
+        return caps::SCOUT_HELLO_LOCATORS.min(caps::MAX_STATIC_CONNECT);
+    }
+    config.endpoints.count()
+}
+
+impl<E> CoopConfig<E> {
+    /// The look the dial role's walk makes for its node, `None` where it dials the endpoints its
+    /// config lists.
+    #[cfg(feature = "lookup-walk")]
+    pub(crate) fn look_ask(&self) -> Option<&crate::look_up::LookAsk> {
+        match &self.dial_from {
+            DialFrom::LookedUp(ask) => Some(ask),
+            DialFrom::Listed => None,
+        }
+    }
+
+    /// Whether the dial role's walk looks its node up ([`DialFrom::LookedUp`]).
+    pub(crate) const fn looks_up(&self) -> bool {
+        self.dial_from.looks_up()
+    }
+}
+
 /// The node a link dialled to `endpoint` is made for, whose zid its InitAck must carry: each of
-/// the session's own endpoints where it dials them for one (`dial_for`, [`CoopConfig::dial_for`]),
-/// and an endpoint named apart for a node (`listen`); `None` for one named apart for no node, a
-/// link taken on a port and one with no endpoint.
+/// the session's own endpoints where a lookup found them as a node's (`found`,
+/// [`DialFrom::LookedUp`]), and an endpoint named apart for a node (`listen`); `None` for one
+/// named apart for no node, a link taken on a port and one with no endpoint.
 pub(crate) fn dialled_for(
     endpoint: Option<&DialEndpoint>,
-    dial_for: Option<[u8; 16]>,
+    found: Option<[u8; 16]>,
 ) -> Option<[u8; 16]> {
     match endpoint? {
-        DialEndpoint::Listed(_) => dial_for,
+        DialEndpoint::Listed(_) => found,
         #[cfg(feature = "listen")]
         named_or_port => named_or_port.node(),
     }
@@ -921,8 +965,7 @@ impl CoopConfig {
             timeouts,
             open_timeout_ms,
             redial_ms,
-            dial_for,
-            looks_up,
+            dial_from,
             idle_wait_ms,
             listen,
             accept_pending,
@@ -965,8 +1008,7 @@ impl CoopConfig {
             timeouts,
             open_timeout_ms,
             redial_ms,
-            dial_for,
-            looks_up,
+            dial_from,
             idle_wait_ms,
             listen: Counted::of(listen.iter().map(String::as_str)),
             accept_pending,
@@ -1991,6 +2033,13 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         .as_ptr()
     }
 
+    /// The lookup of the dial walk, where the session looks its node up.
+    #[cfg(feature = "lookup-walk")]
+    fn lookup(&mut self) -> Option<&mut crate::look_up::Lookup> {
+        // SAFETY: as `Self::endpoints`.
+        unsafe { (*self.core_at()).engine.lookup.as_mut() }
+    }
+
     /// The rows of the endpoints' texts, written where the transport keeps them.
     fn endpoints(&mut self) -> &mut EndpointTexts<crate::StatePolicy> {
         // SAFETY: the lend wrote the field whole (`lend_session`), and the hold, borrowed mutably,
@@ -2100,6 +2149,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             core::ptr::drop_in_place(addr_of_mut!((*core)._handle));
             core::ptr::drop_in_place(addr_of_mut!((*core).engine.places));
             core::ptr::drop_in_place(addr_of_mut!((*engine).abi_value));
+            #[cfg(feature = "lookup-walk")]
+            core::ptr::drop_in_place(addr_of_mut!((*core).engine.lookup));
             #[cfg(feature = "advanced-cache")]
             core::ptr::drop_in_place(addr_of_mut!((*engine).cache));
             core::ptr::drop_in_place(addr_of_mut!((*core)._state));
@@ -2261,6 +2312,8 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
         handle,
         entities: places,
         abi_value,
+        #[cfg(feature = "lookup-walk")]
+        lookup,
     } = plan.places().lent_from(&mut lend, plan.entities());
     #[cfg(not(wz_on_use))]
     lend.finish().map_err(ArenaRefused::Lend)?;
@@ -2311,7 +2364,12 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     #[cfg(wz_on_use)]
     let room_places = RoomPlaces::counted(plan.peers().sets())?;
     #[cfg(not(wz_on_use))]
-    let claimed = plan.claim_handle(handle, abi_value)?;
+    let claimed = plan.claim_handle(
+        handle,
+        abi_value,
+        #[cfg(feature = "lookup-walk")]
+        lookup,
+    )?;
     #[cfg(wz_on_use)]
     let handle_block = OwnHandle::taken(plan.handle_bytes())?;
     #[cfg(wz_on_use)]
@@ -2334,9 +2392,31 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
     let ClaimedPlaces {
         handle: handle_place,
         abi_value,
+        #[cfg(feature = "lookup-walk")]
+        lookup,
     } = claimed;
     #[cfg(not(wz_on_use))]
     let abi_value = AbiValue::at(abi_value);
+    // The lookup's sockets lie in the place the plan laid out for them, or, where the tables take
+    // their memory on use, in a place of their own taken here; a session that looks its node up
+    // over places that hold none for them, or too few bytes, had no memory for them, and is
+    // refused before anything is written.
+    #[cfg(all(feature = "lookup-walk", wz_on_use))]
+    let lookup = OwnHandle::taken(plan.lookup_bytes())?;
+    #[cfg(feature = "lookup-walk")]
+    let lookup = match config.look_ask() {
+        // SAFETY: the place was claimed for the session's life from its arena, or taken of the
+        // allocator for it, and is reached by the lookup alone; the lookup lies in the engine's
+        // state, dropped before the arena.
+        Some(ask) => Some(
+            unsafe { crate::look_up::Lookup::new(ask.port, lookup) }.ok_or(
+                ArenaRefused::NoMemory {
+                    bytes: ask.port.layout().size(),
+                },
+            )?,
+        ),
+        None => None,
+    };
     #[cfg(all(
         not(any(feature = "listen", feature = "group")),
         feature = "reassembly-router"
@@ -2525,6 +2605,8 @@ fn lend_session<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: E
         #[cfg(wz_on_use)]
         (*addr_of_mut!((*core).engine.places)).count_to(plan.places(), plan.entities());
         addr_of_mut!((*engine_at).abi_value).write(abi_value);
+        #[cfg(feature = "lookup-walk")]
+        addr_of_mut!((*core).engine.lookup).write(lookup);
         // As the handed table's: a lock made where it stays around the ring.
         #[cfg(feature = "advanced-cache")]
         os::mutex_in(
@@ -7341,6 +7423,11 @@ struct EngineHalf<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineC
     /// beside its links: `None` for a session that answers none.
     #[cfg(feature = "scout-answer")]
     scout_answer: Option<crate::scout_answer::ScoutAnswer>,
+    /// The lookup of the node the dial role's walk dials ([`DialFrom::LookedUp`]), in the place
+    /// the open laid out for its sockets: `None` for a session that dials the endpoints its config
+    /// lists.
+    #[cfg(feature = "lookup-walk")]
+    lookup: Option<crate::look_up::Lookup>,
 }
 
 /// The session's state under its one lock, in two owners: the engine's half ([`EngineHalf`]: the
@@ -9514,6 +9601,11 @@ pub(crate) struct OpenHolds<'h> {
     pub(crate) rooms: usize,
     /// The ABI's places.
     pub(crate) held: &'h HeldPlaces,
+    /// The place of the sockets of the session's lookup, where the config looks its node up and
+    /// the open lays its plan out from the config (`DialFrom::LookedUp`): laid after the ABI's
+    /// places, where they hold none for it.
+    #[cfg(feature = "lookup-walk")]
+    pub(crate) lookup: Option<core::alloc::Layout>,
     /// The span the session's runtime is placed in, where the arena holds it: a session whose
     /// tables take their memory on use makes its runtime of the allocator.
     #[cfg(not(wz_on_use))]
@@ -9599,6 +9691,12 @@ pub(crate) const fn lay_out_open<const ROWS: usize>(
     plan.lay_rooms(holds.rooms);
     if let Err(refused) = plan.lay_held(holds.held) {
         return Err(refused);
+    }
+    #[cfg(feature = "lookup-walk")]
+    if let Some(sockets) = holds.lookup {
+        if let Err(refused) = plan.lay_lookup(sockets) {
+            return Err(refused);
+        }
     }
     #[cfg(not(wz_on_use))]
     plan.lay_runtime(holds.runtime);
@@ -9878,6 +9976,16 @@ fn dial_refusal(why: OpenError, partial: bool) -> OpenError {
 }
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> EngineHalf<L, C, Abi> {
+    /// The node the dial role's lookup found last, whose zid each link dialled to the endpoints it
+    /// wrote must carry (`dialled_for`); `None` for a session that dials the endpoints its config
+    /// lists.
+    fn found_node(&self) -> Option<[u8; 16]> {
+        #[cfg(feature = "lookup-walk")]
+        return self.lookup.as_ref().and_then(crate::look_up::Lookup::found);
+        #[cfg(not(feature = "lookup-walk"))]
+        None
+    }
+
     /// The session's clock, read (`Core::now_us`), each reading counted by a test.
     fn now_us(&self) -> u64 {
         #[cfg(test)]
@@ -10222,6 +10330,12 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
+    /// Whether the dial role's face walks: over the endpoints the config lists, or over those of
+    /// the node it looks up ([`DialFrom::LookedUp`]), which the open has written none of yet.
+    pub(super) fn dial_walks(&self) -> bool {
+        self.engine.transport.endpoints.dials() != 0 || self.engine.config.looks_up()
+    }
+
     /// Judge the dial role's face before its first dial (`Self::rest_dial`), and answer whether
     /// an end of its walk is then the open's partial connectivity (`dial_refusal`): a port
     /// listens and the session is told to fail on its endpoints to dial. A port whose open is
@@ -10244,16 +10358,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// session's `listen-in-background` policy a peer or a router that states nothing to open
     /// starts, as zenoh's does (`zenoh/src/net/runtime/orchestrator.rs` @
     /// `async fn start_peer(&self) -> ZResult<()> {`); otherwise a session with nothing to
-    /// dial, listen on or join ends at its open, as zenoh-pico's does. A client does only where
-    /// its node is looked up behind its open ([`CoopConfig::looks_up`]), the lookup failing the
-    /// open that finds no node: zenoh's client fails an open that reaches no node.
+    /// dial, listen on or join ends at its open, as zenoh-pico's does. A session whose walk looks
+    /// its node up dials ([`Self::dial_walks`]).
     pub(super) fn starts_alone(&self) -> bool {
-        if self.engine.transport.endpoints.dials() != 0 {
+        if self.dial_walks() {
             return false;
-        }
-        #[cfg(feature = "listen")]
-        if self.engine.config.looks_up {
-            return true;
         }
         #[cfg(feature = "listen-in-background")]
         {
@@ -10275,7 +10384,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     /// still holds; a face whose walk already ended at rest dials nothing more either way.
     #[cfg(any(feature = "listen", feature = "group"))]
     fn rest_dial(&mut self) {
-        if self.engine.transport.endpoints.dials() == 0 {
+        if !self.dial_walks() {
             return;
         }
         let rests = self.goes_on_without(Without::Dial, false);
@@ -12961,6 +13070,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             group_row: Self::GROUP_ROW_BYTES,
             #[cfg(wz_face_spans)]
             face_row: Self::FACE_ROW_BYTES,
+            // A region's places are its held places alone: the config's are laid by an open that
+            // lays its plan out from the config (`Self::from_config`).
+            #[cfg(feature = "lookup-walk")]
+            lookup: None,
         }
     }
 
@@ -12980,6 +13093,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn from_config<'h>(
         #[cfg(not(wz_on_use))] links: &L,
         held: &'h HeldPlaces,
+        #[cfg(feature = "lookup-walk")] lookup: Option<core::alloc::Layout>,
         #[cfg(not(wz_on_use))] tables: RuntimeTables,
     ) -> Result<OpenFrom<'h>, OpenError> {
         #[cfg(not(wz_on_use))]
@@ -12990,6 +13104,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         );
         #[cfg(wz_on_use)]
         let holds = Self::open_holds(held);
+        // The place of the sockets of a session that looks its node up, as its config's port
+        // states it, where the ABI's places hold none.
+        #[cfg(feature = "lookup-walk")]
+        let holds = OpenHolds { lookup, ..holds };
         Ok(OpenFrom::Config(holds))
     }
 
@@ -13233,6 +13351,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 #[cfg(not(wz_on_use))]
                 &links,
                 held,
+                #[cfg(feature = "lookup-walk")]
+                config.look_ask().map(|ask| ask.port.layout()),
                 #[cfg(not(wz_on_use))]
                 tables,
             )?,
@@ -13264,6 +13384,11 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // for it: the session names an endpoint by its row from here, and a text that has no row
         // is refused here, before anything is bound or dialled.
         let written = endpoints.write_into(held.endpoints());
+        // The locators a lookup finds are read as the endpoints the ABI states are.
+        #[cfg(feature = "lookup-walk")]
+        if let Some(lookup) = held.lookup() {
+            lookup.read_found_by(endpoints.reading);
+        }
         // Every step from here that can refuse reads what the arena lent where the lend wrote it,
         // and the runtime takes of it only its span, which has nothing to drop: a refusal lets go
         // of each part where it lies, and gives the engine's place back, by its hold (`OpenHold`),
@@ -13566,8 +13691,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let dial_life = (
             link_times(&config),
             LinkRole::Dial,
-            // SAFETY: the lend wrote the endpoints' rows whole where the transport keeps them.
-            unsafe { (*at).engine.transport.endpoints.dials() },
+            // SAFETY: the lend wrote the endpoints' rows whole where the transport keeps them. A
+            // walk that looks its node up has written none yet, and walks over the row its lookup
+            // is the dial of until the lookup writes the node's (`direct`'s `step_look`).
+            unsafe { (*at).engine.transport.endpoints.dials() }.max(usize::from(config.looks_up())),
         );
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         let due = direct::SessionDue::new(
@@ -13613,6 +13740,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     );
                 });
             debug_assert!(made.is_some(), "the dial role's place is free at the open");
+            // A walk that does not look its node up again after a loss goes on without the node,
+            // as zenoh's client does where it scouted it (`LinkLife::rest_when_lost`).
+            #[cfg(feature = "lookup-walk")]
+            if config.look_ask().is_some_and(|ask| !ask.after_loss) {
+                if let Some(place) = (*addr_of_mut!((*at).session.faces)).get_mut(0) {
+                    place.row.life.rest_when_lost();
+                }
+            }
             // The supervisor of the links, whose faces are the session's table's; the room
             // reserved above is the reader's seat's, where every read gathers its waits.
             LinkSupervisor::init_at(addr_of_mut!((*transport).links), links);
@@ -13869,6 +14004,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                             routed_matches: _,
                         #[cfg(feature = "scout-answer")]
                             scout_answer: _,
+                        #[cfg(feature = "lookup-walk")]
+                            lookup: _,
                     },
                 session:
                     SessionState {
@@ -14774,6 +14911,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 dialled && place.face.facts(place.row).is_some()
             })
         })
+    }
+
+    /// The text of the endpoint the dial role's face is dialled to while its link is up, whose
+    /// handshake has completed: one the session's config states, or one its lookup found, which
+    /// the walk wrote in the same rows. `None` while that face has no link up.
+    pub fn dialled_text(&self) -> Option<String> {
+        use wz_session_core::link_life::LinkRole;
+        let core = self.live()?;
+        let row = core.0.session.faces.placed().find_map(|(_, place)| {
+            let life = &place.row.life;
+            (life.role() == LinkRole::Dial && place.face.facts(place.row).is_some())
+                .then(|| life.endpoint_row())
+        })?;
+        Some(core.0.engine.transport.endpoints.dial_text(row).into())
     }
 
     /// How many faces of `faces` have a link that is up, whose handshake has completed.
