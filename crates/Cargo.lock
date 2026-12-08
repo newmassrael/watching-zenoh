@@ -4378,6 +4378,7 @@ dependencies = [
  "wz-codecs",
  "wz-codegen-build",
  "wz-command-seal",
+ "wz-host-test-support",
  "wz-mesh-client",
  "wz-packet-fixtures",
  "wz-runtime-tokio",
