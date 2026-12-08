@@ -1492,6 +1492,7 @@ pinning-lock = [
     "declaration-refusal-excludes",
     "link-peer",
     "link-facts",
+    "link-accessors",
     "placed-channels",
     "locality-check",
     "encoding-parts",
