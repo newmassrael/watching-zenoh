@@ -2841,6 +2841,10 @@ layer_c0_test_discipline() {
     # `--test` names on run-ci.sh's non-comment lines.
     _runci_leg lane_reach_gate.selftest -- bash scripts/wz-verify.sh lane_reach_gate --selftest
     _runci_leg lane_reach_gate --after lane_reach_gate.selftest -- bash scripts/wz-verify.sh lane_reach_gate --check
+    # A script a wired gate keeps changes only with its port: an edit lanes made
+    # to the script alone left the port, the gate that runs, on the old rule.
+    _runci_leg retired_script_gate.selftest -- bash scripts/wz-verify.sh retired_script_gate --selftest
+    _runci_leg retired_script_gate --after retired_script_gate.selftest -- bash scripts/wz-verify.sh retired_script_gate --check
     # R311y606 — the PYTHON-FLOOR lint, FIRST because every check below it is
     # a python script and their answers are only as portable as the interpreter
     # that runs them. R311y605 landed `import tomllib` (stdlib from 3.11) in

@@ -122,9 +122,15 @@ port's commit against the whole script. It follows five rules, in this order.
    gate and says the file stays only for those importers until they are ported; a function they
    need keeps its minimal closure, named in that header. A script nothing imports is deleted. A
    gate whose script borrows the wired gate's machinery is ported first, onto the port's `pub`
-   functions, so no reader of the retired machinery is left in Python. Text taken out of the
-   script can move a count of a gate that reads the whole tree (an upstream path, or a file name
-   with a line number, in a comment); its budget moves in the same commit.
+   functions, so no reader of the retired machinery is left in Python. A script that stays is a
+   row of `tools/wz-verify/retired-scripts.tsv`, held by the port `retired_script_gate`: a table
+   lanes add rows to stays in one place, either the port or a module-level assignment of the
+   script that the port reads from the script's syntax and the row names as data, and any other
+   edit of the script moves the row's digest and is refused until it is carried into the port.
+   A sweep that grades scripts (`bump_sweep.py`) runs a script of the register as its port.
+   Text taken out of the script can move a count of a gate that reads the whole tree (an
+   upstream path, or a file name with a line number, in a comment); its budget moves in the same
+   commit.
 4. Bookkeeping agrees, each in its own terms, and no exemption list grows. The hook's
    default-region table (the port `hook_default_region_gate`) names the call by
    `scripts/wz-verify.sh` and the module. A script whose selftest is gone leaves
