@@ -92,6 +92,9 @@ pub trait LookupSockets: Sized + Send + 'static {
     fn gone(&self) -> bool;
 }
 
+/// A port's read of every datagram waiting at its place (`LookupSockets::drain`).
+type Drain = unsafe fn(NonNull<u8>, &mut [u8], &mut dyn FnMut(&[u8]));
+
 /// The calls of one type of [`LookupSockets`], over the place the open laid out for them
 /// (`HeldPlaces::with_lookup`): each a forward to the type's own, so the engine that reads them
 /// is one body for every platform's sockets. An ABI names its table as a `static`, which the
@@ -101,7 +104,7 @@ pub struct LookupPort {
     init: unsafe fn(NonNull<u8>),
     open: unsafe fn(NonNull<u8>, &LookAsk) -> bool,
     send: unsafe fn(NonNull<u8>, &[u8]) -> bool,
-    drain: unsafe fn(NonNull<u8>, &mut [u8], &mut dyn FnMut(&[u8])),
+    drain: Drain,
     gone: unsafe fn(NonNull<u8>) -> bool,
     close: unsafe fn(NonNull<u8>),
 }

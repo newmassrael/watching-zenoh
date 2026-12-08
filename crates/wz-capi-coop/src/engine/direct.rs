@@ -2616,6 +2616,10 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Fac
 /// exactly while the pump is written. The row drops it with itself (`drop_receive`).
 type RowRead<L, C, Abi> = FaceRead<LinkRx<L, C, Abi>, Option<LinkRecords<C, SinkOf<L>, Abi>>>;
 
+/// The slot of a row a pass keeps across its wait (`kept_slot`), or none.
+#[cfg(not(wz_leaders))]
+type KeptSlot<'a, L, C, Abi> = Option<RankedGuard<'a, Confined<RowRead<L, C, Abi>>>>;
+
 /// What a departed face's place holds of the link it lost (`CoopEngine::departed_places`).
 #[cfg(all(
     test,
@@ -7442,7 +7446,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(any(feature = "listen", feature = "group")))]
         let mut kept_slot = Some(self.seat_slot(self.direct.dial()));
         #[cfg(any(feature = "listen", feature = "group"))]
-        let mut kept_slot = None::<RankedGuard<'_, Confined<RowRead<L, C, Abi>>>>;
+        let mut kept_slot: KeptSlot<'_, L, C, Abi> = None;
         // The kept set made ready for this pump's passes (`KeptWaits`), in the seat across reads.
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))]
         self.resume_kept(&mut own.kept);
@@ -7639,7 +7643,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         own: &mut ReaderOwn,
         waited: Waited<'_>,
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))] task: bool,
-        kept_slot: &mut Option<RankedGuard<'_, Confined<RowRead<L, C, Abi>>>>,
+        kept_slot: &mut KeptSlot<'_, L, C, Abi>,
     ) -> (Result<(), SessionClosed>, bool) {
         // The read task goes on to another pass where this one leaves the reader steady; any other
         // read returns once its pass is done, as zenoh-pico's `zp_read` does. A pass the kept set served before any deadline came steps the faces it owns by their
@@ -8132,7 +8136,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     fn face_pass(
         &self,
         face: &DirectFace<L, C, Abi>,
-        kept_slot: &mut Option<RankedGuard<'_, Confined<RowRead<L, C, Abi>>>>,
+        kept_slot: &mut KeptSlot<'_, L, C, Abi>,
         walk: &mut RowWalk<'_>,
         #[cfg(all(feature = "threads", any(feature = "listen", feature = "group")))] pass: Option<
             &QuietPass<'_>,

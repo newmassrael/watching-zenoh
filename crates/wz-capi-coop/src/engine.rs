@@ -12081,9 +12081,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         #[cfg(not(feature = "time-base"))]
         let moves = false;
         let wake_most_ms = if woken {
-            if self.wake_left_to_groups().is_none() {
-                return None;
-            }
+            self.wake_left_to_groups()?;
             group::WAKE_LEFT_MOST_MS
         } else if moves {
             1
