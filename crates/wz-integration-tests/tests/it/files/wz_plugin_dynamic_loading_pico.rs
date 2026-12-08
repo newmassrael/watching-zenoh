@@ -1,68 +1,39 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! §5.22 `plugin-dynamic-loading` — a real `.so` is `dlopen`ed at runtime and a
-//! real zenoh-pico reads it out of the admin space beside the statically
-//! composed subsystems.
+//! §5.22 `plugin-dynamic-loading` — the node of the cooperative storage host
+//! (`--coop-engine --storage-host`) loads a plugin of a library its `plugins`
+//! section names, as upstream's runtime loads the plugins its configuration
+//! names, and a real zenoh-pico reads it out of the admin space beside the
+//! storage manager the node composes.
 //!
-//! ## Why this atom exists again at all
+//! ## The discriminator
 //!
-//! R311y256 deprecated four of the five §5.22 atoms, correctly and
-//! conditionally: `plugin-manager`, `-host-trait`, `-lifecycle` and
-//! `-abi-compat` each serve dynamic loading, and wz composed every subsystem at
-//! build time, so none of them had anything to do. The same round kept
-//! `plugin-dynamic-loading` as `reserved` with the condition written out — *"the
-//! other four exist only to SERVE dynamic loading, so if this is ever built they
-//! return with it"* — and removed its out-of-scope label by user decision,
-//! recording it as *"genuinely unbuilt and genuinely buildable ON THE AP
-//! PROFILE"*. R311y492 built it.
+//! `AdminPlugin::path` carries `"__static_lib__"` for a plugin linked into the
+//! program, the path upstream's plugins manager reports of a statically linked
+//! plugin, which has no library file. A plugin loaded from a library reports the
+//! FILE IT WAS LOADED FROM. So the witness is one GET, two records, one carrying
+//! `"__static_lib__"` and the other the path of the library this test built,
+//! which a node that faked the load would have to fabricate.
 //!
-//! ## The discriminator, which the admin space already had a field for
+//! ## What each leg claims
 //!
-//! `AdminPlugin::path` carries `WZ_STATIC_PLUGIN_PATH` (`"__static_lib__"`) for a
-//! compiled-in subsystem, the path upstream's plugins manager reports of a statically
-//! linked plugin, which has no library file. A dynamically loaded plugin reports the
-//! FILE IT WAS LOADED FROM. That is not a marker this test invents — it is the
-//! field zenoh uses for exactly this (`PluginStatus::path`), and pico has been
-//! decoding it since R311y237.
+//! - **leg 1** — `plugin-dynamic-loading` and `plugin-manager`. The library's
+//!   path and the `Started` state can only come from a real load whose library
+//!   the node kept and reported.
+//! - **leg 2** — the CONTROL that makes leg 1 mean something: handed a real,
+//!   loadable shared object that is not a wz plugin, the node refuses it at its
+//!   entry, stays up, and reports it declared.
+//! - **leg 3** — the section changed over the wire starts, refuses an edit of,
+//!   and stops a library plugin.
 //!
-//! So the witness is: one GET, two records, one carrying `"__static_lib__"` and the
-//! other carrying a path this test computed at runtime. A build that faked
-//! dynamic loading would have to fabricate a filesystem path it was never given,
-//! and a build that ignored `--plugin` entirely reports only the static one —
-//! which is precisely what leg 2 asserts against a `.so` that is not a plugin.
-//!
-//! ## What each leg claims, stated apart because the evidence differs
-//!
-//! - **leg 1** — `plugin-dynamic-loading` and `plugin-manager`. The `.so` path
-//!   and `Started` state can only come from a real `dlopen` plus a registry that
-//!   kept the result and fed it to the reply slice.
-//! - **leg 2** — no atom of its own. It is the CONTROL that makes leg 1 mean
-//!   something: handed a real, loadable shared object that is not a wz plugin,
-//!   the host refuses it, stays up, and reports only the static subsystem. Its
-//!   own failure mode (a host that reports whatever it was handed) is what leg 1
-//!   cannot rule out alone.
-//!
-//! ## Why both fn names begin `wz_plugin`
+//! ## Why every fn name begins `wz_plugin`
 //!
 //! Layer E runs a CATCH-ALL `--ignored` sweep over this crate against the
 //! DEFAULT demo binary, and `--skip` matches the TEST FUNCTION name. A test that
-//! needs a non-default binary must therefore be excludable by its own name — the
-//! convention `wz_storage_host_*` and `apfull_*` already follow. Named without
-//! that prefix, these two were swept into Layer E and failed there against a
-//! `preset-ap-client` binary, which is the R311y481 shared-artifact trap wearing
-//! a new mask. The build discriminator reported it in 0.10s naming the feature
-//! list, which is the only reason it read as a wiring defect rather than a
-//! loader one.
-//!
-//! `plugin-abi-compat`, `-host-trait` and `-lifecycle` are NOT claimed here and
-//! that is deliberate. The ABI gate is a pure function over a descriptor and is
-//! bound by five unit tests in `wz-plugin-abi`; the vtable and the lifecycle FSM
-//! are host-internal and produce no foreign-observable difference a pico can
-//! decode. Claiming them off this transcript would be the per-compiled-feature
-//! claiming that rots a proof axis.
+//! needs a non-default binary must be excludable by its own name.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -72,7 +43,7 @@ use wz_integration_tests::common::{
     zenoh_pico_cli_binary, ChildGuard, PortReservation,
 };
 
-/// The example plugin's library the demo is asked to load, the test fixture of that name. Nothing
+/// The example plugin's library the node is asked to load, the test fixture of that name. Nothing
 /// links it, so what it is built from is in no dep-info: its sources and its build script's are
 /// declared beside it.
 fn example_plugin_so() -> PathBuf {
@@ -82,30 +53,71 @@ fn example_plugin_so() -> PathBuf {
     wz_codegen_build::ensure_fixture("wz-plugin-example")
 }
 
-/// Spawn the storage host with `--plugin <path>` for each entry, returning it
-/// once its admin surface is up, with the admin root and the capture.
-fn spawn_plugin_host(
-    plugins: &[PathBuf],
-    extra_args: &[&str],
-    role: &str,
-) -> (ChildGuard, std::fs::File, String, String) {
+/// That library as the absolute path the node reports it loaded from.
+fn the_built_example() -> PathBuf {
+    example_plugin_so()
+        .canonicalize()
+        .expect("the fixture's library exists")
+}
+
+/// A `plugins` section naming the plugin `id` by the library at `path`.
+fn section_naming(id: &str, path: &Path) -> String {
+    format!(
+        "{{ {id}: {{ __path__: {:?} }} }}",
+        path.display().to_string()
+    )
+}
+
+/// The node's log and the lines it wrote until it was ready.
+struct Host {
+    child: ChildGuard,
+    log: std::fs::File,
+    ready: String,
+    root: String,
+    addr: String,
+}
+
+impl Host {
+    fn stop(&mut self) {
+        let _ = self.child.child_mut().kill();
+        let _ = self.child.child_mut().wait_bounded();
+    }
+
+    /// Wait for the node's own line, or fail with its log.
+    fn says(&mut self, line: &str, step: &str) {
+        if let Err(c) = wait_for_substring(&mut self.log, line, Duration::from_secs(15)) {
+            self.stop();
+            panic!("{step}: the node never said `{line}` within 15s\n--- host ---\n{c}");
+        }
+    }
+
+    /// pico's records under the node's `plugins` key, or fail with both logs.
+    fn plugins(&mut self) -> String {
+        pico_get_plugins(&self.root, &self.addr).unwrap_or_else(|c| {
+            let h = read_captured(&mut self.log);
+            panic!(
+                "pico z_get never saw the terminating Final\n--- z_get ---\n{c}\n--- host ---\n{h}"
+            )
+        })
+    }
+}
+
+/// Spawn the cooperative storage host with the `plugins` section `section`, returning it once its
+/// admin space is up.
+fn spawn_plugin_host(section: Option<&str>, extra_args: &[&str], role: &str) -> Host {
     let port_res = PortReservation::pick();
     let addr = format!("127.0.0.1:{}", port_res.port());
 
     let stderr = tempfile::tempfile().expect("tempfile for host stderr");
     let writer = stderr.try_clone().expect("dup host stderr handle");
-    let mut reader = stderr;
+    let mut log = stderr;
 
-    // R2820 — every leg of this file spawns the demo through here, so the
-    // freshness check sits where the binary is resolved (R2686's placement):
-    // a demo older than its sources fails here, naming it, instead of on a
-    // wire barrier. WHICH feature build it is stays the banner check's job.
     let demo = wz_ap_demo_binary();
     assert_demo_binary_newer_than_sources(&demo);
     let mut cmd = Command::new(&demo);
-    cmd.arg("--storage-host").arg(&addr);
-    for p in plugins {
-        cmd.arg("--plugin").arg(p);
+    cmd.args(["--coop-engine", "--storage-host"]).arg(&addr);
+    if let Some(section) = section {
+        cmd.arg("--plugins").arg(section);
     }
     cmd.args(extra_args);
     cmd.env("RUST_LOG", "info")
@@ -113,16 +125,13 @@ fn spawn_plugin_host(
         .stderr(Stdio::from(writer));
 
     let mut child = ChildGuard::wrap(
-        format!("wz-ap-demo --storage-host ({role})"),
+        format!("wz-ap-demo --coop-engine --storage-host ({role})"),
         cmd.spawn().expect("spawn wz-ap-demo storage host"),
     );
 
-    // The build check runs BEFORE any wire wait (R311y490): the demo emits its
-    // banner ahead of every mode branch, so a binary without the feature fails
-    // here in milliseconds naming the feature list, rather than after a timeout
-    // that reads like a loader defect.
-    let banner = match wait_for_substring(&mut reader, "BUILD FEATURES = [", Duration::from_secs(5))
-    {
+    // The build check runs before any wire wait: the demo prints its banner ahead of every mode
+    // branch, so a binary without the features fails here naming them.
+    let banner = match wait_for_substring(&mut log, "BUILD FEATURES = [", Duration::from_secs(5)) {
         Ok(c) => c,
         Err(c) => {
             let _ = child.child_mut().kill();
@@ -136,15 +145,17 @@ fn spawn_plugin_host(
         .lines()
         .find(|l| l.contains("BUILD FEATURES = ["))
         .expect("the banner line was just matched");
-    assert!(
-        line.contains(" plugin-dynamic-loading ") || line.contains("[plugin-dynamic-loading "),
-        "the wz-ap-demo ({role}) was built WITHOUT `plugin-dynamic-loading`, so \
-         `--plugin` is INERT and nothing below means anything. Build it with \
-         `--no-default-features --features preset-ap-full`.\n{line}"
-    );
+    for feature in ["plugin-dynamic-loading", "engine-coop"] {
+        assert!(
+            line.split([' ', '[', ']']).any(|word| word == feature),
+            "the wz-ap-demo ({role}) was built WITHOUT `{feature}`, so its node loads no \
+             plugin of a library. Build it with `--features \
+             engine-coop,plugin-dynamic-loading,zenoh-config`.\n{line}"
+        );
+    }
 
     let tail = match wait_for_substring(
-        &mut reader,
+        &mut log,
         "adminspace config GET at ",
         Duration::from_secs(15),
     ) {
@@ -152,19 +163,25 @@ fn spawn_plugin_host(
         Err(c) => {
             let _ = child.child_mut().kill();
             let _ = child.child_mut().wait_bounded();
-            panic!("the storage host ({role}) never registered its admin surface\n--- host ---\n{banner}{c}");
+            panic!("the storage host ({role}) never registered its admin space\n--- host ---\n{banner}{c}");
         }
     };
-    let captured = format!("{banner}{tail}");
-    let root = captured
+    let ready = format!("{banner}{tail}");
+    let root = ready
         .lines()
         .find_map(|l| l.split_once("adminspace config GET at "))
         .map(|(_, rest)| rest.trim().to_string())
         .and_then(|k| k.strip_suffix("/config").map(str::to_owned))
-        .unwrap_or_else(|| panic!("no scrapeable admin root\n--- host ---\n{captured}"));
+        .unwrap_or_else(|| panic!("no scrapeable admin root\n--- host ---\n{ready}"));
 
     drop(port_res);
-    (child, reader, root, addr)
+    Host {
+        child,
+        log,
+        ready,
+        root,
+        addr,
+    }
 }
 
 /// pico's `z_get` over the plugins subtree, captured to the terminating Final.
@@ -202,182 +219,142 @@ fn pico_get_plugins(root: &str, addr: &str) -> Result<String, String> {
     done
 }
 
-// R311y503 — three more of the §5.22 atoms are claimed here, and this REOPENS a
-// caveat R311y492 wrote into their inventory reasons: "none of the four is
-// claimed on the pico transcript, which would be per-compiled-feature claiming".
-// That caution is right about the failure it names -- four atoms riding ONE cargo
-// key must not all be credited because the key was compiled in -- but it does not
-// apply to a claim bound by its OWN damage. Each of the three below was damaged
-// separately, and each damage changes a DIFFERENT field of the record the real
-// pico decodes, so the wire transcript itself distinguishes them:
+/// The record pico decoded at `<root>/plugins/<id>`, if any.
+fn record<'a>(out: &'a str, root: &str, id: &str) -> Option<&'a str> {
+    out.lines()
+        .find(|l| l.contains(&format!("('{root}/plugins/{id}':")))
+}
+
+/// The absolute path of the C library this test program runs on: a real, loadable shared object
+/// that is not a wz plugin, named as a document names a library.
+fn the_c_library() -> PathBuf {
+    let maps = std::fs::read_to_string("/proc/self/maps").expect("read this program's mappings");
+    maps.lines()
+        .filter_map(|line| line.split_whitespace().nth(5))
+        .find(|path| {
+            Path::new(path)
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("libc.so"))
+        })
+        .map(PathBuf::from)
+        .unwrap_or_else(|| panic!("this program maps no C library\n{maps}"))
+}
+
+// Three of the §5.22 atoms are each bound by their own damage, and each damage changes a
+// DIFFERENT field of the record the real pico decodes:
 //
-//   `plugin-abi-compat` — `PluginEntry::compatibility`. Forced to return
-//   MajorMismatch, the load is refused and this leg reds with no `wz_example`
-//   record at all, while the CONTROL leg below (which expects a refusal) stays
-//   green. The gate is what admits the plugin the pico then reads.
+//   `plugin-abi-compat` — `PluginEntry::compatibility`. Forced to return MajorMismatch, the load
+//   is refused and this leg reds with the plugin `Declared`, while the CONTROL leg below (which
+//   expects a refusal) stays green.
 //
-//   `plugin-host-trait` — `PluginVTable`, the repr(C) call table. Reading
-//   `version` from the `name` slot instead of the `version` slot leaves the load
-//   and the lifecycle intact and reds only the version assertion: the pico
-//   decodes `"version":"wz_example"`. The foreign process sees the slot layout
-//   the host and the plugin agreed on, which is the atom.
+//   `plugin-host-trait` — `PluginVTable`, the repr(C) call table. Reading `version` from the
+//   `name` slot reds only the version assertion: the pico decodes `"version":"wz_example"`.
 //
-//   `plugin-lifecycle` — Declared->Loaded->Started. Suppressing only the final
-//   transition (`start` still calls the plugin, still returns Ok) reds the state
-//   assertion alone: the pico decodes `"state":"Loaded"`. The FSM, not the load.
+//   `plugin-lifecycle` — Declared->Loaded->Started. Suppressing only the final transition reds
+//   the state assertion alone: the pico decodes `"state":"Loaded"`.
 //
-// All three are wz->pico: wz produces the admin record, a real zenoh-pico z_get
-// decodes it.
+// All are wz->pico: wz produces the admin record, a real zenoh-pico z_get decodes it.
 // wz-proves: plugin-dynamic-loading wz->pico
 // wz-proves: plugin-manager wz->pico
 // wz-proves: plugin-abi-compat wz->pico
 // wz-proves: plugin-host-trait wz->pico
 // wz-proves: plugin-lifecycle wz->pico
 #[test]
-#[ignore = "binary-dep e2e (wz-ap-demo --features preset-ap-full + wz-plugin-example cdylib + zenoh-pico z_get CLI); Layer C1bp runs via --ignored"]
+#[ignore = "binary-dep e2e (wz-ap-demo --features engine-coop,plugin-dynamic-loading,zenoh-config + wz-plugin-example cdylib + zenoh-pico z_get CLI); Layer C1bp runs via --ignored"]
 fn wz_plugin_dlopened_is_read_by_a_real_pico_beside_the_static_one() {
-    let so = example_plugin_so();
+    let so = the_built_example();
+    let mut host = spawn_plugin_host(Some(&section_naming("wz_example", &so)), &[], "with-plugin");
+    // The node loads the section's plugins as it opens, before its admin space is ready.
+    assert!(
+        host.ready
+            .contains("Successfully started plugin wz_example"),
+        "the node never started the plugin its section names\n--- host ---\n{}",
+        host.ready
+    );
 
-    let (mut host, mut host_log, root, addr) =
-        spawn_plugin_host(std::slice::from_ref(&so), &[], "with-plugin");
+    let out = host.plugins();
+    host.stop();
 
-    // The host's own load edge — a barrier, so the GET below cannot race startup.
-    if let Err(c) = wait_for_substring(
-        &mut host_log,
-        "plugin 'wz_example' Started",
-        Duration::from_secs(15),
-    ) {
-        let _ = host.child_mut().kill();
-        let _ = host.child_mut().wait_bounded();
-        panic!("the host never started the plugin within 15s\n--- host ---\n{c}");
-    }
-
-    let out = pico_get_plugins(&root, &addr).unwrap_or_else(|c| {
-        let h = read_captured(&mut host_log);
-        panic!("pico z_get never saw the terminating Final\n--- z_get ---\n{c}\n--- host ---\n{h}")
+    // The library's record: the path it was loaded from and a Started state.
+    let dynamic = record(&out, &host.root, "wz_example").unwrap_or_else(|| {
+        panic!(
+            "pico decoded no record for the plugin at `{}/plugins/wz_example`\n--- z_get ---\n{out}",
+            host.root
+        )
     });
-    let _ = host.child_mut().kill();
-    let _ = host.child_mut().wait_bounded();
-
-    // ── the DYNAMIC record: a real filesystem path and a Started state ──
-    let dynamic = out
-        .lines()
-        .find(|l| l.contains(&format!("('{root}/plugins/wz_example':")))
-        .unwrap_or_else(|| {
-            panic!("pico decoded no record for the dlopen'd plugin at `{root}/plugins/wz_example`\n--- z_get ---\n{out}")
-        });
     assert!(
         dynamic.contains(&format!(r#""path":"{}""#, so.display())),
-        "the record carries the EXACT path this test handed the host — a value it \
-         could only have because a dlopen of that file happened\n  got: {dynamic}"
+        "the record carries the path of the library this test built, a value the node could \
+         only have because it loaded that file\n  got: {dynamic}"
     );
     assert!(
         dynamic.contains(r#""state":"Started""#) && dynamic.contains(r#""version":"0.1.0""#),
-        "the plugin's own version string and its Started state come back through \
-         the vtable getters\n  got: {dynamic}"
+        "the plugin's own version and its Started state come back through the call table\n  \
+         got: {dynamic}"
     );
-    // The long version, from the plugin's optional symbol: `v` before the example's git
-    // description or its crate version, where a null would say the host found no symbol.
+    // The long version, from the plugin's optional symbol.
     assert!(
         dynamic.contains(r#""long_version":"v"#),
         "the plugin's long version comes back through its optional symbol\n  got: {dynamic}"
     );
 
-    // ── the STATIC record, in the SAME reply set — the contrast that makes the
-    //    path field a discriminator rather than a string ──
-    let static_rec = out
-        .lines()
-        .find(|l| l.contains(&format!("('{root}/plugins/storage_manager':")))
-        .unwrap_or_else(|| {
-            panic!("pico decoded no record for the statically composed storage_manager\n--- z_get ---\n{out}")
-        });
+    // The storage manager in the SAME reply set: the contrast that makes the path a
+    // discriminator rather than a string.
+    let static_rec = record(&out, &host.root, "storage_manager").unwrap_or_else(|| {
+        panic!("pico decoded no record for the storage manager\n--- z_get ---\n{out}")
+    });
     assert!(
         static_rec.contains(r#""path":"__static_lib__""#),
-        "the compiled-in subsystem still reports the static marker — if BOTH \
-         carried a path, the field would distinguish nothing\n  got: {static_rec}"
+        "the composed storage manager reports the static marker\n  got: {static_rec}"
     );
 }
 
-// wz-proves: none -- the CONTROL arm. It claims no atom because its subject is
-// what the host does NOT do: handed a real, loadable shared object that is not a
-// wz plugin, it refuses, stays up, and reports that object as DECLARED rather
-// than loaded. Without it, leg 1 is equally consistent with a host that reports
-// whatever path it was handed, which is the one failure mode leg 1 cannot rule
-// out from its own transcript.
-//
-// ⚠ This line said "reports only the static subsystem" until R2681, and that
-// stopped being true at R2673, when a declaration began outliving a failed
-// load. The sentence is replaced rather than deleted because the assertion at
-// the foot of the body moved with it, and a reader who finds one wants the
-// other.
+// wz-proves: none -- the CONTROL arm. Its subject is what the node does NOT do: handed a real,
+// loadable shared object that is not a wz plugin, it refuses it at its entry, stays up, and
+// reports it as DECLARED rather than loaded. Without it, leg 1 is equally consistent with a node
+// that reports whatever path it was handed.
 #[test]
-#[ignore = "binary-dep e2e (wz-ap-demo --features preset-ap-full + zenoh-pico z_get CLI); Layer C1bp runs via --ignored"]
+#[ignore = "binary-dep e2e (wz-ap-demo --features engine-coop,plugin-dynamic-loading,zenoh-config + zenoh-pico z_get CLI); Layer C1bp runs via --ignored"]
 fn wz_plugin_non_plugin_shared_object_is_refused_and_the_node_survives() {
-    // A real, loadable `.so` that is emphatically not a wz plugin. Using the
-    // system C library rather than a file crafted to fail keeps the negative
-    // honest — a truncated or corrupt file would exercise `dlopen`'s error path,
-    // not the entry-symbol check this arm is about.
-    let not_a_plugin = PathBuf::from("libc.so.6");
-
-    let (mut host, mut host_log, root, addr) =
-        spawn_plugin_host(&[not_a_plugin], &[], "with-non-plugin");
-
-    if let Err(c) = wait_for_substring(&mut host_log, "plugin load failed", Duration::from_secs(15))
-    {
-        let _ = host.child_mut().kill();
-        let _ = host.child_mut().wait_bounded();
-        panic!("the host never reported the refusal within 15s — it either loaded a non-plugin or said nothing\n--- host ---\n{c}");
-    }
-
-    // POSITIVE edge: the node is still serving. A host that aborted on a bad
-    // plugin would fail here rather than at the absence assertion below, and the
-    // two are different defects.
-    let out = pico_get_plugins(&root, &addr).unwrap_or_else(|c| {
-        let h = read_captured(&mut host_log);
-        panic!("the node stopped serving after refusing a plugin\n--- z_get ---\n{c}\n--- host ---\n{h}")
-    });
-    let _ = host.child_mut().kill();
-    let _ = host.child_mut().wait_bounded();
-
-    assert!(
-        out.contains(&format!("('{root}/plugins/storage_manager':")),
-        "the statically composed subsystem is still reported\n--- z_get ---\n{out}"
+    let not_a_plugin = the_c_library();
+    let mut host = spawn_plugin_host(
+        Some(&section_naming("libc", &not_a_plugin)),
+        &[],
+        "with-non-plugin",
     );
-    // R2681 — REFUSED NOW MEANS `Declared`, NOT ABSENT, and this arm asserted
-    // the absence until R2673 changed what a refusal leaves behind: the
-    // registry declares a plugin by NAME before opening its library, so a
-    // failed `dlopen` leaves the declaration standing
-    // (`AdminPluginState::Declared` -- "an admin client can tell
-    // declared-but-failed-to-load from never-asked-for"). The product moved and
-    // this consumer kept the old contract, so hosted Layer C1bp redded on two
-    // consecutive runs for behaviour that was working as designed.
-    //
-    // THE REPLACEMENT IS STRICTLY STRONGER than the absence it retires. A
-    // refusal is a claim about the STATE, not about whether the record exists:
-    // pinned this way, a host that actually LOADED the non-plugin -- the one
-    // defect this control arm exists for -- fails here, where
-    // `!contains("libc.so")` would equally have failed a host that merely
-    // mentioned the name in passing.
-    let refused_rec = out
-        .lines()
-        .find(|l| l.contains(&format!("('{root}/plugins/libc.so':")))
-        .unwrap_or_else(|| {
-            panic!("a refused shared object stays VISIBLE as a declaration\n--- z_get ---\n{out}")
-        });
     assert!(
-        refused_rec.contains(r#""state":"Declared""#),
-        "a refused shared object stays at `Declared`\n  got: {refused_rec}"
+        host.ready.contains("exports no `wz_plugin_entry`"),
+        "the node never refused the shared object at its entry: it either loaded a non-plugin \
+         or said nothing\n--- host ---\n{}",
+        host.ready
+    );
+
+    // The node is still serving: a node that aborted on a bad plugin fails here rather than at
+    // the state assertion below, and the two are different defects.
+    let out = host.plugins();
+    host.stop();
+
+    assert!(
+        record(&out, &host.root, "storage_manager").is_some(),
+        "the composed storage manager is still reported\n--- z_get ---\n{out}"
+    );
+    let refused = record(&out, &host.root, "libc").unwrap_or_else(|| {
+        panic!("a refused shared object stays visible as a declaration\n--- z_get ---\n{out}")
+    });
+    assert!(
+        refused.contains(r#""state":"Declared""#),
+        "a refused shared object stays at `Declared`\n  got: {refused}"
     );
     for reached in [r#""state":"Loaded""#, r#""state":"Started""#] {
         assert!(
-            !refused_rec.contains(reached),
-            "a non-plugin must never reach {reached}\n  got: {refused_rec}"
+            !refused.contains(reached),
+            "a non-plugin must never reach {reached}\n  got: {refused}"
         );
     }
 }
 
-/// A one-shot pico `z_put` of `value` at `key`: pico ENCODES the config write,
-/// the host's config-write subscriber decodes it.
+/// A one-shot pico `z_put` of `value` at `key`: pico ENCODES the config write, the node's admin
+/// space decodes it.
 fn pico_put(key: &str, value: &str, addr: &str) {
     let mut child = ChildGuard::wrap(
         "z_put client (zenoh-pico)",
@@ -400,78 +377,65 @@ fn pico_put(key: &str, value: &str, addr: &str) {
     let _ = child.child_mut().wait_bounded();
 }
 
-/// Wait for the host's own verdict line, or fail with the host log.
-fn host_says(host: &mut ChildGuard, log: &mut std::fs::File, line: &str, step: &str) {
-    if let Err(c) = wait_for_substring(log, line, Duration::from_secs(15)) {
-        let _ = host.child_mut().kill();
-        let _ = host.child_mut().wait_bounded();
-        panic!("{step}: the host never said `{line}` within 15s\n--- host ---\n{c}");
-    }
+/// A delete of `key` from a wz client session: pico's command-line tools carry no delete, and
+/// upstream writes no bare `plugins` key, so a plugin leaves the section by its own key's delete.
+fn delete(key: &str, addr: &str) {
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime for the client");
+    runtime.block_on(async {
+        let mut config = zenoh::Config::default();
+        for (field, value) in [
+            ("mode", String::from("\"client\"")),
+            ("scouting/multicast/enabled", String::from("false")),
+            ("connect/endpoints", format!("[\"tcp/{addr}\"]")),
+        ] {
+            config.insert_json5(field, &value).expect("a client's key");
+        }
+        let session = zenoh::open(config).await.expect("a client of the node");
+        session.delete(key).await.expect("the delete is sent");
+        session.close().await.expect("the client closes");
+    });
 }
 
-/// The record pico decoded at `<root>/plugins/<id>`, if any.
-fn record<'a>(out: &'a str, root: &str, id: &str) -> Option<&'a str> {
-    out.lines()
-        .find(|l| l.contains(&format!("('{root}/plugins/{id}':")))
-}
-
-// R2820 (§5.23 `adminspace-config-hotreload`) — the notification plane for a
-// LIBRARY plugin, driven over the wire the way an operator drives a zenohd's:
-// config writes below `@/<zid>/peer/config/plugins/`.
+// The section, changed over the wire the way an operator changes a zenohd's: config writes
+// below `@/<zid>/peer/config/plugins/`.
 //
-// 1. Before any write the section names no library, so no `wz_example` record
-//    exists while `storage_manager` does — the CONTROL that the GET reaches
-//    the plugins leg at all.
-// 2. A PUT of `wz_example/__path__` STARTS the plugin from that path: the
-//    record pico decodes carries the exact path and `Started`.
-// 3. A PUT BELOW the running plugin is refused with upstream's default
-//    checker's words, and the plugin stays `Started`.
-// 4. A PUT of the section without it STOPS it: `Loaded`, not gone, because a
-//    library is never unloaded.
+// 1. Before any write the section names no library, so no `wz_example` record exists while
+//    `storage_manager` does — the CONTROL that the GET reaches the plugins leg at all.
+// 2. A PUT of `wz_example/__path__` STARTS the plugin from that path: the record pico decodes
+//    carries the path and `Started`.
+// 3. A PUT BELOW the running plugin is refused with upstream's default checker's words, and the
+//    plugin stays `Started`.
+// 4. A DELETE of the plugin's key STOPS it: `Loaded`, not gone, because a library stays loaded.
 //
-// pico encodes every write (pico->wz) and decodes every record (wz->pico).
+// pico encodes the writes (pico->wz) and decodes every record (wz->pico).
 // wz-proves: adminspace-config-hotreload pico->wz
 #[test]
-#[ignore = "binary-dep e2e (wz-ap-demo --features preset-ap-full,zenoh-config + wz-plugin-example cdylib + zenoh-pico z_get/z_put CLIs); Layer C1bp runs via --ignored"]
+#[ignore = "binary-dep e2e (wz-ap-demo --features engine-coop,plugin-dynamic-loading,zenoh-config + wz-plugin-example cdylib + zenoh-pico z_get/z_put CLIs); Layer C1bp runs via --ignored"]
 fn wz_plugin_config_write_starts_and_stops_a_library_plugin_via_pico() {
-    let so = example_plugin_so();
-    let (mut host, mut host_log, root, addr) =
-        spawn_plugin_host(&[], &["--config-write-permit"], "plugins-section");
-    let get = |host_log: &mut std::fs::File| {
-        pico_get_plugins(&root, &addr).unwrap_or_else(|c| {
-            let h = read_captured(host_log);
-            panic!(
-                "pico z_get never saw the terminating Final\n--- z_get ---\n{c}\n--- host ---\n{h}"
-            )
-        })
-    };
+    let so = the_built_example();
+    let mut host = spawn_plugin_host(None, &["--config-write-permit"], "plugins-section");
 
-    // (1) nothing named yet; the static subsystem is the control.
-    let before = get(&mut host_log);
+    // (1) nothing named yet; the storage manager is the control.
+    let before = host.plugins();
     assert!(
-        record(&before, &root, "storage_manager").is_some(),
+        record(&before, &host.root, "storage_manager").is_some(),
         "CONTROL: the GET reaches the plugins leg\n--- z_get ---\n{before}"
     );
     assert!(
-        record(&before, &root, "wz_example").is_none(),
-        "no library is running before the section names one\n--- z_get ---\n{before}"
+        record(&before, &host.root, "wz_example").is_none(),
+        "no library runs before the section names one\n--- z_get ---\n{before}"
     );
 
-    // (2) the section names it: the plane starts it.
-    let plugin = format!("{root}/config/plugins/wz_example");
+    // (2) the section names it: the node starts it.
+    let plugin = format!("{}/config/plugins/wz_example", host.root);
     pico_put(
         &format!("{plugin}/__path__"),
-        &format!("\"{}\"", so.display()),
-        &addr,
+        &format!("{:?}", so.display().to_string()),
+        &host.addr,
     );
-    host_says(
-        &mut host,
-        &mut host_log,
-        r#"Running plugins: ["wz_example"]"#,
-        "start",
-    );
-    let started = get(&mut host_log);
-    let rec = record(&started, &root, "wz_example").unwrap_or_else(|| {
+    host.says("Successfully started plugin wz_example", "start");
+    let started = host.plugins();
+    let rec = record(&started, &host.root, "wz_example").unwrap_or_else(|| {
         panic!("no record for the plugin the section started\n--- z_get ---\n{started}")
     });
     assert!(
@@ -481,29 +445,27 @@ fn wz_plugin_config_write_starts_and_stops_a_library_plugin_via_pico() {
     );
 
     // (3) an edit in place is refused by the running plugin.
-    pico_put(&format!("{plugin}/refuse"), "true", &addr);
-    host_says(
-        &mut host,
-        &mut host_log,
+    pico_put(&format!("{plugin}/refuse"), "true", &host.addr);
+    host.says(
         "Runtime configuration change not supported",
         "edit in place",
     );
-    let refused = get(&mut host_log);
+    let refused = host.plugins();
     assert!(
-        record(&refused, &root, "wz_example").is_some_and(|r| r.contains(r#""state":"Started""#)),
+        record(&refused, &host.root, "wz_example")
+            .is_some_and(|r| r.contains(r#""state":"Started""#)),
         "a refused write changes nothing\n--- z_get ---\n{refused}"
     );
 
-    // (4) the section drops it: the plane stops it.
-    pico_put(&format!("{root}/config/plugins"), "{}", &addr);
-    host_says(&mut host, &mut host_log, "Running plugins: []", "stop");
-    let stopped = get(&mut host_log);
-    let _ = host.child_mut().kill();
-    let _ = host.child_mut().wait_bounded();
-    let rec = record(&stopped, &root, "wz_example")
+    // (4) the section drops it: the node stops it.
+    delete(&plugin, &host.addr);
+    host.says("Running plugins: []", "stop");
+    let stopped = host.plugins();
+    host.stop();
+    let rec = record(&stopped, &host.root, "wz_example")
         .unwrap_or_else(|| panic!("a stopped library stays visible\n--- z_get ---\n{stopped}"));
     assert!(
         rec.contains(r#""state":"Loaded""#),
-        "stopped, and still loaded — a library is never unloaded\n  got: {rec}"
+        "stopped, and its library still loaded\n  got: {rec}"
     );
 }

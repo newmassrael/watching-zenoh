@@ -2,8 +2,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! `plugins_loading/enabled` and `plugins_loading/search_dirs`: whether a plugin the `plugins`
-//! section names WITHOUT a `__path__` is looked up by name, and where, on a wz storage host and on
-//! a stock zenohd handed the same document.
+//! section names WITHOUT a `__path__` is looked up by name, and where, on the node of the wz
+//! cooperative storage host (`--coop-engine --storage-host`) and on a stock zenohd handed the same
+//! document.
 //!
 //! ## What upstream does with the two keys
 //!
@@ -29,7 +30,7 @@
 //! directory (found). The names differ by one prefix and by design: upstream's is `zenoh_plugin_`
 //! (`zenoh/src/api/plugins.rs` @ `pub static ref PLUGIN_PREFIX: String = "zenoh_plugin_".to_string();`),
 //! the ABI its libraries are built against, and wz's is
-//! `wz_open_plan::plugin_search_dirs::PLUGIN_LIBRARY_PREFIX`, the ABI a wz host loads.
+//! `wz_open_plan::plugin_search_dirs::PLUGIN_LIBRARY_PREFIX`, the ABI a wz node loads.
 //!
 //! ## How each node is handed the document
 //!
@@ -41,13 +42,16 @@
 //! storage host reads a `--config` file with every override zenohd applies, this one included,
 //! so a file's `enabled: false` is looked up on both.
 //!
-//! The STATED reading is the key's value as the plugin plane receives it, past the daemon's
-//! override. zenohd is handed the document with the key again in `--cfg`, the one channel it
-//! applies after that override
+//! The STATED reading is the key's value as the node's plugins manager receives it, past the
+//! daemon's override. zenohd is handed the document with the key again in `--cfg`, the one
+//! channel it applies after that override
 //! (`zenohd/src/main.rs` @ `config.insert(key.strip_prefix('/').unwrap_or(key), &mut deserializer)`).
-//! The storage host is handed the three flags a `--config` file's keys expand to, `--plugins`,
-//! `--plugin-search-dirs` and `--plugins-loading`, the last only when the key is on, with no file
-//! whose reading would add it.
+//! The storage host is handed what a `--config` file's keys expand to, `--plugins` and zenohd's
+//! own `--cfg` for each `plugins_loading` key, with no file whose reading would turn the lookup
+//! on.
+//!
+//! The node loads the plugins its section names as it opens, so its lookup is in its log before
+//! it is ready.
 //!
 //! zenohd's row is asserted first, so an upstream that stopped looking a plugin up this way is
 //! reported as that and not as a wz defect.
@@ -68,11 +72,10 @@ use wz_open_plan::plugin_search_dirs::plugin_library_file_name;
 const PLUGIN: &str = "wzwit";
 
 /// The warning a node logs for a plugin it was told not to look up by name, upstream's words and
-/// the wz plugin plane's.
+/// the wz plugins manager's.
 const DISABLED: &str = "will not be loaded as plugin loading is disabled";
 
-/// How long a node gets to report its lookup after it was started (zenohd) or after its first
-/// session (the storage host, which applies its startup `plugins` section there).
+/// How long a node gets to report its lookup after it was started.
 const LOOKUP_BUDGET: Duration = Duration::from_secs(20);
 
 /// How a row hands its keys to both nodes.
@@ -80,7 +83,7 @@ const LOOKUP_BUDGET: Duration = Duration::from_secs(20);
 enum Reading {
     /// The document as a `--config` file, which each binary reads with its daemon's overrides.
     Daemon,
-    /// The key's value past the daemon's override: zenohd's `--cfg`, the storage host's flags.
+    /// The key's value past the daemon's override: zenohd's `--cfg`, and the storage host's.
     Stated,
 }
 
@@ -147,7 +150,7 @@ fn await_lookup(
     }
 }
 
-/// The search list as JSON5 text, the document's value and the storage host's flag alike.
+/// The search list as JSON5 text, the document's value and the `--cfg` value alike.
 fn search_list(search_dirs: &[&Path]) -> String {
     let list = search_dirs
         .iter()
@@ -225,12 +228,13 @@ fn names_feature(line: &str, feature: &str) -> bool {
     line.split([' ', '[', ']']).any(|word| word == feature)
 }
 
-/// What the wz storage host is handed for a row: the document as a `--config` file, or the
-/// flags its keys expand to.
+/// What the wz storage host is handed for a row: the document as a `--config` file, or what its
+/// keys expand to.
 enum Handed<'a> {
     /// The daemon reading of the file at this path.
     File(&'a Path),
-    /// The stated reading: the plugins section, the search list and the lookup switch as flags.
+    /// The stated reading: the plugins section, and the search list and the lookup switch as
+    /// `--cfg` pairs.
     Flags {
         search_dirs: &'a [&'a Path],
         enabled: bool,
@@ -247,7 +251,7 @@ fn storage_host_lookup(demo: &Path, handed: &Handed<'_>, holding: &Path) -> Look
         .expect("dup the storage host log handle");
     let mut reader = capture;
     let mut command = Command::new(demo);
-    command.arg("--storage-host").arg(&addr);
+    command.args(["--coop-engine", "--storage-host"]).arg(&addr);
     match handed {
         Handed::File(document) => {
             command.arg("--config").arg(document);
@@ -259,15 +263,17 @@ fn storage_host_lookup(demo: &Path, handed: &Handed<'_>, holding: &Path) -> Look
             command
                 .arg("--plugins")
                 .arg(plugins_section())
-                .arg("--plugin-search-dirs")
-                .arg(search_list(search_dirs));
-            if *enabled {
-                command.arg("--plugins-loading");
-            }
+                .arg("--cfg")
+                .arg(format!(
+                    "plugins_loading/search_dirs:{}",
+                    search_list(search_dirs)
+                ))
+                .arg("--cfg")
+                .arg(format!("plugins_loading/enabled:{enabled}"));
         }
     }
     let mut host = ChildGuard::wrap(
-        "wz-ap-demo --storage-host (plugins_loading)",
+        "wz-ap-demo --coop-engine --storage-host (plugins_loading)",
         command
             .env("RUST_LOG", "info")
             .stdout(Stdio::null())
@@ -292,39 +298,26 @@ fn storage_host_lookup(demo: &Path, handed: &Handed<'_>, holding: &Path) -> Look
         .lines()
         .find(|l| l.contains("BUILD FEATURES = ["))
         .unwrap_or_default();
-    for feature in ["plugin-dynamic-loading", "zenoh-config"] {
+    for feature in ["plugin-dynamic-loading", "engine-coop", "zenoh-config"] {
         assert!(
             names_feature(banner, feature),
             "the wz-ap-demo was built without `{feature}`, so the document's plugin keys \
-             reach no plugin plane. Build it with `--no-default-features --features \
-             preset-ap-full,zenoh-config`.\n{banner}"
+             reach no node that loads a plugin. Build it with `--features \
+             engine-coop,plugin-dynamic-loading,zenoh-config`.\n{banner}"
         );
     }
-    // The host applies its startup `plugins` section on its first session, so one is opened.
-    let mut client = ChildGuard::wrap(
-        "wz-ap-demo client (the storage host's first session)",
-        Command::new(demo)
-            .arg("--connect")
-            .arg(&addr)
-            .arg("--publish")
-            .arg("wz/plugins-loading/first-session")
-            .arg("--value")
-            .arg("opened")
-            .env("RUST_LOG", "warn")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn the first client"),
-    );
-    let lookup = await_lookup(
-        &mut host,
-        &mut reader,
-        &plugin_library_file_name(PLUGIN),
-        holding,
-        "the wz storage host",
-    );
-    let _ = client.child_mut().kill();
-    let _ = client.child_mut().wait_bounded();
+    // The lookup was made as the node opened, so it is in what the node wrote until it was
+    // ready; a node still writing it is read on.
+    let lookup = match lookup_in(&ready, &plugin_library_file_name(PLUGIN), holding) {
+        Some(lookup) => lookup,
+        None => await_lookup(
+            &mut host,
+            &mut reader,
+            &plugin_library_file_name(PLUGIN),
+            holding,
+            "the wz storage host",
+        ),
+    };
     let _ = host.child_mut().kill();
     let _ = host.child_mut().wait_bounded();
     lookup
@@ -408,8 +401,8 @@ fn diff_rows(rows: &[Row]) {
 /// host as on zenohd.
 // wz-proves: plugin-dynamic-loading zenohd->wz partial
 #[test]
-#[ignore = "binary-dep e2e (zenohd + wz-ap-demo --features preset-ap-full,zenoh-config); \
-            Layer C1bp runs via --ignored"]
+#[ignore = "binary-dep e2e (zenohd + wz-ap-demo --features \
+            engine-coop,plugin-dynamic-loading,zenoh-config); Layer C1bp runs via --ignored"]
 fn wz_storage_host_looks_a_plugin_up_by_name_only_when_enabled_as_zenohd_does() {
     diff_rows(&[
         Row {
@@ -441,8 +434,8 @@ fn wz_storage_host_looks_a_plugin_up_by_name_only_when_enabled_as_zenohd_does() 
 /// on the wz storage host as on zenohd.
 // wz-proves: plugin-dynamic-loading zenohd->wz partial
 #[test]
-#[ignore = "binary-dep e2e (zenohd + wz-ap-demo --features preset-ap-full,zenoh-config); \
-            Layer C1bp runs via --ignored"]
+#[ignore = "binary-dep e2e (zenohd + wz-ap-demo --features \
+            engine-coop,plugin-dynamic-loading,zenoh-config); Layer C1bp runs via --ignored"]
 fn wz_storage_host_searches_the_listed_directories_in_order_as_zenohd_does() {
     diff_rows(&[
         Row {
