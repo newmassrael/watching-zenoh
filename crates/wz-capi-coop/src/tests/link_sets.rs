@@ -57,10 +57,10 @@ fn subscriber_on(
             WireKey::literal(),
             links,
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
         .expect("the session declares the subscriber on its set");
     let id = engine
@@ -230,10 +230,10 @@ fn a_declaration_request_carries_its_set_to_the_engine() {
         announced_on: Some(WireKey::literal()),
         retracts_naming_key: true,
         links,
-        order: wz_capi_port::EntityOrder::Subscriber {
-            allowed_origin: Locality::Any,
-            sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-        },
+        order: wz_capi_port::EntityOrder::subscriber(
+            Locality::Any,
+            SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+        ),
     };
     let router = Router::start(CatchAll::None);
     let engine = open_on_sets(&router);
@@ -709,10 +709,10 @@ fn a_session_whose_policy_admits_a_set_carries_it_and_refuses_the_rest() {
                 WireKey::literal(),
                 one_link(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-                },
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                ),
             )
             .is_ok(),
         "a set is carried"
@@ -775,12 +775,12 @@ mod world {
                 WireKey::literal(),
                 links,
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock().unwrap().push(sample.payload.to_vec());
                     }),
-                },
+                ),
             )
             .expect("the session declares the subscriber on its set");
         heard
@@ -907,15 +907,15 @@ mod world {
                     "demo/q/**",
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Queryable {
-                        history: false,
-                        complete: false,
-                        allowed_origin: Locality::Any,
-                        sink: crate::tests::answering(peer.holder(), move |_query, out| {
+                    wz_capi_port::EntityOrder::queryable(
+                        Locality::Any,
+                        false,
+                        false,
+                        crate::tests::answering(peer.holder(), move |_query, out| {
                             out.send(wz_session_core::query_sink::AnswerParts::keyed(key, text))
                                 .expect("a reply on a key under the query's");
                         }),
-                    },
+                    ),
                 )
                 .expect("the engine has queryables in this build");
             }
@@ -1042,10 +1042,7 @@ fn a_limited_subscriber_is_refused_by_name_and_declares_nothing() {
             WireKey::literal(),
             one_link(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: sink()
-            }
+            wz_capi_port::EntityOrder::subscriber(Locality::Any, sink(),)
         ),
         Err(Refusal::NotHonoured(StatementNotHonoured::Links))
     );
@@ -1054,10 +1051,7 @@ fn a_limited_subscriber_is_refused_by_name_and_declares_nothing() {
         WireKey::literal(),
         LinkRestriction::Any,
         None,
-        wz_capi_port::EntityOrder::Subscriber {
-            allowed_origin: Locality::Any,
-            sink: sink(),
-        },
+        wz_capi_port::EntityOrder::subscriber(Locality::Any, sink()),
     );
     assert!(taken.is_ok(), "no set is never refused: {taken:?}");
     until(&engine, "the router to see the subscriber", || {
@@ -1132,7 +1126,7 @@ fn a_limited_liveliness_token_is_refused_by_name() {
                 WireKey::literal(),
                 one_link(),
                 None,
-                wz_capi_port::EntityOrder::Token
+                wz_capi_port::EntityOrder::token()
             )
             .map(|declared| declared.id),
         Err(Refusal::NotHonoured(StatementNotHonoured::Links))
@@ -1143,7 +1137,7 @@ fn a_limited_liveliness_token_is_refused_by_name() {
             WireKey::literal(),
             LinkRestriction::Any,
             None,
-            wz_capi_port::EntityOrder::Token,
+            wz_capi_port::EntityOrder::token(),
         )
         .map(|declared| declared.id);
     assert!(taken.is_ok(), "no set is never refused: {taken:?}");

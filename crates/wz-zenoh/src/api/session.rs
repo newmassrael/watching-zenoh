@@ -1261,12 +1261,12 @@ impl Engine {
                     key,
                     port_glue::wire_key_of(0, None),
                     None,
-                    wz_capi_port::EntityOrder::Queryable {
-                        history: false,
-                        complete: ADMIN_QUERYABLE_COMPLETE,
-                        allowed_origin: port_glue::engine_locality(Locality::Any),
+                    wz_capi_port::EntityOrder::queryable(
+                        port_glue::engine_locality(Locality::Any),
+                        ADMIN_QUERYABLE_COMPLETE,
+                        false,
                         sink,
-                    },
+                    ),
                 );
             }
         }
@@ -1430,15 +1430,15 @@ impl Engine {
                         wire,
                         links,
                         None,
-                        wz_capi_port::EntityOrder::Subscriber {
-                            allowed_origin: port_glue::engine_locality(origin),
-                            sink: port_glue::subscriber_sink(
+                        wz_capi_port::EntityOrder::subscriber(
+                            port_glue::engine_locality(origin),
+                            port_glue::subscriber_sink(
                                 callback,
                                 notifier,
                                 #[cfg(feature = "unstable")]
                                 timestamps,
                             ),
-                        },
+                        ),
                     )
                     .map_err(|refused| zerror!("the engine refused a subscriber: {refused}"))?;
                 tokio_engine::id_of(declared.id, "subscriber")
@@ -1628,11 +1628,11 @@ impl Engine {
                         wire,
                         links,
                         None,
-                        wz_capi_port::EntityOrder::Queryable {
-                            history: false,
+                        wz_capi_port::EntityOrder::queryable(
+                            port_glue::engine_locality(origin),
                             complete,
-                            allowed_origin: port_glue::engine_locality(origin),
-                            sink: query_glue::queryable_sink(
+                            false,
+                            query_glue::queryable_sink(
                                 &engine,
                                 callback,
                                 notifier,
@@ -1642,7 +1642,7 @@ impl Engine {
                                 #[cfg(all(feature = "unstable", feature = "shared-memory"))]
                                 promotion,
                             ),
-                        },
+                        ),
                     )
                     .map_err(|refused| zerror!("the engine refused a queryable: {refused}"))?;
                 tokio_engine::id_of(declared.id, "queryable")
@@ -1882,7 +1882,7 @@ impl Engine {
                         wire,
                         links,
                         None,
-                        wz_capi_port::EntityOrder::Token,
+                        wz_capi_port::EntityOrder::token(),
                     )
                     .map_err(|refused| {
                         zerror!("the engine refused a liveliness token: {refused}")
@@ -1960,12 +1960,12 @@ impl Engine {
                         wire,
                         links,
                         None,
-                        wz_capi_port::EntityOrder::LivelinessSubscriber {
+                        wz_capi_port::EntityOrder::liveliness_subscriber(
                             history,
-                            sink: wz_capi_port::LivelinessSink::per_leg(
-                                port_glue::liveliness_legs(callback, notifier),
-                            ),
-                        },
+                            wz_capi_port::LivelinessSink::per_leg(port_glue::liveliness_legs(
+                                callback, notifier,
+                            )),
+                        ),
                     )
                     .map_err(|refused| {
                         zerror!("the engine refused a liveliness subscriber: {refused}")

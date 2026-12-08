@@ -185,10 +185,10 @@ fn subscribe(session: &Engine, call: impl Fn() + Send + Sync + 'static) {
             KEY,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| call()),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| call()),
+            ),
         )
         .expect("the session declares the subscriber");
 }
@@ -497,9 +497,9 @@ fn meeting_on(
             KEY,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     if sample.payload != b"m" {
                         return;
                     }
@@ -516,7 +516,7 @@ fn meeting_on(
                     met.inside.fetch_sub(1, Ordering::SeqCst);
                     met.heard.fetch_add(1, Ordering::SeqCst);
                 }),
-            },
+            ),
         )
         .expect("the listener declares the subscriber");
     let run = arm(&listener).expect("armed");

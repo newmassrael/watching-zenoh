@@ -12,7 +12,7 @@ use wz_capi_port::{
     MatchId, MatchingSink, PeerIdentity, ReadTaskStartRefused, Refusal, SessionClosed,
     SessionDrive, WireKey,
 };
-use wz_capi_port::{Declared, EntityOrder, EntityRow};
+use wz_capi_port::{Declared, EntityOrder, EntityRow, OrderKind};
 use wz_session_core::declare_form::{InterestAsk, RetractionKey};
 use wz_session_core::link_restriction::LinkRestriction;
 use wz_session_core::locality::Locality;
@@ -326,8 +326,8 @@ impl wz_capi_port::SessionApi for SharedSession {
         retraction: Option<RetractionKey>,
         order: EntityOrder,
     ) -> Result<Declared<EntityRow>, Refusal> {
-        match order {
-            EntityOrder::Subscriber {
+        match order.into_kind() {
+            OrderKind::Subscriber {
                 allowed_origin,
                 sink,
             } => {
@@ -350,7 +350,7 @@ impl wz_capi_port::SessionApi for SharedSession {
             }
             #[cfg(feature = "queryable")]
             // The runtime keeps no rows for history caches: a cache's queryable is any queryable.
-            EntityOrder::Queryable {
+            OrderKind::Queryable {
                 history: _,
                 complete,
                 allowed_origin,
@@ -372,7 +372,7 @@ impl wz_capi_port::SessionApi for SharedSession {
             // key `retraction` names: so whether it names one is all it needs. No door lends a
             // token's key.
             #[cfg(feature = "liveliness")]
-            EntityOrder::Token => self
+            OrderKind::Token => self
                 .declared_on_wire(wire, |wire| {
                     SharedSession::declare_liveliness_token_on_links(
                         self,
@@ -388,7 +388,7 @@ impl wz_capi_port::SessionApi for SharedSession {
                     key: wz_capi_port::KeyView::ABSENT,
                 }),
             #[cfg(feature = "liveliness")]
-            EntityOrder::LivelinessSubscriber { history, sink } => {
+            OrderKind::LivelinessSubscriber { history, sink } => {
                 // `#[non_exhaustive]`: built from its default and narrowed.
                 let mut options = crate::runtime::session::LivelinessSubscriberOptions::default();
                 options.history = history;

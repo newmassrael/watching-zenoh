@@ -91,7 +91,7 @@ unsafe fn token_order(
     _engine: &EngineHold,
     _then: Option<wz_capi_port::LetGo>,
 ) -> crate::session::Order {
-    wz_capi_port::EntityOrder::Token
+    wz_capi_port::EntityOrder::token()
 }
 
 /// A token's facts. R2959 — pico declares the whole key, announces the token on that declaration,
@@ -127,7 +127,7 @@ pub(crate) fn declare_token(
         keyexpr,
         existing,
         None,
-        wz_capi_port::EntityOrder::Token,
+        wz_capi_port::EntityOrder::token(),
         links,
     )
     .map(|declared| declared.id)
@@ -336,10 +336,7 @@ unsafe fn liveliness_subscriber_order(
     let options = options.cast::<z_liveliness_subscriber_options_t>();
     // SAFETY: the caller's: null or liveliness subscriber options.
     let history = !options.is_null() && unsafe { (*options).history };
-    wz_capi_port::EntityOrder::LivelinessSubscriber {
-        history,
-        sink: liveliness_sink(closure, then),
-    }
+    wz_capi_port::EntityOrder::liveliness_subscriber(history, liveliness_sink(closure, then))
 }
 
 /// A liveliness subscriber's facts. R2959 — pico declares the WHOLE key for a liveliness
@@ -388,7 +385,7 @@ pub(crate) unsafe fn declare_liveliness_subscriber_in(
         keyexpr,
         existing,
         None,
-        wz_capi_port::EntityOrder::LivelinessSubscriber { history, sink },
+        wz_capi_port::EntityOrder::liveliness_subscriber(history, sink),
         wz_session_core::link_restriction::LinkRestriction::Any,
     )
 }

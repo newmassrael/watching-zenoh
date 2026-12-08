@@ -200,13 +200,13 @@ fn no_callback_runs_during_the_open() {
                 "demo/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                         into.lock().unwrap().push(sample.keyexpr.to_owned());
                     }),
-                },
+                ),
             )
             .expect("the session declares the subscriber");
         let _handed = sim.hand(engine);

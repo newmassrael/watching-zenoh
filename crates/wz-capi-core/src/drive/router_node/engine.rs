@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use wz_capi_port::cancellation::{TokenLink, TokenRef};
 use wz_capi_port::{
     BatchStep, EntityOrder, EntityRow, FanoutError, FilterId, FilterPlane, FilteredPut,
-    FilteredWrite, LivelinessSink, MatchId, MatchingSink, PeerIdentity, QblId, QueryRow,
+    FilteredWrite, LivelinessSink, MatchId, MatchingSink, OrderKind, PeerIdentity, QblId, QueryRow,
     QueryableSink, Refusal, ReplyCallback, StatementNotHonoured, SubId, SubscriberSink, Tick,
     TickerId, TokenId, WireKey,
 };
@@ -439,20 +439,20 @@ impl wz_capi_port::SessionApi for RouterState {
         _retraction: Option<RetractionKey>,
         order: EntityOrder,
     ) -> Result<wz_capi_port::Declared<EntityRow>, Refusal> {
-        match order {
-            EntityOrder::Subscriber {
+        match order.into_kind() {
+            OrderKind::Subscriber {
                 allowed_origin,
                 sink,
             } => self.declare_subscription(keyexpr, allowed_origin, sink),
             // The router keeps no rows for history caches: a cache's queryable is any queryable.
-            EntityOrder::Queryable {
+            OrderKind::Queryable {
                 history: _,
                 complete,
                 allowed_origin,
                 sink,
             } => self.declare_hosted_queryable(keyexpr, complete, allowed_origin, sink),
-            EntityOrder::Token => self.declare_hosted_token(keyexpr),
-            EntityOrder::LivelinessSubscriber { history, sink } => {
+            OrderKind::Token => self.declare_hosted_token(keyexpr),
+            OrderKind::LivelinessSubscriber { history, sink } => {
                 self.declare_liveliness_subscription(keyexpr, history, sink)
             }
             // The node states every kind the port has (`router-node`); one the port gains later is
