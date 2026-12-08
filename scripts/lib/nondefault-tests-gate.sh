@@ -734,14 +734,11 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
     # the layer's time record (`scripts/lib/test_sets.py`, deploy/test-sets/times/C1cn.txt), the
     # record a sharded census weighs its units by (`census_weights`). One that did not list stopped early,
     # so its time says nothing of its cost and is not recorded.
-    # Each time names the tier of host it was measured on, since a key's seconds on one tier say
-    # little of another's: a hosted runner by its image (the nightly census job asks the record
-    # for `hosted-$ImageOS`, the same name), any other machine by its own name, bx exporting no
-    # class of host to a run.
-    census_tier="${HOSTNAME,,}"
-    census_tier="host-${census_tier%%.*}"
-    [[ "${GITHUB_ACTIONS:-}" != true ]] || census_tier="hosted-${ImageOS:-unknown}"
-    census_tier="${census_tier//[^a-z0-9.-]/-}"
+    # Each time names the tier of host it was measured on (`wz_host_tier`): the nightly census
+    # job asks the record for its own tier, `hosted-$ImageOS`.
+    # shellcheck source=scripts/lib/host-tier.sh
+    source "$here/host-tier.sh"
+    census_tier="$(wz_host_tier)"
     census_timed() {
         echo "test-sets timed: C1cn $census_tier $1 $(date -u +%Y-%m-%dT%H:%M:%SZ) $2"
     }

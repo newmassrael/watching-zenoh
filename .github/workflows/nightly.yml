@@ -493,8 +493,8 @@ jobs:
         uses: ./.github/actions/rocksdb-engine
 
       - name: Weigh the census's units by the layer's time record
-        # The tier is the one the census names a hosted runner's times by (`census_tier` in
-        # nondefault-tests-gate.sh); a key this tier has not timed is converted from another
+        # The tier is the one the census names a hosted runner's times by (`wz_host_tier` in
+        # scripts/lib/host-tier.sh); a key this tier has not timed is converted from another
         # tier by the ratio of the keys both hold (`test_sets.py --timed`).
         run: python3 -I scripts/lib/test_sets.py --timed C1cn --tier "hosted-$ImageOS" > "$RUNNER_TEMP/c1cn-times"
 
