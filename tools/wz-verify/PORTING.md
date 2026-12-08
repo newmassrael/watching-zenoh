@@ -269,9 +269,9 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `duplicate_module_lint` |  |  |  |  |  | .rs text | wired |
 | `elf_facts` |  |  |  | JSON |  |  | not |
 | `ensure_zenohd_at_pin` |  |  |  | JSON (via) |  | git | not |
-| `expired_blocker_lint` |  |  |  |  |  | .rs text | wired |
-| `ext_identity_gate` |  |  |  |  |  | .rs text, git | wired |
-| `facade_forward_gate` |  |  | yes | TOML, JSON |  | cargo | wired |
+| `expired_blocker_lint` |  |  |  |  |  | .rs text | not |
+| `ext_identity_gate` |  |  |  |  |  | .rs text, git | not |
+| `facade_forward_gate` |  |  | yes | TOML, JSON |  | cargo | not |
 | `facility_trace` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via wz_config, upstream_switch_map, ... | TOML (via), JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text (via), git (via), cargo (via), ELF tools (via) | not |
 | `family_notice_gate` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON (via), MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git, cargo (via), ELF tools (via) | not |
 | `feature_closure` |  | yes |  |  |  | cargo | not |
@@ -409,8 +409,8 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `store_reason_citation_gate` | via gate_reason_claims, atom_test_graph | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON, MD (via) | yes | .rs text, git (via), cargo (via), ELF tools (via) | wired |
 | `store_reasons_resolve` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via upstream_feature_census, upstream_switch_map, ... | TOML (via), JSON, MD (via) | yes | .rs text, git (via), cargo (via), ELF tools (via) | wired |
 | `stream_fault` |  |  |  |  |  |  | not |
-| `subsystem_spawn_gate` | yes |  |  |  |  | .rs text | wired |
-| `tcp_tuning_seam_gate` |  |  |  |  |  | .rs text | wired |
+| `subsystem_spawn_gate` | yes |  |  |  |  | .rs text | not |
+| `tcp_tuning_seam_gate` |  |  |  |  |  | .rs text | not |
 | `test_discipline_gate` |  | via lane_reach_gate, layer_e_oracle_scope_gate |  |  |  | .rs text | not |
 | `test_double_knob_gate` |  |  |  |  |  | .rs text, git | wired |
 | `text_owner_gate` |  |  |  | JSON |  | ELF tools | wired |

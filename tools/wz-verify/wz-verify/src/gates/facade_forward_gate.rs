@@ -3,20 +3,12 @@
 
 //! `facade-forward`: a facade feature must reach every runtime that can carry it.
 //!
-//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh facade_forward_gate`. It
-//! is the port of the script of the same name, whose output it gave byte for byte; that script is
-//! deleted, and the rule is this file's. The feature tables come from `cargo metadata`.
+//! The port of `scripts/lib/facade_forward_gate.py`, whose docstring states the hazard of
+//! cargo's `dep?/feature` forward. For each feature of `wz` that forwards to `<runtime>?/<f>`,
+//! every runtime crate that declares a feature `f` must be forwarded too, and every runtime
+//! forwarded must declare it; the feature tables come from `cargo metadata`.
 //!
-//! # The rule
-//!
-//! A facade feature reaches every runtime that can carry it. For each feature of `wz` that forwards
-//! to `<runtime>?/<f>`, every runtime crate that declares a feature `f` is forwarded too, and every
-//! runtime forwarded declares it. cargo's `?` forward yields nothing when the named dependency is
-//! absent, so a forward naming one runtime is silently inert on the other profile; the feature
-//! tables are cargo's own, so a runtime that cannot carry a capability does not declare it and is
-//! not reached.
-//!
-//! # Differences from the script
+//! Differences:
 //! 1. A `cargo metadata` that cannot be run, exits non-zero or prints no JSON is a refusal on
 //!    stderr, exit 1, where the script dies with a traceback (exit 1).
 //! 2. A feature table whose member is not a string reads that member as no forward.
@@ -298,10 +290,6 @@ impl Gate for FacadeForwardGate {
         "scripts/lib/facade_forward_gate.py"
     }
 
-    fn wired(&self) -> bool {
-        true
-    }
-
     fn check_args(&self) -> &'static [&'static str] {
         &[]
     }
@@ -333,12 +321,6 @@ impl Gate for FacadeForwardGate {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
-        assert!(super::GATE.wired());
-        assert_eq!(super::GATE.name(), "facade_forward_gate");
-    }
 
     #[test]
     fn facade_forward_gate_selftest_passes_every_case() {
