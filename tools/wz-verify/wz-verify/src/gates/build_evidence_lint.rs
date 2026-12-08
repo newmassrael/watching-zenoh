@@ -67,6 +67,18 @@ pub const READS: Reads = Reads {
     ],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &["scripts/lib/build-evidence.sh"],
+    env: &[],
+    outside: &[
+        "the bash that sources the build-evidence helper",
+        "the location of the tree",
+    ],
+};
+
 pub const HELPER: &str = "scripts/lib/build-evidence.sh";
 
 /// The build tools, spelled as commands.
@@ -790,6 +802,10 @@ impl Gate for BuildEvidenceLint {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

@@ -137,6 +137,19 @@ pub const READS: Reads = Reads {
     ],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[
+        "the checkout of vendor/zenoh-pico",
+        "the location of the tree",
+        "the selftest's own checkouts",
+    ],
+};
+
 /// Tracked subtrees and the one file that are not this tree's prose (the script's docstring of
 /// `SKIP_PREFIXES` says why each).
 pub const SKIP_PREFIXES: [&str; 5] = [
@@ -2661,6 +2674,10 @@ impl Gate for UpstreamCitationAnchor {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     /// The resolution arm the oracle lane runs, and a round's prose, which this gate reads from

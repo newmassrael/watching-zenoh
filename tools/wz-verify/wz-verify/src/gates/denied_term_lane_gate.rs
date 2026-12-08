@@ -45,6 +45,15 @@ pub const READS: Reads = Reads {
     outside: &[],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 static DENY: LazyLock<Re> = LazyLock::new(|| Re::new(r#"not\s+"([^"]{3,60})""#, pyre::NONE));
 static DOC: LazyLock<Re> = LazyLock::new(|| Re::new(r"\s*///", pyre::NONE));
 static ATTR: LazyLock<Re> = LazyLock::new(|| Re::new(r"\s*#\[", pyre::NONE));
@@ -562,6 +571,10 @@ impl Gate for DeniedTermLaneGate {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

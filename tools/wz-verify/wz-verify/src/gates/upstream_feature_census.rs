@@ -55,6 +55,15 @@ pub const READS: Reads = Reads {
     outside: &["the location of the tree"],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 /// The upstream this census grades, keyed as the pin deriver keys it.
 pub const UPSTREAM_URL: &str = "https://github.com/eclipse-zenoh/zenoh";
 pub const UPSTREAM_PACKAGE: &str = "zenoh";
@@ -1095,6 +1104,10 @@ impl Gate for UpstreamFeatureCensus {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     /// The upstream arm, which a lane asks for and the port refuses.
