@@ -31,10 +31,10 @@ fn subscribe<L: CoopLinks + 'static, C: ClockSource + Clone + 'static>(
             key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
         .expect("a session with ids left declares")
         .id
@@ -384,10 +384,10 @@ fn the_replay_tells_a_key_expression_before_the_subscriber_that_names_it() {
             "k/named/a",
             WireKey::aliased_tail(id, "/a".len()),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-            },
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+            ),
         )
         .expect("a session with ids left declares")
         .id;
@@ -950,15 +950,15 @@ fn a_query_kept_across_a_redial_is_answered_on_no_link() {
             "demo/stale/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: false,
-                allowed_origin: Locality::Remote,
-                sink: QueryableSink::shared(move |_query, row, _queryable| {
+            wz_capi_port::EntityOrder::queryable(
+                Locality::Remote,
+                false,
+                false,
+                QueryableSink::shared(move |_query, row, _queryable| {
                     let engine = session.upgrade().expect("the session answering its query");
                     *slot.lock().unwrap() = engine.keep_query(row).expect("room to keep the query");
                 }),
-            },
+            ),
         )
         .expect("the engine has queryables in this build");
     until(&engine, "the router to see the queryable", || {

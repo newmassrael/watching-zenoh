@@ -1815,10 +1815,10 @@ mod engine_tests {
                     WireKey::literal(),
                     LinkRestriction::Any,
                     None,
-                    EntityOrder::Subscriber {
-                        allowed_origin: Locality::Any,
-                        sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-                    },
+                    EntityOrder::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                    ),
                 )
                 .expect("an open session with ids left declares")
                 .id;
@@ -1922,10 +1922,10 @@ mod engine_tests {
                         WireKey::literal(),
                         LinkRestriction::Any,
                         None,
-                        EntityOrder::Subscriber {
-                            allowed_origin: Locality::Any,
-                            sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-                        },
+                        EntityOrder::subscriber(
+                            Locality::Any,
+                            SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                        ),
                     )
                     .expect("an open session with ids left declares")
                     .id;

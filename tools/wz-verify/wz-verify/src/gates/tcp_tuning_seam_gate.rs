@@ -49,6 +49,15 @@ pub const READS: Reads = Reads {
     outside: &["the location of the tree"],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 /// The script's docstring, its `--help` description.
 const DOC: Docstring = r#"R2355 (no register item) — a function that PRODUCES a TCP socket for a wz
 link must reach the per-link TCP tuning SSOT.
@@ -696,6 +705,10 @@ impl Gate for TcpTuningSeam {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {

@@ -285,6 +285,10 @@ CONFIGS = ROOT / "configs"
 PROFILES = CONFIGS / "profiles"
 # A product of scripts/provision-kconfiglib.sh, so it is where the artifact root rule puts it.
 KCONFIG_VENV = artifact("target/kconfig-venv")
+# The build fleet's declaration of the tools a machine holds, and the entry of the pinned
+# kconfiglib there (`kconfig_tool_prefix`).
+BX_TOML = ROOT / "bx.toml"
+KCONFIG_TOOL = "kconfiglib"
 # A job that provisions kconfiglib arms this; where it is set, an absent interpreter is a FAIL
 # in every command that needs one, never a SKIP.
 KCONFIG_REQUIRED = os.environ.get("WZ_KCONFIG_REQUIRE") == "1"
@@ -392,7 +396,8 @@ def read_decl_toml(text: str) -> dict:
     `dependencies`, which `derived_merge.py` reads with this, or a list too long for a line); a `'''`
     literal string whose lines run to the closing `'''` (the newline right after the opening
     delimiter is not part of it, as TOML says), or one closed on the line it opens (`'''text'''`,
-    with no `'''` inside); `#` comments on lines of their own. Anything else is refused by line
+    with no `'''` inside); a one-line literal string `'...'` with no `'` in it (a regular
+    expression of bx.toml, `kconfig_tool_prefix`); `#` comments on lines of their own. Anything else is refused by line
     number rather than skipped, so the file cannot grow a shape this reader silently drops.
     `--selftest` holds it to `tomllib` wherever the interpreter has one.
 
@@ -465,6 +470,8 @@ def read_decl_toml(text: str) -> dict:
             value = rest[3:-3]
         elif rest.startswith("'''"):
             raise ValueError(f"line {number}: a ''' string opens a line of its own")
+        elif re.fullmatch(r"'[^'\n]*'", rest):
+            value = rest[1:-1]
         elif rest.startswith("{"):
             # An inline table of bare keys to integers on one line (a policy's `wire_codes`).
             body_m = re.fullmatch(r"\{\s*(.*?)\s*\}", rest)
@@ -7257,26 +7264,70 @@ class PresetError(ValueError):
     """A preset that cannot be resolved as written: refused, never resolved in part (C9)."""
 
 
-def kconfiglib_module():
-    """The pinned kconfiglib, from the interpreter or from this checkout's venv; None if neither.
+def tool_entry(text: str, name: str) -> dict | None:
+    """The `[tools.<name>]` table of bx.toml's text, read with `read_decl_toml`, or None when the
+    file declares no such tool. Only the table's own lines are read: the rest of the file has
+    shapes this reader refuses, and no other table bears on the tool."""
+    lines = text.splitlines()
+    header = f"[tools.{name}]"
+    if header not in lines:
+        return None
+    start = lines.index(header)
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("[")), len(lines))
+    return read_decl_toml("\n".join(lines[start:end]))["tools"][name]
 
-    scripts/provision-kconfiglib.sh installs it in target/kconfig-venv at the version and hashes
-    scripts/requirements-kconfig.txt pins. kconfiglib is pure Python, so the venv's
-    site-packages serves the interpreter that runs this tool. A venv keeps it in
-    lib/python*/site-packages on Linux and macOS and in Lib/site-packages on Windows.
+
+def tool_prefix(entry: dict, read: Callable[[str], str]) -> pathlib.Path:
+    """Where bx's tool store keeps a tool on every machine that holds it: the entry's
+    `prefix_link` at the version its `version_pattern` reads in its `version_file` (each line of
+    it, as bx reads it), the home directory expanded. `read` gives a file of the tree by its path.
+    ValueError for an entry that names no place, or a version file that holds no version."""
+    try:
+        link, source, pattern = entry["prefix_link"], entry["version_file"], entry["version_pattern"]
+    except KeyError as err:
+        raise ValueError(f"bx.toml: the tool entry names no {err}, so its place cannot be read") from None
+    found = re.search(pattern, read(source), re.MULTILINE)
+    if found is None:
+        raise ValueError(f"bx.toml: {source} holds no version {pattern!r} reads")
+    return pathlib.Path(link.replace("{version}", found.group(1))).expanduser()
+
+
+def kconfig_tool_prefix() -> pathlib.Path | None:
+    """The venv of the pinned kconfiglib in bx's tool store (`[tools.kconfiglib]` of bx.toml):
+    bx places a run whose command names a script of the entry's `needed_by` only on a machine
+    that holds it, and this is where such a run finds it. None in a tree without bx.toml or the
+    entry."""
+    if not BX_TOML.is_file():
+        return None
+    entry = tool_entry(BX_TOML.read_text(encoding="utf-8"), KCONFIG_TOOL)
+    if entry is None:
+        return None
+    return tool_prefix(entry, lambda path: (ROOT / path).read_text(encoding="utf-8"))
+
+
+def kconfiglib_module():
+    """The pinned kconfiglib, from the interpreter, this checkout's venv or bx's tool store
+    (`kconfig_tool_prefix`); None if none holds it.
+
+    scripts/provision-kconfiglib.sh installs it in target/kconfig-venv, or in the tool store's
+    prefix for bx, at the version and hashes scripts/requirements-kconfig.txt pins. kconfiglib is
+    pure Python, so a venv's site-packages serves the interpreter that runs this tool. A venv
+    keeps it in lib/python*/site-packages on Linux and macOS and in Lib/site-packages on Windows.
     """
     try:
         return importlib.import_module("kconfiglib")
     except ImportError:
         pass
-    sites = sorted(KCONFIG_VENV.glob("lib/python*/site-packages"))
-    sites += sorted(KCONFIG_VENV.glob("Lib/site-packages"))
-    for site in sites:
-        sys.path.insert(0, str(site))
-        try:
-            return importlib.import_module("kconfiglib")
-        except ImportError:
-            sys.path.remove(str(site))
+    for venv in (KCONFIG_VENV, kconfig_tool_prefix()):
+        if venv is None:
+            continue
+        sites = sorted(venv.glob("lib/python*/site-packages")) + sorted(venv.glob("Lib/site-packages"))
+        for site in sites:
+            sys.path.insert(0, str(site))
+            try:
+                return importlib.import_module("kconfiglib")
+            except ImportError:
+                sys.path.remove(str(site))
     return None
 
 
@@ -11910,6 +11961,41 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
     expect("a ''' string closed on its own line is read as TOML reads it",
            read_decl_toml(one_line) == {"a": "why it is", "b": "  "})
     expect("a ''' string that closes twice on its line is refused", not refuses("a = '''x''' '''\n"))
+    literal = "a = '^k==([0-9.]+)'\nb = ''\n"
+    expect("a one-line literal string is read as TOML reads it",
+           read_decl_toml(literal) == {"a": "^k==([0-9.]+)", "b": ""})
+    expect("a literal string with a quote inside is refused", not refuses("a = 'x'y'\n"))
+    # Red if the tool store's place is read from anything but the entry, or a broken entry is
+    # read as no tool.
+    fleet = ("[commands.x]\nalone_uncovered = { wait_s = 900 }\n[tools.kconfiglib]\n"
+             "version_file = \"req.txt\"\nversion_pattern = '^kconfiglib==([0-9.]+)'\n"
+             "prefix_link = \"~/.local/share/kconfiglib/{version}\"\nneeded_by = [\"a.py\"]\n"
+             "[tools.zig]\npath = \"z\"\n")
+    entry = tool_entry(fleet, "kconfiglib")
+    expect("a tool's table is read alone, past shapes the reader refuses elsewhere in the file",
+           entry is not None and entry["needed_by"] == ["a.py"] and "path" not in entry)
+    expect("a tool the file does not declare is none", tool_entry(fleet, "cmake") is None)
+    pins = {"req.txt": "# a comment first\nkconfiglib==14.1.0 \\\n"}
+    expect("the place is the prefix link at the version the version file pins",
+           tool_prefix(entry, pins.__getitem__)
+           == pathlib.Path("~/.local/share/kconfiglib/14.1.0").expanduser())
+
+    def unplaced(given: dict, files: dict) -> bool:
+        try:
+            tool_prefix(given, files.__getitem__)
+        except ValueError:
+            return True
+        return False
+
+    expect("a version file that pins no version is refused, not read as no tool",
+           unplaced(entry, {"req.txt": "kconfiglib>=14\n"}))
+    expect("an entry without a prefix link is refused",
+           unplaced({k: v for k, v in entry.items() if k != "prefix_link"}, pins))
+    shipped = kconfig_tool_prefix()
+    pinned = re.search(r"^kconfiglib==([0-9.]+)", (ROOT / "scripts" / "requirements-kconfig.txt")
+                       .read_text(encoding="utf-8"), re.MULTILINE)
+    expect("bx.toml's kconfiglib entry is read, at the version scripts/requirements-kconfig.txt pins",
+           shipped is not None and pinned is not None and shipped.name == pinned.group(1))
     expect("a table, a table array, an integer and both string shapes are read",
            read_decl_toml('n = 3\n[t]\nk = "v"\n[[c]]\nx = ["a", "b"]\n[[c]]\nx = []\ny = \'\'\'\nl\n\'\'\'\n')
            == {"n": 3, "t": {"k": "v"}, "c": [{"x": ["a", "b"]}, {"x": [], "y": "l\n"}]})
@@ -11925,6 +12011,11 @@ requires = "WZ_MODE_P && !WZ_SIDE_R"
                read_decl_toml(one_line) == stdlib_toml.loads(one_line))
         expect("a multi-line string array reads the same as tomllib reads it",
                read_decl_toml(multi) == stdlib_toml.loads(multi))
+        expect("a one-line literal string reads the same as tomllib reads it",
+               read_decl_toml(literal) == stdlib_toml.loads(literal))
+        expect("bx.toml's kconfiglib table reads the same as tomllib reads it",
+               tool_entry(BX_TOML.read_text(encoding="utf-8"), KCONFIG_TOOL)
+               == stdlib_toml.loads(BX_TOML.read_text(encoding="utf-8"))["tools"][KCONFIG_TOOL])
     expect("two interpreters agreeing give no difference",
            configuration_diff({"A": "y", "B": "3"}, {"A": "y", "B": "3"}) == [])
     expect("a value the two interpreters give differently is a difference",

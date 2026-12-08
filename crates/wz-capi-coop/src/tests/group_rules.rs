@@ -106,14 +106,14 @@ fn hear(engine: &Engine) -> Heard {
             "lab/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock()
                         .unwrap()
                         .push((sample.keyexpr.to_owned(), sample.payload.to_vec()));
                 }),
-            },
+            ),
         )
         .expect("a session with ids left declares");
     heard
@@ -489,10 +489,10 @@ fn a_denied_declaration_is_not_told_to_the_group() {
                     key,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Subscriber {
-                        allowed_origin: Locality::Any,
-                        sink: SubscriberSink::shared(|_: &SampleRef<'_>| {}),
-                    },
+                    wz_capi_port::EntityOrder::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(|_: &SampleRef<'_>| {}),
+                    ),
                 )
                 .expect("a session with ids left declares");
         }
@@ -546,27 +546,28 @@ fn a_governed_groups_put_leaves_on_the_band_the_overwrite_rules_give() {
         }])
     };
     // The band of the first sample member 1 hears on each key, `None` for one that carried no QoS.
-    let bands = |governs: Governs| -> Vec<(String, Option<Priority>)> {
+    type Bands = Vec<(String, Option<Priority>)>;
+    let bands = |governs: Governs| -> Bands {
         let network = Arc::new(Network::default());
         let first = member(&network, 1, None, Governs::Default);
         let second = member(&network, 2, Some(real_time()), governs);
         until_all_know_each_other(&[(&first, 1), (&second, 2)]);
-        let heard: Arc<Mutex<Vec<(String, Option<Priority>)>>> = Arc::default();
+        let heard: Arc<Mutex<Bands>> = Arc::default();
         let into = Arc::clone(&heard);
         first
             .declare_entity_on_wire(
                 "lab/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                         into.lock().unwrap().push((
                             sample.keyexpr.to_owned(),
                             sample.qos.map(|qos| qos.priority()),
                         ));
                     }),
-                },
+                ),
             )
             .expect("a session with ids left declares");
         eventually("member 1 to hear the put on lab/open/a", || {
@@ -671,11 +672,11 @@ mod asked {
                 "lab/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Queryable {
-                    history: false,
-                    complete: false,
-                    allowed_origin: Locality::Remote,
-                    sink: crate::tests::answering(engine, move |query, out| {
+                wz_capi_port::EntityOrder::queryable(
+                    Locality::Remote,
+                    false,
+                    false,
+                    crate::tests::answering(engine, move |query, out| {
                         asked.fetch_add(1, SeqCst);
                         out.send(wz_session_core::query_sink::AnswerParts::keyed(
                             query.keyexpr,
@@ -683,7 +684,7 @@ mod asked {
                         ))
                         .expect("a reply on the query's own key");
                     }),
-                },
+                ),
             )
             .expect("the engine has queryables in this build");
     }

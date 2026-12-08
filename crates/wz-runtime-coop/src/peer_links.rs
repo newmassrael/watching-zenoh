@@ -133,13 +133,12 @@ mod tests {
             PeerLinks::new(MaxLinks::new(max_links).expect("more than one link")).expect("a key")
         }
 
+        /// The key each end of a handshake learned of the other's, the dialler's first.
+        type Learned = (Option<Vec<u8>>, Option<Vec<u8>>);
+
         /// The four messages of a handshake between a link `dialler` dials and one `taker`
-        /// takes, through the session core's dispatch as a link runs them: the key each end
-        /// learned of the other's, the dialler's first.
-        fn handshake(
-            dialler: &PeerLinks,
-            taker: &PeerLinks,
-        ) -> Result<(Option<Vec<u8>>, Option<Vec<u8>>), AuthError> {
+        /// takes, through the session core's dispatch as a link runs them: what each end learned.
+        fn handshake(dialler: &PeerLinks, taker: &PeerLinks) -> Result<Learned, AuthError> {
             let mut open = dialler.dispatch(SessionRole::Initiator);
             let mut accept = taker.dispatch(SessionRole::Acceptor);
             accept.set_drawn_challenge(Some(0x0102_0304_0506_0708));

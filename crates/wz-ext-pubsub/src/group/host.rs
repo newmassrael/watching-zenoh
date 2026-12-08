@@ -204,10 +204,7 @@ where
                 &event_key,
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink,
-                },
+                wz_capi_port::EntityOrder::subscriber(Locality::Any, sink),
             )
             .map_err(|_| HostedGroupError::Refused("the event subscriber was refused"))?
             .id;
@@ -237,12 +234,7 @@ where
             &record_key,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Queryable {
-                history: false,
-                complete: true,
-                allowed_origin: Locality::Any,
-                sink: answer,
-            },
+            wz_capi_port::EntityOrder::queryable(Locality::Any, true, false, answer),
         ) else {
             engine.undeclare_entity(subscriber);
             return Err(HostedGroupError::Refused(

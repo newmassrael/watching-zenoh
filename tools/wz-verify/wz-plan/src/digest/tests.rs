@@ -1367,11 +1367,13 @@ fn digest_a_dependencys_test_code_moves_no_lane_that_builds_it_as_a_dependency()
     );
 }
 
-/// The acceptance case of a change to test code alone, on this repository's own history: two
-/// commits changed only `#[cfg(test)]` code in nine sources of five crates. Their change undone
-/// on this checkout's commit selects no opaque unit, and each unit it selects moves only through
-/// those sources; a unit of static gates does not move. It reads every lane of the tree twice,
-/// so it runs by name: `cargo test -p wz-plan digest_a_test_only_change -- --ignored`.
+/// The acceptance case of a change to test code alone, made on this checkout's commit: a line
+/// added inside the `#[cfg(test)] mod tests` of one source of each of five crates (the first of
+/// its sources, by path, that has one). The change selects no opaque unit, each unit it selects
+/// moves only through those sources, and a unit of static gates does not move. The case makes
+/// its change from the tree it reads, so it holds whatever commit is checked out. It reads every
+/// lane of the tree twice, so it runs by name in a release build:
+/// `cargo test --release -p wz-plan digest_a_test_only_change -- --ignored`.
 #[test]
 #[ignore = "reads every lane of this repository twice"]
 fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_it_changed() {
@@ -1401,7 +1403,7 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
     let git = |args: &[&str], index: Option<&Path>, input: Option<&[u8]>| {
         raw(args, index, input).map(|o| String::from_utf8_lossy(&o).trim().to_string())
     };
-    let (done, undone) = ("f9506de29b", "73421b56fe^");
+    let subject = "digest_a_test_only_change_of_this_repository";
     let Some(base) = git(
         &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
         None,
@@ -1410,25 +1412,71 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
         eprintln!("this checkout has no commit: the case is not read here");
         return;
     };
-    let Some(patch) = raw(
-        &[
-            "diff",
-            "--binary",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-            done,
-            undone,
-        ],
-        None,
-        None,
-    ) else {
-        eprintln!("this checkout does not hold {done} and {undone}: the case is not read here");
-        return;
-    };
+    let fail = |text: String| -> ! { wz_corpus::hold::failed("wz-plan", subject, &text) };
+    // The line goes right after the module's opening line, inside code a test build alone has.
+    let opening = "#[cfg(test)]\nmod tests {\n";
+    let mut changed: Vec<String> = Vec::new();
     let index = std::env::temp_dir().join(format!("wz-plan-accept-{}.index", std::process::id()));
-    let head = git(&["read-tree", &base], Some(&index), None)
-        .and_then(|_| git(&["apply", "--cached", "-"], Some(&index), Some(&patch)))
-        .and_then(|_| git(&["write-tree"], Some(&index), None))
+    let mut staged = git(&["read-tree", &base], Some(&index), None).is_some();
+    for krate in [
+        "wz-capi-coop",
+        "wz-runtime-coop",
+        "wz-session-lwip",
+        "wz-session-mcu",
+        "wz-switchboard-example",
+    ] {
+        let listed = git(
+            &[
+                "ls-tree",
+                "-r",
+                "--name-only",
+                &base,
+                "--",
+                &format!("crates/{krate}/src"),
+            ],
+            None,
+            None,
+        )
+        .unwrap_or_default();
+        let mut sources: Vec<&str> = listed.lines().filter(|p| p.ends_with(".rs")).collect();
+        sources.sort_unstable();
+        let found = sources.into_iter().find_map(|path| {
+            let text = raw(&["show", &format!("{base}:{path}")], None, None)?;
+            let text = String::from_utf8(text).ok()?;
+            let at = text.find(opening)? + opening.len();
+            Some((
+                path.to_string(),
+                format!("{}    // a test-only line\n{}", &text[..at], &text[at..]),
+            ))
+        });
+        let Some((path, text)) = found else {
+            fail(format!(
+                "crates/{krate}/src has no source with `#[cfg(test)] mod tests` at {base}"
+            ));
+        };
+        staged = staged
+            && git(
+                &["hash-object", "-w", "--stdin"],
+                None,
+                Some(text.as_bytes()),
+            )
+            .and_then(|oid| {
+                git(
+                    &[
+                        "update-index",
+                        "--cacheinfo",
+                        &format!("100644,{oid},{path}"),
+                    ],
+                    Some(&index),
+                    None,
+                )
+            })
+            .is_some();
+        changed.push(path);
+    }
+    let head = staged
+        .then(|| git(&["write-tree"], Some(&index), None))
+        .flatten()
         .and_then(|tree| {
             git(
                 &["commit-tree", &tree, "-p", &base, "-m", "accept"],
@@ -1437,7 +1485,11 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
             )
         });
     let _ = std::fs::remove_file(&index);
-    let head = head.expect("the change undone on this checkout's commit");
+    let head = head.unwrap_or_else(|| {
+        fail(format!(
+            "a line added to the tests of {changed:?} could not be committed on {base}"
+        ))
+    });
     let machine: Machine = [
         ("rustc", "rustc 1.0.0 (fixture)"),
         ("cargo", "cargo 1.0.0"),
@@ -1448,55 +1500,76 @@ fn digest_a_test_only_change_of_this_repository_moves_only_through_the_sources_i
     .iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))
     .collect();
-    let reading = |_: Option<&str>| machine.clone();
-    let reader: EnvReader = &reading;
-    let changed = [
-        "crates/wz-capi-coop/src/engine/registry.rs",
-        "crates/wz-runtime-coop/src/owned_session.rs",
-        "crates/wz-runtime-coop/src/session_drive.rs",
-        "crates/wz-runtime-coop/src/session_runtime.rs",
-        "crates/wz-runtime-coop/src/stream_link.rs",
-        "crates/wz-session-lwip/src/session_drive.rs",
-        "crates/wz-session-mcu/src/app_layer.rs",
-        "crates/wz-session-mcu/src/dial.rs",
-        "crates/wz-switchboard-example/src/lib.rs",
-    ];
-    let mut dg = Digester::new(&root);
-    let units = dg
-        .lanes(&head, &Tables::default(), None, true)
-        .expect("the units of the changed tree");
-    let selected = dg
-        .select(&base, &head, Some(reader), &Tables::default())
-        .expect("a selection");
-    let mut wrong = vec![];
-    for id in &selected {
-        let why = dg
-            .explain(&base, &head, id, Some(reader))
-            .expect("an explanation");
-        let moved: Vec<&str> = why.lines().skip(1).collect();
-        let through = moved.iter().all(|l| {
-            l.starts_with("  files changed (") && {
-                let named = l.split_once("): ").map_or("", |(_, rest)| rest);
-                named.split(", ").all(|p| changed.contains(&p))
+    let read = wz_corpus::hold::within(ACCEPTANCE_LIMIT, move || {
+        let reading = |_: Option<&str>| machine.clone();
+        let reader: EnvReader = &reading;
+        let mut dg = Digester::new(&root);
+        let units = dg
+            .lanes(&head, &Tables::default(), None, true)
+            .expect("the units of the changed tree");
+        let selected = dg
+            .select(&base, &head, Some(reader), &Tables::default())
+            .expect("a selection");
+        let mut wrong = vec![];
+        for id in &selected {
+            let why = dg
+                .explain(&base, &head, id, Some(reader))
+                .expect("an explanation");
+            let moved: Vec<&str> = why.lines().skip(1).collect();
+            let through = moved.iter().all(|l| {
+                l.starts_with("  files changed (") && {
+                    let named = l.split_once("): ").map_or("", |(_, rest)| rest);
+                    named.split(", ").all(|p| changed.iter().any(|c| c == p))
+                }
+            });
+            if moved.is_empty() || !through {
+                wrong.push(why);
             }
-        });
-        if moved.is_empty() || !through {
-            wrong.push(why);
         }
-    }
-    eprintln!("{} of {} unit(s) selected", selected.len(), units.len());
-    assert!(
-        !selected.iter().any(|id| id == "C0:python_floor_lint"),
-        "a unit of static gates moved: {selected:?}"
-    );
-    assert!(
-        wrong.is_empty(),
-        "{} of {} selected unit(s) move for another reason than the changed sources; the first:\n{}",
-        wrong.len(),
+        (selected, units.len(), wrong)
+    });
+    let ((selected, units, wrong), took) = read.unwrap_or_else(|took| {
+        wz_corpus::hold::failed(
+            "wz-plan",
+            subject,
+            &format!(
+                "still going after {:.1}s, past its limit of {ACCEPTANCE_LIMIT:?}; it is left running",
+                took.as_secs_f64()
+            ),
+        )
+    });
+    wz_corpus::hold::note(&format!(
+        "wz-plan hold {subject}: {} of {units} unit(s) selected in {:.1}s of a limit of {ACCEPTANCE_LIMIT:?}",
         selected.len(),
-        wrong.iter().take(3).cloned().collect::<Vec<_>>().join("\n")
-    );
+        took.as_secs_f64()
+    ));
+    if selected.iter().any(|id| id == "C0:python_floor_lint") {
+        wz_corpus::hold::failed(
+            "wz-plan",
+            subject,
+            &format!("a unit of static gates moved: {selected:?}"),
+        );
+    }
+    if !wrong.is_empty() {
+        wz_corpus::hold::failed(
+            "wz-plan",
+            subject,
+            &format!(
+                "{} of {} selected unit(s) move for another reason than the changed sources; the first:\n{}",
+                wrong.len(),
+                selected.len(),
+                wrong.iter().take(3).cloned().collect::<Vec<_>>().join("\n")
+            ),
+        );
+    }
 }
+
+/// How long the acceptance case over this repository may read before it fails and is left
+/// running, so a reading that never ends cannot take the run's other findings with it
+/// (`wz_corpus::hold`). Its run in a release build read 473 units in 326 s, and twelve minutes is
+/// over twice that; a debug build takes longer than the limit. It is under the fifteen minutes a
+/// run on a machine of the fleet may hold it alone (`alone_quiet_within` in bx.toml).
+const ACCEPTANCE_LIMIT: std::time::Duration = std::time::Duration::from_secs(720);
 
 /// The fixture's first commit, read by a new digester.
 fn first_commit() -> (Fixture, String) {
@@ -1895,4 +1968,97 @@ fn digest_a_gate_run_is_keyed_by_the_wrapper_its_build_and_its_ports_declaration
         held(&mut dg, &format!("{WZ_VERIFY} h")),
     ];
     assert_eq!(found, [0, 1]);
+}
+
+#[test]
+fn digest_a_gate_selftest_alone_is_keyed_by_its_own_declaration() {
+    let one = |_: Option<&str>| -> Machine {
+        ["rustc", "cargo", "cc", "python", "machine"]
+            .iter()
+            .map(|k| (k.to_string(), "one".to_string()))
+            .collect()
+    };
+    let reader: EnvReader = &one;
+    let (fx, _) = first_commit();
+    let wrapper = "cd \"$(dirname \"$0\")/..\"\ncargo build --release -q -p support --manifest-path crates/Cargo.toml\n";
+    let declared = "pub const READS: Reads = Reads {\n    graph: true,\n    paths: &[\"docs/notes\"],\n    env: &[\"WZ_NOTES\"],\n    outside: &[\"the upstream checkout\"],\n};\n";
+    let own = "\npub const SELFTEST_READS: Reads = Reads {\n    graph: false,\n    paths: &[\"docs/own\"],\n    env: &[],\n    outside: &[],\n};\n";
+    let port_s = gate_port("s");
+    let port_g = gate_port("g");
+    let s_text = format!("pub struct S;\n\n{declared}{own}");
+    let g_text = format!("pub struct G;\n\n{declared}");
+    let revs = [
+        fx.commit(
+            &[
+                (WZ_VERIFY, Some(wrapper)),
+                (port_s.as_str(), Some(s_text.as_str())),
+                (port_g.as_str(), Some(g_text.as_str())),
+                ("docs/own/f.md", Some("o\n")),
+            ],
+            &[],
+        ),
+        fx.commit(&[("docs/notes/a.md", Some("e\n"))], &[]),
+        fx.commit(&[("docs/own/f.md", Some("p\n"))], &[]),
+    ];
+    let mut dg = Digester::new(fx.root());
+    let argv = |words: &[&str]| -> Vec<String> { words.iter().map(|w| w.to_string()).collect() };
+    let modes = [
+        argv(&["bash", WZ_VERIFY, "s", SELFTEST]),
+        argv(&["bash", WZ_VERIFY, "s", "--check"]),
+        argv(&["bash", WZ_VERIFY, "g", SELFTEST]),
+        argv(&["bash", WZ_VERIFY, "s", SELFTEST, "--check"]),
+    ];
+    let mut moved = Vec::new();
+    for run in &modes {
+        let keys: Vec<Option<String>> = revs
+            .iter()
+            .map(|rev| {
+                dg.program_digest(rev, WZ_VERIFY, run, "", &[], Some(reader))
+                    .expect("a gate run's key")
+            })
+            .collect();
+        assert!(keys.iter().all(Option::is_some), "{run:?} {keys:?}");
+        moved.push((keys[0] != keys[1], keys[1] != keys[2]));
+    }
+    // Red if the selftest alone is keyed by what only the gate's other runs read, or not by what
+    // its own declaration names; or if a run of another mode, or a port that declares no
+    // selftest of its own, is keyed by the selftest's declaration.
+    assert_eq!(
+        moved,
+        [(false, true), (true, false), (true, false), (true, false)]
+    );
+    let lines: [(&str, &[(&str, bool)]); 6] = [
+        ("bash scripts/wz-verify.sh s --selftest\n", &[("s", true)]),
+        (
+            "bash \"scripts/wz-verify.sh\" \"s\" \"--selftest\" >/dev/null\n",
+            &[("s", true)],
+        ),
+        (
+            "bash scripts/wz-verify.sh s --selftest 2>&1\n",
+            &[("s", false)],
+        ),
+        (
+            "bash scripts/wz-verify.sh s --selftest --check; bash scripts/wz-verify.sh g\n",
+            &[("s", false), ("g", false)],
+        ),
+        (
+            "x=$(bash scripts/wz-verify.sh s --selftest)\n",
+            &[("s", true)],
+        ),
+        ("bash scripts/wz-verify.sh s \"$mode\"\n", &[("s", false)]),
+    ];
+    for (line, want) in lines {
+        let got: Vec<(String, bool)> = gate_run_re()
+            .finditer(line)
+            .iter()
+            .map(|m| {
+                let words: Vec<&str> = m.g(2).split_whitespace().collect();
+                (m.g(1).to_string(), selftest_alone(&words))
+            })
+            .collect();
+        let want: Vec<(String, bool)> = want.iter().map(|(g, s)| (g.to_string(), *s)).collect();
+        // Red if a shell line's run reads as the selftest alone where a word beside the mode (a
+        // redirection's descriptor, another mode, an expansion) may run more, or not where it is.
+        assert_eq!(got, want, "{line}");
+    }
 }

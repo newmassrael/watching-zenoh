@@ -88,12 +88,12 @@ fn hearing(session: &IpEngine) -> Arc<Mutex<Vec<Vec<u8>>>> {
             "demo/gossip/**",
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                     into.lock().unwrap().push(sample.payload.to_vec());
                 }),
-            },
+            ),
         )
         .expect("the session declares the subscriber");
     heard

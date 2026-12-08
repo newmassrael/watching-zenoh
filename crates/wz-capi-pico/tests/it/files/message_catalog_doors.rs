@@ -727,7 +727,7 @@ fn a_refused_catalog_says_why_in_these_words() {
     ]
     .iter()
     .map(|text| {
-        let (rc, why): (ZResult, String) = catalog(text).err().expect("refused");
+        let (rc, why): (ZResult, String) = catalog(text).expect_err("refused");
         format!("{rc}: {why}")
     })
     .collect();

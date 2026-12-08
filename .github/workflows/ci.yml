@@ -1957,7 +1957,8 @@ jobs:
   # one red does not hide the other build's verdict. The programs run without the control, which
   # plays each scenario first with zenoh-pico in the library's place to tell a host that cannot carry
   # a scenario from a red of the library: that is a fact of the runner image, not of the commit, and
-  # the Platform workflow reads it every night on the same scenarios. MEASURED on Platform run
+  # the Platform workflow reads it every night on the same scenarios, against the scenarios declared
+  # not carried (pico_upstream_programs.py HOST_CANNOT_CARRY), which the push then does not play. MEASURED on Platform run
   # 46359901659 (2026-11-30, the last green one), x64, multi-threaded: the checkout 1.0 min, the
   # package and its test 6.2, the toolchains 0.7, the router's build 7.1, zenoh-pico's build 2.1,
   # the scenarios on the library 13.1 and the control 30.0. The single-threaded arm's package job
@@ -2033,24 +2034,28 @@ jobs:
           if-no-files-found: ${{ steps.package-st.outcome == 'success' && 'error' || 'warn' }}
           retention-days: 7
 
-      # The router is built by the first of the two; the second finds it installed.
+      # The router is built by the first of the two; the second finds it installed. Each runs on its
+      # package whatever the package's regression test found, so a red of that test hides no program's
+      # verdict; a package that was not built is the one prerequisite, which the action reports.
       - name: zenoh-pico's programs on the multi-threaded DLL, without the control
-        if: ${{ !cancelled() && steps.package-mt.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         timeout-minutes: 28
         uses: ./.github/actions/pico-upstream-programs
         with:
           arch: x64
           package: ${{ steps.package-mt.outputs.directory }}
           control: "false"
+          minutes: "28"
 
       - name: zenoh-pico's single-threaded programs on the single-threaded DLL, without the control
-        if: ${{ !cancelled() && steps.package-st.outcome == 'success' }}
+        if: ${{ !cancelled() }}
         timeout-minutes: 8
         uses: ./.github/actions/pico-upstream-programs
         with:
           arch: x64
           package: ${{ steps.package-st.outputs.directory }}
           control: "false"
+          minutes: "8"
 
   # Layer C1co, in a job of its own: the pico build without `peer`, on each engine, dials the
   # full build's listener (`hold_a_listener`) and publishes, answers and asks through it. It is
@@ -7276,7 +7281,31 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read
+      contents: read
     steps:
+      - name: Checkout the range reader and main's first parents
+        # Commits and the one script: the range is counted from the history, nothing is built.
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          fetch-depth: 0
+          filter: tree:0
+          sparse-checkout: |
+            scripts/lib/hosted_ranges.py
+          sparse-checkout-cone-mode: false
+
+      - name: Name the commits this run judges
+        # A push run judges every commit since the push run before it that ran: the group replaces
+        # a waiting run, so a run answers for each landing it contains
+        # (docs/design/hosted-verdict-flow.md, 2.6).
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/lib/hosted_ranges.py --repo "$GITHUB_REPOSITORY" --range "$GITHUB_RUN_ID" \
+            > "$RUNNER_TEMP/range.txt"
+          cat "$RUNNER_TEMP/range.txt" >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/range.txt"
+
       - name: Name every red job of the newest finished night of each workflow
         env:
           GH_TOKEN: ${{ github.token }}

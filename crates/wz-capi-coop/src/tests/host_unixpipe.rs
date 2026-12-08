@@ -83,12 +83,11 @@ fn base_path() -> String {
     format!("/tmp/wzcu{}-{n}", std::process::id())
 }
 
-/// A peer that listens on `locator`, and the count and last size of what its subscriber of
-/// `keys` heard, one pair for each key.
-fn listener_on(
-    locator: String,
-    keys: &[&'static str],
-) -> (Stepped, Vec<(Arc<AtomicUsize>, Arc<AtomicUsize>)>) {
+/// The count and the last size of what a subscriber of one key heard.
+type Heard = (Arc<AtomicUsize>, Arc<AtomicUsize>);
+
+/// A peer that listens on `locator`, and what its subscriber of each of `keys` heard.
+fn listener_on(locator: String, keys: &[&'static str]) -> (Stepped, Vec<Heard>) {
     let listener = Stepped::new(
         open_on(CoopConfig {
             whatami: WhatAmI::Peer,
@@ -108,13 +107,13 @@ fn listener_on(
                     key,
                     WireKey::literal(),
                     None,
-                    wz_capi_port::EntityOrder::Subscriber {
-                        allowed_origin: Locality::Any,
-                        sink: SubscriberSink::shared(move |sample: &SampleRef<'_>| {
+                    wz_capi_port::EntityOrder::subscriber(
+                        Locality::Any,
+                        SubscriberSink::shared(move |sample: &SampleRef<'_>| {
                             sized.store(sample.payload.len(), Ordering::SeqCst);
                             counted.fetch_add(1, Ordering::SeqCst);
                         }),
-                    },
+                    ),
                 )
                 .expect("the listener declares the subscriber");
             (count, size)
@@ -237,12 +236,12 @@ fn a_unixpipe_listener_s_read_waits_on_its_kept_set_between_puts() {
             KEY,
             WireKey::literal(),
             None,
-            wz_capi_port::EntityOrder::Subscriber {
-                allowed_origin: Locality::Any,
-                sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+            wz_capi_port::EntityOrder::subscriber(
+                Locality::Any,
+                SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                     count.fetch_add(1, Ordering::SeqCst);
                 }),
-            },
+            ),
         )
         .expect("the listener declares the subscriber");
     let dialler = Stepped::new(

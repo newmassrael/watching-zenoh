@@ -1016,12 +1016,7 @@ pub(crate) unsafe fn declare_queryable_on(
             WireKey::literal(),
             links,
             None,
-            EntityOrder::Queryable {
-                history: false,
-                complete,
-                allowed_origin,
-                sink,
-            },
+            EntityOrder::queryable(allowed_origin, complete, false, sink),
         ) {
             Ok(declared) => declared.id,
             Err(Refusal::Closed) => return crate::result::Z_EGENERIC,

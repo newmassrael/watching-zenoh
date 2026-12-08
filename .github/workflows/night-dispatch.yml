@@ -13,7 +13,9 @@
 #
 # WHEN IT RUNS. When a run of CI on main ends, an event GitHub does not drop, the moment main has
 # moved; a run that ended cancelled ran nothing new (a pending run replaced by the next landing's)
-# and its job is skipped, which takes no runner. And every hour, as the net for a landing whose CI
+# and its job is skipped, which takes no runner. When a night or an asked run ends, so the next
+# one in the queue starts then. When a commit's runs are asked for: the ask is a run of this
+# workflow, and a pending ask that a later run replaces is still read by that run. And every hour, as the net for a landing whose CI
 # run ended while a night was in flight or under a day after one: no later run of CI would ask
 # again. A run of the net that is not given costs nothing but the hour.
 #
@@ -24,10 +26,15 @@
 # from a branch; a `workflow_run` run executes the default branch's tree. A manual run is a dry
 # run unless `apply` is ticked.
 name: Night dispatch
+# A run dispatched with `sha` is an ask for the runs `runs` names, of that commit, served before
+# the nights (night_dispatch.py, "Asked runs go first"); its name is the record every later
+# dispatcher reads it by.
+run-name: ${{ inputs.sha && format('Ask {0} @ {1}', inputs.runs, inputs.sha) || 'Night dispatch' }}
 
 on:
+  # Any run of the table that ends frees the queue for the next one.
   workflow_run:
-    workflows: [CI]
+    workflows: [CI, Nightly, Platform, Mutation]
     types: [completed]
     branches: [main]
   schedule:
@@ -38,6 +45,14 @@ on:
         description: "Dispatch the night when it is due (unticked is a dry run that only says whether it is)"
         type: boolean
         default: false
+      sha:
+        description: "Ask for runs of this commit (40 hex digits), served before the nights; empty asks nothing"
+        type: string
+        default: ""
+      runs:
+        description: "The names of the runs asked for, parted by ', ' (scripts/lib/nights.json titles)"
+        type: string
+        default: ""
 
 permissions: {}
 

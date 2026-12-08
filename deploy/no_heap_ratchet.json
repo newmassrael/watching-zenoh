@@ -23,6 +23,61 @@
       "locked": true,
       "debt": null
     },
+    "behaviours-advanced-history": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-advanced-put": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-advanced-receive": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-fragmented-put": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-fragmented-receive": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-get": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-put": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-put-droppable": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-receive": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-reply": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
+    "behaviours-subscriber-declare": {
+      "allocs_per_round": 0,
+      "locked": true,
+      "debt": null
+    },
     "callbacks-refused": {
       "allocs_per_round": 0,
       "locked": true,
@@ -427,6 +482,34 @@
         "advanced-subscriber-history"
       ]
     },
+    "advanced-miss-self-retract": {
+      "families": [
+        "behaviours-advanced-put",
+        "behaviours-advanced-receive",
+        "behaviours-advanced-history"
+      ]
+    },
+    "advanced-node-clock": {
+      "families": [
+        "behaviours-advanced-put",
+        "behaviours-advanced-receive",
+        "behaviours-advanced-history"
+      ]
+    },
+    "advanced-source-retention": {
+      "families": [
+        "behaviours-advanced-put",
+        "behaviours-advanced-receive",
+        "behaviours-advanced-history"
+      ]
+    },
+    "advanced-time-grammar": {
+      "families": [
+        "behaviours-advanced-put",
+        "behaviours-advanced-receive",
+        "behaviours-advanced-history"
+      ]
+    },
     "app-transport": {
       "families": [
         "put-small",
@@ -446,6 +529,13 @@
     "clock-source": {
       "families": [
         "clock-source"
+      ]
+    },
+    "concurrent-reads": {
+      "families": [
+        "behaviours-receive",
+        "behaviours-fragmented-receive",
+        "behaviours-reply"
       ]
     },
     "config-document": {
@@ -526,6 +616,13 @@
         "event-ring"
       ]
     },
+    "ext-body-rules": {
+      "families": [
+        "behaviours-receive",
+        "behaviours-reply",
+        "behaviours-subscriber-declare"
+      ]
+    },
     "get-options": {
       "families": [
         "get-options"
@@ -539,6 +636,16 @@
     "instance-key": {
       "families": [
         "instance-key"
+      ]
+    },
+    "interest-answer": {
+      "families": [
+        "behaviours-subscriber-declare"
+      ]
+    },
+    "interest-future": {
+      "families": [
+        "behaviours-subscriber-declare"
       ]
     },
     "key-set-closed": {
@@ -649,6 +756,13 @@
     "open-declared": {
       "reason": "the declarations are made inside zext_open and undeclared inside zext_close (crates/wz-capi-pico/src/open_declared.rs:604 and :727), the open and the close of the session, and no door reads them between the two"
     },
+    "outbound-key-canon": {
+      "families": [
+        "behaviours-put",
+        "behaviours-get",
+        "behaviours-subscriber-declare"
+      ]
+    },
     "peer": {
       "families": [
         "subscriber-receive-small"
@@ -684,10 +798,21 @@
         "querier-get"
       ]
     },
+    "query-replies-with-final": {
+      "families": [
+        "behaviours-get",
+        "behaviours-reply"
+      ]
+    },
     "queryable": {
       "families": [
         "queryable-declare",
         "queryable-reply"
+      ]
+    },
+    "reassembly-router": {
+      "families": [
+        "behaviours-fragmented-receive"
       ]
     },
     "redeclare": {
@@ -771,6 +896,16 @@
     "tx-expiry-run": {
       "families": [
         "tx-expiry-run"
+      ]
+    },
+    "tx-fragment-credit": {
+      "families": [
+        "behaviours-fragmented-put"
+      ]
+    },
+    "tx-held-wait": {
+      "families": [
+        "behaviours-put-droppable"
       ]
     },
     "udp-listen": {

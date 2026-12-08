@@ -2983,16 +2983,31 @@ def report() -> str:
 
 
 #: A shell line's run of a gate through the wrapper: the word after the wrapper's name, read from
-#: the executed lines with a newline after them, so a name ends at a blank, a quote or an operator.
-_GATE_RUN = re.compile(r"wz-verify\.sh[\"']?[ \t]+[\"']?([a-z_][a-z0-9_]*)[\s\"';)|&]")
+#: the executed lines with a newline after them, so a name ends at a blank, a quote or an operator;
+#: and the words after it to the end of the command, which say the mode it runs in (`_selftest_alone`).
+_GATE_RUN = re.compile(r"wz-verify\.sh[\"']?[ \t]+[\"']?([a-z_][a-z0-9_]*)[\"']?"
+                       r"((?:[ \t]+[^\s;)|&<>]+)*)(?=[\s\"';)|&<>])")
+#: The argv of a run of a gate's selftest alone, the one run a port may declare apart
+#: (`const SELFTEST_READS`, `Gate::selftest_reads`).
+SELFTEST = "--selftest"
 #: A port's declaration of what a run of its gate reads, in the form rustfmt writes it: whether it
 #: asks cargo about the graph, the paths it reads (files or directories, from the root), the
 #: variables of the environment it reads and what it reads outside the tree, which no key holds.
-_GATE_READS = re.compile(r'\bconst READS: Reads = Reads \{\s*graph: (true|false),\s*'
-                         r'paths: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],\s*'
-                         r'env: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],\s*'
-                         r'outside: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],?\s*\};')
+#: The selftest's own declaration, read where a run is of the selftest alone.
+_GATE_READS, _GATE_SELFTEST_READS = (
+    re.compile(rf'\bconst {name}: Reads = Reads \{{\s*graph: (true|false),\s*'
+               r'paths: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],\s*'
+               r'env: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],\s*'
+               r'outside: &\[((?:\s*"[^"\\\n]*",?)*)\s*\],?\s*\};')
+    for name in ("READS", "SELFTEST_READS"))
 _GATE_PATH = re.compile(r'"([^"\\\n]*)"')
+
+
+def _selftest_alone(words: list[str]) -> bool:
+    """Whether a gate run with `words` after the gate's name (quotes about a word dropped) runs
+    its selftest alone. Any other word, a redirection's, an expansion or a continuation, makes it
+    a run of another mode, held to what the port declares every run reads."""
+    return [w.strip("\"'") for w in words] == [SELFTEST]
 
 
 def gate_port(gate: str) -> str:
@@ -3000,20 +3015,23 @@ def gate_port(gate: str) -> str:
     return f"{GATE_PORTS}/{gate}.rs"
 
 
-def gate_reads(tree, gate: str) -> tuple[bool, list[str], list[str]] | str:
+def gate_reads(tree, gate: str, selftest: bool = False) -> tuple[bool, list[str], list[str]] | str:
     """What a run of `gate` reads beside the binary's sources, as its port declares it (`const
     READS` of `gate_port(gate)`, which the binary's `Gate::reads` returns and every run of the gate
     is held to): whether it asks cargo about the graph, the files and directories of the tree it
-    reads, and the variables of the environment it reads. What it reads outside the tree is
-    declared beside them for whoever reads the port, and keyed by nothing. A string says why there
-    is no declaration: the tree holds no such port, or the port declares none, so no plan keys a
-    run of the gate."""
+    reads, and the variables of the environment it reads. A run of the selftest alone (`selftest`)
+    reads what `const SELFTEST_READS` declares where the port declares it (`Gate::selftest_reads`,
+    which that run is held to). What it reads outside the tree is declared beside them for whoever
+    reads the port, and keyed by nothing. A string says why there is no declaration: the tree holds
+    no such port, or the port declares no READS, so no plan keys a run of the gate in any mode."""
     text = tree.text(gate_port(gate))
     if text is None:
         return f"no gate {gate} is in {GATE_PORTS}"
     m = _GATE_READS.search(text)
     if m is None:
         return f"the port of {gate} declares no READS this reader reads"
+    if selftest:
+        m = _GATE_SELFTEST_READS.search(text) or m
     return m.group(1) == "true", _GATE_PATH.findall(m.group(2)), _GATE_PATH.findall(m.group(3))
 
 
@@ -3047,6 +3065,8 @@ class _Reach:
         #: each gate a shell text runs through the wrapper, and why a plan has no declaration of
         #: what a run of it reads (None where its port declares one, which the reach holds)
         self.gates: dict[str, str | None] = {}
+        #: each gate run read, by the gate and whether it runs the selftest alone
+        self.gate_runs: set[tuple[str, bool]] = set()
         # The modes each script has been read in; a call site that adds one reads it again. Keyed
         # by the path and whether it is read as the planner's code, which names no input: a module
         # the planner and a lane's script both import is read for each.
@@ -3056,15 +3076,16 @@ class _Reach:
         self.names_read: dict[tuple[str, bool], frozenset[str]] = {}
 
 
-def _reach_gate(tree, gate: str, r: _Reach, reading: tuple[str, str]) -> None:
+def _reach_gate(tree, gate: str, r: _Reach, reading: tuple[str, str], selftest: bool = False) -> None:
     """Into `r`, what a run of `gate` that `reading` of a text makes (`_Reach.named_by`) reads as
-    its port declares it (`gate_reads`): the port, the paths it names and the graph where it asks
-    cargo about it; why there is no declaration in `r.gates`. A gate whose port declares none
-    adds nothing: a lane that runs it states what it reads in its entry, and a plan keys no
-    captured run of it."""
-    if gate in r.gates:
+    its port declares it (`gate_reads`, of the selftest alone where `selftest`): the port, the
+    paths it names and the graph where it asks cargo about it; why there is no declaration in
+    `r.gates`. A gate whose port declares none adds nothing: a lane that runs it states what it
+    reads in its entry, and a plan keys no captured run of it."""
+    if (gate, selftest) in r.gate_runs:
         return
-    declared = gate_reads(tree, gate)
+    r.gate_runs.add((gate, selftest))
+    declared = gate_reads(tree, gate, selftest)
     if isinstance(declared, str):
         r.gates[gate] = declared
         return
@@ -3148,8 +3169,8 @@ def _walk(ctx: Ctx, queue: list[_Reading], r: _Reach) -> None:
                     r.links[link] = gitlinks[link]
                 if why:
                     r.unresolved.append(why)
-            for gate in _GATE_RUN.findall(body + "\n"):
-                _reach_gate(tree, gate, r, reading)
+            for gate, words in _GATE_RUN.findall(body + "\n"):
+                _reach_gate(tree, gate, r, reading, _selftest_alone(words.split()))
         named = names_in(text, base, tree, ctx.dirs, kind, modes, used)
         for link in named.links:
             r.links[link] = gitlinks[link]
@@ -3860,8 +3881,8 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
 
     `path` the wrapper (`WZ_VERIFY`) is a run of the gate the word after it in `argv` names: it
     reads the wrapper and the code it sources, the sources of what the wrapper builds (the binary
-    the gate runs in), and what the gate's port declares (`gate_reads`). A gate whose port
-    declares nothing has no key."""
+    the gate runs in), and what the gate's port declares a run in the mode `argv` gives reads
+    (`gate_reads`). A gate whose port declares nothing has no key."""
     ctx = context(root, rev)
     tree = ctx.tree
     refused = (path, tuple(argv), cwd)
@@ -3878,7 +3899,7 @@ def program_record(root: Path, rev: str, path: str, argv: list[str], *, cwd: str
         if not gate:
             UNKEYED[refused] = f"it names no gate of {GATE_PORTS}"
             return None
-        _reach_gate(tree, gate, r, (path, ""))
+        _reach_gate(tree, gate, r, (path, ""), _selftest_alone(list(argv[at + 2:])))
         if r.gates[gate] is not None:
             UNKEYED[refused] = r.gates[gate]
             return None
@@ -5814,6 +5835,32 @@ def selftest() -> int:
                == ["the port of h declares no READS this reader reads", f"no gate none is in {GATE_PORTS}",
                    f"it names no gate of {GATE_PORTS}", "the port of o declares no READS this reader reads",
                    f"{gate_port('e')}: reads HOME of the environment"], UNKEYED)
+        # A run of a gate's selftest alone reads what the port declares of it apart, where it does.
+        own = ("\npub const SELFTEST_READS: Reads = Reads {\n    graph: false,\n    paths: &[\"docs/own\"],\n"
+               "    env: &[],\n    outside: &[],\n};\n")
+        gates6 = fx4.commit({gate_port("s"): "pub struct S;\n\n" + declared + own, "docs/own/f.md": "o\n"})
+        modes6 = [["bash", WZ_VERIFY, "s", SELFTEST], ["bash", WZ_VERIFY, "s", "--check"],
+                  ["bash", WZ_VERIFY, "g", SELFTEST], ["bash", WZ_VERIFY, "s", SELFTEST, "--check"]]
+        revs6 = [gates6, fx4.commit({"docs/notes/a.md": "e\n"}), fx4.commit({"docs/own/f.md": "p\n"})]
+        keys6 = [[pd(rev, WZ_VERIFY, argv) for rev in revs6] for argv in modes6]
+        moved6 = [(k[0] != k[1], k[1] != k[2]) for k in keys6]
+        # Red if the selftest alone is keyed by what only the gate's other runs read, or not by what
+        # its own declaration names; or if a run of another mode, or a port that declares no
+        # selftest of its own, is keyed by the selftest's declaration.
+        expect("a gate's selftest alone is keyed by its own declaration, every other run by READS",
+               None not in sum(keys6, []) and moved6 == [(False, True), (True, False), (True, False), (True, False)],
+               (moved6, keys6))
+        shell_runs = {'bash scripts/wz-verify.sh s --selftest\n': [("s", True)],
+                      'bash "scripts/wz-verify.sh" "s" "--selftest" >/dev/null\n': [("s", True)],
+                      'bash scripts/wz-verify.sh s --selftest 2>&1\n': [("s", False)],
+                      'bash scripts/wz-verify.sh s --selftest --check; bash scripts/wz-verify.sh g\n':
+                          [("s", False), ("g", False)],
+                      'x=$(bash scripts/wz-verify.sh s --selftest)\n': [("s", True)],
+                      'bash scripts/wz-verify.sh s "$mode"\n': [("s", False)]}
+        got_runs = {line: [(g, _selftest_alone(w.split())) for g, w in _GATE_RUN.findall(line)] for line in shell_runs}
+        # Red if a shell line's run reads as the selftest alone where a word beside the mode (a
+        # redirection's descriptor, another mode, an expansion) may run more, or not where it is.
+        expect("a shell line's gate run is read with the mode its words run", got_runs == shell_runs, got_runs)
         ctx5 = context(fx4.root, gates5)
         with contextlib.redirect_stderr(io.StringIO()):
             gate_guard = [_guard_programs(fx4.root, ctx5, programs=(f"{WZ_VERIFY} {g}",), source="crates/core/src/inner.rs",

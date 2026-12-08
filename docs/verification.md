@@ -45,7 +45,7 @@ Moving it is a commit of its own, for the fuzz targets and these lanes together.
 
 The units' tests are built with `-Cinstrument-coverage -Zcoverage-options=branch`, every process
 writes its profile, and the merge is exported over every test executable with `llvm-cov export`.
-`scripts/lib/coverage_floor_gate.py` sums each crate's files under `crates/<crate>/src/` (without
+`scripts/wz-verify.sh coverage_floor_gate` sums each crate's files under `crates/<crate>/src/` (without
 the files that hold only tests) and holds lines, branches and functions to the crate's row of
 `deploy/coverage_floor.json`: a fall past the tolerance fails, a rise passes and prints the
 tighter row to commit, a row not filled yet is NOT-MEASURED, which fails the lane. The functions no
@@ -147,6 +147,6 @@ bash scripts/run-ci.sh --layer Vcov     # or Vtsan, Vasan, Vmiri; WZ_RUN_LAYER_V
 bx --checks ci -- python3 scripts/lib/runci_plan.py --only Vcov,Vtsan,Vasan,Vmiri
 ```
 
-The first measurement fills `deploy/coverage_floor.json`: after a Vcov run, `python3
-scripts/lib/coverage_floor_gate.py --fill target/verify/coverage/export.json` prints the `crates`
+The first measurement fills `deploy/coverage_floor.json`: after a Vcov run, `bash
+scripts/wz-verify.sh coverage_floor_gate --fill target/verify/coverage/export.json` prints the `crates`
 and `modules` objects to commit. A row is never written by hand, and `--fill` never loosens a filled one.

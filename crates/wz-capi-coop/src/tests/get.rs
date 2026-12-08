@@ -343,12 +343,12 @@ fn a_reply_is_handed_to_the_gets_alone_by_its_kind() {
                 "demo/g/**",
                 WireKey::literal(),
                 None,
-                wz_capi_port::EntityOrder::Subscriber {
-                    allowed_origin: Locality::Any,
-                    sink: SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
+                wz_capi_port::EntityOrder::subscriber(
+                    Locality::Any,
+                    SubscriberSink::shared(move |_sample: &SampleRef<'_>| {
                         count.fetch_add(1, Ordering::SeqCst);
                     }),
-                },
+                ),
             )
             .expect("the session declares the subscriber");
         settle(&sim, &router, &engine, Command::Answer("demo/g/**", b"r"));

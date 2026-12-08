@@ -52,6 +52,15 @@ pub const READS: Reads = Reads {
     outside: &["the checkout of vendor/sce"],
 };
 
+/// What a run of the selftest alone reads (`Gate::selftest_reads`), as its run over this
+/// repository traces it.
+pub const SELFTEST_READS: Reads = Reads {
+    graph: false,
+    paths: &[],
+    env: &[],
+    outside: &[],
+};
+
 /// Paths whose spawns are the door; one ending in `/` is a directory prefix.
 pub const DOORS: [&str; 2] = [
     "crates/wz-codegen-build/",
@@ -794,6 +803,10 @@ impl Gate for SceCodegenSpawnLint {
 
     fn reads(&self) -> Option<Reads> {
         Some(READS)
+    }
+
+    fn selftest_reads(&self) -> Option<Reads> {
+        Some(SELFTEST_READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
