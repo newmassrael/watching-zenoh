@@ -23,7 +23,8 @@ use alloc::vec::Vec;
 
 use crate::e2e_crc::{Crc, CrcParams};
 use crate::e2e_frame::{
-    build, expect, logical_value, open, part_value, BuildError, OpenError, Values, ADDRESS,
+    build, build_template, check_template, expect, logical_value, open, part_value, BuildError,
+    OpenError, Values, ADDRESS,
 };
 use crate::e2e_judge::CounterWidthError;
 use crate::e2e_profile::{CounterErrors, DocError, JudgeRules, Profile};
@@ -944,6 +945,70 @@ fn a_receiver_is_refused_by_name_when_it_cannot_judge_what_it_is_asked() {
     );
 }
 
+/// A catalog judges a receiver it does not make (`Receiver::check`); turned red by a refusal
+/// `check` reads that `new` does not, or reads in another order, or one it leaves out.
+#[test]
+fn a_receiver_is_judged_without_being_made_as_its_maker_would_refuse_it() {
+    let no_sender = Profile::parse(&swap(
+        RIGHT,
+        r#""cell": {"field": "cell", "kind": "kind", "sender": "sender"}"#,
+        r#""cell": {"field": "cell", "kind": "kind"}"#,
+    ))
+    .expect("valid");
+    let senders = |slots, bound| Keying::Senders { slots, bound };
+    let indexed = |streams| Keying::Indexed { streams };
+    let cases: Vec<(Profile, Values, Keying, Option<u64>, usize)> = vec![
+        (left(), left_values(ADDR_A), indexed(1), None, 8),
+        (left(), left_values(ADDR_A), indexed(1), Some(12), 8),
+        (left(), left_values(ADDR_A), indexed(1), Some(13), 8),
+        (left(), left_values(ADDR_A), indexed(1), Some(0), 8),
+        (right(), right_values(ADDR_A), indexed(0), None, 8),
+        (right(), right_values(ADDR_A), senders(0, None), None, 8),
+        (right(), right_values(ADDR_A), senders(9, None), None, 8),
+        (right(), right_values(ADDR_A), senders(2, None), None, 8),
+        (
+            right(),
+            right_values(ADDR_A),
+            senders(2, Some(vec![5])),
+            None,
+            8,
+        ),
+        (
+            right(),
+            right_values(ADDR_A),
+            senders(2, Some(vec![5, 5])),
+            None,
+            8,
+        ),
+        (
+            right(),
+            right_values(ADDR_A),
+            senders(1, Some(vec![5, 6])),
+            None,
+            8,
+        ),
+        (
+            right(),
+            right_values(ADDR_A),
+            senders(1, Some(vec![1 << 24])),
+            None,
+            8,
+        ),
+        (no_sender, right_values(ADDR_A), senders(2, None), None, 8),
+        // Refused at the identifier before the keying: both are wrong here.
+        (right(), Values::new(), indexed(0), None, 8),
+        (left(), left_values(ADDR_A), indexed(0), Some(13), 8),
+    ];
+    let mut refused = 0;
+    for (profile, values, keying, gap, limit) in cases {
+        let judged = Receiver::check(&profile, &values, keying.clone(), gap, limit);
+        let made = Receiver::new(profile, &values, keying.clone(), gap, limit).map(|_| ());
+        assert_eq!(judged, made, "{keying:?} with max_gap {gap:?}");
+        refused += usize::from(judged.is_err());
+    }
+    assert_eq!(refused, 11, "four of the cases are made");
+}
+
 // ---------------------------------------------------------------- the sender
 
 /// Turned red by a count that is off by one at either end, a wrapping stream
@@ -1058,6 +1123,68 @@ fn the_sender_keeps_a_counter_per_stream_and_refuses_what_it_cannot_send() {
         StreamSender::new(p, right_values(ADDR_A), wide),
         Err(SendError::CounterDoesNotFit { .. })
     ));
+}
+
+/// A catalog judges a sender it does not make (`StreamSender::check`), through a check of the
+/// header that writes none (`check_template`); turned red by a refusal either reads that its
+/// maker does not, or reads in another order, or one it leaves out.
+#[test]
+fn a_sender_is_judged_without_being_made_as_its_maker_would_refuse_it() {
+    let p = right();
+    let options = |streams, first_counter| SenderOptions {
+        streams,
+        first_counter,
+        ..SenderOptions::default()
+    };
+    let cases: Vec<(Values, SenderOptions)> = vec![
+        (right_values(ADDR_A), SenderOptions::default()),
+        (
+            right_values(ADDR_A).whole("counter", 3),
+            SenderOptions::default(),
+        ),
+        (
+            Values::new().whole("ident", 1).address(ADDR_A),
+            SenderOptions::default(),
+        ),
+        (
+            right_values(ADDR_A).whole("nope", 1),
+            SenderOptions::default(),
+        ),
+        (
+            right_values(ADDR_A).whole("crc", 1),
+            SenderOptions::default(),
+        ),
+        (
+            right_values(ADDR_A).whole("ident", 1 << 16),
+            SenderOptions::default(),
+        ),
+        (
+            right_values(ADDR_A).parts("ident", &[("sys", 1)]),
+            SenderOptions::default(),
+        ),
+        (Values::new().whole("ident", 1), SenderOptions::default()),
+        (right_values(ADDR_A), options(0, 0)),
+        (right_values(ADDR_A), options(1, 1 << 32)),
+        // Refused at the streams before the counter or the header: all three are wrong here.
+        (Values::new().whole("counter", 3), options(0, 1 << 32)),
+    ];
+    let mut refused = 0;
+    for (values, options) in cases {
+        let header = values.clone().whole("counter", 0);
+        let judged = StreamSender::check(&p, values.clone(), &options);
+        let made = StreamSender::new(p.clone(), values, options).map(|_| ());
+        assert_eq!(judged, made, "{options:?}");
+        refused += usize::from(judged.is_err());
+        if options == SenderOptions::default()
+            && !matches!(judged, Err(SendError::CounterStated { .. }))
+        {
+            assert_eq!(
+                check_template(&p, &header),
+                build_template(&p, &header).map(|_| ())
+            );
+        }
+    }
+    assert_eq!(refused, 10, "one of the cases is made");
 }
 
 /// The rollover rule both senders ask (`sources/algorithms/counter_after.scxml`, generated) is
