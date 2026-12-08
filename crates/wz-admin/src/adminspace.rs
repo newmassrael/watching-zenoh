@@ -1217,6 +1217,25 @@ pub fn write_admin_linkstate_key<W: TextOut + ?Sized>(
     out.push_str(region);
 }
 
+/// The key of one plane of a node's router tables, `@/<zid>/<whatami>/zext/limits/<plane>`
+/// ([`wz_session_core::wz_root::ADMIN_LIMITS_LEG`]).
+#[cfg(feature = "adminspace-router-linkstate")]
+pub fn write_admin_table_limits_key<W: TextOut + ?Sized>(
+    out: &mut W,
+    zid_hex: &str,
+    whatami: &str,
+    plane: &str,
+) {
+    write_admin_leg_key(
+        out,
+        zid_hex,
+        whatami,
+        wz_session_core::wz_root::ADMIN_LIMITS_LEG,
+    );
+    out.push('/');
+    out.push_str(plane);
+}
+
 /// The text of a graph that holds a node and the nodes it holds a link to, each a
 /// labelled vertex in the order given and no edge between them: what a peer that
 /// does not gossip past its neighbours answers for its `north` region, the pin's
@@ -1593,6 +1612,14 @@ pub fn visit_admin_legs<K: AdminBuffer>(
     if whatami == "router" {
         leg(key, visit, Json, AdminLegCardinality::PerItem, |k| {
             write_admin_leg_key(k, zid_hex, whatami, "route/successor/**")
+        })?;
+    }
+    // `zext/limits/<plane>`: one leg per plane of the router tables, which a peer's node holds as
+    // a router's does; a node whose session holds none answers none.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    if whatami == "router" || whatami == "peer" {
+        leg(key, visit, Json, AdminLegCardinality::PerItem, |k| {
+            write_admin_table_limits_key(k, zid_hex, whatami, "*")
         })?;
     }
     Ok(())
@@ -3610,6 +3637,91 @@ pub fn answer_router_admin_query_in<K: AdminBuffer, B: AdminBuffer>(
         }
     }
     run.report
+}
+
+/// One plane of a node's router tables (its subscribers, queryables, liveliness tokens or future
+/// interests), as the `zext/limits/<plane>` leg reports it: what tells an operator how near the
+/// plane is to its limit and whether it was reached.
+#[cfg(feature = "adminspace-router-linkstate")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdminTableLimit {
+    /// The plane's chunk of the leg's key: `subscriber`, `queryable`, `token` or `interest`.
+    pub plane: &'static str,
+    /// The most rows the node's limits state for the plane; `None` where they state none, which
+    /// is zenohd's behaviour and the default where the tables grow.
+    pub limit: Option<usize>,
+    /// The rows the plane holds now, what the node hosts among them.
+    pub rows: usize,
+    /// The ids the node keeps for the faces that number their declarations of the plane, an index
+    /// the same limit bounds apart from the rows; `None` for a plane that keeps no such index.
+    pub ids: Option<usize>,
+    /// The rows the plane refused because it held as many as its limit, since the node was made.
+    pub refused: usize,
+}
+
+#[cfg(feature = "adminspace-router-linkstate")]
+impl AdminTableLimit {
+    /// The leg's document: `{"limit":<n>|null,"rows":<n>,"ids":<n>,"refused":<n>}`, `limit`
+    /// `null` for a plane the node holds to no number and `ids` left out for a plane that keeps
+    /// no index of ids.
+    pub fn write_json<W: TextOut + ?Sized>(&self, out: &mut W) {
+        out.push_str("{\"limit\":");
+        match self.limit {
+            Some(most) => out.push_u64(most as u64),
+            None => out.push_str("null"),
+        }
+        out.push_str(",\"rows\":");
+        out.push_u64(self.rows as u64);
+        if let Some(ids) = self.ids {
+            out.push_str(",\"ids\":");
+            out.push_u64(ids as u64);
+        }
+        out.push_str(",\"refused\":");
+        out.push_u64(self.refused as u64);
+        out.push('}');
+    }
+}
+
+/// Answer a GET with one `application/json` reply for each plane in `planes` whose key
+/// (`@/<zid>/<whatami>/zext/limits/<plane>`) it intersects, the plane's
+/// [`AdminTableLimit::write_json`]. A node whose session holds no router tables passes no plane
+/// and answers none.
+///
+/// `read = false` answers nothing, as every admin leg does, and the outcome is
+/// [`AdminAnswerOutcome::DeniedRead`]; a host that answers the root document in the same GET
+/// reports that denial once, from the root's outcome.
+#[cfg(feature = "adminspace-router-linkstate")]
+pub fn answer_table_limits_query(
+    view: &wz_session_core::query_sink::QueryRef<'_>,
+    out: &mut dyn wz_session_core::query_sink::ReplyOut,
+    zid_hex: &str,
+    whatami: &str,
+    read: bool,
+    planes: &[AdminTableLimit],
+) -> AdminAnswerOutcome {
+    if !read {
+        return AdminAnswerOutcome::DeniedRead;
+    }
+    let mut key = String::new();
+    let mut body = String::new();
+    let mut run = LegRun {
+        key: &mut key,
+        body: &mut body,
+        out,
+        query: PreparedQuery::new(view.keyexpr),
+        report: AdminAnswer::served(),
+    };
+    for plane in planes {
+        run.serve(
+            AdminLegEncoding::Json,
+            |k| write_admin_table_limits_key(k, zid_hex, whatami, plane.plane),
+            |b, _| {
+                plane.write_json(b);
+                Ok(())
+            },
+        );
+    }
+    run.report.outcome
 }
 
 /// R311y51 (§5.23 `adminspace-write`) — the typed intent a recognized admin
@@ -7016,6 +7128,15 @@ mod tests {
                     read: true,
                 },
             );
+            // And the planes of its router tables, which a host that holds them answers too.
+            let _ = answer_table_limits_query(
+                &view,
+                &mut out,
+                "a1b2",
+                "peer",
+                true,
+                &fixture_table_limits(),
+            );
         }
         assert!(
             !out.replies.is_empty(),
@@ -8547,6 +8668,139 @@ mod tests {
             successors,
             read,
         }
+    }
+
+    /// The planes of a node's router tables the limits leg is tried with: one held to a number,
+    /// with an index of ids, and one held to none, which keeps no index.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    fn fixture_table_limits() -> [AdminTableLimit; 2] {
+        [
+            AdminTableLimit {
+                plane: "subscriber",
+                limit: Some(2),
+                rows: 2,
+                ids: Some(1),
+                refused: 3,
+            },
+            AdminTableLimit {
+                plane: "interest",
+                limit: None,
+                rows: 0,
+                ids: None,
+                refused: 0,
+            },
+        ]
+    }
+
+    /// A GET over the whole space is answered one JSON document per plane, under the plane's
+    /// key: the limit (`null` for none), the rows, the ids where the plane keeps an index of
+    /// them, and the refusals.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    #[test]
+    fn the_table_limits_leg_answers_one_document_per_plane() {
+        let mut out = RecordingReply::default();
+        let outcome = answer_table_limits_query(
+            &admin_view("@/a1b2/router/**"),
+            &mut out,
+            "a1b2",
+            "router",
+            true,
+            &fixture_table_limits(),
+        );
+        assert_eq!(outcome, AdminAnswerOutcome::Served);
+        let replies: Vec<(&str, &str)> = out
+            .replies
+            .iter()
+            .map(|(key, body)| {
+                (
+                    key.as_str(),
+                    core::str::from_utf8(body).expect("the document is UTF-8"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            replies,
+            [
+                (
+                    "@/a1b2/router/zext/limits/subscriber",
+                    r#"{"limit":2,"rows":2,"ids":1,"refused":3}"#
+                ),
+                (
+                    "@/a1b2/router/zext/limits/interest",
+                    r#"{"limit":null,"rows":0,"refused":0}"#
+                ),
+            ]
+        );
+        for encoding in &out.encodings {
+            assert_eq!(
+                encoding.as_ref().map(leg_encoding_name).as_deref(),
+                Some("application/json")
+            );
+        }
+    }
+
+    /// A GET is answered only the planes whose keys it reaches, nothing when the read permission
+    /// is off (and the outcome says so), and nothing by a node that passes no plane.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    #[test]
+    fn the_table_limits_leg_answers_only_the_planes_a_permitted_get_reaches() {
+        let planes = fixture_table_limits();
+        let answer = |keyexpr: &str, read: bool, planes: &[AdminTableLimit]| {
+            let mut out = RecordingReply::default();
+            let outcome = answer_table_limits_query(
+                &admin_view(keyexpr),
+                &mut out,
+                "a1b2",
+                "router",
+                read,
+                planes,
+            );
+            let keys: Vec<String> = out.replies.into_iter().map(|(key, _)| key).collect();
+            (outcome, keys)
+        };
+        assert_eq!(
+            answer("@/a1b2/router/zext/limits/interest", true, &planes),
+            (
+                AdminAnswerOutcome::Served,
+                vec![String::from("@/a1b2/router/zext/limits/interest")]
+            )
+        );
+        assert_eq!(
+            answer("@/a1b2/router/config", true, &planes),
+            (AdminAnswerOutcome::Served, Vec::new())
+        );
+        assert_eq!(
+            answer("@/a1b2/router/**", false, &planes),
+            (AdminAnswerOutcome::DeniedRead, Vec::new())
+        );
+        assert_eq!(
+            answer("@/a1b2/router/**", true, &[]),
+            (AdminAnswerOutcome::Served, Vec::new())
+        );
+    }
+
+    /// The manifest of a router and of a peer lists the limits leg, one JSON item per plane; a
+    /// client holds no router tables and lists none.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    #[test]
+    fn a_node_that_routes_lists_its_table_limits_and_a_client_does_not() {
+        for role in ["router", "peer"] {
+            let key = format!("@/a1b2/{role}/zext/limits/*");
+            assert!(
+                admin_legs("a1b2", role).iter().any(|leg| {
+                    leg.key == key
+                        && leg.cardinality == AdminLegCardinality::PerItem
+                        && leg.encoding == "application/json"
+                }),
+                "a {role} lists {key} as a JSON item per plane"
+            );
+        }
+        assert!(
+            !admin_legs("a1b2", "client")
+                .iter()
+                .any(|leg| leg.key.contains("/zext/limits")),
+            "a client lists no limits leg"
+        );
     }
 
     /// A router's two regions, named as upstream's `Region` displays them: its

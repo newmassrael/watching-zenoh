@@ -23,5 +23,7 @@ pub use engine_face::TokioFace;
 pub use forwarder::RouterDeclarations;
 #[cfg(feature = "adminspace-core")]
 pub use forwarder::RouterSessions;
+#[cfg(feature = "adminspace-router-linkstate")]
+pub use forwarder::RouterTableLimits;
 pub use forwarder::{HeldQuery, RouterBuild, RouterForwarder, TokioRouter, WeakRouterForwarder};
 pub use router_engine::router_clock;

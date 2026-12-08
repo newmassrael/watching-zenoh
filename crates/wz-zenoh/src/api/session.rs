@@ -699,6 +699,8 @@ pub(crate) struct RouterAdminViews {
     pub(crate) declarations: wz_runtime_tokio::router_forward::RouterDeclarations,
     /// The graph of the north region: the routers.
     pub(crate) routers: wz_runtime_tokio::router_forward::LinkstateNetView,
+    /// Each plane of the router's tables: its limit, its rows and its refusals.
+    pub(crate) limits: wz_runtime_tokio::router_forward::RouterTableLimits,
     /// Where the router's listeners can be reached.
     pub(crate) locators: Vec<String>,
 }
@@ -1206,6 +1208,7 @@ impl Engine {
                     sessions: forwarder.sessions_view(),
                     declarations: forwarder.declarations_view(),
                     routers: forwarder.routers_net_view(),
+                    limits: forwarder.table_limits_view(),
                     locators: router.node.listen_locators().to_vec(),
                 })
             }

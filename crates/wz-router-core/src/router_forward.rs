@@ -1384,6 +1384,30 @@ enum DeclKind {
 }
 
 impl DeclKind {
+    /// The bound `limits` state for the plane's rows.
+    fn limit_in(
+        self,
+        limits: &wz_session_core::limits::SessionLimits,
+    ) -> wz_session_core::limit_binding::Quota {
+        match self {
+            DeclKind::Subscriber => limits.router_max_subscribers(),
+            DeclKind::Queryable => limits.router_max_queryables(),
+            #[cfg(feature = "routing-token-tables")]
+            DeclKind::Token => limits.router_max_tokens(),
+        }
+    }
+
+    /// The plane's chunk of the key its limits are read under (`zext/limits/<plane>`).
+    #[cfg(feature = "adminspace-router-linkstate")]
+    fn plane_word(self) -> &'static str {
+        match self {
+            DeclKind::Subscriber => "subscriber",
+            DeclKind::Queryable => "queryable",
+            #[cfg(feature = "routing-token-tables")]
+            DeclKind::Token => "token",
+        }
+    }
+
     /// The limit of the node's session limits that bounds the plane's rows.
     fn limit_id(self) -> &'static str {
         match self {
@@ -1413,6 +1437,15 @@ impl DeclarationsRefused {
             DeclKind::Token => &self.tokens,
         }
     }
+}
+
+/// What a node that routes refused because a table held as many rows as its limits state: the
+/// declarations by plane and the future interests not kept. Shared, so that a view the admin
+/// host holds reads the counts the router writes.
+#[derive(Default)]
+struct TableRefusals {
+    declarations: DeclarationsRefused,
+    interests: Counter,
 }
 
 /// The future interest stores an interest would be kept in, by the kind of declaration it asks
@@ -3509,11 +3542,10 @@ pub struct FaceRouter<F: FaceIo, L: RouterEngine, C = TablesCell<F, L>> {
     /// [`future_pushes`](Self#structfield.future_pushes)). Rises once per CLIENT
     /// face told a newly-learned OR completeness-flipped queryable.
     future_qabl_pushes: Counter,
-    /// The declarations refused because their plane was full ([`Self::refused_declarations`]).
-    declarations_refused: DeclarationsRefused,
-    /// The future interests not kept because the node held as many as its limits state
+    /// The declarations refused because their plane was full ([`Self::refused_declarations`]),
+    /// and the future interests not kept because the node held as many as its limits state
     /// ([`Self::refused_interests`]).
-    interests_refused: Counter,
+    refusals: Arc<TableRefusals>,
     /// R2388 (open-debt item 671) — running total of declarations replayed to a
     /// face that has just come up, by
     /// [`replay_declarations_to_new_face`](Self::replay_declarations_to_new_face).
@@ -4209,6 +4241,40 @@ impl<F: FaceIo, L: RouterEngine> Tables<F, L> {
         self.broker_regions().map(|(_, hat)| hat)
     }
 
+    /// The rows of `plane` the node holds for every face: each id a face of a broker hat declared
+    /// under, what the node hosts among them, and each source a mesh hat holds under a key.
+    fn declarations_held(&self, plane: DeclKind) -> usize {
+        let by_face: usize = self
+            .broker_hats()
+            .map(|hat| match plane {
+                DeclKind::Subscriber => hat.subs.declarations(),
+                DeclKind::Queryable => hat.qabls.declarations(),
+                #[cfg(feature = "routing-token-tables")]
+                DeclKind::Token => hat.tokens.declarations(),
+            })
+            .sum();
+        let by_source: usize = self
+            .mesh_hats()
+            .map(|hat| match plane {
+                DeclKind::Subscriber => hat.subs.count(),
+                DeclKind::Queryable => hat.qabls.count(),
+                #[cfg(feature = "routing-token-tables")]
+                DeclKind::Token => hat.tokens.count(),
+            })
+            .sum();
+        by_face + by_source
+    }
+
+    /// The rows the future interest stores hold together: one for each kind of declaration a
+    /// face's interest asks for from now on.
+    fn future_interests_held(&self) -> usize {
+        #[cfg(feature = "routing-token-tables")]
+        let tokens = self.future_tokens.interests();
+        #[cfg(not(feature = "routing-token-tables"))]
+        let tokens = 0;
+        self.future_subs.interests() + self.future_qabls.interests() + tokens
+    }
+
     /// The hats of [`client_regions`](Self::client_regions).
     fn client_hats(&self) -> impl Iterator<Item = &BrokerHat<F, L>> {
         self.client_regions().map(|(_, hat)| hat)
@@ -4486,6 +4552,55 @@ where
     /// `(region, graph)` for each region, as the tables stand now.
     pub fn regions_text(&self) -> Vec<(String, String)> {
         linkstate_regions_of(&self.tables.read())
+    }
+}
+
+/// A read-only handle over the router's tables that reports, when it is asked, each plane's limit,
+/// the rows it holds and the rows it refused (`zext/limits/<plane>`). Held by an admin GET handler
+/// the forwarder stores, which cannot borrow the forwarder; it reads the limits the router was
+/// built with.
+#[cfg(feature = "adminspace-router-linkstate")]
+#[derive(Clone)]
+pub struct RouterTableLimitsView<F: FaceIo, L: RouterEngine> {
+    tables: Arc<TablesCell<F, L>>,
+    refusals: Arc<TableRefusals>,
+    limits: wz_session_core::limits::SessionLimits,
+}
+
+#[cfg(feature = "adminspace-router-linkstate")]
+impl<F: FaceIo, L: RouterEngine> RouterTableLimitsView<F, L>
+where
+    Tables<F, L>: Send + Sync,
+{
+    /// Each plane as the tables stand now: the subscribers, the queryables, the liveliness tokens
+    /// where the build keeps their tables, then the future interests.
+    pub fn planes(&self) -> Vec<wz_admin::adminspace::AdminTableLimit> {
+        use wz_admin::adminspace::AdminTableLimit;
+        let tables = self.tables.read();
+        let declarations = [
+            DeclKind::Subscriber,
+            DeclKind::Queryable,
+            #[cfg(feature = "routing-token-tables")]
+            DeclKind::Token,
+        ];
+        let mut planes: Vec<AdminTableLimit> = declarations
+            .into_iter()
+            .map(|plane| AdminTableLimit {
+                plane: plane.plane_word(),
+                limit: plane.limit_in(&self.limits).most(),
+                rows: tables.declarations_held(plane),
+                ids: Some(tables.mesh_ids.held(plane)),
+                refused: self.refusals.declarations.of(plane).get(),
+            })
+            .collect();
+        planes.push(AdminTableLimit {
+            plane: "interest",
+            limit: self.limits.router_max_interests().most(),
+            rows: tables.future_interests_held(),
+            ids: None,
+            refused: self.refusals.interests.get(),
+        });
+        planes
     }
 }
 
@@ -5026,6 +5141,8 @@ router_entry_points! { cell on_tables:
     fn declarations_view(&self) -> RouterDeclarationsView<F, L>;
     #[cfg(feature = "adminspace-router-linkstate")]
     fn linkstate_regions_view(&self) -> LinkstateRegionsView<F, L>;
+    #[cfg(feature = "adminspace-router-linkstate")]
+    fn table_limits_view(&self) -> RouterTableLimitsView<F, L>;
     #[cfg(feature = "adminspace-core")]
     fn admin_sessions(&self) -> Vec<wz_admin::adminspace::AdminSession>;
     #[cfg(feature = "adminspace-introspection-handlers")]
@@ -5514,9 +5631,9 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// plane, the build's default where its tables grow, refuses none of it, as zenoh's router.
     pub fn refused_declarations(&self) -> RefusedDeclarations {
         RefusedDeclarations {
-            subscribers: self.declarations_refused.subscribers.get(),
-            queryables: self.declarations_refused.queryables.get(),
-            tokens: self.declarations_refused.tokens.get(),
+            subscribers: self.refusals.declarations.subscribers.get(),
+            queryables: self.refusals.declarations.queryables.get(),
+            tokens: self.refusals.declarations.tokens.get(),
         }
     }
 
@@ -5524,7 +5641,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// its limits ([`Self::with_limits`]) state under `ROUTER_MAX_INTERESTS`. Each such interest
     /// got its current answer and its final; nothing declared later is pushed for it. Only rises.
     pub fn refused_interests(&self) -> usize {
-        self.interests_refused.get()
+        self.refusals.interests.get()
     }
 
     /// The bounds a hosted queryable's replies are staged under ([`Self::with_limits`]).
@@ -5947,8 +6064,7 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
             future_pushes: Counter::new(),
             face_up_replays: Counter::new(),
             future_qabl_pushes: Counter::new(),
-            declarations_refused: DeclarationsRefused::default(),
-            interests_refused: Counter::new(),
+            refusals: Arc::default(),
             #[cfg(feature = "routing-token-tables")]
             future_token_pushes: Counter::new(),
             ingress_interceptors: L::rw_lock(InterceptorChain::new()),
@@ -6732,14 +6848,11 @@ impl<
         if adds == 0 {
             return true;
         }
-        let held = tables.future_subs.interests() + tables.future_qabls.interests();
-        #[cfg(feature = "routing-token-tables")]
-        let held = held + tables.future_tokens.interests();
-        if limit.admits(held.saturating_add(adds)) {
+        if limit.admits(tables.future_interests_held().saturating_add(adds)) {
             return true;
         }
-        self.interests_refused.bump();
-        let so_far = self.interests_refused.get();
+        self.refusals.interests.bump();
+        let so_far = self.refusals.interests.get();
         // As a refused declaration's: the first line and one at each doubling.
         if so_far.is_power_of_two() {
             wz_session_core::diag_warn!(
@@ -6754,36 +6867,7 @@ impl<
 
     /// The bound the node's limits state for the rows of `plane`.
     fn declaration_limit(&self, plane: DeclKind) -> wz_session_core::limit_binding::Quota {
-        match plane {
-            DeclKind::Subscriber => self.limits.router_max_subscribers(),
-            DeclKind::Queryable => self.limits.router_max_queryables(),
-            #[cfg(feature = "routing-token-tables")]
-            DeclKind::Token => self.limits.router_max_tokens(),
-        }
-    }
-
-    /// The rows of `plane` the node holds for every face: each id a face of a broker hat declared
-    /// under, what the node hosts among them, and each source a mesh hat holds under a key.
-    fn declarations_held(&self, plane: DeclKind) -> usize {
-        let by_face: usize = self
-            .broker_hats()
-            .map(|hat| match plane {
-                DeclKind::Subscriber => hat.subs.declarations(),
-                DeclKind::Queryable => hat.qabls.declarations(),
-                #[cfg(feature = "routing-token-tables")]
-                DeclKind::Token => hat.tokens.declarations(),
-            })
-            .sum();
-        let by_source: usize = self
-            .mesh_hats()
-            .map(|hat| match plane {
-                DeclKind::Subscriber => hat.subs.count(),
-                DeclKind::Queryable => hat.qabls.count(),
-                #[cfg(feature = "routing-token-tables")]
-                DeclKind::Token => hat.tokens.count(),
-            })
-            .sum();
-        by_face + by_source
+        plane.limit_in(&self.limits)
     }
 
     /// Whether `declared`, which `inbound` declared under `decl_id`, would add a row of `plane`:
@@ -6845,12 +6929,13 @@ impl<
         let adds_id = matches!(declared, Declared::Sourced(_))
             && self.numbers_declarations(region)
             && !self.tables.mesh_ids.holds(plane, inbound, decl_id);
-        let row_fits = !adds_row || limit.admits(self.declarations_held(plane).saturating_add(1));
+        let row_fits =
+            !adds_row || limit.admits(self.tables.declarations_held(plane).saturating_add(1));
         let id_fits = !adds_id || limit.admits(self.tables.mesh_ids.held(plane).saturating_add(1));
         if row_fits && id_fits {
             return true;
         }
-        let refused = self.declarations_refused.of(plane);
+        let refused = self.refusals.declarations.of(plane);
         refused.bump();
         let so_far = refused.get();
         // Each refusal is counted; the line is written at the first and at each doubling, so a
@@ -15794,6 +15879,18 @@ where
     pub fn linkstate_regions_view(&self) -> LinkstateRegionsView<F, L> {
         LinkstateRegionsView {
             tables: Arc::clone(&self.fwd.tables),
+        }
+    }
+
+    /// A read-only handle that reports each plane's limit, rows and refusals when it is asked:
+    /// the admin host's `zext/limits/<plane>` render seam, held by the GET handler the forwarder
+    /// itself stores, for the reason [`sessions_view`](Self::sessions_view) gives.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    pub fn table_limits_view(&self) -> RouterTableLimitsView<F, L> {
+        RouterTableLimitsView {
+            tables: Arc::clone(&self.fwd.tables),
+            refusals: Arc::clone(&self.fwd.refusals),
+            limits: self.fwd.limits,
         }
     }
 
@@ -33685,6 +33782,98 @@ mod tests {
         assert_eq!(fwd.refused_declarations().subscribers, 1);
         fwd.deregister(FaceId(0));
         assert_eq!(ids(&fwd), 0, "a face gone holds no id");
+    }
+
+    /// The view the admin host holds reports each plane as the tables stand when it is asked, not
+    /// when it was taken: the limit, the rows of every face and source, the ids a numbering face
+    /// is kept, and the refusals.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    #[test]
+    fn the_table_limits_view_reports_each_plane_as_it_stands() {
+        use wz_admin::adminspace::AdminTableLimit;
+        let limits = declarations_limited_to(2);
+        let most = subscribers_stated(&limits);
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let view = fwd.table_limits_view();
+        let (client, _sc) = face(zid(0xAA), WIRE_CLIENT);
+        let (peer, _sp) = face(zid(0xBB), WIRE_PEER);
+        fwd.register(FaceId(0), &client);
+        fwd.register(FaceId(1), &peer);
+        fwd.tick();
+        forward_one(&fwd, FaceId(1), declare_sub_id(7, "demo/peer"));
+        // The peer's row and `most - 1` of the client's fill the plane; the last is refused.
+        for n in 1..=most {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                declare_sub_id(n as u64, &format!("demo/{n}")),
+            );
+        }
+        let planes = view.planes();
+        let words: Vec<&str> = planes.iter().map(|plane| plane.plane).collect();
+        #[cfg(feature = "routing-token-tables")]
+        assert_eq!(words, ["subscriber", "queryable", "token", "interest"]);
+        #[cfg(not(feature = "routing-token-tables"))]
+        assert_eq!(words, ["subscriber", "queryable", "interest"]);
+        assert_eq!(
+            planes[0],
+            AdminTableLimit {
+                plane: "subscriber",
+                limit: Some(most),
+                rows: most,
+                ids: Some(1),
+                refused: 1,
+            }
+        );
+        assert_eq!(
+            planes[1],
+            AdminTableLimit {
+                plane: "queryable",
+                limit: limits.router_max_queryables().most(),
+                rows: 0,
+                ids: Some(0),
+                refused: 0,
+            }
+        );
+        assert_eq!(
+            planes.last(),
+            Some(&AdminTableLimit {
+                plane: "interest",
+                limit: limits.router_max_interests().most(),
+                rows: 0,
+                ids: None,
+                refused: 0,
+            })
+        );
+    }
+
+    /// The interests plane of the view counts a row for each future interest kept and the one
+    /// past the limit as refused.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    #[test]
+    fn the_table_limits_view_reports_the_future_interests() {
+        use wz_admin::adminspace::AdminTableLimit;
+        let (limits, most) = interests_limited_to(2);
+        let fwd = RouterForwarder::new(zid(0x01)).with_limits(&limits);
+        let (asker, _sa) = face(zid(0xAA), WIRE_CLIENT);
+        fwd.register(FaceId(0), &asker);
+        for id in 1..=most as u64 + 1 {
+            forward_one(
+                &fwd,
+                FaceId(0),
+                interest_with_mode(id, &format!("demo/{id}/**"), true, true, true, false, false),
+            );
+        }
+        assert_eq!(
+            fwd.table_limits_view().planes().last(),
+            Some(&AdminTableLimit {
+                plane: "interest",
+                limit: Some(most),
+                rows: most,
+                ids: None,
+                refused: 1,
+            })
+        );
     }
 
     /// The same for a query the hosted queryable keeps: ten replies made through it all reach the

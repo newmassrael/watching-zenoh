@@ -1,7 +1,8 @@
 # Router table limits
 
-Status: design, 2026-12-08. The first three units (section 7) are built: the three declaration
-planes, the future interests and the index of a numbering face's ids.
+Status: design, 2026-12-08. The first four units (section 7) are built: the three declaration
+planes, the future interests, the index of a numbering face's ids and the admin space leaf that
+reads them.
 
 ## 1. What is bounded, and why
 
@@ -97,8 +98,29 @@ no store keeps. An interest of an id the face holds already replaces its row; it
 
 `FaceRouter::refused_declarations()` answers a `RefusedDeclarations` of three counts, one per
 plane, and `FaceRouter::refused_interests()` the interests not kept, each only rising: what tells
-an operator that a limit was reached. A leaf of the router's
-admin space carrying them is a later step; the counts are what it will read.
+an operator that a limit was reached.
+
+A node that routes answers the same in its admin space, one leg per plane under
+`@/<zid>/<whatami>/zext/limits/<plane>` (`subscriber`, `queryable`, `token` where the build keeps
+the token tables, `interest`), each an `application/json` document:
+
+```json
+{"limit":64,"rows":3,"ids":1,"refused":0}
+```
+
+- `limit` is the number the node's limits state for the plane, `null` where they state none;
+- `rows` is the rows the plane holds now (section 3), what the node hosts among them;
+- `ids` is the ids the node keeps for the faces that number their declarations, which the same
+  limit bounds; the interests plane keeps no such index and leaves it out;
+- `refused` is the count above.
+
+The leg is under the root of wz's own keys (`zext`, as the surface document is), because zenohd
+bounds no such table and answers no such leg. It is built under `adminspace-router-linkstate`, the
+router admin legs, off by default in the crates that carry them; the `zenoh` facade's node turns it
+on with its other router admin legs. The surface document lists the leg for a router and a peer,
+one item per plane, and a node whose session holds no router tables answers none. The
+document is read per GET from a view of the tables (`RouterTableLimitsView`), so it is what the
+tables hold when the GET arrives. The read permission refuses it as it refuses every admin leg.
 
 ## 7. Units
 
@@ -107,7 +129,8 @@ admin space carrying them is a later step; the counts are what it will read.
 2. Built. `ROUTER_MAX_INTERESTS`, the gate in `respond_to_interest` (section 5) and its count.
 3. Built. The index of a numbering face's ids (`MeshDeclaredIds`), held to the plane's limit apart
    from the rows (section 3), with a count per plane kept as it is written.
-4. The admin space leaf of section 6.
+4. Built. The admin space leaf of section 6, answered by the hosts that hold a router's tables
+   (the `zenoh` facade's node, the demo's router and peer).
 5. What a face was told under a future interest (the declarations the store keeps per face so that
    a withdrawal is told under the same id) is as many as the declarations its interests matched,
    so it is bounded by the declaration limits times the faces, not by a limit of its own.
@@ -128,4 +151,10 @@ choose it, and to the build's value otherwise:
   again, makes room by a retraction by id, and gives back every id when its face goes;
 - an interest past the interest limit is answered with what is held and its final, and is not
   kept; a future-only one is sent nothing; a held id is kept again and a final makes room; an
-  interest takes a row per kind it asks for; the default limits keep every interest.
+  interest takes a row per kind it asks for; the default limits keep every interest;
+- the view of the tables reports each plane as it stands when it is asked (the limit, the rows of
+  a client and a peer, the peer's id, the refusal) and the interests kept and refused.
+
+In `wz-admin`'s tests: the leg answers one document per plane with the bytes above, only the
+planes a GET reaches, nothing when the read permission is off, and the manifest lists it for a
+router and a peer and not for a client.
