@@ -36,7 +36,6 @@ This package is the single-threaded arm (`host-peer-ext-admin-st`).
 |---|---|
 | `release/bin/wz_capi_pico-1.dll` | the optimised library |
 | `release/lib/wz_capi_pico.lib` | its import library, which a program links |
-| `debug/bin/`, `debug/lib/` | the same two files of the debug build |
 | `include/zenoh-pico.h`, `include/zenoh-pico/` | zenoh-pico's own headers, with the `config.h` of this library's build |
 | `include/zext.h` | the declarations of the library's own doors |
 | `include/zext/` | the headers `zext.h` includes, one per domain of those doors |
@@ -50,8 +49,10 @@ This package is the single-threaded arm (`host-peer-ext-admin-st`).
 | `THIRD-PARTY-NOTICES.md`, `licenses/` | the packages the library links, and their licence texts |
 | `manifest.json` | the size and SHA-256 of every other file of the package |
 
-The debug and release libraries have the same file name, so a program takes one directory pair,
-`release\` or `debug\`, for both its link and its run.
+The package carries the release build of the library alone. A program built in Visual Studio's Debug
+configuration links and runs it as a Release one does: the library links no C runtime of Visual
+Studio's, so a program's own runtime, debug or not, is never the library's. A debugger reads the
+library's symbols (`.pdb`), which are kept apart from the package with the build that made it.
 
 ## Without Rust's standard library
 

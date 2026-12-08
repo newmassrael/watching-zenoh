@@ -6,12 +6,12 @@
 //! as zenoh's node answers under `scouting/multicast/listen`. Whether a datagram is answered, and
 //! with what, is the session core's (`wz_session_core::scout_responder`); this holds the sockets.
 //!
-//! The group's socket is bound and joined by the open ([`ScoutAnswer::bind`]), so a node that
+//! The group's socket is bound and joined by the open (`ScoutAnswer::bind`), so a node that
 //! cannot join its group fails its open, as upstream's does with the `?` on its multicast bind.
 //! It is read by the session's own read, one more input its wait names beside the links
-//! ([`ScoutAnswer::input`]), and a Scout it finds is answered under the session's lock
-//! ([`ScoutAnswer::answer_found`]): no thread and no task of its own. The answering begins once the
-//! open returns ([`ScoutAnswer::arm`]), as upstream's client answers only after it connected
+//! (`ScoutAnswer::input`), and a Scout it finds is answered under the session's lock
+//! (`ScoutAnswer::answer_found`): no thread and no task of its own. The answering begins once the
+//! open returns (`ScoutAnswer::arm`), as upstream's client answers only after it connected
 //! (`zenoh/src/net/runtime/orchestrator.rs` @ `async fn start_client(&self) -> ZResult<()> {`).
 //!
 //! The Hello leaves by the socket bound to the address nearest the asker, as upstream's does

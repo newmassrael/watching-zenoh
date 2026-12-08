@@ -426,7 +426,6 @@ mod shared_get_allocations {
 
 #[test]
 fn a_session_says_when_its_links_may_name_keys_their_own_way() {
-    use wz_capi_port::SessionApi;
     each_seed(|seed| {
         let sim = Sim::new(seed);
         let (shared, _) = listener(&sim, Some(dictionary()), KeyWireForm::Shared);

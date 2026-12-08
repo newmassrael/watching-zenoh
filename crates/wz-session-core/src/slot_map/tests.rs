@@ -1521,6 +1521,59 @@ fn an_on_use_table_takes_its_rows_at_its_first_insert_and_holds_its_count() {
     assert!(!whole.holds_rows());
 }
 
+/// An on-use table whose allocator refuses the rows of its first insert hands the value back and
+/// takes neither column's rows, and takes them at the next insert the allocator gives them to.
+/// Turned red by a growth that counts a slot in one column whose other column was refused, or that
+/// marks a refused column's rows taken.
+#[cfg(feature = "alloc")]
+#[test]
+fn an_on_use_table_refused_its_rows_takes_none_and_takes_them_after() {
+    let mut map = SlotMap::<Test, u32, 8, crate::bounded::OnUse>::counted(3);
+    let refused = crate::test_heap::refused(|| map.insert(1));
+    match refused {
+        Err(CapacityFull(back)) => assert_eq!(back, 1),
+        Ok(_) => panic!("a row went in with its rows refused"),
+    }
+    assert!(!map.holds_rows(), "a refused insert takes no column's rows");
+    assert!(map.is_empty());
+    let first = map
+        .insert(2)
+        .expect("a row once the allocator gives its rows");
+    assert!(map.holds_rows());
+    assert_eq!(map.get(first), Some(&2));
+    assert_eq!(map.len(), 1);
+}
+
+/// Rows of more bytes and a wider alignment than a slot's metadata go in each at its own row's
+/// stride and alignment, through the one body every on-use table grows by, and read back as put.
+/// Turned red by a growth that writes a row at the metadata's stride or alignment, or by one that
+/// counts a slot it wrote no row for.
+#[cfg(feature = "alloc")]
+#[test]
+fn an_on_use_table_of_wide_rows_puts_each_at_its_stride() {
+    #[derive(Debug, PartialEq)]
+    #[repr(align(16))]
+    struct Wide([u64; 3]);
+    let mut map = SlotMap::<Test, Wide, 4, crate::bounded::OnUse>::counted(4);
+    let handles = [0_u64, 1, 2, 3].map(|i| {
+        map.insert(Wide([i, i + 1, i + 2]))
+            .expect("a row under the count")
+    });
+    assert!(map.is_full());
+    let mut places = [0_usize; 4];
+    for (at, (handle, i)) in handles.iter().zip(0_u64..).enumerate() {
+        let row = map.get(*handle).expect("a row put");
+        assert_eq!(row, &Wide([i, i + 1, i + 2]));
+        assert_eq!(row as *const Wide as usize % 16, 0, "aligned for its row");
+        places[at] = row as *const Wide as usize;
+    }
+    places.sort_unstable();
+    let stride = core::mem::size_of::<Option<Wide>>();
+    for pair in places.windows(2) {
+        assert_eq!(pair[1] - pair[0], stride, "one row's stride apart");
+    }
+}
+
 /// An on-use table of all zero bytes counted where it lies holds the count it was handed, as one
 /// `counted` made does, in both columns and in its bound, and refuses a row past it. Turned red by a
 /// `count_to` that leaves either column or the bound at the build's `N`.
@@ -2055,13 +2108,22 @@ fn a_column_takes_its_room_from_its_span() {
 
 /// Where a column's rows lie is one place in a build without the growable policy's chunked column
 /// (no `alloc`, or `heap-tables-refused`), so the row access every table inlines carries no chunk
-/// flag there, and the flag beside the place where the build keeps that column. Turned red by a
-/// chunk flag left in a build that refuses the growable policy's tables, or one dropped where
-/// they are kept.
+/// flag there, and the flag beside the place where the build keeps that column; the refused
+/// column itself has no room for a row. Turned red by a chunk flag left in a build that refuses
+/// the growable policy's tables, one dropped where they are kept, or a refused column that takes
+/// a row.
 #[test]
 fn rows_lie_at_one_place_unless_the_build_keeps_chunked_columns() {
     let one_place = core::mem::size_of::<RowsAt>() == core::mem::size_of::<NonNull<u8>>();
     let chunked = cfg!(all(feature = "alloc", not(feature = "heap-tables-refused")));
     assert_eq!(one_place, !chunked);
     assert_eq!(HEAP_TABLES_REFUSED, cfg!(feature = "heap-tables-refused"));
+    // Made apart from the constant whose assertion fails the build.
+    #[cfg(all(feature = "alloc", feature = "heap-tables-refused"))]
+    {
+        let mut refused = HeapRowsRefused::<u32>(PhantomData);
+        assert!(!refused.has_room());
+        assert!(!refused.room_for_one());
+        assert!(matches!(refused.push(7), Err(CapacityFull(7))));
+    }
 }

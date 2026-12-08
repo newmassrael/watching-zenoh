@@ -2158,7 +2158,7 @@ impl<R: SessionRuntime> TxRoute<'_, R> {
         place.frame_by(emit.mtu, emit.sn_mask, emit.max_reassembly_bytes);
         place.numbers_mut().on_ring(emit.sn_mask);
         #[cfg(not(feature = "tx-lend-only"))]
-        place.lend_mut().expect(emit.worst_case_payload);
+        place.lend_mut().size_next_frame(emit.worst_case_payload);
         #[cfg(feature = "transport-batching")]
         let open_before = place.open_frame();
         let wire = LinkWire::new(self);

@@ -3748,7 +3748,7 @@ def selftest() -> int:
     policies = [pol for pol in decl["policies"] if pol.get("brought_by")]
     for profile in PROGRAM_PROFILES:
         kconf = wz_config.resolve([wz_config.PROFILES / f"{profile}.conf"])
-        feats = set(wz_config.resolved_features(decl, "pico", kconf))
+        feats = set(wz_config.configured_features(decl, "pico", kconf))
         off = [pol["id"] for pol in policies
                if feats & set(pol["brought_by"]) and wz_config.resolved_policy(kconf, pol) != "on"]
         expect(f"{profile} opens its sessions with each delivery its header's local switches state on",

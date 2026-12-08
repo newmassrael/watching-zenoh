@@ -128,7 +128,8 @@ lane) or the lane runs only where the module is loaded.
 ## 4. `rx-callback-offload`
 
 **Upstream.** A callback runs on the thread that delivers the sample
-(`zenoh/src/api/handlers/callback.rs`); taking work off that thread is a channel the application
+(`zenoh/src/api/handlers/callback.rs` @
+`pub struct Callback<T> {`); taking work off that thread is a channel the application
 drains: `FifoChannel`, which blocks the delivering thread when full
 (`zenoh/src/api/handlers/fifo.rs` @ `pub struct FifoChannel {`), or `RingChannel`, which drops the
 oldest (`zenoh/src/api/handlers/ring.rs` @ `/// The oldest elements will be dropped when newer ones arrive.`).

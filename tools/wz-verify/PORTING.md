@@ -368,6 +368,7 @@ is where to start reading, not a proof; a port confirms it against the script.
 | `narrow_vle_read_census` |  |  |  |  |  | .rs text, git | wired |
 | `nda_scan_selftest` |  |  |  |  | yes | git | not |
 | `negotiated_axis_witness_gate` |  |  |  |  |  | .rs text | wired |
+| `night_dispatch` |  |  |  | JSON |  |  | not |
 | `no_allocator_link_gate` |  |  | yes | JSON |  | .rs text, cargo, ELF tools | not |
 | `no_heap_ratchet_gate` | via gate_reason_claims | via upstream_citation_anchor_gate, nondefault_feature_legs_gate | via wz_config, upstream_switch_map, ... | TOML (via), JSON, MD (via) | via upstream_citation_anchor_gate, gate_reason_claims | .rs text, git (via), cargo (via), ELF tools (via) | wired |
 | `nondefault_feature_legs_gate` |  | yes |  | MD |  | .rs text | wired |

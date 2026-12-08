@@ -414,6 +414,7 @@ mod thread_turns {
         }
 
         /// This host, its ledger's waker `lease`, which the script reads.
+        #[cfg(feature = "query")]
         fn with_lease(self, lease: &Arc<LeaseRung>) -> Self {
             Self {
                 lease: Arc::clone(lease),

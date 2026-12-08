@@ -326,6 +326,20 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.plane.stale()
     }
 
+    /// How many replies of the session's reader were refused to their callbacks for want of a
+    /// head or the bytes to hold them while their link had no room (`owed::OwedAnswers::unheld`).
+    #[cfg(all(test, feature = "std", wz_finals_kept))]
+    pub(crate) fn replies_unheld(&self) -> u64 {
+        self.answers_owed.unheld()
+    }
+
+    /// How many answers the reader owed a link were sent past its wait for room, left to the
+    /// session's expiry policy (`owed::OwedAnswers::expired`).
+    #[cfg(all(test, feature = "std", wz_finals_kept))]
+    pub(crate) fn answers_expired(&self) -> u64 {
+        self.answers_owed.expired()
+    }
+
     /// Keep the query `row` names, whose callback this thread runs: its row keeps what its replies
     /// are built from beside its key, read from the thread's record of the answer, which the
     /// caller keeps, and one hold more of its Final. A query kept already is kept once more. The

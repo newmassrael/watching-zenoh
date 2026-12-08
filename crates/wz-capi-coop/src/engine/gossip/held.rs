@@ -24,9 +24,6 @@ use crate::arena::GossipRowCounts;
 pub(crate) const NODE_ROWS: usize = caps::MAX_GOSSIP_NODES + 1;
 /// The locators a node row keeps.
 pub(crate) const LOCATOR_ROWS: usize = caps::MAX_GOSSIP_LOCATORS;
-/// The most face rows a session's gossip holds: the dial role's face and each one `MAX_FACES`
-/// admits beside it.
-pub(crate) const FACE_ROWS: usize = caps::MAX_FACES + 1;
 /// The bytes of the span the gossip owes in, derived from its rows (`owed_span_bytes`).
 pub(crate) const OWED_BYTES: usize = owed_span_bytes(NODE_ROWS, LOCATOR_ROWS);
 /// A node row.
@@ -35,7 +32,8 @@ pub(crate) type NodeRowOf = NodeSlotOf<NODE_ROWS, LOCATOR_ROWS>;
 pub(crate) type FaceRowOf = FaceSlotOf<NODE_ROWS>;
 
 type Nodes = BoundedVec<NodeRowOf, NODE_ROWS, crate::StatePolicy>;
-type Faces = BoundedVec<FaceRowOf, FACE_ROWS, crate::StatePolicy>;
+/// The face rows: the dial role's face and each one `MAX_FACES` admits beside it.
+type Faces = BoundedVec<FaceRowOf, { caps::MAX_FACES + 1 }, crate::StatePolicy>;
 type OwedBytes = BoundedVec<u8, OWED_BYTES, crate::StatePolicy>;
 pub(super) type Store = HeldGossipStore<Nodes, Faces, NODE_ROWS, LOCATOR_ROWS>;
 
@@ -143,11 +141,14 @@ impl OwedSpace {
         // nothing but this call: a carrier reads only the records before `carried`, and every
         // other access is made under the session's lock, which this call runs under.
         let rest = unsafe {
-            core::slice::from_raw_parts_mut(self.at.as_ptr().add(start), self.len - start)
+            core::slice::from_raw_parts_mut(
+                self.at.as_ptr().add(start),
+                self.len.saturating_sub(start),
+            )
         };
-        let mut owed = Owed::resume(rest, self.used - start);
+        let mut owed = Owed::resume(rest, self.used.saturating_sub(start));
         f(&mut owed);
-        let used = start + owed.used();
+        let used = start.saturating_add(owed.used());
         let grew = used > self.used;
         self.used = used;
         grew
@@ -175,7 +176,7 @@ impl OwedSpace {
     /// Whether any are owed.
     pub(super) fn end_carry(&mut self) -> bool {
         let carried = core::mem::take(&mut self.carried);
-        let rest = self.used - carried;
+        let rest = self.used.saturating_sub(carried);
         // SAFETY: both runs lie in the span, which nothing else reaches now: the carrier is done,
         // and this runs under the session's lock.
         unsafe {
@@ -258,7 +259,7 @@ mod tests {
     pub(super) fn rows() -> GossipRows {
         let counts = GossipRowCounts {
             nodes: NODE_ROWS,
-            faces: FACE_ROWS,
+            faces: caps::MAX_FACES + 1,
             owed_bytes: OWED_BYTES,
         };
         #[cfg(not(wz_on_use))]
@@ -281,7 +282,7 @@ mod tests {
         let held = rows();
         assert_eq!(
             (held.nodes.len(), held.faces.len(), held.owed.len()),
-            (NODE_ROWS, FACE_ROWS, OWED_BYTES)
+            (NODE_ROWS, caps::MAX_FACES + 1, OWED_BYTES)
         );
         let short = GossipRows {
             counts: GossipRowCounts {

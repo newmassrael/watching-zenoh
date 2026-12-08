@@ -6,7 +6,8 @@
 //! came.
 //!
 //! Both peers are the exported C ABI, so this is the drop-in program's own view. Real pico's
-//! `z_close` moves no outbound byte (`_z_session_close`, `vendor/zenoh-pico/src/session/utils.c`):
+//! `z_close` moves no outbound byte (`vendor/zenoh-pico/src/session/utils.c` @
+//! `z_result_t _z_session_close(_z_session_t *zn) {`):
 //! its `z_put` writes on the calling thread the whole way down (`_z_write` -> `_z_send_n_msg` ->
 //! `_z_transport_tx_send_n_msg`), so by the time it returns the bytes are the kernel's. A session
 //! of this library stages what a put hands it into its links' queues and open frames, which pico

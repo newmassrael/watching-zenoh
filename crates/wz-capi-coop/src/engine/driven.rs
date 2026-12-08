@@ -27,9 +27,11 @@ use wz_runtime_coop::ClockSource;
 use super::{lock, os, CoopEngine, CoopLinks, EngineHold, ProgramTaskRefused, ReadTask};
 
 /// What a driver waits on for one entry of the read's wait: a socket or the session's wake by the
-/// stack's number for it, and anything else as no handle the host's readiness names.
+/// stack's number for it, and anything else as no handle the host's readiness names. A socket
+/// waited on for its room alone is named as such.
 fn handle_of(wait: LinkWait) -> DriveHandle {
     match wait.on {
+        WaitOn::Socket(handle) if !wait.input => DriveHandle::Room { handle },
         WaitOn::Socket(handle) => DriveHandle::Socket {
             handle,
             room: wait.room,
@@ -189,38 +191,6 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A socket and the session's wake are named by the stack's number for them, room asked of a
-    /// socket kept; a link of the program's transport and a Windows event are no handle a
-    /// readiness interface names. Turned red by a wait named by the wrong number or kind, a room
-    /// dropped, or a handle named that the host's readiness cannot wait on.
-    #[test]
-    fn a_wait_is_named_to_the_driver_by_the_hosts_number_or_not_at_all() {
-        assert_eq!(
-            handle_of(LinkWait::input_or_room(WaitOn::Socket(5))),
-            DriveHandle::Socket {
-                handle: 5,
-                room: true
-            }
-        );
-        assert_eq!(
-            handle_of(LinkWait::input(WaitOn::Wake(4))),
-            DriveHandle::Wake { handle: 4 }
-        );
-        assert_eq!(
-            handle_of(LinkWait::input(WaitOn::AppLink(9))),
-            DriveHandle::Unnamed
-        );
-        assert_eq!(
-            handle_of(LinkWait::input(WaitOn::Event(3))),
-            DriveHandle::Unnamed
-        );
-    }
-}
-
 impl<L, C, Abi> DrivenSession for EngineHold<CoopEngine<L, C, Abi>>
 where
     L: CoopLinks + 'static,
@@ -248,5 +218,42 @@ where
     fn end(&self, run: DrivenRun) {
         let engine: &CoopEngine<L, C, Abi> = self;
         engine.end_driven_reader(run);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A socket and the session's wake are named by the stack's number for them, room asked of a
+    /// socket kept, and a socket waited on for room alone named so; a link of the program's
+    /// transport and a Windows event are no handle a readiness interface names. Turned red by a
+    /// wait named by the wrong number or kind, a room dropped, an input asked of a socket waited
+    /// on for room alone, or a handle named that the host's readiness cannot wait on.
+    #[test]
+    fn a_wait_is_named_to_the_driver_by_the_hosts_number_or_not_at_all() {
+        assert_eq!(
+            handle_of(LinkWait::input_or_room(WaitOn::Socket(5))),
+            DriveHandle::Socket {
+                handle: 5,
+                room: true
+            }
+        );
+        assert_eq!(
+            handle_of(LinkWait::room(WaitOn::Socket(6))),
+            DriveHandle::Room { handle: 6 }
+        );
+        assert_eq!(
+            handle_of(LinkWait::input(WaitOn::Wake(4))),
+            DriveHandle::Wake { handle: 4 }
+        );
+        assert_eq!(
+            handle_of(LinkWait::input(WaitOn::AppLink(9))),
+            DriveHandle::Unnamed
+        );
+        assert_eq!(
+            handle_of(LinkWait::input(WaitOn::Event(3))),
+            DriveHandle::Unnamed
+        );
     }
 }

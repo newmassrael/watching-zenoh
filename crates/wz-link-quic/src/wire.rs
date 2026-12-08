@@ -7,7 +7,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_int;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::task::Waker;
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,7 @@ use quinn_proto::{
     Transmit, VarInt, WriteError,
 };
 use rustls::pki_types::CertificateDer;
+use wz_host_sync::{Mutex, MutexGuard};
 use wz_runtime_coop::session_drive::WaitOn;
 use wz_runtime_coop::stream_link::{
     ms_until_unix, StreamEnds, StreamListen, StreamSocket, WallClock,
@@ -227,6 +228,14 @@ impl Conn {
         for stream in self.bi.into_iter().chain(self.uni.iter().copied()) {
             let _ = self.conn.send_stream(stream).finish();
         }
+    }
+
+    /// Whether the peer acknowledged every byte of every stream this end writes, its end
+    /// included: quinn counts a stream as sending until then (`Streams::send_streams`), and its
+    /// close does not deliver what it holds unacknowledged, nor goes out itself while that fills
+    /// the congestion window. A connection that ended has nothing more to deliver.
+    fn delivered(&mut self) -> bool {
+        matches!(self.state, State::Ended(_)) || self.conn.streams().send_streams() == 0
     }
 
     /// The streams the peer opened since the last look.
@@ -665,7 +674,7 @@ struct Shared<U> {
 
 impl<U: DatagramSocket> Shared<U> {
     fn wire(&self) -> MutexGuard<'_, Wire> {
-        self.wire.lock().unwrap_or_else(PoisonError::into_inner)
+        self.wire.lock()
     }
 
     /// The endpoint, driven now, in a call that reads the connection `reading` when it is one.
@@ -906,13 +915,20 @@ impl<U: DatagramSocket> StreamSocket for QuicConnection<U> {
 
     // The sending half alone, as the stream socket's end is: each of this end's streams is
     // finished, so the peer reads every byte written on it and then the stream's end, and the
-    // connection is closed when it is let go of (its drop). Upstream closes the connection at once
+    // connection is closed when it is let go of (its drop), which the link's close puts off until
+    // the peer has acknowledged it all (`Self::delivered`). Upstream closes the connection at once
     // (`io/zenoh-link-commons/src/quic/unicast.rs` @
     // `self.conn.close(quinn::VarInt::from_u32(0), &[0]);`), which drops what the peer has not
     // acknowledged; docs/upstream-parity.md section 7 holds the difference. A connection of
     // datagrams alone has no stream to finish, and ends at its drop.
     fn shutdown(&self) {
         self.with(Conn::finish_sending);
+    }
+
+    // Asked with the endpoint driven, so an acknowledgement that came is read; a connection the
+    // endpoint no longer holds has nothing to deliver.
+    fn delivered(&self) -> bool {
+        self.with(Conn::delivered).unwrap_or(true)
     }
 }
 

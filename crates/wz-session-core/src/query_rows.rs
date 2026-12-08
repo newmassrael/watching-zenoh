@@ -76,6 +76,28 @@ pub struct UnsentFinal {
 }
 
 impl UnsentFinal {
+    /// The Final of the query `rid` of link `generation`, of `qos`, owed to place `at` of the
+    /// engine and held by no row: what an engine keeps of the Final it answers a refused Request
+    /// with, and the address of a reply it holds for its link's room.
+    pub fn of(generation: u64, rid: RequestId, at: usize, qos: QosLevel) -> Self {
+        Self {
+            generation: generation_key(generation),
+            rid,
+            at: u16::try_from(at).unwrap_or(u16::MAX),
+            qos,
+        }
+    }
+
+    /// Whether `other` ends or answers the same query: the same link, request id and place.
+    pub const fn same_query(&self, other: &Self) -> bool {
+        self.generation == other.generation && self.rid == other.rid && self.at == other.at
+    }
+
+    /// Whether `other` goes over the same link as this: the same place and link generation.
+    pub const fn same_link(&self, other: &Self) -> bool {
+        self.generation == other.generation && self.at == other.at
+    }
+
     /// The request id of the query the Final ends.
     pub const fn rid(&self) -> RequestId {
         self.rid
@@ -650,6 +672,20 @@ impl<P: Storage, K: KeptAnswers> FinalHolds<P, K> {
             left = true;
         }
         left
+    }
+
+    /// Whether the Final of a query that came by place `at` is leaving or was left unsent: what
+    /// the read of that place owes its link before it reads another record of it.
+    pub fn owes_at(&self, at: usize) -> bool {
+        self.holds
+            .iter()
+            .any(|h| !h.stage.is_live() && usize::from(h.at) == at)
+    }
+
+    /// The QoS the Final of a query of `qos` carries, in the dialect the table owes its Finals in
+    /// ([`Self::write_finals_in`]): what a Final no row holds is sent with.
+    pub fn final_qos(&self, qos: QosLevel) -> QosLevel {
+        self.dialect.final_qos(qos)
     }
 
     /// Whether a Final waits to be sent again ([`Self::take_unsent`]).

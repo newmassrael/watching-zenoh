@@ -7715,6 +7715,98 @@ mod unicast_transport {
         );
     }
 
+    /// A read of a compressed batch its link keeps stops where the session's sink takes no further
+    /// record and reads on from there when the link lends the same datagram again, as a bare
+    /// batch's read does: of a batch of two KeepAlives, a session that closes on the first takes
+    /// that one and keeps the rest, and the next step's read takes the second. The CONTROL is the
+    /// same batch read by an open session, which takes both in one step. Turned red by an inflated
+    /// batch read as one its link does not keep (both taken while the session takes no further
+    /// record), or by a read on that inflates the datagram again rather than reading on in the
+    /// batch kept.
+    #[cfg(all(
+        feature = "rx-in-place",
+        feature = "alloc",
+        feature = "codec-keep-alive",
+        feature = "session-extcompression"
+    ))]
+    #[test]
+    fn a_read_of_a_compressed_batch_stops_and_reads_on_where_it_stopped() {
+        use crate::driver_loop::{EventSink, ReadSink};
+
+        /// A session that closes on its first event while `closes`, and keeps any datagram.
+        struct Closing {
+            closes: bool,
+            closed: bool,
+            events: usize,
+        }
+
+        impl EventSink for Closing {
+            fn event(&mut self, _event: IterationEvent<'_, '_>) {
+                self.events += 1;
+                self.closed = self.closes;
+            }
+
+            fn takes_another(&mut self) -> bool {
+                !self.closed
+            }
+
+            fn holds_datagram(&self) -> bool {
+                true
+            }
+        }
+
+        let keep_alive = wz_codecs::wire_const::T_MID_KEEP_ALIVE;
+        let datagram = crate::compression::compress_batch(&[keep_alive, keep_alive]);
+        // The events of each step's read of the datagram over one transport, the session closing
+        // on its first event in the steps `closes` names, and whether each step kept the rest.
+        let steps = |closes: &[bool]| -> alloc::vec::Vec<(usize, bool)> {
+            let (actions, _link) = bundle();
+            actions.set_compression_offer(true);
+            actions.negotiate_compression_against_peer(true);
+            actions.enter_established();
+            assert!(
+                actions.compresses_batches(),
+                "the link inflates what it reads"
+            );
+            let mut engine = engine(&actions);
+            let mut place = MaybeUninit::<UnicastTransport<()>>::uninit();
+            let transport =
+                UnicastTransport::init_in(&mut place, SessionTimeouts::from_build(), |slot| {
+                    slot.write(())
+                })
+                .expect("built");
+            closes
+                .iter()
+                .map(|&closes| {
+                    let mut session = Closing {
+                        closes,
+                        closed: false,
+                        events: 0,
+                    };
+                    let mut turn = transport.input_at(0);
+                    turn.datagram(
+                        &datagram,
+                        &mut engine,
+                        &*actions,
+                        &mut ReadSink::new(true, &mut session),
+                    );
+                    (session.events, turn.resumes_datagram())
+                })
+                .collect()
+        };
+
+        assert_eq!(
+            steps(&[true, false]),
+            [(1, true), (1, false)],
+            "the first step takes the record that closed it, the next the one kept"
+        );
+        assert_eq!(
+            steps(&[false]),
+            [(2, false)],
+            "CONTROL: an open session takes both"
+        );
+    }
+
     /// A turn that raises nothing first leaves the application layer's deadline for the time its
     /// owner hands apart, and a turn begun raises it. Turned red by an `input_at` that raises.
     #[test]

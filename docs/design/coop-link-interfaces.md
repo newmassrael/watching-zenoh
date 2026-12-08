@@ -70,7 +70,8 @@ would pull a host crate under the engine's links.
    link does the same at its bind, and a lane of a listener's socket bound on every address at
    the lane's making, from `local_toward(peer)`. This keeps the per-message read a field read,
    as `BoxedLinkDriver::link_subject` requires, and matches upstream, which resolves the names
-   when the link is made (`io/zenoh-link-commons/src/unicast.rs:112-118`). The `static`
+   when the link is made (`io/zenoh-link-commons/src/unicast.rs` @
+   `impl Eq for LinkUnicast {}`). The `static`
    subjects per kind go; the kind stays `LinkProto::kind`.
 4. **The addressless families state upstream's answers**, as the tokio engine does
    (`addressless_link_subject`): `unixsock-stream/` and `unixpipe/` `Some([])`, `vsock/`

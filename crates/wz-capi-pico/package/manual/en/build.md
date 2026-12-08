@@ -27,8 +27,8 @@ cl /std:c11 /DZENOH_WINDOWS /I include my_program.c release\lib\wz_capi_pico.lib
 
 ## Running a program
 
-Put `wz_capi_pico-1.dll` beside the program's executable or on its `PATH`. The symbols of each
-build (`.pdb`) are not in the package: they are kept with the build that made it, and a crash dump
+Put `wz_capi_pico-1.dll` beside the program's executable or on its `PATH`. The library's symbols
+(`.pdb`) are not in the package: they are kept with the build that made it, and a crash dump
 is read against them there. The one library imports the system's own DLLs and the Universal C
 runtime's API sets alone, which Windows carries since Windows 10, and no DLL of Visual Studio's
 (`vcruntime140.dll`), so it loads without the Visual C++ Redistributable. An x86 package's

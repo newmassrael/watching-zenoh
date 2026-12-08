@@ -25,9 +25,9 @@ declaration nothing reads. Findings, each a word the reader can grep:
               says (a nightly lane on the push run, a push lane on the scheduled run only), or a
               job of a workflow that both a push and a schedule start does not say in its `if`
               which of the two runs it belongs to (`PUSH_RUN` or `NIGHTLY_RUN`), so the
-              scheduled run would repeat it or the push run would carry a nightly lane; or such
-              a workflow's crons are not the night's and the record run's (`NIGHTLY_CRON`,
-              `RECORD_CRON`), so a scheduled run would run what no `if` names
+              night would repeat it or the push run would carry a nightly lane; or a schedule
+              starts such a workflow too: its night is a dispatch with `NIGHT_INPUT`
+              (night-dispatch.yml), and a scheduled run would run what no `if` names
 
 A nightly lane's verdict reaches the push runs too: ci.yml's `nightly-verdict` job prints each
 failed job of the newest finished scheduled run on the push run that follows it, so a nightly red
@@ -54,18 +54,17 @@ from git_tree import Fixture, WorkTree  # noqa: E402
 
 RUNCI = "scripts/run-ci.sh"
 
-#: The two scheduled runs of a workflow a push and a schedule both start, by their cron: the night,
-#: which runs the nightly lanes, and the record run of main, which runs the push run's jobs on the
-#: commit main is at, every three hours, so main has a run no landing replaces (ci.yml, RECORD RUN).
-NIGHTLY_CRON = "13 12 * * *"
-RECORD_CRON = "47 */3 * * *"
-#: What the `if` of a job holds when its workflow is started by a push and by a schedule: the
-#: push run's jobs run on every run but the night, the record run among them, and the nightly
-#: run's jobs run on the night and on a manual dispatch, which therefore runs everything.
-#: `github.event_name == 'push'` is a push job too, which runs on no scheduled run.
-PUSH_RUN = f"(github.event_name != 'schedule' || github.event.schedule == '{RECORD_CRON}')"
+#: The input of a dispatch that makes the run of a workflow a push starts its night: night-dispatch.yml
+#: dispatches ci.yml with it once main has moved and the last night is a day old, because GitHub
+#: drops scheduled events under load (docs/design/hosted-verdict-flow.md, 2.4).
+NIGHT_INPUT = "night"
+#: What the `if` of a job holds when its workflow is started by a push and has a night: the push
+#: run's jobs run on every run but the night (a push, a pull request, a dispatch without the
+#: input), and the nightly run's jobs on the night alone. `github.event_name == 'push'` is a push
+#: job too, which runs on no dispatch.
+PUSH_RUN = f"(github.event_name != 'workflow_dispatch' || !inputs.{NIGHT_INPUT})"
 PUSH_ONLY = "github.event_name == 'push'"
-NIGHTLY_RUN = f"(github.event.schedule == '{NIGHTLY_CRON}' || github.event_name == 'workflow_dispatch')"
+NIGHTLY_RUN = f"(github.event_name == 'workflow_dispatch' && inputs.{NIGHT_INPUT})"
 
 
 def findings(runci_text: str, decl_text: str, tree, hosted: dict[str, runci_plan.Hosted],
@@ -133,23 +132,24 @@ def _triggers(doc: dict) -> set[str]:
     return set()
 
 
-def _crons(doc: dict) -> list[str]:
-    """The crons of a workflow's `on.schedule`, in their order."""
+def _has_night(doc: dict) -> bool:
+    """Whether a workflow's dispatch takes `NIGHT_INPUT`, so that one of its runs is its night."""
     on = doc.get("on", doc.get(True))
-    schedule = on.get("schedule") if isinstance(on, dict) else None
-    if not isinstance(schedule, list):
-        return []
-    return [str(entry.get("cron")) for entry in schedule if isinstance(entry, dict)]
+    dispatch = on.get("workflow_dispatch") if isinstance(on, dict) else None
+    inputs = dispatch.get("inputs") if isinstance(dispatch, dict) else None
+    return isinstance(inputs, dict) and NIGHT_INPUT in inputs
 
 
-def job_cadence(triggers: set[str], job: dict) -> str | None:
-    """The run a job of a workflow started by `triggers` belongs to, "push" or "nightly"; None when
-    the job does not say and its workflow does not either (a push and a schedule both start it)."""
-    pushed, scheduled = "push" in triggers, "schedule" in triggers
-    if not scheduled:
-        return "push" if pushed else None
+def job_cadence(pushed: bool, night: bool, job: dict) -> str | None:
+    """The run a job belongs to, "push" or "nightly", of a workflow a push starts or not and that
+    has a night (`_has_night`) or not; None when the job does not say and its workflow does not
+    either (a push starts it and it has a night). A workflow no push starts runs on a schedule or a
+    dispatch alone, and each of its runs is a night (nightly.yml, which night-dispatch.yml
+    dispatches)."""
     if not pushed:
         return "nightly"
+    if not night:
+        return "push"
     cond = str(job.get("if") or "")
     push = PUSH_RUN in cond or PUSH_ONLY in cond
     nightly = NIGHTLY_RUN in cond
@@ -177,16 +177,17 @@ def cadence_findings(entries: list[lane_decl.LaneDecl], workflows: dict[str, dic
     out: list[str] = []
     for path, doc in workflows.items():
         triggers = _triggers(doc)
-        if {"push", "schedule"} <= triggers and sorted(_crons(doc)) != sorted([NIGHTLY_CRON, RECORD_CRON]):
-            out.append(f"CADENCE {path}: a push and a schedule both start the workflow, and its crons "
-                       f"{_crons(doc)} are not the night's {NIGHTLY_CRON!r} and the record run's "
-                       f"{RECORD_CRON!r}, which the jobs' `if` name")
+        pushed, night = "push" in triggers, _has_night(doc)
+        if {"push", "schedule"} <= triggers:
+            out.append(f"CADENCE {path}: a push and a schedule both start the workflow: its night is a "
+                       f"dispatch with `{NIGHT_INPUT}` (night-dispatch.yml), and a scheduled run would "
+                       "run what no job's `if` names")
         for name, job in (doc.get("jobs") or {}).items():
             if not isinstance(job, dict):
                 continue
-            cadence = job_cadence(triggers, job)
+            cadence = job_cadence(pushed, night, job)
             if cadence is None:
-                out.append(f"CADENCE {path} [{name}]: a push and a schedule both start the workflow, and the "
+                out.append(f"CADENCE {path} [{name}]: a push starts the workflow and it has a night, and the "
                            f"job's `if` holds neither {PUSH_RUN!r} nor {NIGHTLY_RUN!r}, so it says no run it "
                            "belongs to")
                 continue
@@ -327,8 +328,8 @@ def _selftest_cadence() -> int:
             j["if"] = cond
         return j
 
-    both = {"push": {"branches": ["main"]}, "schedule": [{"cron": NIGHTLY_CRON}, {"cron": RECORD_CRON}],
-            "workflow_dispatch": None}
+    both = {"push": {"branches": ["main"]},
+            "workflow_dispatch": {"inputs": {NIGHT_INPUT: {"type": "boolean", "default": False}}}}
     clean = {"on": both, "jobs": {
         "a": job("A", PUSH_RUN),
         "b": job("B", NIGHTLY_RUN),
@@ -343,24 +344,33 @@ def _selftest_cadence() -> int:
         ({"ci.yml": {True: both, "jobs": clean["jobs"]}}, False, "the triggers under PyYAML's key for `on`"),
         ({"mutation.yml": {"on": {"schedule": None}, "jobs": {"b": job("B")}}}, False,
          "a nightly lane in a workflow only a schedule starts"),
+        # Red if a workflow only a dispatch starts reads as saying no run for its jobs.
+        ({"nightly.yml": {"on": {"workflow_dispatch": None}, "jobs": {"b": job("B")}}}, False,
+         "a nightly lane in a workflow only a dispatch starts"),
+        ({"nightly.yml": {"on": {"workflow_dispatch": None}, "jobs": {"a": job("A")}}}, True,
+         "a push lane in a workflow only a dispatch starts"),
         ({"ci.yml": {"on": {"push": None}, "jobs": {"a": job("A")}}}, False,
          "a push lane in a workflow only a push starts"),
         ({"ci.yml": {**clean, "jobs": {**clean["jobs"], "b": job("B")}}}, True,
-         "a job of a push-and-schedule workflow whose `if` says no run"),
+         "a job of a push workflow with a night whose `if` says no run"),
         ({"ci.yml": {**clean, "jobs": {**clean["jobs"], "b": job("B", PUSH_RUN)}}}, True,
          "a nightly lane on the push run"),
         ({"ci.yml": {**clean, "jobs": {**clean["jobs"], "a": job("A", NIGHTLY_RUN)}}}, True,
-         "a push lane on the scheduled run only"),
+         "a push lane on the night only"),
         ({"ci.yml": {"on": {"push": None}, "jobs": {"b": job("B")}}}, True,
          "a nightly lane in a workflow only a push starts"),
         ({"mutation.yml": {"on": {"schedule": None}, "jobs": {"a": job("A")}}}, True,
          "a push lane in a workflow only a schedule starts"),
         ({"ci.yml": {**clean, "jobs": {**clean["jobs"], "a": job("A", f"{PUSH_RUN} && {NIGHTLY_RUN}")}}}, True,
          "a job whose `if` claims both runs"),
-        ({"ci.yml": {**clean, "on": {**both, "schedule": [{"cron": NIGHTLY_CRON}]}}}, True,
-         "a push-and-schedule workflow with no record run"),
-        ({"ci.yml": {**clean, "on": {**both, "schedule": [{"cron": "13 0 * * *"}, {"cron": RECORD_CRON}]}}}, True,
-         "a night on a cron no nightly job's `if` names"),
+        # Red if a schedule beside the push passes: its run would be neither the push run nor the night.
+        ({"ci.yml": {**clean, "on": {**both, "schedule": [{"cron": "13 12 * * *"}]}}}, True,
+         "a push workflow with a schedule too"),
+        # Red if a workflow a push starts with no night reads its jobs as owing a word.
+        ({"ci.yml": {"on": {"push": None, "workflow_dispatch": None}, "jobs": {"a": job("A")}}}, False,
+         "a push lane in a push workflow whose dispatch takes no night"),
+        ({"ci.yml": {"on": {"push": None, "workflow_dispatch": None}, "jobs": {"b": job("B", NIGHTLY_RUN)}}},
+         True, "a nightly lane in a push workflow with no night"),
         ({"mutation.yml": {"on": {"schedule": [{"cron": "41 4 * * *"}]}, "jobs": {"b": job("B")}}}, False,
          "a workflow only a schedule starts keeps its own cron"),
     ):

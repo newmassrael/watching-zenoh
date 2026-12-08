@@ -20,7 +20,10 @@
 //! wz's table is `wz_session_core::encoding::mime_for_id` (ids 0..=52, dense);
 //! zenoh-pico's is the array in `vendor/zenoh-pico/src/api/encoding.c` behind
 //! `Z_FEATURE_ENCODING_VALUES = 1`. This test makes the two tables meet on a
-//! real socket. wz's own table is the expected-value SSOT here — the test never
+//! real socket, through a third: the zenoh API names an encoding by its MIME,
+//! so each sample is published as the API's encoding of `mime_for_id(id)`, and the
+//! id on the wire is the one the API's table gives that MIME. A disagreement of
+//! that table with wz's prints as a mismatch as one with pico's does. wz's own table is the expected-value SSOT here — the test never
 //! restates it, so it cannot drift from the implementation it checks.
 //!
 //! ## Why the witness is per-id and not a set
@@ -46,11 +49,9 @@
 //!   instead of the expected MIME.
 //! - Id 0 (`zenoh/bytes`, the `encoding-empty` atom) is NOT discriminating on its
 //!   own: pico prints `zenoh/bytes` both when wz sends id 0 explicitly and when
-//!   the encoding field is absent entirely. wz DOES put it on the wire (
-//!   `push_build.rs::gated_encoding_field` special-cases nothing, so an explicit
-//!   `EncodingHint { packed_id: 0 }` sets the field and the E flag), and the other
-//!   52 ids in the same session prove the field is transmitted — but the id-0 line
-//!   alone cannot tell the two apart. Hence `encoding-empty` is claimed `partial`.
+//!   the encoding field is absent entirely. The other 52 ids in the same session
+//!   prove the field is transmitted, but the id-0 line alone cannot tell the two
+//!   apart. Hence `encoding-empty` is claimed `partial`.
 //! - The SCHEMA sub-field (`id << 1 | 1`, then the schema bytes) is NOT exercised
 //!   here in the wz->pico direction; it is proven only pico->wz, by
 //!   `pico_pub_attachment_to_wz_sub`. That is why `pubsub-encoding wz->pico` stays
@@ -62,8 +63,10 @@
 //!   direction: the id -> MIME half of the table. The same absence of the schema path
 //!   that keeps `pubsub-encoding` partial keeps this one partial too.
 //! - The five per-family atoms (`encoding-utf8` / `-json` / `-cbor` / `-protobuf` /
-//!   `-bytes`) ARE full, but only because the sweep publishes their NAMED CONSTANTS
-//!   (`NAMED_ENCODINGS`) and not a hand-built `id << 1`. Each atom's inventory entry
+//!   `-bytes`) ARE full, but only because the sweep publishes the encoding each of
+//!   their NAMED CONSTANTS (`NAMED_ENCODINGS`) names, not a hand-built id: the
+//!   constant's id goes through wz's table to the MIME published, which pico's line
+//!   is held to as spelled out beside the constant. Each atom's inventory entry
 //!   defines it as its `EncodingHint::<NAME>` const; a sweep that never touched those
 //!   consts would keep passing if one of them were re-pointed at the wrong id, while
 //!   every caller silently mislabelled its payload. The claim has to bind to the code
@@ -71,32 +74,22 @@
 //!
 //! ## Harness shape
 //!
-//! Mirrors `wz_encoding_to_pico_zsub.rs` verbatim (in-test wz acceptor +
-//! `Session::publish` over the accepted session, `select!` drive-vs-scenario, pico
-//! CLI dial-in with accept-retry, a readiness gate on pico's subscriber-declared
-//! line). The delta is the sweep: once pico prints the line it writes after
-//! `z_declare_subscriber` returns, all 53 ids AND the 6 named constants are
-//! published once, and the scenario completes when every (payload, MIME) pair has
-//! been observed with none disagreeing.
+//! The wz end is a peer of the zenoh API on the cooperative engine, listening on loopback, and
+//! pico's `z_sub_attachment` is a client dialled into it, started again until it subscribes
+//! (`coop_peer_to_pico`). The peer declares its publisher, waits until the publisher matches
+//! pico's subscriber, and publishes the sweep once: all 53 ids AND
+//! the 6 named constants. The leg completes when every (payload, MIME) pair has been observed
+//! with none disagreeing.
 
-use std::process::{Command, Stdio};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use tokio::net::TcpListener;
-
-use wz_integration_tests::common::{read_captured, zenoh_pico_cli_binary, ChildGuard};
-use wz_runtime_tokio::observer::ApplicationLayerObserver;
-use wz_runtime_tokio::runtime_impl::TokioTime;
-use wz_runtime_tokio::session::{PublishOptions, TokioSession};
-use wz_runtime_tokio::session_glue::drive_session_until_terminal;
-use wz_runtime_tokio::session_open::{accept_and_open_session, DialedLink, DEFAULT_OPEN_TICK_MS};
-use wz_runtime_tokio_test_support::fixture_session_init_params;
 use wz_session_core::encoding::mime_for_id;
 use wz_session_core::sample::EncodingHint;
-use wz_session_core::session_timeouts::SessionTimeouts;
+use zenoh::bytes::Encoding;
+use zenoh::Wait;
 
-const ITER_CAP: usize = 8192;
+use super::coop_peer_to_pico::{peer_and_pico_subscriber, publisher_matching};
+
 const PUBLISH_KEYEXPR: &str = "demo/enc";
 const SUB_KEYEXPR: &str = "demo/**";
 /// The predefined-id range of the zenoh encoding table. wz's `mime_for_id` is the
@@ -175,6 +168,19 @@ fn observed_pairs(captured: &str) -> Vec<(String, String)> {
     out
 }
 
+/// The zenoh API's encoding of the MIME wz's table gives the predefined `id`.
+fn encoding_of_id(id: u16) -> Encoding {
+    Encoding::from(mime_for_id(id).expect("wz table is dense over 0..=52"))
+}
+
+/// The encoding a named constant names: its id, without the schema bit of the packed
+/// wire value, through wz's table, so a constant re-pointed at another id publishes
+/// that id's MIME and pico's line disagrees with the one spelled out beside it.
+fn encoding_of_hint(hint: &EncodingHint) -> Encoding {
+    let id = u16::try_from(hint.packed_id >> 1).expect("a named constant is a predefined id");
+    encoding_of_id(id)
+}
+
 // wz-proves: encoding-mime wz->pico partial
 // wz-proves: encoding-utf8 wz->pico
 // wz-proves: encoding-json wz->pico
@@ -190,225 +196,93 @@ fn observed_pairs(captured: &str) -> Vec<(String, String)> {
 // wz-proves: session-unicast-accept wz->pico
 // wz-proves: transport-link-tcp wz->pico
 // wz-proves: transport-unicast wz->pico
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[test]
 #[ignore = "binary-dep e2e (zenoh-pico CLI z_sub_attachment); Layer E runs via --ignored"]
-async fn wz_full_encoding_table_decoded_by_pico_zsub_attachment() {
-    let z_sub = zenoh_pico_cli_binary("z_sub_attachment");
+fn wz_full_encoding_table_decoded_by_pico_zsub_attachment() {
+    let (peer, mut pico) = peer_and_pico_subscriber(SUB_KEYEXPR);
+    let publisher = peer
+        .declare_publisher(PUBLISH_KEYEXPR)
+        .wait()
+        .expect("the wz peer declares its publisher");
+    publisher_matching(&publisher, STALL);
 
-    // wz acceptor binds first so pico's client dial lands in the listen backlog
-    // and `accept()` resolves it.
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind wz acceptor");
-    let addr = listener.local_addr().expect("local_addr");
-    let endpoint = format!("tcp/{addr}");
-
-    // Accept + handshake WITH RETRY (same rationale as wz_encoding_to_pico_zsub):
-    // pico's one-shot open transient must be a retry, not a red build.
-    const OPEN_ATTEMPTS: usize = 6;
-    let established = {
-        let mut acc = None;
-        for attempt in 1..=OPEN_ATTEMPTS {
-            let z_sub_stdout = tempfile::tempfile().expect("tempfile for z_sub stdout");
-            let z_sub_stdout_writer = z_sub_stdout.try_clone().expect("dup z_sub stdout handle");
-            let z_sub_stdout_reader = z_sub_stdout;
-            let mut z_sub_child = ChildGuard::wrap(
-                "z_sub_attachment client (zenoh-pico)",
-                Command::new("stdbuf")
-                    .args(["-oL", "-eL"])
-                    .arg(&z_sub)
-                    .args(["-k", SUB_KEYEXPR, "-e", &endpoint, "-m", "client"])
-                    .stdout(Stdio::from(z_sub_stdout_writer))
-                    .stderr(Stdio::inherit())
-                    .spawn()
-                    .expect("spawn z_sub_attachment via stdbuf"),
-            );
-            let accepted = tokio::time::timeout(Duration::from_secs(8), listener.accept()).await;
-            let stream = match accepted {
-                Ok(Ok((stream, _peer))) => stream,
-                _ => {
-                    let _ = z_sub_child.child_mut().kill();
-                    let _ = z_sub_child.child_mut().wait();
-                    eprintln!(
-                        "attempt {attempt}/{OPEN_ATTEMPTS}: pico did not connect within 8s; retrying"
-                    );
-                    continue;
-                }
-            };
-            let params = fixture_session_init_params();
-            match accept_and_open_session(
-                DialedLink::Tcp(stream),
-                params,
-                TokioTime::new(),
-                Some(ITER_CAP),
-                DEFAULT_OPEN_TICK_MS,
+    // Expected (payload, mime) across BOTH sweeps:
+    //   - the whole table:      id           -> mime_for_id(id)   (the 53-entry table)
+    //   - the named constants:  EncodingHint -> the MIME it promises (the atoms' code)
+    let mut expected: Vec<(String, &'static str)> = (0..=LAST_PREDEFINED_ID)
+        .map(|id| {
+            (
+                payload_for(id),
+                mime_for_id(id).expect("wz table is dense over 0..=52"),
             )
-            .await
-            {
-                Ok(opened) => {
-                    acc = Some((opened, z_sub_child, z_sub_stdout_reader));
-                    break;
-                }
-                Err(e) => {
-                    let _ = z_sub_child.child_mut().kill();
-                    let _ = z_sub_child.child_mut().wait();
-                    eprintln!(
-                        "attempt {attempt}/{OPEN_ATTEMPTS}: wz<->pico handshake failed ({e:?}); retrying"
-                    );
-                    continue;
-                }
-            }
-        }
-        acc.expect(
-            "wz acceptor reached Established against a pico z_sub_attachment client within OPEN_ATTEMPTS",
-        )
-    };
-    let (mut opened, mut z_sub_child, mut z_sub_stdout_reader) = established;
-
-    let publisher = TokioSession::new(
-        opened.actions.clone(),
-        Arc::new(wz_runtime_tokio::sync::PlainMutex::new(
-            ApplicationLayerObserver::new(),
-        )),
-        Arc::new(opened.clock),
+        })
+        .collect();
+    expected.extend(
+        NAMED_ENCODINGS
+            .iter()
+            .enumerate()
+            .map(|(i, (_, mime))| (named_payload_for(i), *mime)),
     );
 
-    let timeouts = SessionTimeouts::spec_defaults();
-    let mut observer = ApplicationLayerObserver::new();
-    let drive = drive_session_until_terminal(
-        &mut opened.inbound,
-        &opened.actions,
-        &mut opened.engine,
-        None,
-        &opened.clock,
-        &timeouts,
-        |event| observer.dispatch_event(event, &wz_session_core::declare_reply_sink::Unanswered),
-    );
+    // Both sweeps are published once: pico's subscriber matches and the link is a
+    // stream, so every Put reaches it, and what is waited for below is pico's lines.
+    for id in 0..=LAST_PREDEFINED_ID {
+        publisher
+            .put(payload_for(id))
+            .encoding(encoding_of_id(id))
+            .wait()
+            .expect("the encoded put is sent");
+    }
+    for (i, (hint, _)) in NAMED_ENCODINGS.iter().enumerate() {
+        publisher
+            .put(named_payload_for(i))
+            .encoding(encoding_of_hint(hint))
+            .wait()
+            .expect("the named-constant put is sent");
+    }
 
-    // `z_sub_attachment.c` prints this once `z_declare_subscriber` has returned, so the
-    // subscriber is installed in pico before anything is published (the line it
-    // prints before the call, "Declaring Subscriber on", is not).
-    let subscribed_witness = "Press CTRL-C to quit...";
-    let scenario = async {
-        let ready_stall = Instant::now() + STALL;
-        loop {
-            let captured = read_captured(&mut z_sub_stdout_reader);
-            if captured.contains(subscribed_witness) {
-                break;
-            }
-            if Instant::now() >= ready_stall {
-                return Err(format!(
-                    "stalled waiting for pico z_sub_attachment to declare its subscriber.\n\
-                     --- captured stdout ---\n{captured}"
-                ));
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-
-        // Expected (payload, mime) across BOTH sweeps:
-        //   - the whole table:      id           -> mime_for_id(id)   (the 53-entry table)
-        //   - the named constants:  EncodingHint -> the MIME it promises (the atoms' code)
-        let mut expected: Vec<(String, &'static str)> = (0..=LAST_PREDEFINED_ID)
-            .map(|id| {
-                (
-                    payload_for(id),
-                    mime_for_id(id).expect("wz table is dense over 0..=52"),
-                )
-            })
-            .collect();
-        expected.extend(
-            NAMED_ENCODINGS
-                .iter()
-                .enumerate()
-                .map(|(i, (_, mime))| (named_payload_for(i), *mime)),
-        );
-
-        let check = |captured: &str| {
-            let pairs = observed_pairs(captured);
-            let mut missing = Vec::new();
-            let mut mismatched = Vec::new();
-            for (want_payload, want_mime) in &expected {
-                match pairs.iter().find(|(p, _)| p == want_payload) {
-                    None => missing.push(want_payload.clone()),
-                    Some((_, got)) if got != want_mime => {
-                        mismatched.push((want_payload.clone(), *want_mime, got.clone()));
-                    }
-                    Some(_) => {}
+    let check = |captured: &str| {
+        let pairs = observed_pairs(captured);
+        let mut missing = Vec::new();
+        let mut mismatched = Vec::new();
+        for (want_payload, want_mime) in &expected {
+            match pairs.iter().find(|(p, _)| p == want_payload) {
+                None => missing.push(want_payload.clone()),
+                Some((_, got)) if got != want_mime => {
+                    mismatched.push((want_payload.clone(), *want_mime, got.clone()));
                 }
+                Some(_) => {}
             }
-            (missing, mismatched)
-        };
-
-        // Both sweeps are published once: pico's subscriber is installed and the
-        // link is a stream, so every Put reaches it, and what is waited for below is
-        // pico's lines, not another sweep.
-        for id in 0..=LAST_PREDEFINED_ID {
-            publisher
-                .publish(
-                    PUBLISH_KEYEXPR,
-                    payload_for(id).as_bytes(),
-                    PublishOptions::put().with_encoding(EncodingHint {
-                        // The zenoh wire value IS `id << 1 | schema_bit`; no schema here.
-                        packed_id: u32::from(id) << 1,
-                        schema: None,
-                    }),
-                )
-                .expect("encoded publish builds and routes through the send seam");
         }
-        for (i, (hint, _)) in NAMED_ENCODINGS.iter().enumerate() {
-            publisher
-                .publish(
-                    PUBLISH_KEYEXPR,
-                    named_payload_for(i).as_bytes(),
-                    PublishOptions::put().with_encoding(hint.clone()),
-                )
-                .expect("named-constant publish builds and routes through the send seam");
-        }
-
-        let stall = Instant::now() + STALL;
-        loop {
-            let captured = read_captured(&mut z_sub_stdout_reader);
-            let (missing, mismatched) = check(&captured);
-            // `observed_pairs` reads whole lines only, so a pair it found is the pair pico
-            // printed, and a disagreement is final when it is first seen.
-            if !mismatched.is_empty() {
-                // A real cross-impl fidelity divergence: the payload arrives intact but
-                // the foreign decoder labels it a different media type.
-                let detail = mismatched
-                    .iter()
-                    .map(|(p, want, got)| format!("  {p}: wz says {want}, pico decoded {got}"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                return Err(format!(
-                    "wz and zenoh-pico DISAGREE on the encoding table for {} sample(s):\n{detail}",
-                    mismatched.len()
-                ));
-            }
-            if missing.is_empty() {
-                return Ok(());
-            }
-            if Instant::now() >= stall {
-                return Err(format!(
-                    "stalled: pico decoded {} of the {} expected samples; missing {missing:?}\n\
-                     --- captured stdout ---\n{captured}",
-                    expected.len() - missing.len(),
-                    expected.len(),
-                ));
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        (missing, mismatched)
     };
-
-    let outcome = tokio::select! {
-        driven = drive => Err(format!("session drive terminated before the sweep completed: {driven:?}")),
-        scenario = scenario => scenario,
-    };
-
-    let _ = z_sub_child.child_mut().kill();
-    let _ = z_sub_child.child_mut().wait();
-
-    // The scenario returns Ok only once EVERY expected (payload, mime) pair has been
-    // observed and none disagreed, so there is nothing left to assert here -- an extra
-    // count check would read like a gate and never be able to fire.
-    outcome.unwrap_or_else(|e| panic!("{e}"));
+    // `observed_pairs` reads whole lines only, so a pair it found is the pair pico
+    // printed, and a disagreement is final when it is first seen: the wait ends on
+    // either, and the verdict is read from the lines it ended on.
+    let captured = pico
+        .printed(STALL, "to decode every sample of the sweep", |captured| {
+            let (missing, mismatched) = check(captured);
+            missing.is_empty() || !mismatched.is_empty()
+        })
+        .unwrap_or_else(|stalled| {
+            let (missing, _) = check(&pico.captured());
+            panic!(
+                "pico decoded {} of the {} expected samples; missing {missing:?}\n{stalled}",
+                expected.len() - missing.len(),
+                expected.len(),
+            )
+        });
+    let (_, mismatched) = check(&captured);
+    // A real cross-impl fidelity divergence: the payload arrives intact but the
+    // foreign decoder labels it a different media type.
+    assert!(
+        mismatched.is_empty(),
+        "wz and zenoh-pico DISAGREE on the encoding table for {} sample(s):\n{}",
+        mismatched.len(),
+        mismatched
+            .iter()
+            .map(|(p, want, got)| format!("  {p}: wz says {want}, pico decoded {got}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
 }

@@ -203,7 +203,7 @@ fn wait_us_of(wait_ms: WaitMs) -> u64 {
 impl PaceRule {
     /// zenoh-pico's: [`RetryPace::FIRST_MS`] first, each next twice the last, up to
     /// [`RetryPace::MOST_MS`] (`vendor/zenoh-pico/include/zenoh-pico/utils/sleep.h` @
-    /// `*sleep_ms = (*sleep_ms * 2 <= _Z_SLEEP_BACKOFF_MAX_MS) ? (*sleep_ms * 2) : _Z_SLEEP_BACKOFF_MAX_MS;`).
+    /// `static inline void _z_backoff_advance(uint32_t *sleep_ms) {`).
     #[cfg(feature = "retry-schedule")]
     pub const PICO: Self = Self {
         first_ms: RetryPace::FIRST_MS as u64,
