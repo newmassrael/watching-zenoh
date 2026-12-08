@@ -4804,7 +4804,8 @@ fn a_place_given_back_under_its_sessions_lock_fails_instead_of_waiting() {
 }
 
 /// A session of the `advanced-cache` build keeps a table of its own for its caches, laid by its open
-/// over as many chunks as `ADVANCED_CACHE_BYTES` holds, every one free: what one call takes the next
+/// over as many chunks as `ADVANCED_CACHE_BYTES` holds and, in a build with advanced subscribers,
+/// a share for each it holds at once, every one free: what one call takes the next
 /// sees taken, and another session's table is another, whose takes leave this one's chunks free.
 /// Turned red by a table laid at each call (a take lost), one of another count of chunks, or two
 /// sessions sharing chunks.
@@ -4825,7 +4826,13 @@ fn an_open_lays_a_table_of_its_own_for_its_caches() {
             table.take_in(0).is_some(),
         );
     });
-    let count = class_of(ADVANCED_CACHE_BYTES).count;
+    let subscribers = if cfg!(feature = "advanced") {
+        wz_session_core::caps::MAX_ADVANCED_SUBSCRIBERS
+    } else {
+        0
+    };
+    let count = class_of(ADVANCED_CACHE_BYTES).count
+        + subscribers * wz_session_core::cache_chunk::HOLD_BACK_CHUNKS;
     assert!(count > 0, "the build's default holds a chunk");
     assert_eq!(
         seen,

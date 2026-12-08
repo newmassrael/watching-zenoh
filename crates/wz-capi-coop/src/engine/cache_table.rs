@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! The table of chunks a session's advanced publishers' caches keep their samples in
-//! (`ADVANCED_CACHE_BYTES`), as the session's form holds it ([`SessionCacheTable`]): laid by the
+//! (`ADVANCED_CACHE_BYTES`) and its advanced subscribers hold samples back in, a share reserved
+//! for each, as the session's form holds it ([`SessionCacheTable`]): laid by the
 //! open over the span of the arena it claimed, every chunk free, or, where the session's tables take
 //! their memory on use, laid over bytes of its own taken zeroed of the allocator at the caches'
 //! first use and kept for the session's life. Either is lent to one caller at a time under the
@@ -49,7 +50,7 @@ impl SessionCacheTable {
 
     /// The most bytes a table of this build lies in.
     #[cfg(wz_on_use)]
-    const BOUND: usize = wz_session_core::caps::ADVANCED_CACHE_BYTES;
+    const BOUND: usize = wz_session_core::cache_chunk::SESSION_TABLE_BYTES;
 
     /// A table of a span of `len` bytes, held to the build's bound, none taken yet.
     #[cfg(wz_on_use)]

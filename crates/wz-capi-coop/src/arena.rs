@@ -349,8 +349,14 @@ impl ArenaPart {
             Self::PeerDeclarationPools => ("peer declaration pools", DECL_LIMITS.session.name()),
             Self::PeerInterestPool => ("peer interest pool", INTEREST_LIMITS.session.name()),
             Self::PeerRowDirectory => ("peer row directory", ""),
-            Self::CacheTableRecord => ("cache table record", "ADVANCED_CACHE_BYTES"),
-            Self::CacheChunks => ("cache chunks", "ADVANCED_CACHE_BYTES"),
+            Self::CacheTableRecord => (
+                "cache table record",
+                "ADVANCED_CACHE_BYTES, MAX_ADVANCED_SUBSCRIBERS",
+            ),
+            Self::CacheChunks => (
+                "cache chunks",
+                "ADVANCED_CACHE_BYTES, MAX_ADVANCED_SUBSCRIBERS",
+            ),
             Self::GossipNodes => ("gossip nodes", "MAX_GOSSIP_NODES + 1"),
             Self::GossipFaces => ("gossip faces", "MAX_FACES + 1"),
             Self::GossipOwed => ("gossip owed", "MAX_GOSSIP_NODES + 1, MAX_GOSSIP_LOCATORS"),
@@ -1742,7 +1748,8 @@ pub struct SessionRows {
     /// The bytes of blocks of the key arena (`KEY_ARENA_BYTES`).
     key_bytes: usize,
     /// The bytes of the chunks the session's advanced publishers' caches keep their samples in
-    /// (`ADVANCED_CACHE_BYTES` held to whole chunks), none for no table.
+    /// (`ADVANCED_CACHE_BYTES` held to whole chunks) and its advanced subscribers hold samples
+    /// back in, a share for each, none for no table.
     #[cfg(feature = "advanced-cache")]
     cache_bytes: usize,
     /// The rows of the session's gossip (`wz_gossip_rows`), none for a session that does not
@@ -1805,7 +1812,9 @@ impl SessionRows {
     }
 
     /// The bytes of the chunks the session's advanced publishers' caches keep their samples in
-    /// (`ADVANCED_CACHE_BYTES` held to whole chunks): one table of one buffer, claimed for the
+    /// (`ADVANCED_CACHE_BYTES` held to whole chunks), and a share for each advanced subscriber it
+    /// holds at once (`HOLD_BACK_BYTES`), each reserved whole at its declaration so no cache and no
+    /// other subscriber takes it: one table of one buffer, claimed for the
     /// session's life (`CacheChunkSpan::claimed`), or, where the tables take their memory on use,
     /// the bytes the caches' table takes at their first use.
     #[cfg(feature = "advanced-cache")]
@@ -2478,11 +2487,19 @@ impl<const ROWS: usize> ArenaPlan<ROWS> {
         {
             // The caches' table is as many chunks as the limit's bytes hold, and nothing beside
             // them: the class is derived here, in the one place the session's memory is planned.
-            self.session.cache_bytes = wz_session_core::cache_chunk::table_bytes(self.lent(
+            let caches = wz_session_core::cache_chunk::table_bytes(self.lent(
                 ArenaLimit::AdvancedCacheBytes,
                 Quota::at_most(caps::ADVANCED_CACHE_BYTES),
                 caps::ADVANCED_CACHE_BYTES,
             ));
+            // Each advanced subscriber the session holds at once reserves its share of the same
+            // table at its declaration, whole chunks of the same class.
+            let hold_backs = self
+                .session
+                .entities
+                .of_kind(EntityKind::AdvancedSubscriber)
+                .saturating_mul(wz_session_core::cache_chunk::HOLD_BACK_BYTES);
+            self.session.cache_bytes = caches.saturating_add(hold_backs);
             // Where the tables take their memory on use the table takes its own chunks at the
             // caches' first use, and none is laid out.
             #[cfg(not(wz_on_use))]
