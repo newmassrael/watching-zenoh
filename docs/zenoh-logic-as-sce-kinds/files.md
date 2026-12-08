@@ -610,16 +610,17 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ext-pubsub/src/advanced_publisher/host.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_publisher/host/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ext-pubsub/src/advanced_publisher/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-ext-pubsub/src/advanced_subscriber/held.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/host.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/host/tests.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/mod.rs` | S10 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/options.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/plans.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/plans/tests.rs` | excluded: test | Test-only file by its name. |
-| `crates/wz-ext-pubsub/src/advanced_subscriber/ring.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/state.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/state/sources.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/advanced_subscriber/state/tests.rs` | excluded: test | Test-only file by its name. |
+| `crates/wz-ext-pubsub/src/advanced_subscriber/walked.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/group.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/group/aggregate.rs` | S6 | |
 | `crates/wz-ext-pubsub/src/group/host.rs` | S6 | |
