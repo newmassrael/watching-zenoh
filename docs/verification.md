@@ -17,7 +17,7 @@ and resolves the set when the lane runs:
 
 | source | the set | why |
 |---|---|---|
-| `library` | the pico C library's profile (`configs/profiles/host-peer-ext-admin.conf`, resolved by the pinned Kconfig interpreter, as the release package builds it), and for each crate under it the features cargo enables for it in that build | the C library is what a program links |
+| `library` | the pico C library's profile (`configs/profiles/host-peer-ext-admin.conf`, resolved by the pinned Kconfig interpreter, as the release package builds it): for the library's own crate its whole build, the cargo arguments with the limits and policies its build is run with (`wz_config.py --resolve-build`), and for each crate under it the features cargo enables for it in that build | the C library is what a program links |
 | `kit:<image>` | the features cargo enables for the crate in a kit image's build (`deploy/zephyr-admin-node/rust` as the fixed-memory client that asks, `deploy/zephyr-capi-pico/rust` with zenoh-pico's multi-threaded arm), from the image's lock file | the kit images are what a board runs |
 | `args` | a set written in the plan | a path a lane exists to look at (the cooperative engine's read task with `multi-thread`, the host lock), or a unit the interpreter can run |
 
@@ -70,12 +70,28 @@ mutation, `docs/mutation-testing.md`); anything about code only another feature 
 lines reached only through the C programs, whose processes are not among the exported executables.
 A test module inside a source file counts with that file.
 
+## The release library's own code under a sanitizer
+
+Three parts of Layers Vtsan and Vasan run the C library built as the release is, its profile's
+whole build (features, limits and policies), under the lane's sanitizer:
+
+| part | what runs | built as |
+|---|---|---|
+| leg `tests`, unit `library-memory` | the library's memory instruments, which no default sweep runs (`#[ignore]`): `allocation_faults`, an allocation failed at every point of `z_open`, the declarations, `z_put` and `z_get`, each a process of its own, and the allocations of traffic between open sessions; `no_heap_after_open`, what each operation family allocates after open. One test at a time, each target held to a test passed of its own (`verify_plan.py --held`) | the crate's test build, the profile's whole build |
+| leg `programs` | the release package's C programs (`verify_plan.py --programs`) | the library without `std`, the `capi-nostd` profile and configuration (`scripts/pico-c-program.sh`), its limits and policies in its build's environment |
+| leg `upstream` | zenoh-pico's own tests, the set `tests` (`verify_plan.py --upstream`): its API tests, its client test and its other test programs of public calls, each beside zenoh-pico's own build of its peers and zenoh-pico first as the control (`scripts/lib/pico_upstream_programs.py --sanitizer`) | the library without `std` as the release library is built, `capi-nostd` and its configuration, the sanitizer's flags joined with the configuration's own; a library that imports nothing of the sanitizer's runtime is refused |
+
+A part that runs nothing fails: a unit whose tests or whose named target passed none, a list of
+programs that names none, and a run of zenoh-pico's tests in which no scenario passed. The example
+sets and the script set of zenoh-pico are left out of the leg `upstream`: the examples are played by
+the lanes without a sanitizer, and the script set's leak case runs its programs under valgrind.
+
 ## Layer Vtsan: ThreadSanitizer
 
-The units' tests (leg `tests`) and the C examples of the library (leg `programs`, the release
-package's programs built by `scripts/pico-c-program.sh` with `WZ_PICO_SANITIZER=thread`) run with
-`-Zsanitizer=thread`, the standard library rebuilt under it, `halt_on_error=1`. Any report fails,
-including one a test's child process printed.
+The units' tests (leg `tests`), the C examples of the library (leg `programs`, the release
+package's programs built by `scripts/pico-c-program.sh` with `WZ_PICO_SANITIZER=thread`) and
+zenoh-pico's tests (leg `upstream`) run with `-Zsanitizer=thread`, the standard library rebuilt
+under it, `halt_on_error=1`. Any report fails, including one a test's child process printed.
 
 The tests include `files::ext_handles_across_threads` of `wz-capi-pico`'s integration tests: the
 handles of the additional doors (an end-to-end sender and receiver, an instance keyer, a message
@@ -91,8 +107,9 @@ explore); anything about the MCU builds, whose concurrency is interrupts and a s
 
 ## Layer Vasan: AddressSanitizer
 
-The same units and programs with `-Zsanitizer=address` and the standard library rebuilt under it.
-Leak detection is off: the tests leak the areas they lend on purpose, and a leak is not a
+The same units, programs and zenoh-pico's tests with `-Zsanitizer=address` and the standard library
+rebuilt under it. Leak detection is off: the tests leak the areas they lend on purpose, the library
+keeps its pools for the process's life unless the program gives them back, and a leak is not a
 memory-safety defect.
 
 The leg `programs` then runs each C program again under the C compiler's UndefinedBehaviorSanitizer
@@ -102,8 +119,9 @@ misaligned, null or out-of-bounds access through a pointer the library handed it
 its width, ends the run with its report.
 
 Proves: no out-of-bounds access, use after free, double free or use after return on the paths the
-runs took, in Rust code, in std where wz handed it memory, and in the C programs; and no undefined
-behaviour the C compiler's sanitizer detects in the C programs on those paths.
+runs took, in Rust code, in std where wz handed it memory, and in the C programs; the same on every
+path an allocation failed at, of the calls the memory instruments sweep; and no undefined behaviour
+the C compiler's sanitizer detects in the C programs on those paths.
 
 Does not prove: anything about paths not run; leaks; uninitialised reads (MemorySanitizer, which
 this tree does not run); undefined behaviour in Rust code, which no sanitizer reads (the

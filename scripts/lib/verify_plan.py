@@ -13,9 +13,11 @@ and the MCU kit images (`deploy/zephyr-*/rust`). A feature list typed here would
 day either moved, and the lanes would go on measuring a build nobody ships. So a unit names where
 its set comes from, and the set is resolved when the lane runs:
 
-  * `library`: the C library's own crate takes the profile's cargo arguments as they resolve; a crate
-    under it takes the features cargo enables for it in that build (`cargo tree -e normal` over the
-    library's arguments, read with `--format '{p}|{f}'`);
+  * `library`: the C library's own crate takes the profile's whole build as it resolves
+    (`wz_config.py --resolve-build`): its cargo arguments, and the limits and policies its build is
+    run with, as the release library is built; a crate under it takes the features cargo enables for
+    it in that build (`cargo tree -e normal` over the library's arguments, read with
+    `--format '{p}|{f}'`);
   * `kit:<image>`: the features cargo enables for the crate in a kit image's build, for the image's
     target, from the image's committed lock file (`KITS` names each image's manifest and the
     arguments its overlays select, which the image's CMake derives from Kconfig);
@@ -29,10 +31,15 @@ set: a unit with no build to measure would pass by measuring nothing.
 
 ## What a unit runs
 
-`cargo test -p <crate> <cargo arguments> -- <test arguments>`, from `crates/`, under the lane's compiler and
-flags (`scripts/verify.sh`). The cargo arguments carry the features and the targets (`--lib`, and
-`--tests` where the crate's integration tests drive its C ABI); the test arguments are the name filters
-of a unit the interpreter runs, whose other tests open sockets or call the host's C library.
+`cargo test -p <crate> <cargo arguments> -- <test arguments> <harness arguments>`, from `crates/`,
+under the lane's compiler and flags (`scripts/verify.sh`), in the unit's environment. The cargo
+arguments carry the features and the targets (`--lib`, `--tests` where the crate's integration
+tests drive its C ABI, `--test <name>` for a target named); the test arguments are the name filters
+of a unit the interpreter runs, whose other tests open sockets or call the host's C library, which a
+run naming tests replaces; the harness arguments are what the unit's tests are run with whatever is
+named (`--ignored` for tests no default sweep runs). A target a unit names by `--test` is held to
+run a test of its own (`--held`): a unit's count is the sum of its targets', which one target alone
+can fill.
 
 ## Modes
 
@@ -41,7 +48,12 @@ of a unit the interpreter runs, whose other tests open sockets or call the host'
     --crates LANE        the crates the lane's units test, one a line (no resolution)
     --library-features   the C library's capabilities without its engine, comma separated: the list
                          `scripts/pico-c-program.sh` takes beside `WZ_PICO_ENGINE=coop`
+    --library-env        the limits and policies the C library's build is run with, one `NAME=value`
+                         a line: the environment `scripts/pico-c-program.sh` builds it in
     --programs           the C programs the sanitizer lanes run against the library, `<source>|<what>`
+    --upstream           the arguments of scripts/lib/pico_upstream_programs.py the sanitizer lanes run
+                         zenoh-pico's own tests with against the library, one a line
+    --held LOG TARGET... whether each test target named passed a test in a captured run
     --executables FILE   the test executables cargo's JSON report of a build names, one a line
 
 LANE is one of `coverage`, `tsan`, `asan` and `miri`.
@@ -52,6 +64,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -102,7 +115,16 @@ LIB = ("--lib",)
 LIB_TESTS = ("--lib", "--tests")
 MEASURED = frozenset({"coverage", "tsan", "asan"})
 SAFETY = frozenset({"coverage", "asan"})
+SANITIZED = frozenset({"tsan", "asan"})
 MIRI = frozenset({"miri"})
+
+# zenoh-pico's own tests the sanitizer lanes run against the C library built as the release is, under
+# the lane's sanitizer (scripts/lib/pico_upstream_programs.py --sanitizer): its API tests, its client
+# test and its other test programs of public calls, each beside zenoh-pico's own build of its peers.
+# The example sets, which the lanes without a sanitizer play (docs/release-proof-pico-windows.md L22,
+# L23), are left out to keep the lane within its job's time; the script set is left out too, as its
+# leak case runs its programs under valgrind, which no sanitizer's process can be run under.
+UPSTREAM_SETS = ("tests",)
 
 
 @dataclass(frozen=True)
@@ -120,6 +142,8 @@ class Unit:
     # What the unit's build is run with besides its arguments, each `NAME=value`: a form the build
     # script chooses by the environment (`WZ_COOP_VALUE_LOCKS`), which no feature names.
     env: tuple[str, ...] = ()
+    # What its tests are run with past the filters, kept when a run names its own tests.
+    harness: tuple[str, ...] = ()
 
 
 UNITS: tuple[Unit, ...] = (
@@ -127,6 +151,12 @@ UNITS: tuple[Unit, ...] = (
     Unit("library", "wz-capi-coop", "library"),
     Unit("library", "wz-runtime-coop", "library"),
     Unit("library", "wz-session-core", "library", lanes=SAFETY),
+    # The C library's memory instruments, `#[ignore]`d in every default sweep: an allocation failed at
+    # every point of a call, each a process of its own, and the allocations of each operation family
+    # after open, in the library's build. One test at a time, as each sweep runs its processes at once.
+    Unit("library-memory", "wz-capi-pico", "library",
+         targets=("--test", "allocation_faults", "--test", "no_heap_after_open"), lanes=SANITIZED,
+         harness=("--ignored", "--test-threads=1")),
     Unit("coop-threads", "wz-capi-pico", "args", ("--no-default-features", "--features", COOP_THREADS),
          targets=LIB_TESTS),
     Unit("kit-client", "wz-session-mcu", "kit:client-fixed-get", lanes=SAFETY),
@@ -256,6 +286,53 @@ def parse_profile_args(text: str) -> tuple[str, ...]:
     return tokens
 
 
+def parse_profile_env(lines: list[str]) -> tuple[str, ...]:
+    """The limits and policies `wz_config.py --resolve-build` printed after the library's arguments,
+    one `NAME=value` a line, each a word a unit's line can carry."""
+    out = []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        name, sep, value = line.partition("=")
+        if not sep or not re.fullmatch(r"[A-Z][A-Z0-9_]*", name) or re.search(r"[\s|]", value):
+            raise Refused(f"the library profile's build states {line!r}, not one `NAME=value` word")
+        out.append(line)
+    return tuple(out)
+
+
+def passed_by_target(text: str) -> dict[str, int]:
+    """The tests each target of a captured `cargo test` run passed, by the target's name: the test
+    executable each `Running` line names, without the hash cargo appends, read up to the summary
+    after it."""
+    out: dict[str, int] = {}
+    current = None
+    for line in text.splitlines():
+        running = re.match(r"^\s*Running (?:unittests )?\S+ \((?:.*/)?([^/()]+?)-[0-9a-f]+(?:\.exe)?\)\s*$", line)
+        if running is not None:
+            current = running.group(1)
+            out.setdefault(current, 0)
+            continue
+        result = re.match(r"^test result: (?:ok|FAILED)\. (\d+) passed", line)
+        if result is not None and current is not None:
+            out[current] += int(result.group(1))
+            current = None
+    return out
+
+
+def held_findings(text: str, targets: list[str]) -> list[str]:
+    """Each target named that passed no test in a captured run, said."""
+    passed = passed_by_target(text)
+    return [f"the test target {name} {'passed no test' if name in passed else 'did not run'}"
+            for name in targets if passed.get(name, 0) == 0]
+
+
+def upstream_args(profile_path: str = LIBRARY_PROFILE, sets: tuple[str, ...] = UPSTREAM_SETS) -> list[str]:
+    """The arguments of scripts/lib/pico_upstream_programs.py that run zenoh-pico's tests the lanes
+    take against the library of the profile: the profile by its registered name."""
+    return ["--host-library", Path(profile_path).stem, "--sets", ",".join(sets)]
+
+
 def library_features(profile_args: tuple[str, ...]) -> str:
     """The library's capabilities without its engine, which pico-c-program.sh names itself."""
     return ",".join(f for f in profile_args[2].split(",") if f != LIBRARY_ENGINE)
@@ -312,6 +389,7 @@ class Resolver:
 
     def __init__(self) -> None:
         self._profile: tuple[str, ...] | None = None
+        self._profile_env: tuple[str, ...] = ()
         self._trees: dict[str, dict[str, list[str]]] = {}
         self._declared: dict[str, set[str]] | None = None
 
@@ -324,10 +402,25 @@ class Resolver:
         return proc.stdout
 
     def profile(self) -> tuple[str, ...]:
+        """The library's cargo arguments, the first line of its whole build."""
         if self._profile is None:
-            self._profile = parse_profile_args(self._run(
-                [sys.executable, "scripts/lib/wz_config.py", "--resolve-features", "pico", LIBRARY_PROFILE]))
+            lines = self._run([sys.executable, "scripts/lib/wz_config.py", "--resolve-build", "pico",
+                               LIBRARY_PROFILE]).splitlines()
+            self._profile = parse_profile_args(lines[0] if lines else "")
+            self._profile_env = parse_profile_env(lines[1:])
         return self._profile
+
+    def profile_env(self) -> tuple[str, ...]:
+        """The limits and policies the library's build is run with, the rest of its whole build."""
+        self.profile()
+        return self._profile_env
+
+    def unit_env(self, unit: Unit) -> tuple[str, ...]:
+        """What a unit's build is run with: its own, and the library's limits and policies for the
+        library's own crate built as the library is."""
+        if unit.source == "library" and unit.crate == LIBRARY_CRATE:
+            return (*unit.env, *self.profile_env())
+        return unit.env
 
     def declared(self) -> dict[str, set[str]]:
         if self._declared is None:
@@ -370,9 +463,9 @@ def resolution_env(environ: object) -> dict[str, str]:
     return {key: value for key, value in dict(environ).items() if key not in LANE_ENV}
 
 
-def unit_line(unit: Unit, cargo_args: tuple[str, ...]) -> str:
+def unit_line(unit: Unit, cargo_args: tuple[str, ...], env: tuple[str, ...] | None = None) -> str:
     fields = (unit.unit, unit.crate, " ".join((*cargo_args, *unit.targets)), " ".join(unit.filters),
-              " ".join(unit.env))
+              " ".join(unit.env if env is None else env), " ".join(unit.harness))
     for value in fields:
         if "|" in value or "\n" in value:
             raise Refused(f"unit {unit.unit} of {unit.crate} carries a separator in {value!r}")
@@ -449,9 +542,67 @@ def selftest() -> int:
     # A unit's line: its targets after its features, its filters last, and a separator refused.
     line = unit_line(Unit("u", "wz-capi-coop", "args", filters=("tests::lane::", "os::")),
                      ("--features", "a,b"))
-    assert line == "u|wz-capi-coop|--features a,b --lib|tests::lane:: os::|", line
+    assert line == "u|wz-capi-coop|--features a,b --lib|tests::lane:: os::||", line
     line = unit_line(Unit("u", "c", "args", filters=("f",), env=("A=1", "B=2")), ())
-    assert line == "u|c|--lib|f|A=1 B=2", line
+    assert line == "u|c|--lib|f|A=1 B=2|", line
+    # A resolved environment takes the unit's place, and the harness arguments come last.
+    line = unit_line(Unit("u", "c", "args", targets=("--test", "t"), env=("A=1",), harness=("--ignored",)),
+                     ("--no-default-features",), ("A=1", "WZ_LIMIT_X=3"))
+    assert line == "u|c|--no-default-features --test t||A=1 WZ_LIMIT_X=3|--ignored", line
+    cases += 1
+
+    # The memory instruments run under each sanitizer in the library's build, each target named, their
+    # ignored tests one at a time; they are no unit of the coverage or the interpreter.
+    memory = [u for u in UNITS if u.unit == "library-memory"]
+    assert len(memory) == 1 and memory[0].crate == LIBRARY_CRATE and memory[0].source == "library", memory
+    assert memory[0].lanes == {"tsan", "asan"}, memory[0].lanes
+    assert memory[0].targets == ("--test", "allocation_faults", "--test", "no_heap_after_open"), memory[0].targets
+    assert memory[0].harness == ("--ignored", "--test-threads=1"), memory[0].harness
+    assert all("library-memory" != u.unit for u in units_of("coverage") + units_of("miri"))
+    cases += 1
+
+    # The profile's whole build: its arguments, then its limits and policies; a line that is no word is
+    # refused. Only the library's own crate built as the library takes them.
+    assert parse_profile_env(["WZ_LIMIT_PICO_FRAG_MAX_BYTES=300000", "", "WZ_POLICY_HANDSHAKE_COOKIE=fixed\n"]) == (
+        "WZ_LIMIT_PICO_FRAG_MAX_BYTES=300000", "WZ_POLICY_HANDSHAKE_COOKIE=fixed")
+    for bad in ("NO_VALUE", "lower=1", "A=two words", "A=x|y"):
+        try:
+            parse_profile_env([bad])
+        except Refused:
+            cases += 1
+        else:
+            raise AssertionError(f"{bad!r} was read as a word of the build")
+    stated = Resolver()
+    stated._profile = ("--no-default-features", "--features", "os-host")
+    stated._profile_env = ("WZ_LIMIT_X=3",)
+    assert stated.unit_env(Unit("library", LIBRARY_CRATE, "library", env=("A=1",))) == ("A=1", "WZ_LIMIT_X=3")
+    assert stated.unit_env(Unit("library", "wz-capi-coop", "library")) == ()
+    assert stated.unit_env(Unit("u", LIBRARY_CRATE, "args", env=("A=1",))) == ("A=1",)
+    cases += 1
+
+    # A captured run's tests by target: a target that passed none, or did not run, is said.
+    run = "\n".join((
+        "     Running unittests src/lib.rs (/t/x86_64-unknown-linux-gnu/debug/deps/wz_capi_pico-0123abcd)",
+        "test result: ok. 4 passed; 0 failed; 0 ignored",
+        "     Running tests/allocation_faults.rs (/t/debug/deps/allocation_faults-89abcdef01234567)",
+        "running 9 tests",
+        "test result: ok. 9 passed; 0 failed; 0 ignored",
+        "     Running tests/no_heap_after_open.rs (target/debug/deps/no_heap_after_open-fedcba98)",
+        "test result: ok. 0 passed; 0 failed; 1 ignored",
+        "   Doc-tests wz_capi_pico",
+        "test result: ok. 3 passed; 0 failed",
+    ))
+    assert passed_by_target(run) == {"wz_capi_pico": 4, "allocation_faults": 9, "no_heap_after_open": 0}, \
+        passed_by_target(run)
+    assert held_findings(run, ["allocation_faults"]) == []
+    assert held_findings(run, ["no_heap_after_open", "open_heap"]) == [
+        "the test target no_heap_after_open passed no test", "the test target open_heap did not run"]
+    cases += 1
+
+    # zenoh-pico's tests run by the profile's name, of the sets the lanes take.
+    assert upstream_args() == ["--host-library", "host-peer-ext-admin", "--sets", "tests"], upstream_args()
+    assert upstream_args("configs/profiles/p.conf", ("tests", "c11")) == ["--host-library", "p", "--sets", "tests,c11"]
+    cases += 1
     try:
         unit_line(Unit("u", "c", "args"), ("--features", "a|b"))
     except Refused:
@@ -501,7 +652,10 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--units", metavar="LANE")
     mode.add_argument("--crates", metavar="LANE")
     mode.add_argument("--library-features", action="store_true")
+    mode.add_argument("--library-env", action="store_true")
     mode.add_argument("--programs", action="store_true")
+    mode.add_argument("--upstream", action="store_true")
+    mode.add_argument("--held", nargs="+", metavar="LOG_THEN_TARGET")
     mode.add_argument("--executables", type=Path, metavar="FILE")
     args = ap.parse_args(argv)
     if args.selftest:
@@ -509,14 +663,26 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.units is not None:
             resolver = Resolver()
-            lines = [unit_line(unit, resolver.cargo_args(unit)) for unit in units_of(args.units)]
+            lines = [unit_line(unit, resolver.cargo_args(unit), resolver.unit_env(unit))
+                     for unit in units_of(args.units)]
             print("\n".join(lines))
         elif args.crates is not None:
             print("\n".join(crates_of(args.crates)))
         elif args.library_features:
             print(library_features(Resolver().profile()))
+        elif args.library_env:
+            print("\n".join(Resolver().profile_env()))
         elif args.programs:
             print("\n".join(f"{source}|{what}" for source, what in PROGRAMS))
+        elif args.upstream:
+            print("\n".join(upstream_args()))
+        elif args.held is not None:
+            if len(args.held) < 2:
+                raise Refused("--held takes a captured run and at least one test target")
+            missing = held_findings(Path(args.held[0]).read_text(encoding="utf-8", errors="replace"),
+                                    args.held[1:])
+            if missing:
+                raise Refused("; ".join(missing))
         else:
             found = parse_executables(args.executables.read_text(encoding="utf-8", errors="replace"))
             if not found:
