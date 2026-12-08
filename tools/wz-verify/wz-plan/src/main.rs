@@ -5,6 +5,7 @@
 //!
 //!     wz-plan [--root DIR] plan|units|record|summary ...    (`gate_ledger.py`)
 //!     wz-plan [--root DIR] lane-digest ...                   (`lane_digest.py`)
+//!     wz-plan [--root DIR] parity [-- ARGS...]               (`wz_plan::parity`)
 //!
 //! The root defaults to the top level of the checkout the command runs in.
 
@@ -13,6 +14,7 @@ use wz_corpus::py::{dumps, Dump};
 use wz_plan::digest::{self, Digester, Tables};
 use wz_plan::error::Error;
 use wz_plan::ledger::{self, LaneDigest, Provider};
+use wz_plan::parity;
 
 /// One option of a command, as argparse declares it.
 struct Opt {
@@ -333,15 +335,17 @@ const DIGEST_OPTS: &[Opt] = &[
     flag("--check"),
     flag("--lanes"),
     value("--digest"),
+    flag("--digests"),
     value("--record"),
     value("--explain"),
     flag("--select"),
 ];
-const DIGEST_GROUP: [&str; 7] = [
+const DIGEST_GROUP: [&str; 8] = [
     "--selftest",
     "--check",
     "--lanes",
     "--digest",
+    "--digests",
     "--record",
     "--explain",
     "--select",
@@ -416,6 +420,10 @@ fn digest_command(root: &Path, given: &Given) -> Result<i32, Usage> {
             }
         } else if let Some(id) = digest_id {
             out(&dg.digest(&rev, &id, None, None)?);
+        } else if has(given, "--digests") {
+            for (id, value) in dg.digests(&rev, None, &Tables::default())? {
+                out(&format!("{id} {value}"));
+            }
         } else if let Some(id) = record_id {
             out(&dumps(&dg.record(&rev, &id, None, None)?, Dump::RECORD));
         } else if let Some(id) = explain_id {
@@ -452,7 +460,8 @@ fn kind(error: &Error) -> &'static str {
     }
 }
 
-const USAGE: &str = "usage: wz-plan [--root DIR] {plan,units,record,summary,lane-digest} ...";
+const USAGE: &str =
+    "usage: wz-plan [--root DIR] {plan,units,record,summary,lane-digest,parity} ...";
 
 fn toplevel() -> Option<PathBuf> {
     let done = std::process::Command::new("git")
@@ -484,6 +493,20 @@ fn run(args: Vec<String>) -> i32 {
         eprintln!("{USAGE}");
         return 2;
     };
+    // Its arguments after -- are a run's, which the port reads itself.
+    if cmd == "parity" {
+        let Some(root) = root.or_else(toplevel) else {
+            eprintln!("wz-plan: not in a git checkout: give --root");
+            return 2;
+        };
+        return match std::env::current_exe() {
+            Ok(exe) => parity::command(&root, &exe, tail),
+            Err(e) => {
+                eprintln!("wz-plan parity: this program's own path is unknown: {e}");
+                2
+            }
+        };
+    }
     if tail.iter().any(|a| a == "-h" || a == "--help") || cmd == "-h" || cmd == "--help" {
         println!("{USAGE}");
         return 0;
@@ -495,7 +518,7 @@ fn run(args: Vec<String>) -> i32 {
         "summary" => LEDGER_SUMMARY,
         "lane-digest" => DIGEST_OPTS,
         other => {
-            eprintln!("{USAGE}\nwz-plan: error: argument command: invalid choice: '{other}' (choose from 'plan', 'units', 'record', 'summary', 'lane-digest')");
+            eprintln!("{USAGE}\nwz-plan: error: argument command: invalid choice: '{other}' (choose from 'plan', 'units', 'record', 'summary', 'lane-digest', 'parity')");
             return 2;
         }
     };

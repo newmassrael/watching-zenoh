@@ -118,8 +118,9 @@ pub struct PyRefs {
     pub imports: Vec<String>,
     /// (a path-like string of its code, whether the line it is on starts a program)
     pub found: Vec<(String, bool)>,
-    /// each argv list that starts with "cargo": its subcommand ("?" when computed), and every
-    /// word after "cargo" when each is a constant
+    /// each argv list that starts with "cargo": its subcommand ("?" when computed), and the words
+    /// after "cargo" that say what it builds, or None when a computed word may say it
+    /// ([`cargo_argv`])
     pub cargo: Vec<(String, Option<Vec<String>>)>,
     /// an argv list naming run-ci.sh and --layer
     pub runs_lane: bool,
@@ -227,9 +228,39 @@ fn word(t: &Tree, e: Id, consts: &IndexMap<String, String>) -> Option<String> {
     t.name_id(e).and_then(|n| consts.get(n)).cloned()
 }
 
-/// `_cargo_argv`: (the subcommand, the words after "cargo" when all are constants) of a list
-/// whose first string literal is "cargo"; the list is an argv only where its value can reach a
-/// call (`Flow`).
+/// `_CARGO_HOW`: options of a cargo call whose value says how the call builds and not what: a
+/// computed value of one leaves the packages the call's other words name.
+pub const CARGO_HOW: &[&str] = &[
+    "--features",
+    "-F",
+    "--target",
+    "--target-dir",
+    "--profile",
+    "--message-format",
+    "--color",
+    "-j",
+    "--jobs",
+    "--bin",
+    "--example",
+    "--test",
+    "--bench",
+];
+
+/// `_leading`: the literal text an f-string starts with, or None for anything else.
+fn leading(t: &Tree, e: Id) -> Option<&str> {
+    match t.kind(e) {
+        K::JoinedStr(values) => values.first().and_then(|&v| t.const_str(v)),
+        _ => None,
+    }
+}
+
+/// `_cargo_argv`: (the subcommand, the words after "cargo" that say what the call builds, or
+/// None when a computed word may say it) of a list whose first string literal is "cargo"; the
+/// list is an argv only where its value can reach a call (`Flow`). A computed word is left out
+/// where what cargo builds does not depend on it: a toolchain before the subcommand, the value of
+/// an option of [`CARGO_HOW`] (left out with its option), such an option and its value in one
+/// word, or a word after `--`, which the program built is given. Anywhere else it may be any
+/// option, a package or a manifest among them, and so may anything before "cargo".
 pub fn cargo_argv(
     t: &Tree,
     elts: &[Id],
@@ -239,31 +270,45 @@ pub fn cargo_argv(
     if t.const_str(elts[first]) != Some("cargo") {
         return None;
     }
-    let rest: Vec<Option<String>> = elts[first + 1..]
-        .iter()
-        .map(|&e| word(t, e, consts))
-        .collect();
-    let words: Vec<String> = rest.iter().flatten().cloned().collect();
-    let constant = first == 0 && words.len() == rest.len();
+    let tail = &elts[first + 1..];
+    let rest: Vec<Option<String>> = tail.iter().map(|&e| word(t, e, consts)).collect();
     let mut sub = "?".to_string();
-    for (&e, w) in elts[first + 1..].iter().zip(&rest) {
+    for (&e, w) in tail.iter().zip(&rest) {
         if let Some(w) = w {
             if w.starts_with('+') {
                 continue;
             }
             sub = w.clone();
-        } else if let K::JoinedStr(values) = t.kind(e) {
-            if values
-                .first()
-                .and_then(|&v| t.const_str(v))
-                .is_some_and(|s| s.starts_with('+'))
-            {
-                continue;
-            }
+        } else if leading(t, e).is_some_and(|s| s.starts_with('+')) {
+            continue;
         }
         break;
     }
-    Some((sub, constant.then_some(words)))
+    let mut words: Vec<String> = Vec::new();
+    let mut told = first == 0;
+    for (i, (&e, w)) in tail.iter().zip(&rest).enumerate() {
+        let lead = leading(t, e).unwrap_or("");
+        let joined_how = lead
+            .split_once('=')
+            .is_some_and(|(opt, _)| CARGO_HOW.contains(&opt));
+        let toolchain = lead.starts_with('+') && words.iter().all(|w| w.starts_with('+'));
+        if let Some(w) = w {
+            words.push(w.clone());
+        } else if words.iter().any(|w| w == "--") || joined_how || toolchain {
+            continue;
+        } else if !matches!(t.kind(e), K::Starred { .. })
+            && i > 0
+            && rest[i - 1].as_deref().is_some_and(|opt| {
+                CARGO_HOW.contains(&opt) && words.last().map(String::as_str) == Some(opt)
+            })
+        {
+            words.pop();
+        } else {
+            told = false;
+            break;
+        }
+    }
+    Some((sub, told.then_some(words)))
 }
 
 /// `_FLOW_DEPTH`: how many containers deep `Flow` follows a value before it takes it to reach
@@ -600,6 +645,190 @@ pub fn module_constants(t: &Tree) -> IndexMap<String, String> {
         .collect()
 }
 
+/// `_WRAPPERS`: decorators of the standard library that wrap a function and keep it nowhere but
+/// under its own name, so its body runs only where code names it, by module and name.
+const WRAPPERS: [(&str, &[&str]); 2] = [
+    ("functools", &["cache", "lru_cache"]),
+    ("contextlib", &["contextmanager"]),
+];
+
+fn wrapped_by(module: &str) -> Option<&'static [&'static str]> {
+    WRAPPERS
+        .iter()
+        .find(|(m, _)| *m == module)
+        .map(|(_, names)| *names)
+}
+
+/// How many times each name is bound anywhere in the module.
+fn binding_counts(t: &Tree) -> HashMap<String, usize> {
+    let mut bindings: HashMap<String, usize> = HashMap::new();
+    for node in t.walk(t.root) {
+        for name in bound_names(t, node) {
+            *bindings.entry(name).or_default() += 1;
+        }
+    }
+    bindings
+}
+
+/// The aliases of the module's top-level imports: (the name each binds, the name it imports)
+/// of `import`, and of `from <module> import` with no level, for `from`.
+fn top_aliases<'t>(t: &'t Tree, from: Option<&str>) -> Vec<(&'t str, &'t str)> {
+    let mut out = Vec::new();
+    for &stmt in t.body() {
+        let names = match (t.kind(stmt), from) {
+            (K::Import(names), None) => names,
+            (
+                K::ImportFrom {
+                    module: Some(m),
+                    names,
+                    level: 0,
+                },
+                Some(want),
+            ) if m == want => names,
+            _ => continue,
+        };
+        for &alias in names {
+            if let K::Alias { name, asname } = t.kind(alias) {
+                out.push((asname.as_deref().unwrap_or(name.as_str()), name.as_str()));
+            }
+        }
+    }
+    out
+}
+
+/// `_wrapper_test`: whether a decorator of the module is one of [`WRAPPERS`] (called or not),
+/// read through an `import` of its module or a `from` import of it, each bound nowhere else in
+/// the module.
+fn wrapper_test(t: &Tree) -> impl Fn(Id) -> bool + '_ {
+    let bindings = binding_counts(t);
+    let once = |name: &str| bindings.get(name) == Some(&1);
+    let mods: HashMap<String, &'static [&'static str]> = top_aliases(t, None)
+        .into_iter()
+        .filter_map(|(bound, name)| Some((bound.to_string(), wrapped_by(name)?)))
+        .filter(|(bound, _)| once(bound))
+        .collect();
+    let funcs: HashSet<String> = WRAPPERS
+        .iter()
+        .flat_map(|(module, names)| {
+            top_aliases(t, Some(module))
+                .into_iter()
+                .filter(|(_, name)| names.contains(name))
+                .map(|(bound, _)| bound.to_string())
+        })
+        .filter(|bound| once(bound))
+        .collect();
+    move |d: Id| {
+        let e = match t.kind(d) {
+            K::Call { func, .. } => *func,
+            _ => d,
+        };
+        match t.kind(e) {
+            K::Attribute { value, attr, .. } => match t.name_id(*value).and_then(|m| mods.get(m)) {
+                Some(names) => names.contains(&attr.as_str()),
+                None => false,
+            },
+            K::Name { id, .. } => funcs.contains(id),
+            _ => false,
+        }
+    }
+}
+
+/// `_PATH_CLASSES`: the classes of `pathlib` whose `/` joins a string and reads nothing.
+const PATH_CLASSES: [&str; 6] = [
+    "Path",
+    "PurePath",
+    "PosixPath",
+    "PurePosixPath",
+    "WindowsPath",
+    "PureWindowsPath",
+];
+/// `_PATH_METHODS`: what a path of `pathlib` returns another path for: methods, and the
+/// attribute `parent` (`parents` is read through a subscript).
+const PATH_METHODS: [&str; 8] = [
+    "resolve",
+    "absolute",
+    "expanduser",
+    "with_name",
+    "with_suffix",
+    "with_stem",
+    "joinpath",
+    "relative_to",
+];
+
+/// `_path_names`: the names the module binds once, at its top level, to a path of `pathlib`: a
+/// class of [`PATH_CLASSES`] it imports from `pathlib` (or one read off `import pathlib`)
+/// called, a method of [`PATH_METHODS`] of a path, its `parent`, an item of its `parents`, a
+/// path `/` a string, or another such name bound before it. Each name, and each import it is read
+/// through, is bound nowhere else in the module, so the value is that path wherever the name is
+/// read.
+fn path_names(t: &Tree, bindings: &HashMap<String, usize>) -> HashSet<String> {
+    let once = |name: &str| bindings.get(name) == Some(&1);
+    let classes: HashSet<&str> = top_aliases(t, Some("pathlib"))
+        .into_iter()
+        .filter(|(bound, name)| PATH_CLASSES.contains(name) && once(bound))
+        .map(|(bound, _)| bound)
+        .collect();
+    let mods: HashSet<&str> = top_aliases(t, None)
+        .into_iter()
+        .filter(|(bound, name)| *name == "pathlib" && once(bound))
+        .map(|(bound, _)| bound)
+        .collect();
+    let mut names: HashSet<String> = HashSet::new();
+    fn path(
+        t: &Tree,
+        e: Id,
+        classes: &HashSet<&str>,
+        mods: &HashSet<&str>,
+        names: &HashSet<String>,
+    ) -> bool {
+        let is_path = |x: Id| path(t, x, classes, mods, names);
+        match t.kind(e) {
+            K::Name { id, .. } => names.contains(id),
+            K::Call { func, .. } => match t.kind(*func) {
+                K::Name { id, .. } => classes.contains(id.as_str()),
+                K::Attribute { value, attr, .. } => {
+                    (t.name_id(*value).is_some_and(|m| mods.contains(m))
+                        && PATH_CLASSES.contains(&attr.as_str()))
+                        || (PATH_METHODS.contains(&attr.as_str()) && is_path(*value))
+                }
+                _ => false,
+            },
+            K::Attribute { value, attr, .. } => attr == "parent" && is_path(*value),
+            K::Subscript { value, .. } => match t.kind(*value) {
+                K::Attribute { value, attr, .. } => attr == "parents" && is_path(*value),
+                _ => false,
+            },
+            // A string on the right: anything else may be an object whose own `__rtruediv__` runs.
+            K::BinOp {
+                left,
+                op: BinOpKind::Div,
+                right,
+            } => t.const_str(*right).is_some() && is_path(*left),
+            _ => false,
+        }
+    }
+    for &stmt in t.body() {
+        let (targets, value): (&[Id], Id) = match t.kind(stmt) {
+            K::Assign { targets, value } => (targets, *value),
+            K::AnnAssign {
+                target,
+                value: Some(value),
+                simple: true,
+                ..
+            } => (std::slice::from_ref(target), *value),
+            _ => continue,
+        };
+        if let [target] = targets {
+            if let Some(name) = t.name_id(*target).filter(|n| once(n)) {
+                if path(t, value, &classes, &mods, &names) {
+                    names.insert(name.to_string());
+                }
+            }
+        }
+    }
+    names
+}
+
 fn is_main_guard(t: &Tree, stmt: Id) -> bool {
     let K::If { test, .. } = t.kind(stmt) else {
         return false;
@@ -661,12 +890,7 @@ const INERT_BUILDERS: [&str; 5] = ["dict", "frozenset", "list", "set", "tuple"];
 /// names they bind. A value is inert when evaluating it runs no code of the tree and opens nothing;
 /// what its strings name is read only by code that names what it binds (`lib_reached`).
 fn inert_bindings(t: &Tree) -> IndexMap<String, Vec<Id>> {
-    let mut bindings: HashMap<String, usize> = HashMap::new();
-    for node in t.walk(t.root) {
-        for name in bound_names(t, node) {
-            *bindings.entry(name).or_default() += 1;
-        }
-    }
+    let bindings = binding_counts(t);
     let typed = bindings.get("NamedTuple") == Some(&1)
         && t.body().iter().any(|&s| match t.kind(s) {
             K::ImportFrom { module: Some(m), names, level: 0 } => {
@@ -702,6 +926,7 @@ fn inert_bindings(t: &Tree) -> IndexMap<String, Vec<Id>> {
         .copied()
         .filter(|b| !bindings.contains_key(*b))
         .collect();
+    let paths = path_names(t, &bindings);
     let mut out: IndexMap<String, Vec<Id>> = IndexMap::new();
     for &stmt in t.body() {
         let (targets, value): (Vec<Id>, Id) = match t.kind(stmt) {
@@ -722,7 +947,7 @@ fn inert_bindings(t: &Tree) -> IndexMap<String, Vec<Id>> {
             })
             .collect();
         let Some(names) = names else { continue };
-        if inert(t, &records, &builders, value, true) {
+        if inert(t, &records, &builders, &paths, value, true) {
             for name in names {
                 out.entry(name.to_string()).or_default().push(stmt);
             }
@@ -731,32 +956,55 @@ fn inert_bindings(t: &Tree) -> IndexMap<String, Vec<Id>> {
     out
 }
 
+/// A path of `pathlib` from a name of `paths` ([`path_names`]) by `/` a string, `.parent` and
+/// `.parents[n]`: pathlib's own code, which opens nothing.
+fn joined(t: &Tree, paths: &HashSet<String>, e: Id) -> bool {
+    match t.kind(e) {
+        K::Name { id, ctx } => *ctx == Ctx::Load && paths.contains(id),
+        K::Attribute { value, attr, .. } => attr == "parent" && joined(t, paths, *value),
+        // Python's `bool` is an `int`: `parents[True]` is an item too.
+        K::Subscript { value, slice, .. } => {
+            matches!(t.kind(*slice), K::Constant(C::Int(_) | C::True | C::False))
+                && matches!(t.kind(*value), K::Attribute { value, attr, .. }
+                    if attr == "parents" && joined(t, paths, *value))
+        }
+        K::BinOp {
+            left,
+            op: BinOpKind::Div,
+            right,
+        } => t.const_str(*right).is_some() && joined(t, paths, *left),
+        _ => false,
+    }
+}
+
 /// Whether evaluating `e` runs no code of the tree. Where a value is hashed or iterated (`stored`
 /// false: a set's member, a dict's key, a builtin's argument) a name is not inert: its object's
-/// own methods would run.
+/// own methods would run. A path of `paths` joined is inert ([`joined`]).
 fn inert(
     t: &Tree,
     records: &HashSet<String>,
     builders: &HashSet<&str>,
+    paths: &HashSet<String>,
     e: Id,
     stored: bool,
 ) -> bool {
     let not_starred = |x: &Id| !matches!(t.kind(*x), K::Starred { .. });
     match t.kind(e) {
         K::Constant(_) => true,
+        K::BinOp { .. } | K::Attribute { .. } | K::Subscript { .. } => joined(t, paths, e),
         K::Name { ctx, .. } => stored && *ctx == Ctx::Load,
         K::Tuple { elts, .. } | K::List { elts, .. } => elts
             .iter()
-            .all(|x| not_starred(x) && inert(t, records, builders, *x, stored)),
+            .all(|x| not_starred(x) && inert(t, records, builders, paths, *x, stored)),
         K::Set(elts) => elts
             .iter()
-            .all(|x| not_starred(x) && inert(t, records, builders, *x, false)),
+            .all(|x| not_starred(x) && inert(t, records, builders, paths, *x, false)),
         K::Dict { keys, values } => {
             keys.iter()
-                .all(|k| k.is_some_and(|k| inert(t, records, builders, k, false)))
+                .all(|k| k.is_some_and(|k| inert(t, records, builders, paths, k, false)))
                 && values
                     .iter()
-                    .all(|v| inert(t, records, builders, *v, stored))
+                    .all(|v| inert(t, records, builders, paths, *v, stored))
         }
         K::Call {
             func,
@@ -769,12 +1017,12 @@ fn inert(
                 _ => return false,
             };
             args.iter()
-                .all(|a| not_starred(a) && inert(t, records, builders, *a, inner))
+                .all(|a| not_starred(a) && inert(t, records, builders, paths, *a, inner))
                 && keywords.iter().all(|&k| match t.kind(k) {
                     K::Keyword {
                         arg: Some(_),
                         value,
-                    } => inert(t, records, builders, *value, inner),
+                    } => inert(t, records, builders, paths, *value, inner),
                     _ => false,
                 })
         }
@@ -795,6 +1043,7 @@ fn lib_reached(t: &Tree, used: &BTreeSet<String>, lines: &[&str]) -> Option<Vec<
     if defs.contains_key("__getattr__") {
         return None;
     }
+    let wrapper = wrapper_test(t);
     let values = inert_bindings(t);
     let deferred: HashSet<Id> = values.values().flatten().copied().collect();
     let mut roots: Vec<Id> = Vec::new();
@@ -831,7 +1080,8 @@ fn lib_reached(t: &Tree, used: &BTreeSet<String>, lines: &[&str]) -> Option<Vec<
                 name, decorators, ..
             } => {
                 definition_roots(t, stmt, &mut roots);
-                if !decorators.is_empty() {
+                // A decorator other than a standard wrapper may keep the function.
+                if !decorators.iter().all(|&d| wrapper(d)) {
                     enter(name, &mut roots, &mut named);
                 }
             }
@@ -1236,6 +1486,10 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
         .map(|(_, value)| value)
         .collect();
     let mut on: BTreeSet<String> = given.clone();
+    // An inert value's strings are read where its name is ([`inert_bindings`]), as an
+    // importer's are; unless a reached node can name it by a computed name.
+    let mut values = inert_bindings(t);
+    let mut deferred: HashSet<Id> = values.values().flatten().copied().collect();
     // While no reached code runs the script again with other options, the run is this one
     // alone: an option it is given holds, so the `else` of a test of it is not reached.
     let mut alone = true;
@@ -1244,15 +1498,35 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
         for &stmt in t.body() {
             match t.kind(stmt) {
                 K::ClassDef { .. } | K::FunctionDef { .. } => definition_roots(t, stmt, &mut roots),
+                K::AnnAssign { annotation, .. } if deferred.contains(&stmt) => {
+                    roots.push(*annotation)
+                }
+                _ if deferred.contains(&stmt) => {}
                 _ => roots.push(stmt),
             }
         }
         let mut out = Vec::new();
         let mut named: HashSet<String> = HashSet::new();
+        let mut valued: HashSet<String> = HashSet::new();
+        let mut computed = false;
         let mut more: BTreeSet<String> = BTreeSet::new();
         let mut left_out = false;
         while let Some(node) = roots.pop() {
             out.push(node);
+            computed = computed || dynamic(t, node);
+            if let K::Name { id, ctx: Ctx::Load } = t.kind(node) {
+                if values.contains_key(id) && valued.insert(id.clone()) {
+                    for &s in &values[id] {
+                        if let K::Assign { value, .. }
+                        | K::AnnAssign {
+                            value: Some(value), ..
+                        } = t.kind(s)
+                        {
+                            roots.push(*value);
+                        }
+                    }
+                }
+            }
             if let K::If { test, body, orelse } = t.kind(node) {
                 if let K::Attribute { value, attr, .. } = t.kind(*test) {
                     if t.name_id(*value).is_some_and(|v| parsed.contains(v)) && dests.contains(attr)
@@ -1301,6 +1575,13 @@ fn py_reached(t: &Tree, opts: &PyOptions, given: &BTreeSet<String>) -> Option<Ve
             }
             roots.extend(t.children(node));
         }
+        if computed && !deferred.is_empty() {
+            deferred.clear();
+            values.clear();
+            continue;
+        }
+        left_out =
+            left_out || (!deferred.is_empty() && values.keys().any(|name| !valued.contains(name)));
         if alone && !more.is_empty() {
             alone = false;
             on.extend(more);
@@ -1775,6 +2056,22 @@ pub(crate) mod tests {
         .into_iter()
         .collect();
         assert_eq!(got, want);
+        let how = python_refs(
+            "import subprocess\nsubprocess.run([\"cargo\", \"build\", \"-p\", \"core\", \"--features\", feats])\nsubprocess.run([\"cargo\", \"test\", \"-p\", \"app\", f\"--target={t}\", \"--\", *rest])\nsubprocess.run([\"cargo\", \"build\", *selection, \"--features\", feats])\n",
+            None,
+            None,
+        )
+        .unwrap();
+        // Red if a computed word that says only how a call builds (an option's value, a word
+        // after `--`) hides the package its constants name, or one that may be any option does not.
+        assert_eq!(
+            how.cargo,
+            vec![
+                ("build".to_string(), Some(strs(&["build", "-p", "core"]))),
+                ("test".to_string(), Some(strs(&["test", "-p", "app", "--"]))),
+                ("build".to_string(), None),
+            ]
+        );
         let named = python_refs("import subprocess\nPKG = \"core\"\nsubprocess.run([\"cargo\", \"build\", \"-p\", PKG])\n", None, None).unwrap();
         assert_eq!(
             named.cargo,
@@ -2093,5 +2390,89 @@ pub(crate) mod tests {
                 "reads the whole environment",
             ])
         );
+    }
+
+    #[test]
+    fn pyrefs_a_top_level_path_and_a_wrapped_function_wait_for_their_readers() {
+        let found_by = |text: &str,
+                        used: Option<&[&str]>,
+                        given: Option<&[&str]>|
+         -> Option<BTreeSet<String>> {
+            let used = used.map(set);
+            let given = given.map(set);
+            python_refs(text, given.as_ref(), used.as_ref())
+                .map(|r| r.found.iter().map(|(f, _)| f.clone()).collect())
+        };
+        let has = |got: &Option<BTreeSet<String>>, path: &str| {
+            got.as_ref().is_some_and(|g| g.contains(path))
+        };
+        let pathed = "from pathlib import Path\n\nROOT = Path(__file__).resolve().parents[2]\nCRATES = ROOT / \"crates\"\nLOCK: Path = ROOT / \"crates\" / \"Cargo.lock\"\nKEPT = CRATES.parents[0].parent / \"kept.toml\"\n\n\ndef parse(text):\n    return text.split()\n\n\ndef check():\n    return sorted(CRATES.iterdir())\n";
+        let parse = found_by(pathed, Some(&["parse"]), None);
+        // Red if `path_names` or the `/` arm of `inert_bindings` stop leaving a top-level path
+        // for its readers: every importer of a config reader would read the whole of crates/.
+        assert!(
+            parse
+                .as_ref()
+                .is_some_and(|g| ["crates", "crates/Cargo.lock", "kept.toml"]
+                    .iter()
+                    .all(|p| !g.contains(*p))),
+            "{parse:?}"
+        );
+        assert!(has(&found_by(pathed, Some(&["KEPT"]), None), "kept.toml"));
+        assert!(has(&found_by(pathed, Some(&["check"]), None), "crates"));
+        assert!(has(
+            &found_by(pathed, Some(&["LOCK"]), None),
+            "crates/Cargo.lock"
+        ));
+        let wrapped = "import contextlib\nimport functools\nfrom functools import lru_cache as cached\n\n\n@functools.lru_cache(maxsize=None)\ndef a():\n    return \"docs/a.md\"\n\n\n@cached\ndef b():\n    return \"docs/b.md\"\n\n\n@contextlib.contextmanager\ndef c():\n    yield \"docs/c.md\"\n\n\n@register\ndef d():\n    return \"docs/d.md\"\n\n\ndef parse(text):\n    return text\n";
+        // Red if a function a wrapper of the standard library decorates is read by every import,
+        // or one another decorator may keep is not.
+        assert_eq!(
+            found_by(wrapped, Some(&["parse"]), None),
+            Some(set(&["docs/d.md"]))
+        );
+        assert!(has(&found_by(wrapped, Some(&["a"]), None), "docs/a.md"));
+        let rebound =
+            format!("{wrapped}\n\ndef e():\n    functools = None\n    return functools\n");
+        // Red if a wrapper read through a name bound twice is trusted.
+        assert!(has(
+            &found_by(&rebound, Some(&["parse"]), None),
+            "docs/a.md"
+        ));
+        for shape in [
+            "ROOT = find_root()\n",
+            "ROOT = Path(\".\")\nROOT = Path(\"..\")\n",
+            "ROOT = Path(\".\")\nPath = str\n",
+            "from paths import Path as P\nROOT = P(\".\")\n",
+            "ROOT = Path(\".\") / NAME\n",
+        ] {
+            let joined = format!("from pathlib import Path\n\n{shape}CRATES = ROOT / \"crates\"\n\n\ndef parse(text):\n    return text\n");
+            // Red if a name that may hold another object than a path of pathlib (an unknown call,
+            // a name bound twice, a class not pathlib's, a `/` of a name) has its join wait for a
+            // reader.
+            assert!(
+                has(&found_by(&joined, Some(&["parse"]), None), "crates"),
+                "{shape}"
+            );
+        }
+        let program = "import argparse\nfrom pathlib import Path\n\nROOT = Path(__file__).resolve().parents[2]\nCRATES = ROOT / \"crates\"\n\n\ndef selftest():\n    return 0\n\n\ndef check():\n    return sorted(CRATES.iterdir())\n\n\ndef main():\n    ap = argparse.ArgumentParser()\n    ap.add_argument(\"--check\", action=\"store_true\")\n    ap.add_argument(\"--selftest\", action=\"store_true\")\n    args = ap.parse_args()\n    if args.check:\n        return check()\n    return selftest()\n\n\nif __name__ == \"__main__\":\n    raise SystemExit(main())\n";
+        let selftest = found_by(program, None, Some(&["selftest"]));
+        // Red if `py_reached` reads a run's top-level path where it is bound, not where it is
+        // read: a selftest that joins the root with crates/ and never reads the join would read
+        // every crate.
+        assert!(
+            selftest.as_ref().is_some_and(|g| !g.contains("crates")),
+            "{selftest:?}"
+        );
+        assert!(has(&found_by(program, None, Some(&["check"])), "crates"));
+        let computed = program.replace(
+            "def selftest():\n    return 0\n",
+            "def selftest():\n    return __import__(NAME)\n",
+        );
+        // Red if a run that may name a value by a computed name has the value wait for a reader.
+        assert!(has(
+            &found_by(&computed, None, Some(&["selftest"])),
+            "crates"
+        ));
     }
 }

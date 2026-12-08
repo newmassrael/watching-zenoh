@@ -30,6 +30,7 @@ pub mod hold;
 pub mod item_tables;
 mod lines;
 mod modules;
+pub mod parity;
 pub mod py;
 pub mod pyparse;
 pub mod pyre;
