@@ -1279,13 +1279,6 @@ mod tests {
         }
     }
 
-    #[cfg(all(
-        feature = "alloc",
-        feature = "codec-frame",
-        feature = "codec-declare",
-        feature = "rx-control"
-    ))]
-
     /// A hand's judgement is asked through the walk, the hand itself the sink the face's receive
     /// hands what it reads to: a hand that refuses every record is handed none of a batch, one
     /// that admits it is handed it after it was asked, and one that judges nothing is handed it
