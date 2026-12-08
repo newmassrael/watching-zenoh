@@ -2203,6 +2203,56 @@ pub fn python_refs(
     })
 }
 
+/// `python_runs_refs`: what the runs `runs` of a python text name together ([`call_modes`]), each
+/// read alone by `read` (one run's options): the whole text when `runs` is None or none, and the
+/// module imported when `used` is given. Lists keep each item once, in the order the runs, sorted,
+/// give them first.
+pub fn python_runs_refs<F>(runs: &Runs, used: &Names, mut read: F) -> Option<PyRefs>
+where
+    F: FnMut(&Names, &Names) -> Option<PyRefs>,
+{
+    let runs = match runs {
+        Some(runs) if used.is_none() && !runs.is_empty() => runs,
+        _ => return read(&None, used),
+    };
+    let mut got: Vec<PyRefs> = Vec::new();
+    for run in runs {
+        got.push(read(&Some(run.clone()), &None)?);
+    }
+    if got.len() == 1 {
+        return got.pop();
+    }
+    fn once<T: Clone + PartialEq>(lists: impl Iterator<Item = T>) -> Vec<T> {
+        let mut out: Vec<T> = Vec::new();
+        for item in lists {
+            if !out.contains(&item) {
+                out.push(item);
+            }
+        }
+        out
+    }
+    let mut uses: IndexMap<String, Names> = IndexMap::new();
+    for refs in &got {
+        for (module, names) in &refs.uses {
+            let before = uses
+                .entry(module.clone())
+                .or_insert_with(|| Some(BTreeSet::new()));
+            match (names, before.as_mut()) {
+                (Some(names), Some(set)) => set.extend(names.iter().cloned()),
+                _ => *before = None,
+            }
+        }
+    }
+    Some(PyRefs {
+        imports: once(got.iter().flat_map(|r| r.imports.iter().cloned())),
+        found: once(got.iter().flat_map(|r| r.found.iter().cloned())),
+        cargo: once(got.iter().flat_map(|r| r.cargo.iter().cloned())),
+        runs_lane: got.iter().any(|r| r.runs_lane),
+        uses,
+        environ: once(got.iter().flat_map(|r| r.environ.iter().cloned())),
+    })
+}
+
 /// `_PROGRAM_ENVIRON`: whether a program's run is keyed by a variable of this process's
 /// environment: the tree's own and the toolchain's. A run gets the whole environment; any other
 /// variable it reads is not keyed.
@@ -2355,16 +2405,21 @@ fn site_words(rest: &str) -> Vec<String> {
     words
 }
 
-/// `call_modes`: the dests of the `store_true` options of the python script `path` that the lines
-/// of a shell text running it pass; None, every mode, when that cannot be read.
-pub fn call_modes(text: &str, path: &str, opts: Option<&PyOptions>) -> Names {
+/// The runs of a python script its call sites make: for each, the dests of the `store_true`
+/// options it is given ([`call_modes`]); None for every mode.
+pub type Runs = Option<BTreeSet<BTreeSet<String>>>;
+
+/// `call_modes`: the runs of the python script `path` that the lines of a shell text make: for each
+/// place a line runs it, the dests of the `store_true` options it passes there. Each run is read
+/// alone ([`python_runs_refs`]): one run's options do not hold in another's. None, every mode,
+/// when that cannot be read.
+pub fn call_modes(text: &str, path: &str, opts: Option<&PyOptions>) -> Runs {
     let opts = opts?;
     let site = Re::new(
         &format!(r"(?<![\w.-]){}(?![\w.-])", pyre::escape(py::basename(path))),
         pyre::NONE,
     );
-    let mut given: BTreeSet<String> = BTreeSet::new();
-    let mut found = false;
+    let mut runs: BTreeSet<BTreeSet<String>> = BTreeSet::new();
     let body = executed(text);
     for line in py::splitlines(&body) {
         for m in site.finditer(line) {
@@ -2389,7 +2444,7 @@ pub fn call_modes(text: &str, path: &str, opts: Option<&PyOptions>) -> Names {
             if !interpreter && command_start_re().search(head).is_none() {
                 return None;
             }
-            found = true;
+            let mut given: BTreeSet<String> = BTreeSet::new();
             // The words after the one the name ends (its closing quote, if any, is part of it).
             let after = &line[m.end()..];
             let skip = after
@@ -2443,9 +2498,10 @@ pub fn call_modes(text: &str, path: &str, opts: Option<&PyOptions>) -> Names {
                     i += 1;
                 }
             }
+            runs.insert(given);
         }
     }
-    found.then_some(given)
+    (!runs.is_empty()).then_some(runs)
 }
 
 #[cfg(test)]
@@ -2669,16 +2725,22 @@ pub(crate) mod tests {
         assert_eq!(flags, [("--read", "read"), ("--audit", "audit")]);
         assert_eq!(opts.valued, set(&["--lane"]));
         let path = "scripts/lib/reader.py";
-        let cases: [(&str, Names); 7] = [
+        let runs = |sets: &[&[&str]]| -> Runs { Some(sets.iter().map(|s| set(s)).collect()) };
+        // Red if two call sites' options are read as one run's: each site is a run of its own.
+        let cases: [(&str, Runs); 8] = [
             (
                 "python3 scripts/lib/reader.py --read --lane \"$1\"\n",
-                Some(set(&["read"])),
+                runs(&[&["read"]]),
             ),
             (
                 "out=\"$(python3 -I \"$ROOT/scripts/lib/reader.py\" --aud 2>&1)\"\n",
-                Some(set(&["audit"])),
+                runs(&[&["audit"]]),
             ),
-            ("scripts/lib/reader.py --lane x\n", Some(BTreeSet::new())),
+            ("scripts/lib/reader.py --lane x\n", runs(&[&[]])),
+            (
+                "python3 scripts/lib/reader.py\npython3 scripts/lib/reader.py --read --audit\n",
+                runs(&[&[], &["read", "audit"]]),
+            ),
             ("python3 scripts/lib/reader.py \"$@\"\n", None),
             ("s=scripts/lib/reader.py\npython3 \"$s\" --audit\n", None),
             ("python3 scripts/lib/reader.py -ra\n", None),
@@ -2767,7 +2829,8 @@ pub(crate) mod tests {
                 .map(|w| w.as_str().unwrap().to_string())
                 .collect()
         };
-        // Red if a run reaches the code after a statement that surely ends its block, a branch of
+        // Red if two call sites' runs are read as one run, if a run reaches the code after a
+        // statement that surely ends its block, a branch of
         // a test of the whole command line whose words it is not given, or a function it never
         // names; if a path joined onto a directory the code made with tempfile names a path of
         // the tree; or if a case that may run anything is narrowed.
@@ -2784,13 +2847,19 @@ pub(crate) mod tests {
         for case in cases {
             let name = case["case"].as_str().unwrap();
             let text = case["text"].as_str().unwrap();
-            let given = (!case["given"].is_null()).then(|| words(&case["given"]));
-            let reads: BTreeSet<String> = python_refs(text, given.as_ref(), None)
-                .unwrap()
-                .found
-                .into_iter()
-                .map(|(p, _)| p)
-                .collect();
+            let refs = match case.get("sites").and_then(|s| s.as_str()) {
+                Some(sites) => {
+                    let runs = call_modes(sites, "scripts/lib/x.py", py_options(text).as_ref());
+                    python_runs_refs(&runs, &None, |given, used| {
+                        python_refs(text, given.as_ref(), used.as_ref())
+                    })
+                }
+                None => {
+                    let given = (!case["given"].is_null()).then(|| words(&case["given"]));
+                    python_refs(text, given.as_ref(), None)
+                }
+            };
+            let reads: BTreeSet<String> = refs.unwrap().found.into_iter().map(|(p, _)| p).collect();
             assert_eq!(
                 (py_options(text).is_some(), reads),
                 (case["options"].as_bool().unwrap(), words(&case["reads"])),
