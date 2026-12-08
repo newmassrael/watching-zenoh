@@ -2015,15 +2015,23 @@ pub struct EndpointTexts<P: Storage = Lent> {
 
 /// The rows of one role's endpoint texts ([`EndpointTexts`]). The two roles' tables are one type,
 /// bounded by the larger of their two limits, so one body writes and reads either.
-pub type EndpointRows<P = Lent> = BoundedVec<LocatorText, ENDPOINT_TEXT_ROWS, P>;
+pub type EndpointRows<P = Lent> = BoundedVec<
+    LocatorText,
+    {
+        let dials = caps::MAX_STATIC_CONNECT;
+        let listens = caps::MAX_ADMIN_LOCATORS;
+        if dials > listens {
+            dials
+        } else {
+            listens
+        }
+    },
+    P,
+>;
 
-/// The most rows of either role's endpoint texts a build lends: the larger of
-/// `MAX_STATIC_CONNECT` and `MAX_ADMIN_LOCATORS`.
-pub const ENDPOINT_TEXT_ROWS: usize = if caps::MAX_STATIC_CONNECT > caps::MAX_ADMIN_LOCATORS {
-    caps::MAX_STATIC_CONNECT
-} else {
-    caps::MAX_ADMIN_LOCATORS
-};
+/// The most rows of either role's endpoint texts a build lends, the rows of [`EndpointRows`]: the
+/// larger of `MAX_STATIC_CONNECT` and `MAX_ADMIN_LOCATORS`.
+pub const ENDPOINT_TEXT_ROWS: usize = <EndpointRows>::ROWS;
 
 /// Which of a session's endpoints a text is: one it dials, or one it listens on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2754,10 +2762,14 @@ impl IdleWait {
 /// the heap. The wait is for the first of them, and the write that follows looks at every link,
 /// so the room is the faces a session holds (`MAX_FACES` and the dial role's), each link's ring
 /// its own.
-pub type OwingWaits = BoundedVec<LinkWait, OWING_WAITS, Static>;
-
-/// The room of [`OwingWaits`]: the build's faces.
-const OWING_WAITS: usize = caps::MAX_FACES.saturating_add(1);
+pub type OwingWaits = BoundedVec<
+    LinkWait,
+    {
+        let faces = caps::MAX_FACES;
+        faces.saturating_add(1)
+    },
+    Static,
+>;
 
 /// The faces of a session by their places, as the session core's table of its faces holds them:
 /// each place's record of its face ([`TablePlace`]) beside the face's row and what its watchers
@@ -11192,21 +11204,21 @@ mod tests {
         ];
         assert_eq!(
             *waits,
-            owe[..OWING_WAITS.min(owe.len())],
+            owe[..OwingWaits::ROWS.min(owe.len())],
             "the links that owe, for their input and their room"
         );
     }
 
-    /// More links owing a write than `OWING_WAITS`, each keeping its rest in its own slot, fill
-    /// the waits from the first that owes, the wait being for the first, and the rest are left to
-    /// the write after it. Turned red by a gathering that names the excess as a fault or loses the
+    /// More links owing a write than [`OwingWaits`] holds, each keeping its rest in its own slot,
+    /// fill the waits from the first that owes, the wait being for the first, and the rest are left
+    /// to the write after it. Turned red by a gathering that names the excess as a fault or loses the
     /// first link that owes.
     #[cfg(feature = "session-unicast-accept")]
     #[test]
     fn more_links_owing_than_the_waits_hold_keep_the_first() {
         // One place past the waits, which a build of many faces holds more of than the default
         // table has places.
-        const PAST: usize = OWING_WAITS.saturating_add(1);
+        const PAST: usize = OwingWaits::ROWS.saturating_add(1);
         let runtime = CoopRuntime::try_new(Still).expect("the heap has room");
         let local = CoopLocalSet::try_new(&runtime).expect("the heap has room");
         let past = PAST;
@@ -11223,7 +11235,7 @@ mod tests {
             assert!(faces.place_face(id, owing).is_ok(), "room for each face");
         }
         let waits = faces.owing_waits();
-        assert_eq!(waits.len(), OWING_WAITS, "as many as the room holds");
+        assert_eq!(waits.len(), OwingWaits::ROWS, "as many as the room holds");
         assert_eq!(
             waits.first(),
             Some(&LinkWait::input_or_room(WaitOn::Socket(3))),

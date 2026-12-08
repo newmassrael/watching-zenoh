@@ -361,36 +361,51 @@ impl DeclaredRow {
 /// A face of the session, as its engine names it: the link a get was asked on.
 pub type FaceId = u64;
 
-/// The build's bound of the write filters: a publisher's and a querier's each, and the one each
-/// matching listener declared on a key judges through.
-pub const FILTER_ROWS: usize = caps::MAX_PUBLISHERS
-    .saturating_add(caps::MAX_QUERIERS)
-    .saturating_add(caps::MAX_MATCHING_LISTENERS);
+/// The write filters' rows at the build's bound of them: a publisher's and a querier's each, and
+/// the one each matching listener declared on a key judges through.
+pub type FilterSlots<T> = SlotRows<
+    T,
+    {
+        let publishers = caps::MAX_PUBLISHERS;
+        let queriers = caps::MAX_QUERIERS;
+        let matching = caps::MAX_MATCHING_LISTENERS;
+        publishers.saturating_add(queriers).saturating_add(matching)
+    },
+>;
 
-/// The build's bound of the one table of entities: a subscriber's rows each and, where the build
-/// keeps them, a liveliness subscriber's each (`liveliness-subscriber`), a token's each
-/// (`liveliness-token`), a queryable's each (`query-queryable`) and a matching listener's each,
-/// every row of any kind a row of the one table, as zenoh-pico keeps both subscriber kinds as one
-/// subscription row
+/// The build's bound of the write filters, the rows of their table ([`FilterSlots`]).
+pub const FILTER_ROWS: usize = FilterSlots::<()>::ROWS;
+
+/// The rows of the one table of entities at the build's bound of it: a subscriber's rows each
+/// and, where the build keeps them, a liveliness subscriber's each (`liveliness-subscriber`), a
+/// token's each (`liveliness-token`), a queryable's each (`query-queryable`) and a matching
+/// listener's each, every row of any kind a row of the one table, as zenoh-pico keeps both
+/// subscriber kinds as one subscription row
 /// (`vendor/zenoh-pico/src/session/subscription.c` @
 /// `_z_subscription_rc_t _z_register_subscription(_z_session_t *zn, _z_subscriber_kind_t kind`).
-pub const SUBSCRIBER_ROWS: usize = caps::MAX_SUBSCRIPTIONS
-    .saturating_add(if LIVELINESS_ROWS_BUILT {
-        caps::MAX_LIVELINESS_SUBSCRIPTIONS
-    } else {
-        0
-    })
-    .saturating_add(if TOKEN_ROWS_BUILT {
-        caps::MAX_LOCAL_TOKENS
-    } else {
-        0
-    })
-    .saturating_add(if QUERYABLE_ROWS_BUILT {
-        caps::MAX_QUERYABLES.saturating_add(caps::MAX_HISTORY_QUERYABLES)
-    } else {
-        0
-    })
-    .saturating_add(caps::MAX_MATCHING_LISTENERS);
+pub type SubscriberSlots<T> = SlotRows<
+    T,
+    {
+        let subscriptions = caps::MAX_SUBSCRIPTIONS;
+        let liveliness = caps::MAX_LIVELINESS_SUBSCRIPTIONS;
+        let tokens = caps::MAX_LOCAL_TOKENS;
+        let queryables = caps::MAX_QUERYABLES;
+        let history = caps::MAX_HISTORY_QUERYABLES;
+        let matching = caps::MAX_MATCHING_LISTENERS;
+        subscriptions
+            .saturating_add(if LIVELINESS_ROWS_BUILT { liveliness } else { 0 })
+            .saturating_add(if TOKEN_ROWS_BUILT { tokens } else { 0 })
+            .saturating_add(if QUERYABLE_ROWS_BUILT {
+                queryables.saturating_add(history)
+            } else {
+                0
+            })
+            .saturating_add(matching)
+    },
+>;
+
+/// The build's bound of the one table of entities, the rows of its table ([`SubscriberSlots`]).
+pub const SUBSCRIBER_ROWS: usize = SubscriberSlots::<()>::ROWS;
 
 /// Whether the build lays a liveliness subscriber's rows out in the subscribers' one table.
 const LIVELINESS_ROWS_BUILT: bool = cfg!(any(test, feature = "liveliness-subscriber"));
@@ -401,15 +416,24 @@ const TOKEN_ROWS_BUILT: bool = cfg!(any(test, feature = "liveliness-token"));
 /// Whether the build lays the session's own queryables' rows out in the one table of entities.
 const QUERYABLE_ROWS_BUILT: bool = cfg!(any(test, feature = "query-queryable"));
 
-/// The build's bound of the pending gets: a query's each and, where the build asks for liveliness
-/// snapshots (`liveliness-get`), a snapshot's each, every get of either kind a row of the one
-/// table.
-pub const PENDING_GET_ROWS: usize =
-    caps::MAX_PENDING_QUERIES.saturating_add(if cfg!(feature = "liveliness-get") {
-        caps::MAX_PENDING_LIVELINESS_GETS
-    } else {
-        0
-    });
+/// The pending gets' rows at the build's bound of them: a query's each and, where the build asks
+/// for liveliness snapshots (`liveliness-get`), a snapshot's each, every get of either kind a row
+/// of the one table.
+pub type PendingGetSlots<T> = SlotRows<
+    T,
+    {
+        let queries = caps::MAX_PENDING_QUERIES;
+        let snapshots = caps::MAX_PENDING_LIVELINESS_GETS;
+        queries.saturating_add(if cfg!(feature = "liveliness-get") {
+            snapshots
+        } else {
+            0
+        })
+    },
+>;
+
+/// The build's bound of the pending gets, the rows of their table ([`PendingGetSlots`]).
+pub const PENDING_GET_ROWS: usize = PendingGetSlots::<()>::ROWS;
 
 /// What a pending get is, which bounds how many of it the gets' table holds at once
 /// ([`TableRows::pending_queries`], [`TableRows::pending_snapshots`]).
@@ -7571,11 +7595,10 @@ pub struct SessionRows<F: RowCallbacks, P: Storage = Region> {
         KeyexprRow<<P as Storage>::Key, <P as Storage>::KeyLen>,
         { caps::MAX_DECLARED_KEYEXPRS },
     >,
-    subscribers: SlotRows<Subscriber<F, P>, SUBSCRIBER_ROWS>,
-    write_filters: <F::FilterPresence as Presence>::Table<
-        SlotRows<WriteFilterRow<<P as Storage>::Key>, FILTER_ROWS>,
-    >,
-    pending_gets: <F::GetPresence as Presence>::Table<SlotRows<PendingGet<F, P>, PENDING_GET_ROWS>>,
+    subscribers: SubscriberSlots<Subscriber<F, P>>,
+    write_filters:
+        <F::FilterPresence as Presence>::Table<FilterSlots<WriteFilterRow<<P as Storage>::Key>>>,
+    pending_gets: <F::GetPresence as Presence>::Table<PendingGetSlots<PendingGet<F, P>>>,
     #[cfg(feature = "storage-profile")]
     held: [core::mem::MaybeUninit<crate::reply_hold::HeldReply<P>>; caps::MAX_PENDING_REPLIES],
 }
@@ -7974,24 +7997,33 @@ pub struct PinnedFanOut<'k> {
 /// 64-bit target), and that address and its kind where it keeps them. A callback that puts on its
 /// own session from inside the call holds a second one in a frame above the first: the put's own
 /// pin of the subscribers it reaches.
-pub type PinnedSubscribers<F> =
-    crate::bounded::PinnedCalls<<SubscriberCallback<F> as RowCallback>::Call, PINNED_ROWS>;
+pub type PinnedSubscribers<F> = PinnedRoom<<SubscriberCallback<F> as RowCallback>::Call>;
 
-/// The most rows of one kind one pin reaches in the one table of entities: the subscribers a
-/// message reaches, the liveliness subscribers a token reaches, or the queryables a query reaches
-/// (a query's pin, [`SessionTables::pin`], fills the same room). What one pin takes at once
-/// ([`PinnedSubscribers`]).
-pub const PINNED_ROWS: usize = {
-    let mut most = caps::MAX_SUBSCRIPTIONS;
-    if LIVELINESS_ROWS_BUILT && caps::MAX_LIVELINESS_SUBSCRIPTIONS > most {
-        most = caps::MAX_LIVELINESS_SUBSCRIPTIONS;
-    }
-    let queryables = caps::MAX_QUERYABLES.saturating_add(caps::MAX_HISTORY_QUERYABLES);
-    if QUERYABLE_ROWS_BUILT && queryables > most {
-        most = queryables;
-    }
-    most
-};
+/// Room for the calls of the most rows of one kind one pin reaches in the one table of entities:
+/// the subscribers a message reaches, the liveliness subscribers a token reaches, or the
+/// queryables a query reaches (a query's pin, [`SessionTables::pin`], fills the same room).
+pub type PinnedRoom<T> = crate::bounded::PinnedCalls<
+    T,
+    {
+        let subscriptions = caps::MAX_SUBSCRIPTIONS;
+        let liveliness = caps::MAX_LIVELINESS_SUBSCRIPTIONS;
+        let queryables = caps::MAX_QUERYABLES;
+        let history = caps::MAX_HISTORY_QUERYABLES;
+        let mut most = subscriptions;
+        if LIVELINESS_ROWS_BUILT && liveliness > most {
+            most = liveliness;
+        }
+        let queryables = queryables.saturating_add(history);
+        if QUERYABLE_ROWS_BUILT && queryables > most {
+            most = queryables;
+        }
+        most
+    },
+>;
+
+/// The most rows of one kind one pin reaches in the one table of entities, the room of a pin
+/// ([`PinnedRoom`]): what one pin takes at once ([`PinnedSubscribers`]).
+pub const PINNED_ROWS: usize = PinnedRoom::<()>::ROWS;
 
 /// Whether a peer token on `key` reaches the liveliness subscriber `row`: a row whose pattern
 /// intersects the key, and, of a historical token, only one that asked for history. Whether the

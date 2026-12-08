@@ -1681,6 +1681,9 @@ pub struct PinnedCalls<T, const N: usize> {
 }
 
 impl<T, const N: usize> PinnedCalls<T, N> {
+    /// The calls the room holds, read off its type: what a bound derived from the storage reads.
+    pub const ROWS: usize = N;
+
     /// No calls, with nothing of the rows written.
     #[inline(always)]
     pub fn new() -> Self {
@@ -1853,6 +1856,10 @@ impl<T, const N: usize> BoundedVec<T, N, Profile> {
 }
 
 impl<T, const N: usize, P: Storage> BoundedVec<T, N, P> {
+    /// The rows the list is sized for, read off its type: what a bound derived from the storage
+    /// reads.
+    pub const ROWS: usize = N;
+
     /// The declared logical capacity `N`. Advisory on `Heap` (AP may exceed
     /// it); the hard limit `push` enforces on [`Static`]; on [`Lent`] the ceiling of the rows the
     /// table was lent, which `push` enforces.
@@ -2368,6 +2375,9 @@ pub trait VecColumn<T> {
     /// its span ([`Described::SET_COLUMN`]).
     const LINE_AT: usize;
 
+    /// The rows the column is lent at most: what a description of it lends it.
+    const ROWS: usize;
+
     /// A column of no rows.
     fn empty() -> Self;
 
@@ -2408,6 +2418,7 @@ impl<T, const N: usize, P: SeqsGrow> VecColumn<T> for BoundedVec<T, N, P> {
     where
         Self: 'a;
     const LINE_AT: usize = core::mem::offset_of!(Self, inner);
+    const ROWS: usize = N;
 
     fn empty() -> Self {
         Self::default()
@@ -2466,6 +2477,7 @@ impl<T, const N: usize> VecColumn<T> for SpanVec<T, N> {
     where
         Self: 'a;
     const LINE_AT: usize = core::mem::offset_of!(Self, span);
+    const ROWS: usize = N;
 
     fn empty() -> Self {
         Self {

@@ -136,7 +136,10 @@ impl core::fmt::Display for RefusalRead<'_> {
         // An endpoint is read to a row of the session's endpoints at most, `MAX_LOCATOR_LEN`
         // bytes cut at the last whole character: one refused for its length reads as the part of
         // it a row would hold.
-        let mut cut = self.text.len().min(caps::MAX_LOCATOR_LEN);
+        let mut cut = self
+            .text
+            .len()
+            .min(crate::locator_directory::LOCATOR_TEXT_BYTES);
         while !self.text.is_char_boundary(cut) {
             cut = cut.saturating_sub(1);
         }

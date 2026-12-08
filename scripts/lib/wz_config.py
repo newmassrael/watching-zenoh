@@ -192,9 +192,10 @@ limit and binds the name the code uses to the generated value.
   9. The enums of crates/wz-session-core/src/policy_binding.rs that the generated policy and
      limit rows name (`Scope`, `Binding`, `Mutability`, `Wire`, `Storage`) have one variant per
      word of the declaration's vocabulary, in its order.
- 10. Each capability a limit is read by (`read_by`) is a feature of the crate the limit
-     snapshots are generated into (wz-session-core): the limit's generated `READ_FROM_SNAPSHOT`
-     reads that feature there, and a crate without it would read the limit in no build.
+ 10. Each capability a limit is read by (`read_by`), and each cargo feature whose code alone
+     reads one (`read_by_feature`), is a feature of the crate the limit snapshots are generated
+     into (wz-session-core): the limit's generated `READ_FROM_SNAPSHOT` reads that feature there,
+     and a crate without it would read the limit in no build.
  11. Each capability a policy turns on (`capability`) has the feature `carries-<capability>` in
      wz-session-core, and the capability's feature of each ABI crate (pico, c) that has it forwards
      it: the policy's generated domain reads it, and allows upstream's value alone without it. So
@@ -1972,7 +1973,8 @@ LIMIT_ON_HEAP = ("advisory", "capacity", "quota")
 # with the narrowest word wz builds for.
 LIMIT_RANGE_MOST = 4294967295
 LIMIT_KEYS = {"id", "kconfig", "default", "help",
-              "storage", "scope", "binding_heap", "binding_fixed", "read", "read_by", "wire",
+              "storage", "scope", "binding_heap", "binding_fixed", "read", "read_by",
+              "read_by_feature", "wire",
               "kind", "driven", "range", "most", "on_heap", "zero_unbounded", "upstream",
               "pico_preset", "zenoh_preset", "crate", "open_count", "process_open_count",
               "derived", "opening"}
@@ -1989,6 +1991,10 @@ LIMIT_READ_BUILD = "build"
 # build refuses it there as well: the limit's Kconfig symbol depends on the capability's
 # (`limit_reader_symbol`), and the generated module does not compile a value the environment
 # states off the limit's default (`rust_unread_assert`).
+# A limit whose readers are the code of a cargo feature of that crate, which no capability turns on,
+# names the feature instead (`read_by_feature`): the snapshot reads it and the build refuses it as
+# for `read_by`, and Kconfig, which has no symbol of the feature to depend on, leaves the refusal
+# of a configuration without it to the build.
 # A limit's counterpart in upstream zenoh (`[limit.upstream]`): `zenoh`, the key of zenoh's
 # configuration that states the same number, or `none`; `cite`, the upstream code that reads the
 # key; `reason`, why no key does. The zenoh-pico counterpart is the value switch whose
@@ -2296,7 +2302,7 @@ def validate_limit_crates(data: dict) -> list[str]:
                 or isinstance(lim.get("upstream"), dict) and "zenoh_build" in lim["upstream"]):
             out.append(f"{where}: {lim['crate']} has no feature a zenoh preset's build turns on, "
                        f"so the limit's zenoh value would be read nowhere")
-        if lim.get("storage") != "capacity" or "read" in lim or "read_by" in lim:
+        if lim.get("storage") != "capacity" or "read" in lim or limit_reader_feature(lim):
             out.append(f"{where}: a limit a crate below the session core reads is a capacity of "
                        f"the build, read from no snapshot")
     return out
@@ -2337,19 +2343,37 @@ def validate_open_counts(data: dict) -> list[str]:
     return out
 
 
+def limit_reader_feature(lim: dict) -> str | None:
+    """The cargo feature of the limits' crate whose code alone reads `lim`: its capability's
+    (`read_by`), or the one it names (`read_by_feature`); None for a limit every build reads."""
+    return lim.get("read_by", lim.get("read_by_feature"))
+
+
 def validate_limit_readers(data: dict) -> list[str]:
-    """A limit's `read_by` names a declared capability, and only a limit read from the snapshot
-    states one: a limit read from the build, or a capacity alone, is read from no snapshot in any
-    build, so no capability decides whether it is."""
+    """A limit's `read_by` names a declared capability, its `read_by_feature` a cargo feature no
+    capability is, it states one of them at most, and only a limit read from the snapshot states
+    either: a limit read from the build, or a capacity alone, is read from no snapshot in any
+    build, so no feature decides whether it is."""
     caps = {c.get("id") for c in data["capability"]}
     out: list[str] = []
     for lim in data["limit"]:
-        if "read_by" not in lim:
+        if "read_by" not in lim and "read_by_feature" not in lim:
             continue
         where = f"limit `{lim.get('id', '?')}`"
-        cid = lim["read_by"]
-        if not isinstance(cid, str) or cid not in caps:
-            out.append(f"{where}: `read_by` is {cid!r}, which names no declared capability")
+        if "read_by" in lim and "read_by_feature" in lim:
+            out.append(f"{where}: it names its readers once, by their capability (`read_by`) or by "
+                       "their feature (`read_by_feature`)")
+        if "read_by" in lim:
+            cid = lim["read_by"]
+            if not isinstance(cid, str) or cid not in caps:
+                out.append(f"{where}: `read_by` is {cid!r}, which names no declared capability")
+        if "read_by_feature" in lim:
+            feature = lim["read_by_feature"]
+            if not isinstance(feature, str) or not feature:
+                out.append(f"{where}: `read_by_feature` is {feature!r}, which names no feature")
+            elif feature in caps:
+                out.append(f"{where}: `read_by_feature` is {feature!r}, a declared capability, "
+                           "which `read_by` names so its Kconfig symbol refuses it too")
         if lim.get("read") != LIMIT_READ_SNAPSHOT:
             out.append(f"{where}: only a limit read from the snapshot names the capability whose "
                        "machines read it (`read_by`); one read from the build is read from no "
@@ -2697,9 +2721,10 @@ def limit_zenoh_build_problems(lid: str, lim: dict, members: dict[str, str] | No
         return [f"{where}: `upstream.zenoh_build` is {up['zenoh_build']!r}; it is "
                 f"'{LIMIT_ZENOH_BUILD}' or not stated"]
     out: list[str] = []
-    if "read_by" in lim:
-        out.append(f"{where}: `upstream.zenoh_build` on a limit one capability alone reads "
-                   f"(`read_by`), whose build without it holds the declared default")
+    if limit_reader_feature(lim):
+        out.append(f"{where}: `upstream.zenoh_build` on a limit one feature alone reads "
+                   f"(`read_by`, `read_by_feature`), whose build without it holds the declared "
+                   f"default")
     if members is None or up.get("zenoh") == LIMIT_UPSTREAM_NONE:
         return out
     try:
@@ -4506,14 +4531,14 @@ def rust_limit_const(name: str, kconfig: str, default: object) -> list[str]:
     return rust_const(name, value)
 
 
-def rust_unread_assert(lim: dict) -> list[str]:
-    """For a limit only one capability's machines read (`read_by`), the refusal its Kconfig symbol's
-    `depends on` gives, made by the compiler for a build whose environment no Kconfig wrote: in a
-    build of the limits' crate without the capability's feature, a value off the declared default
-    does not compile. The default passes: Zephyr's CMake hands the cargo build every limit symbol
+def rust_unread_assert(lim: dict, feature: str) -> list[str]:
+    """For a limit only the code of one feature reads (`read_by`, `read_by_feature`), the refusal
+    a capability's Kconfig symbol's `depends on` gives, made by the compiler for a build whose
+    environment no Kconfig wrote, and the only one for a feature no capability is: in a build of
+    the limits' crate without `feature`, a value off the declared default does not compile. The default passes: Zephyr's CMake hands the cargo build every limit symbol
     its Kconfig has a value for, a default among them, and a limit stated at its default is
     nothing stated (`statement_vectors`), the value such a build reads."""
-    lid, feature = lim["id"], lim["read_by"]
+    lid = lim["id"]
     return [
         f"// Read by {feature} alone: a build without it states no value but the default.",
         f'#[cfg(not(feature = "{feature}"))]',
@@ -4636,8 +4661,9 @@ def emit_rust_limits(decl: dict) -> str:
                 else rust_zenoh_build_note(lim)
             default = f"zenoh_or({zenoh[lim['id']]}, {lim['default']})"
         out += rust_limit_const(lim["id"], lim["kconfig"], default)
-        if "read_by" in lim:
-            out += rust_unread_assert(lim)
+        reader = limit_reader_feature(lim)
+        if reader:
+            out += rust_unread_assert(lim, reader)
         if "derived" in lim:
             out += rust_floor_asserts(lim)
     return "\n".join(out) + "\n"
@@ -4762,11 +4788,12 @@ def limit_read_rust(lim: dict) -> str:
     from the snapshot in this build. A limit read from the build is read from none. One read from
     the snapshot by the machines of a capability alone (`read_by`) is read where the limits' crate
     is built with that capability's feature, a crate's features being named after the
-    capabilities, and in no other build, which refuses its statement by name."""
+    capabilities, and in no other build, which refuses its statement by name; one read by the code
+    of a feature no capability is (`read_by_feature`), likewise with that feature."""
     if lim["read"] != LIMIT_READ_SNAPSHOT:
         return "false"
-    if "read_by" in lim:
-        feature = lim["read_by"]
+    feature = limit_reader_feature(lim)
+    if feature:
         return f'cfg!(feature = "{feature}")'
     return "true"
 
@@ -7248,14 +7275,15 @@ def check_original_features(decl: dict, core_feats: dict,
 
 
 def check_limit_reader_features(decl: dict, feats: dict) -> list[str]:
-    """Each capability a limit is read by (`read_by`) against `feats`, the `[features]` of the crate
-    the limit snapshots are generated into: the generated `READ_FROM_SNAPSHOT` reads the
-    capability's feature there, and a crate without that feature would read the limit in no build
-    and refuse every statement of it."""
+    """Each feature a limit is read by (`read_by`, `read_by_feature`) against `feats`, the
+    `[features]` of the crate the limit snapshots are generated into: the generated
+    `READ_FROM_SNAPSHOT` reads the feature there, and a crate without it would read the limit in no
+    build and refuse every statement of it."""
     crate = LIMIT_SNAPSHOTS_MANIFEST.relative_to(ROOT)
-    return [f"limit `{lim['id']}`: it is read by `{lim['read_by']}`, which is no feature of "
+    return [f"limit `{lim['id']}`: it is read by `{feature}`, which is no feature of "
             f"{crate}, so no build would read the limit"
-            for lim in decl["limits"] if "read_by" in lim and lim["read_by"] not in feats]
+            for lim in decl["limits"]
+            for feature in [limit_reader_feature(lim)] if feature and feature not in feats]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -11143,6 +11171,33 @@ Close early.
            == [f"limit `MAX_A`: it is read by `a`, which is no feature of "
                f"{LIMIT_SNAPSHOTS_MANIFEST.relative_to(ROOT)}, so no build would read the limit"]
            and check_limit_reader_features(bdecl, {}) == [])
+    # A limit only the code of a cargo feature reads, which no capability turns on.
+    by_feature = SAMPLE.replace('read = "snapshot"\n', 'read = "snapshot"\nread_by_feature = "codec"\n')
+    expect("a limit read from the snapshot by a feature no capability is validates",
+           validate_decl(read_decl_toml(by_feature)) == [])
+    expect("a limit that names its readers both by capability and by feature is refused",
+           limit_refused(by_feature.replace('read_by_feature', 'read_by = "a"\nread_by_feature'),
+                         "limit `MAX_A`: it names its readers once"))
+    expect("a feature a limit is read by that is a declared capability is refused, so its Kconfig "
+           "symbol refuses it too",
+           limit_refused(by_feature.replace('"codec"', '"a"'),
+                         "limit `MAX_A`: `read_by_feature` is 'a', a declared capability"))
+    expect("a limit read from the build that names a feature reading it is refused",
+           limit_refused(by_feature.replace('read = "snapshot"', 'read = "build"'),
+                         "limit `MAX_A`: only a limit read from the snapshot names the capability"))
+    feature_decl = decl_of(read_decl_toml(by_feature))
+    feature_snap = emit_rust_limit_snapshots(feature_decl)
+    expect("a limit read by a feature's code is read from the snapshot in a build of the limits' "
+           "crate with that feature, its value off the default refused without it, and its Kconfig "
+           "symbol depends on nothing",
+           '    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "codec");\n' in feature_snap
+           and '#[cfg(not(feature = "codec"))]' in emit_rust_limits(feature_decl)
+           and limit_reader_symbol(feature_decl, feature_decl["limits"][0]) is None)
+    expect("a feature a limit is read by that the limits' crate lacks is a finding naming it",
+           check_limit_reader_features(feature_decl, {"codec": []}) == []
+           and check_limit_reader_features(feature_decl, {})
+           == [f"limit `MAX_A`: it is read by `codec`, which is no feature of "
+               f"{LIMIT_SNAPSHOTS_MANIFEST.relative_to(ROOT)}, so no build would read the limit"])
     carrier_crate = LIMIT_SNAPSHOTS_MANIFEST.relative_to(ROOT)
     expect("a capability a policy turns on has its carrier feature in the session core, and each "
            "ABI crate that has the capability forwards it",

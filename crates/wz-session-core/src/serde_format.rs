@@ -225,10 +225,10 @@ impl<S> Quota<S> {
         }
     }
 
-    /// `inner` under the build's quota (`SERIALIZE_QUOTA_BYTES`); unbounded where the build states
-    /// none, every preset's.
-    pub fn of_build(inner: S) -> Self {
-        match crate::caps::SERIALIZE_QUOTA_BYTES {
+    /// `inner` under the quota `limits` states (`SERIALIZE_QUOTA_BYTES`); unbounded where it
+    /// states none, as every preset's build does.
+    pub fn held_to(inner: S, limits: &crate::limits::SessionLimits) -> Self {
+        match limits.serialize_quota_bytes() {
             0 => Self::unbounded(inner),
             quota => Self::new(inner, quota),
         }
@@ -614,7 +614,30 @@ mod tests {
         assert_eq!(put_run(&[0u64; 100], &mut unbounded), Ok(()));
         assert_eq!(unbounded.get_ref().bytes(), 800);
         // Every preset states no quota.
-        assert_eq!(Quota::of_build(Vec::<u8>::new()).quota(), None);
+        let build = crate::limits::SessionLimits::BUILD;
+        assert_eq!(Quota::held_to(Vec::<u8>::new(), &build).quota(), None);
+    }
+
+    /// Storage is held to the quota its session's limits state, not to the build's.
+    #[test]
+    fn storage_is_held_to_the_quota_its_limits_state() {
+        let mut stated = crate::limits::SessionLimits::BUILD;
+        match stated.select_serialize_quota_bytes(5) {
+            Ok(()) => {
+                let mut sink = Quota::held_to(Vec::<u8>::new(), &stated);
+                assert_eq!(sink.quota(), Some(5));
+                assert_eq!(put_fixed(1u32, &mut sink), Ok(()));
+                assert_eq!(
+                    put_fixed(1u16, &mut sink),
+                    Err(QuotaExceeded::Past { quota: 5 })
+                );
+            }
+            // A build whose domains keep only its own values states none.
+            Err(_) => assert_eq!(
+                stated.serialize_quota_bytes(),
+                crate::caps::SERIALIZE_QUOTA_BYTES
+            ),
+        }
     }
 
     /// A run is its values' bytes one after the other, at any block, for every width; read back

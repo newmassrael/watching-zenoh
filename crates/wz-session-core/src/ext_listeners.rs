@@ -45,8 +45,16 @@ use wz_platform::os::{mutex_in, Mutex, MutexGuard};
 
 /// The rows a table holds in its own place: as many as the session's advanced subscribers may each
 /// hold sample-miss listeners.
-pub const EXT_LISTENER_ROWS: usize =
-    crate::caps::MAX_ADVANCED_SUBSCRIBERS.saturating_mul(MAX_SAMPLE_MISS_LISTENERS);
+pub const EXT_LISTENER_ROWS: usize = ListenerRows::ROWS;
+
+/// The storage of a table's own rows ([`EXT_LISTENER_ROWS`] of them).
+type ListenerRows = PlacedRows<
+    Row,
+    {
+        let subscribers = crate::caps::MAX_ADVANCED_SUBSCRIBERS;
+        subscribers.saturating_mul(MAX_SAMPLE_MISS_LISTENERS)
+    },
+>;
 
 /// The rows of each block a growing table adds: one subscriber's listeners.
 const BLOCK: usize = if MAX_SAMPLE_MISS_LISTENERS == 0 {
@@ -268,7 +276,7 @@ pub struct ExtListenerRows {
     vacated: Condvar,
     /// The table's own rows, every one of its storage made where it lies: their count is read from
     /// where they lie, so a walk of them is one body whatever the build's count is.
-    rows: PlacedRows<Row, EXT_LISTENER_ROWS>,
+    rows: ListenerRows,
 }
 
 // SAFETY: a row's state is read and written under the book's lock alone; its callback is read only

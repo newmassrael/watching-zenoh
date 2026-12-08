@@ -11636,6 +11636,43 @@ fn a_filter_that_asked_for_an_aggregated_answer_reads_the_peers_answer_for_one()
     );
 }
 
+/// The bounds the tables are sized by, read off their rows' types, are the build's bounds of the
+/// kinds each table lays out: a write filter for each publisher, querier and matching listener, an
+/// entity row for each kind a test build lays out, a pending get for each query (and snapshot where
+/// the build asks for them), and a pin's room for the most rows of one kind. Turned red by a
+/// table's type that names another bound than the one the session's limits are lent under.
+#[test]
+fn the_tables_rows_are_the_builds_bounds_of_their_kinds() {
+    assert_eq!(
+        FILTER_ROWS,
+        caps::MAX_PUBLISHERS + caps::MAX_QUERIERS + caps::MAX_MATCHING_LISTENERS
+    );
+    assert_eq!(
+        SUBSCRIBER_ROWS,
+        caps::MAX_SUBSCRIPTIONS
+            + caps::MAX_LIVELINESS_SUBSCRIPTIONS
+            + caps::MAX_LOCAL_TOKENS
+            + caps::MAX_QUERYABLES
+            + caps::MAX_HISTORY_QUERYABLES
+            + caps::MAX_MATCHING_LISTENERS
+    );
+    let snapshots = if cfg!(feature = "liveliness-get") {
+        caps::MAX_PENDING_LIVELINESS_GETS
+    } else {
+        0
+    };
+    assert_eq!(PENDING_GET_ROWS, caps::MAX_PENDING_QUERIES + snapshots);
+    let queryables = caps::MAX_QUERYABLES + caps::MAX_HISTORY_QUERYABLES;
+    assert_eq!(
+        PINNED_ROWS,
+        caps::MAX_SUBSCRIPTIONS
+            .max(caps::MAX_LIVELINESS_SUBSCRIPTIONS)
+            .max(queryables)
+    );
+    let words = caps::MAX_SUBSCRIPTIONS.div_ceil(64).min(4);
+    assert_eq!(crate::match_set::SubscriberSet::WIDTH, words * 64);
+}
+
 /// An ask states its kind and the facts only that kind states, made where the kind is known; its
 /// callback is made into the row's by its kind's maker, the facts as they were, and a maker that
 /// refuses hands the ask back whole. Turned red by a constructor that states another kind or loses

@@ -49,8 +49,8 @@ use crate::limits::{MaxLocatorLenHeld, RuntimeLimits};
 /// A zid in its sixteen-byte form ([`crate::credential_identity::zid_from_wire`]).
 pub type DirectoryZid = [u8; CREDENTIAL_ZID_BYTES];
 
-/// A locator's text, as a node advertises it, in a row sized by the build's
-/// [`crate::caps::MAX_LOCATOR_LEN`].
+/// A locator's text in a row sized by the build's [`crate::caps::MAX_LOCATOR_LEN`]: as a node
+/// advertises it, and as a link of a fixed-memory build names its ends.
 pub type LocatorText = heapless::String<{ crate::caps::MAX_LOCATOR_LEN }>;
 
 /// The bytes a [`LocatorText`] holds, read off its type: what a size derived from its row reads,
