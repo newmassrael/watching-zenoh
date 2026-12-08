@@ -191,6 +191,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 }
 
+impl<L, C, Abi> DrivenSession for EngineHold<CoopEngine<L, C, Abi>>
+where
+    L: CoopLinks + 'static,
+    C: ClockSource + Clone + 'static,
+    Abi: EngineCallbacks + 'static,
+    EngineHold<CoopEngine<L, C, Abi>>: Send + Sync,
+{
+    fn turn(&self, run: DrivenRun, most_ms: u32, waits: &mut Vec<DriveHandle>) -> DrivenTurn {
+        let engine: &CoopEngine<L, C, Abi> = self;
+        engine.driven_turn(run, most_ms, waits)
+    }
+
+    fn lease_turn(&self) -> Option<u64> {
+        #[cfg(feature = "lease-beside-read")]
+        {
+            let engine: &CoopEngine<L, C, Abi> = self;
+            engine.lease_turn().ok().map(|turn| turn.next_in_ms)
+        }
+        #[cfg(not(feature = "lease-beside-read"))]
+        {
+            None
+        }
+    }
+
+    fn end(&self, run: DrivenRun) {
+        let engine: &CoopEngine<L, C, Abi> = self;
+        engine.end_driven_reader(run);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,35 +255,5 @@ mod tests {
             handle_of(LinkWait::input(WaitOn::Event(3))),
             DriveHandle::Unnamed
         );
-    }
-}
-
-impl<L, C, Abi> DrivenSession for EngineHold<CoopEngine<L, C, Abi>>
-where
-    L: CoopLinks + 'static,
-    C: ClockSource + Clone + 'static,
-    Abi: EngineCallbacks + 'static,
-    EngineHold<CoopEngine<L, C, Abi>>: Send + Sync,
-{
-    fn turn(&self, run: DrivenRun, most_ms: u32, waits: &mut Vec<DriveHandle>) -> DrivenTurn {
-        let engine: &CoopEngine<L, C, Abi> = self;
-        engine.driven_turn(run, most_ms, waits)
-    }
-
-    fn lease_turn(&self) -> Option<u64> {
-        #[cfg(feature = "lease-beside-read")]
-        {
-            let engine: &CoopEngine<L, C, Abi> = self;
-            engine.lease_turn().ok().map(|turn| turn.next_in_ms)
-        }
-        #[cfg(not(feature = "lease-beside-read"))]
-        {
-            None
-        }
-    }
-
-    fn end(&self, run: DrivenRun) {
-        let engine: &CoopEngine<L, C, Abi> = self;
-        engine.end_driven_reader(run);
     }
 }
