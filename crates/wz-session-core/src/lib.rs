@@ -256,6 +256,10 @@ pub mod slot_map;
 // links it.
 pub mod session_tables;
 
+// The tables a test makes of the policy its build gives a session's own.
+#[cfg(test)]
+mod built_tables;
+
 // The write filters' verdicts and plain ways, a word a row, read by a put that finds its session
 // held with nothing of the session taken. Unconditional, like [`session_tables`]; its plain ways
 // are the `alloc` profile's, as a filter's row keeps one there alone.

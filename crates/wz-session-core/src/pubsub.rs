@@ -6156,7 +6156,7 @@ mod tests {
     /// side resolves the key and the table set matches it.
     #[test]
     fn a_peers_push_reaches_the_table_set_through_the_peers_side() {
-        use crate::session_tables::{KeyForm, RowCallbacks, SessionTables};
+        use crate::session_tables::{KeyForm, RowCallbacks};
         enum Boxed {}
         impl RowCallbacks for Boxed {
             type Subscriber = BoxedSink;
@@ -6173,7 +6173,7 @@ mod tests {
         }
         let counter = Arc::new(AtomicUsize::new(0));
         let counted = counter.clone();
-        let mut tables = SessionTables::<Boxed>::new();
+        let mut tables = crate::built_tables::of_build::<Boxed>();
         tables
             .declare_subscriber(
                 "topic/a",
