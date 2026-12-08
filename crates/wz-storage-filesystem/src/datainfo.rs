@@ -4,7 +4,7 @@
 //! §5.24 filesystem storage — the `.zenoh_datainfo` sidecar.
 //!
 //! R2801. A value the filesystem backend stores is a RAW FILE at its key's
-//! path (see [`crate::filesystem_keypath`]), so the file itself cannot say what
+//! path (see [`crate::keypath`]), so the file itself cannot say what
 //! encoding the value was published with or which timestamp versioned it.
 //! zenoh's filesystem backend keeps both in a RocksDB database in a directory
 //! named `.zenoh_datainfo` inside the storage's base directory, keyed by each
@@ -51,7 +51,7 @@
 //! ⚠ The counterparty's paths are DESCRIBED here rather than cited: the
 //! citation gate anchors on the zenoh monorepo's roots, and a separate
 //! repository's path would sit in no budget -- the same limit
-//! [`crate::filesystem_keypath`] records.
+//! [`crate::keypath`] records.
 //!
 //! ## Where wz departs, and in which direction
 //!

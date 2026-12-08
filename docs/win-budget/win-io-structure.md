@@ -18,8 +18,8 @@ peeks for a reader that reads in the call), the wake is a packet, and `SocketEve
 next read finds its operation standing, as a poll's readiness is level. W9 is retired on Windows:
 the group's joined socket reads through the receive posted into the half's buffer and never waits
 in its `recvfrom`. Not yet: the generation check of 4.1 (a stale completion is dropped by its key
-leaving the port's held set as the socket closes), the read team's own readiness set (a read
-thread waits with the session's reader; designed in 4.5 as W10), and W8 (room is a look). None of it was run on Windows by
+leaving the port's held set as the socket closes), W8 (room is a look), and the seat's own
+program calls (4.6, W11). None of it was run on Windows by
 the lane that wrote it; the commands of section 6.4 judge it.
 
 ## 1. The structure in one paragraph
@@ -358,11 +358,146 @@ tests read the call's behaviour on pc3-win before anything relies on it.
   `cargo test -p wz-capi-coop --features listen,query,queryable,read-team --lib two_peers_puts_heard_a_second -- --ignored --nocapture`
   (puts a second from two peers, the reading the Linux owners form was judged by), and the W10c
   test by name in both builds. Nothing here is claimed before that run.
-- **Left after W10.** The seat still runs the callbacks of what it keeps: a group's, a timer's (a
-  get's end) and those of a face no owner can hold (a link waiting for a receive buffer, one the
-  router does not read now; `CoopEngine::ownable`). One of them that blocks holds up the next accept,
-  where upstream runs a group's receive and a face's on its receive runtime and a get's end on
-  another. A row of its own, not this step's.
+- **Left after W10.** The program calls the seat's thread still makes, one of which that blocks
+  holds up the next accept: 4.6, the row `debt-seat-callbacks-hold-accept`.
+
+### 4.6 The seat makes no program call (W11)
+
+The row `debt-seat-callbacks-hold-accept`. After W10 a connection is accepted while every owner
+is blocked in a callback, but not while the seat's own thread is: the seat still makes program
+calls, and one that blocks holds up the next accept. Upstream runs no program call on the thread
+that accepts. Its listener's accept loop and each link's handshake run on the acceptor runtime
+(`io/zenoh-link-commons/src/listener.rs` @ `let handle = zenoh_runtime::ZRuntime::Acceptor.spawn(task);`,
+`io/zenoh-transport/src/unicast/manager.rs` @ `.spawn_with_rt(zenoh_runtime::ZRuntime::Acceptor, async move {`).
+A link's receive, which makes the callbacks of what it reads, runs on the receive runtime
+(`io/zenoh-transport/src/unicast/universal/link.rs` @ `.spawn_with_rt(zenoh_runtime::ZRuntime::RX, task);`).
+So does a group's (`io/zenoh-transport/src/multicast/link.rs` @ `let handle = zenoh_runtime::ZRuntime::RX.spawn(async move {`).
+A get's deadline and the calls it makes run on the network runtime
+(`zenoh/src/api/session.rs` @ `tracing::debug!("Timeout on query {}! Send error and close.", qid);`).
+Each runtime is a pool of its own threads
+(`commons/zenoh-runtime/src/lib.rs` @ `/// Renamed to acc. Default param: worker_threads = 1.`,
+`commons/zenoh-runtime/src/lib.rs` @ `/// Renamed to rx. Default param: worker_threads = 2.`,
+`commons/zenoh-runtime/src/lib.rs` @ `/// Renamed to net. Default param: worker_threads = 1.`), so a callback that blocks a receive
+worker or the network worker leaves the acceptor's thread free.
+
+What the seat's thread calls today (`crates/wz-capi-coop/src/engine/direct.rs`):
+
+| where | what it calls | while |
+|---|---|---|
+| `CoopEngine::lead`, a group's row turned where it lies (`group_row_turn`) | the group's deliveries: samples, a member that came or went | seated |
+| `CoopEngine::session_turn` (`end_pass`), before `accept_links` | the tokens of a lost link (`hand_lost_tokens`), the gets that ended (`end_gets`: a deadline swept, a link lost), the matching verdicts (`tell_matching`) | seated |
+| `CoopEngine::session_turn`, after `accept_links` | the periodic jobs that are due (`run_due_tickers`) | seated |
+| `CoopEngine::step_lent` and `serve_stepped` of the faces the pass claimed, made by the same thread once it stood up | what a face no owner holds brings: a link that came up or was lost (`tell_faces`), what its first read after the handshake held, and the session's entry as above | standing, but with the owners form the read task is the seat alone (`CoopEngine::start_reader`: no thread beside it), so no other thread sits until it returns |
+
+Every hand-out to the program goes through one door, `Deliveries::within`
+(`engine/deliveries.rs`): a sample, token, verdict or query through `CoopEngine::call_pinned`
+(`engine/pinned.rs`), a get's end, a reply, a job and a face change each in their own call of it. Each hand-out is also already made from
+marks the session's tables keep, not from a list the producer holds: a get's row is marked ended,
+the matching verdict is a word owed, a face change waits in the face plane, a job is due in the
+tickers. Any thread that holds no lock can therefore make the hand-out once the producer has let
+the lock go, and the first thread to find it owed makes it.
+
+The design:
+
+- **S1, the rule.** The seat's thread makes no program call. What a pass of the seat leaves owed is
+  handed out by a thread of the read team that is not in the seat. A test-only count on
+  `Deliveries::within` names a call made in the seat (W11a).
+- **S2, the owners form.** The pool runs a session's owed hand-outs as a turn of that session
+  (`OwnerPool`: an entry of the session, like a face's, that a pass of the seat marks owed and wakes
+  an owner for; `PooledSession` turns it). It is a turn like any other: `block_here` marks it, and
+  `take_stuck` takes the blocked owner's other faces. One kind of hand-out is made by one thread at
+  a time, as now, so a get's end whose callback blocks holds back the next get's end. Upstream's
+  network runtime has one worker and does the same.
+- **S3, the leading form** (a stack that makes no sets). The read that led the pass hands out what
+  the pass left owed once it has stood up and given its claims back. The next read leads meanwhile,
+  as it steps the faces it claimed now.
+- **S4, a group's row.** With owners, a joined group's row goes to an owner as an up face does, its
+  socket held in that owner's set. Without them, it is claimed and turned after the read stands up,
+  as a face is. Neither is turned where it lies in the seat.
+- **S5, the seat's turn of a face ends at its handshake.** A face that comes up in a turn of the seat
+  is given to an owner before anything after the handshake is read, as upstream's handshake ends on
+  the acceptor and the link's receive task starts on the receive runtime. Whether a first read
+  holds data past the handshake was measured before anything was built, and it held none (4.6.2).
+  Without owners the turn goes on.
+- **What it leaves to the seat.** The wait, the listeners, the handshakes, the faces no owner can
+  hold (a link waiting for a receive buffer, one the router does not read now), the session's own
+  bookkeeping and the router's tick: none of them makes a program call.
+
+The options weighed:
+
+| option | a link while the seat's thread would be in a callback | verdict |
+|---|---|---|
+| (a) a second thread at the seat with the owners form, the two leading and following | yes while one of the two is free; a second callback that blocks stops it again; a wake of two sitters every pass | rejected: a bound of two where upstream gives the acceptor a thread no callback takes |
+| (b) a thread of each session's own for its hand-outs | yes | rejected: threads past the pool's width (`MOST_OWNERS`) for every session, and the pool's stuck rule does not see them |
+| (c) the seat copies what a face no owner holds reads and an owner hands it out | yes | rejected: a copy and the heap for every such message, where S5 gives the face away before it reads one |
+| (d) S1 to S5: the seat makes no call; the pool, or the read that stood up, makes it | **yes, whatever blocks** | **chosen** |
+
+- **What it touches.** `crates/wz-capi-coop/src/engine/direct.rs` (`lead`, `session_turn`,
+  `step_lent`, `serve_stepped`, `ownable` and `give_owner` for a group's row), `engine/owners.rs`
+  (the session's entry), `engine/deliveries.rs` (the test-only count), `engine.rs`
+  (`start_reader` unchanged: the seat alone stays the owners form). Behind `wz_owners` and
+  `wz_leaders` alone. A build of one thread (no `threads`) keeps one thread that does all of it, as
+  zenoh-pico's build of one thread does.
+- **Not claimed.** Nothing here was built or run. The upstream lines are read at the pinned
+  version; the wz lines are read on main at the commit that adds this section.
+
+#### 4.6.1 A group's row with an owner (W11d)
+
+Read on main at the commit that adds this part (`crates/wz-capi-coop/src/engine/`):
+
+- **Where the row's entry comes from.** A face's own entry of a wait lies in its row's read slot
+  (`LinkRx::input_on`), written where its link is placed. A group's row writes none: its session's
+  input is read off the receive half as the join's session is built (`group.rs`,
+  `let input = receive.input_wait();`), kept in the group's face (`GroupFace::input`), and the
+  seat's wait names it beside the links (`engine.rs`,
+  `group_inputs(self.engine.groups.joins())`). W11d reads the row's entry off its pump column
+  under the row's slot (`GroupPump::input_on`: the receive half's entry while the slot holds a
+  session past its join), so nothing is written for it. The seat's wait, its dues and its look
+  for input a group took leave a lent group out, as `WaitedFaces::beside` leaves out a lent
+  face's.
+- **When a group's row may go.** Its session runs, and its join is not under way
+  (`GroupPump::waiting` is `None`). Where a read waited in a group's receive since the inputs were
+  last named (`groups_rest_owed`), the seat names the row's input to a wait again as it gives it. With the router, the row is not
+  gated: `ownable`'s gated check stays first, for a group's row as for a joined link's, so a gated
+  row never goes to an owner. A row with no entry (a stack that gives none, looked at on its tick)
+  stays with the seat.
+- **The owner's turn.** `own_pass` takes a `RowKind::Group` row (today it gives it back) and turns
+  it by `group_row_turn`, its walk at the owner's reading. `awaited_us` is `None`: an owner waits
+  on its set and never in a group's receive, so the lone-group receive (W9) stays the seat's. The
+  turn's first look runs the group's upkeep under the session's lock on the owner's thread.
+  `keeps_owned` keeps the row while its session runs, its entry is the one the set holds and it is
+  ownable. An owner's wait reads the row's due as the seat's wait reads a group's
+  (`GroupFace::due_us`), not `row_due_us`, which reads a link's word that a group's row does not
+  mark established.
+- **The way back.** The row goes back to the seat when the owner's look reads its session's end
+  (the link closed, the place kept for the next join), the session closed, the row became gated, or
+  a join again is pending. The join again stays the seat's, on the group's due. The seat gives the
+  row away again once `build_answered_join` built the new session, with the new session's entry.
+- **Tests** (W11d, `tests/group.rs` or `tests/listen_host.rs`): a joined group's row goes to an
+  owner and a sample on it is handed out on the owner's thread (the seat's count stays 0); a
+  session that ends goes back to the seat, is joined again and is given away again (two gives); a
+  gated row and a build without owners stay with the seat; the seat's wait names no input of a
+  group it lent.
+- **Windows** (asked of the pc3-win lane): W10b moves a socket into an owner's port with nothing
+  standing on it. A group's receive is posted while it waits (W5), so the move must take a posted
+  group receive back or wait for it.
+
+#### 4.6.2 The seat's turn of a face past its handshake (W11e)
+
+S5 is measured before anything is built. On the listening side the peer sends nothing past its
+OpenSyn before it reads the OpenAck, so a first read of the seat holds the handshake alone. The
+dialling side is the case to read: a test dials a peer that writes a sample right after its
+OpenAck and counts the calls the seat makes (W11a). If the count stays 0, S5 is closed as measured
+none and nothing is built; otherwise the face's pump stops at the handshake's end and the rest is
+read by the owner it is given to.
+
+Measured on Linux (`tests::listen_host::a_redial_whose_peer_puts_at_once_hands_out_nothing_on_the_seat`):
+a client of the owners form loses its link eight times and dials again in a turn of its seat, and
+each peer it reaches puts in a loop from the moment its face is up. The seat's thread made 0 calls
+over the eight redials, the client's face was given to an owner again each time, and the peer's
+puts were heard. S5 is closed as measured none; nothing is built. The test stays as the guard that
+turns red if a turn of the seat starts handing out what its handshake's read held. Windows has not
+been measured.
 
 ## 5. Steps
 
@@ -387,6 +522,11 @@ move it by nothing. Entries are kernel entries a message from section 2.3, at th
 | **W10c** | the proof, on every host that makes sets: a listener whose owners are all blocked in a callback accepts a third peer and brings its link up | `crates/wz-capi-coop/src/tests/listen_host.rs` | none | none (a test) | this lane |
 | **W10a** | the move as a host call, unwired: replace a socket's port and key (`CompletionPort::replace`), and the once-a-process probe | `windows/completion.rs`, `crates/wz-runtime-posix/Cargo.toml` (`Wdk_Storage_FileSystem`, the feature `owner-ports`) | none | none (Windows only) | this lane |
 | **W10b** | the read team's sets (4.5): a port an owner, a socket moved in with nothing standing and moved back as it leaves; `WindowsWaits::ready_set` answers one | `windows/posted.rs`, `windows/mod.rs`; the presets' `owner-ports` (`crates/wz-zenoh/Cargo.toml`, `crates/wz-capi-c/Cargo.toml`, `crates/wz-capi-coop/Cargo.toml`'s dev edge) | an owned message: one dequeue, no seat in its path | none (Windows only) | this lane |
+| **W11a** | the count: `Deliveries::within` counts, in a test build, the calls made on the read task's thread, which is the seat's where the faces go to the pool's owners; the tests of W11 read it (with W11b, its first reader) | `crates/wz-capi-coop/src/engine/deliveries.rs`, `engine/seat.rs` | none | none (test-only) | this lane |
+| **W11b** | the owners form's session entry (4.6 S2): the lost tokens, the gets that ended, the matching verdicts and the due jobs a pass of the seat leaves owed are handed out by an owner, in a turn of the session's entry in the pool; `session_turn` marks them owed and wakes an owner | `engine/direct.rs` (`session_turn`, `serve_stepped`), `engine/owners.rs` | none | none: a build without `wz_owners` keeps the calls where they are | this lane |
+| **W11c** | the leading form (4.6 S3): the read that led hands out what its pass left owed after it stood up and gave back its claims, the next read leading meanwhile | `engine/direct.rs` (`lead`, `step_lent`) | none | none | this lane |
+| **W11d** | a group's row (4.6 S4, 4.6.1): a joined group's row given to an owner as an up face is, its socket held in that owner's set, its entry written where its session is built, and given back to the seat at its session's end | `engine/direct.rs` (`lead`, `own_pass`, `keeps_owned`, `group_look`, `ownable`), `engine.rs` (the seat's wait), `engine/group.rs` | none | none | this lane; **told to the lane that reads `ownable` before it is written**; Windows asked of the pc3-win lane |
+| **W11e** | a face that comes up in the seat (4.6 S5, 4.6.2): the dialling side's first read measured first; built only where the seat's count is not 0. Measured 0 over eight redials on Linux, so it is closed with the test alone | `tests/listen_host.rs` | none | none | this lane |
 
 ### 5.1 What U1 and U3 change, so nothing is written twice
 
@@ -488,6 +628,24 @@ move it by nothing. Entries are kernel entries a message from section 2.3, at th
   receive as `end_standing` does. `a_let_go_socket_answers_the_sessions_wait_again`; red with
   `let_go` leaving the port as it is. `a_sets_wake_ends_its_wait_and_not_the_sessions`; red with the
   wake posted to the session's port.
+
+- **W11** (`crates/wz-capi-coop`, the `read-team` leg; each test on Linux now and on Windows after
+  W10b's set, each with the CONTROL that the callback is entered before the dial):
+  `a_link_comes_up_while_a_gets_end_blocks` (a get to no queryable, its deadline short, its
+  callback blocked on a barrier; a peer dials the listener and is known to it before the callback
+  returns): red with `end_gets` called in `session_turn`.
+  `a_link_comes_up_while_a_due_job_blocks` (`ticker`): red with `run_due_tickers` called in
+  `session_turn`. `a_link_comes_up_while_a_groups_callback_blocks` (`group`): red with
+  `group_row_turn` called in `lead`. `a_link_comes_up_while_a_lost_links_tokens_block`
+  (`liveliness`): red with `hand_lost_tokens` called in `session_turn`.
+  `the_seat_makes_no_program_call` (W11a's count is 0 after a session whose jobs ran; each later
+  step adds its kind to the session: a get end, a group's sample, a token lost, a link come up):
+  red with any one of those calls moved back into the seat. The pool's own (`engine/owners.rs`):
+  `a_call_a_seat_owes_is_made_by_an_owner_on_its_own_thread`,
+  `a_call_owed_while_every_owner_is_in_a_turn_is_made_by_another`,
+  `an_owe_with_no_owner_to_be_had_is_refused`, `a_stop_takes_back_a_call_no_owner_took`. In the leading form (`not(wz_owners)`):
+  `a_link_comes_up_while_the_leader_hands_out_a_gets_end`: red with `lead` handing out before it
+  stands up.
 
 ## 6. Measuring on pc3-win
 

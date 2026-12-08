@@ -867,6 +867,10 @@ FAMILY_DIFFERENTIAL_MANIFEST = ROOT / "conformance" / "differential" / "Cargo.to
 #
 # `wz-shm-host` too: who links it (both engines, the zenoh-c ABI and the top crate) and who turns
 # its `session-extshm` on is a claim no predicate above holds a row to.
+#
+# `wz-storage-volumes` as well: who names it (the tokio engine's storage manager, the Rust API's
+# storage host and the demo) and who turns its features on is a claim no predicate above holds a
+# row to.
 PROSE_ONLY: frozenset[str] = frozenset(
     {
         "wz-auth",
@@ -880,6 +884,7 @@ PROSE_ONLY: frozenset[str] = frozenset(
         "wz-open-plan",
         "wz-platform",
         "wz-shm-host",
+        "wz-storage-volumes",
         "wz-tls-mbedtls",
     }
 )

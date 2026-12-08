@@ -4282,7 +4282,9 @@ dependencies = [
 name = "zenoh-ext"
 version = "1.10.2"
 dependencies = [
+ "flume",
  "futures",
+ "serde",
  "tokio",
  "tracing",
  "wz-ext-pubsub",

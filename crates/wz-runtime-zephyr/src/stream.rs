@@ -15,7 +15,7 @@
 //!
 //! Neither a write nor a read blocks: each asks `poll` (with a zero timeout) whether the stack
 //! takes bytes or holds some, rather than read `EAGAIN` off the call, because `errno` is out of
-//! the FFI's reach, as [`net`] does for datagrams. A write takes what the stack has room for now
+//! the FFI's reach, as [`net`] does for datagrams. A write takes what the stack has room for
 //! and the link owes the rest, which it waits for room to write outside the write
 //! ([`StreamSocket::wait_writable`]), so a peer that reads slowly holds up no read and no other
 //! link of the thread. `TCP_NODELAY` is set, as zenoh and zenoh-pico
@@ -201,7 +201,7 @@ impl StreamSocket for ZephyrTcpSocket {
 
     const WRITES_NOW: bool = true;
 
-    // What the stack has room for now, and `0` when it has none: the link owes the rest and waits
+    // What the stack has room for, and `0` when it has none: the link owes the rest and waits
     // for room outside the write. Room is asked of `poll` first, as a read's bytes are, so a send
     // that fails is a failure and never a stack with no room.
     fn write(&self, bytes: &[u8]) -> Result<usize, ZephyrNetError> {
