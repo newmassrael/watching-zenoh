@@ -414,7 +414,7 @@ mod entries {
             values: impl Iterator<Item = (u8, V)> + Clone,
         ) -> ZResult {
             // The keys written, by their number, decided before any row moves.
-            let mut writes = KeySet::default();
+            let mut writes = KeyNumbers::default();
             let mut need = 0usize;
             let mut rows = self.held;
             for (at, (key, _)) in values.clone().enumerate() {
@@ -581,13 +581,14 @@ mod entries {
         held: usize,
     }
 
-    /// A set of key numbers.
+    /// A set of key numbers. Not the policy value `KeySet`, which names a closed set of key
+    /// expressions.
     #[cfg(feature = "config-document")]
     #[derive(Default)]
-    struct KeySet([u64; 4]);
+    struct KeyNumbers([u64; 4]);
 
     #[cfg(feature = "config-document")]
-    impl KeySet {
+    impl KeyNumbers {
         fn add(&mut self, key: u8) {
             if let Some(word) = self.0.get_mut(usize::from(key / 64)) {
                 *word |= 1u64 << (key % 64);
