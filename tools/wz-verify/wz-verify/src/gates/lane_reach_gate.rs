@@ -221,7 +221,8 @@ pub fn check(corpus: &Corpus, root: &str) -> Result<(Vec<String>, u8), String> {
         lines.push(format!("    Layer E's sweep skips {}", tokens.join(", ")));
         lines.push("    Fix: register the file in the lane that provisions its".to_string());
         lines.push(
-            "    binaries, with a count guard (`_runci_guarded_test <lane> <n>`),".to_string(),
+            "    binaries, through `_runci_guarded_test <lane>`, which lists what it runs,"
+                .to_string(),
         );
         lines.push("    so a dropped #[ignore] cannot select zero tests and pass.".to_string());
         return Ok((lines, 1));
@@ -459,7 +460,7 @@ mod tests {
                  zenohd_answers_the_probe",
                 "    Layer E's sweep skips wz_peer, zenohd",
                 "    Fix: register the file in the lane that provisions its",
-                "    binaries, with a count guard (`_runci_guarded_test <lane> <n>`),",
+                "    binaries, through `_runci_guarded_test <lane>`, which lists what it runs,",
                 "    so a dropped #[ignore] cannot select zero tests and pass.",
             ]
         );

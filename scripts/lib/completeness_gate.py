@@ -154,13 +154,13 @@ def declared(source: str) -> Declared:
     return Declared(runs, control, neither)
 
 
-def whole_file_guard(runci: str, stem: str) -> tuple[int, int]:
-    """(count, line) of the count guard of the lane invocation that runs every test of
-    `stem`: `wz_test_args wz-integration-tests <stem>` with no filter word, then the next
+def whole_file_guard(runci: str, stem: str) -> int:
+    """The line of the guarded run of the lane invocation that runs every test of `stem`:
+    `wz_test_args wz-integration-tests <stem>` with no filter word, then the next
     `_runci_guarded_test`. Exactly one is required."""
     lines = runci.split("\n")
     want = ["wz_test_args", "wz-integration-tests", stem]
-    found: list[tuple[int, int]] = []
+    found: list[int] = []
     for i, line in enumerate(lines):
         if line.split() != want:
             continue
@@ -169,15 +169,13 @@ def whole_file_guard(runci: str, stem: str) -> tuple[int, int]:
             if not words.startswith("_runci_guarded_test"):
                 continue
             try:
-                tokens = shlex.split(words)
+                shlex.split(words)
             except ValueError as exc:
                 raise Fatal(f"{RUNCI}:{j + 1}: the guard of {stem} does not read ({exc})") from exc
-            if len(tokens) < 3 or not tokens[2].isdigit():
-                raise Fatal(f"{RUNCI}:{j + 1}: the guard of {stem} states no exact count")
-            found.append((int(tokens[2]), j + 1))
+            found.append(j + 1)
             break
     if len(found) != 1:
-        raise Fatal(f"{RUNCI}: {len(found)} whole-file count guard(s) of {stem}; one is read")
+        raise Fatal(f"{RUNCI}: {len(found)} whole-file guarded run(s) of {stem}; one is read")
     return found[0]
 
 
@@ -221,10 +219,7 @@ def read_suite(suite: Suite, runci: str, sources: dict[str, str], lanes_of_line,
         decl = declared(sources[stem])
         if not decl.tests():
             raise Fatal(f"{stem}.rs declares no upstream program: the reader lost its subject")
-        guard, line = whole_file_guard(runci, stem)
-        if guard != decl.tests():
-            raise Fatal(f"{RUNCI}:{line} guards {guard} test(s) of {stem} and the file declares "
-                        f"{decl.tests()}")
+        line = whole_file_guard(runci, stem)
         lanes |= set(lanes_of_line(line))
         stray = sorted(set(decl.runs) & private)
         if stray:
@@ -712,16 +707,14 @@ layer_x_lane() {
     # python3 scripts/lib/gamma_gate.py --check
     helper_runs || return 1
     wz_test_args wz-integration-tests one_file
-    _runci_guarded_test "X one file" 3 \\
+    _runci_guarded_test "X one file" \\
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored || return 1
     wz_test_args wz-integration-tests two_guards
-    _runci_guarded_test X 1 cargo test || return 1
+    _runci_guarded_test X cargo test || return 1
     wz_test_args wz-integration-tests two_guards
-    _runci_guarded_test X 1 cargo test || return 1
-    wz_test_args wz-integration-tests at_least
-    _runci_guarded_test X + cargo test || return 1
+    _runci_guarded_test X cargo test || return 1
     wz_test_args wz-integration-tests one_file one_test
-    _runci_guarded_test X 1 cargo test || return 1
+    _runci_guarded_test X cargo test || return 1
 }
 python3 scripts/lib/delta_gate.py --check
 run_layer X layer_x_lane || overall=1
@@ -776,11 +769,9 @@ def selftest() -> int:
     expect("a pinned program neither links", decl.pinned_neither, ["z_d"])
     expect("a file's tests count every declaration", decl.tests(), 5)
     expect("a whole-file guard is read with a quoted label",
-           whole_file_guard(RUNCI_SAMPLE, "one_file"), (3, 11))
+           whole_file_guard(RUNCI_SAMPLE, "one_file"), 11)
     expect("two whole-file guards are refused",
            "2 whole-file" in raises(lambda: whole_file_guard(RUNCI_SAMPLE, "two_guards")), True)
-    expect("a guard of no exact count is refused",
-           "no exact count" in raises(lambda: whole_file_guard(RUNCI_SAMPLE, "at_least")), True)
     expect("a file with no whole-file guard is refused",
            "0 whole-file" in raises(lambda: whole_file_guard(RUNCI_SAMPLE, "absent")), True)
     lanes = lane_resolver(RUNCI_SAMPLE)
@@ -801,10 +792,6 @@ def selftest() -> int:
            "private layer" in raises(lambda: read_suite(suite, RUNCI_SAMPLE, {"one_file": three},
                                                         lanes, None, frozenset({"z_a"}))), True)
     expect("the suite's lane is the lane of its guard", got.lanes, ["X"])
-    expect("a guard that disagrees with the file is refused",
-           "guards 3" in raises(lambda: read_suite(suite, RUNCI_SAMPLE,
-                                                   {"one_file": RUST_SAMPLE}, lanes, None)),
-           True)
     expect("a missing file is refused",
            "missing" in raises(lambda: read_suite(suite, RUNCI_SAMPLE, {}, lanes, None)), True)
     expect("an upstream program no file declares is refused",

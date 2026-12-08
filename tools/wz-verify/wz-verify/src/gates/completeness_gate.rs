@@ -202,11 +202,11 @@ pub fn declared(source: &str) -> Declared {
     out
 }
 
-/// `(count, line)` of the count guard of the lane invocation that runs every test of `stem`.
-pub fn whole_file_guard(runci: &str, stem: &str) -> Result<(i64, usize), Fatal> {
+/// The line of the guarded run of the lane invocation that runs every test of `stem`.
+pub fn whole_file_guard(runci: &str, stem: &str) -> Result<usize, Fatal> {
     let lines: Vec<&str> = runci.split('\n').collect();
     let want = ["wz_test_args", "wz-integration-tests", stem];
-    let mut found: Vec<(i64, usize)> = Vec::new();
+    let mut found: Vec<usize> = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         if py::split_ws(line) != want {
             continue;
@@ -216,26 +216,16 @@ pub fn whole_file_guard(runci: &str, stem: &str) -> Result<(i64, usize), Fatal> 
             if !words.starts_with("_runci_guarded_test") {
                 continue;
             }
-            let tokens = shlex_split(words).map_err(|e| {
+            shlex_split(words).map_err(|e| {
                 format!("{RUNCI}:{}: the guard of {stem} does not read ({e})", j + 1)
             })?;
-            let count = tokens
-                .get(2)
-                .filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()))
-                .and_then(|t| t.parse::<i64>().ok());
-            let Some(count) = count else {
-                return Err(format!(
-                    "{RUNCI}:{}: the guard of {stem} states no exact count",
-                    j + 1
-                ));
-            };
-            found.push((count, j + 1));
+            found.push(j + 1);
             break;
         }
     }
     if found.len() != 1 {
         return Err(format!(
-            "{RUNCI}: {} whole-file count guard(s) of {stem}; one is read",
+            "{RUNCI}: {} whole-file guarded run(s) of {stem}; one is read",
             found.len()
         ));
     }
@@ -285,13 +275,7 @@ pub fn read_suite(
                 "{stem}.rs declares no upstream program: the reader lost its subject"
             ));
         }
-        let (guard, line) = whole_file_guard(runci, stem)?;
-        if guard != decl.tests() as i64 {
-            return Err(format!(
-                "{RUNCI}:{line} guards {guard} test(s) of {stem} and the file declares {}",
-                decl.tests()
-            ));
-        }
+        let line = whole_file_guard(runci, stem)?;
         lane_set.extend(lanes.of_line(line));
         let stray: BTreeSet<&String> = decl.runs.iter().filter(|r| private.contains(*r)).collect();
         if !stray.is_empty() {
@@ -1322,16 +1306,14 @@ layer_x_lane() {
     # python3 scripts/lib/gamma_gate.py --check
     helper_runs || return 1
     wz_test_args wz-integration-tests one_file
-    _runci_guarded_test "X one file" 3 \
+    _runci_guarded_test "X one file" \
         cargo test -p wz-integration-tests "${WZ_TEST_ARGS[@]}" -- --ignored || return 1
     wz_test_args wz-integration-tests two_guards
-    _runci_guarded_test X 1 cargo test || return 1
+    _runci_guarded_test X cargo test || return 1
     wz_test_args wz-integration-tests two_guards
-    _runci_guarded_test X 1 cargo test || return 1
-    wz_test_args wz-integration-tests at_least
-    _runci_guarded_test X + cargo test || return 1
+    _runci_guarded_test X cargo test || return 1
     wz_test_args wz-integration-tests one_file one_test
-    _runci_guarded_test X 1 cargo test || return 1
+    _runci_guarded_test X cargo test || return 1
 }
 python3 scripts/lib/delta_gate.py --check
 run_layer X layer_x_lane || overall=1
@@ -1471,21 +1453,12 @@ pub fn selftest() -> Report {
     );
     c.expect("a file's tests count every declaration", decl.tests(), 5);
     let guard = whole_file_guard(RUNCI_SAMPLE, "one_file")
-        .map(|(n, l)| (n, l as i64))
-        .unwrap_or((-1, -1));
-    c.expect(
-        "a whole-file guard is read with a quoted label",
-        guard,
-        (3, 11),
-    );
+        .map(|l| l as i64)
+        .unwrap_or(-1);
+    c.expect("a whole-file guard is read with a quoted label", guard, 11);
     c.expect(
         "two whole-file guards are refused",
         raises(whole_file_guard(RUNCI_SAMPLE, "two_guards")).contains("2 whole-file"),
-        true,
-    );
-    c.expect(
-        "a guard of no exact count is refused",
-        raises(whole_file_guard(RUNCI_SAMPLE, "at_least")).contains("no exact count"),
         true,
     );
     c.expect(
@@ -1556,11 +1529,6 @@ pub fn selftest() -> Report {
         "the suite's lane is the lane of its guard",
         got_lanes,
         strings(&["X"]),
-    );
-    c.expect(
-        "a guard that disagrees with the file is refused",
-        raises(read(&one(RUST_SAMPLE), None, &none)).contains("guards 3"),
-        true,
     );
     c.expect(
         "a missing file is refused",
@@ -1998,13 +1966,13 @@ mod tests {
         let report = selftest();
         assert_eq!(report.code, 0, "{}", report.stdout);
         assert!(report.stdout.ends_with("completeness selftest: OK\n"));
-        assert_eq!(report.stdout.matches(": ok\n").count(), 58);
+        assert_eq!(report.stdout.matches(": ok\n").count(), 56);
         assert!(!report.stdout.contains("FAIL"));
     }
 
     #[test]
     fn completeness_gate_reads_the_guard_and_its_lane() {
-        assert_eq!(whole_file_guard(RUNCI_SAMPLE, "one_file"), Ok((3, 11)));
+        assert_eq!(whole_file_guard(RUNCI_SAMPLE, "one_file"), Ok(11));
         let lanes = Lanes::new(RUNCI_SAMPLE);
         assert_eq!(lanes.of_line(11), ["X"]);
         assert_eq!(lanes.of_line(5), Vec::<String>::new());

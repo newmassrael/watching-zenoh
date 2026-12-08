@@ -747,7 +747,7 @@ const FIXTURE: &str = concat!(
 layer_x() {
     # a comment naming car"#,
     r#"go test -p p --lib commented_out
-    _runci_guarded_test "X guarded (with parens)" 3 \
+    _runci_guarded_test "X guarded (with parens)" \
         car"#,
     r#"go test -p p --lib guarded_filter --quiet || return 1
     (cd crates && car"#,
