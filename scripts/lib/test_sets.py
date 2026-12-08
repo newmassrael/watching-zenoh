@@ -55,11 +55,14 @@ nothing.
 
 ## Timings
 
-A lane that times its pieces prints `test-sets timed: <layer> <key> <stamp> <seconds>` (a key
-holds no space; the stamp is ISO 8601 UTC to the second). `--pend` writes them beside the grown
-names (`pending/times/`), `--file-pending` folds them into `deploy/test-sets/times/<layer>.txt`,
-and `--timed <layer>` prints the record and its pending files folded, `<key> <seconds rounded
-up>` a line, for a planner that weighs the keys. The fold keeps every key and, of two values, the
+A lane that times its pieces prints `test-sets timed: <layer> <tier> <key> <stamp> <seconds>`
+(the tier is the class of machine, `[a-z0-9][a-z0-9.-]*`; a key holds no space; the stamp is
+ISO 8601 UTC to the second). `--pend` writes them beside the grown names (`pending/times/`),
+keyed `<tier>/<key>`, `--file-pending` folds them into `deploy/test-sets/times/<layer>.txt`,
+and `--timed <layer> --tier <tier>` prints the record and its pending files folded,
+`<key> <seconds rounded up>` a line, for a planner that weighs the keys: a key read on the tier
+at its reading, any other scaled from the tier sharing the most keys with it, by the median
+ratio over those keys (`--same-tier`: the tier's own readings alone, for a count of shards). The fold keeps every key and, of two values, the
 larger, which is the later reading: as with the names, order and repetition do not change it.
 
 Usage:
@@ -68,7 +71,7 @@ Usage:
     test_sets.py close --layer Y --sets DIR
     test_sets.py --pend --log FILE [--log FILE...] --pending DIR
     test_sets.py --file-pending DIR
-    test_sets.py --timed LAYER
+    test_sets.py --timed LAYER --tier TIER [--same-tier]
     test_sets.py --bootstrap LAYER [--plan]
     test_sets.py --check [--tree :]
     test_sets.py --selftest
@@ -120,6 +123,9 @@ TIMES_HEADER = ("# How long each keyed piece of one layer of scripts/run-ci.sh t
                 "# Filed by the landing queue's test-sets action; read by test_sets.py --timed.")
 _STAMP = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
 _SECONDS = re.compile(r"^\d+(?:\.\d+)?$")
+# The class of machine a timing was read on: `hosted-<image>` for a hosted runner, `host-<name>`
+# for a machine of the fleet. A row's key is `<tier>/<key>`.
+_TIER = re.compile(r"^[a-z0-9][a-z0-9.-]*$")
 # The modules of the gates the record retires; a script of one of these names under scripts/lib
 # is refused.
 RETIRED = ("count_guard_lint", "guarded_count_gate", "guarded_count_lattice_gate", "guarded_count_shell")
@@ -453,12 +459,12 @@ def time_value(value: str) -> bool:
     return bool(_STAMP.match(stamp) and _SECONDS.match(seconds))
 
 
-def timed_lines(layer: str, rows: dict[str, str]) -> str:
-    return "".join(f"{TIMED}: {layer} {key} {value}\n" for key, value in sorted(rows.items()))
-
+def timed_lines(layer: str, tier: str, rows: dict[str, str]) -> str:
+    return "".join(f"{TIMED}: {layer} {tier} {key} {value}\n" for key, value in sorted(rows.items()))
 
 def times_from_log(text: str) -> dict[str, dict[str, str]]:
-    """The timing rows of each layer a run's log printed (`timed_lines`), folded."""
+    """The timing rows of each layer a run's log printed (`timed_lines`), keyed `<tier>/<key>`,
+    folded."""
     out: dict[str, dict[str, str]] = {}
     prefix = f"{TIMED}: "
     for line in text.splitlines():
@@ -466,14 +472,14 @@ def times_from_log(text: str) -> dict[str, dict[str, str]]:
         if at < 0:
             continue
         layer, _, rest = line[at + len(prefix):].rstrip().partition(" ")
+        tier, _, rest = rest.partition(" ")
         words = rest.rsplit(" ", 2)
-        if not layer or len(words) != 3 or not words[0]:
+        if not layer or not _TIER.match(tier) or len(words) != 3 or not words[0] or " " in words[0]:
             continue
         value = f"{words[1]} {words[2]}"
         if time_value(value):
-            out[layer] = fold_times(out.get(layer, {}), {words[0]: value})
+            out[layer] = fold_times(out.get(layer, {}), {f"{tier}/{words[0]}": value})
     return out
-
 
 def fold_times(*tables: dict[str, str]) -> dict[str, str]:
     """The keys of every table, each with its largest value: the latest reading. A union and a
@@ -509,19 +515,62 @@ def write_times_pending(directory: pathlib.Path,
     return written
 
 
-def timed(records: pathlib.Path, layer: str) -> dict[str, float]:
-    """The seconds of each key of a layer: its times record and pending files, folded."""
+def timed(records: pathlib.Path, layer: str) -> dict[str, dict[str, float]]:
+    """The seconds of each key of a layer by the tier it was read on: its times record and pending
+    files, folded."""
     texts = [records / "times" / f"{layer}.txt",
              *sorted((records / "pending" / "times").glob(f"{layer}.*.txt"))]
     rows = fold_times(*(times_rows(p.read_text(encoding="utf-8")) for p in texts if p.is_file()))
-    return {key: float(value.partition(" ")[2]) for key, value in rows.items()}
+    out: dict[str, dict[str, float]] = {}
+    for row_key, value in rows.items():
+        tier, _, key = row_key.partition("/")
+        out.setdefault(tier, {})[key] = float(value.partition(" ")[2])
+    return out
 
 
-def timed_report(records: pathlib.Path, layer: str) -> str:
-    """`--timed`: a line a key, `<key> <whole seconds, rounded up>`, in key order."""
-    return "".join(f"{key} {math.ceil(seconds)}\n"
-                   for key, seconds in sorted(timed(records, layer).items()))
+def ratios(by_tier: dict[str, dict[str, float]], tier: str) -> dict[str, tuple[float, int]]:
+    """For each other tier that shares a key with `tier`: how many seconds on `tier` one second
+    there is, the median over the shared keys, and how many keys it shares. A tier that shares
+    none has no ratio, and nothing of it is used."""
+    mine = by_tier.get(tier, {})
+    out = {}
+    for other, theirs in by_tier.items():
+        if other == tier:
+            continue
+        shared = sorted(mine[k] / theirs[k] for k in mine.keys() & theirs.keys() if theirs[k] > 0)
+        if shared:
+            mid = len(shared) // 2
+            median = shared[mid] if len(shared) % 2 else (shared[mid - 1] + shared[mid]) / 2
+            out[other] = (median, len(shared))
+    return out
 
+
+def weights(records: pathlib.Path, layer: str, tier: str, same_tier: bool = False,
+            by_tier: dict[str, dict[str, float]] | None = None) -> dict[str, float]:
+    """The seconds of each key of a layer on `tier`: its own reading there, and, unless
+    `same_tier`, a key `tier` has not read scaled from the tier that shares the most keys with
+    `tier` (by name when two share as many) among those that read it (`ratios`)."""
+    by_tier = timed(records, layer) if by_tier is None else by_tier
+    out = dict(by_tier.get(tier, {}))
+    if same_tier:
+        return out
+    scale = ratios(by_tier, tier)
+    order = sorted(scale, key=lambda o: (-scale[o][1], o))
+    for other in order:
+        for key, seconds in by_tier[other].items():
+            out.setdefault(key, seconds * scale[other][0])
+    return out
+
+def timed_report(records: pathlib.Path, layer: str, tier: str,
+                 same_tier: bool = False) -> tuple[str, str]:
+    """`--timed`: a line a key, `<key> <whole seconds, rounded up>`, in key order (`weights`),
+    and a line for each ratio it scaled by, for stderr."""
+    by_tier = timed(records, layer)
+    rows = weights(records, layer, tier, same_tier, by_tier)
+    said = "" if same_tier else "".join(
+        f"test-sets: {layer}: {other} scaled to {tier} by {r:.3f} over {n} shared key(s)\n"
+        for other, (r, n) in sorted(ratios(by_tier, tier).items()))
+    return "".join(f"{key} {math.ceil(seconds)}\n" for key, seconds in sorted(rows.items())), said
 
 def file_pending(pending: pathlib.Path, records: pathlib.Path) -> list[str]:
     """File every pending file into its layer's record and delete it. A union, so the order the
@@ -716,8 +765,13 @@ def _times_findings(rel: str, text: str) -> list[str]:
         table = row_table.parse(text)
     except ValueError as err:
         return [f"{rel}: {err}"]
-    return [f"{rel}: the row {row.key!r} is not \"<key>\" = \"<YYYY-MM-DDTHH:MM:SSZ> <seconds>\""
-            for row in table.rows if " " in row.key.strip() or not time_value(row.value)]
+
+    def keyed(key: str) -> bool:
+        tier, slash, rest = key.partition("/")
+        return bool(slash and _TIER.match(tier) and rest and " " not in rest)
+
+    return [f"{rel}: the row {row.key!r} is not \"<tier>/<key>\" = \"<YYYY-MM-DDTHH:MM:SSZ> <seconds>\""
+            for row in table.rows if not keyed(row.key) or not time_value(row.value)]
 
 
 RECORD_FILES = ("deploy/test-sets/*.txt", "deploy/test-sets/pending/*.txt", "deploy/test-sets/times/*.txt",
@@ -1033,17 +1087,25 @@ def selftest() -> int:
         expect("two runs that grew alike write one pending file",
                len({p.name for p in write_pending(same, one) + write_pending(same, one)}) == 1)
 
-    log = ("x test-sets timed: C1cn wz-a:population 2026-12-08T10:00:00Z 41.5\n"
-           f"{TIMED}: C1cn leg-b 2026-12-08T09:00:00Z 7\n"
-           f"{TIMED}: C1cn leg-b 2026-12-08T11:00:00Z 9\n"
-           f"{TIMED}: C1cn leg-c yesterday 3\n")
-    expect("timed lines are read from a log, the latest reading a key, a malformed one dropped",
-           times_from_log(log) == {"C1cn": {"wz-a:population": "2026-12-08T10:00:00Z 41.5",
-                                            "leg-b": "2026-12-08T11:00:00Z 9"}}, times_from_log(log))
+    log = ("x test-sets timed: C1cn hosted-ubuntu22 wz-a:population 2026-12-08T10:00:00Z 41.5\n"
+           f"{TIMED}: C1cn hosted-ubuntu22 leg-b 2026-12-08T09:00:00Z 7\n"
+           f"{TIMED}: C1cn hosted-ubuntu22 leg-b 2026-12-08T11:00:00Z 9\n"
+           f"{TIMED}: C1cn host-a leg-b 2026-12-08T11:00:00Z 3\n"
+           f"{TIMED}: C1cn Host/A leg-b 2026-12-08T11:00:00Z 3\n"
+           f"{TIMED}: C1cn hosted-ubuntu22 leg-c yesterday 3\n"
+           f"{TIMED}: C1cn leg-d 2026-12-08T11:00:00Z 3\n")
+    expect("timed lines are read from a log by tier, the latest reading a key, a malformed one "
+           "dropped", times_from_log(log) == {"C1cn": {
+               "hosted-ubuntu22/wz-a:population": "2026-12-08T10:00:00Z 41.5",
+               "hosted-ubuntu22/leg-b": "2026-12-08T11:00:00Z 9",
+               "host-a/leg-b": "2026-12-08T11:00:00Z 3"}}, times_from_log(log))
+    expect("a timed line printed is a timed line read",
+           times_from_log(timed_lines("C1cn", "host-a", {"k": "2026-12-08T10:00:00Z 2"}))
+           == {"C1cn": {"host-a/k": "2026-12-08T10:00:00Z 2"}})
     with tempfile.TemporaryDirectory() as scratch:
         base = pathlib.Path(scratch)
-        early = {"C1cn": {"k": "2026-12-08T09:00:00Z 5", "j": "2026-12-08T09:00:00Z 2"}}
-        late = {"C1cn": {"k": "2026-12-08T10:00:00Z 3", "m": "2026-12-08T10:00:00Z 1.2"}}
+        early = {"C1cn": {"h/k": "2026-12-08T09:00:00Z 5", "h/j": "2026-12-08T09:00:00Z 2"}}
+        late = {"C1cn": {"h/k": "2026-12-08T10:00:00Z 3", "h/m": "2026-12-08T10:00:00Z 1.2"}}
         filed = []
         for n, order in enumerate(((early, late), (late, early), None)):
             records = base / f"t{n}"
@@ -1060,11 +1122,30 @@ def selftest() -> int:
             filed.append((records / "times" / "C1cn.txt").read_text(encoding="utf-8"))
         expect("timings filed in either order, or in one landing, keep the latest reading a key",
                filed[0] == filed[1] == filed[2]
-               and times_rows(filed[0]) == {"j": "2026-12-08T09:00:00Z 2", "k": "2026-12-08T10:00:00Z 3",
-                                            "m": "2026-12-08T10:00:00Z 1.2"}, filed)
-        write_times_pending(base / "t0" / "pending" / "times", {"C1cn": {"j": "2026-12-08T12:00:00Z 8"}})
+               and times_rows(filed[0]) == {"h/j": "2026-12-08T09:00:00Z 2",
+                                            "h/k": "2026-12-08T10:00:00Z 3",
+                                            "h/m": "2026-12-08T10:00:00Z 1.2"}, filed)
+        write_times_pending(base / "t0" / "pending" / "times",
+                            {"C1cn": {"h/j": "2026-12-08T12:00:00Z 8"}})
         expect("a layer's timings are its record and its pending files folded, rounded up when told",
-               timed_report(base / "t0", "C1cn") == "j 8\nk 3\nm 2\n", timed_report(base / "t0", "C1cn"))
+               timed_report(base / "t0", "C1cn", "h") == ("j 8\nk 3\nm 2\n", ""),
+               timed_report(base / "t0", "C1cn", "h"))
+        stamp = "2026-12-08T10:00:00Z"
+        tiers = {"C1cn": {"t/a": f"{stamp} 10", "t/b": f"{stamp} 20", "t/c": f"{stamp} 90",
+                          "o/a": f"{stamp} 5", "o/b": f"{stamp} 10", "o/c": f"{stamp} 10",
+                          "o/x": f"{stamp} 4", "p/a": f"{stamp} 1", "p/x": f"{stamp} 100",
+                          "p/y": f"{stamp} 3", "q/z": f"{stamp} 7"}}
+        write_times_pending(base / "t3" / "pending" / "times", tiers)
+        rows, said = timed_report(base / "t3", "C1cn", "t")
+        expect("a key the tier has not read is scaled from the tier sharing the most keys with it, by "
+               "the median ratio; a tier sharing none is not used",
+               rows == "a 10\nb 20\nc 90\nx 8\ny 30\n"
+               and said == ("test-sets: C1cn: o scaled to t by 2.000 over 3 shared key(s)\n"
+                            "test-sets: C1cn: p scaled to t by 10.000 over 1 shared key(s)\n"),
+               (rows, said))
+        expect("--same-tier weighs the tier's own readings alone",
+               timed_report(base / "t3", "C1cn", "t", True) == ("a 10\nb 20\nc 90\n", ""),
+               timed_report(base / "t3", "C1cn", "t", True))
 
     count = "_runci_guarded_test"
     shell = (f'    {count} "C1ay x" 395 \\\n'
@@ -1101,8 +1182,8 @@ def selftest() -> int:
                len(found) == 2 and RETIRED[1] in found[0] and "no reason" in found[1], found)
         (root / "deploy" / "test-sets" / "times").mkdir()
         (root / "deploy" / "test-sets" / "times" / "C1cn.txt").write_text(
-            render_times({"k": "2026-12-08T10:00:00Z 3", "a key": "2026-12-08T10:00:00Z 1",
-                          "m": "yesterday 4"}))
+            render_times({"h/k": "2026-12-08T10:00:00Z 3", "h/a key": "2026-12-08T10:00:00Z 1",
+                          "h/m": "yesterday 4", "n": "2026-12-08T10:00:00Z 2"}))
         found = [f for f in check(root) if f.startswith("deploy/test-sets/times/")]
         expect("the files a commit carries are checked as the checkout's are",
                check(root, worktree_texts(root)) == check(root)
@@ -1123,8 +1204,10 @@ def selftest() -> int:
                and staged == {k: v for k, v in worktree_texts(root).items() if k != "scripts/late.sh"},
                sorted(staged))
         (root / "scripts" / "late.sh").unlink()
-        expect("a timing row whose key holds a space or whose value is not a stamp and seconds "
-               "is refused", len(found) == 2 and "'a key'" in found[0] and "'m'" in found[1], found)
+        expect("a timing row whose key has no tier or holds a space, or whose value is not a stamp "
+               "and seconds, is refused",
+               len(found) == 3 and "'h/a key'" in found[0] and "'h/m'" in found[1]
+               and "'n'" in found[2], found)
 
     print(f"  test-sets selftest: {ok}/{ok + bad} arm(s) pass")
     return 1 if bad else 0
@@ -1215,11 +1298,14 @@ def main(argv: list[str]) -> int:
     mode.add_argument("--pend", action="store_true")
     mode.add_argument("--file-pending", type=pathlib.Path, metavar="DIR")
     mode.add_argument("--timed", metavar="LAYER",
-                      help="print each timed key of LAYER and its seconds, rounded up, in key order")
+                      help="print each timed key of LAYER and its seconds on --tier, rounded up")
     mode.add_argument("--bootstrap", metavar="LAYER",
                       help="write a pending record of LAYER from its legs' listings, the layer not run")
     p.add_argument("--plan", action="store_true",
                    help="with --bootstrap: print each leg's listing command and list nothing")
+    p.add_argument("--tier", help="with --timed: the class of machine the seconds are of")
+    p.add_argument("--same-tier", action="store_true",
+                   help="with --timed: only the keys read on --tier, none scaled from another")
     p.add_argument("--tree", choices=[":"],
                    help="with --check: read the files the index holds (what a commit carries)")
     p.add_argument("--log", type=pathlib.Path, action="append", default=[])
@@ -1244,7 +1330,12 @@ def main(argv: list[str]) -> int:
             print(f"test-sets: pending {path}")
         return 0
     if args.timed:
-        sys.stdout.write(timed_report(RECORD_DIR, args.timed))
+        if not args.tier or not _TIER.match(args.tier):
+            print("test-sets: --timed takes --tier TIER ([a-z0-9][a-z0-9.-]*)", file=sys.stderr)
+            return 2
+        rows, said = timed_report(RECORD_DIR, args.timed, args.tier, args.same_tier)
+        sys.stderr.write(said)
+        sys.stdout.write(rows)
         return 0
     if args.bootstrap:
         return bootstrap(args.bootstrap, plan=args.plan)
