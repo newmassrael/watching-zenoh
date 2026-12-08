@@ -1428,7 +1428,9 @@ fn a_frame_of_more_puts_than_a_read_holds_takes_the_tables_once_per_bound() {
 
 /// A Put that a subscriber of the node's own session is handed ends the read, so that the call is
 /// made before the next message of the frame is routed, as it was when each message took the
-/// tables alone. Turned red by a run that keeps the read across a call it owes.
+/// tables alone. Turned red by a run that keeps the read across a call it owes. A build that reads
+/// no Put hands the subscriber none, so no call is owed.
+#[cfg(feature = "pubsub-put")]
 #[test]
 fn a_put_owed_to_the_nodes_own_subscriber_ends_the_read() {
     let (fwd, _sink, _faces) = subscriber_and_publisher();

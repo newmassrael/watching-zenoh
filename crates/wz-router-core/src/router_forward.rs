@@ -20465,20 +20465,24 @@ mod tests {
             "and into the router mesh — a host sub is not tier-scoped"
         );
 
-        // HALF TWO — a routed Put under the pattern reaches the handler.
+        // HALF TWO — a routed Put under the pattern reaches the handler, in a build that reads a
+        // Put: one that does not makes no sample of it and hands the handler none.
+        let reads_puts = usize::from(cfg!(feature = "pubsub-put"));
         let push = wz_session_core::push_build::build_push_literal("demo/host/k", b"payload")
             .expect("build push");
         forward_one(&fwd, FaceId(0), NetworkMessage::Push(Box::new(push)));
         assert_eq!(
             hits.get(),
-            1,
-            "the router-hosted subscriber must receive it"
+            reads_puts,
+            "the router-hosted subscriber must receive it, where the build reads a Put"
         );
-        assert_eq!(
-            seen.lock().unwrap().as_slice(),
-            b"payload",
-            "and receive the Put's payload, not an empty or stale body"
-        );
+        if cfg!(feature = "pubsub-put") {
+            assert_eq!(
+                seen.lock().unwrap().as_slice(),
+                b"payload",
+                "and receive the Put's payload, not an empty or stale body"
+            );
+        }
 
         // CONTROL — same router, same face, same drive, only the KEY differs.
         let other = wz_session_core::push_build::build_push_literal("demo/other/k", b"nope")
@@ -20486,7 +20490,7 @@ mod tests {
         forward_one(&fwd, FaceId(0), NetworkMessage::Push(Box::new(other)));
         assert_eq!(
             hits.get(),
-            1,
+            reads_puts,
             "a Put outside the declared pattern must NOT reach the handler"
         );
     }
@@ -20503,9 +20507,7 @@ mod tests {
     /// transposition.
     //
     // Gated on the same feature as the arm it drives: a build without
-    // `pubsub-delete` has no Del arm to observe. No lane exposes the gate, since
-    // every guarded `router_forward` leg keeps default features and
-    // `pubsub-delete` is one of them.
+    // `pubsub-delete` has no Del arm to observe.
     #[cfg(feature = "pubsub-delete")]
     #[test]
     fn a_router_hosted_subscriber_sees_a_del_under_the_del_kind() {
@@ -25423,7 +25425,9 @@ mod tests {
             (2, 2, 0)
         );
 
-        // What a face publishes reaches the subscribers that admit a remote origin.
+        // What a face publishes reaches the subscribers that admit a remote origin, in a build
+        // that reads a Put; one that does not hands them none of it.
+        let routed = usize::from(cfg!(feature = "pubsub-put"));
         let push = wz_session_core::push_build::build_push_literal("demo/pub", b"y").expect("push");
         forward_one(&fwd, FaceId(0), NetworkMessage::Push(Box::new(push)));
         assert_eq!(
@@ -25432,7 +25436,7 @@ mod tests {
                 *own.lock().unwrap(),
                 *remote.lock().unwrap()
             ),
-            (3, 2, 1)
+            (2 + routed, 2, routed)
         );
     }
 
@@ -28928,7 +28932,9 @@ mod tests {
     }
 
     /// The same for what a face sends: the callback of a subscriber of the session is called once
-    /// the guard the route of the message held is let go, and not inside it.
+    /// the guard the route of the message held is let go, and not inside it. A build that reads no
+    /// Put hands the subscriber none of what a face sends, so there is no call to make.
+    #[cfg(feature = "pubsub-put")]
     #[test]
     fn a_callback_of_the_nodes_own_subscriber_may_declare_while_a_face_routes_to_it() {
         use wz_session_core::sink::SampleRef;
