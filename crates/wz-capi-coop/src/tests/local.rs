@@ -254,11 +254,17 @@ fn the_one_hand_out_tells_each_owed_listener_its_verdict_once() {
 
 /// A matching listener and a subscriber are numbered in spaces of their own, so the two may hold
 /// the same number: retracting the listener that holds the subscriber's number leaves the
-/// subscriber's callback where it was.
+/// subscriber's callback where it was. A listener is numbered by its row among the session's
+/// entities and a subscriber by the entity id it takes, so an id taken first by an entity the
+/// session keeps no row of (a publisher's) puts the subscriber's number past its row, where the
+/// listeners declared after it reach it.
 #[test]
 fn retracting_a_matching_listener_leaves_the_subscriber_of_its_number() {
     let router = Router::start(CatchAll::None);
     let engine = open_delivering(&router);
+    engine
+        .next_entity_id()
+        .expect("a fresh session has ids left");
     let (subscriber, count) = subscribe(&engine, "demo/l/same", Locality::SessionLocal);
     let number = u64::from(
         engine
@@ -274,7 +280,10 @@ fn retracting_a_matching_listener_leaves_the_subscriber_of_its_number() {
                 false,
             )
             .expect("a session with rows left declares");
-        assert!(listener <= number, "the listeners count up from 1");
+        assert!(
+            listener <= number,
+            "the listeners count up to the subscriber's number"
+        );
         if listener == number {
             break listener;
         }
