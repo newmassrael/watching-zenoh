@@ -6,12 +6,13 @@
     formal_tools.py --install [--cache DIR]
     formal_tools.py --selftest
 
-One supply path for every reader of a TLA+ module in this tree (`formal_models_gate.py`,
-`api_trace_check.py`): the TLC release and the Apalache release that
+One supply path for every reader of a TLA+ module in this tree that is not SCE's judge
+(`api_trace_check.py`): the TLC release and the Apalache release that
 `vendor/sce/sce-build/src/formal/toolchain.json` pins, kept as SCE's own `formal install` keeps
-them, under ~/.cache/sce-formal (`tla2tools-<version>.jar`, `apalache-<version>/`). A tool is
-taken from an option, else from its environment variable, else from that cache; nothing else on
-the machine is read, so a checkout of another version is never used by accident.
+them, under ~/.cache/sce-formal (`tla2tools-<version>.jar`, `apalache-<version>/`), so a machine
+where the judge installed them serves both (Layer FM runs the judge, which installs its own). A
+tool is taken from an option, else from its environment variable, else from that cache; nothing
+else on the machine is read, so a checkout of another version is never used by accident.
 
 `--install` fetches what the cache lacks from the URL the toolchain names, admits it by the
 SHA-256 the toolchain names, and unpacks Apalache, taking its standard modules out of its jar

@@ -5069,38 +5069,51 @@ layer_c0det_python_selftest_determinism() {
     _runci_legs_close
 }
 
-# ─── Layer FM — every configuration of docs/formal answers as declared ──────
+# ─── Layer FM — every model of docs/formal, judged by SCE's judge ──────────
 #
-# The models of docs/formal are wz's promises (docs/formal/README.md); each manifest declares
-# every configuration and what TLC must answer of it. Each is run with the TLC release SCE pins
-# (`scripts/lib/formal_models_gate.py`), the tools taken from `scripts/lib/formal_tools.py`;
-# a run whose answer is not the declared one fails by its configuration's name. What SCE's judge
-# alone checks (the states a run records, possibility, Apalache's runs) waits for the judge, and
-# this lane calls `sce-codegen formal models` in its place once wz pins a revision that runs
-# these manifests (docs/formal/README.md, section 6).
+# The models of docs/formal are wz's promises (docs/formal/README.md). Each manifest
+# (docs/formal/models.json and docs/formal/*/models.json) is judged by the judge of the SCE revision
+# wz pins, `sce-codegen formal models --manifest` (SCE ADR 0146), the binary reached as every other
+# consumer reaches it (`sce_codegen_ensure`): every module and configuration declared, each run
+# answering as declared and a holding run exploring the states it records, each part taken out by a
+# run that fails without it. Exit 1 is a verdict; 15 is "a pinned tool is missing" (`sce-codegen
+# formal install` fetches them), a FAIL where WZ_SCE_ORACLE_REQUIRE=1 and a SKIP elsewhere.
 #
-# Hosted, once a night (nightly.yml, `formal-models`), where WZ_FORMAL_INSTALL=1 fetches the
-# pinned tools and WZ_FORMAL_REQUIRE=1 makes their absence a FAIL. Elsewhere a machine without
-# java or the pinned TLC SKIPs the lane, saying how to provision it. `WZ_FM_SHARDS=N` with
-# `WZ_FM_SHARD=K` runs the share K of N of the runs, as each hosted job of the matrix does.
+# Hosted, once a night (nightly.yml, `formal-models`), where WZ_FORMAL_INSTALL=1 has the judge
+# fetch TLC and Apalache, each with the Java it runs on, before it judges. `WZ_FM_SHARDS=N` with `WZ_FM_SHARD=K`
+# (0 <= K < N) judges the part K+1 of N of each manifest's runs (`--shard`), as each job of the
+# matrix does; every part checks each declaration whole.
 layer_fm_formal_models() {
-    local rc
-    python3 scripts/lib/formal_models_gate.py --selftest || return 1
-    if [[ "${WZ_FORMAL_INSTALL:-0}" == "1" ]]; then
-        python3 scripts/lib/formal_tools.py --install || return 1
-    fi
-    python3 scripts/lib/formal_models_gate.py --check --shard "${WZ_FM_SHARD:-0}/${WZ_FM_SHARDS:-1}"
-    rc=$?
-    case $rc in
-        0) return 0 ;;
-        2) if [[ "${WZ_FORMAL_REQUIRE:-0}" == "1" ]]; then
-               echo "  FM FAIL: the pinned TLA+ tools are not on this machine" >&2
-               return 1
-           fi
-           echo "Layer FM SKIP (no java or no pinned TLA+ tools; python3 scripts/lib/formal_tools.py --install)"
-           return 0 ;;
-        *) return 1 ;;
+    sce_codegen_ensure "Layer FM"
+    case $? in
+        0) ;;
+        2) echo "Layer FM SKIP (see the reason above)"; return 0 ;;
+        *) echo "Layer FM FAIL: sce-codegen oracle" >&2; return 1 ;;
     esac
+    local bin manifest rc failed=0 shard=()
+    bin="$(sce_codegen_binary "$WZ_SCE_DIR")"
+    if [[ "${WZ_FORMAL_INSTALL:-0}" == "1" ]]; then
+        "$bin" formal install --tool tlc || return 1
+        "$bin" formal install --tool apalache || return 1
+    fi
+    if [[ -n "${WZ_FM_SHARDS:-}" ]]; then
+        shard=(--shard "$(( ${WZ_FM_SHARD:-0} + 1 ))/${WZ_FM_SHARDS}")
+    fi
+    for manifest in docs/formal/models.json docs/formal/*/models.json; do
+        "$bin" formal models --manifest "$manifest" "${shard[@]}"
+        rc=$?
+        case $rc in
+            0) ;;
+            15) if [[ "${WZ_SCE_ORACLE_REQUIRE:-0}" == "1" ]]; then
+                    echo "Layer FM FAIL: $manifest: a pinned formal tool is missing" >&2
+                    failed=1
+                else
+                    echo "Layer FM SKIP ($manifest: a pinned formal tool is missing; run: $bin formal install --tool tlc --tool apalache)"
+                fi ;;
+            *) echo "Layer FM FAIL: $manifest (exit $rc)" >&2; failed=1 ;;
+        esac
+    done
+    return "$failed"
 }
 
 # ─── Layer C0mut — every leg of the verdict is LOAD-BEARING ─────────

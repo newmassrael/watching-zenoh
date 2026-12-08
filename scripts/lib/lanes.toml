@@ -109,9 +109,9 @@ fn = "layer_fm_formal_models"
 class = "E"
 tier = "postsubmit"
 cadence = "nightly"
-reason = "it runs the TLC release SCE pins, and Apalache's standard module, on the machine's java, which the key does not hold"
-# TLC reads the modules and configurations the manifests name, and SCE's standard modules.
-decl = ["docs/formal/**", "vendor/sce/docs/formal/*.tla", "vendor/sce/sce-build/src/formal/toolchain.json"]
+reason = "its hosted job (formal-models) builds the pinned sce-codegen and installs the TLA+ tools its judge runs, which the key does not hold"
+# The judge reads the manifests and every module and configuration beside them.
+decl = ["docs/formal/**"]
 
 [[lane]]
 id = "C0"
