@@ -5266,6 +5266,9 @@ async fn run_peer_until(
         // `fn linkstate_data(prefix: &keyexpr, context: &AdminContext, query: Query) {`).
         #[cfg(feature = "adminspace-router-linkstate")]
         let linkstate_view = forwarder.linkstate_regions_view();
+        // The planes of the router tables this peer's node holds, for the same reason.
+        #[cfg(feature = "adminspace-router-linkstate")]
+        let table_limits_view = forwarder.table_limits_view();
         let node_stats_h = node_stats.clone();
         let handler = move |view: &QueryRef<'_>,
                             out: &mut dyn ReplyOut,
@@ -5335,11 +5338,13 @@ async fn run_peer_until(
             #[cfg(feature = "adminspace-router-linkstate")]
             if whatami_str != "client" {
                 let linkstate = linkstate_view.regions_text();
+                let limits = table_limits_view.planes();
                 let rctx = AdminRouterCtx {
                     zid_hex: &zid_hex,
                     whatami: whatami_str,
                     linkstate: &linkstate,
                     successors: &[],
+                    limits: &limits,
                     read: admin_read,
                 };
                 let _ = answer_router_admin_query(view, out, &rctx);
@@ -7338,6 +7343,8 @@ async fn run_router_hat_until(
         // cannot borrow it back.
         let sessions_view = forwarder.sessions_view();
         let linkstate_view = forwarder.linkstate_regions_view();
+        // The planes of the router tables, taken here for the same reason.
+        let table_limits_view = forwarder.table_limits_view();
         // R2685 — the declaration tables, taken here for the SAME reason the
         // three views above are: the handler is stored inside the forwarder and
         // so cannot borrow it back at query time.
@@ -7500,14 +7507,17 @@ async fn run_router_hat_until(
                 );
             }
             // The ROUTER-tier legs, rendered LIVE per GET: one `linkstate/<region>`
-            // leg for each region of the router's hats, and the successor routes.
+            // leg for each region of the router's hats, the successor routes, and the planes of
+            // the router tables.
             let linkstate = linkstate_view.regions_text();
             let successors = routers_view.route_successors_hex();
+            let limits = table_limits_view.planes();
             let rctx = AdminRouterCtx {
                 zid_hex: &zid_hex,
                 whatami: whatami_str,
                 linkstate: &linkstate,
                 successors: &successors,
+                limits: &limits,
                 // The SAME resolved permit as the root ctx — read once above.
                 read: admin_read,
             };

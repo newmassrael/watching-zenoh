@@ -175,6 +175,14 @@ impl RouterForwarder {
             view: ManuallyDrop::new(self.router.declarations_view()),
         }
     }
+
+    /// The router's `table_limits_view`.
+    #[cfg(feature = "adminspace-router-linkstate")]
+    pub fn table_limits_view(&self) -> RouterTableLimits {
+        RouterTableLimits {
+            view: ManuallyDrop::new(self.router.table_limits_view()),
+        }
+    }
 }
 
 /// The router's methods another crate calls, each the router's own method of the same name.
@@ -344,6 +352,28 @@ impl Drop for HeldQuery {
     fn drop(&mut self) {
         // SAFETY: this is the value's drop, and the field is not used after it.
         unsafe { ManuallyDrop::drop(&mut self.held) }
+    }
+}
+
+/// Each plane of the router's tables, its limit, its rows and its refusals, read when asked.
+#[cfg(feature = "adminspace-router-linkstate")]
+pub struct RouterTableLimits {
+    view: ManuallyDrop<super::RouterTableLimitsView<TokioFace, PlainLocks>>,
+}
+
+#[cfg(feature = "adminspace-router-linkstate")]
+impl RouterTableLimits {
+    /// The view's `planes`.
+    pub fn planes(&self) -> Vec<wz_admin::adminspace::AdminTableLimit> {
+        self.view.planes()
+    }
+}
+
+#[cfg(feature = "adminspace-router-linkstate")]
+impl Drop for RouterTableLimits {
+    fn drop(&mut self) {
+        // SAFETY: this is the value's drop, and the field is not used after it.
+        unsafe { ManuallyDrop::drop(&mut self.view) }
     }
 }
 

@@ -846,6 +846,46 @@ config WZ_LIMIT_MAX_ACCEPT_PENDING
 	  link past MAX_FACES can be taken off its port and closed, and a session may
 	  lower this and never raise it.
 
+config WZ_LIMIT_ROUTER_MAX_SUBSCRIBERS
+	int "ROUTER_MAX_SUBSCRIBERS"
+	default 64
+	help
+	  The subscribers a node that routes holds for all its faces at once, those its
+	  clients declared and those its mesh neighbours sourced. A declaration that
+	  would add one more is refused and counted: it is not held, not passed on,
+	  and its withdrawal finds nothing. A declaration of an id the face holds
+	  already changes no count and is taken.
+
+config WZ_LIMIT_ROUTER_MAX_QUERYABLES
+	int "ROUTER_MAX_QUERYABLES"
+	default 64
+	help
+	  The queryables a node that routes holds for all its faces at once, those its
+	  clients declared and those its mesh neighbours sourced. A declaration that
+	  would add one more is refused and counted: it is not held, not passed on,
+	  and its withdrawal finds nothing. A declaration of an id the face holds
+	  already changes no count and is taken.
+
+config WZ_LIMIT_ROUTER_MAX_TOKENS
+	int "ROUTER_MAX_TOKENS"
+	default 64
+	help
+	  The liveliness tokens a node that routes holds for all its faces at once, those its
+	  clients declared and those its mesh neighbours sourced. A declaration that
+	  would add one more is refused and counted: it is not held, not passed on,
+	  and its withdrawal finds nothing. A declaration of an id the face holds
+	  already changes no count and is taken.
+
+config WZ_LIMIT_ROUTER_MAX_INTERESTS
+	int "ROUTER_MAX_INTERESTS"
+	default 64
+	help
+	  The future interests a node that routes holds for all its faces at once, one
+	  row for each kind of declaration an interest asks for. An interest that would
+	  add a row past it is answered with what the node holds now and its final, and
+	  is not kept: nothing declared later is pushed for it, and the refusal is
+	  counted. An interest of an id the face holds already changes no count.
+
 config WZ_LIMIT_RX_POOL_BUFFERS
 	int "RX_POOL_BUFFERS"
 	range 1 4294967295

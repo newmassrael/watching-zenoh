@@ -5539,6 +5539,114 @@ value = 1
 reason = "zenoh-pico accepts one link at a time: its accept task runs the whole handshake of the link it took before it takes the next (`vendor/zenoh-pico/src/transport/unicast/accept.c` @ `ret = _z_unicast_handshake_listen(&param, ztu->_common._link,`)."
 
 [[limit]]
+id = "ROUTER_MAX_SUBSCRIBERS"
+kconfig = "WZ_LIMIT_ROUTER_MAX_SUBSCRIBERS"
+kind = "bound"
+driven = "remote"
+on_heap = "advisory"
+default = 64
+storage = "both"
+scope = "session"
+binding_heap = "open"
+binding_fixed = "build"
+read = "snapshot"
+# `wire` is none: a refused declaration is answered with nothing; its face is not told.
+wire = "none"
+help = '''
+The subscribers a node that routes holds for all its faces at once, those its
+clients declared and those its mesh neighbours sourced. A declaration that
+would add one more is refused and counted: it is not held, not passed on,
+and its withdrawal finds nothing. A declaration of an id the face holds
+already changes no count and is taken.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds it: a router holds each face's subscribers in a map that grows with each one."
+cite = ["`zenoh/src/net/routing/hat/broker/mod.rs` @ `remote_subs: HashMap<SubscriberId, Arc<Resource>>,`"]
+
+[[limit]]
+id = "ROUTER_MAX_QUERYABLES"
+kconfig = "WZ_LIMIT_ROUTER_MAX_QUERYABLES"
+kind = "bound"
+driven = "remote"
+on_heap = "advisory"
+default = 64
+storage = "both"
+scope = "session"
+binding_heap = "open"
+binding_fixed = "build"
+read = "snapshot"
+# `wire` is none: a refused declaration is answered with nothing; its face is not told.
+wire = "none"
+help = '''
+The queryables a node that routes holds for all its faces at once, those its
+clients declared and those its mesh neighbours sourced. A declaration that
+would add one more is refused and counted: it is not held, not passed on,
+and its withdrawal finds nothing. A declaration of an id the face holds
+already changes no count and is taken.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds it: a router holds each face's queryables in a map that grows with each one."
+cite = ["`zenoh/src/net/routing/hat/broker/mod.rs` @ `remote_qabls: HashMap<QueryableId, (Arc<Resource>, QueryableInfoType)>,`"]
+
+[[limit]]
+id = "ROUTER_MAX_TOKENS"
+kconfig = "WZ_LIMIT_ROUTER_MAX_TOKENS"
+kind = "bound"
+driven = "remote"
+on_heap = "advisory"
+default = 64
+storage = "both"
+scope = "session"
+binding_heap = "open"
+binding_fixed = "build"
+read = "snapshot"
+# `wire` is none: a refused declaration is answered with nothing; its face is not told.
+wire = "none"
+help = '''
+The liveliness tokens a node that routes holds for all its faces at once, those its
+clients declared and those its mesh neighbours sourced. A declaration that
+would add one more is refused and counted: it is not held, not passed on,
+and its withdrawal finds nothing. A declaration of an id the face holds
+already changes no count and is taken.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds it: a router holds each face's liveliness tokens in a map that grows with each one."
+cite = ["`zenoh/src/net/routing/hat/broker/mod.rs` @ `remote_tokens: HashMap<TokenId, Arc<Resource>>,`"]
+
+[[limit]]
+id = "ROUTER_MAX_INTERESTS"
+kconfig = "WZ_LIMIT_ROUTER_MAX_INTERESTS"
+kind = "bound"
+driven = "remote"
+on_heap = "advisory"
+default = 64
+storage = "both"
+scope = "session"
+binding_heap = "open"
+binding_fixed = "build"
+read = "snapshot"
+# `wire` is none: the interest is answered as one that asks for nothing later.
+wire = "none"
+help = '''
+The future interests a node that routes holds for all its faces at once, one
+row for each kind of declaration an interest asks for. An interest that would
+add a row past it is answered with what the node holds now and its final, and
+is not kept: nothing declared later is pushed for it, and the refusal is
+counted. An interest of an id the face holds already changes no count.
+'''
+
+[limit.upstream]
+zenoh = "none"
+reason = "No key of upstream's configuration bounds it: a router holds each face's interests in a map that grows with each one."
+cite = ["`zenoh/src/net/routing/hat/broker/mod.rs` @ `remote_interests: HashMap<InterestId, RemoteInterest>,`"]
+
+[[limit]]
 id = "RX_POOL_BUFFERS"
 kconfig = "WZ_LIMIT_RX_POOL_BUFFERS"
 kind = "parameter"

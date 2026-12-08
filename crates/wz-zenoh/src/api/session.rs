@@ -699,6 +699,8 @@ pub(crate) struct RouterAdminViews {
     pub(crate) declarations: wz_runtime_tokio::router_forward::RouterDeclarations,
     /// The graph of the north region: the routers.
     pub(crate) routers: wz_runtime_tokio::router_forward::LinkstateNetView,
+    /// Each plane of the router's tables: its limit, its rows and its refusals.
+    pub(crate) limits: wz_runtime_tokio::router_forward::RouterTableLimits,
     /// Where the router's listeners can be reached.
     pub(crate) locators: Vec<String>,
 }
@@ -1201,6 +1203,7 @@ impl Engine {
                     sessions: forwarder.sessions_view(),
                     declarations: forwarder.declarations_view(),
                     routers: forwarder.routers_net_view(),
+                    limits: forwarder.table_limits_view(),
                     locators: router.node.listen_locators().to_vec(),
                 })
             }
@@ -16636,6 +16639,19 @@ mod tests {
                 Vec::<(String, String)>::new(),
                 "a peer answers no successor route"
             );
+            // The node holds router tables, so it answers a document for each of their planes.
+            let planes = answers(&peer, &format!("@/{zid}/peer/zext/limits/**"));
+            for plane in ["subscriber", "queryable", "interest"] {
+                let key = format!("@/{zid}/peer/zext/limits/{plane}");
+                let (_, body) = planes
+                    .iter()
+                    .find(|(answered, _)| *answered == key)
+                    .unwrap_or_else(|| panic!("the peer's {plane} plane: {planes:?}"));
+                assert!(
+                    body.starts_with(r#"{"limit":"#) && body.ends_with(r#","refused":0}"#),
+                    "{key}: {body}"
+                );
+            }
         }
 
         /// A router node that listens on a multicast group joins it at the open, and says the

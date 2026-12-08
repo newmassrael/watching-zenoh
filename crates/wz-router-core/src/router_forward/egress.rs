@@ -491,9 +491,16 @@ pub(super) struct Credit<L: RouterEngine> {
 /// What [`Credit::between_hold_and_gate`] holds: the router it is handed is the one that holds
 /// the credit, as `Any` because the credit names no face type.
 #[cfg(test)]
-type BetweenHoldAndGate<L> = <L as wz_session_core::plane_lock::LockFamily>::Lock<
-    Option<Box<dyn FnOnce(&dyn std::any::Any) + Send>>,
->;
+type BetweenHoldAndGate<L> =
+    <L as wz_session_core::plane_lock::LockFamily>::Lock<Option<RunBetween>>;
+
+/// What runs once between a hold and its gate, handed the router as `Any`.
+#[cfg(test)]
+type RunBetween = Box<dyn FnOnce(&dyn std::any::Any) + Send>;
+
+/// [`RunBetween`] as a test writes it, handed the router by its type.
+#[cfg(test)]
+type RunBetweenOn<F, L, C> = Box<dyn FnOnce(&FaceRouter<F, L, C>) + Send>;
 
 impl<L: RouterEngine> Default for Credit<L> {
     fn default() -> Self {
@@ -1325,16 +1332,12 @@ impl<F: FaceIo, L: RouterEngine, C: TablesHold<Tables<F, L>>> FaceRouter<F, L, C
     /// Run `between` once, in the window of the next hold of a face's data message, after its queue
     /// is let go and before its gate is asserted (see [`Credit::between_hold_and_gate`]).
     #[cfg(test)]
-    pub(super) fn between_hold_and_gate(
-        &self,
-        between: Box<dyn FnOnce(&FaceRouter<F, L, C>) + Send>,
-    ) {
-        let between: Box<dyn FnOnce(&dyn std::any::Any) + Send> =
-            Box::new(move |fwd: &dyn std::any::Any| {
-                if let Some(fwd) = fwd.downcast_ref::<FaceRouter<F, L, C>>() {
-                    between(fwd);
-                }
-            });
+    pub(super) fn between_hold_and_gate(&self, between: RunBetweenOn<F, L, C>) {
+        let between: RunBetween = Box::new(move |fwd: &dyn std::any::Any| {
+            if let Some(fwd) = fwd.downcast_ref::<FaceRouter<F, L, C>>() {
+                between(fwd);
+            }
+        });
         L::with(&self.credit.between_hold_and_gate, |slot| {
             *slot = Some(between);
         });

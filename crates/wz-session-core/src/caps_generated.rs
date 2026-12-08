@@ -145,6 +145,13 @@ pub(super) const MAX_STATIC_CONNECT: usize = limit(option_env!("WZ_LIMIT_MAX_STA
 pub(super) const MAX_PEER_NODES: usize = limit(option_env!("WZ_LIMIT_MAX_PEER_NODES"), 0);
 pub(super) const MAX_FACES: usize = limit(option_env!("WZ_LIMIT_MAX_FACES"), 1000);
 pub(super) const MAX_ACCEPT_PENDING: usize = limit(option_env!("WZ_LIMIT_MAX_ACCEPT_PENDING"), 100);
+pub(super) const ROUTER_MAX_SUBSCRIBERS: usize =
+    limit(option_env!("WZ_LIMIT_ROUTER_MAX_SUBSCRIBERS"), 64);
+pub(super) const ROUTER_MAX_QUERYABLES: usize =
+    limit(option_env!("WZ_LIMIT_ROUTER_MAX_QUERYABLES"), 64);
+pub(super) const ROUTER_MAX_TOKENS: usize = limit(option_env!("WZ_LIMIT_ROUTER_MAX_TOKENS"), 64);
+pub(super) const ROUTER_MAX_INTERESTS: usize =
+    limit(option_env!("WZ_LIMIT_ROUTER_MAX_INTERESTS"), 64);
 pub(super) const RX_POOL_BUFFERS: usize = limit(option_env!("WZ_LIMIT_RX_POOL_BUFFERS"), 4);
 pub(super) const REASSEMBLY_CHAINS: usize = limit(option_env!("WZ_LIMIT_REASSEMBLY_CHAINS"), 3);
 pub(super) const SESSION_MAX_PEER_KEYEXPR_ALIASES: usize = limit(
