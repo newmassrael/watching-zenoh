@@ -496,6 +496,23 @@ fn digest_moves_with_what_each_lane_reads_and_nothing_else() {
         !moved(&mut dg, &manifest, "C") && !moved(&mut dg, &manifest, "B"),
         "and no lane that builds in another workspace"
     );
+    let targeted = h.step(&[("crates/app/src/main.rs", Some("fn main() { }\n"))], &[]);
+    // Red if a lane that reads the graph lists a path cargo discovers a target by with its blob:
+    // a line of any test would move every lane that asks cargo about the graph.
+    assert!(
+        moved(&mut dg, &targeted, "C") && !moved(&mut dg, &targeted, "R"),
+        "a target's source moves the lane that builds it and not one that reads the graph"
+    );
+    let found_target = h.step(
+        &[("crates/core/tests/added.rs", Some("#[test]\nfn t() {}\n"))],
+        &[],
+    );
+    // Red if a path the graph reads for being there leaves the inputs: a target added would move
+    // no lane that asks cargo about the graph.
+    assert!(
+        moved(&mut dg, &found_target, "R"),
+        "a target added moves a lane that reads the graph"
+    );
     let body_text = RUNCI_FIXTURE.replace("cargo test -p app)", "cargo test -p app --quiet)");
     let body = h.step(&[(RUNCI, Some(body_text.as_str()))], &[]);
     // Red if the spec holds run-ci.sh whole instead of the lane's own text.

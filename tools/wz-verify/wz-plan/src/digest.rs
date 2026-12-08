@@ -43,6 +43,9 @@ pub const TOOLCHAIN: &str = "rust-toolchain.toml";
 pub const BX_TOML: &str = "bx.toml";
 pub const ORACLE_PIN: &str = "scripts/zenoh-c-oracle.pin";
 pub const UPSTREAM: &str = "scripts/lib/upstream_feature_census.py";
+/// `PRESENT`: the view a file is listed with when the lane reads only that it is there: a path
+/// that decides which targets cargo discovers, for a lane that reads the package graph.
+pub const PRESENT: &str = "present";
 const SCRIPT_SUFFIX: [&str; 4] = [".sh", ".bash", ".py", ".tcl"];
 
 /// What a machine reports about itself (see `machine_reader`).
@@ -158,7 +161,8 @@ pub struct Analysis {
     pub links: IndexMap<String, String>,
     pub lock: Vec<String>,
     pub opaque: Vec<String>,
-    /// what a file of `files` is listed with in place of its blob ([`lane_graph::test_free`])
+    /// what a file of `files` is listed with in place of its blob ([`lane_graph::test_free`], or
+    /// [`PRESENT`] where the lane reads only that it is there)
     pub views: BTreeMap<String, String>,
 }
 
@@ -1208,9 +1212,16 @@ impl Digester {
                 Err(err) => opaque.push(format!("{}: {err}", entry.legs)),
             }
         }
+        let mut present: BTreeSet<String> = BTreeSet::new();
         if reads_graph {
             let (graph_paths, graph_links) = lane_graph::manifest_inputs(tree);
-            files.extend(graph_paths);
+            // A path that decides which targets cargo discovers is read for being there, not for
+            // what it holds, as a program's run reads it (`program_record`).
+            let (only_there, read): (BTreeSet<String>, BTreeSet<String>) = graph_paths
+                .into_iter()
+                .partition(|p| !files.contains(p) && !lane_graph::graph_file(p));
+            present = only_there;
+            files.extend(read);
             links.extend(graph_links);
         }
         // A declaration of what the lane builds stands for the calls this reader cannot read.
@@ -1230,11 +1241,18 @@ impl Digester {
         let (dropped, views) =
             lane_graph::test_free(tree, &b.spaces, &builds, &built, &mut self.scans)?;
         // A file the lane names itself is read whole, whatever else builds it.
-        let views: BTreeMap<String, String> = views
+        let mut views: BTreeMap<String, String> = views
             .into_iter()
             .filter(|(p, _)| !files.contains(p))
             .collect();
         files.extend(built.into_iter().filter(|p| !dropped.contains(p)));
+        // What nothing but the graph reads is listed by its being there.
+        for path in present {
+            if !files.contains(&path) {
+                views.insert(path.clone(), PRESENT.to_string());
+            }
+            files.insert(path);
+        }
         if files.contains(RUNCI) && whole.is_empty() {
             whole.push("a directory or a declared glob the lane reads holds it".into());
         }
