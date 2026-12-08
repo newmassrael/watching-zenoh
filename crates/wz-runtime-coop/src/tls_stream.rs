@@ -1733,9 +1733,9 @@ mod tests {
     }
 
     /// A connected stream below that takes every write and has nothing to read.
-    struct Below;
+    struct Connected;
 
-    impl StreamSocket for Below {
+    impl StreamSocket for Connected {
         type Error = Fault;
 
         fn ends(&self) -> StreamEnds<'_> {
@@ -1759,11 +1759,16 @@ mod tests {
         fn shutdown(&self) {}
     }
 
-    /// The common names a stream names for its peer.
-    fn names_of(stream: &TlsStream<Below, Certified>) -> std::vec::Vec<std::string::String> {
-        let mut names = std::vec::Vec::new();
-        stream.peer_common_name(&mut |name| names.push(std::string::String::from(name)));
-        names
+    /// How many names a stream lends for its peer, and how many of them are `expected`.
+    fn names_of(stream: &TlsStream<Connected, Certified>, expected: &str) -> (u32, u32) {
+        let (mut lent, mut matching) = (0, 0);
+        stream.peer_common_name(&mut |name| {
+            lent += 1;
+            if name == expected {
+                matching += 1;
+            }
+        });
+        (lent, matching)
     }
 
     /// A stream names its peer by the common name of the end certificate its channel lends, once
@@ -1773,22 +1778,31 @@ mod tests {
     /// reads the certificate as other than `end_common_name` does.
     #[test]
     fn a_stream_names_its_peer_by_its_end_certificate_once_the_handshake_is_done() {
-        let mut named = TlsStream::handshaking(Below, Certified(Some(&NAMED_PEER)), false);
-        assert!(names_of(&named).is_empty(), "no name before the handshake");
+        let mut named = TlsStream::handshaking(Connected, Certified(Some(&NAMED_PEER)), false);
+        assert_eq!(
+            names_of(&named, "peer"),
+            (0, 0),
+            "no name before the handshake"
+        );
         assert_eq!(named.connected(), Ok(true));
-        assert_eq!(names_of(&named), ["peer"]);
+        assert_eq!(names_of(&named, "peer"), (1, 1));
 
-        let mut bare = TlsStream::handshaking(Below, Certified(None), false);
+        let mut bare = TlsStream::handshaking(Connected, Certified(None), false);
         assert_eq!(bare.connected(), Ok(true));
-        assert!(names_of(&bare).is_empty(), "a peer with no certificate");
+        assert_eq!(
+            names_of(&bare, "peer"),
+            (0, 0),
+            "a peer with no certificate"
+        );
 
         let unnamed: &[u8] = &[
             0x30, 0x0a, 0x30, 0x08, 0x02, 0x01, 0x01, 0x30, 0x00, 0x30, 0x00, 0x30, 0x00,
         ];
-        let mut nameless = TlsStream::handshaking(Below, Certified(Some(unnamed)), false);
+        let mut nameless = TlsStream::handshaking(Connected, Certified(Some(unnamed)), false);
         assert_eq!(nameless.connected(), Ok(true));
-        assert!(
-            names_of(&nameless).is_empty(),
+        assert_eq!(
+            names_of(&nameless, "peer"),
+            (0, 0),
             "a certificate that names none"
         );
     }
