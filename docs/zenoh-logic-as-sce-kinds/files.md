@@ -1125,6 +1125,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/encoding_hint.rs` | S2 | |
 | `crates/wz-session-core/src/endpoint.rs` | S1 | |
 | `crates/wz-session-core/src/entity_global_id.rs` | S10 | |
+| `crates/wz-session-core/src/entity_ids.rs` | S1 | |
 | `crates/wz-session-core/src/entropy.rs` | S1 | |
 | `crates/wz-session-core/src/epoch.rs` | S1 | |
 | `crates/wz-session-core/src/event_ring.rs` | S3 | |

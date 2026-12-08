@@ -10351,7 +10351,7 @@ fn the_links_of_one_node_take_their_ids_from_one_space() {
     let (a, _a_driver) = build_session();
     let (b, _b_driver) = build_session();
     let (alone, _alone_driver) = build_session();
-    let ids = Arc::new(wz_session_core::session_actions::NodeIds::new());
+    let ids = Arc::new(wz_session_core::entity_ids::NodeIds::new());
     a.actions().share_node_ids(ids.clone());
     b.actions().share_node_ids(ids.clone());
     assert_eq!(a.actions().alloc_next_token_id(), Some(1));
@@ -10651,16 +10651,14 @@ fn a_shared_row_answers_a_query_on_the_link_it_came_over() {
     let arrived = Arc::new(AtomicUsize::new(0));
     let seen = Arc::clone(&arrived);
     let _row = registrar
-        .register_queryable_row(
-            "home/**",
-            QueryableOptions::default(),
+        .register_queryable_row("home/**", QueryableOptions::default(), |_| {
             move |_query: &QueryRef<'_>, out: &mut dyn ReplyOut| {
                 if TokioQueryHolder::arrived().is_some() {
                     seen.fetch_add(1, Ordering::SeqCst);
                 }
                 let _ = out.send(AnswerParts::put(b"22.5"));
-            },
-        )
+            }
+        })
         .expect("query-queryable on in this lane");
     let registrar_base = registrar_driver.frame_count();
     let carrier_base = carrier_driver.frame_count();
@@ -12599,7 +12597,7 @@ fn a_queryable_row_outlives_what_its_link_was_told_of_it() {
             .read_app(|app_half| app_half.queryables.len())
     };
     let row = session
-        .register_queryable_row("home/temp", QueryableOptions::default(), |_q, _r| {})
+        .register_queryable_row("home/temp", QueryableOptions::default(), |_| |_q, _r| {})
         .expect("the table has room for one queryable");
     assert_eq!(driver.frame_count(), 0, "a row alone tells no link");
     assert_eq!(registered(&session), 1);
