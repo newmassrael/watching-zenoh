@@ -4588,6 +4588,9 @@ unsafe fn open_on_coop(
                 node_clock,
                 // The session limits the config states, which the engine's tables are held to.
                 limits,
+                // The process's snapshot, which `zext_runtime_limits_apply_document` states before
+                // the first machine and this open takes.
+                process_rows: wz_session_core::process_limits::snapshot::take(),
                 // A peer this session meets as a peer is told the Final of the initial interest
                 // after its replay, but over its first transport (see the flag).
                 initial_interest: ENDS_PEER_PUSH_WITH_INITIAL_FINAL,

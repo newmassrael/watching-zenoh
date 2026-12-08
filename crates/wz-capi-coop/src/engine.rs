@@ -191,6 +191,7 @@ pub use wz_session_core::link_life::PaceRule;
 use wz_session_core::link_life::RetryPace;
 use wz_session_core::link_life::{FaceLives, LinkRole, LinkTimes, UnicastLink};
 use wz_session_core::locality::Locality;
+use wz_session_core::process_limits::ProcessRows;
 use wz_session_core::transport_refusal::TransportRefusal;
 pub use wz_session_core::transport_refusal::{EndpointAt, EndpointRefusal, Refusal};
 
@@ -722,6 +723,10 @@ pub struct CoopConfig<E = Vec<String>> {
     /// The session limits the ABI resolved for the session, which its tables are held to:
     /// `SessionLimits::defaults()` for an ABI that states none.
     pub limits: SessionLimits,
+    /// What the process's runtime lends the machines the session's links make
+    /// (`wz_session_core::process_limits`): the snapshot the process holds, taken by the open of
+    /// an ABI that holds one, and `ProcessRows::BUILD` for an ABI that states none.
+    pub process_rows: ProcessRows,
     /// Whether a link that comes up to a remote this session meets as the peer hat's two
     /// north-bound peers is ended, once the replay of the session's declarations has told it
     /// everything, with the `DeclareFinal` of the initial interest
@@ -984,6 +989,7 @@ impl CoopConfig {
             clock_moves,
             node_clock,
             limits,
+            process_rows,
             initial_interest,
             reply_keys,
             wire_dialect,
@@ -1027,6 +1033,7 @@ impl CoopConfig {
             clock_moves,
             node_clock,
             limits,
+            process_rows,
             initial_interest,
             reply_keys,
             wire_dialect,
