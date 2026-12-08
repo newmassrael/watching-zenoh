@@ -1340,12 +1340,13 @@ impl<'a> Peers<'a> {
     }
 
     /// These peers, a write filter that asked them for an aggregated answer counting their
-    /// declarations as the session's `aggregate-filter-match` policy says: with `Equals` only one
-    /// on the filter's own key, which is the key a router's aggregated answer names, as zenoh-pico
-    /// hands a declaration to an aggregate Interest
-    /// (`vendor/zenoh-pico/src/session/interest.c` @
-    /// `? _z_keyexpr_equals(&_Z_RC_IN_VAL(intr)->_key, key)`); with `Intersects` every one whose
-    /// key meets the filter's, as every other filter counts them.
+    /// declarations as the session's `aggregate-filter-match` policy says: with `Equals`, of a
+    /// peer that answers the session's Interests only one on the filter's own key, which is the key
+    /// a router's aggregated answer names, as zenoh-pico hands a declaration to an aggregate
+    /// Interest (`vendor/zenoh-pico/src/session/interest.c` @
+    /// `? _z_keyexpr_equals(&_Z_RC_IN_VAL(intr)->_key, key)`), and of a peer that answers none,
+    /// which aggregates nothing, every one whose key meets the filter's (`KeyRule::Aggregated`);
+    /// with `Intersects` every one whose key meets the filter's, as every other filter counts them.
     pub(super) fn aggregating(self, rule: AggregateFilterMatch) -> Self {
         // The session's value is inside the build's domain, which its policy was selected in.
         match Bound::select(rule) {
@@ -1436,7 +1437,7 @@ impl PeerDeclarations for Peers<'_> {
 
     fn declares_asked(&self, plane: Plane, key: &str, aggregate: bool) -> bool {
         let rule = match (aggregate, self.aggregate.get()) {
-            (true, AggregateFilterMatch::Equals) => KeyRule::Equals,
+            (true, AggregateFilterMatch::Equals) => KeyRule::Aggregated,
             _ => KeyRule::Meets,
         };
         self.declares_by(plane, key, rule)

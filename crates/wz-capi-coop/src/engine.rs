@@ -2855,6 +2855,9 @@ pub struct CoopEngine<
     /// drops in [`Self::transport_stats`].
     #[cfg(feature = "transport-stats")]
     reassembly_drops: AtomicU64,
+    /// The puts a write filter held back because no peer declared what it counts, which the
+    /// caller is answered `Z_OK` for and which reach no link (`Self::count_held_back`).
+    held_back_puts: core::sync::atomic::AtomicUsize,
     /// The rows taken out of their tables whose drop has not ended: each walk ends its own calls
     /// and lets their rows go itself, so no row is marked and only the drops under way are
     /// counted, for an undeclaration after the close (`Self::undeclare_row`).
@@ -13971,6 +13974,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             addr_of_mut!((*at).unsent_drops).write(AtomicU64::new(0));
             #[cfg(feature = "transport-stats")]
             addr_of_mut!((*at).reassembly_drops).write(AtomicU64::new(0));
+            addr_of_mut!((*at).held_back_puts).write(core::sync::atomic::AtomicUsize::new(0));
             addr_of_mut!((*at).releases).write(RowReleases::new());
             #[cfg(feature = "queryable")]
             addr_of_mut!((*at).plane).write(plane);
@@ -14097,6 +14101,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     unsent_drops: _,
                 #[cfg(feature = "transport-stats")]
                     reassembly_drops: _,
+                held_back_puts: _,
                 releases: _,
                 #[cfg(feature = "queryable")]
                     plane: _,
@@ -15332,6 +15337,36 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         self.unsent_drops.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Count `put`, which its write filter held back, and answer it so. Nothing else says that a
+    /// put was sent nowhere, as its caller is answered `Z_OK` as zenoh-pico's put is
+    /// (`vendor/zenoh-pico/src/api/api.c` @ `!_z_write_filter_active(&pub->_filter)`), so a line is
+    /// written at the first and at each doubling of the count: a filter that stays closed is seen,
+    /// and a publisher that keeps writing does not flood the log. A note and not a warning: a
+    /// filter holds a write back whenever no subscriber is declared, which is its work.
+    // Out of line and cold: a put let through takes none of it.
+    #[cold]
+    #[inline(never)]
+    fn count_held_back(&self, put: &PutOn<'_>) -> FilteredPut {
+        let so_far = self
+            .held_back_puts
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
+        if so_far.is_power_of_two() {
+            wz_session_core::diag_info!(
+                "publish: a put of write filter {:?} was held back, as no peer declared what it \
+                 counts; {so_far} held back so far",
+                put.filter()
+            );
+        }
+        FilteredPut::Suppressed
+    }
+
+    /// How many puts a write filter held back since the open, as [`Self::count_held_back`] counts
+    /// them.
+    pub fn held_back_puts(&self) -> usize {
+        self.held_back_puts.load(Ordering::Relaxed)
+    }
+
     /// Whether the write filter of `put`, which found the session held and is dropped
     /// (`ToPublish::DroppedOn`), holds it back: read with nothing of the session taken, as the
     /// verdict the session's last hold published (`Core::publish_verdicts`), as zenoh-pico's put
@@ -15942,14 +15977,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // handed it.
         #[cfg(feature = "local-subscriber")]
         let keyexpr = match answer {
-            Answer::HeldBack => return FilteredPut::Suppressed,
+            Answer::HeldBack => return self.count_held_back(put),
             Answer::NotPlain => return FilteredPut::NotPlain,
             Answer::Dropped => return FilteredPut::Sent(sent),
             Answer::Through(keyexpr) => keyexpr,
         };
         #[cfg(not(feature = "local-subscriber"))]
         match answer {
-            Answer::HeldBack => return FilteredPut::Suppressed,
+            Answer::HeldBack => return self.count_held_back(put),
             Answer::NotPlain => return FilteredPut::NotPlain,
             Answer::Dropped => return FilteredPut::Sent(sent),
             Answer::Through(_) => {}
