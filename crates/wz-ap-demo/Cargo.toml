@@ -766,8 +766,9 @@ session-extcompression = ["wz/session-extcompression"]
 # binary ever set it, so wz's one occupant of zenoh's establishment ext space had
 # never faced a foreign decoder. NOT in `default`; only the Layer Z leg builds it,
 # to dial `--connect <zenohd> --shm` and witness the negotiation resolving to OFF
-# with the session still Established.
-session-extshm = ["wz/session-extshm"]
+# with the session still Established. The zenoh crate's shared memory too, for the run on the
+# cooperative engine (`--coop-engine`), which opens through that crate, as `tls` names its link.
+session-extshm = ["wz/session-extshm", "wz/zenoh-shared-memory"]
 # R311y218 (transport-qos) — opt-in QoS transport on the `--peer` mesh mode: `--qos`
 # offers it, routed through `WzConfig.qos` into `FaceSources.qos` and staged by the
 # `_with_multilink` entrypoints. Pulls `routing-peer` (the run-mode that hosts the

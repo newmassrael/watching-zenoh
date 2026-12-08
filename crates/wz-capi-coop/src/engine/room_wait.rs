@@ -273,7 +273,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// Whether a send of the calling thread waits for no room on the session's links, and gives up
-    /// what they have none for now: on the session's reader (`Self::reads_here`), as the room its
+    /// what they have no room for: on the session's reader (`Self::reads_here`), as the room its
     /// links lack is made by the reads of peers that may be waiting for this reader's own; and on
     /// any thread of a session its program drives over its own transport
     /// (`Self::program_drives`), whose links are given room only by the program's steps on its

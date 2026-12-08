@@ -54,6 +54,9 @@ unstable = [
     "wz-ext-pubsub/number-after-time",
     "wz-ext-pubsub/periodic-jobs-per-source",
     "wz-ext-pubsub/advanced-retention",
+    "wz-ext-pubsub/group-membership",
+    "dep:serde",
+    "dep:flume",
 ]
 
 [dependencies]
@@ -70,10 +73,14 @@ futures = { version = "0.3.31", optional = true }
 # The publication cache's task waits on its two channels and its cancellation at once, as
 # upstream's (`zenoh-ext/src/publication_cache.rs:289`); the task itself is `zenoh-task`'s.
 tokio = { version = "1.47.1", default-features = false, features = ["macros"], optional = true }
+# The group's items are upstream's, serialisable as upstream's are, and its events come on
+# upstream's channel.
+serde = { version = "1.0.225", default-features = false, features = ["derive", "std"], optional = true }
+flume = { version = "0.11.1", optional = true }
 
 [dev-dependencies]
 # A port the tests' sessions listen on, which no other socket was handed.
-wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support" }
+wz-host-test-support = { path = "../wz-host-test-support" }
 # The session core's codec, which the serialization's tests hold to the same bytes.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["ext-pubsub-serde-codec"] }
 

@@ -85,7 +85,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts/lib"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import rust_comments  # noqa: E402
 
 RUN_CI = ROOT / "scripts/run-ci.sh"

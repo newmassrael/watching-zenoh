@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
+# SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
+#
+# The CMake every Windows build the pico size lane grades is made with (pico_windows_package.py
+# CMAKE_VERSION, which its selftest holds this pin to), pinned by version and by hash: install with
+#   python -m pip install --require-hashes --no-deps -r scripts/requirements-cmake-windows.txt
+# so that its cmake comes first on PATH, on a hosted runner and on a host given a plan by hand.
+# The hashes are PyPI's own (https://pypi.org/pypi/cmake/4.5.1/json): win32 and win_amd64.
+cmake==4.5.1 \
+    --hash=sha256:5eedbef10836b92d982eaee0722211a7044780224c98069adda0c9dc136a86fc \
+    --hash=sha256:0ed06e4d5cee956328663a33ad6b76f0ec36a8df611dba8b212c282776263fdb

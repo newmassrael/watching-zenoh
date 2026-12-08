@@ -2797,6 +2797,11 @@ layer_c0_test_discipline() {
     # moves it. Enforcement MEASURED on four arms: the y605 import verbatim, a
     # PEP 695 alias, an unrecorded runner image, and a misspelt table entry.
     _runci_leg python_floor_lint -- python3 scripts/lib/python_floor_lint.py
+    # A module of scripts/lib that imports a sibling puts its own directory on sys.path
+    # first: `python3 -I` (the hooks' spelling) leaves the script's directory off it, so
+    # a module that leaned on it ran when called one way and failed the other. An ast read.
+    _runci_leg sibling_import_path_gate.selftest -- python3 scripts/lib/sibling_import_path_gate.py --selftest
+    _runci_leg sibling_import_path_gate --after sibling_import_path_gate.selftest -- python3 scripts/lib/sibling_import_path_gate.py --check
     # R311y606 — the DISCARDED-EVIDENCE lint. Layer E failed twice in six
     # sweeps with nothing to read but `exited ExitStatus(65280)`: the harness
     # captured each foreign child's stdout, printed it in the panic, and sent
@@ -3466,6 +3471,11 @@ layer_c0_test_discipline() {
     # follows: six cases, four of them RED and each pinning WHICH red.
     _runci_leg hook_script_reference_gate.selftest -- python3 scripts/lib/hook_script_reference_gate.py --selftest
     _runci_leg hook_script_reference_gate --after hook_script_reference_gate.selftest -- python3 scripts/lib/hook_script_reference_gate.py --check
+    # The pre-commit hook's Check 9 refuses a commit that removes a python module some file it
+    # carries still imports or names by path. Its own judgement runs only in the hook, on the
+    # index; the selftest holds it to the case it was written against, two gates deleted while
+    # three others still imported them, and to the shapes a call takes in each file kind.
+    _runci_leg removed_module_callers_gate.selftest -- python3 scripts/lib/removed_module_callers_gate.py --selftest
     # R2274 (debt-carry-N57, N42) — THE DECLINE READING'S OWN VOCABULARY, pinned
     # both ways against this file. `run_layer` now reads each lane's own output
     # on the PASS path and refuses to let `all required layers pass` stand for a
@@ -5636,21 +5646,34 @@ layer_c0i_impact_ref_gate() {
         return 1
     fi
 
+    # Each negative arm holds the refusal it exists for by its own sentence: the script also
+    # runs a build (`scripts/wz-verify.sh`), and a build that fails is a refusal too, so an
+    # arm that read only the exit status would pass on a broken build and show nothing of it.
+    local c0i_neg
+    c0i_neg="$(mktemp)"
+
     # NEGATIVE — Round 1811's actual mistake must still be caught.
-    if bash scripts/append-round.sh --check-only --impact "5.4-session" >/dev/null 2>&1; then
-        echo "  Layer C0i FAIL: '5.4-session' was ACCEPTED — that is the exact id" \
-            "Round 1811 cited, and accepting it re-opens a class that has leaked" \
-            "six times (193, y327, y503 x2, y579, 1811)" >&2
+    if bash scripts/append-round.sh --check-only --impact "5.4-session" >"$c0i_neg" 2>&1 \
+        || ! grep -Fq "impact ref names no section: '5.4-session'" "$c0i_neg"; then
+        echo "  Layer C0i FAIL: '5.4-session' was not refused as an id that names no" \
+            "section — that is the exact id Round 1811 cited, and accepting it re-opens" \
+            "a class that has leaked six times (193, y327, y503 x2, y579, 1811)" >&2
+        wz_build_evidence "$c0i_neg" 20 >&2
+        rm -f "$c0i_neg"
         return 1
     fi
 
     # NEGATIVE — an absent --impact is its own refusal (workflow rule: empty
     # impact_refs signal incomplete planning), and it is a SEPARATE arm because
     # a matcher bug and an argument-parsing bug are different defects.
-    if bash scripts/append-round.sh --check-only --entry-id "Round 0" >/dev/null 2>&1; then
-        echo "  Layer C0i FAIL: an append with NO --impact was accepted" >&2
+    if bash scripts/append-round.sh --check-only --entry-id "Round 0" >"$c0i_neg" 2>&1 \
+        || ! grep -Fq "FAIL no --impact given" "$c0i_neg"; then
+        echo "  Layer C0i FAIL: an append with NO --impact was not refused for it" >&2
+        wz_build_evidence "$c0i_neg" 20 >&2
+        rm -f "$c0i_neg"
         return 1
     fi
+    rm -f "$c0i_neg"
 
     # THE TWO PROSE PRECONDITIONS WERE CALLED (open-debt item 797). Both can
     # skip by design on a runner (`$HOME` is a shared CI home; no pinned
@@ -5697,10 +5720,12 @@ layer_c0i_impact_ref_gate() {
     if [[ "$c0i_home_state" -eq 0 ]]; then
         printf 'A Layer C0i fixture naming %s/somewhere.\n' "$HOME" >"$c0i_prose"
         if bash scripts/append-round.sh --check-only --impact "$real" \
-            --decision-file "$c0i_prose" >/dev/null 2>&1; then
+            --decision-file "$c0i_prose" >"$c0i_out" 2>&1 \
+            || ! grep -Fq "names this machine's home directory" "$c0i_out"; then
             echo "  Layer C0i FAIL: prose naming this machine's home directory was" \
-                "accepted, and a frozen entry naming it costs a push that can" \
-                "never pass (pre-push gate 0b)" >&2
+                "not refused for it, and a frozen entry naming it costs a push that" \
+                "can never pass (pre-push gate 0b)" >&2
+            wz_build_evidence "$c0i_out" 20 >&2
             rm -f "$c0i_prose" "$c0i_out"
             return 1
         fi
@@ -5752,10 +5777,16 @@ layer_c0i_impact_ref_gate() {
         echo "  Layer C0i FAIL: scripts/lib/validate_once.py --selftest failed" >&2
         return 1
     fi
-    if bash scripts/file-round.sh --check docs/rounds/pending/no-such-round.toml >/dev/null 2>&1; then
-        echo "  Layer C0i FAIL: file-round --check ACCEPTED a descriptor that is not a file" >&2
+    c0i_neg="$(mktemp)"
+    if bash scripts/file-round.sh --check docs/rounds/pending/no-such-round.toml >"$c0i_neg" 2>&1 \
+        || ! grep -Fq "no-such-round.toml is not a file" "$c0i_neg"; then
+        echo "  Layer C0i FAIL: file-round --check did not refuse a descriptor that is" \
+            "not a file for being none" >&2
+        wz_build_evidence "$c0i_neg" 20 >&2
+        rm -f "$c0i_neg"
         return 1
     fi
+    rm -f "$c0i_neg"
     # THE KINDS OF REF A PUSH CARRIES (`scripts/lib/push-refs.sh`, read by the pre-push
     # hook). The branch is graded by every gate, a queue's item and its log by the public
     # gates over what they add, and a ref whose kind is read wrong is graded as the wrong
@@ -14569,9 +14600,11 @@ layer_c1nh_no_heap_after_open() {
     # links carry a frame wider than one batch of 2,048. A link's bound, which the resolver derives
     # from the two batches, holds a whole batch of either kind, and a put of whole-batch frames
     # crosses links a session states down to that least bound.
+    wz_test_args wz-capi-pico no_heap_after_open \
+        frames_of_a_whole_batch_cross_links_held_to_the_least_bound
     _runci_leg bounds_pipe --after measure -- _runci_guarded_test "C1nh frames at the least bound" 1 \
         env "${limit_env[@]}" cargo test -p wz-capi-pico "${args[@]}" "${WZ_TEST_ARGS[@]}" \
-        frames_of_a_whole_batch_cross_links_held_to_the_least_bound -- --test-threads=1
+        -- --test-threads=1
     _runci_leg bounds_link --after measure -- _runci_guarded_test "C1nh a whole batch a link" 1 \
         env "${limit_env[@]}" cargo test -p wz-runtime-coop --features app-link --lib \
         the_builds_bound_carries_a_whole_batch_of_either_kind

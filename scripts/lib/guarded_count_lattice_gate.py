@@ -126,7 +126,8 @@ import re
 import sys
 import typing
 
-import retarget_test_refs
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import retarget_test_refs  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 RUN_CI = pathlib.Path("scripts/run-ci.sh")

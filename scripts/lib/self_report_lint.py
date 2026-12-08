@@ -79,7 +79,8 @@ import pathlib
 import re
 import sys
 
-import test_sources
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import test_sources  # noqa: E402
 
 # ── the two vocabulary tiers ──────────────────────────────────────────────
 #

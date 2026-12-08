@@ -47,9 +47,12 @@
 #        - resolved ledger entries (entry stale, drift catch)
 #      (R408: round-trip dimension retired; scan is store-direct)
 #
-# Checks 5, 6, 7 and 8 follow: the identity and the home paths a commit would
-# publish, the locks a staged manifest moves, and that every staged shell
-# script parses. Owner decision 2026-12-05: local verification takes minutes,
+# Checks 5 to 11 follow: the identity and the home paths a commit would
+# publish, the locks a staged manifest moves, that every staged shell script
+# parses, that no caller is left of a python module the commit removes, that
+# a module of scripts/lib puts its own directory on sys.path before it imports
+# a sibling, and that the fleet's planner reads the plan the commit carries.
+# Owner decision 2026-12-05: local verification takes minutes,
 # and every other check is judged by hosted CI on each push to main. The lock
 # freshness check over every lock (hosted Layer L) and the pico C ABI register
 # check (`abi_register --check`, a leg of hosted Layer C0; the landing's
@@ -552,6 +555,57 @@ if [[ -n "$staged_shell" ]]; then
         echo "  Fix the script and stage it again." >&2
         exit 1
     fi
+fi
+
+# ─── Check 9: no caller is left of a python module this commit removes ─
+# grades: index-content
+#
+# A module a commit deletes or renames while a file it carries still imports it
+# or names its path fails every lane that loads that file, and no check here
+# asked: on 2026-12-08 a branch deleted two gates under scripts/lib while three
+# other gates still imported them, and lanes found it one at a time. The gate
+# reads the commit's own deletions and renames and the STAGED bytes of every
+# python, shell, YAML, TOML and Rust file and of the hooks, and names each call
+# it finds by file and line (scripts/lib/removed_module_callers_gate.py).
+removed_callers_rc=0
+python3 -I scripts/lib/removed_module_callers_gate.py ':' || removed_callers_rc=$?
+if (( removed_callers_rc )); then
+    echo "  Move each caller named above off the module and stage it, or keep the module." >&2
+    exit 1
+fi
+
+# ─── Check 10: scripts/lib puts its directory on sys.path (2026-12-08) ─
+# grades: index-content
+#
+# `python3 -I`, the spelling this hook and others call their gates with, leaves
+# the script's directory off sys.path. A module of scripts/lib that imports a
+# sibling without inserting its own directory first ran when called the one way
+# and failed with ModuleNotFoundError when called the other. The gate reads the
+# index (`':'`), so it grades what this commit carries, in about 3 s; a commit
+# that stages no module of scripts/lib pays nothing.
+staged_lib_py=$(_staged_matching '^scripts/lib/[^/]+\.py$') || exit 1
+if [[ -n "$staged_lib_py" ]]; then
+    if ! python3 -I scripts/lib/sibling_import_path_gate.py --check ':'; then
+        echo "  Put the line before the import and stage the module again." >&2
+        exit 1
+    fi
+fi
+
+# ─── Check 11: the fleet's planner reads the plan this commit carries ─
+# grades: index-content
+#
+# A lane declared in scripts/lib/lanes.toml and dispatched in run-ci.sh with no
+# workflow step to run it made the fleet's planner refuse every tree after it
+# (2026-12-07), and `runci_plan.py --check`, which names such a lane, ran only on
+# hosted CI after the landing. A commit that stages one of the plan's inputs (the
+# dispatch script, the hosted workflows, bx.toml, the lane declaration, the
+# planner's own modules) has the STAGED texts judged by the same check; any other
+# commit passes it untouched (`--tree ':'`).
+plan_rc=0
+python3 -I scripts/lib/runci_plan.py --check --tree ':' || plan_rc=$?
+if (( plan_rc )); then
+    echo "  Stage the step, the declaration or the dispatch line the planner asks for above." >&2
+    exit 1
 fi
 
 # ─── Check 4: Mnemosyne SSOT gate ──────────────────────────────────
