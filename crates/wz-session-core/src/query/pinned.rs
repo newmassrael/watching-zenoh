@@ -187,8 +187,8 @@ impl QueryPeer {
         let RequestOwnedVariant::CodecZenohQuery(query) = &request.body else {
             return None;
         };
-        let arrival = Arrival::of(&mut *pending_final_rids, request.rid)?;
         let qos = crate::declare_ext_qos::read_request_qos(request);
+        let arrival = Arrival::answering(&mut *pending_final_rids, request.rid, qos)?;
         // Read and acknowledged before the query is routed, and a value that cannot be read
         // drops the whole query with no Final, as its dispatch does.
         #[cfg(feature = "transport-shm")]

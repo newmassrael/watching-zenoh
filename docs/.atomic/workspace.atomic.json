@@ -14297,6 +14297,32 @@
         "The release DLL ceiling of run 47994178989 is red in steps 9 and 10.",
         "That red belongs to the size lane and debt-pico-host-size-ceiling."
       ]
+    },
+    "Round 4982": {
+      "decision_summary": "The nightly run starts from main's finished CI runs, not a schedule.\nGitHub ran one of five scheduled nightly requests from 12-04 to 12-08.\nA dispatcher sends one night a day, and only when main moved.\nA run replaced with no job is not counted as a night.",
+      "changes_bullets": [
+        "night-dispatch.yml runs on CI completion on main and once an hour.",
+        "scripts/lib/night_dispatch.py decides whether a night is due.",
+        "nightly.yml drops its cron and keeps workflow_dispatch alone.",
+        "ci.yml nightly-verdict reads dispatched nightly runs as nights.",
+        "soft_job_gate.py counts an input-free dispatch as a main run."
+      ],
+      "verification_bullets": [
+        "night_dispatch.py --selftest passed 13 of 13 arms.",
+        "soft_job_gate.py --selftest passed 80 of 80 and --check exited 0.",
+        "actionlint found nothing in the four workflows touched.",
+        "Static gates on the tip: 15 of 16 exit 0.",
+        "tokio_exit_ratchet could not resolve profiles without kconfiglib."
+      ],
+      "impact_refs": [
+        "watching-zenoh/local-ci-gates"
+      ],
+      "carry_forward_bullets": [
+        "The dispatcher has not yet run on the hosted default branch.",
+        "Its apply path, the dispatch and its seen check, is unexercised.",
+        "The ci.yml and platform.yml nights still start from a schedule.",
+        "Whether to keep the record run is left to the owner."
+      ]
     }
   },
   "inventory_entries": {

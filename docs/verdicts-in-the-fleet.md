@@ -216,9 +216,9 @@ How each lever was decided:
 | group the scheduled run of `ci.yml` apart from the pushes | used | the group is keyed by `github.event_name` too: in one group a push would replace a waiting night, and a night in flight would hold every push behind it for hours |
 
 Lanes judged once a night instead of on every push (`cadence = "nightly"` in
-`scripts/lib/lanes.toml`, run by `nightly.yml`'s 00:13 UTC schedule; a red is printed on the next
-push run by `ci.yml`'s `nightly-verdict` job). Each is judged once a day, and the push still judges the
-part of its defect class the column names:
+`scripts/lib/lanes.toml`, run by `nightly.yml`, which `night-dispatch.yml` starts once a day when
+`main` has moved; a red is printed on the next push run by `ci.yml`'s `nightly-verdict` job). Each
+is judged once a day, and the push still judges the part of its defect class the column names:
 
 | lane | what a push still judges of it | moved |
 |---|---|---|

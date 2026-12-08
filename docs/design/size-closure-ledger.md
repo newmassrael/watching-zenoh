@@ -200,7 +200,9 @@ the first-parent points 0 18,299, 144 19,864, 192 20,312, 256 27,008, 337 27,588
 
 ### 5.5 What no design step returns
 
-Each area over its reading, less what S3 can return in it (its upper end, then 0):
+Each area over its reading, less what S3 can return in it (its upper end, then 0). "No design
+step" here means none of the four steps of 5.4; most of the sessions bodies are named by a step of
+another note, which `sessions-remainder.md` maps body by body:
 
 | case | area | over the reading | bound to S3 (at most) | bound to no step |
 |---|---|---:|---:|---:|
@@ -248,8 +250,14 @@ reading of 2026-12-03, 1,889,081, from 4.3063 to 4.3973, under the row's 4.4140.
 **Locks, by D9 rule 11.** Of the 46 lines that fail, 43 are door rows locked at their budget from a
 19.44 reading. 25 of them hold their lock at the 19.52 reading and printed the row it sets; those
 rows are locked again from it (`5c9a9d5ee9`): the reading moves, the budget and the verdict stand.
-18 doors add more than their budget at 19.52 and print no row, and no row clears them (rule 11,
-with rules 3 and 10). Door bytes now, budget, over, and the same door read on 2026-12-07:
+18 doors add more than their budget at 19.52 and print no row as a lock. The release carries every
+capability (the owner's ruling of 2026-12-03, `090e313620`) and its size is held by a ratchet only
+(the ruling of 2026-11-28, D9 rule 10), so the coordinator, deciding for the owner, held each of the
+18 as a ratchet at its 19.52 reading, the form a door over its budget takes until it is within it
+(`pico_host_ceiling.py`'s rule): `9186badc92` writes the row run 47994178989's job 147233381186
+printed for each ("the row this reading sets", at `88c2ab6ef5`), budgets unchanged, so each refuses
+growth and prints its distance to its budget. Door bytes now, budget, over, and the same door read on
+2026-12-07:
 
 | door | 12-08 | budget | over | 12-07 |
 |---|---:|---:|---:|---:|
@@ -280,6 +288,41 @@ three doors of `wz-app-frame`'s end-to-end protection: the release PDB reads `wz
 `de767e03d7`) and the judging of a config's `zext/e2e` (`dfcd60fab0`). Class (a), new work of
 the door; a budget moves only by the owner's ruling (D9 rule 9), so the e2e lane either takes the
 bytes back or proposes the budgets again with these bodies.
+
+What the three end-to-end doors add, read from the run's kept libraries (`host-peer-admin` and
+the same library with each door, their PDBs, code by procedure): e2e-receiver 78,374 B of code,
+e2e-sender 80,136, message-catalog 120,594. Each carries a reader of the end-to-end profile
+document at run time: `wz_app_schema::e2e_profile` 22,046 B (message-catalog 32,354), the JSON5
+tree parser and lexer 7,189, `json_doc`'s pointer reads 4,805, `text_out`'s refusal texts 3,323;
+34,040 B of the receiver's code and 43,756 of the catalog's, which reads a second document beside
+it, the segment profile (`SegmentProfile::from_tree` and its readers, 4,582). Each door's
+constructor is one body in a library of that door alone (`zext_e2e_receiver_new` 17,324,
+`zext_e2e_sender_new` 15,144, `zext_message_catalog_new` 16,486), the profile's reader
+(`Profile::from_tree`, 10,397 where it is out of line) inlined into its one caller. In the release,
+which carries the three, the reader is already one body (`Profile::from_tree` 10,397,
+`zext_e2e_receiver_new` 2,285, `zext_e2e_sender_new` 1,564 in its PDB), so the release counts it
+once and each door's row counts it whole. Moving the reader out of line in a door's own library
+moves its bytes from the constructor to `from_tree` and returns nothing, and the catalog holds
+one reader of each document, not two of one. What could come back, as estimates, none read:
+
+| step | deletes | est. B |
+|---|---|---:|
+| the profile handed in its compiled form, read by no JSON5 reader (`e2e-compiled-profile.md`) | the run-time reader | -30,000 to -40,000 per door row; in the release only where it does not keep the JSON door, the owner's |
+| the frame's own bodies read by line (`logical_value` 6,199, `resolve` 5,987, `zext_e2e_receiver_judge` 5,178, `StreamSender::with_profile` 5,583) | not known before the reading | not estimated |
+
+What grew between the two runs is the e2e commits of 2026-12-07 named above and the refusals said
+in pieces with no `core::fmt` (`d787465750`, `1c961a1750`, `67f3681d3a`, `9428048876`), which
+add `text_out`'s writers (2,784 B in each door) to take `core::fmt` out: class (a). The run of
+2026-12-07 kept no libraries, so no body of that growth is read against its owner.
+
+The transfer doors' rows grew by the library under them: transfer-receiver 825,537 -> 855,461
+(+29,924), of which the base library +12,556 (the IOCP driver), e2e-receiver's door +15,596 and its
+own +1,772 (24,452 -> 26,224 over e2e-receiver's library); transfer-sender 837,137 -> 867,373
+(+30,236): base +12,556, e2e-sender +14,904, its own +2,776 (32,108 -> 34,884). Its own share is the
+transfer refusals said in pieces (`1c961a1750`, `transfer_sender.rs`). No (b) is read in either.
+The growth is the owner's features (the e2e of 2026-12-07, every capability in the release) and the
+IOCP driver's structure, class (a), so both rows are relocked at these readings (run 47994178989,
+job 147233381186, `88c2ab6ef5`), with no margin added by hand (the coordinator's ruling).
 
 Two ratchet rows of behaviours over the like-for-like library also read over: transfer-receiver
 1.9913 over 1.9697 and transfer-sender 2.0190 over 1.9974 (set 2026-12-07 at 19.52), the same

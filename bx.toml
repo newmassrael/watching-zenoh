@@ -451,6 +451,24 @@ alone_on_starve = "retry"
 alone_starve_backoff = "15m"
 alone_starve_cycles = 4
 
+# The Rust API's engine swap (docs/design/tokio-engine-exit.md, T7): the cells of the rust-api swap of
+# deploy/engine_swap_perf.json, read off the fan-in with the engine pair (arm W the family on the tokio
+# engine, arm C on the cooperative one), 24 rounds of each arm so the ratio's interval has as many draws
+# as the parity's boots, and the fan-in's own load (3 publishers of 4,000,000 bytes at 20 Hz for 10 s,
+# block). The run writes swap-cells.json, which `engine_swap_perf_gate.py --fill` puts in the table.
+# Its memory does not grow with what it is given: the arms' build and the rounds peaked at 2.4 to 3.8
+# GB in the fan-in runs of 2026-11-23 to 11-26, so the floor leaves room above the largest and the want
+# lets the build's linker run beside the cache without waiting.
+[commands.fanin-engines]
+run = "bash scripts/pico-compare.sh fanin 24 3 4000000 20 10 block WW,CC"
+memory = { floor_mb = 6144, want_mb = 8192 }
+alone = true
+alone_uncovered = { wait_s = 900 }
+alone_quiet_within = "15m"
+alone_on_starve = "retry"
+alone_starve_backoff = "15m"
+alone_starve_cycles = 4
+
 # THE HOST'S MULTICAST GROUP TESTS, each a group joined on the machine's own sockets and sent to with
 # loopback on: they mean something only on a machine whose joined socket gets that datagram back, which
 # a route does not decide (a firewall's input rules dropped it on a workstation with the route), so each

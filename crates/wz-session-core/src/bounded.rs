@@ -661,6 +661,13 @@ pub trait SeqBacking<T>: Sized + IntoIterator<Item = T> {
         None
     }
 
+    /// The place of the sequence as a column of the on-use policy (`FirstUse`), where the
+    /// policy's sequence is one, so a body compiled once for every row type can grow it by its
+    /// rows' size. `None` for a sequence that grows by its own type.
+    fn as_first_use(&mut self) -> Option<NonNull<u8>> {
+        None
+    }
+
     /// Remove and return the last element, if any.
     fn pop(&mut self) -> Option<T>;
 
@@ -1869,6 +1876,12 @@ impl<T, const N: usize, P: Storage> BoundedVec<T, N, P> {
     /// The policy's sequence as a lent table, where it is one ([`SeqBacking::as_lent`]).
     pub(crate) fn as_lent(&mut self) -> Option<&mut LentSeq<T>> {
         self.inner.as_lent()
+    }
+
+    /// The place of the policy's sequence as a column of the on-use policy, where it is one
+    /// ([`SeqBacking::as_first_use`]).
+    pub(crate) fn as_first_use(&mut self) -> Option<NonNull<u8>> {
+        self.inner.as_first_use()
     }
 
     /// Append `value`. On `Heap` this always returns `Ok(())`. On [`Static`]
