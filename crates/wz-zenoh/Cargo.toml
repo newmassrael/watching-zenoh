@@ -457,7 +457,7 @@ rcgen = "0.13"
 tokio ={ version = "1.47.1", default-features = false, features = ["macros", "rt-multi-thread", "sync", "time"] }
 # The numbers the scouting tests give to sockets of their own (a group's port, a TCP listener's):
 # a number the kernel never autoselects, taken without a socket bound for the moment of the pick.
-wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support" }
+wz-host-test-support = { path = "../wz-host-test-support" }
 # The witness of `tracing-instrument` over an open: a subscriber that knows the parents of the
 # spans the engine opens. The registry is the smallest; the family's other crates take the same.
 tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }

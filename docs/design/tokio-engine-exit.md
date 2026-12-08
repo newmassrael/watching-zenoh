@@ -105,7 +105,9 @@ yet are built by step T0, before any engine code moves.
   - `wz-runtime-tokio` is also a dependency of `wz` (`crates/wz/Cargo.toml:100`), `wz-rest` (`:51`),
     `wz-mesh-client` (`:29`), `wz-integration-tests`
     (`:327`), `wz-runtime-tokio-multicast-tests` (`:46`) and `wz-runtime-tokio-test-support` (`:59`).
-    Its test support is a dev-dependency of eleven crates.
+    Its test support is a dependency of seven crates, each for the tokio engine's session
+    fixtures or its in-memory group; the port pickers and the TLS fixtures, which name no engine,
+    are `wz-host-test-support`'s (row test-support-split of 3.11).
 - **How much of the ABIs' source reaches it** (`grep -o` over `src`):
 
   | crate | `wz_runtime_tokio::` | `wz_capi_core::` | `wz_capi_port::` | `wz_capi_coop::` |
@@ -1438,7 +1440,7 @@ uses. Every other row starts now.
 | demo-storage-host | `--storage-host` on the cooperative engine over `wz-storage-host`, the hot reload with it | 3.7 item 3 | no |
 | rest-plugin-record | the bridge as a plugin of the Rust API's node; `wz-rest`'s dev edge to `wz-runtime-tokio` goes | 3.7 (b); this lane's | no |
 | integration-storage-rest | `wz-integration-tests`' storage and REST targets on the cooperative engine | demo-storage-host, rest-plugin-record | no |
-| test-support-split | the test support's engine-free fixtures (`tls-fixtures` and the like) apart from its tokio harness, so a consumer that reads only fixtures names no `wz-runtime-tokio` | nothing | no |
+| test-support-split | the test support's engine-free fixtures (`tls-fixtures` and the like) apart from its tokio harness, so a consumer that reads only fixtures names no `wz-runtime-tokio` | done: the fixtures are `wz-host-test-support`'s, which `wz-runtime-tokio-test-support` re-exports, and `zenoh`, `wz-zenoh-ext` and `wz-host-interop-tests`, which read only them, take that crate; those that read the session fixtures or the group as well keep the tokio one until their tests leave the tokio engine | no |
 | demo-router-modes | `--router` and `--router-hat` on the cooperative router, beside the tokio ones; the tokio router run goes with the router's swap | T5 to stand twice; the swap (decision 5) to delete | the deletion |
 | facade-runtime-tokio | the facade's `runtime-tokio` and its forwards, once the demo names none of them | every demo row, demo-router-modes among them | yes |
 | multicast-tests | `wz-runtime-tokio-multicast-tests` | 3.8 row 25; T6's group rows | no |

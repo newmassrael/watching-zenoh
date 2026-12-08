@@ -1938,7 +1938,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_listeners_socket_takes_the_documents_buffers_under_its_endpoints() {
-        use wz_runtime_tokio_test_support::socket_buffers::{asked, of_listener};
+        use wz_host_test_support::socket_buffers::{asked, of_listener};
 
         let listened = |endpoint: &str, document: &[(&str, &str)]| {
             let port = free_port();
