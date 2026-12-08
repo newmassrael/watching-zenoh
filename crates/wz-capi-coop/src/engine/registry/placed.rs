@@ -23,7 +23,7 @@ use core::ptr::{addr_of_mut, NonNull};
 use wz_capi_port::EngineCallbacks;
 
 use wz_session_core::bounded::{
-    laid_out_bytes, write_laid_out, LaidLine, LaidLines, RegionLines, ZeroEmpty,
+    laid_out_bytes, write_laid_out, LaidLine, LaidLines, LayoutRefused, RegionLines, ZeroEmpty,
 };
 use wz_session_core::key_arena::{KeySpace, LentKeys};
 use wz_session_core::limits::SessionLimits;
@@ -61,9 +61,11 @@ const APP_LINE_ROOM: usize = SLOT_OBSERVER_LINES + SESSION_TABLE_LINES;
 #[inline(always)]
 pub(crate) const fn app_row_bytes<Abi: EngineCallbacks>() -> usize {
     const {
-        match laid_out_bytes(app_lines::<Abi>().seq_lines()) {
+        let folded = laid_out_bytes(app_lines::<Abi>().seq_lines());
+        assert!(folded.is_ok(), "{}", LayoutRefused::of(&folded));
+        match folded {
             Ok(bytes) => bytes,
-            Err(refused) => panic!("{}", refused.reason()),
+            Err(_) => 0,
         }
     }
 }
@@ -90,11 +92,14 @@ unsafe impl<Rec, Abi: EngineCallbacks> ZeroEmpty for RegistryRegion<Rec, Abi> {}
 impl<Rec, Abi: EngineCallbacks> RegistryRegion<Rec, Abi> {
     /// The writes of the open over the application's half: its description folded by the build,
     /// each column's span a constant, in the room its lines have.
-    const APP_LAID_ROOM: &'static LaidLines<APP_LINE_ROOM> =
-        &match LaidLines::of(app_lines::<Abi>().seq_lines()) {
+    const APP_LAID_ROOM: &'static LaidLines<APP_LINE_ROOM> = &{
+        let folded = LaidLines::of(app_lines::<Abi>().seq_lines());
+        assert!(folded.is_ok(), "{}", LayoutRefused::of(&folded));
+        match folded {
             Ok(laid) => laid,
-            Err(refused) => panic!("{}", refused.reason()),
-        };
+            Err(_) => LaidLines::EMPTY,
+        }
+    };
 
     /// The writes of the open over the application's half, one for each line of its description
     /// ([`Self::open`]): a `'static` slice of the build's, so the open copies no room of them.

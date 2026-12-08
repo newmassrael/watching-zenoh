@@ -1173,6 +1173,7 @@ dependencies = [
  "bytes",
  "quinn-proto",
  "rustls",
+ "wz-host-sync",
  "wz-runtime-coop",
  "wz-session-core",
  "wz-tls-rustls",

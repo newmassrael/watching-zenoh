@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-watching-zenoh-NonCommercial-1.0 OR LicenseRef-watching-zenoh-Commercial
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
-//! A host's locks, wake and dial queue as a router's engine ([`HostRouter`]): the standard
-//! library's mutex, condition and channel, and a reader-writer lock whose read is taken again
+//! A host's locks, wake and dial queue as a router's engine ([`HostRouter`]): the host's mutex
+//! and condition (`wz-host-sync`), the standard library's channel, and a reader-writer lock whose read is taken again
 //! while a writer waits. An engine of a host runs the router over it and names, through
 //! [`HostSide`], only what is its own: the runtime the node's link registry is kept on, the bound
 //! of its reassembly, where a long send runs, and its groups and shared memory.
@@ -16,9 +16,10 @@ use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 use core::time::Duration;
-use std::sync::{mpsc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::mpsc;
 
 use parking_lot::{RwLock, RwLockReadGuard, RwLockWriteGuard};
+use wz_host_sync::{Condvar, Mutex, MutexGuard};
 use wz_session_core::plane_lock::{made_value, LockFamily, RwLockFamily};
 
 use crate::router_engine::RouterEngine;
@@ -90,7 +91,7 @@ impl<S: 'static> LockFamily for HostRouter<S> {
     }
 
     fn with<T, R>(lock: &Mutex<T>, f: impl FnOnce(&mut T) -> R) -> R {
-        f(&mut lock.lock().unwrap_or_else(PoisonError::into_inner))
+        f(&mut lock.lock())
     }
 }
 
@@ -129,19 +130,15 @@ impl<S: 'static> RouterLocks for HostRouter<S> {
     }
 
     fn guard<'a, T: 'a>(lock: &'a Mutex<T>) -> MutexGuard<'a, T> {
-        lock.lock().unwrap_or_else(PoisonError::into_inner)
+        lock.lock()
     }
 
     fn try_with<T, R>(lock: &Mutex<T>, f: impl FnOnce(&mut T) -> R) -> Option<R> {
-        match lock.try_lock() {
-            Ok(mut held) => Some(f(&mut held)),
-            Err(TryLockError::Poisoned(poisoned)) => Some(f(&mut poisoned.into_inner())),
-            Err(TryLockError::WouldBlock) => None,
-        }
+        lock.try_lock().map(|mut held| f(&mut held))
     }
 
     fn is_held<T>(lock: &Mutex<T>) -> bool {
-        matches!(lock.try_lock(), Err(TryLockError::WouldBlock))
+        lock.try_lock().is_none()
     }
 
     fn read_guard<'a, T: 'a>(lock: &'a RwLock<T>) -> RwLockReadGuard<'a, T> {
@@ -179,18 +176,17 @@ pub struct HostWake {
 impl HostWake {
     /// Whether a wake came within `within`, taking it.
     pub fn take(&self, within: Duration) -> bool {
-        let woken = self.woken.lock().unwrap_or_else(PoisonError::into_inner);
+        let woken = self.woken.lock();
         let (mut woken, _) = self
             .changed
-            .wait_timeout_while(woken, within, |woken| !*woken)
-            .unwrap_or_else(PoisonError::into_inner);
+            .wait_timeout_while(woken, within, |woken| !*woken);
         core::mem::take(&mut *woken)
     }
 
     /// Wake the one that waits, or, when none waits now, the next to wait, and tell what
     /// [`Self::tell_also`] was handed.
     pub fn wake(&self) {
-        *self.woken.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        *self.woken.lock() = true;
         self.changed.notify_all();
         if let Some(tell) = self.also.get() {
             tell();
@@ -360,13 +356,11 @@ mod tests {
     #[test]
     fn a_wake_tells_what_it_was_handed_after_its_flag_is_set() {
         let wake = std::sync::Arc::new(HostWake::default());
-        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let told = std::sync::Arc::new(Mutex::new(Vec::new()));
         let (seen, into) = (std::sync::Arc::downgrade(&wake), told.clone());
         assert!(wake.tell_also(move || {
-            let flagged = seen
-                .upgrade()
-                .is_some_and(|wake| *wake.woken.lock().unwrap_or_else(PoisonError::into_inner));
-            into.lock().unwrap().push(flagged);
+            let flagged = seen.upgrade().is_some_and(|wake| *wake.woken.lock());
+            into.lock().push(flagged);
         }));
         assert!(
             !wake.tell_also(|| unreachable!("a second hand is refused")),
@@ -374,11 +368,7 @@ mod tests {
         );
         wake.wake();
         wake.wake();
-        assert_eq!(
-            *told.lock().unwrap(),
-            [true, true],
-            "each wake told, flag set"
-        );
+        assert_eq!(*told.lock(), [true, true], "each wake told, flag set");
         assert!(
             wake.take(Duration::ZERO),
             "CONTROL: the wake is still kept for its waiter"

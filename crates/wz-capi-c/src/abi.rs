@@ -2361,19 +2361,18 @@ mod tokio_engine_capability_tests {
             "the reading finds a declared line"
         );
 
-        let manifest = include_str!("../Cargo.toml");
-        let features = manifest
-            .split("\n[features]\n")
-            .nth(1)
-            .expect("the crate declares features")
-            .split("\n[")
-            .next()
-            .unwrap_or_default();
+        // Read by lines, so a checkout that ends them in CRLF reads the same table.
+        let mut lines = include_str!("../Cargo.toml").lines();
+        assert!(
+            lines.any(|line| line.trim_end() == "[features]"),
+            "the crate declares features"
+        );
+        let features: Vec<&str> = lines.take_while(|line| !line.starts_with('[')).collect();
         assert!(features
-            .lines()
+            .iter()
             .any(|line| line.starts_with("engine-tokio = ")));
         assert!(
-            !features.lines().any(|line| line.starts_with("log-sink")),
+            !features.iter().any(|line| line.starts_with("log-sink")),
             "a log-sink feature of the zenoh-c ABI"
         );
     }

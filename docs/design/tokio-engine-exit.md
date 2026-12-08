@@ -1258,7 +1258,8 @@ upstream at the pinned version; nothing of it was run.
 - **The two buffers are a stream socket's.** The tcp link reads them from the endpoint's config
   (`io/zenoh-links/zenoh-link-tcp/src/utils.rs` @ `if let Some(size) = config.get(TCP_SO_RCV_BUF) {`),
   each a `u32`, and a value that is none refuses the link. The tls link reads the same two in both of
-  its configs (`io/zenoh-links/zenoh-link-tls/src/utils.rs`). No other link names them.
+  its configs (`io/zenoh-links/zenoh-link-tls/src/utils.rs` @
+  `if let Some(size) = config.get(TCP_SO_RCV_BUF) {`). No other link names them.
 - **They are set on the socket before it connects or binds**, after the device and before the DSCP
   (`io/zenoh-link-commons/src/tcp.rs` @ `fn socket_with_config(&self, addr: &SocketAddr) -> ZResult<TcpSocket> {`),
   by the dial and by the listener alike (`new_link`, `new_listener`). The listener sets its
@@ -1453,7 +1454,8 @@ uses. Every other row starts now.
 tokio run prefixes what the session sends and nothing else (`crates/wz-ap-demo/src/runner.rs` @
 `opened.actions.set_namespace(prefix);`). The cooperative run hands it to the zenoh crate's
 `namespace`, which also strips it from what the session hears and drops what a node sends
-outside it, as upstream's face decorator does (`zenoh/src/net/routing/namespace.rs`). The
+outside it, as upstream's face decorator does (`zenoh/src/net/routing/namespace.rs` @
+`pub(crate) struct ENamespace {`). The
 cooperative run is the preset's behaviour; a leg whose verdict depends on the difference judges
 the tokio run wrong, and demo-legs-coop reads it so.
 

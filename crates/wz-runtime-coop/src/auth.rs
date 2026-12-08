@@ -10,7 +10,8 @@
 //! The methods are `wz-auth`'s and the handshake's half is the session core's (`AuthDispatch`);
 //! this is where a session's statement becomes a fresh method for each link, by the side it is on,
 //! as upstream's transport manager builds the state of each handshake from its one configuration
-//! (`io/zenoh-transport/src/unicast/establishment/ext/auth/mod.rs`).
+//! (`io/zenoh-transport/src/unicast/establishment/ext/auth/mod.rs` @
+//! `pub(crate) async fn from_config(config: &Config) -> ZResult<Self> {`).
 //!
 //! A session's statement is built where its links run their handshakes, the transport state that
 //! installs each link's methods (`TransportState::usrpwd`, `TransportState::pubkey`), so a build

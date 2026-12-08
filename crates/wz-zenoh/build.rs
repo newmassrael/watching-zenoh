@@ -97,22 +97,19 @@ fn refuse_doors_without_an_engine() {
 }
 
 /// The engine the build runs its sessions on, one a build (docs/zenoh-api-on-the-engine.md, D5):
-/// `wz_engine` where it selects either, and `wz_engine_coop` where the cooperative engine is the
-/// one. A build that selects both runs the tokio engine, the default, so the cooperative arm is
-/// compiled only where nothing else claims the session; a build of every feature then builds what
+/// `wz_engine` where it selects either. A build that selects both runs the tokio engine, the
+/// default, so the cooperative arm is compiled only where nothing else claims the session, which
+/// its sites state in features (`all(feature = "engine-coop", not(feature = "engine-tokio"))`)
+/// so that a reader of the source alone places them; a build of every feature then builds what
 /// the default does.
 fn select_engine() {
     println!("cargo:rustc-check-cfg=cfg(wz_engine)");
-    println!("cargo:rustc-check-cfg=cfg(wz_engine_coop)");
     let tokio = env::var_os("CARGO_FEATURE_ENGINE_TOKIO").is_some();
     let coop = env::var_os("CARGO_FEATURE_ENGINE_COOP").is_some();
     if tokio || coop {
         println!("cargo:rustc-cfg=wz_engine");
     } else {
         refuse_doors_without_an_engine();
-    }
-    if coop && !tokio {
-        println!("cargo:rustc-cfg=wz_engine_coop");
     }
 }
 

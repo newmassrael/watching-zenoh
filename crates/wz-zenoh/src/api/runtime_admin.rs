@@ -133,7 +133,7 @@ pub(crate) fn start(session: &WeakSession) {
     // The cooperative engine answers the whole space, its `linkstate` leg among the rest, from the
     // one queryable the engine's own space declares, under what the configuration states at each
     // query, so a write the subscriber above applies is what the next answer reports.
-    #[cfg(wz_engine_coop)]
+    #[cfg(all(feature = "engine-coop", not(feature = "engine-tokio")))]
     session.host_engine_admin_space();
 }
 
