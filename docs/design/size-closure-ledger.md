@@ -320,6 +320,9 @@ The transfer doors' rows grew by the library under them: transfer-receiver 825,5
 own +1,772 (24,452 -> 26,224 over e2e-receiver's library); transfer-sender 837,137 -> 867,373
 (+30,236): base +12,556, e2e-sender +14,904, its own +2,776 (32,108 -> 34,884). Its own share is the
 transfer refusals said in pieces (`1c961a1750`, `transfer_sender.rs`). No (b) is read in either.
+The growth is the owner's features (the e2e of 2026-12-07, every capability in the release) and the
+IOCP driver's structure, class (a), so both rows are relocked at these readings (run 47994178989,
+job 147233381186, `88c2ab6ef5`), with no margin added by hand (the coordinator's ruling).
 
 Two ratchet rows of behaviours over the like-for-like library also read over: transfer-receiver
 1.9913 over 1.9697 and transfer-sender 2.0190 over 1.9974 (set 2026-12-07 at 19.52), the same

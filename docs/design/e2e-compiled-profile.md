@@ -1,6 +1,6 @@
 # The end-to-end profile in its compiled form
 
-Status: design, 2026-12-08, for the coordinator's ruling. Size lane. Nothing here was built or
+Status: design, 2026-12-08, adopted by the coordinator's ruling (section 7). Size lane. Nothing here was built or
 measured; every byte is a procedure of the libraries run 47994178989 kept (`88c2ab6ef5`, Windows
 x64, `host-peer-admin` with each door, their PDBs) and every range an estimate.
 
@@ -81,3 +81,16 @@ parsed profile now.
 The compiled and the JSON form of each document under `crates/wz-app-frame`'s sample profiles
 read to one table (red if a row differs); each refusal of the JSON reader's tests has its compiled
 counterpart refused with the same word; a compiled profile of another version is refused by name.
+
+## 7. Ruling (coordinator, 2026-12-08)
+
+- Adopted, with one way into an image: the profile's source is a Kconfig axis (`compiled` or
+  `json`), and an image carries the door of its choice alone. No image carries both, so the
+  "keeping both doors" row of section 3 is not a build, and C2's "+2,000 to +4,000 with both" is
+  not paid.
+- The release carries the JSON doors, as the ruling of 2026-12-03 has it, and not the compiled
+  ones. The return is in the presets that do not read JSON (the MCU ones): -30,000 to -36,000 a
+  door's row.
+- One validator, shared by both sources: the JSON reader ends in the table the validator judges.
+- Order: after P8a and the P-series of `sessions-remainder.md`, when the DLL's shipping work is
+  idle.
