@@ -9,6 +9,8 @@ pico C ABI library.
     pico_upstream_programs.py --host-library PROFILE [--zenohd EXE] [--mbedtls PREFIX] [--sets SETS]
                               [--sanitizer address|thread]
                               [--only IDS] [--no-control] [--until EPOCH]
+    pico_upstream_programs.py --host-library PROFILE --sanitizer address --zenohd EXE [--sets SETS]
+                              [--only IDS] [--no-control] [--until EPOCH]      (on Windows)
     pico_upstream_programs.py --list
     pico_upstream_programs.py --host-program-env
     pico_upstream_programs.py --selftest
@@ -23,7 +25,9 @@ the package's release DLL beside it. That is the release form when the package i
 `--host-library` runs them on Linux against the C library built here from a registered profile
 (`wz-capi-pico-lib` over the profile's features of the ABI crate, without `std`: `os-host`, the
 `capi-nostd` profile and configuration, for the host's own target), compiled with `cc` against zenoh-pico's headers with the config.h of that
-build, rendered as the package renders it. It is the same run on the host a developer has.
+build, rendered as the package renders it. It is the same run on the host a developer has. On
+Windows it builds the DLL under a sanitizer alone (UNDER A SANITIZER, below): a Windows host runs
+the release DLL as it ships in its package.
 
 `--sets` narrows the run to some of `tests`, `c11`, `c99`, `windows` and `scripts` (every set the
 host runs when it is not given); `--only` to scenarios by id (`c11/z_sub`, `tests/z_api_bytes_test`), a
@@ -147,7 +151,7 @@ A one-shot program that can lose a race with a declaration still on its way thro
 get, a put, a ping) is started again, up to its scenario's attempts, while its peer stays up. A
 script case passes when every check its script makes holds, and nothing else is asked of it.
 
-UNDER A SANITIZER (`--sanitizer`, a host library's run on Linux; scripts/verify.sh, Layers Vasan and
+UNDER A SANITIZER (`--sanitizer`, a host library's run; on Linux scripts/verify.sh, Layers Vasan and
 Vtsan): the library is the release's build as above, its profile, its limits and policies, its
 `capi-nostd` profile and configuration, built by the nightly crates/wz-fuzz pins with rustc's
 AddressSanitizer or ThreadSanitizer and its standard library rebuilt under it, in a target directory
@@ -160,6 +164,21 @@ process built against the library whose output holds a sanitizer's report fails 
 its processes run with the sanitizer's options the caller states, else with leaks not read (the
 library keeps its pools for the process's life unless the program gives them back) and the first
 report fatal.
+
+On Windows the sanitizer is AddressSanitizer alone, MSVC's compiler having no other, and the DLL is
+the release's link (`pico_windows_package.release_link_commands`: the profile, its limits and
+policies, `capi-nostd` and its configuration, the release's link arguments) for the host's width
+under rustc's AddressSanitizer, its standard library rebuilt under it, linked by the MSVC toolset's
+`link.exe` in the place of the toolchain's own linker: rustc links MSVC's runtime of the sanitizer
+through that linker alone (`/INFERASANLIBS`), and the library's build script leaves a link by it
+to the Windows SDK's libraries. The DLL is held to import functions of the toolset's runtime DLL of
+the sanitizer, read with `dumpbin /imports`, and refused where it imports none. Each program built
+against it is compiled with `cl /fsanitize=address`, as a package's programs are under
+`pico_windows_package.py --test ZIP --sanitizer address`, and runs with the DLL and the toolset's
+runtime DLL beside it, the one runtime of the process. The DLL's own entry starts no C runtime, so
+the sanitizer's constructor in it does not run: what it reads of the DLL's code is every load and
+store and every allocation of the system's heap the runtime watches, and not the DLL's own globals.
+The router is handed to the run (`--zenohd`): a Windows host provides nothing itself.
 
 One verdict line per scenario and library (`pico-upstream on <host> <width>: <id> on <library>:`
 then PASS, FAIL with the reason, or NOT-MEASURED with the reason), appended to GITHUB_STEP_SUMMARY
@@ -2094,8 +2113,9 @@ class Library:
     multi: bool = True
     # The pico switches its header states on (`wz_config.pico_flag_states`).
     on: frozenset[str] = frozenset()
-    # The sanitizer it was built under (`SANITIZERS`; empty: none) and the nightly's runtime of it,
-    # which a program built against it links (`sanitized_link`).
+    # The sanitizer it was built under (`SANITIZERS`; empty: none) and the runtime of it a program
+    # built against it uses: on Linux the nightly's, which the program links (`sanitized_link`); on
+    # Windows the toolset's DLL, which runs beside the program (in `runtime` too).
     sanitizer: str = ""
     sanitizer_runtime: pathlib.Path | None = None
 
@@ -2308,8 +2328,15 @@ def cl_calls(program: Program, lib: Library, crypto: Crypto, src: pathlib.Path, 
     c_words = ["/experimental:c11atomics"]
     units = [f'"{u}"' for u in units_of(program, lib)]
     links = [f'"{x}"' for x in lib.link + crypto.link] + [f'/Fe:"{exe}"']
+    # Against a library built under a sanitizer every call compiles under it, as a package's programs
+    # are (`pwp.program_args`), and the link that ends them takes no incremental linking.
+    closing = [pwp.SANITIZED_LINK] if lib.sanitizer else []
+
+    def opening(name: str) -> list[str]:
+        return [pwp.sanitized_cl(lib.sanitizer, work / f"{name}-cl.pdb")] if lib.sanitizer else []
+
     if not program.cxx:
-        words = common + c_words + [f'"{src}"'] + units + links
+        words = opening(program.name) + common + c_words + [f'"{src}"'] + units + links + closing
         return [(program.name, " ".join(words), pwp.C_STD)]
     # `tests/cpp` takes the library as the imported target of its installed package, whose include
     # directories CMake gives as system ones, `/external:I` at `/external:W0`: a warning raised
@@ -2324,10 +2351,10 @@ def cl_calls(program: Program, lib: Library, crypto: Crypto, src: pathlib.Path, 
                                       ("c", pwp.C_STD, common + c_words + ["/TC"], units_of(program, lib))):
         if not sources:
             continue
-        args = words + ["/c"] + [f'"{s}"' for s in sources]
+        args = opening(f"{program.name}-{lang}") + words + ["/c"] + [f'"{s}"' for s in sources]
         calls.append((f"{program.name}-{lang}", " ".join(args), std))
         objects += [f'"{work / (pathlib.Path(s).stem + ".obj")}"' for s in sources]
-    calls.append((program.name, " ".join(["/MD"] + objects + links), pwp.C_STD))
+    calls.append((program.name, " ".join(opening(program.name) + ["/MD"] + objects + links + closing), pwp.C_STD))
     return calls
 
 
@@ -2392,15 +2419,37 @@ def nightly_channel(text: str) -> str:
     return found.group(1)
 
 
+# The standard library a build under a sanitizer rebuilds under it, with the abort runtime the
+# profile asks for.
+BUILD_STD = ("std", "panic_abort")
+
+
+def sanitizer_flags(sanitizer: str, *more: str) -> str:
+    """The flags, as an array of cargo's configuration, that compile the library's crates under
+    `sanitizer`, followed by `more`."""
+    return json.dumps([f"-Zsanitizer={sanitizer}", "-Cforce-frame-pointers=yes", *more])
+
+
 def sanitizer_build_args(sanitizer: str, target: str, target_dir: pathlib.Path) -> list[str]:
     """The cargo arguments past the release's own that build the library under `sanitizer`: the
     standard library rebuilt under it, with the abort runtime the profile asks for, since rustc
     refuses to link crates built with another sanitizer; the flags given to the host's target, which
     cargo joins with the configuration's own (a `RUSTFLAGS` would replace them); and a target
     directory of its own, so the build without a sanitizer is not replaced by it."""
-    flags = json.dumps([f"-Zsanitizer={sanitizer}", "-Cforce-frame-pointers=yes"])
-    return ["-Zbuild-std=std,panic_abort", "--config", f"target.{target}.rustflags={flags}",
-            "--target-dir", str(target_dir)]
+    return [f"-Zbuild-std={','.join(BUILD_STD)}", "--config",
+            f"target.{target}.rustflags={sanitizer_flags(sanitizer)}", "--target-dir", str(target_dir)]
+
+
+def windows_sanitizer_configs(sanitizer: str, target: str, linker: pathlib.PurePath) -> tuple[str, ...]:
+    """The configuration past the release's own that links the DLL for the MSVC target `target`
+    under `sanitizer`: the standard library rebuilt under it (`BUILD_STD`), the flags given to the
+    target, which cargo joins after the configuration's own, with the MSVC linker's flavor last so
+    it takes the place of the toolchain's own linker's, and that linker by its path `linker`.
+    rustc links MSVC's runtime of the sanitizer through the MSVC linker alone; with the toolchain's
+    own linker it looks for a runtime of its own, which no toolchain ships for an MSVC target."""
+    return (f"unstable.build-std={json.dumps(list(BUILD_STD))}",
+            f"target.{target}.rustflags={sanitizer_flags(sanitizer, '-Clinker-flavor=msvc')}",
+            f"target.{target}.linker={json.dumps(str(linker))}")
 
 
 def sanitized_compile(sanitizer: str) -> list[str]:
@@ -2415,6 +2464,35 @@ def sanitized_link(runtime: pathlib.Path) -> list[str]:
     instrumented the library), and the system libraries that runtime calls."""
     return ["-Wl,--whole-archive", str(runtime), "-Wl,--no-whole-archive", "-Wl,--export-dynamic",
             "-lpthread", "-lm", "-ldl", "-lrt"]
+
+
+# A module `dumpbin /imports` lists an image importing from, above that module's functions.
+DUMPBIN_MODULE = re.compile(r"^ {4}(\S+\.dll)\s*$", re.IGNORECASE)
+
+
+def dumpbin_import_table(listing: str) -> dict[str, set[str]]:
+    """The functions `dumpbin /imports` lists an image importing by name, by the module each is
+    imported from, that module's name in lower case."""
+    table: dict[str, set[str]] = {}
+    module = None
+    for line in listing.splitlines():
+        found = DUMPBIN_MODULE.match(line)
+        if found:
+            module = found.group(1).lower()
+            table.setdefault(module, set())
+            continue
+        entry = DUMPBIN_ENTRY.match(line)
+        if entry and module is not None:
+            table[module].add(entry.group(1))
+    return table
+
+
+def windows_instrumented(listing: str, arch: str) -> bool:
+    """Whether a DLL of the width `arch` whose imports `dumpbin /imports` listed was built under
+    AddressSanitizer: its instrumentation calls the sanitizer's functions in the toolset's runtime
+    DLL (`pwp.ASAN_RUNTIME`), and a DLL built without it imports nothing of that DLL."""
+    names = dumpbin_import_table(listing).get(pwp.ASAN_RUNTIME[arch].lower(), set())
+    return any(name.startswith("__asan_") for name in names)
 
 
 def instrumented(listing: str, sanitizer: str) -> bool:
@@ -2456,8 +2534,8 @@ def host_library(profile: str, scratch: pathlib.Path, sanitizer: str = "") -> tu
     its features, with zenoh-pico's headers carrying the config.h of exactly that build; under
     `sanitizer` when one is named (`sanitizer_build_args`)."""
     if not sys.platform.startswith("linux"):
-        raise Refusal("--host-library builds the POSIX library without std, on Linux; a Windows host runs a "
-                      "package (--package)")
+        raise Refusal("--host-library builds the POSIX library without std on Linux, and the DLL under a "
+                      "sanitizer on Windows (windows_host_library)")
     stated = pwp.stated_in_environment(dict(os.environ))
     if stated:
         raise Refusal(f"the environment states {', '.join(stated)}; the library is its profile's alone, so "
@@ -2505,6 +2583,117 @@ def host_library(profile: str, scratch: pathlib.Path, sanitizer: str = "") -> tu
                     multi=header_multi_thread(header, f"the config.h of {said}"),
                     on=frozenset(wz_config.pico_flag_states(header)[0]), sanitizer=sanitizer,
                     sanitizer_runtime=runtime), features)
+
+
+def windows_host_library(profile: str, scratch: pathlib.Path, sanitizer: str,
+                         host: Windows) -> tuple[Library, list[str]]:
+    """The DLL of a registered profile built on a Windows host under `sanitizer` as the release builds
+    it (`pwp.release_link_commands`, with `windows_sanitizer_configs`) for the host's width, in a
+    target directory of its own, and its features, with zenoh-pico's headers carrying the config.h
+    the package of that build ships (`pwp.package_header`). The DLL is held to import the
+    sanitizer's runtime (`windows_instrumented`); the programs built against it run with it and
+    the toolset's runtime DLL of the sanitizer beside them."""
+    refusal = windows_sanitizer_refusal(sanitizer)
+    if refusal:
+        raise Refusal(refusal)
+    if host.vs is None:
+        raise Refusal(host.no_vs)
+    stated = pwp.stated_in_environment(dict(os.environ))
+    if stated:
+        raise Refusal(f"the environment states {', '.join(stated)}; the library is its profile's alone, so "
+                      "unset them")
+    decl = wz_config.load_decl()
+    plan = pwp.resolve_profile(decl, profile)
+    said = f"{pwp.LIBRARY} {profile}"
+    features = pwp.library_features(plan["features"], wz_config.manifest_features(wz_config.MANIFESTS["pico"]))
+    target = pwp.ARCHES[host.width][0]
+    runtime_name = pwp.ASAN_RUNTIME[host.width]
+    linker = pwp.toolset_file(host.vs, host.vcvars, scratch, "link.exe")
+    runtime_dir = pwp.sanitizer_runtime(host.vs, host.vcvars, scratch, host.width)
+    if linker is None or runtime_dir is None:
+        raise Refusal(f"the MSVC toolset vcvarsall.bat {host.vcvars} sets up from {host.vs} has no "
+                      f"{'link.exe' if linker is None else runtime_name} on its path: its C++ AddressSanitizer "
+                      "component is not installed")
+    nightly = nightly_channel(NIGHTLY_PINS.read_text(encoding="utf-8"))
+    env = {**os.environ, **pwp.toolset_env(pwp.vs_instances()), "RUSTUP_TOOLCHAIN": nightly}
+    refusal = build_std_refusal(nightly, toolchain_sysroot(env))
+    if refusal:
+        raise Refusal(refusal)
+    links = {where: (cmd, build_env) for where, cmd, build_env in pwp.release_link_commands(
+        features, plan["env"], target, artifact(f"crates/target/pico-upstream-{sanitizer}"),
+        windows_sanitizer_configs(sanitizer, target, linker))}
+    if "release" not in links:
+        raise Refusal(f"the release builds its library as {', '.join(links)}, and no build is named release")
+    cmd, build_env = links["release"]
+    linked = pwp.reported_link(pwp.run(cmd, CRATES, {**env, **build_env}), pwp.LIBRARY, "release build")
+    listing = scratch / "library-imports.txt"
+    if (not host.run_in_vs(scratch, "library-imports", [f'dumpbin /nologo /imports "{linked.dll}" > "{listing}"'])
+            or not windows_instrumented(listing.read_text(encoding="utf-8", errors="replace"), host.width)):
+        raise Refusal(f"{linked.dll} imports no function of {runtime_name}, so it was not built under {sanitizer} "
+                      "(a RUSTFLAGS in the environment replaces the flags the build gives)")
+    libdir = scratch / "lib-W"
+    libdir.mkdir(parents=True)
+    dll = libdir / linked.dll.name
+    implib = libdir / f"{pwp.LIBRARY}.lib"
+    shutil.copy2(linked.dll, dll)
+    shutil.copy2(linked.implib, implib)
+    # The DLL's symbols beside it, by which the sanitizer's reports name its lines.
+    if linked.pdb.is_file():
+        shutil.copy2(linked.pdb, libdir / linked.pdb.name)
+    arm = scratch / "include-W"
+    pwp.stage_pico_headers(pwp.PICO_TREE, arm)
+    header = pwp.package_header(decl, features, plan["env"], host.width)
+    (arm / "zenoh-pico" / "config.h").write_text(header, encoding="utf-8", newline="\n")
+    runtime = runtime_dir / runtime_name
+    return (Library(LIBRARY, f"{said} without std ({target}) under {SANITIZERS[sanitizer].title}", [arm],
+                    [str(implib)], [dll, runtime], header_tls(header),
+                    multi=header_multi_thread(header, f"the config.h of {said}"),
+                    on=frozenset(wz_config.pico_flag_states(header)[0]), sanitizer=sanitizer,
+                    sanitizer_runtime=runtime), features)
+
+
+def toolchain_sysroot(env: dict[str, str]) -> pathlib.Path | None:
+    """The sysroot of the toolchain the environment `env` names, or None where none answers."""
+    said = subprocess.run(["rustc", "--print", "sysroot"], cwd=CRATES, env=env, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+    return pathlib.Path(said.stdout.strip()) if said.returncode == 0 and said.stdout.strip() else None
+
+
+def build_std_refusal(toolchain: str, sysroot: pathlib.Path | None) -> str | None:
+    """Why the toolchain `toolchain`, whose sysroot is `sysroot` (None: it did not answer), cannot
+    rebuild its standard library under a sanitizer (None where it can), with what installs it: the
+    toolchain itself, or its `rust-src`, the sources the rebuild compiles."""
+    if sysroot is None:
+        return (f"the toolchain {toolchain} does not answer: install it with `rustup toolchain install "
+                f"{toolchain} --profile minimal --component rust-src`")
+    if not (sysroot / "lib" / "rustlib" / "src" / "rust" / "library").is_dir():
+        return (f"the toolchain {toolchain} has no rust-src, the sources a build under a sanitizer rebuilds its "
+                f"standard library from: install it with `rustup component add rust-src --toolchain {toolchain}`")
+    return None
+
+
+def windows_sanitizer_refusal(sanitizer: str) -> str | None:
+    """Why a Windows host builds no library under `sanitizer` (None where it builds one): MSVC's
+    compiler, which every program of the run is compiled with, has AddressSanitizer alone
+    (`pwp.SANITIZERS`)."""
+    if sanitizer in pwp.SANITIZERS:
+        return None
+    return (f"MSVC's compiler has {', '.join(pwp.SANITIZER_NAMES[s] for s in pwp.SANITIZERS)} alone, so a Windows "
+            f"host builds no library under {sanitizer or 'no sanitizer'}")
+
+
+def windows_run_refusal(args: argparse.Namespace, sanitizer: str) -> str | None:
+    """Why a run on a Windows host is refused (None where it is not): a host library built without a
+    sanitizer, which a Windows host runs as its package ships it (`--package`); a sanitizer MSVC's
+    compiler has not; and no router handed, since a Windows host provides nothing itself."""
+    if args.host_library:
+        refusal = windows_sanitizer_refusal(sanitizer)
+        if refusal:
+            return (refusal + "; a Windows host runs the release DLL as its package ships it (--package), "
+                    "and builds it here under AddressSanitizer alone (--sanitizer address)")
+    if not args.zenohd:
+        return "a Windows host is handed its router (--zenohd): it provides nothing itself"
+    return None
 
 
 def export_pico(into: pathlib.Path) -> pathlib.Path:
@@ -4043,7 +4232,7 @@ class Runner:
 def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] = run_provider) -> int:
     sets = [s for s in args.sets.split(",") if s] if args.sets else None
     only = [s for s in args.only.split(",") if s] if args.only else None
-    host_name = "windows" if args.package else "linux"
+    host_name = "windows" if args.package or sys.platform == "win32" else "linux"
     sanitizer = getattr(args, "sanitizer", None) or ""
     if sanitizer:
         # Read by every process of the run; one not built under the sanitizer reads nothing of it.
@@ -4053,9 +4242,13 @@ def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] 
     selected(host_name, sets, None)
     if args.package and sys.platform != "win32":
         raise Refusal("a package is run on a Windows host: its programs are compiled with MSVC's cl")
+    if host_name == "windows":
+        refusal = windows_run_refusal(args, sanitizer)
+        if refusal:
+            raise Refusal(refusal)
     provisions = Provisions(pathlib.Path(args.zenohd) if args.zenohd else None,
                             pathlib.Path(args.mbedtls) if args.mbedtls else None,
-                            None if args.package else run)
+                            None if host_name == "windows" else run)
     provisions.configuration()
     zenohd = provisions.router()
     if not zenohd.is_file():
@@ -4070,14 +4263,22 @@ def cmd_run(args: argparse.Namespace, run: Callable[[str, dict[str, str]], int] 
             host = Windows(pwp.ARCHES[arch][1], arch)
             # The Windows lane runs on a hosted runner that holds nothing but this run.
             network = Network("own")
+        elif host_name == "windows":
+            target = host_triple()
+            arch = pwp.arch_of_target(target)
+            host = Windows(pwp.ARCHES[arch][1], arch)
+            subject, features = windows_host_library(args.host_library, scratch, sanitizer, host)
+            # A Windows host has no namespace to give a scenario: its network is taken as the run's own,
+            # as the package's run takes it, so the host it runs on runs nothing else on that network.
+            network = Network("own")
         else:
             host = Linux()
             target = host_triple()
             subject, features = host_library(args.host_library, scratch, sanitizer)
             network = linux_network()
-            if sanitizer:
-                say(f"pico-upstream on {host.name} {host.width}: {subject.label} and the programs built against "
-                    f"it run under {SANITIZERS[sanitizer].title}; zenoh-pico and its programs under none")
+        if sanitizer:
+            say(f"pico-upstream on {host.name} {host.width}: {subject.label} and the programs built against "
+                f"it run under {SANITIZERS[sanitizer].title}; zenoh-pico and its programs under none")
         scenarios, gated = played_by_header(selected(host_name, sets, only, subject.multi), subject.on)
         for sc, off in gated:
             say(f"pico-upstream on {host.name} {host.width}: {sc.id} on {subject.label}: not played: its gate "
@@ -4266,6 +4467,80 @@ def selftest() -> int:
            arguments_refused(argparse.Namespace(package="z", host_library=None, zenohd="d", sanitizer="address"))
            and not arguments_refused(argparse.Namespace(package=None, host_library="p", zenohd=None,
                                                         sanitizer="thread")))
+    windows_listing = ("Dump of file wz_capi_pico.dll\n\n  Section contains the following imports:\n\n"
+                       "    clang_rt.asan_dynamic-x86_64.dll\n             180040000 Import Address Table\n"
+                       "                     0 time date stamp\n\n                           2A __asan_report_load8\n"
+                       "                           31 __asan_init\n\n    KERNEL32.dll\n"
+                       "                          5E4 Sleep\n\n  Summary\n\n        1000 .data\n")
+    expect("dumpbin's imports are read by the module each is imported from",
+           dumpbin_import_table(windows_listing) == {"clang_rt.asan_dynamic-x86_64.dll": {"__asan_report_load8",
+                                                                                         "__asan_init"},
+                                                     "kernel32.dll": {"Sleep"}}, dumpbin_import_table(windows_listing))
+    expect("a DLL is read as built under AddressSanitizer by the sanitizer's functions it imports from the "
+           "toolset's runtime DLL of its width, and from no other DLL",
+           windows_instrumented(windows_listing, "x64") and not windows_instrumented(windows_listing, "x86")
+           and not windows_instrumented(windows_listing.replace("clang_rt.asan_dynamic-x86_64.dll", "other.dll"), "x64")
+           and not windows_instrumented(windows_listing.replace("__asan_", "__other_"), "x64"))
+    windows_configs = windows_sanitizer_configs("address", "x86_64-pc-windows-msvc",
+                                                pathlib.PureWindowsPath(r"C:\VS\bin\link.exe"))
+    expect("a DLL under a sanitizer rebuilds its standard library with the abort runtime, gives the flags to its "
+           "target with the MSVC linker's flavor last, and names that linker by its path",
+           windows_configs[:2] == ('unstable.build-std=["std", "panic_abort"]',
+                                   'target.x86_64-pc-windows-msvc.rustflags=["-Zsanitizer=address", '
+                                   '"-Cforce-frame-pointers=yes", "-Clinker-flavor=msvc"]')
+           and windows_configs[2].startswith("target.x86_64-pc-windows-msvc.linker=")
+           and json.loads(windows_configs[2].split("=", 1)[1]) == r"C:\VS\bin\link.exe", windows_configs)
+
+    def windows_args(**given) -> argparse.Namespace:
+        return argparse.Namespace(**{"package": None, "host_library": None, "zenohd": "d", **given})
+
+    expect("a Windows host builds a library under AddressSanitizer alone, runs a package as it ships, and is "
+           "handed its router",
+           windows_run_refusal(windows_args(host_library="p"), "address") is None
+           and "--package" in (windows_run_refusal(windows_args(host_library="p"), "") or "")
+           and windows_run_refusal(windows_args(host_library="p"), "thread") is not None
+           and windows_run_refusal(windows_args(package="z"), "") is None
+           and windows_run_refusal(windows_args(host_library="p", zenohd=None), "address") is not None
+           and windows_sanitizer_refusal("address") is None and windows_sanitizer_refusal("thread") is not None)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        sysroot = pathlib.Path(tmp)
+        absent = build_std_refusal("nightly-x", None) or ""
+        no_source = build_std_refusal("nightly-x", sysroot) or ""
+        (sysroot / "lib" / "rustlib" / "src" / "rust" / "library").mkdir(parents=True)
+        expect("a build under a sanitizer on Windows asks for its nightly and that nightly's rust-src, each "
+               "refusal naming what installs it",
+               "rustup toolchain install nightly-x" in absent and "rustup component add rust-src" in no_source
+               and build_std_refusal("nightly-x", sysroot) is None, (absent, no_source))
+
+    class RecordingWindows(Windows):
+        """A Windows host whose cl records each call and compiles nothing, no Visual Studio looked for."""
+
+        def __init__(self) -> None:
+            self.vs, self.no_vs, self.vcvars, self.width, self.adapters = pathlib.Path("C:/vs"), "", "x64", "x64", ""
+            self.calls: list[tuple[str, str]] = []
+
+        def cl(self, work: pathlib.Path, name: str, args: str, std: str = pwp.C_STD) -> tuple[bool, str]:
+            self.calls.append((name, args))
+            return True, ""
+
+    with tempfile.TemporaryDirectory() as tmp:
+        c_program = next(prog for prog in PROGRAMS.values()
+                         if prog.set == "tests" and not prog.cxx and not prog.iface_lo)
+        cxx_program = next(prog for prog in PROGRAMS.values() if prog.cxx and not prog.iface_lo)
+        plain_host, asan_host = RecordingWindows(), RecordingWindows()
+        for recording, sanitizer in ((plain_host, ""), (asan_host, "address")):
+            for prog in (c_program, cxx_program):
+                recording.compile(prog, Library(LIBRARY, "w", [], ["w.lib"], [], sanitizer=sanitizer),
+                                  pathlib.Path(tmp))
+        expect("against a library under a sanitizer every cl call of a program compiles under it and the link "
+               "that ends a build takes no incremental linking; against one under none, no call does",
+               all(not args.startswith("/fsanitize") and "/INCREMENTAL:NO" not in args for _, args in plain_host.calls)
+               and len(asan_host.calls) == len(plain_host.calls) == 4
+               and all(args.startswith("/fsanitize=address /Zi /Fd:") for _, args in asan_host.calls)
+               and [args.endswith(" /link /INCREMENTAL:NO") for _, args in asan_host.calls]
+               == [True, False, False, True],
+               asan_host.calls)
     for (host, sc_id), why in HOST_CANNOT_CARRY.items():
         found = [sc for multi in BOTH_ARMS for sc in selected(host, None, None, multi) if sc.id == sc_id]
         expect(f"{sc_id} is declared not carried by {host} of a scenario that host plays, with its control, "

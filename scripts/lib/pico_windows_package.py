@@ -3885,30 +3885,36 @@ DLL_CHECK_DIR = "pico-dll-check"
 DLL_CHECK_LINK_ARGS = ("-C", "link-arg=/FORCE:UNRESOLVED")
 
 
-def dll_check_commands(features: list[str], env: dict[str, str], target: str, target_root: pathlib.Path,
-                       ship_config: pathlib.Path,
-                       link_map: pathlib.Path) -> list[tuple[str, list[str], dict[str, str]]]:
-    """The links `--dll-check-release` runs of a profile's one library for `target`: each build of
-    `NOSTD_BUILDS`, composed as `build` composes that library's link
-    (`capi_library_build.cargo_command`: the profile, the configuration and the ship rule's
-    `ship_config`, the profile's feature list and its environment `env` with the debug
-    information of `DEBUG_INFO_ENV`, `LINK_ARGS`), in a target
-    directory of its own, with the native libraries of `UNBUILT_LINKS` stood in for
-    (`unbuilt_config`) and `DLL_CHECK_LINK_ARGS`, and its map written to `link_map` as a package's
-    first link writes it. Each link is (which build, the command, its environment over the
+def release_link_commands(features: list[str], env: dict[str, str], target: str, target_dir: pathlib.Path,
+                          configs: tuple[pathlib.Path | str, ...] = (),
+                          rustc_args: tuple[str, ...] = ()) -> list[tuple[str, list[str], dict[str, str]]]:
+    """The links of wz's one library of a profile for `target`, each build of `NOSTD_BUILDS` composed
+    as `build` composes that library's link (`capi_library_build.cargo_command`: the profile and
+    its configuration, then `configs`, the profile's feature list and its environment `env` with
+    the debug information of `DEBUG_INFO_ENV`, `LINK_ARGS` and then `rustc_args`), in the target
+    directory `target_dir`. Each link is (which build, the command, its environment over the
     caller's)."""
-    configs: list[pathlib.Path | str] = [capi_library_build.NOSTD_CONFIG, ship_config,
-                                         *(unbuilt_config(target, links) for _, links in UNBUILT_LINKS)]
     out = []
     for where, profile_args in NOSTD_BUILDS:
         profile = profile_args[profile_args.index("--profile") + 1] if "--profile" in profile_args else None
-        build_env = {**env, **DEBUG_INFO_ENV}
         out.append((where, capi_library_build.cargo_command(
-            CRATES / "Cargo.toml", LIB_CRATE, target, list(configs), library_args(features), profile=profile,
-            tool="rustc", target_dir=target_root / DLL_CHECK_DIR, message_format="json-render-diagnostics",
-            rustc_args=(*LINK_ARGS, *capi_library_build.first_link_args(link_map), *DLL_CHECK_LINK_ARGS)),
-            build_env))
+            CRATES / "Cargo.toml", LIB_CRATE, target, [capi_library_build.NOSTD_CONFIG, *configs],
+            library_args(features), profile=profile, tool="rustc", target_dir=target_dir,
+            message_format="json-render-diagnostics", rustc_args=(*LINK_ARGS, *rustc_args)),
+            {**env, **DEBUG_INFO_ENV}))
     return out
+
+
+def dll_check_commands(features: list[str], env: dict[str, str], target: str, target_root: pathlib.Path,
+                       ship_config: pathlib.Path,
+                       link_map: pathlib.Path) -> list[tuple[str, list[str], dict[str, str]]]:
+    """The links `--dll-check-release` runs of a profile's one library for `target`: the release's
+    links (`release_link_commands`) with the ship rule's `ship_config`, in a target directory of
+    its own, with the native libraries of `UNBUILT_LINKS` stood in for (`unbuilt_config`) and
+    `DLL_CHECK_LINK_ARGS`, and the map written to `link_map` as a package's first link writes it."""
+    return release_link_commands(features, env, target, target_root / DLL_CHECK_DIR,
+                                 (ship_config, *(unbuilt_config(target, links) for _, links in UNBUILT_LINKS)),
+                                 (*capi_library_build.first_link_args(link_map), *DLL_CHECK_LINK_ARGS))
 
 
 def linked_findings(linked: LinkedLibrary, rule: shipped_names.Rule, own: tuple[str, ...]) -> list[str]:
@@ -4871,6 +4877,17 @@ def cl_missing(vs: pathlib.Path, vcvars: str, work: pathlib.Path) -> str | None:
             + (f" ({said})" if said else ""))
 
 
+# What ends the arguments of a `cl` call that links a program compiled under a sanitizer: the link
+# without incremental linking, which the sanitizer does not take.
+SANITIZED_LINK = "/link /INCREMENTAL:NO"
+
+
+def sanitized_cl(sanitizer: str, pdb: pathlib.Path) -> str:
+    """What opens the arguments of a `cl` call under `sanitizer`: the sanitizer, and the debug
+    information its reports name lines by, written to `pdb`."""
+    return f'/fsanitize={sanitizer} /Zi /Fd:"{pdb}"'
+
+
 def program_args(package: pathlib.Path, where: str, src: pathlib.Path, exe: pathlib.Path,
                  libraries: tuple[str, ...], sanitizer: str | None = None, switches: str = "") -> str:
     """The arguments of `cl` that compile `src` against the package's headers and link it against the
@@ -4882,8 +4899,7 @@ def program_args(package: pathlib.Path, where: str, src: pathlib.Path, exe: path
     args = f'{switches + " " if switches else ""}/I"{package / "include"}" "{src}" {imports} /Fe:"{exe}"'
     if sanitizer is None:
         return args
-    compile_pdb = exe.parent / f"{exe.stem}-cl.pdb"
-    return f'/fsanitize={sanitizer} /Zi /Fd:"{compile_pdb}" {args} /link /INCREMENTAL:NO'
+    return f'{sanitized_cl(sanitizer, exe.parent / f"{exe.stem}-cl.pdb")} {args} {SANITIZED_LINK}'
 
 
 def compile_program(vs: pathlib.Path, vcvars: str, package: pathlib.Path, where: str, src: pathlib.Path,
@@ -4896,19 +4912,25 @@ def compile_program(vs: pathlib.Path, vcvars: str, package: pathlib.Path, where:
     return exe if built and exe.is_file() else None
 
 
-def sanitizer_runtime(vs: pathlib.Path, vcvars: str, work: pathlib.Path, arch: str) -> pathlib.Path | None:
-    """The directory of the AddressSanitizer runtime DLL of the toolset `vcvars` sets up, where that
-    toolset's own path holds it, or None where it holds none."""
-    bat = work / "asan-runtime.bat"
-    bat.write_text("@echo off\r\n" + vcvars_line(vs, vcvars) +
-                   f"where {ASAN_RUNTIME[arch]}\r\n", encoding="ascii")
+def toolset_file(vs: pathlib.Path, vcvars: str, work: pathlib.Path, name: str) -> pathlib.Path | None:
+    """The file `name` the path of the environment `vcvars` sets up finds first, which is the
+    toolset's own where it holds one, or None where that path holds none."""
+    bat = work / f"where-{name}.bat"
+    bat.write_text("@echo off\r\n" + vcvars_line(vs, vcvars) + f"where {name}\r\n", encoding="ascii")
     found = subprocess.run(["cmd.exe", "/c", str(bat)], stdout=subprocess.PIPE, encoding="utf-8",
                            errors="replace").stdout
     for line in found.splitlines():
         path = pathlib.Path(line.strip())
         if line.strip() and path.is_file():
-            return path.parent
+            return path
     return None
+
+
+def sanitizer_runtime(vs: pathlib.Path, vcvars: str, work: pathlib.Path, arch: str) -> pathlib.Path | None:
+    """The directory of the AddressSanitizer runtime DLL of the toolset `vcvars` sets up, where that
+    toolset's own path holds it, or None where it holds none."""
+    found = toolset_file(vs, vcvars, work, ASAN_RUNTIME[arch])
+    return None if found is None else found.parent
 
 
 def layout_pins_hold(vs: pathlib.Path, vcvars: str, package: pathlib.Path, work: pathlib.Path) -> bool:
@@ -6794,6 +6816,16 @@ def selftest() -> int:
                            "link-arg=/demangle:no", *DLL_CHECK_LINK_ARGS)))
     expect("the DLL check's link carries the profile's environment and the package's debug information",
            linked_cmd["release"][1] == {"WZ_LIMIT_X": "3", **DEBUG_INFO_ENV})
+    released = release_link_commands(["os-host"], {"WZ_LIMIT_X": "3"}, "x86_64-pc-windows-msvc",
+                                     pathlib.Path("/t/s"), ("a=b",), ("-C", "x"))
+    expect("the release's link takes the configuration a caller adds after the profile's own, and the "
+           "arguments a caller adds after the release's",
+           [cmd for _, cmd, _ in released] == [capi_library_build.cargo_command(
+               CRATES / "Cargo.toml", LIB_CRATE, "x86_64-pc-windows-msvc", [capi_library_build.NOSTD_CONFIG, "a=b"],
+               library_args(["os-host"]), profile=NOSTD_PROFILE, tool="rustc", target_dir=pathlib.Path("/t/s"),
+               message_format="json-render-diagnostics", rustc_args=(*LINK_ARGS, "-C", "x"))])
+    expect("a cl call under a sanitizer opens with it and the debug information its reports read",
+           sanitized_cl("address", pathlib.Path("C:/w/a.pdb")) == '/fsanitize=address /Zi /Fd:"C:/w/a.pdb"')
     expect("the DLL check links every release profile for x64",
            release_dll_checks() == (list(RELEASE_PROFILES), ["x64"]) and RELEASE_FORMS == ("single",))
     expect("an x86 image (PE32) is read as an x64 one is",
