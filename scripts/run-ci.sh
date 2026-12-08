@@ -25625,11 +25625,13 @@ ZENOHD_STATS=1 scripts/build-zenohd.sh)" || return 1
     _runci_guarded_test Z 6 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-capi-c \
         "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         || return 1
-    local z_capi_coop
-    z_capi_coop="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
-    # shellcheck disable=SC2086 # the cargo arguments are words on purpose
-    _runci_guarded_test Z 6 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-capi-c $z_capi_coop \
-        "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
+    local z_capi_coop_words
+    z_capi_coop_words="$(python3 scripts/lib/wz_config.py --default-on-engine c coop)" || return 1
+    local -a z_capi_coop
+    read -r -a z_capi_coop <<<"$z_capi_coop_words"
+    wz_test_args wz-capi-c listener_auth_zenohd_interop
+    _runci_guarded_test Z 6 env WZ_ZENOHD_BIN="$zenohd" cargo test -p wz-capi-c \
+        "${z_capi_coop[@]}" "${WZ_TEST_ARGS[@]}" -- --ignored --quiet --test-threads=1 \
         || return 1
     # The READ direction, which is the one that bears on replacement: an operator
     # standing wz up in place of a zenoh node already HAS the config file, and
