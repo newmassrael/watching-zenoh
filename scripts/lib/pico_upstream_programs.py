@@ -175,12 +175,13 @@ to the Windows SDK's libraries. The DLL is held to import functions of the tools
 the sanitizer, read with `dumpbin /imports`, and refused where it imports none. Each program built
 against it is compiled with `cl /fsanitize=address`, as a package's programs are under
 `pico_windows_package.py --test ZIP --sanitizer address`, and runs with the DLL and the toolset's
-runtime DLL beside it, the one runtime of the process. The DLL's entry runs the image's
-initializers as the C runtime's entry does (`wz-msvc-runtime`), the sanitizer's constructor among
-them, which registers the DLL's globals; before the library is judged, a control proves it
-(`windows_global_control`): a DLL of one global built the same way and with the same entry
-(`crates/wz-msvc-asan-probe`), whose read one byte past that global must end in the sanitizer's
-report and whose read inside it must not, or the run is refused. The router is handed to the run
+runtime DLL beside it, the one runtime of the process. Under the sanitizer the DLL takes the
+toolset's C runtime, which that runtime stands on, in the place of its own (`wz-msvc-runtime`,
+whose build script names it), and so that runtime's entry, which runs the image's initializers,
+the sanitizer's constructor among them, which registers the DLL's globals; before the library is
+judged, a control proves it (`windows_global_control`): a DLL of one global built the same way and
+with the same C runtime (`crates/wz-msvc-asan-probe`), whose read one byte past that global must
+end in the sanitizer's report and whose read inside it must not, or the run is refused. The router is handed to the run
 (`--zenohd`): a Windows host provides nothing itself.
 
 One verdict line per scenario and library (`pico-upstream on <host> <width>: <id> on <library>:`
@@ -2658,8 +2659,8 @@ def windows_host_library(profile: str, scratch: pathlib.Path, sanitizer: str,
 
 
 # The control of a DLL under AddressSanitizer on Windows (`windows_global_control`): a DLL of one
-# global built as the library is, with the library's entry, and the program that reads the global's
-# last byte and the byte past it.
+# global built as the library is, with the library's C runtime, and the program that reads the
+# global's last byte and the byte past it.
 PROBE_DIR = CRATES / "wz-msvc-asan-probe"
 PROBE_CRATE = "wz-msvc-asan-probe"
 PROBE_LIBRARY = "wz_msvc_asan_probe"

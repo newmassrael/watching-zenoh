@@ -2,11 +2,11 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 
 //! A DLL with one global and two doors to it, the control of a build under AddressSanitizer
-//! (`Cargo.toml` says why). Its entry is the C library's own (`wz_msvc_runtime`).
+//! (`Cargo.toml` says why). Its C runtime, and so its entry, is the C library's (`wz_msvc_runtime`).
 
 #![no_std]
 
-// The entry under test, which the linker takes for the DLL's.
+// The C runtime under test, whose entry the linker takes for the DLL's.
 extern crate wz_msvc_runtime;
 
 const TABLE_LEN: usize = 16;

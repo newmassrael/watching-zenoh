@@ -2,11 +2,12 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 newmassrael
 #
 # The control of the C library's DLL under AddressSanitizer on Windows: a DLL with one global,
-# built as the library is under the sanitizer and with the library's own DLL entry
-# (`wz-msvc-runtime`), whose read one byte past that global the sanitizer must report. Without
-# the entry running the image's initializers, the sanitizer's constructor never registers the
-# DLL's globals and the read passes unseen. scripts/lib/pico_upstream_programs.py builds it and
-# runs `probe.c` against it before it judges the library (`windows_global_control`).
+# built as the library is under the sanitizer and with the library's C runtime (`wz-msvc-runtime`,
+# which under a sanitizer is the toolset's), whose read one byte past that global the sanitizer
+# must report. Without the DLL's entry running the image's initializers, the sanitizer's
+# constructor never registers the DLL's globals and the read passes unseen.
+# scripts/lib/pico_upstream_programs.py builds it and runs `probe.c` against it before it judges
+# the library (`windows_global_control`).
 #
 # A workspace of its own, as `wz-fuzz` is: nothing of the product builds it, and no lane of the
 # product workspace compiles a library without `std` for the host.

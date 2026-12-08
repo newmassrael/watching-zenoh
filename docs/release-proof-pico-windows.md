@@ -182,12 +182,13 @@ nightly `crates/wz-fuzz/rust-toolchain.toml` pins with its `rust-src` (`rustup t
 whose standard library the build rebuilds under it; and, in the installation holding the pinned MSVC
 toolset, its C++ AddressSanitizer component (the runtime DLL `clang_rt.asan_dynamic-x86_64.dll` and
 the libraries `/INFERASANLIBS` links) and a Windows SDK, whose import libraries the MSVC linker
-links the instrumented DLL with. Then run `python scripts/lib/pico_upstream_programs.py
+links the instrumented DLL with, beside the toolset's C runtime, which that DLL takes in the place
+of its own (`crates/wz-msvc-runtime/build.rs`) as the sanitizer's runtime stands on it. Then run `python scripts/lib/pico_upstream_programs.py
 --host-library host-peer-ext-admin --sanitizer address --zenohd <dir>\bin\zenohd.exe --sets tests`
 (`host-peer-ext-admin-st` for the single-threaded arm). The runner builds the DLL as the release
 links it, under rustc's AddressSanitizer and linked by the toolset's `link.exe`, refuses one whose
 import table names no function of that runtime DLL, and refuses the run unless a control holds: a
-DLL of one global built the same way with the library's own entry, which runs the image's
+DLL of one global built the same way, with the same C runtime, whose entry runs the image's
 initializers and so the sanitizer's constructor that registers the DLL's globals
 (`crates/wz-msvc-asan-probe`), whose read one byte past that global must end in the sanitizer's
 report of a global-buffer-overflow and whose read inside it must not. It then compiles each program
