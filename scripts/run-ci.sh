@@ -392,6 +392,9 @@
 #   gates must run before push, not as opt-in.
 
 set -uo pipefail
+# Its floor is bash 4.4: it reads NUL-separated lists with `mapfile -d ''`.
+# shellcheck source=scripts/lib/bash-floor.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/bash-floor.sh" 4 4 || exit 2
 
 # ─── argument parsing ──────────────────────────────────────────────
 SKIP_CODEGEN=0
@@ -2077,8 +2080,6 @@ layer_0_preflight_lints() {
     # nothing is bought by grading looser, and SC2086-class quoting findings
     # are `info` — exactly the kind this lane should keep catching.
     if [[ "$have_shellcheck" == "1" ]]; then
-        # No mapfile: schema-pin-gate.sh already avoids it for bash 3.2 (stock
-        # macOS), and a lint lane is a poor place to reintroduce the dependency.
         # .githooks/* entries are extensionless, so they are admitted by SHEBANG
         # rather than by name — a future non-shell file dropped in that
         # directory then neither breaks the lane nor silently widens it.

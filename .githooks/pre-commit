@@ -63,6 +63,10 @@
 #   git config core.hooksPath .githooks
 # (one-time per clone; `.githooks/` is tracked, `.git/hooks/` is not)
 set -euo pipefail
+# The hooks are installed together (`core.hooksPath`), so their floor is one:
+# bash 4.0, which `commit-msg` reads the message with (`mapfile`).
+# shellcheck source=scripts/lib/bash-floor.sh
+source "$(dirname "$0")/../scripts/lib/bash-floor.sh" 4 0 || exit 1
 
 repo_root="$(git rev-parse --show-toplevel)"
 cd "$repo_root"

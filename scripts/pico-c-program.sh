@@ -98,7 +98,7 @@
 
 set -u
 # shellcheck source=scripts/lib/bash-floor.sh
-source "$(dirname "$0")/lib/bash-floor.sh" || exit 2
+source "$(dirname "$0")/lib/bash-floor.sh" 3 2 || exit 2
 
 if [ "$#" -lt 2 ]; then
     echo "usage: $0 <source.c> <what the program shows> [<wz-capi-pico features> [<argument>...]]" >&2

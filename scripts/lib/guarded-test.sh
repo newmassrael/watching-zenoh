@@ -31,11 +31,11 @@
 # The interpreter that runs `test_legs.py` is the first of `python3` and `python` that compiles
 # it: a runner's setup may give only one of the two names, and on Windows a name can resolve to a
 # stub that runs no Python at all, so a name is taken when it reads the script, not when it is
-# found. Neither one reading it fails the leg with that reason. Sourcing this file returns non-zero
-# under a shell older than the one it is written to (`scripts/lib/bash-floor.sh`).
+# found. Neither one reading it fails the leg with that reason. It is sourced by the steps of every
+# hosted runner, so its floor is bash 3.2 (`scripts/lib/bash-floor.sh`).
 
 # shellcheck source=scripts/lib/bash-floor.sh
-source "$(dirname "${BASH_SOURCE[0]}")/bash-floor.sh" || return 1
+source "$(dirname "${BASH_SOURCE[0]}")/bash-floor.sh" 3 2 || return 1
 
 _wz_gt_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 _wz_gt_python=""
