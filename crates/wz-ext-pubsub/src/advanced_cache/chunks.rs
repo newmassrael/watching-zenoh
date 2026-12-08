@@ -24,7 +24,7 @@ use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 
 use wz_session_core::byte_run::{RunRef, RunWalk};
-use wz_session_core::chunks::{ChunkClass, ChunkId, ChunkTable, LINK_BYTES};
+use wz_session_core::chunks::{ChunkClass, ChunkId, ChunkPlan, ChunkTable, LINK_BYTES};
 use wz_session_core::publish_options::PublishError;
 use wz_session_core::reliability::Reliability;
 use wz_session_core::sample::{SourceInfo, TimestampHint};
@@ -148,10 +148,11 @@ pub(crate) fn table_in(span: &mut [u8]) -> Option<&mut CacheTable> {
         size: CHUNK_BYTES,
         count: chunks,
     };
+    let plan = ChunkPlan::of(&[class])?;
     // SAFETY: the chunks lie in the span the caller lends the table for as long as it keeps the
     // memory, used by nothing but the table and the chains it hands out, and zero, as the
     // span's head was.
-    let table = unsafe { CacheTable::over(first, &[class]) }?;
+    let table = unsafe { CacheTable::over(first, &plan) }?;
     head.laid = LAID;
     Some(head.table.write(table))
 }

@@ -3,7 +3,7 @@
 
 use core::ptr::NonNull;
 
-use wz_session_core::chunks::ChunkClass;
+use wz_session_core::chunks::{ChunkClass, ChunkPlan};
 use wz_session_core::sample::{EncodingRef, SampleKind};
 
 use super::*;
@@ -26,9 +26,10 @@ impl Span {
     /// The table of `count` chunks of `size` bytes over the span.
     fn table(&mut self, size: usize, count: usize) -> CacheTable {
         let base = NonNull::new(self.0.as_mut_ptr().cast::<u8>()).expect("a vector's buffer");
+        let plan = ChunkPlan::of(&[ChunkClass { size, count }]).expect("a plan of links");
         // SAFETY: the span holds the table's chunks, is aligned to a word, and is used by nothing
         // else while the table lives.
-        unsafe { CacheTable::over(base, &[ChunkClass { size, count }]) }.expect("a plan of links")
+        unsafe { CacheTable::over(base, &plan) }.expect("a plan of links")
     }
 }
 
