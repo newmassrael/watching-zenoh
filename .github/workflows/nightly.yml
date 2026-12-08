@@ -1700,8 +1700,9 @@ jobs:
           submodules: recursive
 
       - name: Install system dependencies
-        # What the sce-codegen build needs, as codegen-verify's list records it, without what only
-        # the xtask of Layers B and B2 needs (libxml2-dev, perl).
+        # What the sce-codegen build needs: bindgen's libclang-dev and clang, and pkg-config for the
+        # probe of the `libxml` crate sce-build's default `xsd` feature takes (each row of
+        # scripts/lib/apt_package_census.py says so). Nothing it builds or runs reaches cmake.
         run: |
           bash scripts/lib/apt-install.sh --list ".github/apt-packages/nightly/${GITHUB_JOB}.list"
 

@@ -242,6 +242,10 @@ _add(
         # R3016 -- Layers B and B2 and the sce-codegen build left
         # `validate-codegen` for this job and took the install line with them.
         "codegen-verify",
+        # Layer FM's job builds sce-codegen (scripts/build-sce.sh) at sce-build's
+        # default features, whose `xsd` reaches the `libxml` crate: bindgen over
+        # libxml2's headers.
+        "formal-models",
         "verdict-legs",
         # The session-planes job, peeled off `ci` for its budget. It builds only
         # wz-session-core, and `cargo tree -p wz-session-core --all-features
@@ -327,6 +331,7 @@ _add(
         "ci",
         "pico-i686",
         "codegen-verify",
+        "formal-models",
         "verdict-legs",
         "session-planes",
         # Layer C1g, peeled off session-planes for its budget: the same build.
@@ -615,6 +620,9 @@ _add(
         "pico-i686",
         "validate-codegen",
         "codegen-verify",
+        # The sce-codegen build of Layer FM's job reaches `libxml`, whose build
+        # script probes libxml-2.0 through this tool.
+        "formal-models",
         "verdict-legs",
         # The session-planes job, peeled off `ci` for its budget. It builds only
         # wz-session-core (and what that crate resolves), which reaches neither
