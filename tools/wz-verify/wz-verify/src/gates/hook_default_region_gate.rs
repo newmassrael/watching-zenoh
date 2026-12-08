@@ -993,7 +993,7 @@ mod tests {
         assert_eq!(
             lines[1 + REQUIRED.len() + DEFERRED.len()],
             "hook-default-region: OK -- 9 check(s) run on every push through .githooks/pre-push, \
-             12 deferral(s) are still deferred, 13 check(s) left to hosted lanes run there"
+             10 deferral(s) are still deferred, 12 check(s) left to hosted lanes run there"
         );
         let refused = check(
             &fixture_hook(&every_required(), None),
@@ -1020,7 +1020,7 @@ mod tests {
         hosted_holds("a lane whose code does not run the check");
         hosted_holds("a check moved off pre-commit that still runs there");
         assert_eq!(hosted_rows().len(), 6);
-        assert_eq!(hosted_count(), 13);
+        assert_eq!(hosted_count(), 12);
     }
 
     #[test]
