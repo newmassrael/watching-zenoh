@@ -34,8 +34,8 @@ and named on stderr; a row for a crate that is no member is named on stderr and 
 leave every member examined, so neither refuses. A table that drifts shows up as an unbalanced
 pair of census jobs, which `job-budget-margin.sh` already reports. The census's key times are
 not refreshed by hand: the census prints each one, its run files them into the layer's time
-record (`test_sets.py`, deploy/test-sets/times/C1cn.txt), and `nondefault-tests-gate.sh` hands
-this plan that record over the table's crate rows (`--weights`).
+record (`test_sets.py`, deploy/test-sets/times/C1cn.txt), and the census job hands this plan
+that record over the table's crate rows (`WZ_CENSUS_TIMES`, then `--weights`).
 
 ## The census's units
 

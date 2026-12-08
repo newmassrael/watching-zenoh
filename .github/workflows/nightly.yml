@@ -364,7 +364,9 @@ jobs:
   # DEALT BY COST, IN UNITS. `census_shard_plan --units` deals the census's
   # units by measured cost (each key's time in deploy/test-sets/times/C1cn.txt,
   # which the verification run files, over `c1cn_census_weights.tsv`'s crate
-  # rows): a member's population,
+  # rows; the job reads the record in a step of its own and names the file to
+  # the lane, so the lane's digest does not move with each filing): a member's
+  # population,
   # and each set of its legs that name one feature set (one build). It used to
   # deal whole members, and run 47633449680 read two of them past what a job
   # holds alone: wz-capi-coop and wz-capi-pico, each the only member of its
@@ -489,6 +491,9 @@ jobs:
       - name: Reuse the RocksDB native engine across feature sets
         uses: ./.github/actions/rocksdb-engine
 
+      - name: Weigh the census's units by the layer's time record
+        run: python3 -I scripts/lib/test_sets.py --timed C1cn > "$RUNNER_TEMP/c1cn-times"
+
       - name: Prerequisites ready
         id: ready
         run: echo "every prerequisite of this job's lanes passed"
@@ -511,6 +516,8 @@ jobs:
         #
         # R2156 added its second half — `nondefault-tests-gate.sh --census`,
         # which asks whether anything RUNS the code the half above compiles.
+        env:
+          WZ_CENSUS_TIMES: ${{ runner.temp }}/c1cn-times
         run: bash scripts/run-ci.sh --layer C1cn
 
       - name: Hand this shard's census units to the join

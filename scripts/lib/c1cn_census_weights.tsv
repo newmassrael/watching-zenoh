@@ -7,9 +7,10 @@
 #
 # A key's time is no row here: the census prints a `test-sets timed` line for each population and
 # leg it listed, the verification run files those into the layer's time record
-# (deploy/test-sets/times/C1cn.txt, scripts/lib/test_sets.py), and the plan reads that record
-# over this table (`census_weights` in nondefault-tests-gate.sh). A row here is read only for a
-# crate or key the record does not hold, so the table is not refreshed by hand.
+# (deploy/test-sets/times/C1cn.txt, scripts/lib/test_sets.py), and the census job hands the plan
+# that record over this table (`WZ_CENSUS_TIMES`, `census_weights` in nondefault-tests-gate.sh).
+# A row here is read only for a crate or key the record does not hold, so the table is not
+# refreshed by hand.
 #
 # The crate rows below were read before the census had units. Source: run 47633449680 (0ca30c09ff), the `(Ns)` the census printed after each member. A
 # member whose census failed printed no figure; its row is the time from the member before it

@@ -732,7 +732,7 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
     # its timeout) has none and reaches the join as missing. Each population and each leg that
     # listed prints its own cost as a `test-sets timed` line, which the verification run files into
     # the layer's time record (`scripts/lib/test_sets.py`, deploy/test-sets/times/C1cn.txt), the
-    # record the plan weighs the units by (`census_weights`). One that did not list stopped early,
+    # record a sharded census weighs its units by (`census_weights`). One that did not list stopped early,
     # so its time says nothing of its cost and is not recorded.
     census_timed() {
         echo "test-sets timed: C1cn $1 $(date -u +%Y-%m-%dT%H:%M:%SZ) $2"
@@ -1003,20 +1003,22 @@ if [[ "${1:-}" == "--census" || "${1:-}" == "--census-join" ]]; then
         exit 1
     }
 
-    # The weights the census's units are dealt by: each key the layer's time record holds at the
-    # time its last run measured (`test_sets.py --timed C1cn`, the record and its pending files
-    # folded as the landing folds them), and each crate row of `c1cn_census_weights.tsv` the record
-    # does not hold, whose share a key with no time takes. Read from the tree, so every shard
-    # weighs alike.
+    # The weights the census's units are dealt by: each key of the file `WZ_CENSUS_TIMES` names,
+    # `<key> <seconds>` lines (`test_sets.py --timed C1cn`: the layer's time record and its pending
+    # files folded, the time each key's last run measured), and each crate row of
+    # `c1cn_census_weights.tsv` the file does not hold, whose share a key with no time takes. Unset,
+    # the table alone deals. The record moves with every run that files a time, so the census reads
+    # it only through the file its caller names: read here from the tree, each filing would move this
+    # lane's digest and run the lane again for weights that judge nothing.
     census_weights() {
-        local timed
-        timed="$(python3 -I "$here/test_sets.py" --timed C1cn)" || {
-            echo "nondefault-tests: FAIL -- test_sets.py could not read the C1cn time record" >&2
+        local times="${WZ_CENSUS_TIMES:-}"
+        if [[ -n "$times" && ! -r "$times" ]]; then
+            echo "nondefault-tests: FAIL -- WZ_CENSUS_TIMES=$times names no file to read" >&2
             return 1
-        }
-        awk 'NR == FNR { if (NF == 2) { seen[$1] = 1; print } next }
+        fi
+        awk 'FILENAME == ARGV[1] { if (NF == 2) { seen[$1] = 1; print } next }
              { sub(/#.*/, ""); if (NF == 2 && !($1 in seen)) print $1, $2 }' \
-            <(printf '%s\n' "$timed") "$here/c1cn_census_weights.tsv"
+            "${times:-/dev/null}" "$here/c1cn_census_weights.tsv"
     }
 
     # The units of shard `shard` of `shards`, listed into `out`. Which units a shard lists is
