@@ -26,6 +26,7 @@ pub mod argparse;
 pub mod ast;
 mod cfg;
 pub mod git;
+pub mod item_tables;
 mod lines;
 mod modules;
 pub mod py;
@@ -36,15 +37,14 @@ pub mod scratch;
 pub mod shell;
 mod strip;
 mod syntax;
-pub mod tables;
 mod tree;
 pub mod xml;
 pub mod yaml;
 
+pub use item_tables::Tables;
 pub use lines::LineIndex;
 pub use strip::{strip, Literals};
 pub use syntax::{ItemSpan, ModDecl, StructDef, StructField, Syntax};
-pub use tables::Tables;
 pub use tree::{
     glob_regex, CargoMetadata, CargoRun, Corpus, Entry, Error, ObjectId, Result, SourceFile,
 };

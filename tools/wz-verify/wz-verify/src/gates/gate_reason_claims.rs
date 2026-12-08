@@ -68,8 +68,8 @@ use std::sync::LazyLock;
 
 use wz_corpus::argparse::{Arg, Cli};
 use wz_corpus::ast::{BinOpKind, Ctx, Id, Tree, C, K};
+use wz_corpus::item_tables::{self as rust, Tables};
 use wz_corpus::pyre::{self, Re};
-use wz_corpus::tables::{self as rust, Tables};
 use wz_corpus::{py, pyparse, Corpus, Literals};
 
 use crate::gate::{prog, Context, Gate, Report};

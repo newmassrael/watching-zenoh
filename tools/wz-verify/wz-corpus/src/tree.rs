@@ -14,13 +14,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use indexmap::IndexMap;
 
 use crate::git::{git, git_line, Batch};
+use crate::item_tables::Tables;
 use crate::lines::LineIndex;
 use crate::modules;
 use crate::py;
 use crate::pyre::{self, Re};
 use crate::strip::{strip, Literals};
 use crate::syntax::Syntax;
-use crate::tables::Tables;
 
 /// Why the corpus could not answer: a git command failed, a file could not be read or parsed.
 #[derive(Clone, Debug, PartialEq, Eq)]
