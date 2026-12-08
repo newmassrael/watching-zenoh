@@ -45,8 +45,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+from pathlib import Path
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import formal_tools  # noqa: E402  (a sibling: the pinned TLA+ tools)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
