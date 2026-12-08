@@ -31,10 +31,14 @@ use crate::wire_id::{EntityId, RequestId};
 /// itself: it keeps the session's tables ([`Self::tables`]), which the session's own declarations
 /// are numbered and named by and its pending gets are rows of.
 pub trait SessionParts {
+    /// What the engine keeps of its own beside the session under the same hold: its links and
+    /// what they run on, its config and its policies. The state's first part, dropped first, so a
+    /// link is let go of before the tables and keys its declarations name.
+    type Engine;
     /// The session's table of its faces: each face's row, what its watchers are still to be told of
     /// it, and the kind of face each place holds ([`crate::face_table::FaceTable`]), the rows its
-    /// link machine reads by the face's place. Dropped first of the state's parts: its rows read
-    /// the keys the application's half holds.
+    /// link machine reads by the face's place. Dropped after the engine's part and before the
+    /// session's other parts: its rows read the keys the application's half holds.
     type Faces;
     /// What the application holds: the session's tables, once for the session however many faces
     /// it holds. Dropped after the faces' rows, whose sets read the keys it holds.
@@ -72,6 +76,9 @@ pub trait SessionParts {
     type KeyIds;
     /// The ids of the session's gets of its own queryables ([`LocalRequests`]).
     type LocalRequests;
+    /// What the state keeps only to drop it after every other part: the memory the other parts lie
+    /// in and the owners that give it back. The state's last part.
+    type Holds;
 
     /// The session's tables, where `app` keeps them, to read.
     fn tables(app: &Self::App) -> &SessionTables<Self::Callbacks, Self::Storage>;
@@ -111,9 +118,12 @@ impl<P: SessionParts> SessionState<P> {
 }
 
 /// The session's part of an engine's state: the tables of what it declared and asked, over every
-/// link. Its fields are dropped in the order they are declared, the faces' table first, then the
-/// application's half.
+/// link, between what the engine keeps beside them and what is held only to be dropped after them.
+/// Its fields are dropped in the order they are declared: the engine's part, the faces' table, the
+/// application's half, and the held parts last.
 pub struct SessionState<P: SessionParts> {
+    /// What the engine keeps beside the session ([`SessionParts::Engine`]).
+    pub engine: P::Engine,
     /// The session's table of its faces ([`SessionParts::Faces`]).
     pub faces: P::Faces,
     /// What the application holds: the session's tables.
@@ -147,6 +157,8 @@ pub struct SessionState<P: SessionParts> {
     pub plane: P::Queryables,
     /// The plane the session's gets are handed their replies through.
     pub gets: P::Gets,
+    /// What is held only to be dropped after every other part ([`SessionParts::Holds`]).
+    pub holds: P::Holds,
 }
 
 #[cfg(all(feature = "alloc", target_has_atomic = "ptr"))]
@@ -278,6 +290,7 @@ mod tests {
             enum $name {}
 
             impl SessionParts for $name {
+                type Engine = ();
                 type App = Tables;
                 type Callbacks = NoCallbacks;
                 type Storage = Built;
@@ -292,6 +305,7 @@ mod tests {
                 type Gets = ();
                 type KeyIds = ();
                 type LocalRequests = LocalRequests;
+                type Holds = ();
 
                 fn tables(app: &Tables) -> &Tables {
                     app
@@ -377,6 +391,7 @@ mod tests {
     fn new_state<P>() -> SessionState<P>
     where
         P: SessionParts<
+            Engine = (),
             App = Tables,
             Departed = (),
             Faces = (),
@@ -388,10 +403,12 @@ mod tests {
             KeyIds = (),
             Keys = KeySpace,
             LocalRequests = LocalRequests,
+            Holds = (),
         >,
         P::Watchers: Default,
     {
         SessionState {
+            engine: (),
             app: crate::built_tables::of_build::<NoCallbacks>(),
             departed: (),
             faces: (),
@@ -406,6 +423,7 @@ mod tests {
             replay_pacing: None,
             plane: (),
             gets: (),
+            holds: (),
         }
     }
 

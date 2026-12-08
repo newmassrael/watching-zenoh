@@ -6938,6 +6938,8 @@ struct CoopSession<Rec, Abi>(
 );
 
 impl<Rec: 'static, Abi: EngineCallbacks> SessionParts for CoopSession<Rec, Abi> {
+    /// The engine's half is a field of the engine's state beside the session's (`Core`).
+    type Engine = ();
     type App = AppStore<Abi>;
     type Faces = FaceTable<Rec>;
     type Departed = registry::Departed;
@@ -6976,6 +6978,9 @@ impl<Rec: 'static, Abi: EngineCallbacks> SessionParts for CoopSession<Rec, Abi> 
     type KeyIds = ();
     /// The session's own gets carry their rows' request ids (`LegRid::OfGet`): no counter apart.
     type LocalRequests = ();
+    /// What is held to be dropped after the session is a field of the engine's state after it
+    /// (`Core`).
+    type Holds = ();
 
     fn tables(app: &AppStore<Abi>) -> &CoopTables<Abi> {
         tables(app)
@@ -13172,6 +13177,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             // state (`direct`).
             addr_of_mut!((*transport).router).write(());
             let session = addr_of_mut!((*at).session);
+            addr_of_mut!((*session).engine).write(());
             #[cfg(feature = "connectivity")]
             addr_of_mut!((*session).watchers).write(watchers);
             #[cfg(not(feature = "connectivity"))]
@@ -13182,6 +13188,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
             #[cfg(not(feature = "shared-key-ids"))]
             addr_of_mut!((*session).key_ids).write(());
             addr_of_mut!((*session).local_requests).write(());
+            addr_of_mut!((*session).holds).write(());
             addr_of_mut!((*session).matching).write(MatchingRead::default());
             addr_of_mut!((*session).replay_pacing)
                 .write(ReplayPacing::of_snapshot(&policy, resolve_limits(&config)));
@@ -13392,6 +13399,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                     },
                 session:
                     SessionState {
+                        engine: (),
                         faces: _,
                         app: _,
                         departed: _,
@@ -13406,6 +13414,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                         replay_pacing: _,
                         plane: _,
                         gets: _,
+                        holds: (),
                     },
                 #[cfg(wz_on_use)]
                     _handle: _,

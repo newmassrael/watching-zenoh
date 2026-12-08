@@ -1634,6 +1634,7 @@ mod state_look_tests {
     enum Parts {}
 
     impl SessionParts for Parts {
+        type Engine = ();
         type Faces = Lives;
         type App = Tables;
         type Departed = ();
@@ -1648,6 +1649,7 @@ mod state_look_tests {
         type Gets = ();
         type KeyIds = ();
         type LocalRequests = LocalRequests;
+        type Holds = ();
 
         fn tables(app: &Tables) -> &Tables {
             app
@@ -1672,6 +1674,7 @@ mod state_look_tests {
             })
             .collect();
         SessionState {
+            engine: (),
             faces: Lives(lives),
             app: crate::built_tables::of_build::<NoCallbacks>(),
             departed: (),
@@ -1686,6 +1689,7 @@ mod state_look_tests {
             replay_pacing: None,
             plane: (),
             gets: (),
+            holds: (),
         }
     }
 

@@ -2840,6 +2840,7 @@ pub(super) mod test_faces {
             unsafe { wz_session_core::placed::Placed::written_at(at, |_| {}) }
         };
         SessionState {
+            engine: (),
             faces,
             decl_watches: watches_beside(&delivery),
             app,
@@ -2863,6 +2864,7 @@ pub(super) mod test_faces {
             #[cfg(not(feature = "queryable"))]
             plane: (),
             gets,
+            holds: (),
         }
     }
 
