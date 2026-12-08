@@ -231,8 +231,8 @@ impl Conn {
 
     /// Whether the peer acknowledged every byte of every stream this end writes, its end
     /// included: quinn counts a stream as sending until then (`Streams::send_streams`), and its
-    /// close does not deliver what it holds unacknowledged. A connection that ended has nothing
-    /// more to deliver.
+    /// close does not deliver what it holds unacknowledged, nor goes out itself while that fills
+    /// the congestion window. A connection that ended has nothing more to deliver.
     fn delivered(&mut self) -> bool {
         matches!(self.state, State::Ended(_)) || self.conn.streams().send_streams() == 0
     }

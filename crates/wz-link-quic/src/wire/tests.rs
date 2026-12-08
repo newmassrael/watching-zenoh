@@ -203,6 +203,7 @@ fn lossy_host(pki: &Pki, tally: &Arc<Tally>) -> QuicHost<Lossy> {
 const LOOPBACK: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
 /// `step` asked until it answers, within five seconds.
+#[track_caller]
 fn until<T>(mut step: impl FnMut() -> Option<T>) -> T {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -509,68 +510,95 @@ fn a_shutdown_is_read_after_every_byte_written_before_it() {
     );
 }
 
-/// What the accepted end of a fresh connection wrote, the dialer's first frame read, its sending
-/// half then ended, and the end let go of: at once, or once it reads that the peer acknowledged
-/// everything (`StreamSocket::delivered`) when `waits` says so. What the dialer read is answered,
-/// up to the end it read; it reads the end within the test's bound, so a connection let go of is
-/// closed at once and not left to its idle timeout.
-fn let_go_after_shutdown(host: &QuicHost<Udp>, written: &[u8], waits: bool) -> Vec<u8> {
-    let (dial, accepted, _listening) = meet(host, host, QuicStreams::DEFAULT);
+/// A fresh connection whose accepted end, once it read the dialer's first frame, wrote `written`
+/// and ended its sending half; the listener is kept, and driven by nothing.
+fn shut_after(
+    host: &QuicHost<Udp>,
+    written: &[u8],
+) -> (QuicConnection<Udp>, QuicConnection<Udp>, QuicListener<Udp>) {
+    let (dial, accepted, listening) = meet(host, host, QuicStreams::DEFAULT);
     let opening = frame(b"the dialer's first frame");
     write_all(&dial, &opening, Priority::Control);
     assert_eq!(read(&accepted, &dial, opening.len()), opening);
     write_all(&accepted, written, Priority::Control);
     accepted.shutdown();
-    let mut got = Vec::new();
-    let mut buf = [0u8; 4096];
-    let mut read_on = |got: &mut Vec<u8>| match dial.try_read(&mut buf) {
-        Ok(Some(0)) | Err(_) => true,
-        Ok(Some(read)) => {
-            got.extend_from_slice(&buf[..read]);
-            false
-        }
-        Ok(None) => false,
-    };
-    if waits {
-        assert!(
-            !accepted.delivered(),
-            "CONTROL: nothing the dialer has not read is acknowledged yet"
-        );
-        until(|| {
-            assert!(
-                !read_on(&mut got),
-                "no end before the connection is let go of"
-            );
-            accepted.delivered().then_some(())
-        });
-    }
-    drop(accepted);
-    until(|| read_on(&mut got).then_some(()));
-    got
+    (dial, accepted, listening)
 }
 
-/// An end let go of once its peer acknowledged everything it wrote before its shutdown is read
-/// whole, then the end; one let go of at once is read in part, since quinn's close does not
-/// deliver what the peer has not acknowledged, which is why the link's close waits for the
-/// delivery before it lets go (`StreamFlow::close_turn`). Either way the peer reads the end at
-/// once, the connection closed as it is let go of rather than at its idle timeout. The CONTROL is
-/// the end let go of at once. Turned red by a delivery read before the peer acknowledged the last
-/// byte (`Conn::delivered`), or by a drop that does not close the connection (`until`'s bound).
+/// Everything `end` holds to read now, added to `got`, each read driving its endpoint.
+fn read_out(end: &QuicConnection<Udp>, got: &mut Vec<u8>) {
+    let mut buf = [0u8; 4096];
+    while let Ok(Some(read)) = end.try_read(&mut buf) {
+        if read == 0 {
+            break;
+        }
+        got.extend_from_slice(&buf[..read]);
+    }
+}
+
+/// Whether `end`'s connection ended: closed by its peer, or forgotten by its endpoint.
+fn ended(end: &QuicConnection<Udp>) -> bool {
+    end.peek(|conn| matches!(conn.state, State::Ended(_)))
+        .unwrap_or(true)
+}
+
+/// A connection let go of with its congestion window full of what its peer has not acknowledged
+/// loses the rest, and does not even close: quinn's close does not deliver unacknowledged data,
+/// and the packet that carries it is held behind that window like the data, so the peer is left
+/// to its idle timeout. One let go of once its peer acknowledged everything it wrote before its
+/// shutdown (`StreamSocket::delivered`), as the link's close waits for (`StreamFlow::close_turn`),
+/// is read whole and closed at once. The CONTROL is the end let go of at once, the dialer
+/// acknowledging nothing meanwhile. Turned red by a delivery read before the peer acknowledged
+/// the last byte (`Conn::delivered`), or by a close held after it.
 #[test]
-fn an_end_let_go_once_delivered_is_read_whole_then_ended() {
+fn an_end_let_go_once_delivered_is_read_whole_then_closed_at_once() {
     let pki = Pki::new();
     let host = pki.host();
     let written: Vec<u8> = (0..8u8).flat_map(|at| frame(&[at; 32 * 1024])).collect();
-    let at_once = let_go_after_shutdown(&host, &written, false);
-    assert!(
-        at_once.len() < written.len(),
-        "CONTROL: an end let go of at once loses what was not acknowledged ({} of {} read)",
-        at_once.len(),
-        written.len()
-    );
-    let delivered = let_go_after_shutdown(&host, &written, true);
-    assert_eq!(delivered.len(), written.len(), "every byte read");
-    assert!(delivered == written, "in the order written");
+    {
+        let (dial, accepted, _listening) = shut_after(&host, &written);
+        // The accepted end alone driven, long enough for its pacing to let its whole window go.
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_millis(50) {
+            let _ = accepted.try_read(&mut []);
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            !accepted.delivered(),
+            "CONTROL: the dialer acknowledged nothing"
+        );
+        drop(accepted);
+        let mut got = Vec::new();
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_millis(500) {
+            read_out(&dial, &mut got);
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            got.len() < written.len(),
+            "CONTROL: what was not acknowledged is lost ({} of {} read)",
+            got.len(),
+            written.len()
+        );
+        assert!(
+            !ended(&dial),
+            "CONTROL: the close was held behind the window, leaving the dialer open"
+        );
+    }
+    let (dial, accepted, _listening) = shut_after(&host, &written);
+    assert!(!accepted.delivered(), "nothing acknowledged yet");
+    let mut got = Vec::new();
+    until(|| {
+        read_out(&dial, &mut got);
+        accepted.delivered().then_some(())
+    });
+    drop(accepted);
+    until(|| {
+        read_out(&dial, &mut got);
+        ended(&dial).then_some(())
+    });
+    assert_eq!(got.len(), written.len(), "every byte read");
+    assert!(got == written, "in the order written");
 }
 
 /// A listener whose first answer the dialler lost sends it again when its endpoint's timer comes
