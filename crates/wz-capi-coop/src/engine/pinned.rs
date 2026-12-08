@@ -564,10 +564,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                                         );
                                     }
                                 } else if call.row().column().is_some() {
-                                    self.walk_kept(
+                                    self.walk_turn(
                                         call.row(),
                                         wz_capi_port::column::Entry::Sample(sample),
-                                        Some(sample),
                                     );
                                 } else {
                                     call.hand_pinned(sample);

@@ -34,8 +34,6 @@ use crate::advanced_cache::Overflow;
 use crate::advanced_contract::AdvancedContract;
 use crate::prelude::*;
 use crate::sync::{lock_or_panic, CalledGuard, Mutex};
-#[cfg(feature = "engine-host")]
-use wz_capi_port::column::ColumnOut;
 #[cfg(feature = "advanced-recovery")]
 pub use wz_capi_port::column::{Job, JobOut};
 
@@ -85,12 +83,6 @@ pub struct Miss {
 }
 
 impl Miss {
-    /// A miss of `nb` samples of `source`, as a host hands on one the machine staged.
-    #[cfg(feature = "engine-host")]
-    pub(crate) fn of(source: EntityGlobalId, nb: u32) -> Self {
-        Self { source, nb }
-    }
-
     /// The source whose samples were missed.
     pub fn source(&self) -> EntityGlobalId {
         self.source
@@ -152,8 +144,8 @@ pub struct MissHandlers {
     listeners: Option<Box<dyn Listeners>>,
 }
 
-/// Where a hole the machine finds is told: its miss listeners at once, or, where its host walks it
-/// as a column of its subscriber's row, the engine's staging, in order with the samples.
+/// Where a hole the machine finds is told: its miss listeners, or, where its host walks it as a
+/// column of its subscriber's row, the host's, in order with the samples.
 trait Report {
     /// Tell `miss`.
     fn fire(&mut self, miss: Miss);
@@ -849,8 +841,7 @@ impl SourceRow {
 fn owner(slot: usize) -> u32 {
     u32::try_from(slot).map_or(u32::MAX, |slot| slot.saturating_add(1))
 }
-/// What the first byte of a hold-back span lies on, and what each part of it after the ring is
-/// laid on: the ring's records' alignment, which no entry of the staging's queues exceeds.
+/// What the first byte of a hold-back span lies on: the ring's records' alignment.
 #[cfg(feature = "advanced-recovery")]
 const SPAN_ALIGN: usize = 8;
 
@@ -863,102 +854,18 @@ const fn span_aligned(n: usize) -> Option<usize> {
     }
 }
 
-/// The gets on a source or on the history the staging's queue keeps at most: one in flight for
-/// each source row (its `pending_queries` gate, which keeps the row from going while it is up),
-/// and the history's. A get past them is ended unasked ([`Stage::ask`]).
-#[cfg(feature = "engine-host")]
-const KEPT_ASKS: usize = caps::MAX_ADVANCED_SOURCES + 1;
-
-/// The starts and stops of a source's periodic job the staging's queue keeps at most: for each row
-/// of sources the stop of its last source's job and the start of its new one's. A start or a stop
-/// past them is not kept ([`Stage::job`]).
-#[cfg(feature = "engine-host")]
-const KEPT_JOBS: usize = 2 * caps::MAX_ADVANCED_SOURCES;
-
-/// The holes the staging's queue keeps beyond one for each sample it keeps: as many sources as the
-/// table has rows, and one more for a sample of a source the table has no row for.
-#[cfg(feature = "engine-host")]
-const KEPT_TRAILING_HOLES: usize = caps::MAX_ADVANCED_SOURCES + 1;
-
-/// The holes the staging's queue keeps at most beside a ring of at most `records` records. A hole
-/// joins the last hole of its source kept unless a sample of that source was kept after it
-/// ([`Staging::keep_hole`]), so a source's holes are at most one more than its samples kept, and
-/// the samples kept are the ring's records and the walk's own sample's place. A hole past this
-/// bound, which only more than [`KEPT_TRAILING_HOLES`] sources each with a hole and no sample
-/// kept after it reach, is counted on the subscriber ([`State::unattributed_losses`]).
-#[cfg(feature = "engine-host")]
-const fn holes_bound(records: usize) -> Option<usize> {
-    records.checked_add(1 + KEPT_TRAILING_HOLES)
-}
-
-/// The places of the staging's queue of what the walks keep for their hand-outs, beside a ring
-/// that holds at most `records` records. What it keeps is bounded by kind, whatever the walks, so
-/// it never fills:
-/// - held samples and keys a get is asked on: each is a record of the ring, `records` at most;
-/// - gets on a source or the history: [`KEPT_ASKS`] at most;
-/// - starts and stops of a source's periodic job: [`KEPT_JOBS`] at most;
-/// - the walk's own sample's place: one at most ([`Stage::entry`]);
-/// - holes: [`holes_bound`] at most.
-#[cfg(feature = "engine-host")]
-const fn kept_outs(records: usize) -> Option<usize> {
-    let Some(holes) = holes_bound(records) else {
-        return None;
-    };
-    match holes.checked_add(records) {
-        Some(outs) => outs.checked_add(KEPT_ASKS + KEPT_JOBS + 1),
-        None => None,
-    }
-}
-
-/// The bytes the queue of a host's staging takes beside a ring of `ring` bytes (`Staging`):
-/// none where no engine hosts the machine, which stages nothing. `None` past the address space.
-#[cfg(feature = "advanced-recovery")]
-const fn staging_bytes(ring: usize) -> Option<usize> {
-    #[cfg(feature = "engine-host")]
-    {
-        let records = super::ring::most_records(ring);
-        match kept_outs(records) {
-            Some(outs) => outs.checked_mul(core::mem::size_of::<Option<KeptOut>>()),
-            None => None,
-        }
-    }
-    #[cfg(not(feature = "engine-host"))]
-    {
-        let _ = ring;
-        Some(0)
-    }
-}
-
-/// The bytes of a hold-back span whose ring takes `ring` bytes: the ring, then its staging's
-/// queue on [`SPAN_ALIGN`]. `None` past the address space.
-#[cfg(feature = "advanced-recovery")]
-const fn span_bytes_for_ring(ring: usize) -> Option<usize> {
-    match (span_aligned(ring), staging_bytes(ring)) {
-        (Some(ring), Some(staging)) => ring.checked_add(staging),
-        _ => None,
-    }
-}
-
 /// The bytes of the span a subscriber holds samples back in when its host lends none: a ring of
-/// `ADVANCED_SUBSCRIBER_PENDING_BYTES` and its staging's queue.
+/// `ADVANCED_SUBSCRIBER_PENDING_BYTES`.
 #[cfg(feature = "advanced-recovery")]
-const INLINE_SPAN_BYTES: usize = match span_bytes_for_ring(caps::ADVANCED_SUBSCRIBER_PENDING_BYTES)
-{
+const INLINE_SPAN_BYTES: usize = match span_aligned(caps::ADVANCED_SUBSCRIBER_PENDING_BYTES) {
     Some(bytes) => bytes,
     None => panic!("the build's hold-back span fits the address space"),
 };
 
-// The queue starts on the alignment the span's parts are laid on, so it is on its entries'.
-#[cfg(feature = "engine-host")]
-const _: () = assert!(
-    core::mem::align_of::<Option<KeptOut>>() <= SPAN_ALIGN,
-    "the staging's queue lies on its entries' alignment in a hold-back span"
-);
-
 /// The bytes the samples a subscriber's sources hold back lie in when its host lends none, as the
 /// records of one ring (`advanced_subscriber::ring`) sized at build
-/// (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), with its staging's queue after it ([`carve`]), kept
-/// with the subscriber, so holding a sample takes no memory. Zeroed, it is an empty ring.
+/// (`ADVANCED_SUBSCRIBER_PENDING_BYTES`), kept with the subscriber, so holding a sample takes no
+/// memory. Zeroed, it is an empty ring.
 #[cfg(feature = "advanced-recovery")]
 #[repr(C, align(8))]
 pub(crate) struct PendingSpan([u8; INLINE_SPAN_BYTES]);
@@ -976,68 +883,9 @@ impl PendingSpan {
         Self([0; INLINE_SPAN_BYTES])
     }
 
-    /// The span at `at`, as its address: what a state lays its ring and its queue over.
+    /// The span at `at`, as its address: what a state lays its ring over.
     pub(crate) fn at(at: NonNull<Self>) -> NonNull<[u8]> {
         NonNull::slice_from_raw_parts(at.cast::<u8>(), INLINE_SPAN_BYTES)
-    }
-}
-
-/// A hold-back span laid out ([`carve`]): the bytes of its ring, the most records the ring holds,
-/// and the place of its staging's queue with how many entries it takes.
-#[cfg(feature = "advanced-recovery")]
-#[derive(Clone, Copy)]
-struct Carved {
-    ring: NonNull<[u8]>,
-    #[cfg(feature = "engine-host")]
-    records: usize,
-    #[cfg(feature = "engine-host")]
-    kept: (NonNull<Option<KeptOut>>, usize),
-}
-
-/// `span` laid out as a ring and, after it on [`SPAN_ALIGN`], the queue of its staging sized
-/// for the most records the ring holds: the ring takes the most bytes whose queue still fits. A
-/// span too short for the queue of an empty ring is a ring of no bytes and a queue of no entry.
-/// `span`'s first byte lies on [`SPAN_ALIGN`] (`HoldBack`, [`PendingSpan`]).
-#[cfg(feature = "advanced-recovery")]
-fn carve(span: NonNull<[u8]>) -> Carved {
-    let len = span.len();
-    let fits = |ring: usize| span_bytes_for_ring(ring).is_some_and(|bytes| bytes <= len);
-    // The bytes a span takes grow with its ring's, so the most that fit are found by halving.
-    let ring = if fits(0) {
-        let (mut fit, mut over) = (0usize, len);
-        while fit < over {
-            let mid = fit + (over - fit).div_ceil(2);
-            if fits(mid) {
-                fit = mid;
-            } else {
-                over = mid - 1;
-            }
-        }
-        fit
-    } else {
-        0
-    };
-    let base = span.cast::<u8>();
-    #[cfg(feature = "engine-host")]
-    let (records, kept) = {
-        let (records, outs) = if fits(0) {
-            let records = super::ring::most_records(ring);
-            (records, kept_outs(records).unwrap_or(0))
-        } else {
-            (0, 0)
-        };
-        let kept_at = span_aligned(ring).unwrap_or(0);
-        // SAFETY: the offset lies inside the span or at its end (`fits`), whose first byte is on
-        // `SPAN_ALIGN`, so the queue's place is on its entries' alignment (asserted above).
-        let at = unsafe { NonNull::new_unchecked(base.as_ptr().add(kept_at.min(len)).cast()) };
-        (records, (at, outs))
-    };
-    Carved {
-        ring: NonNull::slice_from_raw_parts(base, ring),
-        #[cfg(feature = "engine-host")]
-        records,
-        #[cfg(feature = "engine-host")]
-        kept,
     }
 }
 
@@ -1069,7 +917,7 @@ impl HoldBack {
 
     /// The span a host lends a subscriber, whose full ring does what `overflow` says: `None` for
     /// one whose first byte is off [`HOLD_BACK_ALIGN`], or shorter than a ring of one record of no
-    /// sample takes with its queues (`hold_back_bytes(1, 0)`).
+    /// sample takes (`hold_back_bytes(1, 0)`).
     ///
     /// # Safety
     /// `span` is valid for reads and writes, and nothing but the subscriber it is handed to reaches
@@ -1087,28 +935,22 @@ pub const HOLD_BACK_ALIGN: usize = SPAN_ALIGN;
 
 /// The bytes of a span a host lends a subscriber ([`HoldBack::lent`]) whose ring holds
 /// `samples` samples (one at least) whose key, payload, encoding schema and attachment take
-/// `sample_bytes` together, with the queues its staging keeps beside it; `None` past the address
-/// space.
+/// `sample_bytes` together; `None` past the address space.
 #[cfg(feature = "engine-host")]
 pub fn hold_back_bytes(samples: usize, sample_bytes: usize) -> Option<usize> {
-    span_bytes_for_ring(super::ring::span_for(samples, sample_bytes)?)
+    span_aligned(super::ring::span_for(samples, sample_bytes)?)
 }
 
-/// The owner a record carries that the machine holds for its host to hand on: no source's
-/// (`owner` numbers the sources from 1, far below it).
+/// The owner a record carries that the machine keeps apart from every source's chain for its host
+/// (a token's key until its get is asked, an entry of a walk made from inside another until it is
+/// walked): no source's (`owner` numbers the sources from 1, far below it).
 #[cfg(feature = "engine-host")]
-const HANDED: u32 = u32::MAX;
-
-/// The source `view` names, when it names one.
-#[cfg(feature = "engine-host")]
-fn source_of(view: &SampleRef<'_>) -> Option<EntityGlobalId> {
-    view.source_info.and_then(|info| info.source_id())
-}
+pub(crate) const HANDED: u32 = u32::MAX;
 
 /// A record of a key alone: what the machine keeps of a token's own key for the get its host asks
 /// on it.
 #[cfg(feature = "engine-host")]
-fn key_only(key: &str) -> SampleRef<'_> {
+pub(crate) fn key_only(key: &str) -> SampleRef<'_> {
     SampleRef::new(
         key,
         &[],
@@ -1117,332 +959,69 @@ fn key_only(key: &str) -> SampleRef<'_> {
     )
 }
 
-/// A queue of values, first in first out, over places its span lends it ([`carve`]).
+/// What a walk of the machine by its engine's host hands on as it goes ([`State::walk`]): the
+/// host's sample callback, its miss listeners, its jobs, and the gets it asks, which it asks once
+/// the walk let go of the state, as a get may be answered inside its own asking. Each is a
+/// function of the host's over its place.
 #[cfg(feature = "engine-host")]
-struct Fifo<T: Copy> {
-    items: NonNull<Option<T>>,
-    places: usize,
-    first: usize,
-    len: usize,
+#[derive(Clone, Copy)]
+pub(crate) struct HostOut {
+    at: *const (),
+    sample: unsafe fn(*const (), Delivery<'_>),
+    miss: unsafe fn(*const (), Miss),
+    job: unsafe fn(*const (), JobOut) -> bool,
+    ask: unsafe fn(*const (), wz_capi_port::column::Ask) -> bool,
 }
 
 #[cfg(feature = "engine-host")]
-impl<T: Copy> Fifo<T> {
-    /// An empty queue over the `places` entries at `items`, each written empty.
+impl HostOut {
+    /// The outs of the host at `at`: `sample` hands a sample to the program, `miss` tells a
+    /// hole, `job` starts or stops a source's job and answers whether it took it, `ask` keeps a
+    /// get to ask after the walk and answers whether it kept it.
     ///
     /// # Safety
-    /// `items` is valid for reads and writes of `places` entries, on their alignment, and nothing
-    /// but this queue reaches them while it stands.
-    unsafe fn over(items: NonNull<Option<T>>, places: usize) -> Self {
-        for at in 0..places {
-            // SAFETY: the caller's: `at` is below the places lent.
-            unsafe { items.as_ptr().add(at).write(None) };
-        }
+    /// Each function may be called with `at` on the walk's thread while the walk it is handed to
+    /// runs, the state borrowed by that walk.
+    pub(crate) const unsafe fn new(
+        at: *const (),
+        sample: unsafe fn(*const (), Delivery<'_>),
+        miss: unsafe fn(*const (), Miss),
+        job: unsafe fn(*const (), JobOut) -> bool,
+        ask: unsafe fn(*const (), wz_capi_port::column::Ask) -> bool,
+    ) -> Self {
         Self {
-            items,
-            places,
-            first: 0,
-            len: 0,
+            at,
+            sample,
+            miss,
+            job,
+            ask,
         }
     }
 
-    /// The place `steps` past `from` round the queue's places. Every caller hands two numbers
-    /// below the places, so one subtraction takes the sum round: a remainder would divide, and
-    /// keep a check of a divisor of zero and its panic in every image.
-    fn around(&self, from: usize, steps: usize) -> usize {
-        let at = from + steps;
-        if at >= self.places {
-            at - self.places
-        } else {
-            at
-        }
+    /// Hand `sample` to the program.
+    fn sample(self, sample: Delivery<'_>) {
+        // SAFETY: `Self::new`'s: called inside the walk this out was handed to.
+        unsafe { (self.sample)(self.at, sample) }
     }
 
-    /// The entry at `at`, below the queue's places.
-    fn get(&self, at: usize) -> Option<T> {
-        debug_assert!(at < self.places);
-        // SAFETY: `at` is below the places `Self::over` was lent, which this queue reaches alone.
-        unsafe { *self.items.as_ptr().add(at) }
+    /// Start or stop a source's job: whether the host took it.
+    fn job(self, job: JobOut) -> bool {
+        // SAFETY: as `Self::sample`.
+        unsafe { (self.job)(self.at, job) }
     }
 
-    /// The entry at `at`, below the queue's places, to write.
-    fn get_mut(&mut self, at: usize) -> &mut Option<T> {
-        debug_assert!(at < self.places);
-        // SAFETY: as `Self::get`'s; `&mut self` keeps every other reference meanwhile.
-        unsafe { &mut *self.items.as_ptr().add(at) }
-    }
-
-    /// Put `value` last; `false` when the queue is full.
-    fn push(&mut self, value: T) -> bool {
-        if self.len == self.places {
-            return false;
-        }
-        let at = self.around(self.first, self.len);
-        *self.get_mut(at) = Some(value);
-        self.len += 1;
-        true
-    }
-
-    /// The first value, left in the queue.
-    fn front(&self) -> Option<T> {
-        if self.len == 0 {
-            return None;
-        }
-        self.get(self.first)
-    }
-
-    /// The first value, taken out.
-    fn pop(&mut self) -> Option<T> {
-        let value = self.front()?;
-        *self.get_mut(self.first) = None;
-        self.first = self.around(self.first, 1);
-        self.len -= 1;
-        Some(value)
-    }
-
-    /// The `i`th value from the first, to change.
-    fn nth_mut(&mut self, i: usize) -> Option<&mut T> {
-        if i >= self.len {
-            return None;
-        }
-        let at = self.around(self.first, i);
-        self.get_mut(at).as_mut()
-    }
-}
-
-/// What a host's walks of the machine leave with it: what they hand on, in the order kept, which
-/// the walk's hand-out takes after the engine's lock ([`State::take_kept`]). The queue lies in the
-/// hold-back span after its ring, sized for the most records the ring holds ([`carve`]), and what
-/// it keeps of each kind is counted against its bound ([`kept_outs`]).
-#[cfg(feature = "engine-host")]
-pub(crate) struct Staging {
-    kept: Fifo<KeptOut>,
-    /// The holes `kept` holds, and the most it may ([`holes_bound`]).
-    holes: usize,
-    most_holes: usize,
-    /// The gets on a source or the history `kept` holds, and the most it may ([`KEPT_ASKS`]).
-    asks: usize,
-    most_asks: usize,
-    /// The starts and stops of a job `kept` holds, and the most it may ([`KEPT_JOBS`]).
-    jobs: usize,
-    most_jobs: usize,
-    /// Whether `kept` holds the place of a walk's own sample, of which it holds one at most.
-    entry: bool,
-    /// The samples lost that no miss listener is told of, since the host last took the count.
-    lost: u64,
-}
-
-/// One thing the staging keeps for its host's hand-out, in the order kept.
-#[cfg(feature = "engine-host")]
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum KeptOut {
-    /// The record the machine holds at this place of its span for the sample callback, with the
-    /// source of its sample when it has one: kept until it is handed.
-    Held {
-        at: usize,
-        source: Option<EntityGlobalId>,
-    },
-    /// A hole: `nb` samples of `source` were lost.
-    Miss { source: EntityGlobalId, nb: u32 },
-    /// A get to ask.
-    Ask(wz_capi_port::column::Ask),
-    /// A start or a stop of a source's periodic job.
-    Job(JobOut),
-    /// The place of the sample the walk was handed, which the span had no room to copy, with its
-    /// source when it has one. The walk's own hand-out hands the sample here, where it is still
-    /// lent; a hand-out lent none tells it as a hole of its source.
-    Entry(Option<EntityGlobalId>),
-}
-
-#[cfg(feature = "engine-host")]
-impl KeptOut {
-    /// What the hand-out hands of it: none for a walk's own sample's place.
-    pub(crate) fn out(self) -> Option<ColumnOut> {
-        match self {
-            Self::Held { at, .. } => Some(ColumnOut::Held(at)),
-            Self::Miss { source, nb } => Some(ColumnOut::Miss { source, nb }),
-            Self::Ask(ask) => Some(ColumnOut::Ask(ask)),
-            Self::Job(job) => Some(ColumnOut::Job(job)),
-            Self::Entry(_) => None,
-        }
+    /// Keep `ask` to ask once the walk let go of the state: whether the host kept it.
+    fn ask(self, ask: wz_capi_port::column::Ask) -> bool {
+        // SAFETY: as `Self::sample`.
+        unsafe { (self.ask)(self.at, ask) }
     }
 }
 
 #[cfg(feature = "engine-host")]
-impl Staging {
-    /// An empty queue over the place `carved` names. A queue too short for what [`kept_outs`]
-    /// bounds, which only a span too short for any ring has, keeps nothing but held records.
-    ///
-    /// # Safety
-    /// The place is valid for reads and writes of its entries, and nothing but this staging
-    /// reaches it while it stands.
-    unsafe fn over(carved: &Carved) -> Self {
-        let records = carved.records;
-        let whole = kept_outs(records).is_some_and(|outs| carved.kept.1 >= outs);
-        // SAFETY: the caller's.
-        unsafe {
-            Self {
-                kept: Fifo::over(carved.kept.0, carved.kept.1),
-                holes: 0,
-                most_holes: if whole {
-                    holes_bound(records).unwrap_or(0)
-                } else {
-                    0
-                },
-                asks: 0,
-                most_asks: if whole { KEPT_ASKS } else { 0 },
-                jobs: 0,
-                most_jobs: if whole { KEPT_JOBS } else { 0 },
-                entry: false,
-                lost: 0,
-            }
-        }
-    }
-
-    /// Keep `kept` last, counted against its kind's bound, which its caller checked: `false` only
-    /// past the queue's places, which those bounds never reach. The places are the bounds summed,
-    /// so the queue is full only once a kind ran past its bound, as only a test's filling does
-    /// (`State::fill_kept`).
-    // Out of line: the walk, the outlet and the machine's own entries all keep through this body.
-    #[inline(never)]
-    fn keep(&mut self, kept: KeptOut) -> bool {
-        let pushed = self.kept.push(kept);
-        debug_assert!(
-            pushed || self.jobs > self.most_jobs,
-            "the staging keeps no more than its bounds (kept_outs)"
-        );
-        if pushed {
-            match kept {
-                KeptOut::Miss { .. } => self.holes += 1,
-                KeptOut::Ask(ask) if !matches!(ask.on, wz_capi_port::column::AskOn::Key(_)) => {
-                    self.asks += 1;
-                }
-                KeptOut::Job(_) => self.jobs += 1,
-                KeptOut::Entry(_) => self.entry = true,
-                _ => {}
-            }
-        }
-        pushed
-    }
-
-    /// The first thing kept, taken out, its kind's count with it.
-    fn pop(&mut self) -> Option<KeptOut> {
-        let kept = self.kept.pop()?;
-        match kept {
-            KeptOut::Miss { .. } => self.holes -= 1,
-            KeptOut::Ask(ask) if !matches!(ask.on, wz_capi_port::column::AskOn::Key(_)) => {
-                self.asks -= 1;
-            }
-            KeptOut::Job(_) => self.jobs -= 1,
-            KeptOut::Entry(_) => self.entry = false,
-            _ => {}
-        }
-        Some(kept)
-    }
-
-    /// Keep a hole of `nb` samples of `source`: joined to the last hole of the source kept when no
-    /// sample of the source was kept after it, so the source's order of holes and samples stays;
-    /// a hole told earlier than another source's sample staged before it is no order the listeners
-    /// read. Past [`holes_bound`] it is counted on the subscriber.
-    fn keep_hole(&mut self, source: EntityGlobalId, nb: u32) {
-        for i in (0..self.kept.len).rev() {
-            match self.kept.nth_mut(i) {
-                Some(KeptOut::Miss {
-                    source: last,
-                    nb: told,
-                }) if *last == source => {
-                    *told = told.saturating_add(nb);
-                    return;
-                }
-                Some(
-                    KeptOut::Held {
-                        source: Some(of), ..
-                    }
-                    | KeptOut::Entry(Some(of)),
-                ) if *of == source => break,
-                _ => {}
-            }
-        }
-        if self.holes < self.most_holes && self.keep(KeptOut::Miss { source, nb }) {
-            return;
-        }
-        self.lose(nb);
-    }
-
-    /// Count `nb` samples lost that no miss listener is told of.
-    fn lose(&mut self, nb: u32) {
-        self.lost = self.lost.saturating_add(u64::from(nb));
-    }
-}
-
-/// A walk's staging, as the outlet keeps through it: the address of the sample the walk was
-/// handed (null for none), and what the state keeps of the walk.
-#[cfg(feature = "engine-host")]
-struct Stage<'a> {
-    entry: *const (),
-    staging: &'a mut Staging,
-}
-
-#[cfg(feature = "engine-host")]
-impl Stage<'_> {
-    /// Keep the record at `at`, a sample of `source`: `false` when it was not kept, which its
-    /// caller lets go of.
-    fn held(&mut self, at: usize, source: Option<EntityGlobalId>) -> bool {
-        if self.staging.keep(KeptOut::Held { at, source }) {
-            return true;
-        }
-        self.lose(source, 1);
-        false
-    }
-
-    /// Keep a hole of `nb` samples of `source`.
-    fn miss(&mut self, source: EntityGlobalId, nb: u32) {
-        self.staging.keep_hole(source, nb);
-    }
-
-    /// Keep a get: `false` when it was not kept, past [`KEPT_ASKS`], which its caller ends
-    /// unasked.
-    fn ask(&mut self, ask: wz_capi_port::column::Ask) -> bool {
-        let on_key = matches!(ask.on, wz_capi_port::column::AskOn::Key(_));
-        if !on_key && self.staging.asks >= self.staging.most_asks {
-            return false;
-        }
-        self.staging.keep(KeptOut::Ask(ask))
-    }
-
-    /// Keep a start or a stop of a source's periodic job: `false` when it was not kept, past
-    /// [`KEPT_JOBS`].
-    fn job(&mut self, job: JobOut) -> bool {
-        if self.staging.jobs >= self.staging.most_jobs {
-            return false;
-        }
-        self.staging.keep(KeptOut::Job(job))
-    }
-
-    /// Keep the place of the walk's own sample, of `source`, which the span had no room to copy.
-    /// A place kept already is an earlier walk's that no hand-out has taken yet (a walk made from
-    /// inside a hand-out): the queue keeps one at most, so this one is lost, told as a hole.
-    fn entry(&mut self, source: Option<EntityGlobalId>) {
-        if !self.staging.entry && self.staging.keep(KeptOut::Entry(source)) {
-            return;
-        }
-        self.lose(source, 1);
-    }
-
-    /// `nb` samples of `source` lost: a hole of the source, or with none counted on the
-    /// subscriber.
-    fn lose(&mut self, source: Option<EntityGlobalId>, nb: u32) {
-        match source {
-            Some(source) => self.miss(source, nb),
-            None => self.staging.lose(nb),
-        }
-    }
-}
-
-#[cfg(feature = "engine-host")]
-impl Report for Stage<'_> {
+impl Report for HostOut {
     fn fire(&mut self, miss: Miss) {
-        self.miss(miss.source, miss.nb);
+        // SAFETY: as `HostOut::sample`.
+        unsafe { (self.miss)(self.at, miss) }
     }
 }
 
@@ -1453,7 +1032,7 @@ type Goes<'g> =
     dyn FnMut(u64, Option<&wz_session_core::sample::TimestampHint>, &mut dyn Report) -> bool + 'g;
 
 /// What a source's samples go on through: the ring that holds them back, the sample callback and
-/// the miss listeners, or, where the machine's host walks it, what the walk keeps for the host.
+/// the miss listeners, or, where the machine's host walks it, the host's outs.
 struct Outlet<'a> {
     #[cfg(feature = "advanced-recovery")]
     ring: Option<RecordRing<'a>>,
@@ -1467,8 +1046,9 @@ struct Outlet<'a> {
     /// The samples lost that no miss listener is told of, outside a host's walk.
     #[cfg(feature = "advanced-history")]
     lost: &'a mut u64,
+    /// The host's outs in a walk of the engine's column ([`State::walk`]).
     #[cfg(feature = "engine-host")]
-    stage: Option<Stage<'a>>,
+    host: Option<HostOut>,
     /// Whether a source's periodic job may start at this moment: the machine runs one per sequenced
     /// source (`State::source_jobs`), and under zenoh-pico's contract no history get is out, as
     /// zenoh-pico starts none while one is; zenoh starts it the history get out or not.
@@ -1498,11 +1078,9 @@ impl Report for Quiet {
 impl Outlet<'_> {
     /// Ask for the periodic job of the sequenced source `state` whose row `tag` names, where the
     /// machine runs one per source and none was asked for it yet: handed to its host
-    /// ([`Self::job`]), which starts it after its lock. A start the host refuses leaves the source
-    /// with no periodic gets and is not asked again, as zenoh-pico ignores a refused spawn. A start
-    /// the walk's staging could not keep leaves the source with no job, asked again at the
-    /// history's end, as zenoh-pico's history end spawns the job of each source whose spawn left it
-    /// none.
+    /// ([`Self::job`]). A start the host refuses leaves the source with no periodic gets and is not
+    /// asked again until the history's end, as zenoh-pico ignores a refused spawn and its history
+    /// end spawns the job of each source whose spawn left it none.
     #[cfg(feature = "advanced-recovery")]
     fn start_job(&mut self, state: &mut SourceState, tag: SourceTag) {
         if !self.source_jobs || state.job {
@@ -1532,14 +1110,14 @@ impl Outlet<'_> {
         self.job(JobOut::Stop(tag.word()));
     }
 
-    /// Hand a job's start or stop to the machine's host by its one outlet: kept in a walk of
-    /// the engine's column, the host's callback outside one ([`State::with_source_jobs`]).
-    /// Whether the host took it.
+    /// Hand a job's start or stop to the machine's host by its one outlet: its outs in a walk of
+    /// the engine's column, its callback outside one ([`State::with_source_jobs`]). Whether the
+    /// host took it.
     #[cfg(feature = "advanced-recovery")]
     fn job(&mut self, job: JobOut) -> bool {
         #[cfg(feature = "engine-host")]
-        if let Some(stage) = self.stage.as_mut() {
-            return stage.job(job);
+        if let Some(host) = self.host {
+            return host.job(job);
         }
         #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
         {
@@ -1552,42 +1130,12 @@ impl Outlet<'_> {
         }
     }
 
-    /// Hand `sample` to the sample callback, or, in a walk, keep it for the host to hand on as
-    /// held: the engine hands a walk's outs only after the walk, from what the machine kept, so the
-    /// sample is copied into the ring, the one copy of a delivery the machine makes.
-    ///
-    /// A sample the ring has no room to copy is not dropped untold. The walk's own is kept as its
-    /// place ([`KeptOut::Entry`]), where its walk's hand-out still finds it lent. Any other (a
-    /// recovered one, whose reply is lent to its walk alone) is kept as a hole of its source, or
-    /// with no source counted on the subscriber ([`State::unattributed_losses`]).
+    /// Hand `sample` to the sample callback, or, in a walk of the engine's column, to the host's,
+    /// where it lies.
     fn deliver(&mut self, sample: Delivery<'_>) {
         #[cfg(feature = "engine-host")]
-        if let Some(walk_entry) = self.stage.as_ref().map(|stage| stage.entry) {
-            // The walk's own entry is told by the address of the record it lent.
-            let entry = match &sample {
-                Delivery::Lent(view) => core::ptr::eq(
-                    core::ptr::from_ref::<SampleRef<'_>>(*view).cast::<()>(),
-                    walk_entry,
-                ),
-                Delivery::Held(_) => false,
-            };
-            let view = sample.view();
-            if let Some(at) = self
-                .ring
-                .as_mut()
-                .and_then(|ring| ring.place(HANDED, &view))
-            {
-                self.pass(at);
-                return;
-            }
-            let source = source_of(&view);
-            if let Some(stage) = self.stage.as_mut() {
-                if entry {
-                    stage.entry(source);
-                } else {
-                    stage.lose(source, 1);
-                }
-            }
+        if let Some(host) = self.host {
+            host.sample(sample);
             #[cfg(any(test, feature = "callback-outlet"))]
             return;
         }
@@ -1598,24 +1146,19 @@ impl Outlet<'_> {
     /// Count `nb` samples of no source lost, which no miss listener can be told of.
     #[cfg(feature = "advanced-history")]
     fn lose_unattributed(&mut self, nb: u32) {
-        #[cfg(feature = "engine-host")]
-        if let Some(stage) = self.stage.as_mut() {
-            stage.staging.lose(nb);
-            return;
-        }
         *self.lost = self.lost.saturating_add(u64::from(nb));
     }
 
-    /// Where a hole is told: the miss listeners, or what the walk keeps.
+    /// Where a hole is told: the miss listeners, or the host's in a walk of its column.
     fn report(&mut self) -> &mut dyn Report {
         #[cfg(all(feature = "engine-host", any(test, feature = "callback-outlet")))]
-        match self.stage.as_mut() {
-            Some(stage) => stage,
+        match self.host.as_mut() {
+            Some(host) => host,
             None => &mut *self.miss_handlers,
         }
         #[cfg(all(feature = "engine-host", not(any(test, feature = "callback-outlet"))))]
-        match self.stage.as_mut() {
-            Some(stage) => stage,
+        match self.host.as_mut() {
+            Some(host) => host,
             None => &mut self.quiet,
         }
         #[cfg(not(feature = "engine-host"))]
@@ -1713,11 +1256,10 @@ impl Outlet<'_> {
         }
     }
 
-    /// Hand the ring's record at `at`, in no chain, on: in a walk, kept where it lies for the host
-    /// to hand ([`KeptOut::Held`]), or let go of as a hole of its source where the walk has no
-    /// room for it; outside one, lent to the sample callback where it lies, then let go of.
-    // Out of line: a delivery, a held record handed in order and a drain all hand a record on
-    // through this one body.
+    /// Hand the ring's record at `at`, in no chain, on, lent where it lies to the sample callback,
+    /// or the host's in a walk of its column, then let it go.
+    // Out of line: a held record handed in order and a drain both hand a record on through this
+    // one body.
     #[cfg(feature = "advanced-recovery")]
     #[inline(never)]
     fn pass(&mut self, at: usize) {
@@ -1725,11 +1267,11 @@ impl Outlet<'_> {
             return;
         };
         #[cfg(feature = "engine-host")]
-        if let Some(stage) = self.stage.as_mut() {
-            let source = ring.view_at(at).and_then(|view| source_of(&view.record()));
-            if !stage.held(at, source) {
-                ring.let_go(at);
+        if let Some(host) = self.host {
+            if let Some(view) = ring.view_at(at) {
+                host.sample(Delivery::Lent(&view.record()));
             }
+            ring.let_go(at);
             return;
         }
         #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
@@ -1972,13 +1514,10 @@ pub struct State {
     /// What the ring does with a sample it has no room for (`HoldBack`).
     #[cfg(feature = "advanced-recovery")]
     overflow: Overflow,
-    /// What the host's walks left with the machine ([`Staging`]).
+    /// The host's outs, set for a walk of its column alone ([`Self::walk`]); none outside one,
+    /// where the machine calls its callbacks.
     #[cfg(feature = "engine-host")]
-    staging: Staging,
-    /// The address of the sample of the walk under way (null for none), set for the walk alone
-    /// ([`Self::walk`]); none outside one, where the machine calls its callbacks.
-    #[cfg(feature = "engine-host")]
-    stage: Option<*const ()>,
+    host: Option<HostOut>,
     /// The sample callback a machine walked with no engine's column delivers to.
     #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
     on_sample: OnSample,
@@ -2075,20 +1614,17 @@ impl State {
         let mut span = Box::new(PendingSpan::empty());
         // The box's bytes stay where they are as the box moves into the state.
         #[cfg(feature = "advanced-recovery")]
-        let carved = carve(PendingSpan::at(NonNull::from(&mut *span)));
+        let pending = PendingSpan::at(NonNull::from(&mut *span));
         Self {
             sources: Sources::new(),
             #[cfg(feature = "advanced-recovery")]
-            pending: carved.ring,
+            pending,
             #[cfg(feature = "advanced-recovery")]
             _own_span: Some(span),
             #[cfg(feature = "advanced-recovery")]
             overflow: Overflow::EvictOldest,
-            // SAFETY: the queues lie in the state's own span, which it reaches alone.
             #[cfg(feature = "engine-host")]
-            staging: unsafe { Staging::over(&carved) },
-            #[cfg(feature = "engine-host")]
-            stage: None,
+            host: None,
             on_sample,
             miss_handlers,
             lost: 0,
@@ -2148,9 +1684,8 @@ impl State {
     /// [`Self::with_retransmission`] and [`Self::with_history`] set them, made in `place`, so a
     /// host that keeps it in a place of its own writes it there rather than moving it there.
     ///
-    /// The span the sources hold samples back in is the host's, `hold_back`'s: laid out as a ring
-    /// and its staging's queues ([`carve`]), the ring written as zeroes, the empty ring
-    /// `PendingSpan::empty` is, and each queue empty. Its ring does with a sample it has no room
+    /// The span the sources hold samples back in is the host's, `hold_back`'s: its ring, written as
+    /// zeroes, the empty ring `PendingSpan::empty` is. Its ring does with a sample it has no room
     /// for what `hold_back` says. With `source_jobs` the machine asks for a job of each sequenced
     /// source it meets ([`Self::stage_periodic`]); `contract` is [`Self::with_contract`]'s.
     ///
@@ -2168,21 +1703,16 @@ impl State {
         contract: AdvancedContract,
     ) -> &mut Self {
         let at = place.as_mut_ptr();
-        let carved = carve(hold_back.span);
+        let ring = hold_back.span;
         // SAFETY: each field is written once through a pointer to it, inside the place; the span
-        // is the caller's, its ring written whole once and its queues by the staging.
+        // is the caller's, its ring written whole once.
         unsafe {
-            carved
-                .ring
-                .cast::<u8>()
-                .as_ptr()
-                .write_bytes(0, carved.ring.len());
+            ring.cast::<u8>().as_ptr().write_bytes(0, ring.len());
             core::ptr::addr_of_mut!((*at).sources).write(Sources::new());
-            core::ptr::addr_of_mut!((*at).pending).write(carved.ring);
+            core::ptr::addr_of_mut!((*at).pending).write(ring);
             core::ptr::addr_of_mut!((*at)._own_span).write(None);
             core::ptr::addr_of_mut!((*at).overflow).write(hold_back.overflow);
-            core::ptr::addr_of_mut!((*at).staging).write(Staging::over(&carved));
-            core::ptr::addr_of_mut!((*at).stage).write(None);
+            core::ptr::addr_of_mut!((*at).host).write(None);
             #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
             core::ptr::addr_of_mut!((*at).on_sample).write(OnSample::none());
             #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
@@ -2204,8 +1734,7 @@ impl State {
                 pending: _,
                 _own_span: _,
                 overflow: _,
-                staging: _,
-                stage: _,
+                host: _,
                 #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
                     on_sample: _,
                 #[cfg(any(test, feature = "callback-outlet", not(feature = "engine-host")))]
@@ -2246,60 +1775,32 @@ impl State {
     }
 
     /// Walk the machine as its host does, as a column of its subscriber's row: `step` runs with
-    /// what it hands on, holes and records alike, kept in the order it hands them for the host to
-    /// take after the engine's lock ([`Self::take_kept`]). `entry` is the address of the sample
-    /// the walk was handed (null for none), whose place is kept where the span has no room to copy
-    /// it ([`KeptOut::Entry`]).
+    /// what it hands on, holes and samples alike, handed to `host`'s outs as it goes, in order.
     #[cfg(feature = "engine-host")]
-    pub(crate) fn walk(&mut self, entry: *const (), step: impl FnOnce(&mut Self)) {
-        self.stage = Some(entry);
+    pub(crate) fn walk(&mut self, host: HostOut, step: impl FnOnce(&mut Self)) {
+        self.host = Some(host);
         step(self);
-        self.stage = None;
-    }
-
-    /// The first of what the walks kept, taken: what the host hands on as its walk's caller lets go
-    /// of the engine's lock.
-    #[cfg(feature = "engine-host")]
-    pub(crate) fn take_kept(&mut self) -> Option<KeptOut> {
-        self.staging.pop()
+        self.host = None;
     }
 
     /// The samples this subscriber lost that no miss listener was told of: a sample of no source
-    /// (timestamped or plain) it had no room to hold back or to hand on, and a hole its host's
-    /// staging had no room to tell. A host that takes the count (`Self::take_unattributed_losses`)
-    /// keeps what it took itself.
+    /// (timestamped or plain) it had no room to hold back. A host that takes the count
+    /// (`Self::take_unattributed_losses`) keeps what it took itself.
     pub fn unattributed_losses(&self) -> u64 {
-        #[cfg(feature = "engine-host")]
-        let staged = self.staging.lost;
-        #[cfg(not(feature = "engine-host"))]
-        let staged = 0;
-        self.lost.saturating_add(staged)
+        self.lost
     }
 
     /// [`Self::unattributed_losses`], taken: counted from zero again.
     #[cfg(feature = "engine-host")]
     pub(crate) fn take_unattributed_losses(&mut self) -> u64 {
-        let lost = self.unattributed_losses();
-        self.lost = 0;
-        self.staging.lost = 0;
-        lost
-    }
-
-    /// Fill what the machine keeps for its host, so a walk keeps nothing more until a hand-out
-    /// takes it: with stops of no job, past their bound ([`KEPT_JOBS`]).
-    #[cfg(all(test, feature = "engine-host"))]
-    pub(crate) fn fill_kept(&mut self) {
-        while self.staging.kept.push(KeptOut::Job(JobOut::Stop(u64::MAX))) {
-            self.staging.jobs += 1;
-        }
+        core::mem::take(&mut self.lost)
     }
 
     /// The most records the ring of the span a subscriber holds samples back in when its host
-    /// lends none holds ([`carve`]).
+    /// lends none holds.
     #[cfg(all(test, feature = "engine-host"))]
     pub(crate) fn inline_span_records() -> usize {
-        let mut span = alloc::boxed::Box::new(PendingSpan::empty());
-        carve(PendingSpan::at(NonNull::from(&mut *span))).records
+        super::ring::most_records(INLINE_SPAN_BYTES)
     }
 
     /// Let go of the record at `at` of the span.
@@ -2311,15 +1812,14 @@ impl State {
         }
     }
 
-    /// Keep a get the host asks for the machine, as a hole is kept: `false` when the walk could
-    /// not keep it, past [`KEPT_ASKS`], a get that does not go out,
-    /// whose mark is the caller's to take back ([`Self::take_back_history`],
+    /// Hand a get to the host in a walk of its column, which asks it once the walk let go of the
+    /// state: `false` when the host could not keep it, or outside a walk, a get that does not go
+    /// out, whose mark is the caller's to take back ([`Self::take_back_history`],
     /// [`Self::take_back_source`]).
     #[cfg(feature = "engine-host")]
     #[must_use]
-    pub(crate) fn stage_ask(&mut self, ask: wz_capi_port::column::Ask) -> bool {
-        let (_, mut out) = self.parts();
-        out.stage.as_mut().is_some_and(|stage| stage.ask(ask))
+    pub(crate) fn ask(&self, ask: wz_capi_port::column::Ask) -> bool {
+        self.host.is_some_and(|host| host.ask(ask))
     }
 
     /// Take back the mark of a history get that did not go out, as if it had not been asked: no
@@ -2390,7 +1890,7 @@ impl State {
     }
 
     /// The table of the sources, and what their samples go on through.
-    // Out of line: each step of a source's samples inlined the ring's place and the staging.
+    // Out of line: each step of a source's samples inlined the ring's place and the outlet.
     #[inline(never)]
     fn parts(&mut self) -> (&mut Sources<SourceKey, SourceRow>, Outlet<'_>) {
         // Under zenoh-pico's contract a source's job waits for the history get's end.
@@ -2416,10 +1916,7 @@ impl State {
                 #[cfg(feature = "advanced-history")]
                 lost: &mut self.lost,
                 #[cfg(feature = "engine-host")]
-                stage: self.stage.map(|entry| Stage {
-                    entry,
-                    staging: &mut self.staging,
-                }),
+                host: self.host,
                 #[cfg(feature = "advanced-recovery")]
                 source_jobs: self.source_jobs && jobs_now,
                 #[cfg(all(
@@ -3116,18 +2613,16 @@ impl State {
         list
     }
 
-    /// Stage one period's gets of `job` ([`Self::periodic`]), each made into the engine's ask by
-    /// `ask_of`: a walk's, which holds no list of its own.
+    /// Hand one period's gets of `job` ([`Self::periodic`]) to the host, each made into the
+    /// engine's ask by `ask_of`: a walk's, which holds no list of its own.
     #[cfg(feature = "engine-host")]
-    pub(crate) fn stage_periodic(
+    pub(crate) fn ask_periodic(
         &mut self,
         job: Job,
         ask_of: impl Fn(RecoveryRequest) -> wz_capi_port::column::Ask,
     ) {
         self.periodic(job, |out, request| {
-            out.stage
-                .as_mut()
-                .is_some_and(|stage| stage.ask(ask_of(request)))
+            out.host.is_some_and(|host| host.ask(ask_of(request)))
         });
     }
 

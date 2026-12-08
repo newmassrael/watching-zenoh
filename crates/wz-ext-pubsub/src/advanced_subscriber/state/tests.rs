@@ -1617,7 +1617,7 @@ fn the_one_drain_hands_on_what_goes_least_key_first_and_lets_the_rest_go() {
             on_sample: &mut on_sample,
             miss_handlers: &mut miss_handlers,
             #[cfg(feature = "engine-host")]
-            stage: None,
+            host: None,
             #[cfg(feature = "advanced-history")]
             lost: &mut lost,
             source_jobs: false,
@@ -2021,115 +2021,29 @@ fn a_lent_hold_back_is_refused_misaligned_or_short() {
     assert_eq!(HOLD_BACK_ALIGN, 8);
 }
 
-/// A hold-back span is laid out as its ring and, after it, the queue sized for the most records
-/// that ring holds, inside the span: the build's span holds a ring of at least the build's bytes,
-/// and a span sized for some samples a ring of the bytes a lent cache of them takes. Turned red by
-/// a queue sized for another ring, laid over the ring or past the span's end.
+/// A hold-back span is its ring, whole: the build's span is a ring of the build's bytes on the
+/// span's alignment, and a span sized for some samples is the ring those samples take. Turned red
+/// by a span that sets bytes aside beside its ring, or one sized short of the ring it names.
 #[cfg(feature = "engine-host")]
 #[test]
-fn a_hold_back_span_is_its_ring_then_the_queue_that_ring_needs() {
-    use crate::advanced_subscriber::ring::most_records;
-    fn laid_out(span: NonNull<[u8]>) -> Carved {
-        let carved = carve(span);
-        let records = most_records(carved.ring.len());
-        assert_eq!(carved.records, records);
-        assert_eq!(
-            carved.kept.1,
-            2 * records + 4 * caps::MAX_ADVANCED_SOURCES + 4
-        );
-        let ring_end = carved.ring.cast::<u8>().as_ptr() as usize + carved.ring.len();
-        let kept_at = carved.kept.0.as_ptr() as usize;
-        assert!(kept_at >= ring_end, "the queue lies after the ring");
-        let end = kept_at + carved.kept.1 * core::mem::size_of::<Option<KeptOut>>();
-        assert!(end <= span.cast::<u8>().as_ptr() as usize + span.len());
-        carved
-    }
+fn a_hold_back_span_is_its_ring_alone() {
     let mut inline = Box::new(PendingSpan::empty());
-    let carved = laid_out(PendingSpan::at(NonNull::from(&mut *inline)));
+    let span = PendingSpan::at(NonNull::from(&mut *inline));
     let built = caps::ADVANCED_SUBSCRIBER_PENDING_BYTES;
-    assert!(carved.ring.len() >= built);
-    assert!(carved.ring.len() <= span_aligned(built).expect("the build's span"));
-
+    assert_eq!(Some(span.len()), span_aligned(built));
+    assert_eq!(
+        State::inline_span_records(),
+        crate::advanced_subscriber::ring::most_records(span.len())
+    );
     for (samples, sample_bytes) in [(1, 0), (2, 32), (16, 200)] {
-        let bytes = hold_back_bytes(samples, sample_bytes).expect("a span of the samples");
-        let mut words = vec![0u64; bytes.div_ceil(8)];
-        let carved = laid_out(span_of(&mut words, bytes));
-        assert!(
-            carved.ring.len()
-                >= crate::advanced_subscriber::ring::span_for(samples, sample_bytes)
-                    .expect("a ring"),
-            "the ring of {samples} samples of {sample_bytes} bytes"
+        let ring = crate::advanced_subscriber::ring::span_for(samples, sample_bytes)
+            .expect("a ring of the samples");
+        assert_eq!(
+            hold_back_bytes(samples, sample_bytes),
+            span_aligned(ring),
+            "the span of {samples} samples of {sample_bytes} bytes"
         );
     }
-}
-
-/// What one entry of the staging's queue of what the walks keep takes, on a 64-bit target: every hold-back span carries `kept_outs` of them, so a field added to `KeptOut` or to
-/// what it carries (`Ask`, `EntityGlobalId`) grows every span by that many times its bytes, and
-/// this says so before a span size does. Turned red by any such growth.
-#[cfg(all(feature = "engine-host", target_pointer_width = "64"))]
-#[test]
-fn a_staging_entry_takes_the_bytes_a_span_is_sized_by() {
-    assert_eq!(core::mem::size_of::<Option<KeptOut>>(), 56);
-}
-
-/// A hole the staging keeps joins the last hole of its source while no sample of that source was
-/// kept after it, so a source's holes stay in their order with its samples; another source's
-/// sample between them does not part them. Holes of distinct sources past `holes_bound` are
-/// counted on the subscriber, and what was kept goes out in the order kept. Turned red by a hole
-/// joined across a sample of its source (`Staging::keep_hole`), one kept past the bound, or one
-/// past it neither kept nor counted.
-#[cfg(feature = "engine-host")]
-#[test]
-fn a_hole_joins_its_sources_last_hole_and_one_past_the_bound_is_counted() {
-    let bytes = hold_back_bytes(1, 0).expect("a span of one record");
-    let mut words = vec![0u64; bytes.div_ceil(8)];
-    let carved = carve(span_of(&mut words, bytes));
-    let records = carved.records;
-    // SAFETY: the test's words, which nothing else reaches while the staging stands.
-    let mut staging = unsafe { Staging::over(&carved) };
-    let source = |n: u8| EntityGlobalId::new(&[n], 7).expect("a one-byte zid");
-    let (a, b) = (source(1), source(2));
-
-    staging.keep_hole(a, 1);
-    staging.keep_hole(b, 2);
-    staging.keep_hole(a, 3);
-    assert_eq!(staging.holes, 2, "a's second hole joins its first");
-    assert!(staging.keep(KeptOut::Held {
-        at: 0,
-        source: Some(a),
-    }));
-    staging.keep_hole(a, 1);
-    staging.keep_hole(b, 1);
-    assert_eq!(
-        staging.holes, 3,
-        "a's held sample parts its holes, b's do not"
-    );
-
-    let bound = holes_bound(records).expect("a bound");
-    let mut n = 3;
-    while staging.holes < bound {
-        staging.keep_hole(source(n), 1);
-        n += 1;
-    }
-    assert_eq!(staging.lost, 0, "nothing past the bound yet");
-    staging.keep_hole(source(n), 5);
-    assert_eq!(staging.holes, bound, "a hole past the bound is not kept");
-    assert_eq!(staging.lost, 5, "it is counted");
-
-    let mut out = Vec::new();
-    while let Some(kept) = staging.pop() {
-        out.push(kept);
-    }
-    assert!(matches!(out[0], KeptOut::Miss { source, nb: 4 } if source == a));
-    assert!(matches!(out[1], KeptOut::Miss { source, nb: 3 } if source == b));
-    assert!(matches!(out[2], KeptOut::Held { at: 0, .. }));
-    assert!(matches!(out[3], KeptOut::Miss { source, nb: 1 } if source == a));
-    assert_eq!(out.len(), 1 + bound);
-    assert_eq!(
-        (staging.holes, staging.entry),
-        (0, false),
-        "the counts go with the pops"
-    );
 }
 
 /// A source's count goes on past `u32::MAX`: a gap across it is a hole of its size, and a

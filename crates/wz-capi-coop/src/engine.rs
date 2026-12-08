@@ -7639,7 +7639,7 @@ impl<S: PortSample> LatchedRow<S, SubscriberShown> {
     /// the call's to say (`SubscriberCall`).
     fn hand(&self, sample: &SampleRef<'_>) {
         // A row whose callbacks share a machine is handed its samples by the machine's walk alone
-        // (`CoopEngine::walk_kept`), never by its callback.
+        // (`CoopEngine::walk_turn`), never by its callback.
         #[cfg(feature = "advanced")]
         if self.column().is_some() {
             return;
@@ -18647,38 +18647,34 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         }
     }
 
-    /// Walk the column of `row` with `entry` under the session's lock, and hand on what the
-    /// machine kept of the walk as the lock is let go of, `lent` handed where the walk kept its
-    /// entry's place. One thread at a time hands a column's outs, each walk's in
-    /// its turn: so what one walk kept is handed before the next walk's.
+    /// Walk the column of `row` with `entry` in the column's turn, with no lock of the session
+    /// held: one thread at a time walks a column, so each walk hands on what it lets go before the
+    /// next walk begins, and a walk this thread makes from inside its own goes to the machine,
+    /// which takes it up once the walk around it let go of its state.
     #[cfg(feature = "advanced")]
-    pub(super) fn walk_kept(
+    pub(super) fn walk_turn(
         &self,
         row: &SubscriberRow<Abi>,
         entry: wz_capi_port::column::Entry<'_>,
-        lent: Option<&SampleRef<'_>>,
     ) {
         let Some(machine) = row.column() else {
             return;
         };
         #[cfg(feature = "threads")]
-        let _handing = row.shown.handing();
-        {
+        let _turn = row.shown.turn();
+        let now_ms = {
             let Some(held) = self.live() else {
                 return;
             };
-            let now_ms = held.0.engine.clock.now_us() / 1000;
-            // SAFETY: under the session's lock, which serializes the walks of every column; the
-            // column stays attached while its row stands.
-            unsafe { machine.walk(entry, now_ms) };
-        }
-        // The hand-out calls the program's callbacks, so it runs as a delivery of the session, on
+            held.0.engine.clock.now_us() / 1000
+        };
+        // The walk calls the program's callbacks, so it runs as a delivery of the session, on
         // whichever thread walked the column: a wait of the session made inside one of them reads
         // it so.
         self.deliveries.within(|_| {
-            // SAFETY: no lock of the session is held, and what is handed was kept by the walk
-            // just made of this column.
-            unsafe { machine.hand_out(lent) }
+            // SAFETY: in the column's turn, no lock of the session held; the column stays attached
+            // while its row stands, which the walk's caller holds.
+            unsafe { machine.walk(entry, now_ms) }
         });
     }
 
@@ -22282,8 +22278,8 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// The session's [`SessionApi::walk_column`].
-    // Walked under the session's lock, what the machine kept of the walk handed as the lock is
-    // let go of, one thread at a time; the row is held by a call begun on it meanwhile.
+    // Walked in the column's turn with no lock of the session held; the row is held by a call
+    // begun on it meanwhile.
     #[cfg(feature = "advanced")]
     pub(crate) fn walk_column(&self, row: EntityRow, entry: wz_capi_port::column::Entry<'_>) {
         let call = {
@@ -22297,7 +22293,7 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         let Some(call) = call else {
             return;
         };
-        self.walk_kept(call.row(), entry, None);
+        self.walk_turn(call.row(), entry);
         // A row undeclared while the walk held it is let go of by the call that ends last.
         self.entity_call_ended(call.end());
     }
