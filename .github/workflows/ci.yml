@@ -2514,7 +2514,7 @@ jobs:
   # corroboration. run-ci.sh's own "opt-in" wording stays correct and is not the
   # same claim: the lane is off by DEFAULT there and selected explicitly here.
   interop:
-    name: cross-impl proof lanes (E2 + E5z + E6 + E6b + E6e + E6f + E6g + E6h + E6i + E6j + E7 + E8 + E8t + E9 + E10 + E11 + E12 + E13 + E14 + E15 + C1bp + Z)
+    name: cross-impl proof lanes (E2 + E5z + E6 + E6b + E6e + E6f + E6g + E6h + E6i + E6j + E7 + E8 + E8t + E9 + E10 + E11 + E12 + E13 + E13c + E14 + E15 + C1bp + Z)
     if: (github.event.schedule == '13 12 * * *' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-22.04
     outputs:
@@ -3187,6 +3187,13 @@ jobs:
         # value must come back; run the same script without the flag and it must
         # not. Leg 2 alone passes just as well if the value never left memory.
         run: bash scripts/run-ci.sh --layer E13
+
+      - name: Layer E13c — storage plane on the cooperative engine against a real zenoh-pico
+        # E13's legs 1 to 4 on `--coop-engine --storage-host`, the storage manager a plugin
+        # of the node. Its own demo build (engine-coop + storage-backend-filesystem): the
+        # AP-full binary turns on wz/api-compat-rust, so its zenoh crate runs the tokio
+        # engine and refuses --coop-engine. In THIS job, which provisions the pico CLI.
+        run: bash scripts/run-ci.sh --layer E13c
 
       - name: Layer E14 — §5.24 dynamic storage volume against a real zenoh-pico
         # R311y497. Wired in the SAME commit that adds the lane, and into THIS job

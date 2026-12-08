@@ -33,6 +33,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-ap-demo/src/advanced_lines.rs` | S10 | |
 | `crates/wz-ap-demo/src/args.rs` | S10 | |
 | `crates/wz-ap-demo/src/coop_demo.rs` | S10 | |
+| `crates/wz-ap-demo/src/coop_storage_host.rs` | S10 | |
 | `crates/wz-ap-demo/src/flags.rs` | S10 | |
 | `crates/wz-ap-demo/src/main.rs` | S10 | |
 | `crates/wz-ap-demo/src/runner.rs` | S10 | |

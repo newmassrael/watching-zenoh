@@ -3824,39 +3824,41 @@ impl AdminConfigWrite {
     /// R311y239 — the intent → [`wz_storage::storage_config::StorageConfig`] SSOT: an
     /// [`AddStorage`](Self::AddStorage) intent maps to a `StorageConfig` (zenoh-faithful
     /// defaults, [`StorageConfig::new`](wz_storage::storage_config::StorageConfig::new)) the
-    /// runtime storage manager spawns; any other
-    /// intent yields `None`. Kept here (not at the runtime layer) because both the
-    /// intent and `StorageConfig` sit below the runtime — one mapping, no drift.
-    pub fn to_storage_config(&self) -> Option<wz_storage::storage_config::StorageConfig> {
-        match self {
-            AdminConfigWrite::AddStorage {
+    /// runtime storage manager spawns, on the volume it names or, when it names none, where
+    /// `unnamed` places it (the in-memory one is [`DEFAULT_STORAGE_VOLUME_ID`]); any other
+    /// intent yields `None`. Kept here (not at the runtime layer) because both the intent and
+    /// `StorageConfig` sit below the runtime — one mapping, no drift.
+    pub fn to_storage_config(
+        &self,
+        unnamed: &UnnamedStorageVolume,
+    ) -> Option<Result<wz_storage::storage_config::StorageConfig, StorageDocumentRefusal>> {
+        let AdminConfigWrite::AddStorage {
+            name,
+            key_expr,
+            volume_id,
+            volume_cfg,
+        } = self
+        else {
+            return None;
+        };
+        Some(
+            storage_volume(
                 name,
-                key_expr,
-                volume_id,
+                volume_id.as_deref(),
                 volume_cfg,
-            } => {
-                let mut config = wz_storage::storage_config::StorageConfig::new(
-                    name,
-                    key_expr,
-                    // A client that named NO volume resolves to the in-memory one,
-                    // which is exactly what the pre-R311y497 wire always encoded — so
-                    // a legacy `<name>:<keyexpr>` payload produces the identical
-                    // config it always did. A host is free to map an un-named storage
-                    // onto its own volume afterwards; it must NOT do that to a storage
-                    // whose volume the client named.
-                    volume_id.as_deref().unwrap_or(DEFAULT_STORAGE_VOLUME_ID),
-                );
-                // R2571 — and the per-storage payload rides with it. This is the
-                // ONE place the wire's object form reaches a `StorageConfig`, and
-                // it is what keeps the field from being a knob nothing fills:
-                // `Volume::create_storage` already takes `&StorageConfig`, so
-                // every backend can read it with no trait change, exactly as
-                // upstream hands `volume_cfg` to `create_storage` untouched.
-                config.volume_cfg = volume_cfg.clone();
-                Some(config)
-            }
-            _ => None,
-        }
+                unnamed,
+                DEFAULT_STORAGE_VOLUME_ID,
+            )
+            .map(|(volume_id, volume_cfg)| {
+                let mut config =
+                    wz_storage::storage_config::StorageConfig::new(name, key_expr, &volume_id);
+                // R2571 — the per-storage payload rides with it, which keeps the field from
+                // being a knob nothing fills: `Volume::create_storage` already takes
+                // `&StorageConfig`, as upstream hands `volume_cfg` to `create_storage`.
+                config.volume_cfg = volume_cfg;
+                config
+            }),
+        )
     }
 
     /// The storage manager's document (`plugins/storage_manager`, upstream's `PluginConfig`)
@@ -3869,9 +3871,10 @@ impl AdminConfigWrite {
     /// leaves reaches the storages by the one path a write of the document takes, and the
     /// document a node reports is what it hosts. The intent keeps the meaning it has on every
     /// host: an add names what the document does not declare yet and a removal what it does, a
-    /// storage that names no volume is on the manager's built-in one
-    /// ([`MEMORY_VOLUME`](wz_storage::storage_plugin_config::MEMORY_VOLUME)), and a removed
-    /// volume takes the storages declared on it, upstream's `kill_volume`.
+    /// storage that names no volume is where `unnamed` places it (the manager's built-in volume,
+    /// [`MEMORY_VOLUME`](wz_storage::storage_plugin_config::MEMORY_VOLUME), unless the node
+    /// hosts such storages on a filesystem volume), and a removed volume takes the storages
+    /// declared on it, upstream's `kill_volume`.
     ///
     /// Each member it writes is in the form upstream's reader takes: a storage is
     /// `{ key_expr, volume }`, its volume the bare id or, with per-storage parameters, the object
@@ -3880,6 +3883,7 @@ impl AdminConfigWrite {
     pub fn storage_manager_document(
         &self,
         mut document: wz_session_core::json5::Json5Value,
+        unnamed: &UnnamedStorageVolume,
     ) -> Option<Result<wz_session_core::json5::Json5Value, StorageDocumentRefusal>> {
         use wz_session_core::json5::Json5Value;
         if !matches!(
@@ -3904,17 +3908,19 @@ impl AdminConfigWrite {
                 if storages.iter().any(|(declared, _)| declared == name) {
                     return Err(StorageDocumentRefusal::StorageDeclared(name.clone()));
                 }
-                let volume_id = String::from(
-                    volume_id
-                        .as_deref()
-                        .unwrap_or(wz_storage::storage_plugin_config::MEMORY_VOLUME),
-                );
+                let (volume_id, volume_cfg) = storage_volume(
+                    name,
+                    volume_id.as_deref(),
+                    volume_cfg,
+                    unnamed,
+                    wz_storage::storage_plugin_config::MEMORY_VOLUME,
+                )?;
                 let volume = if volume_cfg.is_empty() {
                     Json5Value::String(volume_id)
                 } else {
                     Json5Value::Object(
                         core::iter::once((String::from("id"), Json5Value::String(volume_id)))
-                            .chain(volume_cfg.iter().cloned())
+                            .chain(volume_cfg)
                             .collect(),
                     )
                 };
@@ -3983,6 +3989,14 @@ pub enum StorageDocumentRefusal {
     VolumeDeclared(String),
     /// A removal names a volume the document does not declare.
     VolumeUndeclared(String),
+    /// An add names no volume, the node places such a storage on the filesystem volume
+    /// `volume` in the directory of its name, and the name `storage` cannot be one.
+    NameIsNoDirectory {
+        /// The storage the add names.
+        storage: String,
+        /// The filesystem volume the node places it on.
+        volume: String,
+    },
 }
 
 #[cfg(feature = "adminspace-config-hotreload")]
@@ -4008,6 +4022,12 @@ impl core::fmt::Display for StorageDocumentRefusal {
             StorageDocumentRefusal::VolumeUndeclared(id) => {
                 write!(f, "no volume named '{id}' is declared")
             }
+            StorageDocumentRefusal::NameIsNoDirectory { storage, volume } => write!(
+                f,
+                "storage '{storage}' names no volume and would be placed on the filesystem \
+                 volume '{volume}' in the directory of its name, which is one path segment: \
+                 not empty, '.' or '..', and without '/', '\\', ':' or NUL"
+            ),
         }
     }
 }
@@ -4522,6 +4542,80 @@ pub fn parse_admin_config_write(
 /// payload" means, in one place.
 #[cfg(feature = "adminspace-config-hotreload")]
 pub const DEFAULT_STORAGE_VOLUME_ID: &str = "mem";
+
+/// Where the node that hosts the storage manager places a storage whose
+/// [`AddStorage`](AdminConfigWrite::AddStorage) named no volume. The node states it, not the
+/// client: a storage's volume is a choice of the deployment, as upstream's storages are
+/// configured on the node that runs them, and a client that names a volume gets that one.
+#[cfg(feature = "adminspace-config-hotreload")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum UnnamedStorageVolume {
+    /// The manager's in-memory volume.
+    #[default]
+    Memory,
+    /// The filesystem volume of this id, each storage in the directory of its own name below
+    /// the volume's root: upstream's filesystem backend takes no storage without a `dir` of its
+    /// own (R2802).
+    Filesystem(String),
+}
+
+/// The filesystem volume's per-storage parameter that names the storage's directory below the
+/// volume's root.
+#[cfg(feature = "adminspace-config-hotreload")]
+const FILESYSTEM_STORAGE_DIR: &str = "dir";
+
+#[cfg(feature = "adminspace-config-hotreload")]
+impl UnnamedStorageVolume {
+    /// The volume and the per-storage parameters of the storage `name` whose add named none,
+    /// `memory` being the id of the in-memory volume on the manager it is added to.
+    fn place(
+        &self,
+        name: &str,
+        memory: &str,
+    ) -> Result<(String, Vec<(String, wz_session_core::json5::Json5Value)>), StorageDocumentRefusal>
+    {
+        match self {
+            UnnamedStorageVolume::Memory => Ok((String::from(memory), Vec::new())),
+            UnnamedStorageVolume::Filesystem(volume) => {
+                // One normal path segment: a separator, a drive prefix or `..` would put the
+                // storage in another storage's directory or outside the volume's root, where two
+                // storages share files and one reads the other's keys.
+                let one_segment =
+                    !matches!(name, "" | "." | "..") && !name.contains(['/', '\\', ':', '\0']);
+                if !one_segment {
+                    return Err(StorageDocumentRefusal::NameIsNoDirectory {
+                        storage: String::from(name),
+                        volume: volume.clone(),
+                    });
+                }
+                Ok((
+                    volume.clone(),
+                    alloc::vec![(
+                        String::from(FILESYSTEM_STORAGE_DIR),
+                        wz_session_core::json5::Json5Value::String(String::from(name)),
+                    )],
+                ))
+            }
+        }
+    }
+}
+
+/// The volume and per-storage parameters of the storage an add names: the ones it names, or,
+/// for an add that names no volume, where `unnamed` places it. The one place either form of the
+/// add (the config a manager spawns, the document a node hosts) decides a storage's volume.
+#[cfg(feature = "adminspace-config-hotreload")]
+fn storage_volume(
+    name: &str,
+    volume_id: Option<&str>,
+    volume_cfg: &[(String, wz_session_core::json5::Json5Value)],
+    unnamed: &UnnamedStorageVolume,
+    memory: &str,
+) -> Result<(String, Vec<(String, wz_session_core::json5::Json5Value)>), StorageDocumentRefusal> {
+    match volume_id {
+        Some(volume_id) => Ok((String::from(volume_id), volume_cfg.to_vec())),
+        None => unnamed.place(name, memory),
+    }
+}
 
 /// R311y239 (`adminspace-config-hotreload`) — decode a `storage-add` payload
 /// `<name>[@<volume_id>]:<keyexpr>` into `(name, key_expr, volume_id)`.
@@ -6003,7 +6097,7 @@ mod tests {
             before: &str,
         ) -> Result<Json5Value, StorageDocumentRefusal> {
             intent
-                .storage_manager_document(document(before))
+                .storage_manager_document(document(before), &UnnamedStorageVolume::Memory)
                 .expect("a storage intent")
         }
 
@@ -6132,12 +6226,105 @@ mod tests {
             );
         }
 
+        /// A storage whose add names no volume is placed where the node hosts such storages: on
+        /// a filesystem volume, in the directory of its name, written in upstream's object form,
+        /// and the config a manager spawns is the one the document reads back as. A storage that
+        /// names its volume keeps it. Turned red by a placement that drops `dir`, a second
+        /// decision that differs between the config and the document, or a placement applied to
+        /// a named volume.
+        #[test]
+        fn a_storage_naming_no_volume_is_placed_where_the_node_hosts_such_storages() {
+            let on_fs = UnnamedStorageVolume::Filesystem(String::from("fs"));
+            let unnamed = add_storage("s1", "demo/**", None);
+            let written = unnamed
+                .storage_manager_document(document("{}"), &on_fs)
+                .expect("a storage intent");
+            assert_eq!(
+                written,
+                Ok(document(
+                    r#"{ storages: { s1: { key_expr: "demo/**", volume: { id: "fs", dir: "s1" } } } }"#
+                ))
+            );
+            let read =
+                StoragePluginConfig::from_json5(STORAGE_MANAGER_PLUGIN, &written.expect("written"))
+                    .expect("the reader takes the document");
+            let spawned = unnamed
+                .to_storage_config(&on_fs)
+                .expect("a storage intent")
+                .expect("placed");
+            assert_eq!(read.storages[0].to_storage_config(), spawned);
+            assert_eq!(spawned.volume_id, "fs");
+            assert_eq!(
+                spawned.volume_cfg,
+                vec![(String::from("dir"), Json5Value::String(String::from("s1")))]
+            );
+            assert_eq!(
+                after(&add_storage("s2", "other/**", Some("v")), "{}"),
+                Ok(document(
+                    r#"{ storages: { s2: { key_expr: "other/**", volume: "v" } } }"#
+                ))
+            );
+            assert_eq!(
+                add_storage("s2", "other/**", Some("v"))
+                    .storage_manager_document(document("{}"), &on_fs),
+                Some(after(&add_storage("s2", "other/**", Some("v")), "{}"))
+            );
+            assert_eq!(
+                unnamed
+                    .to_storage_config(&UnnamedStorageVolume::Memory)
+                    .expect("a storage intent")
+                    .map(|config| config.volume_id),
+                Ok(String::from(DEFAULT_STORAGE_VOLUME_ID))
+            );
+        }
+
+        /// A name that is not one path segment cannot be a storage's directory, so an add that
+        /// names no volume is refused on a node that places such storages on the filesystem
+        /// volume, by the config and the document alike; the in-memory placement and a named
+        /// volume take the same name. Turned red by a name with a separator, a drive prefix or
+        /// `..` accepted as a directory.
+        #[test]
+        fn a_name_that_is_no_directory_is_refused_on_the_filesystem_volume() {
+            let on_fs = UnnamedStorageVolume::Filesystem(String::from("fs"));
+            for name in ["", ".", "..", "a/b", "a\\b", "c:", "a\0b", "../up"] {
+                let refusal = StorageDocumentRefusal::NameIsNoDirectory {
+                    storage: String::from(name),
+                    volume: String::from("fs"),
+                };
+                let intent = add_storage(name, "demo/**", None);
+                assert_eq!(
+                    intent.to_storage_config(&on_fs).expect("a storage intent"),
+                    Err(refusal.clone()),
+                    "{name:?}"
+                );
+                assert_eq!(
+                    intent
+                        .storage_manager_document(document("{}"), &on_fs)
+                        .expect("a storage intent"),
+                    Err(refusal),
+                    "{name:?}"
+                );
+            }
+            assert!(add_storage("a/b", "demo/**", None)
+                .to_storage_config(&UnnamedStorageVolume::Memory)
+                .expect("a storage intent")
+                .is_ok());
+            assert!(add_storage("a/b", "demo/**", Some("fs"))
+                .storage_manager_document(document("{}"), &on_fs)
+                .expect("a storage intent")
+                .is_ok());
+            assert!(add_storage("s.1-x", "demo/**", None)
+                .to_storage_config(&on_fs)
+                .expect("a storage intent")
+                .is_ok());
+        }
+
         /// Turned red by a document written for an intent that is not a storage one.
         #[test]
         fn an_intent_that_is_not_a_storage_one_leaves_no_document() {
             assert_eq!(
                 AdminConfigWrite::AclDeny(String::from("demo/**"))
-                    .storage_manager_document(document("{}")),
+                    .storage_manager_document(document("{}"), &UnnamedStorageVolume::Memory),
                 None
             );
         }
@@ -6160,9 +6347,11 @@ mod tests {
             let volume = decoded("volume-add", b"v@memory");
             let storage = decoded("storage-add", b"s@v?read_only=true:demo/**");
             let written = volume
-                .storage_manager_document(document("{}"))
+                .storage_manager_document(document("{}"), &UnnamedStorageVolume::Memory)
                 .and_then(Result::ok)
-                .and_then(|written| storage.storage_manager_document(written))
+                .and_then(|written| {
+                    storage.storage_manager_document(written, &UnnamedStorageVolume::Memory)
+                })
                 .and_then(Result::ok)
                 .expect("both are written");
             let read = StoragePluginConfig::from_json5(STORAGE_MANAGER_PLUGIN, &written)
@@ -6173,7 +6362,10 @@ mod tests {
             assert_eq!(read.storages.len(), 1);
             assert_eq!(
                 read.storages[0].to_storage_config(),
-                storage.to_storage_config().expect("a storage intent")
+                storage
+                    .to_storage_config(&UnnamedStorageVolume::Memory)
+                    .expect("a storage intent")
+                    .expect("on the volume it names")
             );
         }
     }
@@ -6222,7 +6414,10 @@ mod tests {
             let AdminConfigWriteOutcome::Apply(intent) = out else {
                 panic!("storage-add must Apply");
             };
-            let cfg = intent.to_storage_config().expect("AddStorage -> config");
+            let cfg = intent
+                .to_storage_config(&UnnamedStorageVolume::Memory)
+                .expect("AddStorage -> config")
+                .expect("on its volume");
             assert_eq!(cfg.volume_id, DEFAULT_STORAGE_VOLUME_ID);
             assert_eq!(cfg.volume_id, "mem");
         }
@@ -6252,8 +6447,9 @@ mod tests {
             };
             assert_eq!(
                 intent
-                    .to_storage_config()
+                    .to_storage_config(&UnnamedStorageVolume::Memory)
                     .expect("AddStorage -> config")
+                    .expect("on the volume it names")
                     .volume_id,
                 "wzvol_example",
                 "the NAMED volume reaches the config, not the default"
@@ -6324,7 +6520,10 @@ mod tests {
             let AdminConfigWriteOutcome::Apply(intent) = out else {
                 panic!("expected Apply, got {out:?}")
             };
-            let config = intent.to_storage_config().expect("AddStorage -> config");
+            let config = intent
+                .to_storage_config(&UnnamedStorageVolume::Memory)
+                .expect("AddStorage -> config")
+                .expect("on its volume");
             assert_eq!(config.volume_id, "fsdyn");
             assert_eq!(
                 config.volume_cfg,
@@ -6358,7 +6557,10 @@ mod tests {
             let AdminConfigWriteOutcome::Apply(intent) = out else {
                 panic!("expected Apply, got {out:?}")
             };
-            let config = intent.to_storage_config().expect("AddStorage -> config");
+            let config = intent
+                .to_storage_config(&UnnamedStorageVolume::Memory)
+                .expect("AddStorage -> config")
+                .expect("on its volume");
             assert_eq!(
                 config.volume_cfg,
                 alloc::vec![
@@ -6388,7 +6590,10 @@ mod tests {
             let AdminConfigWriteOutcome::Apply(intent) = out else {
                 panic!("expected Apply, got {out:?}")
             };
-            let config = intent.to_storage_config().expect("AddStorage -> config");
+            let config = intent
+                .to_storage_config(&UnnamedStorageVolume::Memory)
+                .expect("AddStorage -> config")
+                .expect("on its volume");
             assert_eq!(config.volume_id, "fsdyn");
             assert!(config.volume_cfg.is_empty(), "no `?` means upstream's Null");
         }

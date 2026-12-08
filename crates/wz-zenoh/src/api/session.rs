@@ -3035,7 +3035,8 @@ mod tokio_engine {
     /// What a session of this crate applies itself of the keys only a session applies: the QoS
     /// `qos/publication` gives its publications, always; shared memory in a build with it, whose
     /// open makes the subsystem when asked; and, with the provider of the session as well
-    /// (`unstable`), the copy of a large put, query value and reply (`api::shm::transport::Promoter`).
+    /// (`unstable`), the copy of a large put, query value and reply (`api::shm::transport::Promoter`);
+    /// and the plugins the `plugins` section configures, in a build with them (`api::plugins`).
     pub(super) const SESSION_REACH: SessionReach = SessionReach {
         publication_qos: true,
         shared_memory: cfg!(feature = "shared-memory"),
@@ -3044,6 +3045,7 @@ mod tokio_engine {
         } else {
             PromotedMessages::NONE
         },
+        plugin_host: cfg!(feature = "plugins"),
     };
 
     /// Put or delete `publication` on a router node, which publishes a payload (a put) with a
@@ -3383,6 +3385,10 @@ pub(crate) struct SessionInner {
     /// The plugins started on the node ([`Session::start_plugin`]).
     #[cfg(feature = "plugins")]
     plugins: crate::api::plugins::StartedPlugins,
+    /// Where the node places a storage added without a volume
+    /// ([`Session::place_unnamed_storages`]).
+    #[cfg(feature = "storage-placement")]
+    unnamed_storages: crate::api::plugins::UnnamedStorages,
     /// The node's clock as the session lends it ([`Session::hlc`]), `None` for a node that holds
     /// none.
     #[cfg(feature = "internal")]
@@ -4457,6 +4463,8 @@ impl Session {
             timestamps: core.timestamps,
             #[cfg(feature = "plugins")]
             plugins: core.plugins,
+            #[cfg(feature = "storage-placement")]
+            unnamed_storages: core.unnamed_storages,
             #[cfg(feature = "internal")]
             hlc,
             #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
@@ -4502,6 +4510,8 @@ pub(crate) struct RuntimeCore {
     timestamps: Arc<TimestampSource>,
     #[cfg(feature = "plugins")]
     plugins: crate::api::plugins::StartedPlugins,
+    #[cfg(feature = "storage-placement")]
+    unnamed_storages: crate::api::plugins::UnnamedStorages,
     #[cfg(all(feature = "unstable", feature = "shared-memory"))]
     shm_provider: Option<Arc<crate::api::shm::LazyShmProvider>>,
     #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
@@ -4611,6 +4621,8 @@ impl RuntimeCore {
             timestamps,
             #[cfg(feature = "plugins")]
             plugins: Default::default(),
+            #[cfg(feature = "storage-placement")]
+            unnamed_storages: Default::default(),
             #[cfg(all(feature = "unstable", feature = "shared-memory", wz_engine))]
             shm_promoter,
             #[cfg(all(feature = "unstable", feature = "shared-memory"))]
@@ -4640,6 +4652,19 @@ impl Session {
     /// accepted as written, as one of a plugin that is not started is. Whether one was started.
     pub fn stop_plugin(&self, name: &str) -> bool {
         self.0.plugins.stop(name)
+    }
+}
+
+/// The door to where the node places the storages it hosts, wz's beyond upstream's surface.
+#[cfg(feature = "storage-placement")]
+impl Session {
+    /// Place each storage that a later `storage-add` of the node's admin space adds without
+    /// naming a volume as `placement` says, in place of the in-memory volume it is on by
+    /// default. On a filesystem volume a storage is in the directory of its name, and a name that
+    /// cannot be one is refused. The storage manager's document records the placed storage in
+    /// upstream's form (`volume: { id, dir }`); a storage whose add names a volume keeps it.
+    pub fn place_unnamed_storages(&self, placement: crate::api::plugins::UnnamedStorageVolume) {
+        self.0.unnamed_storages.set(placement);
     }
 }
 
@@ -4866,6 +4891,13 @@ impl WeakSession {
         &self,
     ) -> crate::api::config::Notifier<zenoh_config::ExpandedConfig> {
         self.0.config.clone()
+    }
+
+    /// Where the session's node places a storage added without a volume, which the admin space
+    /// writes in the storage manager's document.
+    #[cfg(all(feature = "storage-placement", wz_engine))]
+    pub(crate) fn unnamed_storage_volume(&self) -> wz_admin::adminspace::UnnamedStorageVolume {
+        self.0.unnamed_storages.get()
     }
 
     /// The plugins started on the session's node, which the admin space puts a change of their

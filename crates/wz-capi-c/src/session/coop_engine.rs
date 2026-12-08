@@ -209,7 +209,7 @@ const CARRIED_SECURE: &[wz_capi_coop::secure_material::Secure] =
 /// (that arm with the unstable API), the copy of a large put, query value and reply
 /// (`crate::shm::Promotion`), so that the list of messages a copy is made for is acted on whole
 /// there. The doors that copy are the ones the tokio engine's session copies through, so the two
-/// engines reach the same keys.
+/// engines reach the same keys. It hosts no plugin.
 pub(crate) const SESSION_REACH: wz_open_plan::open_plan::SessionReach =
     wz_open_plan::open_plan::SessionReach {
         publication_qos: true,
@@ -222,6 +222,7 @@ pub(crate) const SESSION_REACH: wz_open_plan::open_plan::SessionReach =
         } else {
             wz_open_plan::session_defaults::PromotedMessages::NONE
         },
+        plugin_host: false,
     };
 
 /// The link schemes a session of this build opens a link of: those the host's links carry, as

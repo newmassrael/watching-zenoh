@@ -8571,25 +8571,22 @@ async fn run_router_hat_until(
     }
 }
 
-/// R311y282 — the `volume_id` the storage-host maps its hosted storages onto,
-/// per the operator's `--storage-host-dir` choice: a durable `"fs"` when a dir
-/// is given AND the `storage-backend-filesystem` backend is compiled, else the
-/// volatile default `"mem"`. Zenoh-faithful: the storage VOLUME is a HOST /
-/// deployment concern (a config-file / CLI choice), NOT a client wire selection
-/// — zenoh storages are configured on the router, not picked over a live
-/// connection. So `--storage-host-dir` is the operator declaring "this host's
-/// storages are durable", not a per-`storage-add` wire field (that wire field is
-/// the deferred §5.23 follow-up, `adminspace.rs` `parse_storage_add_payload`).
-///
-/// Gated on `adminspace-config-hotreload` — its only caller is the storage-host
-/// run-mode (`run_storage_host`, same gate); on a build without it the fn would
-/// be dead code (`-D warnings` reject).
+/// Where the storage host places a storage whose `storage-add` named no volume, per the
+/// operator's `--storage-host-dir`: on the durable filesystem volume `"fs"` when a dir is
+/// given and the `storage-backend-filesystem` backend is compiled, else on the in-memory one.
+/// The storage VOLUME is a host / deployment concern, not a client wire selection, as zenoh's
+/// storages are configured on the node that runs them; a client that names a volume gets that
+/// one. The volume and the directory a storage gets there are decided by the admin space's
+/// intent (`AdminConfigWrite::to_storage_config`), not here.
 #[cfg(feature = "adminspace-config-hotreload")]
-fn storage_host_volume_id(dir: Option<&str>) -> &'static str {
+fn unnamed_storage_volume(
+    dir: Option<&str>,
+) -> wz::runtime_tokio::adminspace::UnnamedStorageVolume {
+    use wz::runtime_tokio::adminspace::UnnamedStorageVolume;
     match dir {
         #[cfg(feature = "storage-backend-filesystem")]
-        Some(_) => "fs",
-        _ => "mem",
+        Some(_) => UnnamedStorageVolume::Filesystem(String::from("fs")),
+        _ => UnnamedStorageVolume::Memory,
     }
 }
 
@@ -9131,7 +9128,7 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
     // onto it (zenoh-faithful: the storage VOLUME is a host/deployment concern, not a
     // client wire field). Without the dir (or without the fs backend feature) storages
     // stay on the volatile "mem" volume — the pre-y282 behavior, unchanged.
-    let hosted_volume_id = storage_host_volume_id(storage_dir.as_deref());
+    let unnamed = unnamed_storage_volume(storage_dir.as_deref());
     #[cfg(feature = "storage-backend-filesystem")]
     if let Some(ref dir) = storage_dir {
         use wz::storage_filesystem::FilesystemVolume;
@@ -9582,8 +9579,8 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
         // borrowed, so the closure's captures stay uniform.
         let dispatch_leaves = storage_leaves.clone();
         let dispatch_zid = node_zid;
-        // The operator-chosen host volume every AddStorage is mapped onto (Copy).
-        let dispatch_volume_id = hosted_volume_id;
+        // Where the operator places every AddStorage that names no volume.
+        let dispatch_unnamed = unnamed.clone();
         // R2787 — the live config, for the `plugins/...` writes the subscriber
         // stashes: they are applied HERE, with the manager as their sink.
         #[cfg(feature = "zenoh-config")]
@@ -9605,40 +9602,13 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
             };
             for intent in &drained {
                 match intent {
-                    AdminConfigWrite::AddStorage {
-                        name,
-                        volume_id: named_volume,
-                        ..
-                    } => {
-                        match intent.to_storage_config() {
-                            Some(mut cfg) => {
-                                // R311y497 — the host's volume choice applies ONLY
-                                // when the client named none. Before this, the
-                                // override was unconditional because the wire could
-                                // not carry a volume, which made every registered
-                                // volume beyond the host's own flag unreachable.
-                                // A client that NAMES a volume gets that volume, or
-                                // a VolumeNotFound it can see — not a silent
-                                // substitution, which is the shape that would make
-                                // a durable-looking storage volatile.
-                                if named_volume.is_none() {
-                                    cfg.volume_id = dispatch_volume_id.to_string();
-                                    // R2802 — upstream's fs volume REQUIRES a
-                                    // per-storage `dir`. A storage this host maps
-                                    // onto its own volume named no volume at all,
-                                    // so the host names the directory too: the
-                                    // storage's own name, which is the layout
-                                    // `--storage-host-dir` has always produced
-                                    // (`<dir>/<name>`).
-                                    if cfg.volume_id == "fs" && cfg.volume_cfg.is_empty() {
-                                        cfg.volume_cfg.push((
-                                            String::from("dir"),
-                                            wz::runtime_tokio::json5::Json5Value::String(
-                                                name.clone(),
-                                            ),
-                                        ));
-                                    }
-                                }
+                    AdminConfigWrite::AddStorage { name, .. } => {
+                        // R311y497 — the host's placement applies ONLY when the client named no
+                        // volume: a client that NAMES one gets that volume, or a VolumeNotFound
+                        // it can see, never a silent substitution that would make a
+                        // durable-looking storage volatile.
+                        match intent.to_storage_config(&dispatch_unnamed) {
+                            Some(Ok(mut cfg)) => {
                                 // R311y503 — the HOST's garbage-collection
                                 // policy, applied to every storage it spawns.
                                 // Host-side by design (see `StorageGcArgs`):
@@ -9701,6 +9671,9 @@ pub(crate) async fn run_storage_host(listen: &str, opts: StorageHostOpts) -> io:
                                     ),
                                 }
                             }
+                            Some(Err(refusal)) => log::warn!(
+                                "wz-ap-demo storage-host: add_storage '{name}' refused: {refusal}"
+                            ),
                             None => log::warn!(
                                 "wz-ap-demo storage-host: AddStorage intent produced no \
                              StorageConfig; ignored"
@@ -10294,18 +10267,26 @@ mod exclusive_mode_seam_tests {
 
 #[cfg(all(test, feature = "adminspace-config-hotreload"))]
 mod storage_host_volume_tests {
-    use super::storage_host_volume_id;
+    use super::unnamed_storage_volume;
+    use wz::runtime_tokio::adminspace::UnnamedStorageVolume;
 
+    /// Turned red by a dir that does not place unnamed storages on the filesystem volume a
+    /// build with the backend registers as `fs`, or a placement without a dir that is not the
+    /// in-memory one.
     #[test]
-    fn dir_selects_fs_when_feature_on_else_mem() {
-        // No dir -> always the volatile default.
-        assert_eq!(storage_host_volume_id(None), "mem");
-        // A dir -> durable "fs" iff the fs backend is compiled; otherwise the
-        // flag is inert (the host warns) and storages stay volatile.
+    fn dir_places_on_fs_when_feature_on_else_memory() {
+        assert_eq!(unnamed_storage_volume(None), UnnamedStorageVolume::Memory);
+        // Without the backend the flag is inert (the host warns) and storages stay volatile.
         #[cfg(feature = "storage-backend-filesystem")]
-        assert_eq!(storage_host_volume_id(Some("/tmp/wz-store")), "fs");
+        assert_eq!(
+            unnamed_storage_volume(Some("/tmp/wz-store")),
+            UnnamedStorageVolume::Filesystem(String::from("fs"))
+        );
         #[cfg(not(feature = "storage-backend-filesystem"))]
-        assert_eq!(storage_host_volume_id(Some("/tmp/wz-store")), "mem");
+        assert_eq!(
+            unnamed_storage_volume(Some("/tmp/wz-store")),
+            UnnamedStorageVolume::Memory
+        );
     }
 }
 

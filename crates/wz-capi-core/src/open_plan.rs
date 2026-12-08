@@ -56,7 +56,6 @@ impl EngineBuild for TokioEngine {
         interest_timeout: true,
         link_weights: true,
         peer_linkstate: true,
-        plugin_host: true,
         // The open lays the plan's buffers of each stream kind under every endpoint of the kind it
         // dials and binds (`OpenStance::link_defaults`).
         link_socket_buffers: true,
@@ -1672,6 +1671,7 @@ mod tests {
             publication_qos: true,
             shared_memory: true,
             promotion: PromotedMessages::ALL,
+            plugin_host: true,
         };
         for key in SESSION_HONOURED_KEYS {
             assert!(
@@ -1716,6 +1716,7 @@ mod tests {
                 query: false,
                 reply: false,
             },
+            plugin_host: false,
         };
         assert_eq!(
             key_state::<TokioEngine>(THRESHOLD, puts_only),
