@@ -229,6 +229,14 @@ impl Conn {
         }
     }
 
+    /// Whether the peer acknowledged every byte of every stream this end writes, its end
+    /// included: quinn counts a stream as sending until then (`Streams::send_streams`), and its
+    /// close does not deliver what it holds unacknowledged. A connection that ended has nothing
+    /// more to deliver.
+    fn delivered(&mut self) -> bool {
+        matches!(self.state, State::Ended(_)) || self.conn.streams().send_streams() == 0
+    }
+
     /// The streams the peer opened since the last look.
     fn accept_streams(&mut self) {
         if self.bi.is_none() {
@@ -906,13 +914,20 @@ impl<U: DatagramSocket> StreamSocket for QuicConnection<U> {
 
     // The sending half alone, as the stream socket's end is: each of this end's streams is
     // finished, so the peer reads every byte written on it and then the stream's end, and the
-    // connection is closed when it is let go of (its drop). Upstream closes the connection at once
+    // connection is closed when it is let go of (its drop), which the link's close puts off until
+    // the peer has acknowledged it all (`Self::delivered`). Upstream closes the connection at once
     // (`io/zenoh-link-commons/src/quic/unicast.rs` @
     // `self.conn.close(quinn::VarInt::from_u32(0), &[0]);`), which drops what the peer has not
     // acknowledged; docs/upstream-parity.md section 7 holds the difference. A connection of
     // datagrams alone has no stream to finish, and ends at its drop.
     fn shutdown(&self) {
         self.with(Conn::finish_sending);
+    }
+
+    // Asked with the endpoint driven, so an acknowledgement that came is read; a connection the
+    // endpoint no longer holds has nothing to deliver.
+    fn delivered(&self) -> bool {
+        self.with(Conn::delivered).unwrap_or(true)
     }
 }
 

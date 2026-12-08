@@ -509,6 +509,70 @@ fn a_shutdown_is_read_after_every_byte_written_before_it() {
     );
 }
 
+/// What the accepted end of a fresh connection wrote, the dialer's first frame read, its sending
+/// half then ended, and the end let go of: at once, or once it reads that the peer acknowledged
+/// everything (`StreamSocket::delivered`) when `waits` says so. What the dialer read is answered,
+/// up to the end it read; it reads the end within the test's bound, so a connection let go of is
+/// closed at once and not left to its idle timeout.
+fn let_go_after_shutdown(host: &QuicHost<Udp>, written: &[u8], waits: bool) -> Vec<u8> {
+    let (dial, accepted, _listening) = meet(host, host, QuicStreams::DEFAULT);
+    let opening = frame(b"the dialer's first frame");
+    write_all(&dial, &opening, Priority::Control);
+    assert_eq!(read(&accepted, &dial, opening.len()), opening);
+    write_all(&accepted, written, Priority::Control);
+    accepted.shutdown();
+    let mut got = Vec::new();
+    let mut buf = [0u8; 4096];
+    let mut read_on = |got: &mut Vec<u8>| match dial.try_read(&mut buf) {
+        Ok(Some(0)) | Err(_) => true,
+        Ok(Some(read)) => {
+            got.extend_from_slice(&buf[..read]);
+            false
+        }
+        Ok(None) => false,
+    };
+    if waits {
+        assert!(
+            !accepted.delivered(),
+            "CONTROL: nothing the dialer has not read is acknowledged yet"
+        );
+        until(|| {
+            assert!(
+                !read_on(&mut got),
+                "no end before the connection is let go of"
+            );
+            accepted.delivered().then_some(())
+        });
+    }
+    drop(accepted);
+    until(|| read_on(&mut got).then_some(()));
+    got
+}
+
+/// An end let go of once its peer acknowledged everything it wrote before its shutdown is read
+/// whole, then the end; one let go of at once is read in part, since quinn's close does not
+/// deliver what the peer has not acknowledged, which is why the link's close waits for the
+/// delivery before it lets go (`StreamFlow::close_turn`). Either way the peer reads the end at
+/// once, the connection closed as it is let go of rather than at its idle timeout. The CONTROL is
+/// the end let go of at once. Turned red by a delivery read before the peer acknowledged the last
+/// byte (`Conn::delivered`), or by a drop that does not close the connection (`until`'s bound).
+#[test]
+fn an_end_let_go_once_delivered_is_read_whole_then_ended() {
+    let pki = Pki::new();
+    let host = pki.host();
+    let written: Vec<u8> = (0..8u8).flat_map(|at| frame(&[at; 32 * 1024])).collect();
+    let at_once = let_go_after_shutdown(&host, &written, false);
+    assert!(
+        at_once.len() < written.len(),
+        "CONTROL: an end let go of at once loses what was not acknowledged ({} of {} read)",
+        at_once.len(),
+        written.len()
+    );
+    let delivered = let_go_after_shutdown(&host, &written, true);
+    assert_eq!(delivered.len(), written.len(), "every byte read");
+    assert!(delivered == written, "in the order written");
+}
+
 /// A listener whose first answer the dialler lost sends it again when its endpoint's timer comes
 /// due, with nothing come in on its port meanwhile, and reports that timer as when it is next to
 /// be asked, so an owner that waits on the port wakes for it; the handshake ends on the flight

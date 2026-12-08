@@ -310,6 +310,16 @@ pub trait StreamSocket: Sized {
     /// let go of.
     fn shutdown(&self);
 
+    /// Whether every byte written before the stream's sending direction ended
+    /// ([`Self::shutdown`]) has reached the peer as far as letting go of the stream is concerned.
+    /// A stream whose protocol runs in its system's stack is sent on by that stack after it is let
+    /// go of, so the provided answer is `true`; a stream whose protocol runs in the link itself (a
+    /// QUIC connection) closes with whatever its peer has not acknowledged, and answers `false`
+    /// until the peer has. Asked without waiting, after the shutdown alone.
+    fn delivered(&self) -> bool {
+        true
+    }
+
     /// The zid of the key the peer proved when the stream was opened, for a stream that is a
     /// secure channel (decision D1); `None` for a plain connection, which proves nobody.
     fn peer_credential_zid(&self) -> Option<[u8; CREDENTIAL_ZID_BYTES]> {
@@ -1632,6 +1642,9 @@ mod tx_half {
         /// its wait starts at the next turn, [`CLOSE_ENDED`] once the stream's sending half has
         /// ended. Read and written under a hold.
         close_due_us: C::Word,
+        /// Whether the close has ended the stream's sending direction, so it is ended once
+        /// however many turns wait for its delivery. Read and written under a hold.
+        shut: C,
     }
 
     /// A close whose wait starts at its next turn ([`TxHalf::close_due_us`]).
@@ -1649,6 +1662,7 @@ mod tx_half {
                 close_wait_us: WordCell::new(0),
                 closing: C::new(false),
                 close_due_us: WordCell::new(CLOSE_UNTIMED),
+                shut: C::new(false),
             }
         }
 
@@ -1714,6 +1728,15 @@ mod tx_half {
         pub(super) fn begin_close(&self) -> bool {
             !self.half.closing.load(Ordering::Relaxed) && {
                 self.half.closing.store(true, Ordering::Relaxed);
+                true
+            }
+        }
+
+        /// Mark the stream's sending direction ended by the close: `true` for the turn that ends
+        /// it, `false` after.
+        pub(super) fn begin_shutdown(&self) -> bool {
+            !self.half.shut.load(Ordering::Relaxed) && {
+                self.half.shut.store(true, Ordering::Relaxed);
                 true
             }
         }
@@ -2751,7 +2774,10 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
     // which it takes as the end. A turn in which the stream takes bytes gives the close its whole
     // wait again, so a peer that still reads is not cut off, as upstream bounds each batch's write
     // of its drain and not the drain (`io/zenoh-transport/src/unicast/universal/link.rs` @
-    // `keep_alive_tracker.timeout(),`).
+    // `keep_alive_tracker.timeout(),`). A stream written whole ends its sending half at once and
+    // the close then owes until the stream says its peer has it all (`StreamSocket::delivered`),
+    // within what is left of the same wait, so a stream whose protocol the link runs itself is not
+    // let go of, and closed, with its last bytes unsent.
     #[cfg_attr(all(feature = "alloc", not(feature = "session-slot")), inline(never))]
     pub(crate) fn close_turn(&self, now_us: u64) -> CloseTurn {
         let tx = self.tx.hold();
@@ -2763,19 +2789,22 @@ impl<P, C: CellFlag> StreamFlow<P, C> {
             self.framing.closing();
         }
         let wrote = self.write_owed(&tx);
-        if !wrote.done {
-            let due_us = if wrote.took || due_us == CLOSE_UNTIMED {
-                now_us.saturating_add(self.tx.close_wait_us())
-            } else {
-                due_us
-            };
-            if now_us < due_us {
-                // Never one of the two marks: a due at the end of the clock waits as long.
-                tx.set_close_due_us(due_us.min(CLOSE_ENDED - 1));
-                return CloseTurn::Owes { due_us };
-            }
+        let due_us = if wrote.took || due_us == CLOSE_UNTIMED {
+            now_us.saturating_add(self.tx.close_wait_us())
+        } else {
+            due_us
+        };
+        if wrote.done && tx.begin_shutdown() {
+            self.socket.shutdown();
         }
-        self.socket.shutdown();
+        if (!wrote.done || !self.socket.delivered()) && now_us < due_us {
+            // Never one of the two marks: a due at the end of the clock waits as long.
+            tx.set_close_due_us(due_us.min(CLOSE_ENDED - 1));
+            return CloseTurn::Owes { due_us };
+        }
+        if tx.begin_shutdown() {
+            self.socket.shutdown();
+        }
         self.end(LostCause::PeerClosed);
         tx.region().discard();
         tx.set_close_due_us(CLOSE_ENDED);
@@ -3348,6 +3377,12 @@ mod tests {
         sleeps: Cell<bool>,
         /// The most one frame of its link takes, as the link last told it; `None` before.
         low_water: Cell<Option<usize>>,
+        /// How many shutdowns the stream was asked.
+        shutdowns: Cell<u32>,
+        /// How many asks of whether the peer has every byte answer that it has not yet.
+        undelivered: Cell<u32>,
+        /// Each ask of whether the peer has every byte, and the answer.
+        delivery_asks: RefCell<Vec<bool>>,
         /// The stream holds input unread where no wait finds it, as a secure channel may.
         #[cfg(all(
             feature = "secure-stream",
@@ -3458,6 +3493,15 @@ mod tests {
 
         fn shutdown(&self) {
             self.shut.set(true);
+            self.shutdowns.set(self.shutdowns.get() + 1);
+        }
+
+        fn delivered(&self) -> bool {
+            assert!(self.shut.get(), "asked only once the sending half ended");
+            let left = self.undelivered.get();
+            self.undelivered.set(left.saturating_sub(1));
+            self.delivery_asks.borrow_mut().push(left == 0);
+            left == 0
         }
 
         #[cfg(all(feature = "alloc", not(feature = "session-slot")))]
@@ -7232,6 +7276,80 @@ mod tests {
             assert!(
                 pipe(&link).writes.borrow().is_empty(),
                 "nothing written past the end"
+            );
+        }
+
+        /// A close whose stream took everything, the Close last, ends the stream's sending half at
+        /// once and then owes until the stream says its peer has every byte: the link is not let
+        /// go of, and its connection closed, while the peer may still be without the last of it.
+        /// The turns that wait for the delivery keep the due the last take set, and the sending
+        /// half ends once. The CONTROL is the turn that wrote all, which owes. Turned red by a
+        /// close that ends at its last write whatever the peer has (`StreamFlow::close_turn`),
+        /// by one that asks before the sending half ended (the pipe asserts it), or by a shutdown
+        /// made at each turn.
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_close_written_whole_owes_until_its_peer_has_every_byte() {
+            use crate::session_drive::{CloseTurn, SessionDatagramLink};
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = established(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            pipe(&link).undelivered.set(2);
+            actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+            let due_us = 5 + close_wait_us(&actions);
+            assert_eq!(
+                link.close_turn(5),
+                CloseTurn::Owes { due_us },
+                "CONTROL: written whole, not delivered"
+            );
+            let wire = pipe(&link).writes.borrow().concat();
+            assert_eq!(
+                frames_of(&wire)
+                    .last()
+                    .and_then(|frame| frame.first())
+                    .map(|header| header & 0x1f),
+                Some(wz_session_core::wire_const::T_MID_CLOSE),
+                "the Close written: {wire:?}"
+            );
+            assert!(pipe(&link).shut.get(), "the sending half ended behind it");
+            assert_eq!(link.close_turn(6), CloseTurn::Owes { due_us });
+            assert_eq!(link.close_turn(7), CloseTurn::Ended);
+            assert_eq!(*pipe(&link).delivery_asks.borrow(), [false, false, true]);
+            assert_eq!(
+                pipe(&link).shutdowns.get(),
+                1,
+                "the sending half ended once"
+            );
+            assert_eq!(link.close_turn(8), CloseTurn::Ended);
+            assert_eq!(
+                pipe(&link).delivery_asks.borrow().len(),
+                3,
+                "nothing asked past the end"
+            );
+        }
+
+        /// A close whose peer never says it has every byte gives up at the due its last take set,
+        /// as a stream that takes nothing does, its sending half ended once. Turned red by a close
+        /// that waits for the delivery past the close's wait (`StreamFlow::close_turn`).
+        #[cfg(feature = "codec-close")]
+        #[test]
+        fn a_close_whose_peer_never_has_every_byte_ends_at_its_due() {
+            use crate::session_drive::{CloseTurn, SessionDatagramLink};
+            let runtime = CoopRuntime::try_new(Stopped).expect("the heap has room");
+            let (actions, held) = established(trying_link(), &runtime);
+            // SAFETY: the copy is read while the link's parts, which hold its sink, live.
+            let link = unsafe { held.pump().reference() };
+            pipe(&link).undelivered.set(u32::MAX);
+            actions.tell_link_end(wz_session_core::close_reason::CloseReason::Generic);
+            let due_us = 5 + close_wait_us(&actions);
+            assert_eq!(link.close_turn(5), CloseTurn::Owes { due_us });
+            assert_eq!(link.close_turn(due_us - 1), CloseTurn::Owes { due_us });
+            assert_eq!(link.close_turn(due_us), CloseTurn::Ended);
+            assert_eq!(
+                pipe(&link).shutdowns.get(),
+                1,
+                "the sending half ended once"
             );
         }
 
