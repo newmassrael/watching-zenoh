@@ -1949,6 +1949,10 @@ def header_multi_thread(header: str, name: str) -> bool:
     return switch in on
 
 
+# The standard cl compiles a C++ program in (`Windows.compile`).
+CXX_STD = "/std:c++14"
+
+
 def say(line: str) -> None:
     pwp.say(line)
 
@@ -2035,13 +2039,15 @@ class Windows:
         # zenoh-pico's Windows build is C11 with `ZENOH_WINDOWS` (`cl_script` gives both); the C11
         # atomics of the throughput and latency programs are behind their own switch; `/MD` is the C
         # runtime zenoh-pico's own DLL is built against; the programs' text is UTF-8. A C++ program is
-        # compiled as C++14, the oldest standard cl names, with the exceptions model CMake gives it;
-        # the harness units beside it stay C, by their extension.
-        language = ["/EHsc", "/std:c++14"] if program.cxx else ["/experimental:c11atomics"]
+        # compiled as C++14, the oldest standard cl names, in the place of C11, which cl refuses beside
+        # it (D8016), with the exceptions model CMake gives it; the harness units beside it stay C, by
+        # their extension.
+        std = CXX_STD if program.cxx else pwp.C_STD
+        language = ["/EHsc"] if program.cxx else ["/experimental:c11atomics"]
         words = (["/MD", "/utf-8"] + language + [f'/I"{d}"' for d in includes]
                  + [f'"{src}"'] + [f'"{u}"' for u in units_of(program, lib)]
                  + [f'"{x}"' for x in lib.link + crypto.link] + [f'/Fe:"{exe}"'])
-        if not pwp.run_cl(self.vs, self.vcvars, work, program.name, " ".join(words)) or not exe.is_file():
+        if not pwp.run_cl(self.vs, self.vcvars, work, program.name, " ".join(words), std) or not exe.is_file():
             return None
         for dll in lib.runtime:
             shutil.copy2(dll, work / dll.name)
