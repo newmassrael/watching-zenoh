@@ -55,7 +55,7 @@ use wz_ext_pubsub::advanced_publisher::Sequencing;
 use wz_ext_pubsub::advanced_subscriber::{
     AdvancedSubscriberOptions, Callbacks, Declarer, Delivery, EngineSubscriber, EntityRole,
     HistoryConfig, HoldBack, HostError, LentCore, OnSample, PeriodicJobs, RecoveryConfig,
-    SubscriberCore, SubscriberDetection, WalkedSample,
+    SubscriberCore, SubscriberDetection,
 };
 use wz_session_core::ext_listeners::{ExtCallFn, ExtListener, ExtListenerRows, ExtRow};
 use wz_session_core::link_restriction::{LinkRestriction, RowLinks};
