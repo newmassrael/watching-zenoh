@@ -2270,3 +2270,78 @@ fn digest_a_gate_selftest_alone_is_keyed_by_its_own_declaration() {
         assert_eq!(got, want, "{line}");
     }
 }
+
+#[test]
+fn digest_object_id_is_a_full_lowercase_hex_id() {
+    assert!(object_id(&"a".repeat(40)));
+    assert!(object_id(&"0123456789abcdef".repeat(4)));
+    // Red if a ref name, a short id or an id in capitals is held as naming one commit for good.
+    for rev in [
+        "HEAD".to_string(),
+        "main".to_string(),
+        "a".repeat(12),
+        "A".repeat(40),
+        "g".repeat(40),
+        "a".repeat(41),
+    ] {
+        assert!(!object_id(&rev), "{rev} is no full object id");
+    }
+}
+
+#[test]
+fn digest_a_digester_shares_its_readings_without_changing_a_record() {
+    let machine: Machine = [
+        ("rustc", "rustc 1.0.0 (fixture)"),
+        ("cargo", "cargo 1.0.0"),
+        ("cc", "cc"),
+        ("python", "Python 3"),
+        ("machine", "m1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    let reading = |_: Option<&str>| machine.clone();
+    let reader: EnvReader = &reading;
+    let tables = empty_tables();
+    let fixture = fixture();
+    let fx = Fixture::new();
+    let files: Vec<(&str, Option<&str>)> = fixture
+        .iter()
+        .map(|(p, t)| (p.as_str(), Some(t.as_str())))
+        .collect();
+    let links: Vec<(&str, Option<&str>)> = LINKS.iter().map(|(p, c)| (*p, Some(*c))).collect();
+    let first = fx.commit(&files, &links);
+    let mut shared = Digester::new(fx.root());
+    let head = |dg: &mut Digester| {
+        commit_of(&dg.context("HEAD", None).expect("HEAD").base.tree).to_string()
+    };
+    assert_eq!(head(&mut shared), first);
+    // The same script text, a file a build reads added and one a script names removed: what the
+    // first tree's readings found must not stand for the second's.
+    let second = fx.commit(
+        &[
+            ("crates/core/src/extra.rs", Some("pub fn e() {}\n")),
+            ("deploy/table.json", None),
+        ],
+        &[],
+    );
+    // Red if the commit a ref named is kept after the ref moves.
+    assert_eq!(head(&mut shared), second);
+    for rev in [&first, &second] {
+        let units = shared
+            .lanes(rev, &tables, None, true)
+            .expect("the lane set");
+        assert!(!units.is_empty());
+        for id in ids(&units) {
+            let kept = shared
+                .record(rev, &id, Some(reader), None)
+                .expect("a record");
+            let alone = Digester::new(fx.root())
+                .record(rev, &id, Some(reader), None)
+                .expect("a record");
+            // Red if a memo of a text, a set of builds or a plan is keyed so that one lane or one
+            // tree is given what another read.
+            assert_eq!(canon(&kept), canon(&alone), "lane {id} at {rev}");
+        }
+    }
+}

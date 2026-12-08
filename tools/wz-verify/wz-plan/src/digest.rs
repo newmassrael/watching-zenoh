@@ -63,6 +63,14 @@ pub fn short(s: &str) -> &str {
     s.char_indices().nth(12).map_or(s, |(i, _)| &s[..i])
 }
 
+/// Whether `rev` is a full object id (SHA-1 or SHA-256, in lowercase hex), which no ref can move.
+fn object_id(rev: &str) -> bool {
+    matches!(rev.len(), 40 | 64)
+        && rev
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
 /// The commit a tree of the digest was read at: every tree it reads is a commit's.
 fn commit_of(tree: &Corpus) -> &str {
     tree.commit_id()
@@ -947,6 +955,8 @@ pub struct Digester {
     machine: HashMap<Option<String>, Machine>,
     refs: HashMap<RefsKey, Option<Rc<PyRefs>>>,
     options: HashMap<String, Option<PyOptions>>,
+    /// the commit each full object id names
+    commits: HashMap<String, String>,
     /// the planner's units of each tree, by its commit and the tables it was planned under
     plans: Vec<(String, runci_plan::LaneTables, Rc<Vec<J>>)>,
     /// each text a walk read, by [`TextKey`]
@@ -970,6 +980,7 @@ impl Digester {
             machine: HashMap::new(),
             refs: HashMap::new(),
             options: HashMap::new(),
+            commits: HashMap::new(),
             plans: Vec::new(),
             texts: HashMap::new(),
             decoded: HashMap::new(),
@@ -978,6 +989,27 @@ impl Digester {
             unkeyed: HashMap::new(),
             spent: Spent::default(),
         }
+    }
+
+    /// The commit `rev` names. A full object id names one commit for good, so it is asked of git
+    /// once; a ref may move, so it is asked each time.
+    fn commit(&mut self, rev: &str) -> Result<String, Error> {
+        if let Some(found) = self.commits.get(rev) {
+            return Ok(found.clone());
+        }
+        let commit = git_line(
+            &self.root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{rev}^{{commit}}"),
+            ],
+        )?;
+        if object_id(rev) {
+            self.commits.insert(rev.to_string(), commit.clone());
+        }
+        Ok(commit)
     }
 
     /// `context`: the tree of `rev` read once; with `decls_from`, a lane the tree does not declare
@@ -990,15 +1022,7 @@ impl Digester {
     }
 
     fn context_now(&mut self, rev: &str, decls_from: Option<&str>) -> Result<Ctx, Error> {
-        let commit = git_line(
-            &self.root,
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("{rev}^{{commit}}"),
-            ],
-        )?;
+        let commit = self.commit(rev)?;
         let base = match self.bases.get(&commit) {
             Some(base) => base.clone(),
             None => {
