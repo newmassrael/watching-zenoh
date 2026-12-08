@@ -187,6 +187,9 @@ NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 CHANGES = ("addition", "meaning", "break", "correction")
 # The kinds the coordinator approves: each names who approved it and why.
 APPROVED = ("meaning", "break")
+# The words a revision's approval line opens with, by its kind: a sentence a reader of the release
+# notes and the manual reads, never the register's word for the kind set into a frame.
+APPROVAL_OPENING = {"meaning": "A change of meaning", "break": "A break"}
 # The kind that numbers nothing: it corrects the words of a filed revision (section Corrections).
 CORRECTION = "correction"
 REVISION_KEYS = ("revision", "major", "records", "summary")
@@ -527,7 +530,7 @@ def approval(record: dict) -> str:
     who approved it and why; empty for an addition."""
     if record["change"] not in APPROVED:
         return ""
-    return (f"A change of {record['change']}, approved by {record['approved_by'].strip()}: "
+    return (f"{APPROVAL_OPENING[record['change']]}, approved by {record['approved_by'].strip()}: "
             f"{record['reason'].strip()}\n")
 
 
@@ -1226,8 +1229,16 @@ def selftest() -> int:
     mixed = assign(base, [record("a", adds=["delta"]), record("b", "break", reason="why", approved_by="the coordinator")])
     arm("assign: an addition's summary carries no approval line",
         mixed["revisions"][-1]["summary"]
-        == "What it does.\n\nWhat it does.\nA change of break, approved by the coordinator: why\n",
+        == "What it does.\n\nWhat it does.\nA break, approved by the coordinator: why\n",
         mixed["revisions"][-1]["summary"])
+    arm("approval: each kind the coordinator approves opens its line with words of its own, and a "
+        "break's line is a sentence, not the kind set into a frame",
+        set(APPROVAL_OPENING) == set(APPROVED)
+        and approval({"change": "break", "approved_by": "the owner", "reason": "why"})
+        == "A break, approved by the owner: why\n"
+        and approval({"change": "meaning", "approved_by": "the owner", "reason": "why"})
+        == "A change of meaning, approved by the owner: why\n"
+        and approval({"change": "addition", "approved_by": None, "reason": None}) == "")
     shipped = assign(base, [record("a", release=True)])
     arm("assign: a release records the major", shipped["released"] == [1]
         and shipped["revisions"][-1]["major"] == 1)
@@ -1402,7 +1413,7 @@ def filing_arms(arm, base: dict, text: str) -> None:
         arm("file: the token is replaced by the revision",
             (root / door).read_text(encoding="utf-8") == "/// Since revision 3.\n")
         arm("file: the pending records are gone", pending_fs(root) == [])
-        approved = "fix: A change of break, approved by the coordinator: why"
+        approved = "fix: A break, approved by the coordinator: why"
         arm("file: the baselines are written once, with the breaks' reasons and approvals",
             reasons == [approved] and (root / baseline).read_text(encoding="utf-8") == '{"revision": 3}\n',
             reasons)
