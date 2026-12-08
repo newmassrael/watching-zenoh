@@ -1786,6 +1786,13 @@ impl<S: MulticastSocket + 'static> GroupTransport for HostGroupTransport<S> {
         Some(self.group)
     }
 
+    // The socket every datagram is sent from, while the group holds it.
+    fn source_addr(&self) -> Option<SocketAddr> {
+        self.write
+            .as_ref()
+            .map(wz_runtime_coop::udp_link::DatagramSocket::local)
+    }
+
     // The host's sockets share one walk of its NICs, which the send socket asks while the group
     // holds it; a group that let its link go cannot say.
     fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {

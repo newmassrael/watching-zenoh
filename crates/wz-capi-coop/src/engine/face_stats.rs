@@ -10,12 +10,19 @@
 //! transports closed past the collection delay after the copy, as upstream collects at the end of
 //! a collection.
 //!
+//! A group the session joined is a transport of its own there, with one more per member seen on
+//! it (`RegisteredGroup`), from the partitions the group counts into (`GroupStats`): registered
+//! at the first read that finds them, brought up to them at each read, and closed with the counts
+//! they last held when the join ends.
+//!
 //! Who the node is, its zid, its role and its build, is not kept here: the admin space states it
 //! as it answers (`StatsRegistry::reported_as`), so the document is headed by the names its root
 //! gives.
 
 use alloc::collections::BTreeMap;
 
+#[cfg(feature = "group")]
+use wz_session_core::stats_registry::{DepartedPeers, MulticastMetrics, RegisteredGroup};
 use wz_session_core::stats_registry::{StatsRegistry, StatsTransportId, TransportMetrics};
 use wz_session_core::WhatAmI;
 
@@ -23,6 +30,9 @@ use wz_session_core::WhatAmI;
 pub(super) struct FaceStats {
     registry: StatsRegistry,
     open: BTreeMap<usize, StatsTransportId>,
+    /// The groups the session joined, by the place of each group's face.
+    #[cfg(feature = "group")]
+    groups: BTreeMap<usize, RegisteredGroup>,
 }
 
 impl FaceStats {
@@ -32,7 +42,46 @@ impl FaceStats {
             // Named by the admin space at each read: these names are never read.
             registry: StatsRegistry::new("", WhatAmI::Peer, ""),
             open: BTreeMap::new(),
+            #[cfg(feature = "group")]
+            groups: BTreeMap::new(),
         }
+    }
+
+    /// The groups' partitions as of `now_ms`, each with the place of its face: a group not
+    /// registered yet is, and each is brought up to its counts and its members
+    /// (`RegisteredGroup::sync`). Asked before [`Self::read`].
+    #[cfg(feature = "group")]
+    pub(super) fn groups_read(
+        &mut self,
+        groups: impl IntoIterator<Item = (usize, MulticastMetrics, DepartedPeers)>,
+        now_ms: u64,
+    ) {
+        for (at, metrics, departed) in groups {
+            let registered = self
+                .groups
+                .entry(at)
+                .or_insert_with(|| RegisteredGroup::open(&mut self.registry, &metrics));
+            registered.sync(&mut self.registry, &metrics, departed, now_ms);
+        }
+    }
+
+    /// The join of the group whose face lies at `at` ended at `now_ms` with the partitions
+    /// `last`: the group and its members are closed with them, and kept, marked disconnected,
+    /// until a read past the collection delay retires them. A join no read found yet is
+    /// registered to be closed, as a transport opened and closed between two reads is reported.
+    #[cfg(feature = "group")]
+    pub(super) fn group_closed(
+        &mut self,
+        at: usize,
+        last: (MulticastMetrics, DepartedPeers),
+        now_ms: u64,
+    ) {
+        let (last, departed) = last;
+        let registered = match self.groups.remove(&at) {
+            Some(registered) => registered,
+            None => RegisteredGroup::open(&mut self.registry, &last),
+        };
+        registered.close(&mut self.registry, last, departed, now_ms);
     }
 
     /// The link of the place `at` came up at `now_ms`: `open` registers its transport, or
@@ -86,7 +135,7 @@ impl FaceStats {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::string::String;
+    use crate::prelude::*;
     use wz_session_core::stats_registry::{MetricsQuery, GARBAGE_COLLECTION_DELAY_MS};
 
     fn opened_gauge(registry: &StatsRegistry) -> String {
@@ -185,5 +234,47 @@ mod tests {
         stats.opened(0, 0, register("11"));
         stats.opened(0, 5, register("11"));
         assert_eq!(opened_gauge(&stats.read([], 5)), "1");
+    }
+    /// A group the session joined is one transport of the registry from the first read that
+    /// finds its partitions, however many reads find them, and its end closes it with the
+    /// partitions it last held; a join that ended before any read found it is registered to be
+    /// closed. The CONTROL is the second read, which leaves the registry as the first left it.
+    /// Turned red by a group registered at every read, an end that leaves it open, or an end
+    /// no read found that is dropped.
+    #[cfg(feature = "group")]
+    #[test]
+    fn a_group_is_registered_at_its_first_read_and_closed_at_its_end() {
+        use wz_session_core::stats_registry::{MulticastMetrics, RegisteredGroup};
+
+        let mut metrics = MulticastMetrics::new("udp/192.0.2.1:7447", "udp/239.7.7.7:7447");
+        metrics.sent(30, 1);
+        let mut stats = FaceStats::new();
+        stats.groups_read([(3, metrics.clone(), Vec::new())], 0);
+        let first = stats.read([], 0);
+        stats.groups_read([(3, metrics.clone(), Vec::new())], 0);
+        assert_eq!(stats.read([], 0), first, "CONTROL: the second read");
+
+        let mut expected = StatsRegistry::new("", WhatAmI::Peer, "");
+        let mut group = RegisteredGroup::open(&mut expected, &metrics);
+        group.sync(&mut expected, &metrics, Vec::new(), 0);
+        assert_eq!(first, expected, "one transport for the group");
+
+        metrics.sent(20, 1);
+        stats.group_closed(3, (metrics.clone(), Vec::new()), 10);
+        group.close(&mut expected, metrics.clone(), Vec::new(), 10);
+        assert_eq!(stats.read([], 10), expected, "the end closes it");
+
+        stats.group_closed(4, (metrics.clone(), Vec::new()), 10);
+        RegisteredGroup::open(&mut expected, &metrics).close(
+            &mut expected,
+            metrics.clone(),
+            Vec::new(),
+            10,
+        );
+        assert_eq!(
+            stats.read([], 10),
+            expected,
+            "an end no read found is registered to be closed"
+        );
     }
 }

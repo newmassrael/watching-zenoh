@@ -2226,7 +2226,9 @@ pub struct LocalHeld;
 ///   and read by a send of any thread before it begins a fragment chain;
 /// - with `transport-stats`, a transport's partition of the stats registry
 ///   (`TransportMetrics`), which a send counts into where it hands a frame to its link, the read
-///   where it reads one, and the session's calls read.
+///   where it reads one, and the session's calls read;
+/// - with `transport-stats`, a group's partitions of the stats registry (`GroupPartitions`),
+///   which the group's senders and its receive count into and the registry's read copies.
 ///
 /// Each is reached under the locks of its own path alone. The list is the impls of this trait and
 /// no other: it is sealed, so no other value takes a lock of its own by naming the family.
@@ -2255,6 +2257,16 @@ mod own_locked {
     #[cfg(feature = "transport-stats")]
     impl Listed for crate::stats_registry::TransportMetrics {}
 
+    #[cfg(all(
+        feature = "transport-stats",
+        feature = "session-multicast",
+        feature = "codec-join",
+        feature = "codec-frame",
+        feature = "codec-close",
+        feature = "storage-profile"
+    ))]
+    impl Listed for Option<crate::multicast_stats::GroupPartitions> {}
+
     #[cfg(feature = "session-extshm")]
     impl Listed for crate::transport_tx::ShmTxSlot {}
 
@@ -2275,6 +2287,16 @@ impl OwnLocked for Option<TxQueueShape> {}
 
 #[cfg(feature = "transport-stats")]
 impl OwnLocked for crate::stats_registry::TransportMetrics {}
+
+#[cfg(all(
+    feature = "transport-stats",
+    feature = "session-multicast",
+    feature = "codec-join",
+    feature = "codec-frame",
+    feature = "codec-close",
+    feature = "storage-profile"
+))]
+impl OwnLocked for Option<crate::multicast_stats::GroupPartitions> {}
 
 #[cfg(feature = "session-extshm")]
 impl OwnLocked for crate::transport_tx::ShmTxSlot {}

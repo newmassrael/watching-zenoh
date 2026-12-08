@@ -10579,6 +10579,14 @@ impl<L: CoopLinks + 'static, C: ClockSource + 'static, Abi: EngineCallbacks> Gro
             // places its cells in the group's row, the ended join's own let go of.
             #[cfg(feature = "resource-snapshot")]
             self.engine.retired_groups.retire(&group.ended_reading());
+            // The join's transports in the session's registry close with what it last counted,
+            // read before a join again places fresh counters in the group's row.
+            #[cfg(all(feature = "transport-stats", feature = "admin-space"))]
+            if let (Some(stats), Some(last)) =
+                (self.engine.face_stats.as_mut(), group.registry_partitions())
+            {
+                stats.group_closed(face.at(), last, now_us / 1000);
+            }
             self.lose_link(id);
             // Each member went with the group's session, as a member's that left alone does.
             self.faces.peers_went(face.at(), &self.watchers);
@@ -15930,11 +15938,22 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
                 .map(|metrics| (at, metrics))
             })
             .collect();
-        core.0
+        #[cfg(feature = "group")]
+        let groups: Vec<_> = core
+            .0
             .engine
-            .face_stats
-            .as_mut()
-            .map(|stats| stats.read(counted, now_ms))
+            .groups
+            .placed()
+            .filter_map(|(at, group)| {
+                let (metrics, departed) = group.registry_partitions()?;
+                Some((at, metrics, departed))
+            })
+            .collect();
+        core.0.engine.face_stats.as_mut().map(|stats| {
+            #[cfg(feature = "group")]
+            stats.groups_read(groups, now_ms);
+            stats.read(counted, now_ms)
+        })
     }
 
     /// What the receive paths of the session's links and groups counted (`resource-snapshot`),

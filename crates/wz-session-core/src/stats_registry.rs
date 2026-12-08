@@ -2299,6 +2299,100 @@ impl<'a> EncodeCtx<'a> {
     }
 }
 
+/// The peers that left a group's transport since its partitions were last read, by zid, each
+/// partition handed back with its link closed ([`MulticastMetrics::peer_left`]), in the order they
+/// left.
+pub type DepartedPeers = Vec<(Vec<u8>, MulticastPeerMetrics)>;
+
+/// A group's transport as a node's registry holds it: the group's own transport and one per peer
+/// the registry has seen on it, by zid. Upstream registers the group's transport when it opens and
+/// each peer's partition as the peer is admitted
+/// (`io/zenoh-transport/src/multicast/transport.rs` @ `.multicast_transport_stats(config.link.link.get_dst().to_string());`);
+/// a host that reads the group's counts as it answers a query registers the peers it finds at
+/// that read, which is the moment the registry is read.
+#[cfg(feature = "storage-profile")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegisteredGroup {
+    transport: StatsTransportId,
+    peers: BTreeMap<Vec<u8>, StatsTransportId>,
+}
+
+#[cfg(feature = "storage-profile")]
+impl RegisteredGroup {
+    /// Register in `registry` the transport whose counts `metrics` holds, on its group, with none
+    /// of its peers yet.
+    pub fn open(registry: &mut StatsRegistry, metrics: &MulticastMetrics) -> Self {
+        Self {
+            transport: registry.open_multicast_transport(metrics.group()),
+            peers: BTreeMap::new(),
+        }
+    }
+
+    /// Bring the registry's copy of the group up to `metrics`, its counts as of now: the group's
+    /// partition, each peer that left (`departed`) copied in and closed at `now_ms`, which marks
+    /// it disconnected until collection retires it, and each peer on the group, registered the
+    /// first time it is seen. The departures go first: a peer that left and came back between
+    /// two reads is two transports, the closed one and the new one, as it is two peer records
+    /// upstream.
+    pub fn sync(
+        &mut self,
+        registry: &mut StatsRegistry,
+        metrics: &MulticastMetrics,
+        departed: DepartedPeers,
+        now_ms: u64,
+    ) {
+        registry.set_transport_metrics(self.transport, metrics.transport().clone());
+        for (zid, left) in departed {
+            let id = match self.peers.remove(&zid) {
+                Some(id) => id,
+                // Joined and left between two reads: registered only to be reported as the
+                // disconnected transport it now is.
+                None => registry.open_multicast_peer(
+                    &crate::zid_hex::zid_to_zenoh_hex(&zid),
+                    left.whatami,
+                    metrics.group(),
+                ),
+            };
+            registry.set_transport_metrics(id, left.metrics().clone());
+            registry.close_transport(id, now_ms);
+        }
+        for (zid, peer) in metrics.peers() {
+            let id = *self.peers.entry(zid.to_vec()).or_insert_with(|| {
+                registry.open_multicast_peer(
+                    &crate::zid_hex::zid_to_zenoh_hex(zid),
+                    peer.whatami,
+                    metrics.group(),
+                )
+            });
+            registry.set_transport_metrics(id, peer.metrics().clone());
+        }
+    }
+
+    /// The transport stopped with the counts `last` and the departures `departed` it held: the
+    /// group and every peer still on it are copied in with their links closed and closed at
+    /// `now_ms`, as a deleted multicast transport drops every peer record it held.
+    pub fn close(
+        mut self,
+        registry: &mut StatsRegistry,
+        mut last: MulticastMetrics,
+        departed: DepartedPeers,
+        now_ms: u64,
+    ) {
+        self.sync(registry, &last, departed, now_ms);
+        last.close_links();
+        registry.set_transport_metrics(self.transport, last.transport().clone());
+        for (zid, peer) in last.peers() {
+            if let Some(id) = self.peers.get(zid) {
+                registry.set_transport_metrics(*id, peer.metrics().clone());
+            }
+        }
+        for id in self.peers.values() {
+            registry.close_transport(*id, now_ms);
+        }
+        registry.close_transport(self.transport, now_ms);
+    }
+}
+
 /// Write a family descriptor and return the metric name its samples use.
 /// `name` is the collector's name without the registry prefix; the unit, when
 /// there is one, is appended to it

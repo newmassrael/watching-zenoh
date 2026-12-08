@@ -362,6 +362,10 @@ impl<T: GroupTransport> GroupTransport for GroupLink<T> {
         self.cell().transport.borrow().group_addr()
     }
 
+    fn source_addr(&self) -> Option<SocketAddr> {
+        self.cell().transport.borrow().source_addr()
+    }
+
     fn interfaces_of(&self, address: core::net::IpAddr, each: &mut dyn FnMut(&str)) -> bool {
         self.cell().transport.borrow().interfaces_of(address, each)
     }
@@ -1143,5 +1147,64 @@ mod tests {
         assert!(!link.is_open(), "the ended session's link carries nothing");
         let _ = push_put(stage, "second");
         assert_eq!(taken(&wire), ["join", "first"], "nothing after the end");
+    }
+    /// A group's counts reach its partitions of a node's registry only from the moment the
+    /// registry asks for them, beside the session's counters, which count everything; a member
+    /// that left is handed out once, with its link closed. The CONTROL is the read before the ask,
+    /// which finds no partitions. Turned red by partitions that count before the ask, a departure
+    /// kept for every read, or a count that skips the session's counters.
+    #[cfg(feature = "transport-stats")]
+    #[test]
+    fn a_groups_counts_reach_its_partitions_only_once_a_registry_asks() {
+        use wz_session_core::multicast_peer_arrived::MulticastPeerArrived;
+        use wz_session_core::multicast_peer_lost::{
+            MulticastPeerId, MulticastPeerLost, MulticastPeerLostReason,
+        };
+        use wz_session_core::multicast_stats::{
+            GroupPartitions, GroupStats, MulticastStatsRecorder,
+        };
+        use wz_session_core::stats_registry::MulticastMetrics;
+
+        const SOURCE: &str = "udp/192.0.2.1:7447";
+        const GROUP: &str = "udp/239.7.7.7:7447";
+        let stats = GroupStats::<Rt>::default();
+        stats.datagram_sent(40, 2);
+        assert!(
+            stats.partitions().is_none(),
+            "CONTROL: a group no registry asked for keeps none"
+        );
+        stats.count_into(GroupPartitions::new(SOURCE, GROUP));
+        stats.datagram_sent(30, 1);
+        stats.peer_arrived(&MulticastPeerArrived {
+            peer: MulticastPeerId::from_wire(&[0xaa]),
+            whatami: WhatAmI::Peer,
+            locator: core::net::SocketAddr::from(([192, 0, 2, 9], 7447)),
+        });
+        let mut expected = MulticastMetrics::new(SOURCE, GROUP);
+        expected.sent(30, 1);
+        expected.peer_joined(&[0xaa], WhatAmI::Peer);
+        let (metrics, departed) = stats
+            .partitions()
+            .expect("the partitions a registry asked for");
+        assert_eq!(metrics, expected, "what was counted after the ask, alone");
+        assert!(departed.is_empty());
+        assert_eq!(
+            stats.report().tx.bytes,
+            70,
+            "the session's counters count both"
+        );
+
+        stats.peer_lost(&MulticastPeerLost {
+            peer: MulticastPeerId::from_wire(&[0xaa]),
+            reason: MulticastPeerLostReason::Closed,
+        });
+        let left = expected.peer_left(&[0xaa]).expect("the member joined");
+        let (metrics, departed) = stats.partitions().expect("still kept");
+        assert_eq!(metrics, expected);
+        assert_eq!(departed, [(alloc::vec![0xaa], left)]);
+        assert!(
+            stats.partitions().expect("still kept").1.is_empty(),
+            "a departure is handed out once"
+        );
     }
 }

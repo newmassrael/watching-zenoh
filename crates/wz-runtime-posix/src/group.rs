@@ -483,6 +483,11 @@ impl<S: MulticastSocket, const RX: usize> GroupTransport for GroupSockets<S, RX>
         }
     }
 
+    // The sender, while the group holds it.
+    fn source_addr(&self) -> Option<SocketAddr> {
+        self.egress.as_ref().map(DatagramSocket::local)
+    }
+
     // The host's sockets share one walk of its NICs, which the sender asks while the group holds
     // it; a group that let its link go cannot say.
     fn interfaces_of(&self, address: IpAddr, each: &mut dyn FnMut(&str)) -> bool {
