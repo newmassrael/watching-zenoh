@@ -1767,6 +1767,8 @@ fn client_config() -> CoopConfig {
         timeouts: SessionTimeouts::spec_defaults(),
         open_timeout_ms: 5_000,
         redial_ms: None,
+        dial_for: None,
+        looks_up: false,
         idle_wait_ms: 100,
         listen: Vec::new(),
         accept_pending: crate::arena::admitted_handshakes(
@@ -6022,6 +6024,7 @@ mod face_rejoin;
 mod face_table;
 #[cfg(feature = "connectivity")]
 mod faces;
+mod node_dial;
 // What a listening peer allocates while the faces of the nodes that dial it come and go.
 #[cfg(feature = "listen")]
 mod listener_heap;

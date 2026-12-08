@@ -537,8 +537,15 @@ impl<F: FnMut(&ScoutedHello) -> bool> HelloRecord for Handing<'_, F> {
     }
 }
 
+/// The bytes a datagram of a survey is read into: the most one UDP datagram carries.
+#[cfg(feature = "scout-survey")]
+pub(crate) const DATAGRAM_BYTES: usize = 65_535;
+
 #[cfg(feature = "scout-autoconnect")]
 pub mod autoconnect;
+// A client's lookup of the node it opens to, which every ABI over this engine runs.
+#[cfg(all(feature = "scout-survey", feature = "open-plan"))]
+pub mod lookup;
 // What a session opened from its plan starts behind its open: its autoconnect and its start window.
 #[cfg(all(feature = "scout-autoconnect", feature = "open-plan"))]
 pub mod scouted;

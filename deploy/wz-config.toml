@@ -8367,6 +8367,28 @@ zenoh = "on"
 zenoh-c = "on"
 
 [[policy]]
+id = "lookup-after-loss"
+kind = "bool"
+kconfig = "WZ_POLICY_LOOKUP_AFTER_LOSS"
+default = "off"
+upstream = "A client that found its node by scouting does not look for one again once it loses it: a lost session is dialled again only at the endpoints the config connects to (`zenoh/src/net/runtime/orchestrator.rs` @ `pub(super) fn closed_session(session: &RuntimeSession) {`), so a client that states none stays without a node."
+scope = "session"
+binding = "open"
+mutability = "fixed"
+wire = "timing"
+since = 2
+help = '''
+What a client that states no endpoint and found its node by scouting does once
+it loses that node. Off, as upstream, it stays open without a node and looks
+for none. On, it scouts again as its open did and opens a link to the first
+node that answers, which may be another node than the one it lost; a locator
+it reached before is not dialled again for its own sake, so a node that moved
+is found where it answers now. The open's own lookup is the same either way.
+Only the cooperative engine looks again, and only in a build whose sessions
+hold a link beside the one they opened with; a build without it refuses on.
+'''
+
+[[policy]]
 id = "listen-in-background"
 kind = "bool"
 kconfig = "WZ_POLICY_LISTEN_IN_BACKGROUND"
@@ -8846,6 +8868,7 @@ dial-address-reader = "off"
 interest-future = "off"
 interest-answer = "off"
 listen-in-background = "off"
+lookup-after-loss = "off"
 accept-pending-close = "off"
 concurrent-reads = "off"
 query-replies-with-final = "off"
@@ -8930,6 +8953,7 @@ dial-address-reader = "off"
 interest-future = "off"
 interest-answer = "off"
 listen-in-background = "off"
+lookup-after-loss = "off"
 accept-pending-close = "off"
 concurrent-reads = "off"
 query-replies-with-final = "off"
@@ -9011,6 +9035,7 @@ dial-address-reader = "on"
 interest-future = "on"
 interest-answer = "on"
 listen-in-background = "on"
+lookup-after-loss = "on"
 accept-pending-close = "on"
 concurrent-reads = "on"
 query-replies-with-final = "on"

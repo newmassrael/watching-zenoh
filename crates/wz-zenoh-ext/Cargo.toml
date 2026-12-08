@@ -73,7 +73,7 @@ tokio = { version = "1.47.1", default-features = false, features = ["macros"], o
 
 [dev-dependencies]
 # A port the tests' sessions listen on, which no other socket was handed.
-wz-runtime-tokio-test-support = { path = "../wz-runtime-tokio-test-support" }
+wz-host-test-support = { path = "../wz-host-test-support" }
 # The session core's codec, which the serialization's tests hold to the same bytes.
 wz-session-core = { path = "../wz-session-core", default-features = false, features = ["ext-pubsub-serde-codec"] }
 

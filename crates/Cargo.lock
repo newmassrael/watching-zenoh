@@ -4317,8 +4317,8 @@ name = "wz-host-interop-tests"
 version = "0.1.0"
 dependencies = [
  "tempfile",
+ "wz-host-test-support",
  "wz-integration-tests",
- "wz-runtime-tokio-test-support",
 ]
 
 [[package]]
@@ -5047,12 +5047,12 @@ dependencies = [
  "wz-capi-core",
  "wz-capi-port",
  "wz-driver-tokio",
+ "wz-host-test-support",
  "wz-node-time",
  "wz-open-plan",
  "wz-platform",
  "wz-runtime-posix",
  "wz-runtime-tokio",
- "wz-runtime-tokio-test-support",
  "wz-session-core",
  "wz-shm-host",
  "wz-storage",
@@ -5141,7 +5141,7 @@ dependencies = [
  "tokio",
  "tracing",
  "wz-ext-pubsub",
- "wz-runtime-tokio-test-support",
+ "wz-host-test-support",
  "wz-session-core",
  "zenoh",
  "zenoh-macros",
