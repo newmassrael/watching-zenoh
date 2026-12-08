@@ -45,11 +45,21 @@
 //!    (`ast.get_source_segment`), where the script prints `ast.unparse` of them.
 //! 6. The members run side by side, as many at once as the machine runs, each member's two runs
 //!    one after the other; the script runs one member at a time. The verdicts are printed in
-//!    path order either way, once every member has run.
+//!    path order either way, once every member has run; each member's verdict and seconds also
+//!    go to stderr the moment it ends, and the report names the slowest members.
+//! 7. A member's verdict is filed as a receipt, part `C0det:<member>` of the lane, in the receipt
+//!    store `scripts/verify-once.sh` keeps (`wz_plan::ledger`), under the digest of what its
+//!    selftest reads (`wz_plan::digest::Digester::program_digest`, the key a lane's program has)
+//!    and of this file, which judges the two runs. A member whose every measured verdict at its
+//!    digest is SAME does not run again and is printed with the commit it was judged on; the script
+//!    runs every member. A member the planner gives no key (it reads the environment, builds,
+//!    or does what the planner cannot read) runs every time, and its line says why. A tabled member
+//!    always runs, since its row is what is judged. A checkout that is not its commit inherits and
+//!    files nothing, as `scripts/verify-once.sh` does, and says so.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, OnceLock};
@@ -58,9 +68,12 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use wz_corpus::argparse::{Arg, Cli, Group};
 use wz_corpus::ast::{Tree, C, K};
+use wz_corpus::py::J;
 use wz_corpus::trace::{Outside, CLOCK};
 use wz_corpus::Corpus;
 use wz_corpus::{py, pyparse};
+use wz_plan::digest::{canon, gate_port, sha, Digester, EnvReader};
+use wz_plan::ledger;
 
 use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 
@@ -73,8 +86,18 @@ pub const READS: Reads = Reads {
         "python3, the selftests it runs and the kill that ends a stalled one",
         "the clock",
         "the location of the tree",
+        "the clone's receipt store and the commit and status of the checkout",
+        "the machine and the variables a program's key names",
     ],
 };
+
+/// The receipt store a member's verdict is filed in, and the checkout state that decides whether
+/// one is: read and written through `wz_plan::ledger`.
+const RECEIPTS: &str = "the clone's receipt store and the commit and status of the checkout";
+
+/// What a member's key reads beside the tree of the commit (`Digester::program_digest`): rustc,
+/// cargo, cc, python3, `/etc/machine-id` and the `WZ_`, `CARGO` and `RUST` variables.
+const KEYED_BY: &str = "the machine and the variables a program's key names";
 
 const SCOPE: &str = "scripts";
 const SELFTEST: &str = "--selftest";
@@ -722,6 +745,8 @@ struct Judged {
     verdict: Verdict,
     seconds: f64,
     detail: String,
+    /// The commit a receipt at the member's digest was judged on, when it did not run here.
+    receipt: Option<String>,
 }
 
 /// What runs a member: its path, the environment it adds and the stall guard. Err when the
@@ -971,6 +996,7 @@ fn run_twice(
                     n + 1,
                     g(guard)
                 ),
+                receipt: None,
             });
         }
         let real = resolve(&tmp);
@@ -983,6 +1009,7 @@ fn run_twice(
         verdict,
         seconds,
         detail,
+        receipt: None,
     };
     if one.rc != Some(0) && two.rc != Some(0) {
         return Ok(judged(
@@ -1044,15 +1071,23 @@ fn parse_table(text: &str) -> (Vec<(String, String)>, Vec<String>) {
     (rows, bad)
 }
 
-/// Every result of a population run twice, and every finding against the table's text.
-/// `on_result` hears each result as it comes, with whether its path has a row.
+/// Who is told of the verdicts: `ended` the moment a member that ran ends, from the worker that
+/// ran it; `ordered` every verdict in path order, with whether its path has a row, once all are in.
+struct Told<'t> {
+    ended: &'t (dyn Fn(&Judged) + Sync),
+    ordered: &'t mut dyn FnMut(&Judged, bool),
+}
+
+/// Every result of a population run twice, and every finding against the table's text. A member
+/// `inherited` names, with the commit its receipt was judged on, is SAME without a run, unless the
+/// table gives it a row: a row is what the runs judge.
 fn judge(
     paths: &[String],
+    inherited: &BTreeMap<String, String>,
     runner: &Runner<'_>,
     table_text: &str,
     guard: f64,
-    on_result: &mut dyn FnMut(&Judged, bool),
-    live: &(dyn Fn(&Judged) + Sync),
+    mut told: Told<'_>,
     resolve: &(dyn Fn(&Path) -> String + Sync),
 ) -> Result<(Vec<Judged>, Vec<String>), String> {
     let (rows, mut found) = parse_table(table_text);
@@ -1080,12 +1115,28 @@ fn judge(
     // member's two runs are made one after the other by one worker, the members are shared out
     // over as many workers as the machine runs at once, and the results are read in path order.
     // One at a time, the gate's time was the sum of every selftest run twice.
+    let slots: Vec<OnceLock<Result<Judged, String>>> = paths
+        .iter()
+        .map(|path| {
+            let slot = OnceLock::new();
+            if let Some(commit) = inherited.get(path).filter(|_| !seen.contains_key(path)) {
+                let _ = slot.set(Ok(Judged {
+                    path: path.clone(),
+                    verdict: Verdict::Same,
+                    seconds: 0.0,
+                    detail: String::new(),
+                    receipt: Some(commit.clone()),
+                }));
+            }
+            slot
+        })
+        .collect();
+    let to_run = slots.iter().filter(|slot| slot.get().is_none()).count();
     let workers = std::thread::available_parallelism()
         .map_or(1, usize::from)
-        .min(paths.len().max(1));
+        .min(to_run.max(1));
     let next = AtomicUsize::new(0);
-    let slots: Vec<OnceLock<Result<Judged, String>>> =
-        paths.iter().map(|_| OnceLock::new()).collect();
+    let ended = told.ended;
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| loop {
@@ -1093,12 +1144,15 @@ fn judge(
                 let Some(path) = paths.get(i) else {
                     break;
                 };
+                if slots[i].get().is_some() {
+                    continue;
+                }
                 let scratch = parent.path.join(i.to_string());
                 let result = std::fs::create_dir(&scratch)
                     .map_err(|e| format!("{}: {e}", scratch.display()))
                     .and_then(|()| run_twice(path, runner, guard, &scratch, resolve));
                 if let Ok(judged) = &result {
-                    live(judged);
+                    ended(judged);
                 }
                 // Each index is taken by one worker, so its slot is set once.
                 let _ = slots[i].set(result);
@@ -1110,7 +1164,7 @@ fn judge(
         let result = slot
             .into_inner()
             .unwrap_or_else(|| Err(format!("{path}: no worker ran it")))?;
-        on_result(&result, seen.contains_key(path));
+        (told.ordered)(&result, seen.contains_key(path));
         results.push(result);
     }
     for r in &results {
@@ -1164,7 +1218,8 @@ fn host_resolve(cx: &Context) -> impl Fn(&Path) -> String + Sync + '_ {
     }
 }
 
-/// Every member run twice against the table, under the stall guard `guard`.
+/// Every member run twice against the table, under the stall guard `guard`, but those a receipt
+/// at their digest already judges SAME.
 fn check(cx: &Context, guard: f64) -> Report {
     let fail = |e: &dyn std::fmt::Display| {
         Report::refused(format!("python-selftest-determinism: FAIL -- {e}"))
@@ -1182,25 +1237,77 @@ fn check(cx: &Context, guard: f64) -> Report {
         Ok(sources) => members(&sources),
         Err(e) => return fail(&e),
     };
+    let tabled: BTreeSet<String> = parse_table(table_text)
+        .0
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    let mut report = Report::default();
+    // The receipts only spare runs: a store that cannot be read or written runs every member,
+    // and says why.
+    let started = ledger::now();
+    cx.tracer().outside(RECEIPTS).note();
+    let mut store = match Store::open(cx.root(), &gate_port(GATE), None) {
+        Ok(store) => Some(store),
+        Err(why) => {
+            report.out(format!(
+                "python-selftest-determinism: no receipt is read or filed, every member runs: \
+                 {why}"
+            ));
+            None
+        }
+    };
+    let keys = match store.as_mut() {
+        Some(store) => {
+            cx.tracer().outside(KEYED_BY).note();
+            match keys_of(store, &paths, &tabled) {
+                Ok(keys) => keys,
+                Err(why) => {
+                    report.out(format!(
+                        "python-selftest-determinism: the receipts cannot be read, every member \
+                         runs: {why}"
+                    ));
+                    Keys::default()
+                }
+            }
+        }
+        None => Keys::default(),
+    };
     // The seconds each run took are printed.
     cx.tracer().outside(CLOCK).note();
     let runner = host_runner(cx, cx.root());
     let resolve = host_resolve(cx);
-    let mut report = Report::default();
     let mut progress = |result: &Judged, tabled: bool| {
-        let verdict = format!(
-            "{}{}",
-            result.verdict.name(),
-            if tabled { " (tabled)" } else { "" }
-        );
+        let (verdict, seconds) = match &result.receipt {
+            Some(commit) => (
+                format!(
+                    "{} (receipt {})",
+                    result.verdict.name(),
+                    first_chars(commit, 10)
+                ),
+                "-".to_string(),
+            ),
+            None => (
+                format!(
+                    "{}{}",
+                    result.verdict.name(),
+                    if tabled { " (tabled)" } else { "" }
+                ),
+                format!("{:.1}s", result.seconds),
+            ),
+        };
+        let unkeyed = match keys.key.get(&result.path) {
+            Some(Key::Unkeyed(why)) => format!("  (no key, runs every time: {why})"),
+            _ => String::new(),
+        };
         report.out(format!(
-            "  {verdict:<27} {:7.1}s  {}",
-            result.seconds, result.path
+            "  {verdict:<27} {seconds:>8}  {}{unkeyed}",
+            result.path
         ));
     };
     // Each member's line is written the moment it ends, so a run cut short still says where
     // its time went; the report below keeps them in path order.
-    let live = |result: &Judged| {
+    let ended = |result: &Judged| {
         eprintln!(
             "python-selftest-determinism: {:<16} {:7.1}s  {}",
             result.verdict.name(),
@@ -1210,31 +1317,45 @@ fn check(cx: &Context, guard: f64) -> Report {
     };
     let (results, found) = match judge(
         &paths,
+        &keys.inherited,
         &runner,
         table_text,
         guard,
-        &mut progress,
-        &live,
+        Told {
+            ended: &ended,
+            ordered: &mut progress,
+        },
         &resolve,
     ) {
         Ok(judged) => judged,
         Err(e) => return fail(&e),
     };
-    let tabled: Vec<String> = parse_table(table_text)
-        .0
-        .into_iter()
-        .map(|(path, _)| path)
-        .collect();
+    if let Some(store) = &store {
+        report.out(match file_receipts(store, &keys, &results, &started) {
+            Ok(filed) => format!(
+                "python-selftest-determinism: filed {filed} receipt(s) as parts of lane {LANE}"
+            ),
+            Err(why) => format!("python-selftest-determinism: no receipt is filed: {why}"),
+        });
+    }
     let n = |verdict: Verdict| results.iter().filter(|r| r.verdict == verdict).count();
     let different_tabled = results
         .iter()
         .filter(|r| r.verdict == Verdict::Nondeterministic && tabled.contains(&r.path))
         .count();
+    let inherited = results.iter().filter(|r| r.receipt.is_some()).count();
+    let unkeyed = keys
+        .key
+        .values()
+        .filter(|key| matches!(key, Key::Unkeyed(_)))
+        .count();
     report.out(slowest(&results, SLOWEST));
     report.out(format!(
-        "python-selftest-determinism: ran {}, same {}, different {} ({different_tabled} tabled), \
-         failing {}, stalled {}",
+        "python-selftest-determinism: {} member(s): ran {} ({unkeyed} with no key), {inherited} \
+         judged by a receipt; same {}, different {} ({different_tabled} tabled), failing {}, \
+         stalled {}",
         results.len(),
+        results.len() - inherited,
         n(Verdict::Same),
         n(Verdict::Nondeterministic),
         n(Verdict::Failing),
@@ -1261,12 +1382,201 @@ fn check(cx: &Context, guard: f64) -> Report {
     report
 }
 
+/// The lane this gate runs as (`scripts/lib/lanes.toml`): a member's receipt is its part
+/// `C0det:<member>`.
+const LANE: &str = "C0det";
+
+/// The gate this file ports, whose source judges every member's two runs.
+const GATE: &str = "python_selftest_determinism";
+
+/// What a member's verdict is filed under.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Key {
+    /// The digest of what its selftest reads and of the code that judges its runs.
+    Keyed(String),
+    /// Why the planner gives it no key.
+    Unkeyed(String),
+}
+
+/// Each member's key, and the commit a receipt at its key judged each member it spares on.
+#[derive(Debug, Default)]
+struct Keys {
+    key: BTreeMap<String, Key>,
+    inherited: BTreeMap<String, String>,
+}
+
+/// The receipt store of the clone at `root`, read at the commit the checkout is.
+struct Store<'r> {
+    root: PathBuf,
+    head: String,
+    judge: String,
+    digester: Digester,
+    reader: Option<EnvReader<'r>>,
+}
+
+impl<'r> Store<'r> {
+    /// The store, keyed at HEAD, with `judge` the path of the code that judges two runs. Err says
+    /// why there is none: a receipt binds to committed bytes, so a checkout that is not its
+    /// commit neither inherits nor files one.
+    fn open(root: &Path, judge: &str, reader: Option<EnvReader<'r>>) -> Result<Self, String> {
+        let head = ledger::resolve(root, "HEAD").map_err(|e| format!("no commit: {e}"))?;
+        if !ledger::tree_is_clean(root).map_err(|e| e.to_string())? {
+            return Err("the checkout is not its commit (a dirty or untracked file)".into());
+        }
+        let mut digester = Digester::new(root);
+        let ctx = digester.context(&head, None).map_err(|e| e.to_string())?;
+        let judge = ctx
+            .base
+            .tree
+            .oid(judge)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("{judge}, which judges the runs, is not in the tree"))?;
+        Ok(Store {
+            root: root.to_path_buf(),
+            head,
+            judge,
+            digester,
+            reader,
+        })
+    }
+
+    /// The key of `member`: its run's key as a lane's program has one, with the judge's.
+    fn key(&mut self, member: &str) -> Key {
+        let argv = argv_of(member);
+        let env: Vec<String> = RUNS
+            .iter()
+            .map(|(seed, _)| format!("PYTHONHASHSEED={seed}"))
+            .collect();
+        match self
+            .digester
+            .program_digest(&self.head, member, &argv, "", &env, self.reader)
+        {
+            Ok(Some(program)) => Key::Keyed(sha(canon(&J::Dict(vec![
+                ("program".into(), J::s(program)),
+                ("judge".into(), J::s(self.judge.clone())),
+            ]))
+            .as_bytes())),
+            Ok(None) => Key::Unkeyed(
+                self.digester
+                    .unkeyed
+                    .get(&(member.to_string(), argv, String::new()))
+                    .cloned()
+                    .unwrap_or_else(|| "the planner cannot say all it reads".into()),
+            ),
+            Err(e) => Key::Unkeyed(format!("its key cannot be read: {e}")),
+        }
+    }
+
+    /// The commit a pass at `digest` was judged on, when every measured verdict there is a pass:
+    /// a key that was once judged otherwise is never inherited.
+    fn inherited(&self, member: &str, digest: &str) -> Result<Option<String>, String> {
+        let recs =
+            ledger::receipts(&self.root, &lane_id(member), digest).map_err(|e| e.to_string())?;
+        if ledger::standing(&ledger::verdicts_of(&recs)) != Some("pass") {
+            return Ok(None);
+        }
+        Ok(recs
+            .iter()
+            .rev()
+            .find(|rec| rec.get("verdict").and_then(J::as_str) == Some("pass"))
+            .map(|rec| py::py_str(rec.get("commit"))))
+    }
+
+    /// Whether the checkout is still the commit the keys were read at.
+    fn unmoved(&self) -> Result<bool, String> {
+        let head = ledger::resolve(&self.root, "HEAD").map_err(|e| e.to_string())?;
+        Ok(head == self.head && ledger::tree_is_clean(&self.root).map_err(|e| e.to_string())?)
+    }
+}
+
+fn lane_id(member: &str) -> String {
+    format!("{LANE}:{member}")
+}
+
+fn argv_of(member: &str) -> Vec<String> {
+    vec!["python3".into(), member.into(), SELFTEST.into()]
+}
+
+/// Every member's key, and the members a receipt spares. A tabled member is spared nothing.
+fn keys_of(
+    store: &mut Store<'_>,
+    paths: &[String],
+    tabled: &BTreeSet<String>,
+) -> Result<Keys, String> {
+    let mut keys = Keys::default();
+    for path in paths {
+        let key = store.key(path);
+        let spared = match &key {
+            Key::Keyed(digest) if !tabled.contains(path) => store.inherited(path, digest)?,
+            _ => None,
+        };
+        if let Some(commit) = spared {
+            keys.inherited.insert(path.clone(), commit);
+        }
+        keys.key.insert(path.clone(), key);
+    }
+    Ok(keys)
+}
+
+/// A receipt for each keyed member that ran here: SAME a pass, NONDETERMINISTIC a fail, FAILING
+/// and STALLED unmeasured, since neither is a verdict on determinism. None when the checkout
+/// moved while the members ran. The count filed.
+fn file_receipts(
+    store: &Store<'_>,
+    keys: &Keys,
+    results: &[Judged],
+    started: &str,
+) -> Result<usize, String> {
+    if !store.unmoved()? {
+        return Err("the checkout moved while the members ran".into());
+    }
+    let clone = ledger::clone_id(&store.root).map_err(|e| e.to_string())?;
+    let ended = ledger::now();
+    let mut filed = 0;
+    for result in results.iter().filter(|r| r.receipt.is_none()) {
+        let Some(Key::Keyed(digest)) = keys.key.get(&result.path) else {
+            continue;
+        };
+        let (verdict, why) = match result.verdict {
+            Verdict::Same => ("pass", J::Null),
+            Verdict::Nondeterministic => ("fail", J::Null),
+            Verdict::Failing | Verdict::Stalled => ("unmeasured", J::s(result.detail.clone())),
+        };
+        let receipt = J::Dict(vec![
+            ("schema".into(), J::Int(ledger::SCHEMA)),
+            ("lane".into(), J::s(LANE)),
+            ("lane_id".into(), J::s(lane_id(&result.path))),
+            ("part_or_leg".into(), J::s(result.path.clone())),
+            ("digest".into(), J::s(digest.clone())),
+            ("argv".into(), J::strs(argv_of(&result.path))),
+            ("verdict".into(), J::s(verdict)),
+            ("judged".into(), J::s(result.verdict.name())),
+            ("detail".into(), J::s(result.detail.clone())),
+            ("unmeasured_why".into(), why),
+            (
+                "executor".into(),
+                J::Dict(vec![
+                    ("kind".into(), J::s("gate")),
+                    ("clone".into(), J::s(clone.clone())),
+                ]),
+            ),
+            ("started".into(), J::s(started)),
+            ("ended".into(), J::s(ended.clone())),
+            ("commit".into(), J::s(store.head.clone())),
+            ("recorded_ns".into(), J::Int(ledger::recorded_ns() as i64)),
+        ]);
+        ledger::write_receipt(&store.root, &receipt).map_err(|e| e.to_string())?;
+        filed += 1;
+    }
+    Ok(filed)
+}
+
 /// How many of the slowest members the summary names.
 const SLOWEST: usize = 5;
 
 /// The summary line of the `n` members that took longest, slowest first.
 fn slowest(results: &[Judged], n: usize) -> String {
-    let mut by_time: Vec<&Judged> = results.iter().collect();
+    let mut by_time: Vec<&Judged> = results.iter().filter(|r| r.receipt.is_none()).collect();
     by_time.sort_by(|a, b| {
         b.seconds
             .total_cmp(&a.seconds)
@@ -1413,11 +1723,14 @@ fn selftest(cx: &Context) -> Report {
             paths.sort();
             judge(
                 &paths,
+                &BTreeMap::new(),
                 &host_runner(cx, &tmp.path),
                 &table,
                 1.0,
-                &mut |_, _| {},
-                &|_| {},
+                Told {
+                    ended: &|_| {},
+                    ordered: &mut |_, _| {},
+                },
                 &host_resolve(cx),
             )
         });
@@ -1525,11 +1838,14 @@ fn selftest(cx: &Context) -> Report {
         let paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
         judge(
             &paths,
+            &BTreeMap::new(),
             &fake("none"),
             text,
             STALL_S,
-            &mut |_, _| {},
-            &|_| {},
+            Told {
+                ended: &|_| {},
+                ordered: &mut |_, _| {},
+            },
             &itself,
         )
         .map_or_else(|e| vec![e], |(_, found)| found)
@@ -1679,7 +1995,10 @@ impl Gate for PythonSelftestDeterminism {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Mutex;
+    use wz_corpus::scratch::Fixture;
+    use wz_plan::digest::Machine;
 
     #[test]
     fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
@@ -1826,11 +2145,14 @@ mod tests {
         let lived = std::sync::Mutex::new(Vec::new());
         let (results, found) = judge(
             &paths,
+            &BTreeMap::new(),
             &runner,
             &format!("{}\n", HEADER.join("\t")),
             STALL_S,
-            &mut |result, _| reported.push(result.path.clone()),
-            &|result: &Judged| lived.lock().unwrap().push(result.path.clone()),
+            Told {
+                ended: &|result: &Judged| lived.lock().unwrap().push(result.path.clone()),
+                ordered: &mut |result, _| reported.push(result.path.clone()),
+            },
             &itself,
         )
         .unwrap();
@@ -1854,12 +2176,17 @@ mod tests {
             verdict: Verdict::Same,
             seconds,
             detail: String::new(),
+            receipt: None,
         };
+        let mut spared = judged("e.py", 90.0);
+        spared.receipt = Some("c0ffee".into());
         let results = [
             judged("a.py", 1.0),
             judged("b.py", 30.5),
             judged("c.py", 7.0),
             judged("d.py", 7.0),
+            // Red when a member a receipt judged is named for the time of a run it did not make.
+            spared,
         ];
         assert_eq!(
             slowest(&results, 3),
@@ -1868,6 +2195,182 @@ mod tests {
         assert_eq!(
             slowest(&[], 3),
             "python-selftest-determinism: slowest: none"
+        );
+    }
+
+    const STEADY: &str = "import sys\n\nif \"--selftest\" in sys.argv:\n    print(\"one\")\n";
+    const JUDGE: &str = "judge.rs";
+
+    /// The tree a commit needs for the planner to read it, the judge, and four members: two
+    /// steady, one that reads the environment, one with a row.
+    fn receipt_clone() -> Fixture {
+        let fx = Fixture::new();
+        let reads_home = "import os\nimport sys\n\nif \"--selftest\" in sys.argv:\n    \
+                          print(os.environ.get(\"HOME\", \"\"))\n";
+        fx.commit(
+            &[
+                ("scripts/run-ci.sh", Some("#!/usr/bin/env bash\n")),
+                (".github/workflows/ci.yml", Some("name: ci\n")),
+                (JUDGE, Some("// judges two runs\n")),
+                ("scripts/a.py", Some(STEADY)),
+                ("scripts/b.py", Some(STEADY)),
+                ("scripts/env.py", Some(reads_home)),
+                ("scripts/tabled.py", Some(STEADY)),
+            ],
+            &[],
+        );
+        fx
+    }
+
+    #[test]
+    fn python_selftest_determinism_runs_only_the_members_whose_inputs_moved() {
+        let fx = receipt_clone();
+        let machine = |_: Option<&str>| -> Machine {
+            ["rustc", "cargo", "cc", "python", "machine"]
+                .iter()
+                .map(|k| (k.to_string(), "one".to_string()))
+                .collect()
+        };
+        let reader: EnvReader = &machine;
+        let paths: Vec<String> = ["a", "b", "env", "tabled"]
+            .iter()
+            .map(|name| format!("scripts/{name}.py"))
+            .collect();
+        let table = format!(
+            "{}\nscripts/tabled.py\tits output differs\n",
+            HEADER.join("\t")
+        );
+        let tabled: BTreeSet<String> = ["scripts/tabled.py".to_string()].into();
+        let ran = Mutex::new(BTreeSet::new());
+        let differ = AtomicBool::new(false);
+        let runner = |path: &str, env: &[(&str, String)], _: f64| {
+            ran.lock().unwrap().insert(path.to_string());
+            let stdout = if differ.load(Ordering::Relaxed) {
+                format!("{}\n", env[0].1)
+            } else {
+                "one\n".to_string()
+            };
+            Ok(Run {
+                rc: Some(0),
+                stdout,
+                stderr: String::new(),
+                seconds: 0.0,
+            })
+        };
+        // One run of the gate over the clone's HEAD: the members that ran, the keys and the
+        // receipts filed.
+        let round = || {
+            let mut store = Store::open(fx.root(), JUDGE, Some(reader)).expect("a store");
+            let keys = keys_of(&mut store, &paths, &tabled).expect("the keys");
+            ran.lock().unwrap().clear();
+            let (results, _) = judge(
+                &paths,
+                &keys.inherited,
+                &runner,
+                &table,
+                STALL_S,
+                Told {
+                    ended: &|_| {},
+                    ordered: &mut |_, _| {},
+                },
+                &itself,
+            )
+            .expect("a judgement");
+            let filed = file_receipts(&store, &keys, &results, "now").expect("the receipts");
+            let ran: Vec<String> = ran.lock().unwrap().iter().cloned().collect();
+            (ran, keys, filed, results)
+        };
+        let names = |ran: &[String]| -> Vec<String> {
+            ran.iter()
+                .map(|p| {
+                    p.trim_start_matches("scripts/")
+                        .trim_end_matches(".py")
+                        .to_string()
+                })
+                .collect()
+        };
+
+        let (ran, keys, filed, _) = round();
+        assert_eq!(names(&ran), ["a", "b", "env", "tabled"]);
+        // Red when a member that reads the environment is keyed, or says nothing of why not.
+        match keys.key.get("scripts/env.py") {
+            Some(Key::Unkeyed(why)) => assert!(why.contains("HOME"), "{why}"),
+            other => panic!("the member that reads HOME is keyed: {other:?}"),
+        }
+        assert_eq!(filed, 3, "a receipt for each keyed member that ran");
+
+        let (ran, keys, filed, results) = round();
+        // Red when a member a pass at its digest judges runs again, or a tabled one does not.
+        assert_eq!(names(&ran), ["env", "tabled"]);
+        let head = ledger::resolve(fx.root(), "HEAD").unwrap();
+        assert_eq!(keys.inherited.get("scripts/a.py"), Some(&head));
+        let spared = results.iter().find(|r| r.path == "scripts/b.py").unwrap();
+        assert_eq!(
+            (spared.verdict, spared.receipt.as_deref()),
+            (Verdict::Same, Some(head.as_str()))
+        );
+        assert_eq!(filed, 1);
+
+        // Red when a member whose own text moved is spared, or one whose text did not runs.
+        let moved = format!("{STEADY}X = 1\n");
+        fx.commit(&[("scripts/b.py", Some(moved.as_str()))], &[]);
+        assert_eq!(names(&round().0), ["b", "env", "tabled"]);
+
+        // Red when the code that judges the runs is not in every key.
+        fx.commit(&[(JUDGE, Some("// judges two runs again\n"))], &[]);
+        assert_eq!(names(&round().0), ["a", "b", "env", "tabled"]);
+
+        // Red when a key that was judged NONDETERMINISTIC is inherited after a later pass.
+        differ.store(true, Ordering::Relaxed);
+        fx.commit(&[(JUDGE, Some("// judges two runs a third way\n"))], &[]);
+        let (_, _, filed, results) = round();
+        assert_eq!(filed, 3);
+        assert!(results
+            .iter()
+            .all(|r| r.verdict == Verdict::Nondeterministic));
+        differ.store(false, Ordering::Relaxed);
+        assert_eq!(names(&round().0), ["a", "b", "env", "tabled"]);
+        assert_eq!(names(&round().0), ["a", "b", "env", "tabled"]);
+    }
+
+    #[test]
+    fn python_selftest_determinism_files_no_receipt_for_bytes_it_did_not_judge() {
+        let fx = receipt_clone();
+        let machine = |_: Option<&str>| -> Machine { Machine::new() };
+        let reader: EnvReader = &machine;
+        let paths = vec!["scripts/a.py".to_string()];
+        let mut store = Store::open(fx.root(), JUDGE, Some(reader)).expect("a store");
+        let keys = keys_of(&mut store, &paths, &BTreeSet::new()).expect("the keys");
+        let same = Judged {
+            path: "scripts/a.py".into(),
+            verdict: Verdict::Same,
+            seconds: 0.0,
+            detail: String::new(),
+            receipt: None,
+        };
+        // Red when a commit made while the members ran still gets their receipts.
+        fx.commit(&[("scripts/b.py", Some("X = 2\n"))], &[]);
+        assert_eq!(
+            file_receipts(&store, &keys, &[same], "now"),
+            Err("the checkout moved while the members ran".to_string())
+        );
+        // Red when a checkout that is not its commit reads or files a receipt.
+        std::fs::write(fx.root().join("untracked.txt"), "x\n").unwrap();
+        let refused = Store::open(fx.root(), JUDGE, Some(reader)).err();
+        assert!(
+            refused
+                .as_deref()
+                .is_some_and(|why| why.contains("not its commit")),
+            "{refused:?}"
+        );
+        // Red when a judge that is not in the tree keys anything.
+        std::fs::remove_file(fx.root().join("untracked.txt")).unwrap();
+        let refused = Store::open(fx.root(), "no-judge.rs", Some(reader)).err();
+        assert!(
+            refused
+                .as_deref()
+                .is_some_and(|why| why.contains("no-judge.rs")),
+            "{refused:?}"
         );
     }
 }
