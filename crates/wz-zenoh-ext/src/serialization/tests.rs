@@ -362,3 +362,45 @@ fn a_sequence_with_a_failing_element_is_still_read_past() {
     assert_eq!(deserializer.deserialize::<u8>().unwrap(), 0x7e);
     assert!(deserializer.done());
 }
+
+/// A serializer under a quota of `quota` bytes.
+fn under(quota: usize) -> ZSerializer {
+    ZSerializer::over(Quota::new(Payload(ZBytes::writer()), quota))
+}
+
+/// A serializer refuses a value whose encoding passes its quota whole, a tuple's fields with it,
+/// and takes what fits after it, an appended payload counted by its bytes; one made with nothing
+/// stated is under no quota. Turned red by a `try_serialize` that writes before it measures.
+#[test]
+fn a_serializer_refuses_a_value_past_its_quota_whole() {
+    let mut serializer = under(7);
+    assert_eq!(serializer.try_serialize(1u32), Ok(()));
+    assert_eq!(
+        serializer.try_serialize((1u8, 2u16, 3u8)),
+        Err(ZSerializeError { quota: 7 }),
+        "four bytes in the three left"
+    );
+    assert_eq!(serializer.try_serialize(ZBytes::from(vec![9u8])), Ok(()));
+    assert_eq!(serializer.try_serialize(5u8), Ok(()));
+    assert_eq!(
+        serializer.try_serialize(()),
+        Ok(()),
+        "nothing fits in nothing"
+    );
+    assert_eq!(serializer.try_serialize(6u8).map_err(|e| e.quota()), Err(7));
+    assert_eq!(
+        serializer.finish().to_bytes().into_owned(),
+        [1, 0, 0, 0, 1, 9, 5]
+    );
+    assert_eq!(ZSerializer::new().payload.quota(), None);
+}
+
+/// `serialize`, whose signature is upstream's and refuses nothing, panics on a value past the
+/// quota, naming the quota and the form that answers it.
+#[test]
+#[should_panic(
+    expected = "the process's quota of 2 bytes a serializer takes: ZSerializer::try_serialize"
+)]
+fn serialize_past_the_quota_panics_naming_it() {
+    under(2).serialize(1u32);
+}
