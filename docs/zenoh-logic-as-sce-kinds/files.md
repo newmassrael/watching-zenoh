@@ -1808,6 +1808,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/bytes.rs` | S6 | |
 | `crates/wz-zenoh/src/api/cancellation.rs` | S6 | |
 | `crates/wz-zenoh/src/api/config.rs` | S6 | |
+| `crates/wz-zenoh/src/api/declaration_watch.rs` | S6 | |
 | `crates/wz-zenoh/src/api/encoding.rs` | S6 | |
 | `crates/wz-zenoh/src/api/handlers/callback.rs` | S6 | |
 | `crates/wz-zenoh/src/api/handlers/fifo.rs` | S6 | |
@@ -1844,6 +1845,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-zenoh/src/api/session/publication_stamps.rs` | excluded: test | The timestamp tests both engines' session tests share; reached only by `mod publication_stamps` under `all(test, wz_engine)` (`session.rs`). |
 | `crates/wz-zenoh/src/api/session/query_glue.rs` | S6 | |
 | `crates/wz-zenoh/src/api/session/span_witness.rs` | excluded: test | The recorder and the span test both engines' session tests share; reached only by `mod span_witness` under `all(test, wz_engine)` (`session.rs`). |
+| `crates/wz-zenoh/src/api/session/tests/declaration_watch.rs` | excluded: test | Test-only file by its name. |
 | `crates/wz-zenoh/src/api/shm.rs` | S6 | |
 | `crates/wz-zenoh/src/api/subscriber.rs` | S6 | |
 | `crates/wz-zenoh/src/api/timestamp_stack.rs` | S6 | |
