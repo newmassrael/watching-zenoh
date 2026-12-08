@@ -34,7 +34,7 @@
 #       (`zext_publisher_put`). zenoh-pico has no door to state one, so R6 measures wz alone.
 #
 # Every run is appended to <out>/runs.jsonl; <out>/meta.json records the commit, the host and the
-# command line. The table is printed last, by scripts/lib/link_policy_table.py, and the same
+# command line. The table is printed last, by `scripts/wz-verify.sh link_policy_table`, and the same
 # command prints it again from <out> alone. --out defaults to
 # target/link-policy-results/<UTC time> under the artifact root.
 #
@@ -263,7 +263,7 @@ for row in "${row_list[@]}"; do
     fi
 done
 
-python3 "$ROOT/scripts/lib/link_policy_table.py" "$out"
+bash "$ROOT/scripts/wz-verify.sh" link_policy_table "$out"
 say "runs in $runs"
 if ((${#failed[@]} > 0)); then
     say "rows not measured whole: ${failed[*]}" >&2

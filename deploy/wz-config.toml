@@ -92,8 +92,8 @@
 # `build`: still from the build's value, so a statement would be taken and never read, and a reader
 # of a document refuses it by name. Every limit a stage after the build may decide states it; a
 # capacity alone states none. A limit of a runtime is read from the snapshot only where the node
-# hands its machines the runtime's snapshot it resolved. `scripts/lib/limit_read_gate.py` holds
-# this to the code both ways, so a limit moves to `snapshot` in the change that moves its readers.
+# hands its machines the runtime's snapshot it resolved. The gate `limit_read_gate` holds this to
+# the code both ways, so a limit moves to `snapshot` in the change that moves its readers.
 #
 # `read_by` names the capability whose machines alone read a limit read from the `snapshot`. A build
 # without that capability reads the limit nowhere, so a reader of a document refuses a statement of

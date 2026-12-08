@@ -18,7 +18,7 @@
 //! records turns on `wz-session-core/log`, which is in the default features. The crates a library
 //! without a logger links write their diagnostics with these macros too
 //! (`wz_session_core::diag_warn!`), so the one feature decides for all of them, and
-//! `scripts/lib/log_facade_gate.py` refuses a call of the facade past them.
+//! the gate `log_facade_gate` (`scripts/wz-verify.sh`) refuses a call of the facade past them.
 //!
 //! A library that hands the records to its program installs the one sink of the process here
 //! ([`install`]), a [`Logger`] over its own [`Sink`], and sets the level below which a record is

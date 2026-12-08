@@ -4,9 +4,19 @@
 //! `limit-read`: a table reads its limit from the snapshot its creator hands it, never from the
 //! build, except to size its storage.
 //!
-//! The port of `scripts/lib/limit_read_gate.py`, whose docstring states the rule, what a read is
-//! and the population. Its output is that gate's, byte for byte, on a tree where the two readers
-//! agree; `tools/wz-verify/README.md` lists where they do not.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh limit_read_gate`. It is
+//! the port of the script of the same name, whose output it gave byte for byte; that script is
+//! deleted, and the rule is this file's. `tools/wz-verify/README.md` lists where the script's
+//! reader of the tree and this one disagree.
+//!
+//! # The rule
+//!
+//! A table reads its limit from the snapshot its creator hands it (`SessionLimits`,
+//! `RuntimeLimits`), never from the build, except to size its storage. A read of the build's
+//! constant `caps::<LIMIT>` other than a const-generic argument or an array length is a finding,
+//! unless the site is in `ALLOWED` with its reason or the limit is declared read from the build
+//! (`read = "build"` in `deploy/wz-config.toml`). The declaration and `ALLOWED` are held to the
+//! code both ways, so both shrink with it.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -17,9 +27,17 @@ use wz_corpus::{is_integration_test, Corpus, Literals, SourceFile};
 
 use crate::decl::{declared_pending, limit_rows, LimitRow, DECL};
 use crate::gate::{
-    list_findings, list_holds, Arg, Cli, Context, Gate, Origin, Report, Site, SiteKey,
+    list_findings, list_holds, Arg, Cli, Context, Gate, Origin, Reads, Report, Site, SiteKey,
 };
 use crate::text::{captures_not_after, is_word, py_list, py_str, py_str_list, py_tuple};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &["crates", "deploy/wz-config.toml"],
+    env: &[],
+    outside: &[],
+};
 
 /// The generated module, relative to the root: every limit with a snapshot field.
 pub const GENERATED: &str = "crates/wz-session-core/src/limits_generated.rs";
@@ -686,7 +704,15 @@ pub const GATE: &dyn Gate = &LimitRead;
 
 impl Gate for LimitRead {
     fn origin(&self) -> Origin {
-        Origin::Script("scripts/lib/limit_read_gate.py")
+        Origin::Retired("wz-verify limit_read_gate")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn lists(&self) -> bool {
@@ -1122,6 +1148,12 @@ mod tests {
     use std::collections::BTreeMap;
     use wz_corpus::Corpus;
 
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "limit_read_gate");
+    }
+
     fn holds(case: fn(&Corpus) -> Vec<String>) {
         assert_eq!(case(&fixture()), Vec::<String>::new());
     }
@@ -1231,7 +1263,7 @@ mod tests {
         let cli = super::GATE.cli();
         assert_eq!(
             cli.help_at(prog(super::GATE), 78),
-            "usage: limit_read_gate.py [-h] [--check] [--selftest] [--list [LIMIT]]\n\nR4557 (no register item) -- a table reads its limit from the snapshot its\ncreator hands it,\n\noptions:\n  -h, --help      show this help message and exit\n  --check         hold the crates to the declaration, ALLOWED and\n                  OWN_SNAPSHOTS\n  --selftest      drive every rule over a fixture tree\n  --list [LIMIT]  print every read outside storage, of LIMIT or of every limit\n"
+            "usage: wz-verify limit_read_gate [-h] [--check] [--selftest]\n                                 [--list [LIMIT]]\n\nR4557 (no register item) -- a table reads its limit from the snapshot its\ncreator hands it,\n\noptions:\n  -h, --help      show this help message and exit\n  --check         hold the crates to the declaration, ALLOWED and\n                  OWN_SNAPSHOTS\n  --selftest      drive every rule over a fixture tree\n  --list [LIMIT]  print every read outside storage, of LIMIT or of every limit\n"
         );
         let argv = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
         let args = cli
@@ -1247,7 +1279,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             (explicit.code, explicit.stderr.as_str()),
-            (2, "usage: limit_read_gate.py [-h] [--check] [--selftest] [--list [LIMIT]]\nlimit_read_gate.py: error: argument --check: ignored explicit argument '1'\n")
+            (2, "usage: wz-verify limit_read_gate [-h] [--check] [--selftest]\n                                 [--list [LIMIT]]\nwz-verify limit_read_gate: error: argument --check: ignored explicit argument '1'\n")
         );
     }
 }

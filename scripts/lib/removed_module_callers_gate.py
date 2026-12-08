@@ -379,26 +379,26 @@ def selftest() -> int:
     def run(removed: list[str], files: dict[str, str], others: tuple[str, ...] = ()) -> list[Call]:
         return calls(removed, [*files, *others], list(files), files.__getitem__)
 
-    # The case this gate was written against, under a fixture root (a path of this tree here
-    # would make this file a caller of the module the next commit removes): two gates removed
-    # while three others still import them.
-    spawn, lock = "fixture/lib/subsystem_spawn_gate.py", "fixture/lib/host_lock_gate.py"
-    head = ('"""A gate that reads `subsystem_spawn_gate`\'s spans (subsystem_spawn_gate.py)."""\n'
-            "# host_lock_gate.py\n")
+    # The case this gate was written against, under a fixture root and fixture names (a path or
+    # a file name of this tree here would make this file a caller of the module a commit
+    # removes): two gates removed while three others still import them.
+    spawn, lock = "fixture/lib/spawn_reader.py", "fixture/lib/lock_reader.py"
+    head = ('"""A gate that reads `spawn_reader`\'s spans (spawn_reader.py)."""\n'
+            "# lock_reader.py\n")
     case = {
-        "fixture/lib/limit_read_gate.py": head + "from subsystem_spawn_gate import cfg_test_files, cfg_test_spans\n",
-        "fixture/lib/log_facade_gate.py": head + "import host_lock_gate\n"
-                                          "from subsystem_spawn_gate import cfg_test_files, cfg_test_spans\n",
-        "fixture/lib/policy_read_gate.py": head + "from subsystem_spawn_gate import cfg_test_files\n",
+        "fixture/lib/limit_user.py": head + "from spawn_reader import cfg_test_files, cfg_test_spans\n",
+        "fixture/lib/log_user.py": head + "import lock_reader\n"
+                                          "from spawn_reader import cfg_test_files, cfg_test_spans\n",
+        "fixture/lib/policy_user.py": head + "from spawn_reader import cfg_test_files\n",
     }
     got = run([spawn, lock], case)
     expect("RED: each importer of a removed gate is named by file and line, while the docstring and "
            "the comment that name it call nothing",
            sorted((c.caller.rsplit("/", 1)[1], c.line, c.removed.rsplit("/", 1)[1]) for c in got) == [
-               ("limit_read_gate.py", 3, "subsystem_spawn_gate.py"),
-               ("log_facade_gate.py", 3, "host_lock_gate.py"),
-               ("log_facade_gate.py", 4, "subsystem_spawn_gate.py"),
-               ("policy_read_gate.py", 3, "subsystem_spawn_gate.py")]
+               ("limit_user.py", 3, "spawn_reader.py"),
+               ("log_user.py", 3, "lock_reader.py"),
+               ("log_user.py", 4, "spawn_reader.py"),
+               ("policy_user.py", 3, "spawn_reader.py")]
            and all(c.how == "import" for c in got))
     expect("CONTROL: the same removal with its importers moved off it calls nothing",
            run([spawn, lock], {k: head + "import cfg_spans\n" for k in case}) == [])
@@ -406,16 +406,16 @@ def selftest() -> int:
 
     # Paths, file kind by file kind; the comment line before each call line calls nothing.
     by_path = {
-        "fixture/run.sh": "# python3 fixture/lib/host_lock_gate.py\n"
-                          "python3 \"$ROOT/fixture/lib/host_lock_gate.py\" --check\n",
-        ".github/workflows/w.yml": "# run: python3 fixture/lib/host_lock_gate.py\n"
-                                   "      run: python3 fixture/lib/host_lock_gate.py --selftest\n",
-        "fixture/c.toml": "# fixture/lib/host_lock_gate.py\nscript = \"fixture/lib/host_lock_gate.py\"\n",
-        "fixture/src/a.rs": "// ../../fixture/lib/host_lock_gate.py\n"
-                            "const S: &str = include_str!(\"../../fixture/lib/host_lock_gate.py\");\n",
-        ".githooks/pre-commit": "#!/usr/bin/env bash\npython3 -I fixture/lib/host_lock_gate.py ':'\n",
-        "fixture/m.py": "MESSAGE = f\"run {ROOT}/fixture/lib/host_lock_gate.py first\"\n",
-        "fixture/n.py": "TOOL = ROOT / \"fixture\" / \"lib\" / \"host_lock_gate.py\"\n",
+        "fixture/run.sh": "# python3 fixture/lib/lock_reader.py\n"
+                          "python3 \"$ROOT/fixture/lib/lock_reader.py\" --check\n",
+        ".github/workflows/w.yml": "# run: python3 fixture/lib/lock_reader.py\n"
+                                   "      run: python3 fixture/lib/lock_reader.py --selftest\n",
+        "fixture/c.toml": "# fixture/lib/lock_reader.py\nscript = \"fixture/lib/lock_reader.py\"\n",
+        "fixture/src/a.rs": "// ../../fixture/lib/lock_reader.py\n"
+                            "const S: &str = include_str!(\"../../fixture/lib/lock_reader.py\");\n",
+        ".githooks/pre-commit": "#!/usr/bin/env bash\npython3 -I fixture/lib/lock_reader.py ':'\n",
+        "fixture/m.py": "MESSAGE = f\"run {ROOT}/fixture/lib/lock_reader.py first\"\n",
+        "fixture/n.py": "TOOL = ROOT / \"fixture\" / \"lib\" / \"lock_reader.py\"\n",
     }
     got = run([lock], by_path)
     expect("RED: a path called from shell, a workflow, TOML, Rust's include_str!, a hook, a python "
@@ -425,8 +425,8 @@ def selftest() -> int:
                ("fixture/c.toml", 2, "path"), ("fixture/m.py", 1, "path"), ("fixture/n.py", 1, "path"),
                ("fixture/run.sh", 2, "path"), ("fixture/src/a.rs", 2, "path")]))
     expect("CONTROL: a longer name ending in the removed one, and one glued to a variable, are other files",
-           run([lock], {"fixture/o.sh": "python3 fixture/lib/old_host_lock_gate.py\n"
-                                       "python3 \"${dir}host_lock_gate.py\"\n"}) == [])
+           run([lock], {"fixture/o.sh": "python3 fixture/lib/old_lock_reader.py\n"
+                                       "python3 \"${dir}lock_reader.py\"\n"}) == [])
 
     # A name that could mean another file.
     amb = {"fixture/lib/z.py": "import x\n", "other/y.py": "import x\n", "other/p.sh": "bash x.py\n",

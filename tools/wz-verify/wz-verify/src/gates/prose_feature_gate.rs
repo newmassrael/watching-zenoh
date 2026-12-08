@@ -27,9 +27,17 @@ use wz_corpus::pyre::{self, Re};
 use wz_corpus::trace::LOCATION;
 use wz_corpus::{py, Corpus};
 
-use crate::gate::{Context, Gate, Origin, Report};
+use crate::gate::{Context, Gate, Origin, Reads, Report};
 
 use super::no_heap_ratchet_gate::pyjson::{self, Pj};
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: true,
+    paths: &[""],
+    env: &[],
+    outside: &["the location of the tree"],
+};
 
 /// A cargo invocation of a verb that takes `--features`, on one line.
 static CMD: LazyLock<Re> = LazyLock::new(|| {
@@ -367,6 +375,10 @@ pub struct ProseFeature;
 impl Gate for ProseFeature {
     fn origin(&self) -> Origin {
         Origin::Script("scripts/lib/prose_feature_gate.py")
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check(&self, cx: &Context) -> Report {

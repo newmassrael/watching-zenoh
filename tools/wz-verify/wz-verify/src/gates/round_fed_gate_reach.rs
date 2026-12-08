@@ -5,11 +5,26 @@
 //! corpus) must run where the round is judged, in a lane of `scripts/run-ci.sh`, which hosted CI
 //! runs on every push to main, or say in `DEFERRED` why not.
 //!
-//! The port of `scripts/lib/round_fed_gate_reach.py`, whose docstring states the seed rules,
-//! the closure and why each deferral is measured. `DEFERRED` is that script's table, row for
-//! row.
+//! The gate Layer C0 of `scripts/run-ci.sh` runs, as `scripts/wz-verify.sh round_fed_gate_reach`.
+//! It is the port of the script of the same name, whose output it gave byte for byte; that script
+//! is deleted, and the rule is this file's. `DEFERRED` is the table of the members no lane runs,
+//! each with its measured reason.
 //!
-//! Differences:
+//! # The rule
+//!
+//! A gate fed by what a round changes, the atomic store or the tracked corpus, must run where the
+//! round is judged, in a lane of `scripts/run-ci.sh`, or say in `DEFERRED` why not. The population
+//! is derived from the Python modules under `scripts/lib`: a module whose code names a tracked file
+//! or the store, or enumerates the tracked corpus (`git ls-files`, or a glob under a tracked
+//! top-level directory), plus whatever imports one, transitively. A module is run when
+//! `scripts/run-ci.sh`, or a shell script under `scripts/` it runs or sources, names it on an
+//! invocation line or bare in a `*_gates=( .. )` list, or runs it as the gate of a
+//! `scripts/wz-verify.sh` line, or when a module so run calls it through `subprocess`, a string
+//! reaching the call's arguments; a mention is not a call, and a lane that runs only its
+//! `--selftest` reaches it. A member neither run nor deferred is a finding, and so is a `DEFERRED`
+//! row whose module left the population or that a lane runs.
+//!
+//! # Differences from the script
 //! 1. The gate population is the corpus's `scripts/lib/*.py`, where the script globs the
 //!    directory: an ignored file there (none is a `.py`) would be read by the script only.
 //! 2. The tracked paths and directories (`git ls-files`) are the corpus's entries, which add a
@@ -29,8 +44,16 @@ use wz_corpus::pyparse::parse;
 use wz_corpus::pyre::{self, escape, Re};
 use wz_corpus::Corpus;
 
-use crate::gate::{prog, Context, Gate, Origin, Report};
+use crate::gate::{prog, Context, Gate, Origin, Reads, Report};
 use crate::text::py_str_list;
+
+/// What a run reads, which a plan keys the run by (PORTING.md, "Wiring a ported gate", 5).
+pub const READS: Reads = Reads {
+    graph: false,
+    paths: &[""],
+    env: &[],
+    outside: &[],
+};
 
 const LIB_REL: &str = "scripts/lib";
 /// What hosted CI runs: the dispatch script of every lane.
@@ -1131,7 +1154,15 @@ const CLI: Cli = Cli::new(&[Arg::flag(&["--selftest"], "selftest").help("drive t
 
 impl Gate for RoundFedGateReach {
     fn origin(&self) -> Origin {
-        Origin::Script("scripts/lib/round_fed_gate_reach.py")
+        Origin::Retired("wz-verify round_fed_gate_reach")
+    }
+
+    fn wired(&self) -> bool {
+        true
+    }
+
+    fn reads(&self) -> Option<Reads> {
+        Some(READS)
     }
 
     fn check_args(&self) -> &'static [&'static str] {
@@ -1170,6 +1201,12 @@ impl Gate for RoundFedGateReach {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gate_is_wired_so_parity_has_no_script_to_compare() {
+        assert!(super::GATE.wired());
+        assert_eq!(super::GATE.name(), "round_fed_gate_reach");
+    }
 
     fn holds(arms: Vec<Arm>) {
         let failed: Vec<String> = arms
