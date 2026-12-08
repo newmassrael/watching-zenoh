@@ -62,6 +62,10 @@ that eviction never starts.
      schedule, a manual dispatch and a `workflow_run` on the default branch (never
      `push` or `pull_request`), and a single job whose token is `actions: write` +
      `contents: read` and nothing else
+  8. the superseded generations a run of `ci.yml`, `nightly.yml` or `platform.yml` leaves
+     are deleted after the run, by `cache-prune.yml`, whose `workflow_run` names each of the
+     three, and no job of those runs deletes a cache: such a job waits for every saver and then
+     holds the run and its concurrency group open for a runner of its own
 
 Rules 1-2 of `workflow_cache_save_gate.py` (no combined `actions/cache`, every restore
 has its save) are unchanged and still run beside this one.
@@ -523,93 +527,58 @@ def check_prune(doc: dict | None) -> list[str]:
     return fails
 
 
+#: The workflows whose runs judge main (ci.yml's push run is main's verdict, nightly.yml and
+#: platform.yml its nights), each followed by cache-prune.yml's `workflow_run`.
+FOLLOWED_WORKFLOWS = ("ci.yml", "nightly.yml", "platform.yml")
+#: The name the job that deleted a run's superseded generations inside the run had.
 EVICT_JOB = "evict-superseded"
-EVICTING_WORKFLOWS = ("ci.yml", "nightly.yml", "platform.yml")
-#: The events whose run on the default branch the eviction job may take: a push, or a workflow's
-#: schedule (nightly.yml and platform.yml run on a schedule alone). Neither reaches a pull request.
-MAIN_EVENTS = ("push", "schedule")
-SPEC_OUTPUT = "${{ steps.cache-series.outputs.spec }}"
+#: A step that deletes an Actions cache entry through the REST API.
+CACHE_DELETE = re.compile(r"-X\s+DELETE\b[^\n]*actions/caches")
 
 
-def check_evict(docs: dict[str, dict], rows: list[dict]) -> list[str]:
-    """Rule 8: the job that deletes superseded generations right after the saves.
+def workflow_run_followed(prune: dict | None) -> set[str]:
+    """The workflow names `cache-prune.yml`'s `workflow_run` trigger follows."""
+    if not isinstance(prune, dict):
+        return set()
+    on = prune.get(True, prune.get("on")) or {}
+    wr = on.get("workflow_run") if isinstance(on, dict) else None
+    names = wr.get("workflows") if isinstance(wr, dict) else None
+    return {str(n) for n in names} if isinstance(names, list) else set()
 
-    It is the one job of its workflow holding `actions: write`, so what makes that
-    safe is held here rather than in a comment: it waits for exactly the jobs that
-    save, runs only for a push or a scheduled run on the default branch, checks out and runs nothing
-    of the repository (no `uses`, one inline script), and that script is the same
-    in every workflow that carries the job. Each saver names its series through
-    `cache_prune.py --saver-spec`, the pruner's own definition.
+
+def check_followed(docs: dict[str, dict], prune: dict | None) -> list[str]:
+    """Rule 8: a run's superseded generations are deleted after the run, not in it.
+
+    A job that deletes them must wait for every job that saves, so inside the run it starts only
+    when the run's verdicts are in, and then holds the run, and the workflow's concurrency group
+    with it, until a runner of its own is free (run 47990191600: 44.5 minutes after its last
+    verdict, every later landing pending; docs/design/hosted-verdict-flow.md). `cache-prune.yml`
+    applies the same superseded pass when a followed workflow's run completes, so each workflow
+    here must be one its `workflow_run` names, and none may carry a job that deletes caches.
     """
     fails: list[str] = []
-    scripts: dict[str, str] = {}
-    for base in EVICTING_WORKFLOWS:
+    followed = workflow_run_followed(prune)
+    for base in FOLLOWED_WORKFLOWS:
         path = f".github/workflows/{base}"
         doc = docs.get(path)
         if not isinstance(doc, dict) or not isinstance(doc.get("jobs"), dict):
-            fails.append(f"{path}: not read, so its `{EVICT_JOB}` job cannot be checked")
+            fails.append(f"{path}: not read, so where its superseded cache generations go cannot be checked")
             continue
-        jobs = doc["jobs"]
-        savers = {r["job"] for r in rows if r["file"] == base and r["role"] == "save"}
-        job = jobs.get(EVICT_JOB)
-        if not isinstance(job, dict):
+        name = doc.get("name")
+        if name not in followed:
             fails.append(
-                f"{path}: no `{EVICT_JOB}` job; the superseded generations of its "
-                f"{len(savers)} saving job(s) stay until cache-prune.yml runs after the whole run"
+                f"{path}: {PRUNE_WORKFLOW}'s workflow_run does not follow {name!r}, so the superseded "
+                "generations its saves leave wait for the pruner's schedule"
             )
-            continue
-        needs = job.get("needs")
-        needs = {needs} if isinstance(needs, str) else set(needs or [])
-        if needs != savers:
-            fails.append(
-                f"{path} [{EVICT_JOB}]: needs {sorted(needs)} but the jobs that save are "
-                f"{sorted(savers)} (extra {sorted(needs - savers)}, missing {sorted(savers - needs)})"
-            )
-        if job.get("permissions") != {"actions": "write"}:
-            fails.append(
-                f"{path} [{EVICT_JOB}]: permissions must be exactly `actions: write`, "
-                f"found {job.get('permissions')!r}"
-            )
-        cond = str(job.get("if") or "")
-        if not any(f"github.event_name == '{e}'" in cond for e in MAIN_EVENTS) or MAIN_ONLY not in cond:
-            fails.append(
-                f"{path} [{EVICT_JOB}]: `if` must require `github.event_name == 'push'` or "
-                f"`== 'schedule'`, and `{MAIN_ONLY}`; a pull request, a fork's included, must "
-                "never get this token"
-            )
-        steps = [s for s in job.get("steps") or [] if isinstance(s, dict)]
-        if len(steps) != 1 or "uses" in steps[0] or not steps[0].get("run"):
-            fails.append(
-                f"{path} [{EVICT_JOB}]: must be one inline `run` step and no `uses`: a "
-                "checkout or an action would put code beside a token that can delete caches"
-            )
-        else:
-            env = steps[0].get("env") or {}
-            scripts[base] = "\n".join(
-                [str(steps[0]["run"])] + [f"{k}={env.get(k)}" for k in ("SAVERS_JQ", "EVICT_JQ")]
-            )
-        for name in sorted(savers):
-            sj = jobs.get(name) or {}
-            if (sj.get("outputs") or {}).get("cache_spec") != SPEC_OUTPUT:
+        for job_name, job in doc["jobs"].items():
+            steps = job.get("steps") if isinstance(job, dict) else None
+            runs = "\n".join(str(s.get("run") or "") for s in steps or [] if isinstance(s, dict))
+            if job_name == EVICT_JOB or CACHE_DELETE.search(runs):
                 fails.append(
-                    f"{path} [{name}]: a saving job without `outputs.cache_spec: {SPEC_OUTPUT}`; "
-                    f"`{EVICT_JOB}` cannot know its series"
+                    f"{path} [{job_name}]: a job of the run deletes caches; it waits for the savers, "
+                    f"then holds the run and its concurrency group open for a runner of its own. "
+                    f"{PRUNE_WORKFLOW} applies the superseded pass when the run completes"
                 )
-            spec_steps = [
-                s for s in sj.get("steps") or []
-                if isinstance(s, dict) and s.get("id") == "cache-series"
-            ]
-            want = f'--saver-spec "{base}:${{GITHUB_JOB}}"'
-            if len(spec_steps) != 1 or want not in str(spec_steps[0].get("run") or ""):
-                fails.append(
-                    f"{path} [{name}]: needs one step `id: cache-series` running "
-                    f"`cache_prune.py {want}`, the pruner's own series definition"
-                )
-    if len(set(scripts.values())) > 1:
-        fails.append(
-            f"the `{EVICT_JOB}` script differs between {sorted(scripts)}; it is one rule, "
-            "written once and copied verbatim, since the job may run no file of the repository"
-        )
     return fails
 
 
@@ -619,8 +588,8 @@ def check(docs: dict[str, dict], reg: dict, prune: dict | None) -> tuple[list[st
     if not fails:
         fails.extend(check_uses(rows, reg))
     fails.extend(check_prune(prune))
-    if any(p.endswith(f"/{b}") for p in docs for b in EVICTING_WORKFLOWS):
-        fails.extend(check_evict(docs, rows))
+    if any(p.endswith(f"/{b}") for p in docs for b in FOLLOWED_WORKFLOWS):
+        fails.extend(check_followed(docs, prune))
     return fails, len(rows)
 
 
@@ -897,109 +866,40 @@ def selftest() -> int:
         bad += 1
     else:
         print("  ok   an empty population is seen as zero (main() FAILs on it)")
-    # Rule 8 over the workflows that each carry the eviction job.
-    def evict_docs() -> dict[str, dict]:
-        def saver(base: str) -> dict:
-            return {
-                "outputs": {"cache_spec": SPEC_OUTPUT},
-                "steps": [
-                    {
-                        "id": "cache-series",
-                        "run": f'python3 scripts/lib/cache_prune.py --saver-spec "{base}:${{GITHUB_JOB}}"',
-                    },
-                    {
-                        "uses": "Swatinem/rust-cache@v2",
-                        "name": "rs",
-                        "with": {"shared-key": "main", "save-if": "${{ github.ref == 'refs/heads/main' }}"},
-                    },
-                ],
-            }
-
-        def evict(needs: list[str]) -> dict:
-            return {
-                "needs": needs,
-                "if": "always() && github.event_name == 'push' && github.ref == 'refs/heads/main'",
-                "permissions": {"actions": "write"},
-                "steps": [{"run": "gh api ...", "env": {"SAVERS_JQ": "s", "EVICT_JQ": "e"}}],
-            }
-
+    # Rule 8 over the three followed workflows.
+    def followed_docs() -> dict[str, dict]:
+        saver = {"steps": [{"uses": "Swatinem/rust-cache@v2", "name": "rs",
+                            "with": {"shared-key": "main",
+                                     "save-if": "${{ github.ref == 'refs/heads/main' }}"}}]}
         return {
-            ".github/workflows/ci.yml": {"jobs": {"j": saver("ci.yml"), EVICT_JOB: evict(["j"])}},
-            ".github/workflows/nightly.yml": {"jobs": {"n": saver("nightly.yml"), EVICT_JOB: evict(["n"])}},
-            ".github/workflows/platform.yml": {
-                "jobs": {"leg": saver("platform.yml"), EVICT_JOB: evict(["leg"])}
-            },
+            ".github/workflows/ci.yml": {"name": "CI", "jobs": {"j": copy.deepcopy(saver)}},
+            ".github/workflows/nightly.yml": {"name": "Nightly", "jobs": {"n": copy.deepcopy(saver)}},
+            ".github/workflows/platform.yml": {"name": "Platform", "jobs": {"leg": copy.deepcopy(saver)}},
         }
 
-    evict_cases: list[tuple[str, callable, str | None]] = [
-        ("an eviction job that waits for exactly the savers stays clean", lambda d: None, None),
-        (
-            "an eviction job that does not wait for a saver",
-            lambda d: d[".github/workflows/ci.yml"]["jobs"][EVICT_JOB].update(needs=[]),
-            "missing ['j']",
-        ),
-        (
-            "an eviction job with a wider token",
-            lambda d: d[".github/workflows/ci.yml"]["jobs"][EVICT_JOB].update(
-                permissions={"actions": "write", "contents": "read"}
-            ),
-            "exactly `actions: write`",
-        ),
-        (
-            "an eviction job that also runs on a pull request",
-            lambda d: d[".github/workflows/ci.yml"]["jobs"][EVICT_JOB].update(
-                **{"if": "always() && github.ref == 'refs/heads/main'"}
-            ),
-            "must never get this token",
-        ),
-        (
-            "an eviction job that takes its workflow's scheduled run on the default branch",
-            lambda d: d[".github/workflows/platform.yml"]["jobs"][EVICT_JOB].update(
-                **{"if": "always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'"}
-            ),
-            None,
-        ),
-        (
-            "an eviction job that takes a manual dispatch",
-            lambda d: d[".github/workflows/platform.yml"]["jobs"][EVICT_JOB].update(
-                **{"if": "always() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"}
-            ),
-            "must never get this token",
-        ),
-        (
-            "an eviction job that checks the repository out",
-            lambda d: d[".github/workflows/ci.yml"]["jobs"][EVICT_JOB]["steps"].insert(
-                0, {"uses": "actions/checkout@v4"}
-            ),
-            "no `uses`",
-        ),
-        (
-            "a saver that hands over no series",
-            lambda d: d[".github/workflows/ci.yml"]["jobs"]["j"].pop("outputs"),
-            "without `outputs.cache_spec",
-        ),
-        (
-            "two workflows whose eviction scripts differ",
-            lambda d: d[".github/workflows/platform.yml"]["jobs"][EVICT_JOB]["steps"][0].update(
-                run="gh api something else"
-            ),
-            "script differs",
-        ),
-        (
-            "a workflow with savers and no eviction job",
-            lambda d: d[".github/workflows/platform.yml"]["jobs"].pop(EVICT_JOB),
-            "no `evict-superseded` job",
-        ),
-        (
-            "an evicting workflow that is not read",
-            lambda d: d.pop(".github/workflows/nightly.yml"),
-            "nightly.yml: not read",
-        ),
+    def followed_prune(names: list[str]) -> dict:
+        return {True: {"workflow_run": {"workflows": names, "types": ["completed"], "branches": ["main"]}}}
+
+    three = ["CI", "Nightly", "Platform"]
+    evict_job = {"needs": ["j"], "permissions": {"actions": "write"},
+                 "steps": [{"run": 'gh api -X DELETE "repos/$R/actions/caches/$id"'}]}
+    evict_cases: list[tuple[str, callable, list[str], str | None]] = [
+        ("three workflows the pruner follows, none deleting caches, stay clean", lambda d: None, three, None),
+        ("a workflow the pruner does not follow", lambda d: None, ["CI", "Nightly"],
+         "does not follow 'Platform'"),
+        ("the eviction job back in a run",
+         lambda d: d[".github/workflows/ci.yml"]["jobs"].update({EVICT_JOB: copy.deepcopy(evict_job)}), three,
+         "ci.yml [evict-superseded]: a job of the run deletes caches"),
+        ("a job of another name that deletes caches",
+         lambda d: d[".github/workflows/nightly.yml"]["jobs"].update(tidy=copy.deepcopy(evict_job)), three,
+         "nightly.yml [tidy]: a job of the run deletes caches"),
+        ("a followed workflow that is not read", lambda d: d.pop(".github/workflows/platform.yml"), three,
+         "platform.yml: not read"),
     ]
-    for label, mutate, want in evict_cases:
-        d = evict_docs()
+    for label, mutate, names, want in evict_cases:
+        d = followed_docs()
         mutate(d)
-        got = "\n".join(check_evict(d, derive_uses(d)))
+        got = "\n".join(check_followed(d, followed_prune(names)))
         ok = (want is None and not got) or (want is not None and want in got)
         print(f"  {'ok ' if ok else 'BAD'}  {label}: expected {want or 'clean'}")
         if not ok:

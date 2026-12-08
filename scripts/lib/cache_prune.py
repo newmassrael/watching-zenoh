@@ -238,27 +238,6 @@ def measure(entries: list[dict], reg: dict, today: str) -> list[str]:
     return rows
 
 
-def saver_spec(reg: dict, owner: str) -> list[dict]:
-    """The series definition of every class `owner` (`<workflow>:<job>`) saves.
-
-    Handed by each saving job to the workflow's `evict-superseded` job as a job
-    output, so the job that deletes a superseded generation right after a save
-    groups keys exactly as the superseded pass above does, without checking out
-    or running this repository's code itself.
-    """
-    return [
-        dict(
-            cls=c["id"],
-            prefixes=list(c["prefixes"]),
-            suffix=c.get("generation_suffix"),
-            keep=c["keep"],
-            stale=list(c.get("stale_patterns", [])),
-        )
-        for c in reg["classes"]
-        if owner in c.get("owners", [])
-    ]
-
-
 def read_listing(path: str) -> list[dict]:
     text = Path(path).read_text(encoding="utf-8").strip()
     try:
@@ -447,12 +426,6 @@ def selftest() -> int:
         (round(state["apt"]["mb"]), state["apt"]["series"], state["host"]["absent"]),
         (80, 2, True),
     )
-    expect(
-        "a saver's spec is the pruner's own series definition of the classes it owns",
-        saver_spec(reg, "ci.yml:j"),
-        [dict(cls="apt", prefixes=["apt-debs-"], suffix="-[0-9]+$", keep=1, stale=[])],
-    )
-    expect("a job that owns nothing gets no spec", saver_spec(reg, "ci.yml:other"), [])
 
     print(f"  {'FAIL' if failures else 'all arms behaved as claimed'}")
     return 1 if failures else 0
@@ -470,23 +443,10 @@ def main() -> int:
         help="print each class's steady-state size from the listing, and the "
         "measured_mb / measured_on lines that reading supports; deletes nothing",
     )
-    ap.add_argument(
-        "--saver-spec",
-        metavar="WORKFLOW:JOB",
-        help="print `spec=<json>` for $GITHUB_OUTPUT: the series definition of every "
-        "class this job saves",
-    )
     args = ap.parse_args()
     if args.selftest:
         return selftest()
     reg = json.loads(REGISTRY.read_text(encoding="utf-8"))
-    if args.saver_spec:
-        spec = saver_spec(reg, args.saver_spec)
-        if not spec:
-            print(f"cache-prune: {args.saver_spec} owns no class in {REGISTRY.name}", file=sys.stderr)
-            return 1
-        print("spec=" + json.dumps(spec, separators=(",", ":")))
-        return 0
     if args.listing:
         entries = read_listing(args.listing)
     else:

@@ -180,8 +180,6 @@ jobs:
   verdict-legs:
     name: verdict-leg mutation gate (Layer C0mut, shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -235,14 +233,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "nightly.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # NOT `ci`'s list: R311y881 measured the difference. The resolved tree
@@ -366,8 +356,6 @@ jobs:
   nondefault:
     name: non-default feature compile + census (Layer C1cn, shard ${{ matrix.shard }}/8)
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -432,14 +420,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "nightly.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # No `libxml2-dev` (R3009): only the jobs that run `xtask` need it.
@@ -569,8 +549,6 @@ jobs:
   nondefault-builds:
     name: non-default feature builds (Layer C1cn, the compile gate and the bundles)
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 30
     env:
       WZ_C1CN_PART: builds
@@ -610,14 +588,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "nightly.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         run: |
@@ -883,8 +853,6 @@ jobs:
   dissect:
     name: passive-dissection feature set (Layer C1bn)
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 30
     steps:
       - name: Budget stamp — start this job's own clock
@@ -912,14 +880,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "nightly.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         run: |
@@ -1112,8 +1072,6 @@ jobs:
   offline-build:
     name: consumer bundles built offline (Layer C1ob)
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 45
     steps:
       - name: Budget stamp — start this job's own clock
@@ -1136,14 +1094,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "nightly.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         run: |
@@ -1257,8 +1207,6 @@ jobs:
   nondefault-legs:
     name: non-default test legs (Layer C1bnl, shard ${{ matrix.shard }}/8)
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -1310,14 +1258,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "nightly.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # No `libxml2-dev` (R3009): only the jobs that run `xtask` need it.
@@ -1412,8 +1352,6 @@ jobs:
   reduced-docs:
     name: reduced-configuration docs (Layer C1bzr, shard ${{ matrix.shard }}/16)
     runs-on: ubuntu-22.04
-    outputs:
-      cache_spec: ${{ steps.cache-series.outputs.spec }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -1466,14 +1404,6 @@ jobs:
           key: apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}
           restore-keys: |
             apt-debs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles(format('.github/apt-packages/nightly/{0}.list', github.job)) }}-
-
-      - name: Name the cache series this job saves
-        # Handed to `evict-superseded` as this job's `cache_spec` output: the
-        # series of every class .github/cache-classes.json says this job saves,
-        # by the pruner's own definition, so that job deletes exactly what the
-        # pruner's superseded pass would, without running this repository's code.
-        id: cache-series
-        run: python3 scripts/lib/cache_prune.py --saver-spec "nightly.yml:${GITHUB_JOB}" >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies
         # The `nondefault` job's set: this lane documents every member, as that one
@@ -1789,86 +1719,3 @@ jobs:
       - name: Budget margin — this job's own clock
         if: always()
         run: bash scripts/lib/job-budget-margin.sh "$RUNNER_TEMP/wz_job_start" 3600 90 20 '${{ job.status }}'
-
-  # The superseded generations of this workflow's saved classes, deleted as soon as the savers
-  # finish. The why, the least-privilege argument and the rule are written once, on the
-  # `evict-superseded` job of ci.yml, and `workflow_cache_budget_gate.py` holds this job's script
-  # to that one. Here the run on main is the scheduled one, as ci.yml's is the push.
-  evict-superseded:
-    name: evict superseded cache generations
-    needs:
-      - verdict-legs
-      - nondefault
-      - nondefault-builds
-      - dissect
-      - offline-build
-      - nondefault-legs
-      - reduced-docs
-    if: always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-22.04
-    timeout-minutes: 10
-    permissions:
-      actions: write
-    steps:
-      - name: Delete the generations this run's saves superseded
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NEEDS: ${{ toJSON(needs) }}
-          # What each saver handed over: its job name and its classes' series.
-          SAVERS_JQ: >-
-            to_entries[]
-            | select((.value.outputs.cache_spec // "") != "")
-            | {job: .key, spec: (.value.outputs.cache_spec | fromjson)}
-          # The pruner's superseded pass (cache_prune.py `plan`, pass 3) over the
-          # series the savers name: group a class's default-branch keys by the key
-          # with its generation suffix removed, keep the newest `keep`, and only
-          # in a series whose newest entry this run attempt created.
-          EVICT_JQ: >-
-            def t: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
-            [ $savers[] as $s
-              | $s.spec[] as $c
-              | [ $caches[]
-                  | select(.key as $k | any($c.prefixes[]; . as $p | $k | startswith($p)))
-                  | select(.key as $k | all($c.stale[]; . as $re | ($k | test($re)) | not)) ]
-              | group_by(if $c.suffix then (.key | sub($c.suffix; "")) else $c.cls end)[]
-              | sort_by([(.created_at | t), .id]) | reverse
-              | select((.[0].created_at | t) >= ($started | t))
-              | .[$c.keep:][]
-            ] | unique_by(.id)[] | "\(.id)\t\(.size_in_bytes)\t\(.key)"
-        run: |
-          set -euo pipefail
-          work="$RUNNER_TEMP/evict"
-          mkdir -p "$work"
-          printf '%s' "$NEEDS" | jq -c "$SAVERS_JQ" >"$work/savers.jsonl"
-          if [ ! -s "$work/savers.jsonl" ]; then
-            echo "no saving job handed over a series definition; nothing to evict"
-            exit 0
-          fi
-          if ! started="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}" --jq .run_started_at)" \
-            || ! gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/caches?ref=refs/heads/main&per_page=100" \
-              --jq '.actions_caches[]' >"$work/caches.jsonl"; then
-            echo "::warning title=evict-superseded::the run or the cache list could not be read; nothing deleted, cache-prune.yml will apply the same rule after the run"
-            exit 0
-          fi
-          jq -rn --arg started "$started" \
-            --slurpfile savers "$work/savers.jsonl" --slurpfile caches "$work/caches.jsonl" \
-            "$EVICT_JQ" >"$work/evict.tsv"
-          deleted=0
-          failed=0
-          while IFS=$'\t' read -r id size key; do
-            if ! [[ "$id" =~ ^[0-9]+$ ]]; then
-              echo "::warning title=evict-superseded::refusing a cache id that is not a number: $id"
-              failed=$((failed + 1))
-              continue
-            fi
-            echo "superseded: $id ($((size / 1000000)) MB) $key"
-            if gh api -X DELETE "repos/${GITHUB_REPOSITORY}/actions/caches/${id}" >/dev/null; then
-              deleted=$((deleted + 1))
-            else
-              failed=$((failed + 1))
-            fi
-          done <"$work/evict.tsv"
-          echo "evicted $deleted superseded generation(s) right after the saves"
-          if [ "$failed" -gt 0 ]; then
-            echo "::warning title=evict-superseded::$failed deletion(s) failed; cache-prune.yml applies the same rule after the run"
-          fi
