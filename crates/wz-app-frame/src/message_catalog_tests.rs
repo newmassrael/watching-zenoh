@@ -577,9 +577,9 @@ fn the_senders_and_instance_keys_a_catalog_is_read_under_are_the_ones_it_is_lent
         LentRows::of(&rows),
         LentRows {
             messages: rows.message_catalog_entries,
-            sender_slots: rows.e2e_sender_slots,
-            key_fields: rows.instance_key_fields,
-            instances: rows.instances_per_message,
+            sender_slots: rows.e2e_sender_slots(),
+            key_fields: rows.instance_key_fields(),
+            instances: rows.instances_per_message(),
         }
     );
 }

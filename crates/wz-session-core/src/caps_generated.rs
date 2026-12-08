@@ -211,18 +211,42 @@ const _: () = assert!(
 );
 pub(super) const SERIALIZE_QUOTA_BYTES: usize =
     limit(option_env!("WZ_LIMIT_SERIALIZE_QUOTA_BYTES"), 0);
+// Read by serialize-quota alone: a build without it states no value but the default.
+#[cfg(not(feature = "serialize-quota"))]
+const _: () = assert!(
+    SERIALIZE_QUOTA_BYTES == 0,
+    "SERIALIZE_QUOTA_BYTES is stated for a build without serialize-quota, which reads it nowhere"
+);
 pub(super) const EVENT_RING_SLOTS: usize = limit(option_env!("WZ_LIMIT_EVENT_RING_SLOTS"), 64);
 pub(super) const EVENT_RECORD_ARGS: usize = limit(option_env!("WZ_LIMIT_EVENT_RECORD_ARGS"), 4);
 pub(super) const LOG_RECORDS_HELD: usize = limit(option_env!("WZ_LIMIT_LOG_RECORDS_HELD"), 32);
 pub(super) const LOG_MESSAGE_BYTES: usize = limit(option_env!("WZ_LIMIT_LOG_MESSAGE_BYTES"), 256);
 pub(super) const CLOCK_SOURCES: usize = limit(option_env!("WZ_LIMIT_CLOCK_SOURCES"), 1);
 pub(super) const E2E_SENDER_SLOTS: usize = limit(option_env!("WZ_LIMIT_E2E_SENDER_SLOTS"), 8);
+// Read by e2e-sender-demux alone: a build without it states no value but the default.
+#[cfg(not(feature = "e2e-sender-demux"))]
+const _: () = assert!(
+    E2E_SENDER_SLOTS == 8,
+    "E2E_SENDER_SLOTS is stated for a build without e2e-sender-demux, which reads it nowhere"
+);
 pub(super) const REPLAY_DEPTH_MAX: usize = limit(option_env!("WZ_LIMIT_REPLAY_DEPTH_MAX"), 32);
 pub(super) const MESSAGE_CATALOG_ENTRIES: usize =
     limit(option_env!("WZ_LIMIT_MESSAGE_CATALOG_ENTRIES"), 64);
 pub(super) const INSTANCE_KEY_FIELDS: usize = limit(option_env!("WZ_LIMIT_INSTANCE_KEY_FIELDS"), 2);
+// Read by instance-key alone: a build without it states no value but the default.
+#[cfg(not(feature = "instance-key"))]
+const _: () = assert!(
+    INSTANCE_KEY_FIELDS == 2,
+    "INSTANCE_KEY_FIELDS is stated for a build without instance-key, which reads it nowhere"
+);
 pub(super) const INSTANCES_PER_MESSAGE: usize =
     limit(option_env!("WZ_LIMIT_INSTANCES_PER_MESSAGE"), 32);
+// Read by instance-key alone: a build without it states no value but the default.
+#[cfg(not(feature = "instance-key"))]
+const _: () = assert!(
+    INSTANCES_PER_MESSAGE == 32,
+    "INSTANCES_PER_MESSAGE is stated for a build without instance-key, which reads it nowhere"
+);
 pub(super) const CLOCK_MAX_FORWARD_STEP_MS: usize =
     limit(option_env!("WZ_LIMIT_CLOCK_MAX_FORWARD_STEP_MS"), 500);
 pub(super) const DECLARATION_SYNC_BURST_MESSAGES: usize =

@@ -1019,6 +1019,7 @@ mod tests {
     /// writer could not make, a length and the run it prefixes as one value, the writer's door
     /// held to it as well; a writer is under none, a serializer made with nothing stated under
     /// none. Turned red by a door that writes into the buffer without its quota.
+    #[cfg(feature = "serialize-quota")]
     #[test]
     fn a_serializer_refuses_a_write_past_its_quota_whole() {
         // SAFETY: every pointer below is a live local this test owns.
@@ -1055,6 +1056,28 @@ mod tests {
             crate::bytes::z_bytes_writer_drop(
                 &mut writer as *mut _ as *mut crate::abi::z_moved_bytes_writer_t,
             );
+        }
+    }
+
+    /// A build whose serializers keep no quota holds a writer's buffer alone, in its bytes, and a
+    /// serializer writes a length-prefixed run as its LEB128 length and the run. Turned red by a
+    /// quota, or a count of it, kept in a build without the capability.
+    #[cfg(not(feature = "serialize-quota"))]
+    #[test]
+    fn a_serializer_without_a_quota_is_its_buffer_alone() {
+        assert_eq!(
+            core::mem::size_of::<HeldWriter>(),
+            core::mem::size_of::<WriterState>()
+        );
+        // SAFETY: every pointer below is a live local this test owns.
+        unsafe {
+            let mut ser = ze_owned_serializer_t::null_value();
+            assert_eq!(ze_serializer_empty(&mut ser), Z_OK);
+            let s = ze_serializer_loan_mut(&mut ser);
+            assert_eq!(ze_serializer_serialize_buf(s, [7u8; 3].as_ptr(), 3), Z_OK);
+            let (bytes, mut payload) = finished(ser);
+            assert_eq!(bytes, [3, 7, 7, 7]);
+            crate::bytes::z_bytes_drop(&mut payload as *mut _ as *mut z_moved_bytes_t);
         }
     }
 

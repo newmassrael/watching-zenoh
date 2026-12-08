@@ -1,0 +1,12 @@
+summary = '''
+A capability of the pico ABI, off in its default build and in the zenoh-pico preset and on in the
+host-peer-ext and host-peer-all profiles: `serialize-quota`, a quota of the bytes one serializer
+takes, stated at run time as `SERIALIZE_QUOTA_BYTES` through
+`zext_runtime_limits_apply_document`. Under it a `ze_serializer_*` or `ze_serialize_*` value
+past what the quota leaves is refused whole with `Z_ERR_SYSTEM_OUT_OF_MEMORY`, nothing of it
+written. With no quota stated a serializer refuses no value, as before; a build without the
+capability refuses a statement of the limit by name. Nothing a program built against the
+revision before calls changes.
+'''
+change = "addition"
+adds = ["serialize-quota"]

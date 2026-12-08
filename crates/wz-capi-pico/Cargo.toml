@@ -612,7 +612,7 @@ replay-cache = [
 ]
 # `e2e-sender-demux`: the receiving judge keeps one stream per sender, chosen by the sender
 # identity the frame's header carries, in at most `E2E_SENDER_SLOTS` slots.
-e2e-sender-demux = ["e2e-receiver"]
+e2e-sender-demux = ["e2e-receiver", "wz-session-core/e2e-sender-demux"]
 # `message-catalog`: a deployment's messages read from one JSON5 declaration
 # (`zext_message_catalog_*`): each message's entry, and the sender, the receiver and the
 # supervision rows made from it in a build that has those doors too. wz's own, off as the reference
@@ -647,7 +647,13 @@ instance-key = [
     "unstable-api",
     "dep:wz-app-frame",
     "wz-app-frame/instance-key",
+    "wz-session-core/instance-key",
 ]
+# `serialize-quota`: each serializer (`ze_serializer_*`, `ze_serialize_*`) held to the quota of
+# its bytes the process's runtime limits state (`SERIALIZE_QUOTA_BYTES`), a value past it refused
+# whole with `Z_ERR_SYSTEM_OUT_OF_MEMORY` and nothing of it written. wz's own, off as the reference build is, whose
+# serializer refuses no value; without it the serializer keeps no quota and links none of it.
+serialize-quota = ["wz-session-core/serialize-quota"]
 # `proto-text`: the doors that read a schema from the `.proto` text the program hands over when it
 # runs (`zext_payload_schema_new`, `zext_instance_keyer_new`, `zext_proto_file_t`), over the
 # text reader of `wz-app-frame` (its tokenizer, parser and linker). Without it a schema is read
@@ -1375,6 +1381,7 @@ transport-link-serial = ["wz-capi-coop?/serial-host"]
 # feature added to this table is added here in the same commit: `capi_library_build.py` refuses
 # a list that misses one. It reaches both systems, so it is `refused` above.
 pinning-lock = [
+    "serialize-quota",
     "os-zephyr",
     "os-host",
     "peer",

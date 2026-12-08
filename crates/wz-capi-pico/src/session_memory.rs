@@ -335,7 +335,7 @@ fn push_process_rows(memory: &mut SessionMemory, process: &ProcessRows) {
         MemoryRow {
             part: c"e2e receiver sender slots",
             basis: c"E2E_SENDER_SLOTS",
-            count: Some(process.e2e_sender_slots),
+            count: Some(process.e2e_sender_slots()),
             entry_bytes: wz_app_frame::e2e_receiver::SLOT_BYTES,
             enforced: true,
         },
@@ -346,7 +346,7 @@ fn push_process_rows(memory: &mut SessionMemory, process: &ProcessRows) {
         MemoryRow {
             part: c"instance keyer fields",
             basis: c"INSTANCE_KEY_FIELDS",
-            count: Some(process.instance_key_fields),
+            count: Some(process.instance_key_fields()),
             entry_bytes: wz_app_frame::instance_key::KEY_FIELD_BYTES,
             enforced: false,
         },
@@ -357,7 +357,7 @@ fn push_process_rows(memory: &mut SessionMemory, process: &ProcessRows) {
         MemoryRow {
             part: c"instance keyer instances",
             basis: c"INSTANCES_PER_MESSAGE",
-            count: Some(process.instances_per_message),
+            count: Some(process.instances_per_message()),
             entry_bytes: wz_app_frame::instance_key::INSTANCE_BYTES,
             enforced: true,
         },
@@ -647,8 +647,11 @@ mod tests {
             supervision_checkpoints: 1,
             message_catalog_entries: 1,
             e2e_supervised_streams: 1,
+            #[cfg(feature = "e2e-sender-demux")]
             e2e_sender_slots: 1,
+            #[cfg(feature = "instance-key")]
             instance_key_fields: 1,
+            #[cfg(feature = "instance-key")]
             instances_per_message: 1,
             ..ProcessRows::BUILD
         };
@@ -694,7 +697,7 @@ mod tests {
             let entry = wz_app_frame::e2e_receiver::SLOT_BYTES;
             assert_eq!(
                 row(&build, c"e2e receiver sender slots"),
-                Some((Some(ProcessRows::BUILD.e2e_sender_slots), entry))
+                Some((Some(ProcessRows::BUILD.e2e_sender_slots()), entry))
             );
             assert_eq!(
                 row(&low, c"e2e receiver sender slots"),
@@ -707,7 +710,7 @@ mod tests {
             assert_eq!(
                 row(&build, c"instance keyer fields"),
                 Some((
-                    Some(ProcessRows::BUILD.instance_key_fields),
+                    Some(ProcessRows::BUILD.instance_key_fields()),
                     KEY_FIELD_BYTES
                 ))
             );
@@ -718,7 +721,7 @@ mod tests {
             assert_eq!(
                 row(&build, c"instance keyer instances"),
                 Some((
-                    Some(ProcessRows::BUILD.instances_per_message),
+                    Some(ProcessRows::BUILD.instances_per_message()),
                     INSTANCE_BYTES
                 ))
             );

@@ -1428,7 +1428,7 @@ impl LimitSpec for SerializeQuotaBytes {
     type Value = usize;
     const LIMIT: &'static str = "SERIALIZE_QUOTA_BYTES";
     const DRIVEN: Option<Driven> = None;
-    const READ_FROM_SNAPSHOT: bool = true;
+    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "serialize-quota");
     const CAPACITY: Option<usize> = None;
     const DOMAIN: LimitDomain =
         LimitDomain::of_parameter(0, 4294967295, Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
@@ -1490,7 +1490,7 @@ impl LimitSpec for E2eSenderSlots {
     type Value = Quota;
     const LIMIT: &'static str = "E2E_SENDER_SLOTS";
     const DRIVEN: Option<Driven> = Some(Driven::Remote);
-    const READ_FROM_SNAPSHOT: bool = true;
+    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "e2e-sender-demux");
     const CAPACITY: Option<usize> = fixed_capacity(caps::E2E_SENDER_SLOTS);
     const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
     const DEFAULT: Quota = Quota::at_most(caps::E2E_SENDER_SLOTS);
@@ -1555,7 +1555,7 @@ impl LimitSpec for InstanceKeyFields {
     type Value = Quota;
     const LIMIT: &'static str = "INSTANCE_KEY_FIELDS";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
-    const READ_FROM_SNAPSHOT: bool = true;
+    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "instance-key");
     const CAPACITY: Option<usize> = fixed_capacity(caps::INSTANCE_KEY_FIELDS);
     const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
     const DEFAULT: Quota = Quota::at_most(caps::INSTANCE_KEY_FIELDS);
@@ -1577,7 +1577,7 @@ impl LimitSpec for InstancesPerMessage {
     type Value = Quota;
     const LIMIT: &'static str = "INSTANCES_PER_MESSAGE";
     const DRIVEN: Option<Driven> = Some(Driven::Local);
-    const READ_FROM_SNAPSHOT: bool = true;
+    const READ_FROM_SNAPSHOT: bool = cfg!(feature = "instance-key");
     const CAPACITY: Option<usize> = fixed_capacity(caps::INSTANCES_PER_MESSAGE);
     const DOMAIN: LimitDomain = LimitDomain::of_bound(Self::CAPACITY, Self::DEFAULT, DEFAULTS_ONLY);
     const DEFAULT: Quota = Quota::at_most(caps::INSTANCES_PER_MESSAGE);

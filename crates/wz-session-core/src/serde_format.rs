@@ -183,10 +183,12 @@ impl Sink for Measure {
 }
 
 /// What storage under a [`Quota`] refuses: a write past the quota, or what the storage under it
-/// refused.
+/// refused. A build whose serializers keep no quota (without `serialize-quota`) has no write past
+/// one, so over storage that refuses nothing it is a value no write makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QuotaExceeded<R> {
     /// The write would pass the quota of this many bytes: nothing of it was written.
+    #[cfg(feature = "serialize-quota")]
     Past {
         /// The quota, in bytes.
         quota: usize,
@@ -195,9 +197,23 @@ pub enum QuotaExceeded<R> {
     Inner(R),
 }
 
+impl<R> QuotaExceeded<R> {
+    /// What the storage refused, or the quota the write would pass: how a caller answers the two
+    /// apart in every build, the second being one only a build whose serializers keep a quota
+    /// (`serialize-quota`) makes.
+    pub fn storage_refusal(self) -> Result<R, usize> {
+        match self {
+            #[cfg(feature = "serialize-quota")]
+            Self::Past { quota } => Err(quota),
+            Self::Inner(refusal) => Ok(refusal),
+        }
+    }
+}
+
 impl<R: fmt::Display> fmt::Display for QuotaExceeded<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            #[cfg(feature = "serialize-quota")]
             Self::Past { quota } => write!(f, "the write passes the quota of {quota} bytes"),
             Self::Inner(refusal) => refusal.fmt(f),
         }
@@ -207,15 +223,22 @@ impl<R: fmt::Display> fmt::Display for QuotaExceeded<R> {
 /// Storage held to a quota: it takes at most the quota's bytes from when it was made, and a write
 /// past them is refused whole. The quota is a property of the storage, so the refusal is in its
 /// type ([`QuotaExceeded`]) and nothing of it is kept in the serializer.
+///
+/// In a build whose serializers keep no quota (without `serialize-quota`), no stage after the build
+/// states one (`SERIALIZE_QUOTA_BYTES` is read by that capability alone), so it holds the storage
+/// alone, in its bytes, and takes every write the storage takes.
 #[derive(Debug)]
 pub struct Quota<S> {
     inner: S,
+    #[cfg(feature = "serialize-quota")]
     quota: Option<usize>,
+    #[cfg(feature = "serialize-quota")]
     taken: usize,
 }
 
 impl<S> Quota<S> {
     /// `inner` held to `quota` bytes.
+    #[cfg(feature = "serialize-quota")]
     pub fn new(inner: S, quota: usize) -> Self {
         Self {
             inner,
@@ -228,13 +251,16 @@ impl<S> Quota<S> {
     pub fn unbounded(inner: S) -> Self {
         Self {
             inner,
+            #[cfg(feature = "serialize-quota")]
             quota: None,
+            #[cfg(feature = "serialize-quota")]
             taken: 0,
         }
     }
 
     /// `inner` under the quota the process's runtime limits state (`SERIALIZE_QUOTA_BYTES`, as
     /// `rows` hold it); unbounded where they state none, as every preset's build does.
+    #[cfg(feature = "serialize-quota")]
     pub fn held_to(inner: S, rows: &crate::process_limits::ProcessRows) -> Self {
         match rows.serialize_quota_bytes {
             0 => Self::unbounded(inner),
@@ -243,9 +269,17 @@ impl<S> Quota<S> {
     }
 
     /// `inner` under the quota of the process's runtime limits as it holds them now
-    /// (`process_limits::held_rows`): the one quota every serializer is made under.
+    /// (`process_limits::held_rows`): the one quota every serializer is made under, and none in a
+    /// build whose serializers keep none.
     pub fn of_process(inner: S) -> Self {
-        Self::held_to(inner, &crate::process_limits::held_rows())
+        #[cfg(feature = "serialize-quota")]
+        {
+            Self::held_to(inner, &crate::process_limits::held_rows())
+        }
+        #[cfg(not(feature = "serialize-quota"))]
+        {
+            Self::unbounded(inner)
+        }
     }
 
     /// Take `n` bytes under the quota through `write`, which writes them into the storage in a
@@ -256,23 +290,45 @@ impl<S> Quota<S> {
         n: usize,
         write: impl FnOnce(&mut S) -> Result<(), R>,
     ) -> Result<(), QuotaExceeded<R>> {
-        let taken = self.taken.saturating_add(n);
-        if let Some(quota) = self.quota.filter(|quota| taken > *quota) {
-            return Err(QuotaExceeded::Past { quota });
+        #[cfg(feature = "serialize-quota")]
+        {
+            let taken = self.taken.saturating_add(n);
+            if let Some(quota) = self.quota.filter(|quota| taken > *quota) {
+                return Err(QuotaExceeded::Past { quota });
+            }
+            write(&mut self.inner).map_err(QuotaExceeded::Inner)?;
+            self.taken = taken;
+            Ok(())
         }
-        write(&mut self.inner).map_err(QuotaExceeded::Inner)?;
-        self.taken = taken;
-        Ok(())
+        #[cfg(not(feature = "serialize-quota"))]
+        {
+            let _ = n;
+            write(&mut self.inner).map_err(QuotaExceeded::Inner)
+        }
     }
 
     /// The quota, in bytes; none for an unbounded one.
     pub fn quota(&self) -> Option<usize> {
-        self.quota
+        #[cfg(feature = "serialize-quota")]
+        {
+            self.quota
+        }
+        #[cfg(not(feature = "serialize-quota"))]
+        {
+            None
+        }
     }
 
     /// The bytes still to be taken before the quota; none for an unbounded one.
     pub fn room(&self) -> Option<usize> {
-        self.quota.map(|quota| quota.saturating_sub(self.taken))
+        #[cfg(feature = "serialize-quota")]
+        {
+            self.quota.map(|quota| quota.saturating_sub(self.taken))
+        }
+        #[cfg(not(feature = "serialize-quota"))]
+        {
+            None
+        }
     }
 
     /// The storage under the quota.
@@ -293,9 +349,12 @@ impl Quota<Vec<u8>> {
     /// back: how a write that cannot be measured before it is made, an iterator read once, is
     /// refused whole.
     pub fn truncate(&mut self, len: usize) {
-        let let_go = self.inner.len().saturating_sub(len);
+        #[cfg(feature = "serialize-quota")]
+        {
+            let let_go = self.inner.len().saturating_sub(len);
+            self.taken = self.taken.saturating_sub(let_go);
+        }
         self.inner.truncate(len);
-        self.taken = self.taken.saturating_sub(let_go);
     }
 }
 
@@ -627,6 +686,7 @@ mod tests {
     /// A quota is the storage's: a write past it is refused whole and named with the quota, one the
     /// storage under it refuses is named as that storage's, and it reserves no more than it has room
     /// for.
+    #[cfg(feature = "serialize-quota")]
     #[test]
     fn a_quota_refuses_a_write_past_it_whole() {
         let mut sink = Quota::new(Vec::new(), 3);
@@ -658,6 +718,7 @@ mod tests {
 
     /// A write in a form of the storage's own is held to the quota as a put is: refused whole past
     /// it, the storage not reached, and answered as the storage's own refusal within it.
+    #[cfg(feature = "serialize-quota")]
     #[test]
     fn a_write_of_the_storages_own_form_is_held_to_the_quota() {
         let mut sink = Quota::new(Vec::<u8>::new(), 4);
@@ -685,7 +746,29 @@ mod tests {
         assert_eq!(sink.into_inner(), [1, 2, 3]);
     }
 
+    /// A build whose serializers keep no quota holds the storage alone, in its bytes, and answers
+    /// only what the storage refuses: a serializer of the process is unbounded. Turned red by a
+    /// quota that keeps a count, or a limit, in a build without the capability.
+    #[cfg(not(feature = "serialize-quota"))]
+    #[test]
+    fn a_build_without_a_quota_holds_the_storage_alone() {
+        assert_eq!(
+            core::mem::size_of::<Quota<Vec<u8>>>(),
+            core::mem::size_of::<Vec<u8>>()
+        );
+        let mut sink = Quota::of_process(Vec::new());
+        assert_eq!((sink.quota(), sink.room()), (None, None));
+        assert_eq!(put_run(&[0u64; 100], &mut sink), Ok(()));
+        sink.truncate(8);
+        assert_eq!(sink.into_inner(), [0u8; 8]);
+        let mut storage = [0u8; 2];
+        let mut lent = Quota::of_process(Lent::new(&mut storage));
+        let refused = put_fixed(1u32, &mut lent).map_err(QuotaExceeded::storage_refusal);
+        assert_eq!(refused, Err(Ok(Full)));
+    }
+
     /// Storage is held to the quota the process's runtime limits state, not to the build's.
+    #[cfg(feature = "serialize-quota")]
     #[test]
     fn storage_is_held_to_the_quota_its_limits_state() {
         let mut limits = crate::limits::RuntimeLimits::defaults();

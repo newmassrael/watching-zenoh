@@ -93,6 +93,7 @@ pub const CAPABILITIES: &[(&str, &[&str])] = &[
     ("e2e-receiver", &["core", "pico"]),
     ("e2e-sender-demux", &["core", "pico"]),
     ("instance-key", &["core", "pico"]),
+    ("serialize-quota", &["core", "pico", "c"]),
     ("config-verdict", &["core", "c"]),
     ("identity-make", &["core", "c"]),
     ("lifecycle-doors", &["core", "c"]),

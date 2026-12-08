@@ -428,6 +428,11 @@ advanced = [
 advanced-periodic-at-declare = [
     "wz-ext-pubsub?/periodic-jobs-at-declare",
 ]
+# `serialize-quota`: each serializer (`ze_serializer_*`, `ze_serialize_*`) and the writer's doors
+# that write through it held to the quota of its bytes the process's runtime limits state
+# (`SERIALIZE_QUOTA_BYTES`), a value past it refused whole with `Z_EIO` and nothing of it written.
+# wz's own, off as zenoh-c's serializer refuses no value; without it the serializer keeps no quota.
+serialize-quota = ["wz-capi-core?/serialize-quota", "wz-session-core/serialize-quota"]
 # The group membership of zenoh-ext (`zenoh-ext/src/group.rs` @ `pub async fn join<T>(`). Both
 # engines hold one, so it selects neither: the tokio engine a copy on each face and its local plane,
 # the cooperative engine one copy over its port (`wz-ext-pubsub`'s `group::HostedGroup`), whose

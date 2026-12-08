@@ -49,16 +49,25 @@ pub struct ProcessRows {
     pub e2e_supervised_streams: usize,
     /// The bytes one serializer's storage takes at most, `0` for no quota
     /// (`SERIALIZE_QUOTA_BYTES`): a quota, sizing nothing, so it is the runtime's value as stated.
+    /// In a build whose serializers keep a quota (`serialize-quota`) alone.
+    #[cfg(feature = "serialize-quota")]
     pub serialize_quota_bytes: usize,
     /// The network interfaces one link names at most (`LINK_INTERFACES`).
     pub link_interfaces: usize,
     /// The bytes of one interface name a link keeps at most (`LINK_INTERFACE_NAME_BYTES`).
     pub link_interface_name_bytes: usize,
-    /// The sender slots one receiving judge keeps at most (`E2E_SENDER_SLOTS`).
+    /// The sender slots one receiving judge keeps at most (`E2E_SENDER_SLOTS`), in a build whose
+    /// judges keep slots by sender (`e2e-sender-demux`) alone: read it with
+    /// [`Self::e2e_sender_slots`] in any build.
+    #[cfg(feature = "e2e-sender-demux")]
     pub e2e_sender_slots: usize,
-    /// The key fields one keyer names at most (`INSTANCE_KEY_FIELDS`).
+    /// The key fields one keyer names at most (`INSTANCE_KEY_FIELDS`), in a build with the keyer
+    /// (`instance-key`) alone: read it with [`Self::instance_key_fields`] in any build.
+    #[cfg(feature = "instance-key")]
     pub instance_key_fields: usize,
-    /// The instances one keyer tells apart at most (`INSTANCES_PER_MESSAGE`).
+    /// The instances one keyer tells apart at most (`INSTANCES_PER_MESSAGE`), in a build with the
+    /// keyer (`instance-key`) alone: read it with [`Self::instances_per_message`] in any build.
+    #[cfg(feature = "instance-key")]
     pub instances_per_message: usize,
 }
 
@@ -88,14 +97,60 @@ impl ProcessRows {
             supervision_checkpoints: 0,
             message_catalog_entries: 0,
             e2e_supervised_streams: 0,
+            #[cfg(feature = "serialize-quota")]
             serialize_quota_bytes: 0,
             link_interfaces: 0,
             link_interface_name_bytes: 0,
+            #[cfg(feature = "e2e-sender-demux")]
             e2e_sender_slots: 0,
+            #[cfg(feature = "instance-key")]
             instance_key_fields: 0,
+            #[cfg(feature = "instance-key")]
             instances_per_message: 0,
         },
     };
+
+    /// The sender slots one receiving judge keeps at most: the runtime's, in a build whose judges
+    /// keep slots by sender (`e2e-sender-demux`), else the build's `E2E_SENDER_SLOTS`, which no
+    /// stage after the build then states (the limit is read by that capability alone), and which a
+    /// catalog's list of senders is judged against.
+    pub const fn e2e_sender_slots(&self) -> usize {
+        #[cfg(feature = "e2e-sender-demux")]
+        {
+            self.e2e_sender_slots
+        }
+        #[cfg(not(feature = "e2e-sender-demux"))]
+        {
+            caps::E2E_SENDER_SLOTS
+        }
+    }
+
+    /// The key fields one keyer names at most: the runtime's, in a build with the keyer
+    /// (`instance-key`), else the build's `INSTANCE_KEY_FIELDS`, as for [`Self::e2e_sender_slots`].
+    pub const fn instance_key_fields(&self) -> usize {
+        #[cfg(feature = "instance-key")]
+        {
+            self.instance_key_fields
+        }
+        #[cfg(not(feature = "instance-key"))]
+        {
+            caps::INSTANCE_KEY_FIELDS
+        }
+    }
+
+    /// The instances one keyer tells apart at most: the runtime's, in a build with the keyer
+    /// (`instance-key`), else the build's `INSTANCES_PER_MESSAGE`, as for
+    /// [`Self::e2e_sender_slots`].
+    pub const fn instances_per_message(&self) -> usize {
+        #[cfg(feature = "instance-key")]
+        {
+            self.instances_per_message
+        }
+        #[cfg(not(feature = "instance-key"))]
+        {
+            caps::INSTANCES_PER_MESSAGE
+        }
+    }
 
     /// The rows `limits` give, each value lent under the build's: refused, naming the limit, where
     /// a value is over the build's or the build states none.
@@ -133,12 +188,14 @@ impl ProcessRows {
             Ok(rows) => rows,
             Err(refused) => return Err(refused),
         };
+        #[cfg(feature = "e2e-sender-demux")]
         let e2e_sender_slots =
             match lent::<{ caps::E2E_SENDER_SLOTS }>("E2E_SENDER_SLOTS", limits.e2e_sender_slots())
             {
                 Ok(rows) => rows,
                 Err(refused) => return Err(refused),
             };
+        #[cfg(feature = "instance-key")]
         let instance_key_fields = match lent::<{ caps::INSTANCE_KEY_FIELDS }>(
             "INSTANCE_KEY_FIELDS",
             limits.instance_key_fields(),
@@ -146,6 +203,7 @@ impl ProcessRows {
             Ok(rows) => rows,
             Err(refused) => return Err(refused),
         };
+        #[cfg(feature = "instance-key")]
         let instances_per_message = match lent::<{ caps::INSTANCES_PER_MESSAGE }>(
             "INSTANCES_PER_MESSAGE",
             limits.instances_per_message(),
@@ -157,11 +215,15 @@ impl ProcessRows {
             supervision_checkpoints,
             message_catalog_entries,
             e2e_supervised_streams,
+            #[cfg(feature = "serialize-quota")]
             serialize_quota_bytes: limits.serialize_quota_bytes(),
             link_interfaces,
             link_interface_name_bytes,
+            #[cfg(feature = "e2e-sender-demux")]
             e2e_sender_slots,
+            #[cfg(feature = "instance-key")]
             instance_key_fields,
+            #[cfg(feature = "instance-key")]
             instances_per_message,
         })
     }
@@ -179,16 +241,20 @@ pub struct ProcessStatement {
     /// The streams of one reception supervisor, where stated (`E2E_SUPERVISED_STREAMS`).
     pub e2e_supervised_streams: Option<usize>,
     /// The quota of one serializer's storage, where stated (`SERIALIZE_QUOTA_BYTES`).
+    #[cfg(feature = "serialize-quota")]
     pub serialize_quota_bytes: Option<usize>,
     /// The interfaces one link names, where stated (`LINK_INTERFACES`).
     pub link_interfaces: Option<usize>,
     /// The bytes of one interface name, where stated (`LINK_INTERFACE_NAME_BYTES`).
     pub link_interface_name_bytes: Option<usize>,
     /// The sender slots of one receiving judge, where stated (`E2E_SENDER_SLOTS`).
+    #[cfg(feature = "e2e-sender-demux")]
     pub e2e_sender_slots: Option<usize>,
     /// The key fields of one keyer, where stated (`INSTANCE_KEY_FIELDS`).
+    #[cfg(feature = "instance-key")]
     pub instance_key_fields: Option<usize>,
     /// The instances of one keyer, where stated (`INSTANCES_PER_MESSAGE`).
+    #[cfg(feature = "instance-key")]
     pub instances_per_message: Option<usize>,
 }
 
@@ -210,13 +276,17 @@ impl ProcessStatement {
                 .then_some(rows.message_catalog_entries),
             e2e_supervised_streams: stated("E2E_SUPERVISED_STREAMS")
                 .then_some(rows.e2e_supervised_streams),
+            #[cfg(feature = "serialize-quota")]
             serialize_quota_bytes: stated("SERIALIZE_QUOTA_BYTES")
                 .then_some(rows.serialize_quota_bytes),
             link_interfaces: stated("LINK_INTERFACES").then_some(rows.link_interfaces),
             link_interface_name_bytes: stated("LINK_INTERFACE_NAME_BYTES")
                 .then_some(rows.link_interface_name_bytes),
+            #[cfg(feature = "e2e-sender-demux")]
             e2e_sender_slots: stated("E2E_SENDER_SLOTS").then_some(rows.e2e_sender_slots),
+            #[cfg(feature = "instance-key")]
             instance_key_fields: stated("INSTANCE_KEY_FIELDS").then_some(rows.instance_key_fields),
+            #[cfg(feature = "instance-key")]
             instances_per_message: stated("INSTANCES_PER_MESSAGE")
                 .then_some(rows.instances_per_message),
         })
@@ -227,12 +297,45 @@ impl ProcessStatement {
         self.supervision_checkpoints.is_none()
             && self.message_catalog_entries.is_none()
             && self.e2e_supervised_streams.is_none()
-            && self.serialize_quota_bytes.is_none()
             && self.link_interfaces.is_none()
             && self.link_interface_name_bytes.is_none()
-            && self.e2e_sender_slots.is_none()
-            && self.instance_key_fields.is_none()
-            && self.instances_per_message.is_none()
+            && self.states_none_of_the_capabilities()
+    }
+
+    /// Whether it states none of the rows of a capability's machines, which a build without the
+    /// capability does not hold.
+    const fn states_none_of_the_capabilities(&self) -> bool {
+        let quota = {
+            #[cfg(feature = "serialize-quota")]
+            {
+                self.serialize_quota_bytes.is_none()
+            }
+            #[cfg(not(feature = "serialize-quota"))]
+            {
+                true
+            }
+        };
+        let slots = {
+            #[cfg(feature = "e2e-sender-demux")]
+            {
+                self.e2e_sender_slots.is_none()
+            }
+            #[cfg(not(feature = "e2e-sender-demux"))]
+            {
+                true
+            }
+        };
+        let keyer = {
+            #[cfg(feature = "instance-key")]
+            {
+                self.instance_key_fields.is_none() && self.instances_per_message.is_none()
+            }
+            #[cfg(not(feature = "instance-key"))]
+            {
+                true
+            }
+        };
+        quota && slots && keyer
     }
 
     /// Whether `rows` holds every row it states.
@@ -241,18 +344,48 @@ impl ProcessStatement {
             None => true,
             Some(stated) => stated == held,
         };
+        let quota = {
+            #[cfg(feature = "serialize-quota")]
+            {
+                agrees(self.serialize_quota_bytes, rows.serialize_quota_bytes)
+            }
+            #[cfg(not(feature = "serialize-quota"))]
+            {
+                true
+            }
+        };
+        let slots = {
+            #[cfg(feature = "e2e-sender-demux")]
+            {
+                agrees(self.e2e_sender_slots, rows.e2e_sender_slots)
+            }
+            #[cfg(not(feature = "e2e-sender-demux"))]
+            {
+                true
+            }
+        };
+        let keyer = {
+            #[cfg(feature = "instance-key")]
+            {
+                agrees(self.instance_key_fields, rows.instance_key_fields)
+                    && agrees(self.instances_per_message, rows.instances_per_message)
+            }
+            #[cfg(not(feature = "instance-key"))]
+            {
+                true
+            }
+        };
         agrees(self.supervision_checkpoints, rows.supervision_checkpoints)
             && agrees(self.message_catalog_entries, rows.message_catalog_entries)
             && agrees(self.e2e_supervised_streams, rows.e2e_supervised_streams)
-            && agrees(self.serialize_quota_bytes, rows.serialize_quota_bytes)
             && agrees(self.link_interfaces, rows.link_interfaces)
             && agrees(
                 self.link_interface_name_bytes,
                 rows.link_interface_name_bytes,
             )
-            && agrees(self.e2e_sender_slots, rows.e2e_sender_slots)
-            && agrees(self.instance_key_fields, rows.instance_key_fields)
-            && agrees(self.instances_per_message, rows.instances_per_message)
+            && quota
+            && slots
+            && keyer
     }
 
     /// `rows` with every row it states in place of the one held.
@@ -267,6 +400,7 @@ impl ProcessStatement {
             e2e_supervised_streams: self
                 .e2e_supervised_streams
                 .unwrap_or(rows.e2e_supervised_streams),
+            #[cfg(feature = "serialize-quota")]
             serialize_quota_bytes: self
                 .serialize_quota_bytes
                 .unwrap_or(rows.serialize_quota_bytes),
@@ -274,8 +408,11 @@ impl ProcessStatement {
             link_interface_name_bytes: self
                 .link_interface_name_bytes
                 .unwrap_or(rows.link_interface_name_bytes),
+            #[cfg(feature = "e2e-sender-demux")]
             e2e_sender_slots: self.e2e_sender_slots.unwrap_or(rows.e2e_sender_slots),
+            #[cfg(feature = "instance-key")]
             instance_key_fields: self.instance_key_fields.unwrap_or(rows.instance_key_fields),
+            #[cfg(feature = "instance-key")]
             instances_per_message: self
                 .instances_per_message
                 .unwrap_or(rows.instances_per_message),
@@ -312,13 +449,29 @@ mod tests {
                 supervision_checkpoints: caps::SUPERVISION_CHECKPOINTS,
                 message_catalog_entries: caps::MESSAGE_CATALOG_ENTRIES,
                 e2e_supervised_streams: caps::E2E_SUPERVISED_STREAMS,
+                #[cfg(feature = "serialize-quota")]
                 serialize_quota_bytes: caps::SERIALIZE_QUOTA_BYTES,
                 link_interfaces: caps::LINK_INTERFACES,
                 link_interface_name_bytes: caps::LINK_INTERFACE_NAME_BYTES,
+                #[cfg(feature = "e2e-sender-demux")]
                 e2e_sender_slots: caps::E2E_SENDER_SLOTS,
+                #[cfg(feature = "instance-key")]
                 instance_key_fields: caps::INSTANCE_KEY_FIELDS,
+                #[cfg(feature = "instance-key")]
                 instances_per_message: caps::INSTANCES_PER_MESSAGE,
             }
+        );
+        assert_eq!(
+            (
+                ProcessRows::BUILD.e2e_sender_slots(),
+                ProcessRows::BUILD.instance_key_fields(),
+                ProcessRows::BUILD.instances_per_message()
+            ),
+            (
+                caps::E2E_SENDER_SLOTS,
+                caps::INSTANCE_KEY_FIELDS,
+                caps::INSTANCES_PER_MESSAGE
+            )
         );
         assert_eq!(
             ProcessRows::of(&RuntimeLimits::defaults()),
@@ -328,6 +481,7 @@ mod tests {
 
     /// A serializer's quota is the runtime's value as stated, lent under no ceiling, and a
     /// statement of it is held to as a row is. Turned red by rows that read the build's quota.
+    #[cfg(feature = "serialize-quota")]
     #[test]
     fn a_serialize_quota_is_the_runtimes_value_as_stated() {
         let mut limits = RuntimeLimits::defaults();
@@ -413,14 +567,83 @@ mod tests {
         }
     }
 
-    /// What the runtime states of a receiving judge's slots and of a keyer's fields and instances
-    /// is what those machines are lent, and a value over the build's is refused under the limit's
-    /// name, so a door that makes one with no session reads the runtime's value. Turned red by rows
-    /// that keep the build's value of any of the three.
+    /// A limit a capability's machines alone read is read from the snapshot only in a build with
+    /// them, so a document's statement of it is refused by name in one without, and the rows hold
+    /// a word of it only there. Turned red by a row kept, or a limit read, without its capability.
     #[test]
-    fn a_judges_slots_and_a_keyers_bounds_are_the_runtimes() {
+    fn a_capabilitys_rows_are_held_only_with_its_machines() {
+        use crate::limits::{
+            E2eSenderSlots, InstanceKeyFields, InstancesPerMessage, SerializeQuotaBytes,
+        };
+        let quota = cfg!(feature = "serialize-quota");
+        let judges = cfg!(feature = "e2e-sender-demux");
+        let keyers = cfg!(feature = "instance-key");
+        assert_eq!(
+            (
+                SerializeQuotaBytes::READ_FROM_SNAPSHOT,
+                E2eSenderSlots::READ_FROM_SNAPSHOT,
+                InstanceKeyFields::READ_FROM_SNAPSHOT,
+                InstancesPerMessage::READ_FROM_SNAPSHOT
+            ),
+            (quota, judges, keyers, keyers)
+        );
+        let words = 5 + usize::from(quota) + usize::from(judges) + 2 * usize::from(keyers);
+        assert_eq!(
+            core::mem::size_of::<ProcessRows>(),
+            words * core::mem::size_of::<usize>()
+        );
+    }
+
+    /// The select door of one of the capabilities' limits, as the tests below drive it.
+    #[cfg(any(feature = "e2e-sender-demux", feature = "instance-key"))]
+    type Select =
+        fn(&mut RuntimeLimits, Quota) -> Result<(), crate::limit_binding::OutsideLimitDomain>;
+
+    /// A value over the build's of the limit `name`, selected by `select`, gives no rows and is
+    /// refused under its name, where the build's domain holds it at all.
+    #[cfg(any(feature = "e2e-sender-demux", feature = "instance-key"))]
+    fn over_the_build_is_refused(name: &str, ceiling: usize, select: Select) {
+        let mut limits = RuntimeLimits::defaults();
+        if select(&mut limits, Quota::at_most(ceiling + 1)).is_ok() {
+            assert_eq!(
+                ProcessRows::of(&limits).map_err(|refused| refused.limit),
+                Err(name)
+            );
+        }
+    }
+
+    /// What the runtime states of a receiving judge's slots is what a judge is lent, and a value
+    /// over the build's is refused under the limit's name, so a door that makes one with no
+    /// session reads the runtime's value. Turned red by rows that keep the build's value.
+    #[cfg(feature = "e2e-sender-demux")]
+    #[test]
+    fn a_judges_slots_are_the_runtimes() {
         let mut limits = RuntimeLimits::defaults();
         assert!(limits.select_e2e_sender_slots(Quota::at_most(1)).is_ok());
+        let rows = ProcessRows::of(&limits).expect("a value under the build's");
+        assert_eq!((rows.e2e_sender_slots, rows.e2e_sender_slots()), (1, 1));
+        assert_eq!(rows.message_catalog_entries, caps::MESSAGE_CATALOG_ENTRIES);
+        let statement = ProcessStatement {
+            e2e_sender_slots: Some(1),
+            ..ProcessStatement::default()
+        };
+        assert!(!statement.is_empty());
+        assert!(statement.agrees_with(&rows));
+        assert_eq!(statement.over(ProcessRows::BUILD), rows);
+        over_the_build_is_refused(
+            "E2E_SENDER_SLOTS",
+            caps::E2E_SENDER_SLOTS,
+            RuntimeLimits::select_e2e_sender_slots,
+        );
+    }
+
+    /// What the runtime states of a keyer's fields and instances is what a keyer is lent, each
+    /// apart from the other, and a value over the build's is refused under the limit's name.
+    /// Turned red by rows that keep the build's value of either.
+    #[cfg(feature = "instance-key")]
+    #[test]
+    fn a_keyers_bounds_are_the_runtimes() {
+        let mut limits = RuntimeLimits::defaults();
         assert!(limits.select_instance_key_fields(Quota::at_most(1)).is_ok());
         assert!(limits
             .select_instances_per_message(Quota::at_most(2))
@@ -428,42 +651,31 @@ mod tests {
         let rows = ProcessRows::of(&limits).expect("values under the build's");
         assert_eq!(
             (
-                rows.e2e_sender_slots,
-                rows.instance_key_fields,
-                rows.instances_per_message
+                rows.instance_key_fields(),
+                rows.instances_per_message(),
+                rows.supervision_checkpoints
             ),
-            (1, 1, 2)
+            (1, 2, caps::SUPERVISION_CHECKPOINTS)
         );
-        assert_eq!(rows.message_catalog_entries, caps::MESSAGE_CATALOG_ENTRIES);
-        type Select =
-            fn(&mut RuntimeLimits, Quota) -> Result<(), crate::limit_binding::OutsideLimitDomain>;
-        let selects: [(&str, usize, Select); 3] = [
-            (
-                "E2E_SENDER_SLOTS",
-                caps::E2E_SENDER_SLOTS,
-                RuntimeLimits::select_e2e_sender_slots,
-            ),
-            (
-                "INSTANCE_KEY_FIELDS",
-                caps::INSTANCE_KEY_FIELDS,
-                RuntimeLimits::select_instance_key_fields,
-            ),
-            (
-                "INSTANCES_PER_MESSAGE",
-                caps::INSTANCES_PER_MESSAGE,
-                RuntimeLimits::select_instances_per_message,
-            ),
-        ];
-        // A domain that leaves the value over the build's out refuses the statement itself.
-        for (name, ceiling, select) in selects {
-            let mut limits = RuntimeLimits::defaults();
-            if select(&mut limits, Quota::at_most(ceiling + 1)).is_ok() {
-                assert_eq!(
-                    ProcessRows::of(&limits).map_err(|refused| refused.limit),
-                    Err(name)
-                );
-            }
-        }
+        let statement = ProcessStatement {
+            instances_per_message: Some(2),
+            ..ProcessStatement::default()
+        };
+        assert!(!statement.is_empty());
+        assert_eq!(
+            statement.agrees_with(&ProcessRows::BUILD),
+            caps::INSTANCES_PER_MESSAGE == 2
+        );
+        over_the_build_is_refused(
+            "INSTANCE_KEY_FIELDS",
+            caps::INSTANCE_KEY_FIELDS,
+            RuntimeLimits::select_instance_key_fields,
+        );
+        over_the_build_is_refused(
+            "INSTANCES_PER_MESSAGE",
+            caps::INSTANCES_PER_MESSAGE,
+            RuntimeLimits::select_instances_per_message,
+        );
     }
 
     /// A value over the build's gives no rows and is refused under the limit's name; where the

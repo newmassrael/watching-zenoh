@@ -262,6 +262,10 @@ panic-report-formatted = []
 # behind it: the doors are the pico ABI's own (`wz-capi-pico/instance-key`) over the keyer of
 # `wz-app-frame`, so this feature only carries the capability's name, as `e2e-receiver`'s does.
 instance-key = []
+# A serializer held to the quota of its bytes the process's runtime limits state
+# (`SERIALIZE_QUOTA_BYTES`). The quota and its reader are `wz-session-core`'s and the serializers
+# the C ABIs' own, so this feature carries the capability's name and the session core's rows.
+serialize-quota = ["wz-session-core/serialize-quota"]
 # A configuration judged, emitted and costed without opening it. In the model it is what an open of
 # a plan asks of the operating system (`open_facilities`), which only the zenoh-c ABI's door reads;
 # the validators and the emitter it reaches are the runtime's, used by those doors alone

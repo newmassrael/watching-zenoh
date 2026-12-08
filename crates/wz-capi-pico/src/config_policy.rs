@@ -3699,22 +3699,42 @@ mod tests {
         };
         use wz_session_core::process_limits::ProcessRows;
 
+        // A limit a capability's machines alone read is stated only in a build with them, and
+        // refused by name in one without.
+        let judges = cfg!(feature = "e2e-sender-demux");
+        let keyers = cfg!(feature = "instance-key");
+        let refused = |limit: &str| {
+            let mut text = alloc::string::String::from("{ zext: { limits: { ");
+            text.push_str(limit);
+            text.push_str(": 1 } } }");
+            runtime_limits_of(&text).is_err()
+        };
+        assert_eq!(refused("E2E_SENDER_SLOTS"), !judges);
+        assert_eq!(refused("INSTANCE_KEY_FIELDS"), !keyers);
+        assert_eq!(refused("INSTANCES_PER_MESSAGE"), !keyers);
         // A build whose domain keeps the build's value alone of a limit refuses any other.
         if SupervisionCheckpoints::DOMAIN.is_singleton()
             || MessageCatalogEntries::DOMAIN.is_singleton()
             || E2eSupervisedStreams::DOMAIN.is_singleton()
-            || E2eSenderSlots::DOMAIN.is_singleton()
-            || InstanceKeyFields::DOMAIN.is_singleton()
-            || InstancesPerMessage::DOMAIN.is_singleton()
+            || (judges && E2eSenderSlots::DOMAIN.is_singleton())
+            || (keyers
+                && (InstanceKeyFields::DOMAIN.is_singleton()
+                    || InstancesPerMessage::DOMAIN.is_singleton()))
         {
             return;
         }
-        let limits = runtime_limits_of(
+        let mut text = alloc::string::String::from(
             "{ zext: { limits: { SUPERVISION_CHECKPOINTS: 1, MESSAGE_CATALOG_ENTRIES: 1, \
-             E2E_SUPERVISED_STREAMS: 1, E2E_SENDER_SLOTS: 1, INSTANCE_KEY_FIELDS: 1, \
-             INSTANCES_PER_MESSAGE: 1 } } }",
-        )
-        .expect("one is inside every domain");
+             E2E_SUPERVISED_STREAMS: 1",
+        );
+        if judges {
+            text.push_str(", E2E_SENDER_SLOTS: 1");
+        }
+        if keyers {
+            text.push_str(", INSTANCE_KEY_FIELDS: 1, INSTANCES_PER_MESSAGE: 1");
+        }
+        text.push_str(" } } }");
+        let limits = runtime_limits_of(&text).expect("one is inside every domain");
         let rows = ProcessRows::of(&limits).expect("one is under every build's value");
         assert_eq!(
             rows,
@@ -3722,8 +3742,11 @@ mod tests {
                 supervision_checkpoints: 1,
                 message_catalog_entries: 1,
                 e2e_supervised_streams: 1,
+                #[cfg(feature = "e2e-sender-demux")]
                 e2e_sender_slots: 1,
+                #[cfg(feature = "instance-key")]
                 instance_key_fields: 1,
+                #[cfg(feature = "instance-key")]
                 instances_per_message: 1,
                 ..ProcessRows::BUILD
             }

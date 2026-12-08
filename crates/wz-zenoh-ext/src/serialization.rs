@@ -35,8 +35,8 @@ use std::{
 
 pub use wz_session_core::serde_codec::ZSerializeError;
 use wz_session_core::serde_format::{
-    bool_byte, bool_of, put_fixed, put_run, put_varint, take_fixed, take_run, take_varint, Measure,
-    Quota, QuotaExceeded, Sink, Source,
+    bool_byte, bool_of, put_fixed, put_run, put_varint, take_fixed, take_run, take_varint, Quota,
+    QuotaExceeded, Sink, Source,
 };
 use zenoh::bytes::{ZBytes, ZBytesReader, ZBytesWriter};
 
@@ -270,9 +270,11 @@ pub struct ZSerializer {
     /// The payload, under the process's quota as it held it when the serializer was made.
     payload: Quota<Payload>,
     /// The count of the value being measured before it is written, which its writes go to.
-    measuring: Option<Measure>,
+    #[cfg(feature = "serialize-quota")]
+    measuring: Option<wz_session_core::serde_format::Measure>,
     /// Whether a value measured within the quota is being written, so the values it is made of
     /// are not measured again.
+    #[cfg(feature = "serialize-quota")]
     admitted: bool,
 }
 
@@ -287,7 +289,9 @@ impl ZSerializer {
     fn over(payload: Quota<Payload>) -> Self {
         Self {
             payload,
+            #[cfg(feature = "serialize-quota")]
             measuring: None,
+            #[cfg(feature = "serialize-quota")]
             admitted: false,
         }
     }
@@ -307,13 +311,17 @@ impl ZSerializer {
 
     /// Serialize the given object, or refuse it whole, writing nothing of it, where its encoding
     /// passes the process's quota of serialized bytes: it is measured before it is written. wz's
-    /// own, beside upstream's [`Self::serialize`], as `Vec::try_reserve` is beside `Vec::push`.
+    /// own, beside upstream's [`Self::serialize`], as `Vec::try_reserve` is beside `Vec::push`. A
+    /// build whose serializers keep no quota (without `serialize-quota`) refuses no value.
     pub fn try_serialize<T: Serialize>(&mut self, t: T) -> Result<(), ZSerializeError> {
-        let held = (self.payload.quota(), self.payload.room());
-        if let (false, false, Some(quota), Some(room)) =
-            (self.admitted, self.measuring.is_some(), held.0, held.1)
-        {
-            self.measuring = Some(Measure::new());
+        #[cfg(feature = "serialize-quota")]
+        if let (false, false, Some(quota), Some(room)) = (
+            self.admitted,
+            self.measuring.is_some(),
+            self.payload.quota(),
+            self.payload.room(),
+        ) {
+            self.measuring = Some(wz_session_core::serde_format::Measure::new());
             t.serialize(self);
             let measured = self.measuring.take().map_or(0, |count| count.bytes());
             if measured > room {
@@ -332,12 +340,14 @@ impl ZSerializer {
     /// past the quota is reached only outside a measured value, by a type's `serialize` called
     /// on its own, and panics, as [`Self::serialize`] does.
     fn put(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        #[cfg(feature = "serialize-quota")]
         if let Some(count) = self.measuring.as_mut() {
             count.take(bytes.len());
             return Ok(());
         }
         match self.payload.put(bytes) {
             Ok(()) => Ok(()),
+            #[cfg(feature = "serialize-quota")]
             Err(QuotaExceeded::Past { quota }) => past_the_quota(quota),
             Err(QuotaExceeded::Inner(refused)) => Err(refused),
         }
@@ -346,6 +356,7 @@ impl ZSerializer {
     /// Append `bytes` as slices of the payload, held to the quota as a write is.
     fn append(&mut self, bytes: ZBytes) {
         let n = bytes.len();
+        #[cfg(feature = "serialize-quota")]
         if let Some(count) = self.measuring.as_mut() {
             count.take(n);
             return;
@@ -354,8 +365,11 @@ impl ZSerializer {
             payload.0.append(bytes);
             Ok::<(), Infallible>(())
         });
-        if let Err(QuotaExceeded::Past { quota }) = appended {
-            past_the_quota(quota);
+        match appended {
+            Ok(()) => {}
+            #[cfg(feature = "serialize-quota")]
+            Err(QuotaExceeded::Past { quota }) => past_the_quota(quota),
+            Err(QuotaExceeded::Inner(never)) => match never {},
         }
     }
 

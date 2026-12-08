@@ -365,6 +365,7 @@ fn a_sequence_with_a_failing_element_is_still_read_past() {
 }
 
 /// A serializer under a quota of `quota` bytes.
+#[cfg(feature = "serialize-quota")]
 fn under(quota: usize) -> ZSerializer {
     ZSerializer::over(Quota::new(Payload(ZBytes::writer()), quota))
 }
@@ -372,6 +373,7 @@ fn under(quota: usize) -> ZSerializer {
 /// A serializer refuses a value whose encoding passes its quota whole, a tuple's fields with it,
 /// and takes what fits after it, an appended payload counted by its bytes; one made with nothing
 /// stated is under no quota. Turned red by a `try_serialize` that writes before it measures.
+#[cfg(feature = "serialize-quota")]
 #[test]
 fn a_serializer_refuses_a_value_past_its_quota_whole() {
     let mut serializer = under(7);
@@ -400,10 +402,32 @@ fn a_serializer_refuses_a_value_past_its_quota_whole() {
 
 /// `serialize`, whose signature is upstream's and refuses nothing, panics on a value past the
 /// quota, naming the quota and the form that answers it.
+#[cfg(feature = "serialize-quota")]
 #[test]
 #[should_panic(
     expected = "the process's quota of 2 bytes a serializer takes: ZSerializer::try_serialize"
 )]
 fn serialize_past_the_quota_panics_naming_it() {
     under(2).serialize(1u32);
+}
+
+/// A build whose serializers keep no quota holds the payload alone and refuses no value, an
+/// appended payload among them. Turned red by a count or a quota kept in a build without the
+/// capability.
+#[cfg(not(feature = "serialize-quota"))]
+#[test]
+fn a_serializer_without_a_quota_refuses_no_value() {
+    assert_eq!(
+        std::mem::size_of::<ZSerializer>(),
+        std::mem::size_of::<Payload>()
+    );
+    let mut serializer = ZSerializer::new();
+    assert_eq!(serializer.payload.quota(), None);
+    assert!(serializer.try_serialize(1u32).is_ok());
+    assert!(serializer.try_serialize(ZBytes::from(vec![9u8])).is_ok());
+    serializer.serialize(5u8);
+    assert_eq!(
+        serializer.finish().to_bytes().into_owned(),
+        [1, 0, 0, 0, 1, 9, 5]
+    );
 }

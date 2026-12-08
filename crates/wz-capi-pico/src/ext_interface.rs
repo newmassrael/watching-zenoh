@@ -323,9 +323,9 @@ pub unsafe extern "C" fn zext_interface_runtime_facts(out: *mut zext_runtime_fac
             struct_size: written,
             message_catalog_entries: rows.message_catalog_entries,
             e2e_supervised_streams: rows.e2e_supervised_streams,
-            e2e_sender_slots: rows.e2e_sender_slots,
-            instance_key_fields: rows.instance_key_fields,
-            instances_per_message: rows.instances_per_message,
+            e2e_sender_slots: rows.e2e_sender_slots(),
+            instance_key_fields: rows.instance_key_fields(),
+            instances_per_message: rows.instances_per_message(),
         };
         // SAFETY: the caller's struct is writable for its `struct_size`, which holds `written`
         // bytes, and the struct is words alone: every byte of `facts` is a field's.
@@ -548,9 +548,9 @@ mod tests {
                 struct_size: size_of::<zext_runtime_facts_t>(),
                 message_catalog_entries: rows.message_catalog_entries,
                 e2e_supervised_streams: rows.e2e_supervised_streams,
-                e2e_sender_slots: rows.e2e_sender_slots,
-                instance_key_fields: rows.instance_key_fields,
-                instances_per_message: rows.instances_per_message,
+                e2e_sender_slots: rows.e2e_sender_slots(),
+                instance_key_fields: rows.instance_key_fields(),
+                instances_per_message: rows.instances_per_message(),
             }
         );
     }

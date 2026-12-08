@@ -73,7 +73,9 @@
 //!   (`SERIALIZE_QUOTA_BYTES`, stated by no preset): `ZSerializer::serialize`,
 //!   `ZSerializer::serialize_iter` and `z_serialize` answer a value past it
 //!   with [`ZSerializeError`], the value refused whole, where upstream's
-//!   refuse nothing. A limit a door could write past would be no limit.
+//!   refuse nothing. A limit a door could write past would be no limit. In a
+//!   build whose serializers keep no quota (without `serialize-quota`) the
+//!   error is a value no serializer makes, so the signatures are the same.
 //!
 //! ## The two varints, and why this module carries its own
 //!
@@ -111,10 +113,13 @@ use hashbrown::{HashMap, HashSet};
 
 use core::convert::Infallible;
 
+#[cfg(feature = "serialize-quota")]
 use crate::counter::Counter;
+#[cfg(feature = "serialize-quota")]
+use crate::serde_format::Measure;
 use crate::serde_format::{
     bool_byte, bool_of, put_fixed, put_run, put_varint, take_fixed, take_run, take_varint,
-    FixedWidth, Measure, Quota, QuotaExceeded, Sink, Source,
+    FixedWidth, Quota, QuotaExceeded, Sink, Source,
 };
 
 /// Error returned when deserialization fails (truncated input, an
@@ -131,16 +136,28 @@ impl core::fmt::Display for ZDeserializeError {
 
 /// A value a serializer refused whole, nothing of it written: its encoding passes the process's
 /// quota of the bytes a serializer takes (`SERIALIZE_QUOTA_BYTES`). wz's own: upstream's
-/// serializer refuses nothing.
+/// serializer refuses nothing. A build whose serializers keep no quota (without
+/// `serialize-quota`) makes none: there it is a value no serializer can make, so a caller's
+/// `Result` keeps its shape in every build and its error arm is never taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ZSerializeError {
+    #[cfg(feature = "serialize-quota")]
     quota: usize,
+    #[cfg(not(feature = "serialize-quota"))]
+    never: Infallible,
 }
 
 impl ZSerializeError {
     /// The quota the value passes, in bytes.
     pub fn quota(&self) -> usize {
-        self.quota
+        #[cfg(feature = "serialize-quota")]
+        {
+            self.quota
+        }
+        #[cfg(not(feature = "serialize-quota"))]
+        {
+            match self.never {}
+        }
     }
 }
 
@@ -149,7 +166,7 @@ impl core::fmt::Display for ZSerializeError {
         write!(
             f,
             "the value passes the serialization quota of {} bytes",
-            self.quota
+            self.quota()
         )
     }
 }
@@ -160,6 +177,7 @@ impl core::error::Error for ZSerializeError {}
 impl From<QuotaExceeded<Infallible>> for ZSerializeError {
     fn from(refused: QuotaExceeded<Infallible>) -> Self {
         match refused {
+            #[cfg(feature = "serialize-quota")]
             QuotaExceeded::Past { quota } => Self { quota },
             QuotaExceeded::Inner(never) => match never {},
         }
@@ -282,9 +300,14 @@ impl ZSerializer {
         let before = self.0.get_ref().len();
         serialize_iter(&mut self.0, iter).map_err(|past| {
             self.0.truncate(before);
-            let past = ZSerializeError::from(past);
-            refused(past.quota);
-            past
+            match past {
+                #[cfg(feature = "serialize-quota")]
+                QuotaExceeded::Past { quota } => {
+                    refused(quota);
+                    ZSerializeError { quota }
+                }
+                QuotaExceeded::Inner(never) => match never {},
+            }
         })
     }
 
@@ -443,24 +466,35 @@ pub fn serialize_into<T: Serialize + ?Sized, W: Sink>(
     t: &T,
     sink: &mut Quota<W>,
 ) -> Result<(), QuotaExceeded<W::Refusal>> {
-    let written = match (sink.quota(), sink.room()) {
-        (Some(quota), Some(room)) if measures_past(t, room) => Err(QuotaExceeded::Past { quota }),
-        _ => t.serialize(sink),
-    };
-    if let Err(QuotaExceeded::Past { quota }) = written {
-        refused(quota);
+    #[cfg(feature = "serialize-quota")]
+    {
+        let written = match (sink.quota(), sink.room()) {
+            (Some(quota), Some(room)) if measures_past(t, room) => {
+                Err(QuotaExceeded::Past { quota })
+            }
+            _ => t.serialize(sink),
+        };
+        if let Err(QuotaExceeded::Past { quota }) = written {
+            refused(quota);
+        }
+        written
     }
-    written
+    #[cfg(not(feature = "serialize-quota"))]
+    {
+        t.serialize(sink)
+    }
 }
 
 /// Whether `t`'s encoding takes more than `room` bytes, found without writing it: a measure under
 /// that quota refuses at the first byte past it.
+#[cfg(feature = "serialize-quota")]
 fn measures_past<T: Serialize + ?Sized>(t: &T, room: usize) -> bool {
     t.serialize(&mut Quota::new(Measure::new(), room)).is_err()
 }
 
 /// Count a value refused past `quota`, and say so at the first refusal and at each doubling, so a
 /// program that keeps writing past the quota does not flood the log.
+#[cfg(feature = "serialize-quota")]
 fn refused(quota: usize) {
     SERIALIZE_REFUSALS.bump();
     let so_far = SERIALIZE_REFUSALS.get();
@@ -473,12 +507,21 @@ fn refused(quota: usize) {
 }
 
 /// The values [`serialize_into`] and [`ZSerializer::serialize_iter`] refused in this process.
+#[cfg(feature = "serialize-quota")]
 static SERIALIZE_REFUSALS: Counter = Counter::new();
 
 /// How many values a serializer has refused in this process, because their encoding would
-/// pass the build's quota: what tells an operator the quota was reached. Only rises.
+/// pass the build's quota: what tells an operator the quota was reached. Only rises; none in a
+/// build whose serializers keep no quota.
 pub fn serialize_refusals() -> usize {
-    SERIALIZE_REFUSALS.get()
+    #[cfg(feature = "serialize-quota")]
+    {
+        SERIALIZE_REFUSALS.get()
+    }
+    #[cfg(not(feature = "serialize-quota"))]
+    {
+        0
+    }
 }
 
 /// Deserialize one `T` from `bytes`. Fails if `bytes` is malformed, too
@@ -1390,6 +1433,7 @@ mod tests {
 
     /// A value past the quota is refused whole and counted, the storage left as it was; one within
     /// it is written as `z_serialize` writes it, and so is any under no quota.
+    #[cfg(feature = "serialize-quota")]
     #[test]
     fn quota_refuses_a_value_past_it_whole_and_counts_it() {
         let value: Vec<u32> = vec![1, 2, 3];
@@ -1430,6 +1474,7 @@ mod tests {
     /// run of a collection past it whole as well, what it wrote of the run let go and its quota
     /// given back, and counts both; one made with nothing stated is under none. Turned red by a
     /// `serialize` that writes past the quota, or a `serialize_iter` that keeps part of a run.
+    #[cfg(feature = "serialize-quota")]
     #[test]
     fn a_serializer_refuses_a_value_past_its_quota_whole() {
         let mut serializer = ZSerializer(Quota::new(Vec::new(), 7));
@@ -1461,6 +1506,7 @@ mod tests {
 
     /// A value within the quota that the storage under it refuses is answered as that storage's
     /// refusal, not as the quota's.
+    #[cfg(feature = "serialize-quota")]
     #[test]
     fn quota_answers_the_storage_refusal_as_its_own() {
         let mut storage = [0u8; 4];
@@ -1471,5 +1517,23 @@ mod tests {
         );
         assert_eq!(serialize_into(&u32::MAX, &mut sink), Ok(()));
         assert_eq!(sink.get_ref().written(), [0xff; 4]);
+    }
+
+    /// A build whose serializers keep no quota makes no refusal: its serializer's `Result` is the
+    /// size of what it holds, the error arm a value no serializer can make, and it writes what
+    /// `z_serialize` writes. Turned red by an error a serializer of that build can make.
+    #[cfg(not(feature = "serialize-quota"))]
+    #[test]
+    fn a_build_without_a_quota_refuses_no_value() {
+        assert_eq!(core::mem::size_of::<Result<(), ZSerializeError>>(), 0);
+        let mut serializer = ZSerializer::new();
+        assert_eq!(serializer.0.quota(), None);
+        let Ok(()) = serializer.serialize(vec![1u32, 2, 3]);
+        let Ok(()) = serializer.serialize_iter([5u8, 6]);
+        assert_eq!(
+            serializer.finish(),
+            [serialized(&vec![1u32, 2, 3]), vec![2, 5, 6]].concat()
+        );
+        assert_eq!(serialize_refusals(), 0);
     }
 }

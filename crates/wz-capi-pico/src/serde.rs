@@ -54,14 +54,17 @@ use crate::bytes::{bytes_ref, store_owned_bytes, store_owned_slice, store_owned_
 use crate::codec::{decode_zint, encode_zint_into, VLE_LEN};
 use crate::ffi::{guard_val, guarded};
 use crate::prelude::*;
-use crate::result::{ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_ERR_SYSTEM_OUT_OF_MEMORY, Z_OK};
+#[cfg(feature = "serialize-quota")]
+use crate::result::Z_ERR_SYSTEM_OUT_OF_MEMORY;
+use crate::result::{ZResult, Z_ERR_GENERIC, Z_ERR_NULL, Z_OK};
 use wz_session_core::serde_format::{Quota, QuotaExceeded, Sink};
 
 /// Behind a `z_owned_bytes_writer_t` / `ze_owned_serializer_t`: the accumulating
 /// buffer, under the quota it was made with. One type for both, because pico's serializer is
 /// literally a writer: a serializer is made under the process's quota of serialized bytes
 /// (`SERIALIZE_QUOTA_BYTES`), which every write through it is held to, the numbers its header's
-/// inline helpers write through the writer's door among them, and a plain writer under none.
+/// inline helpers write through the writer's door among them, and a plain writer under none. A
+/// build without `serialize-quota` keeps no quota: the state is the buffer alone, in its bytes.
 ///
 /// A [`ByteBuf`] rather than a bare `Vec<u8>` so the SEGMENT boundaries a
 /// `z_bytes_writer_append` leaves survive `z_bytes_writer_finish` into the
@@ -85,8 +88,20 @@ impl Sink for ByteBuf {
 /// quota is one it cannot hold.
 fn refusal_code(refused: QuotaExceeded<crate::bytes::NoRoom>) -> ZResult {
     match refused {
+        #[cfg(feature = "serialize-quota")]
         QuotaExceeded::Past { .. } => Z_ERR_SYSTEM_OUT_OF_MEMORY,
         QuotaExceeded::Inner(no_room) => no_room.code(),
+    }
+}
+
+/// The code a value of `n` bytes is refused with where it would pass what `quota` leaves, before
+/// a byte of it is written; none where it fits. A value is held to the quota whole, though its
+/// parts are written one after the other.
+#[cfg(feature = "serialize-quota")]
+fn past_the_quota<S>(quota: &Quota<S>, n: usize) -> Option<ZResult> {
+    match (quota.quota(), quota.room()) {
+        (Some(quota), Some(room)) if n > room => Some(refusal_code(QuotaExceeded::Past { quota })),
+        _ => None,
     }
 }
 
@@ -422,21 +437,19 @@ pub unsafe extern "C" fn ze_serializer_serialize_buf(
         let Some(bytes) = c_run(val, len) else {
             return Z_ERR_NULL;
         };
-        let mut vle = [0u8; VLE_LEN];
-        let n = encode_zint_into(&mut vle, len as u64);
-        let Some(head) = vle.get(..n) else {
-            return Z_ERR_GENERIC;
-        };
-        let Some(buf) = writer_mut(serializer as *mut c_void) else {
-            return Z_ERR_NULL;
-        };
-        // The length and the run are one value: held to the quota, and written, whole.
-        match buf.take_with(n.saturating_add(bytes.len()), |buf| {
-            buf.write_parts(&[head, bytes])
-        }) {
-            Ok(()) => Z_OK,
-            Err(refused) => refusal_code(refused),
+        #[cfg(feature = "serialize-quota")]
+        if let Some(buf) = writer_mut(serializer as *mut c_void) {
+            let mut vle = [0u8; VLE_LEN];
+            let n = encode_zint_into(&mut vle, len as u64);
+            if let Some(code) = past_the_quota(buf, n.saturating_add(len)) {
+                return code;
+            }
         }
+        let rc = ze_serializer_serialize_sequence_length(serializer, len);
+        if rc != Z_OK {
+            return rc;
+        }
+        write_into(serializer as *mut c_void, bytes)
     })
 }
 
@@ -809,22 +822,25 @@ unsafe fn serialize_fixed(bytes: *mut z_owned_bytes_t, le: &[u8]) -> ZResult {
         if bytes.is_null() {
             return Z_ERR_NULL;
         }
-        one_value(bytes, le)
+        #[cfg(feature = "serialize-quota")]
+        if let Some(code) = one_value_past_the_quota(bytes, le.len()) {
+            return code;
+        }
+        store_owned_bytes(bytes, ByteBuf::copy_of(le))
     })
 }
 
-/// A payload of the one value whose bytes are `run`, written as a serializer of its own writes
-/// it: held to the process's quota.
+/// The code a payload of one value of `n` bytes is refused with, `bytes` left empty, where the
+/// value passes the process's quota, as a serializer of its own would refuse it; none where it
+/// fits.
 ///
 /// # Safety
 /// `bytes` must be valid and writable.
-unsafe fn one_value(bytes: *mut z_owned_bytes_t, run: &[u8]) -> ZResult {
+#[cfg(feature = "serialize-quota")]
+unsafe fn one_value_past_the_quota(bytes: *mut z_owned_bytes_t, n: usize) -> Option<ZResult> {
+    let code = past_the_quota(&Quota::of_process(()), n)?;
     *bytes = z_owned_bytes_t::null_value();
-    let mut state = Quota::of_process(ByteBuf::new());
-    match state.put(run) {
-        Ok(()) => store_owned_bytes(bytes, Ok(state.into_inner())),
-        Err(refused) => refusal_code(refused),
-    }
+    Some(code)
 }
 
 /// The body every `ze_deserialize_<t>` of a fixed-width type shares: the payload's
@@ -1005,7 +1021,12 @@ pub unsafe extern "C" fn ze_serialize_bool(bytes: *mut z_owned_bytes_t, val: boo
         if bytes.is_null() {
             return Z_ERR_NULL;
         }
-        one_value(bytes, &[u8::from(val)])
+        #[cfg(feature = "serialize-quota")]
+        if let Some(code) = one_value_past_the_quota(bytes, 1) {
+            return code;
+        }
+        let octet: [u8; 1] = [u8::from(val)];
+        crate::bytes::z_bytes_copy_from_buf(bytes, octet.as_ptr(), 1)
     })
 }
 
@@ -1265,6 +1286,7 @@ mod tests {
     }
 
     /// A serializer's state under a quota of `quota` bytes, behind a serializer's handle.
+    #[cfg(feature = "serialize-quota")]
     fn serializer_under(quota: usize) -> ze_owned_serializer_t {
         let handle = boxed_state(Quota::new(ByteBuf::new(), quota)).expect("the heap has room");
         ze_owned_serializer_t {
@@ -1278,6 +1300,7 @@ mod tests {
     /// header's helpers write numbers through held to it as well; a writer is under none, and a
     /// serializer made with nothing stated under none. Turned red by a door that writes into the
     /// buffer without its quota.
+    #[cfg(feature = "serialize-quota")]
     #[test]
     fn a_serializer_refuses_a_write_past_its_quota_whole() {
         unsafe {
@@ -1346,6 +1369,40 @@ mod tests {
             let buf = bytes_ref(crate::bytes::z_bytes_loan(&bytes)).expect("payload");
             assert_eq!(buf.as_slice(), &[0x80; 9]);
             crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut bytes));
+        }
+    }
+
+    /// A build whose serializers keep no quota holds a serializer's buffer alone, in its bytes,
+    /// and writes a length-prefixed run and a number as pico's serializer does. Turned red by a
+    /// quota, or a count of it, kept in a build without the capability.
+    #[cfg(not(feature = "serialize-quota"))]
+    #[test]
+    fn a_serializer_without_a_quota_is_its_buffer_alone() {
+        assert_eq!(
+            core::mem::size_of::<WriterState>(),
+            core::mem::size_of::<ByteBuf>()
+        );
+        unsafe {
+            let mut serializer = ze_owned_serializer_t::null_value();
+            assert_eq!(ze_serializer_empty(&mut serializer), Z_OK);
+            let loaned = &mut serializer as *mut _ as *mut ze_loaned_serializer_t;
+            assert_eq!(
+                ze_serializer_serialize_buf(loaned, [7u8; 3].as_ptr(), 3),
+                Z_OK
+            );
+            let mut bytes = core::mem::zeroed();
+            ze_serializer_finish(
+                &mut serializer as *mut _ as *mut ze_moved_serializer_t,
+                &mut bytes,
+            );
+            let buf = bytes_ref(crate::bytes::z_bytes_loan(&bytes)).expect("payload");
+            assert_eq!(buf.as_slice(), &[3, 7, 7, 7]);
+            crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut bytes));
+            let mut one = core::mem::zeroed();
+            assert_eq!(ze_serialize_bool(&mut one, true), Z_OK);
+            let buf = bytes_ref(crate::bytes::z_bytes_loan(&one)).expect("payload");
+            assert_eq!(buf.as_slice(), &[1]);
+            crate::bytes::z_bytes_drop(crate::bytes::z_bytes_move(&mut one));
         }
     }
 

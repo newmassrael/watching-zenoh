@@ -1963,6 +1963,22 @@ abis = ["core", "pico"]
 implies = ["unstable-api"]
 help = "The instance of a message a sample is, read from fields of its payload: a stream of the end-to-end doors and a last value per instance, samples of no instance dropped and counted (zext_instance_keyer_*, wz-own doors; INSTANCE_KEY_FIELDS, INSTANCES_PER_MESSAGE)."
 
+# Off by default, as in every original: upstream's serializers grow without a bound and refuse no
+# value. On, each serializer (each C ABI's, zenoh-ext's and the codec's own) is held to the quota
+# the process's runtime limits state (SERIALIZE_QUOTA_BYTES, read by it alone), and a value whose
+# encoding would pass what is left is refused whole and counted. Off, a serializer keeps no count
+# and no quota, so a build that names nothing compiles the serializers its original has, and a
+# statement of SERIALIZE_QUOTA_BYTES is refused by name.
+[[capability]]
+id = "serialize-quota"
+kconfig = "WZ_CAP_SERIALIZE_QUOTA"
+default = "off"
+os_needs = []
+upstream_off = ["zenoh", "zenoh-c", "zenoh-pico"]
+abis = ["core", "pico", "c"]
+implies = []
+help = "A quota of the bytes one serializer's storage takes, stated at run time (SERIALIZE_QUOTA_BYTES): a value past it is refused whole, nothing of it written, and counted (wz-own). Off, a serializer refuses no value, as upstream's do."
+
 [[capability]]
 id = "config-verdict"
 kconfig = "WZ_CAP_CONFIG_VERDICT"
@@ -6284,6 +6300,8 @@ binding_fixed = "open"
 # Every serializer reads it when it is made, from the process's runtime limits (the snapshot of
 # wz-session-core's process_limits, ProcessRows): each C ABI's, zenoh-ext's and serialize_into's.
 read = "snapshot"
+# Only a serializer that keeps a quota reads it.
+read_by = "serialize-quota"
 wire = "none"
 help = '''
 The most bytes the storage of one serializer takes under the quota the process's
@@ -6429,6 +6447,8 @@ binding_fixed = "build"
 # `zext/e2e` make it with no session, so it reads the slots the process's runtime limits lend it
 # (the snapshot of wz-session-core's process_limits, ProcessRows), under the build's value.
 read = "snapshot"
+# Only a judge that keeps slots by sender reads it.
+read_by = "e2e-sender-demux"
 wire = "none"
 help = '''
 How many senders one receiving judge of end-to-end protected frames keeps a
@@ -6515,6 +6535,8 @@ binding_fixed = "build"
 # description with no session, so they read what the process's runtime limits lend a keyer (the
 # snapshot of wz-session-core's process_limits, ProcessRows), under the build's value.
 read = "snapshot"
+# Only a keyer reads it.
+read_by = "instance-key"
 wire = "none"
 help = '''
 How many fields of a payload one message's instance key names, when the
@@ -6546,6 +6568,8 @@ binding_fixed = "build"
 # description with no session, so they read what the process's runtime limits lend a keyer (the
 # snapshot of wz-session-core's process_limits, ProcessRows), under the build's value.
 read = "snapshot"
+# Only a keyer reads it.
+read_by = "instance-key"
 wire = "none"
 help = '''
 How many instances one message's instance key may tell apart, when the

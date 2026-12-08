@@ -14,7 +14,9 @@ use std::ffi::{c_char, c_int, c_void, CStr};
 
 use crate::abi::{z_loaned_bytes_t, z_moved_bytes_t, z_owned_bytes_t, z_owned_string_t, Handle};
 use crate::ffi::guarded;
-use crate::result::{ZResult, Z_EINVAL, Z_EIO, Z_ENULL, Z_EPARSE, Z_OK};
+#[cfg(feature = "serialize-quota")]
+use crate::result::Z_EIO;
+use crate::result::{ZResult, Z_EINVAL, Z_ENULL, Z_EPARSE, Z_OK};
 use crate::string::owned_string_from;
 use wz_session_core::serde_format::{Quota, QuotaExceeded, Sink};
 
@@ -1595,9 +1597,14 @@ pub(crate) type HeldWriter = Quota<WriterState>;
 
 /// The code a write the writer refused answers: zenoh-c's writer answers a write it could not make
 /// with `Z_EIO` (zenoh-c 1.10.2 `src/zbytes.rs`, `z_bytes_writer_write_all`:
-/// `Err(_) => Z_EIO,`), and a write past the quota is one it cannot make.
-pub(crate) fn refusal_code(_past: QuotaExceeded<core::convert::Infallible>) -> ZResult {
-    Z_EIO
+/// `Err(_) => Z_EIO,`), and a write past the quota is one it cannot make. The buffer refuses
+/// nothing, so a build whose serializers keep no quota has no refusal to answer.
+pub(crate) fn refusal_code(refused: QuotaExceeded<core::convert::Infallible>) -> ZResult {
+    match refused {
+        #[cfg(feature = "serialize-quota")]
+        QuotaExceeded::Past { .. } => Z_EIO,
+        QuotaExceeded::Inner(never) => match never {},
+    }
 }
 
 /// Read the [`HeldWriter`] behind a loaned writer / serializer.
