@@ -68,16 +68,16 @@ use wz_session_core::query_sink::ReplyOut;
 
 /// What this engine names to run the router over the host's family: its sessions' runtime, a send
 /// run where it is asked (no thread of the engine's waits for a link's room on the router's
-/// behalf), and the build's bound of a rejoined message.
+/// behalf), and the bound of a message its sessions rejoin.
 pub(super) struct CoopHost<L, C>(Infallible, core::marker::PhantomData<fn() -> (L, C)>);
 
 impl<L: CoopLinks + 'static, C: ClockSource + 'static> HostSide for CoopHost<L, C> {
     type Runtime = LinkRuntime<C, SinkOf<L>>;
     type OffloadRefused = std::io::Error;
 
-    // The build's ceiling of the message a session rejoins from fragments; a session's own
-    // configuration may state less.
-    const REASSEMBLY_CHAIN_CAP: usize = wz_session_core::caps::PICO_FRAG_MAX_BYTES;
+    // The ceiling of the message the engine's sessions rejoin from fragments, the one their chains
+    // are staged under (none where they grow); a session's own configuration may state less.
+    const REASSEMBLY_CHAIN_CAP: usize = wz_runtime_coop::reassembly_rx::SESSION_CHAIN_CAP;
 
     // A chain of fragments waits for room between its fragments: sent on a thread of its own,
     // so no read of the engine's faces waits behind a slow face, as the tokio engine sends it on
