@@ -16,8 +16,10 @@ first-parent history, never recorded, so it cannot disagree with either.
 
 A lane is a step of a job that runs `bash scripts/run-ci.sh --layer <lane>` (`step_lanes`,
 read from the workflow at the run's head); a job with no such step is one unit of its own,
-`job:<name>`. A step that succeeded is a pass and one that failed a fail; a step skipped because
-an earlier step of its job failed is no verdict (`masked`), and is said so, never read as either.
+`job:<name>`. A step that succeeded is a pass and one that failed a fail; a step skipped is no
+verdict (`masked`), and is said so, never read as either. A lane step runs whatever an earlier lane
+of its job found and is skipped only when a prerequisite of its job failed (the job's `ready` step,
+`lanes_gate.py` MASK); in a run of a tree before that rule, an earlier lane's red skipped it too.
 Shards of a lane across jobs fold into one verdict (`fold`). Each attempt of a run is an
 observation of its own at the run's commit.
 
@@ -254,8 +256,9 @@ def search(span: Span, candidates: list[str], verdicts: dict[str, str | None],
     known = {c: (verdicts.get(c) if verdicts.get(c) in ("pass", "fail") else None) for c in candidates}
     word, commit = postsubmit.bisect_step(candidates, known)
     if word == "judge" and commit in masked:
-        return Step("masked", commit, f"a run reached {commit[:12]} and judged nothing of {span.unit}: its job "
-                                      "stopped at an earlier step")
+        return Step("masked", commit, f"a run reached {commit[:12]} and judged nothing of {span.unit}: a "
+                                      "prerequisite of its job failed, or, before lanes ran apart, an earlier "
+                                      "lane")
     if word == "judge":
         return Step("judge", commit, f"{len(candidates)} commits moved its inputs; the push jobs run at "
                                      f"{commit[:12]} next")

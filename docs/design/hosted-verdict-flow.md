@@ -321,10 +321,15 @@ reason to defer any of these.
 **Order.** 1 to 5 and 6 in code now: `hosted_ranges.py`, the ask queue of `night_dispatch.py`.
 Then 7: the sandbox, the lanes that pass in it, the cache.
 
+**Each lane its own verdict.** A job's prerequisites (checkout, toolchains, caches) end at its
+`ready` step; every step from its first lane to its last runs on that step alone
+(`!cancelled() && steps.ready.outcome == 'success'`), so a lane runs whatever an earlier lane
+found and the job's conclusion is the sum of its lanes'. A failed prerequisite runs no lane, and a
+step of the job says so: no verdict, never a pass or a fail. `lanes_gate.py` (MASK) holds every
+job of the hosted workflows to it; the search still reports a candidate a run judged nothing of as
+`masked`, which now means a failed prerequisite.
+
 **What these do not do yet.**
-- A lane step that follows a failed one in the same job is skipped, so it reaches no verdict in
-  that run: the search reports such a candidate as `masked`, not judged. The fix is lane steps
-  that do not depend on one another's outcome.
 - A quarantined lane's step still fails its hosted job. The readers leave it out of the verdict;
   the job's own conclusion follows when a lane step reads the list.
 
