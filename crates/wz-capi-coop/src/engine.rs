@@ -141,8 +141,8 @@ use wz_runtime_core::error::SpawnRefusal;
 // through the trait alone; the session's own wire answers the same calls itself.
 use wz_runtime_coop::faces::FaceWire;
 use wz_runtime_coop::faces::{
-    DialEndpoint, EndpointTexts, FacePlaces, FaceRecord, FaceSession, IdleWait, LendsSession, Link,
-    LinkSupervisor, RowsLent, WaitRoom, WaitedFaces, DIAL_LOOK_MS,
+    CloseDrain, DialEndpoint, EndpointTexts, FacePlaces, FaceRecord, FaceSession, IdleWait,
+    LendsSession, Link, LinkSupervisor, RowsLent, WaitRoom, WaitedFaces, DIAL_LOOK_MS,
 };
 // A link is its own gate, read by a reference on it (`LinkCalls::Gate`).
 use wz_runtime_coop::link_cells::CellRef;
@@ -7887,6 +7887,10 @@ impl<C: ClockSource + 'static, D: ?Sized + DynSink> FaceSession for LinkSession<
         self.actions.end_link(CloseReason::Generic);
     }
 
+    fn tell_end(&self) {
+        self.actions.tell_link_end(CloseReason::Generic);
+    }
+
     fn close_reason(&self) -> Option<CloseReason> {
         self.actions.close_reason()
     }
@@ -12150,8 +12154,9 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
     }
 
     /// End every face's link, whatever it is doing, telling an established peer so where the
-    /// session's dialect does ([`WireDialect::tells_peers_of_a_close`]). The dial role's face
-    /// stays, with no link and no redial; the others go.
+    /// session's dialect does ([`WireDialect::tells_peers_of_a_close`]), and draining every
+    /// told link's close side by side on the session's clock and its stack's waits. The dial
+    /// role's face stays, with no link and no redial; the others go.
     fn end_links(&mut self) {
         #[cfg(test)]
         self.engine
@@ -12171,10 +12176,17 @@ impl<L: CoopLinks + 'static, C: ClockSource + Clone + 'static, Abi: EngineCallba
         // close holds the engine, and a port held for it would refuse the next bind of its address.
         // Whether an established peer is told with a Close is the dialect's.
         let tells_peers = self.engine.config.wire_dialect.tells_peers_of_a_close();
-        self.engine
+        let engine = &mut self.engine;
+        let clock = &engine.clock;
+        let drain = CloseDrain {
+            waits: engine.rooms.waits(),
+            now_us: &mut || clock.now_us(),
+            sleep_ms: &mut sleep_ms,
+        };
+        engine
             .transport
             .links
-            .end_faces(&mut self.session.faces, tells_peers, |face| {
+            .end_faces(&mut self.session.faces, tells_peers, drain, |face| {
                 face.up.replay.discard();
                 // The link a dial made and no handshake took goes with the dial.
                 face.let_go_opened();

@@ -469,20 +469,44 @@ fn a_connection_is_due_at_once_for_input_the_endpoint_holds() {
     assert!(due <= 30_000, "no later than the idle timeout: {due}");
 }
 
-/// An end that shuts its connection down is read by the other as the end of the stream. Turned
-/// red by a close the peer reads as a failure, or never reads.
+/// An end that shuts its sending half down is read by the other as every byte it wrote before,
+/// then the end of the stream, while the connection stands: the shutdown finishes the end's
+/// streams and closes nothing. The dialer writes first, as its handshake does, so the accepted end
+/// holds the stream it answers on. Turned red by a shutdown that closes the connection (the frame
+/// written before it may be lost, and the peer reads a close, not the stream's end), or one the
+/// peer never reads.
 #[test]
-fn a_shutdown_is_the_end_of_the_peers_stream() {
+fn a_shutdown_is_read_after_every_byte_written_before_it() {
     let pki = Pki::new();
     let host = pki.host();
     let (dial, accepted, _listening) = meet(&host, &host, QuicStreams::DEFAULT);
+    let opening = frame(b"the dialer's first frame");
+    write_all(&dial, &opening, Priority::Control);
+    assert_eq!(read(&accepted, &dial, opening.len()), opening);
+    let last = frame(b"written before the end");
+    write_all(&accepted, &last, Priority::Control);
     accepted.shutdown();
+    let mut got = Vec::new();
     let mut buf = [0u8; 8];
     until(|| match dial.try_read(&mut buf) {
         Ok(Some(0)) => Some(()),
-        Ok(None) => None,
+        Ok(Some(read)) => {
+            got.extend_from_slice(&buf[..read]);
+            None
+        }
+        Ok(None) => {
+            let _ = accepted.try_read(&mut []);
+            None
+        }
         other => panic!("the end of the stream, not {other:?}"),
     });
+    assert_eq!(got, last, "every byte written before the end");
+    assert!(
+        accepted
+            .peek(|conn| conn.state == State::Open)
+            .unwrap_or(false),
+        "the connection stands"
+    );
 }
 
 /// A listener whose first answer the dialler lost sends it again when its endpoint's timer comes

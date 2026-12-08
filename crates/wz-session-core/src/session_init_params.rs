@@ -835,14 +835,17 @@ impl TxQueueConf {
 
     /// The shape a link of a session with this configuration takes at
     /// Established, given whether the session negotiated QoS, the link's
-    /// negotiated batch MTU, and the session's configured batch size, the unit
-    /// a lane's bound counts in ([`crate::link::TxQueueShape::queue_unit_bytes`]).
+    /// negotiated batch MTU, the session's configured batch size, the unit
+    /// a lane's bound counts in ([`crate::link::TxQueueShape::queue_unit_bytes`]),
+    /// and the session's keep-alive interval in microseconds, the wait of the
+    /// link's close ([`crate::link::TxPipeline::close_wait_us`]).
     /// The unit is never less than the batch MTU.
     pub const fn shape(
         &self,
         qos: bool,
         batch_bytes: usize,
         configured_batch_bytes: usize,
+        keep_alive_us: u64,
     ) -> crate::link::TxQueueShape {
         crate::link::TxQueueShape {
             sizes: self.sizes,
@@ -856,7 +859,7 @@ impl TxQueueConf {
             pipeline: crate::link::TxPipeline {
                 batching_time_limit_us: self.batching_time_limit_us,
                 allocation: self.allocation,
-                close_wait_us: self.wait_before_close_us,
+                close_wait_us: keep_alive_us,
             },
         }
     }
@@ -978,9 +981,10 @@ mod shape_tests {
     #[test]
     fn a_lane_is_counted_in_the_configured_batch_and_never_below_the_links() {
         let conf = zenoh_queue();
-        let udp = conf.shape(true, 1450, 65535);
+        let keep_alive_us = crate::link::DEFAULT_KEEP_ALIVE_US;
+        let udp = conf.shape(true, 1450, 65535, keep_alive_us);
         assert_eq!((udp.batch_bytes, udp.queue_unit_bytes), (1450, 65535));
-        let small = conf.shape(true, 2048, 1024);
+        let small = conf.shape(true, 2048, 1024, keep_alive_us);
         assert_eq!((small.batch_bytes, small.queue_unit_bytes), (2048, 2048));
     }
 
@@ -988,7 +992,7 @@ mod shape_tests {
     /// handed at Established, and a session configured with none hands them the writer's own.
     #[test]
     fn the_batching_bound_reaches_the_shape_a_link_takes() {
-        let bare = zenoh_queue().shape(true, 65535, 65535);
+        let bare = zenoh_queue().shape(true, 65535, 65535, crate::link::DEFAULT_KEEP_ALIVE_US);
         assert_eq!(bare.pipeline, crate::link::TxPipeline::DEFAULT);
         assert_eq!(
             bare.pipeline.batching_time_limit_us,
@@ -999,9 +1003,13 @@ mod shape_tests {
             allocation: crate::link::QueueAllocation::Init,
             ..zenoh_queue()
         };
-        let shaped = configured.shape(true, 65535, 65535).pipeline;
+        let shaped = configured.shape(true, 65535, 65535, 1_234).pipeline;
         assert_eq!(shaped.batching_time_limit_us, 3_000);
         assert_eq!(shaped.allocation, crate::link::QueueAllocation::Init);
+        assert_eq!(
+            shaped.close_wait_us, 1_234,
+            "the close waits the interval it is told"
+        );
     }
 }
 

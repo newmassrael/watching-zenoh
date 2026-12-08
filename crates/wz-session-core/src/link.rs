@@ -732,13 +732,14 @@ pub struct TxPipeline {
     pub batching_time_limit_us: u64,
     /// `transport/link/tx/queue/allocation/mode`: when the queue's batches are allocated.
     pub allocation: QueueAllocation,
-    /// How long the link's close waits for its stack to take what its queue still holds and the
-    /// Close behind it, in microseconds, before it ends its stream whatever is left: the
-    /// session's `wait_before_close`, the wait a message that may not be dropped is given for the
-    /// link's room, so a close is given no longer than a blocking put. Upstream's transmit task
-    /// drains its pipeline onto the link before the link goes, each batch's write bounded by the
-    /// keep-alive interval (`io/zenoh-transport/src/unicast/universal/link.rs` @
-    /// `// Drain the transmission pipeline and write remaining bytes on the wire`).
+    /// How long the link's close waits with its stack taking none of what its queue still holds
+    /// and the Close behind it, in microseconds, before it ends its stream whatever is left: the
+    /// session's keep-alive interval, its lease over its keep-alives. Every write the stack takes
+    /// part of gives the close the whole wait again, so a peer that still reads is not cut off
+    /// and one that reads nothing holds the close one interval. Upstream's transmit task drains
+    /// its pipeline onto the link before the link goes, each batch's write bounded by the same
+    /// interval (`io/zenoh-transport/src/unicast/universal/link.rs` @
+    /// `keep_alive_tracker.timeout(),`).
     pub close_wait_us: u64,
 }
 
@@ -747,9 +748,15 @@ impl TxPipeline {
     pub const DEFAULT: Self = Self {
         batching_time_limit_us: BATCHING_TIME_LIMIT_US,
         allocation: QueueAllocation::Lazy,
-        close_wait_us: crate::session_init_params::WAIT_BEFORE_CLOSE_US,
+        close_wait_us: DEFAULT_KEEP_ALIVE_US,
     };
 }
+
+/// Upstream's default keep-alive interval, in microseconds: its default lease over its default
+/// keep-alives in one (`commons/zenoh-config/src/defaults.rs` @ `lease: 10_000,`), what a link
+/// shaped by no session waits for its stack at its close ([`TxPipeline::close_wait_us`]).
+pub const DEFAULT_KEEP_ALIVE_US: u64 =
+    10_000_000 / crate::session_init_params::KEEP_ALIVE_PER_LEASE as u64;
 
 impl Default for TxPipeline {
     fn default() -> Self {

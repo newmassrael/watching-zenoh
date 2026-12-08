@@ -892,7 +892,7 @@ impl AppWaits {
             WaitOn::Socket(_) | WaitOn::Event(_) => return false,
         };
         let interest = LinkInterest {
-            input: true,
+            input: wait.input,
             room: wait.room,
         };
         self.transport.with(|table| {
@@ -902,7 +902,7 @@ impl AppWaits {
                 Some(waker) => table.wait_link(handle, interest, waker),
                 None => {
                     table.state(handle).is_none()
-                        || table.poll_readable(handle, None)
+                        || (interest.input && table.poll_readable(handle, None))
                         || (interest.room && table.poll_writable(handle, None))
                 }
             }

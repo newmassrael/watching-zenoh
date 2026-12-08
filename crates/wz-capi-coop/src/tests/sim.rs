@@ -348,10 +348,13 @@ pub(super) struct StreamTap {
 
 impl NetState {
     /// Whether a wait on `wait` finds it ready: room where the end has it ([`Self::has_room`]),
-    /// and input is a datagram waiting at the end the handle names.
+    /// and, where the wait asks for input, a datagram waiting at the end the handle names.
     fn finds_ready(&self, wait: &LinkWait) -> bool {
         if wait.room && self.has_room(wait.on) {
             return true;
+        }
+        if !wait.input && matches!(wait.on, WaitOn::Socket(_)) {
+            return false;
         }
         match wait.on {
             WaitOn::Socket(id) => {
@@ -1107,11 +1110,31 @@ impl SimWaits {
         let moved = turned && turn_world();
         let mut ready = self.found_ready(on);
         let mut spent = false;
-        if rested && ready == 0 && world_rests() {
+        if ready == 0 && Self::room_alone(on) {
+            // Nothing but the test gives room it withheld: the wait is a wait for room, which
+            // spends its bound as one finding none does (`LinkWaits::wait_room`).
+            if timeout_ms > 0 {
+                run_beside_withheld_room();
+                ready = self.found_ready(on);
+            }
+            if ready == 0 && timeout_ms != u32::MAX {
+                self.net.spend_us(u64::from(timeout_ms) * 1000);
+                spent = true;
+            }
+        } else if rested && ready == 0 && world_rests() {
             (ready, spent) = self.at_rest(on, timeout_ms);
         }
         WORLD.with(|world| world.waited(moved || spent || ready > 0));
         ready
+    }
+
+    /// Whether every entry of `on` waits for a stream's room alone (`LinkWait::room`), as a
+    /// closing link's drain waits: none of them ends on input the world's turn could bring.
+    fn room_alone(on: &[LinkWait]) -> bool {
+        !on.is_empty()
+            && on
+                .iter()
+                .all(|wait| !wait.input && matches!(wait.on, WaitOn::Socket(_)))
     }
 
     /// Sort the ready waits of `on` to its front: how many are ready.
