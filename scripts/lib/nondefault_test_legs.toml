@@ -3306,6 +3306,12 @@
 "wz-capi-pico:segment_sender::tests:::6056c827 peer" = ""
 "wz-capi-pico:segment_sender::tests:::6056c827 segment-sender" = ""
 
+# `serialize-quota`: a serializer of the pico ABI held to the quota its process states, a write
+# past it refused whole; the module's tests read the quota form, and the default leg the form
+# without it.
+"wz-capi-pico:serde:::7a87c73a" = "wz-capi-pico|hook|serde::|"
+"wz-capi-pico:serde:::7a87c73a serialize-quota" = ""
+
 # An open over the program's transport reading its own regions on the cooperative engine
 # (`session::preset_open_tests::`, its test behind `app-transport`), in the same build.
 "wz-capi-pico:session::preset_open_tests:::50997a15" = "wz-capi-pico|hook|session::preset_open_tests::|"
@@ -5439,6 +5445,15 @@
 "wz-session-core:pool_gauge:::b9f8ec49" = "wz-session-core|hook|pool_gauge::|"
 "wz-session-core:pool_gauge:::b9f8ec49 pool-monitor" = ""
 
+# The rows of the process's limits a capability's machines alone read: the sender slots of a
+# receiving judge, a keyer's fields and instances, a serializer's quota and the event log's
+# slots, each a row only with its feature.
+"wz-session-core:process_limits:::0e024cd6" = "wz-session-core|hook|process_limits::|"
+"wz-session-core:process_limits:::0e024cd6 e2e-sender-demux" = ""
+"wz-session-core:process_limits:::0e024cd6 event-ring" = ""
+"wz-session-core:process_limits:::0e024cd6 instance-key" = ""
+"wz-session-core:process_limits:::0e024cd6 serialize-quota" = ""
+
 # The process's one snapshot of its runtime limits (`process-runtime`): stated before its first
 # machine, refused after, and agreed with by an open (`process_limits::snapshot::`).
 "wz-session-core:process_limits::snapshot:::bbbe4bea" = "wz-session-core|hook|process_limits::snapshot::|"
@@ -5510,6 +5525,17 @@
 "wz-session-core:sealed_command:::fb23acb7 secure-channel" = ""
 "wz-session-core:sealed_command:::fb23acb7 session-close-ingress" = ""
 "wz-session-core:sealed_command:::fb23acb7 session-unicast" = ""
+
+# `serialize-quota` over the codec: a value past the quota refused whole and counted. The
+# format's storage under the same build is the leg below; the two modules are the whole of it.
+"wz-session-core:serde_codec:::1940528c" = "wz-session-core|hook|serde_codec::|"
+"wz-session-core:serde_codec:::1940528c ext-pubsub-serde-codec" = ""
+"wz-session-core:serde_codec:::1940528c serialize-quota" = ""
+
+# `serialize-quota` over the format's storage, in the build of the codec's leg above.
+"wz-session-core:serde_format:::1940528c" = "wz-session-core|hook|serde_format::|"
+"wz-session-core:serde_format:::1940528c ext-pubsub-serde-codec" = ""
+"wz-session-core:serde_format:::1940528c serialize-quota" = ""
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10" = "wz-session-core|hook|session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it|"
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 codec-push" = ""
 "wz-session-core:session_actions::bundle_tests::a_frame_the_link_did_not_write_is_counted_lost_on_it:9102cf10 link-loss-count" = ""

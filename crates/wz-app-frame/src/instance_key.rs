@@ -301,6 +301,15 @@ impl fmt::Display for NewError {
     }
 }
 
+/// The bytes a keyer keeps for each of its key fields, the field's numbers and listed values
+/// beside it. A report of memory counts it for each field `INSTANCE_KEY_FIELDS` lends a keyer.
+pub const KEY_FIELD_BYTES: usize = core::mem::size_of::<KeyField>();
+
+/// The bytes [`LastValues`] keeps for each instance, the length of its last value; the value itself
+/// is in the caller's storage. A report of memory counts it for each instance
+/// `INSTANCES_PER_MESSAGE` lends a keyer.
+pub const INSTANCE_BYTES: usize = core::mem::size_of::<Option<usize>>();
+
 /// The instance index of one message's samples, read from fields of the
 /// payload.
 #[derive(Debug)]
@@ -555,8 +564,10 @@ pub(crate) mod generated {
     ));
 }
 
-/// What `drop_report_due` answers when the drops held stay held.
-#[cfg(test)]
+/// What `drop_report_due` answers when the drops held stay held. The keyer acts on the other two
+/// answers alone; the oracle that names this one is in the keyer's tests, which read their schemas
+/// from `.proto` text.
+#[cfg(all(test, feature = "proto-text"))]
 pub(crate) const REPORT_HOLD: u8 = 0;
 /// What it answers when the drops held are reported now.
 pub(crate) const REPORT_NOW: u8 = 1;

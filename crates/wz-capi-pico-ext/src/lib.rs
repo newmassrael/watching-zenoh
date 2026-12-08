@@ -63,7 +63,9 @@ mod ffi;
 #[cfg(any(
     feature = "message-catalog",
     feature = "replay-cache",
-    feature = "transfer-receiver"
+    feature = "transfer-receiver",
+    feature = "e2e-sender-demux",
+    feature = "instance-key"
 ))]
 #[allow(dead_code)]
 #[path = "../../wz-capi-pico/src/door_reads.rs"]

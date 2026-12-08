@@ -1,0 +1,15 @@
+summary = '''
+A capability of the pico ABI, off in its default build and in the zenoh-pico preset and on in the
+host-peer-ext and host-peer-all profiles: `serialize-quota`, a quota of the bytes one serializer
+takes, stated at run time as `SERIALIZE_QUOTA_BYTES` through
+`zext_runtime_limits_apply_document`. Under it a `ze_serializer_*` or `ze_serialize_*` value
+past what the quota leaves is refused whole with `Z_ERR_SYSTEM_OUT_OF_MEMORY`, nothing of it
+written. With no quota stated a serializer refuses no value, as before; a build without the
+capability refuses a statement of the limit by name. Nothing a program built against the
+revision before calls changes.
+'''
+change = "addition"
+adds = ["serialize-quota"]
+korean = '''
+pico ABI 의 기능 하나로, 기본 빌드와 zenoh-pico 프리셋에서는 꺼져 있고 host-peer-ext 와 host-peer-all 프로필에서는 켜져 있습니다. `serialize-quota` 는 직렬화기 하나가 차지하는 바이트의 할당량이며, 실행 중에 `zext_runtime_limits_apply_document` 로 `SERIALIZE_QUOTA_BYTES` 를 밝힙니다. 이 기능 아래에서 `ze_serializer_*` 나 `ze_serialize_*` 의 값이 할당량의 남은 바이트를 넘으면 통째로 `Z_ERR_SYSTEM_OUT_OF_MEMORY` 로 거부되며, 그 값은 하나도 쓰이지 않습니다. 할당량을 밝히지 않으면 직렬화기는 이전처럼 어떤 값도 거부하지 않습니다. 이 기능이 없는 빌드는 이 한도를 밝힌 것을 이름으로 거부합니다. 이전 리비전으로 빌드한 프로그램이 부르는 것은 바뀌지 않습니다.
+'''

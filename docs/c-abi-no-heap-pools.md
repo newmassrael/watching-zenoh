@@ -435,7 +435,8 @@ The planes of the unstable API and scouting, each its own unit (section 6, U15):
   (`zext_runtime_limits_apply_document`, stated before the first such machine is made), lent under the
   build's values (`ProcessRows`, `wz-session-core` `process_limits.rs`); a stream past them is
   refused at its door with `_Z_ERR_SYSTEM_OUT_OF_MEMORY`.
-- **Catalogs**: `MESSAGE_CATALOG_ENTRIES` (the process's runtime, as above), `INSTANCE_KEY_FIELDS`,
+- **Catalogs**: `MESSAGE_CATALOG_ENTRIES` and `CATALOG_REPLAY_DEPTH_MAX` (the process's runtime, as
+  above), `INSTANCE_KEY_FIELDS`,
   `INSTANCES_PER_MESSAGE`; a schema text read into the process block pool; past them, refused at
   the door.
 - **Scouting**: NEW MAX_SCOUT_HELLOS per window and each Hello's locators at most

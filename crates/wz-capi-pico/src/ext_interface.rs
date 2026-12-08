@@ -49,7 +49,7 @@ use wz_session_core::limit_binding::Quota;
 /// The major version of this interface.
 pub const ZEXT_INTERFACE_MAJOR: u16 = 1;
 /// The minor version of this interface.
-pub const ZEXT_INTERFACE_MINOR: u16 = 6;
+pub const ZEXT_INTERFACE_MINOR: u16 = 8;
 
 /// What `replay_reply_shape` of the session facts says.
 pub type zext_replay_shape_kind_t = u8;
@@ -143,8 +143,8 @@ fn session_facts_written(stated: usize) -> Option<usize> {
 }
 
 /// What the core says of the process's runtime that a door of the additional features reads: the
-/// rows its limits lend each machine the door makes, under the build's values. 24 bytes on a 64-bit
-/// target, 12 on a 32-bit one. Added in minor version 2.
+/// rows its limits lend each machine the door makes, under the build's values. 56 bytes on a 64-bit
+/// target, 28 on a 32-bit one. Added in minor version 2.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct zext_runtime_facts_t {
@@ -154,6 +154,43 @@ pub struct zext_runtime_facts_t {
     pub message_catalog_entries: usize,
     /// How many streams one reception supervisor may hold (`E2E_SUPERVISED_STREAMS`).
     pub e2e_supervised_streams: usize,
+    /// How many sender slots one receiving judge may keep (`E2E_SENDER_SLOTS`). Added in minor
+    /// version 7, as the two after it, and written by `struct_size`: only into a struct that holds
+    /// them, so a caller of an earlier minor version is still answered.
+    pub e2e_sender_slots: usize,
+    /// How many key fields one instance keyer may name (`INSTANCE_KEY_FIELDS`).
+    pub instance_key_fields: usize,
+    /// How many instances one instance keyer may tell apart (`INSTANCES_PER_MESSAGE`).
+    pub instances_per_message: usize,
+    /// The deepest replay one message of a message catalog may state (`CATALOG_REPLAY_DEPTH_MAX`).
+    /// Added in minor version 8 and written by `struct_size`, as the rows of minor version 7 are.
+    pub catalog_replay_depth_max: usize,
+}
+
+/// The bytes of a [`zext_runtime_facts_t`] that end at `e2e_supervised_streams`, the struct of
+/// minor versions 2 to 6: the least a caller's struct holds, and what is written into one that
+/// holds no more.
+const RUNTIME_FACTS_BEFORE_KEYERS: usize =
+    core::mem::offset_of!(zext_runtime_facts_t, e2e_sender_slots);
+
+/// The bytes of a [`zext_runtime_facts_t`] that end at `instances_per_message`, the struct of
+/// minor version 7.
+const RUNTIME_FACTS_BEFORE_CATALOG_DEPTH: usize =
+    core::mem::offset_of!(zext_runtime_facts_t, catalog_replay_depth_max);
+
+/// The bytes of the runtime facts written into a caller's struct of `stated` bytes: the whole
+/// struct of this version, or the struct of minor version 7 or 6 for a caller compiled with one;
+/// `None` for a struct short of that of minor version 6.
+fn runtime_facts_written(stated: usize) -> Option<usize> {
+    if stated >= size_of::<zext_runtime_facts_t>() {
+        Some(size_of::<zext_runtime_facts_t>())
+    } else if stated >= RUNTIME_FACTS_BEFORE_CATALOG_DEPTH {
+        Some(RUNTIME_FACTS_BEFORE_CATALOG_DEPTH)
+    } else if stated >= RUNTIME_FACTS_BEFORE_KEYERS {
+        Some(RUNTIME_FACTS_BEFORE_KEYERS)
+    } else {
+        None
+    }
 }
 
 /// `quota` as a count of this interface, whose fields write no bound as `0`: the number, or `0`
@@ -275,8 +312,10 @@ pub unsafe extern "C" fn zext_interface_session_facts(
 /// set. A door asks it when it makes a machine, so the process's limits are taken from then on: the
 /// door that states them (`zext_runtime_limits_apply_document`) refuses a statement after it.
 ///
-/// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`; `Z_EINVAL` when `struct_size` is smaller than
-/// the struct of this version. Nothing is written, and nothing taken, on a refusal.
+/// Returns `Z_OK`; `Z_ERR_NULL` for a null `out`; `Z_EINVAL` when `struct_size` is short of the
+/// struct of minor version 6. Nothing is written, and nothing taken, on a refusal. A struct of
+/// minor version 6 is written without the keyers' and the judges' rows, and one of minor version 7
+/// without the catalog's replay depth, its `struct_size` saying so.
 ///
 /// # Safety
 /// `out` is null or valid and writable for `struct_size` bytes.
@@ -286,15 +325,26 @@ pub unsafe extern "C" fn zext_interface_runtime_facts(out: *mut zext_runtime_fac
         if out.is_null() {
             return Z_ERR_NULL;
         }
-        if !holds::<zext_runtime_facts_t>((*out).struct_size) {
+        let Some(written) = runtime_facts_written((*out).struct_size) else {
             return Z_EINVAL;
-        }
+        };
         let rows = wz_session_core::process_limits::snapshot::take();
-        *out = zext_runtime_facts_t {
-            struct_size: written::<zext_runtime_facts_t>(),
+        let facts = zext_runtime_facts_t {
+            struct_size: written,
             message_catalog_entries: rows.message_catalog_entries,
             e2e_supervised_streams: rows.e2e_supervised_streams,
+            e2e_sender_slots: rows.e2e_sender_slots(),
+            instance_key_fields: rows.instance_key_fields(),
+            instances_per_message: rows.instances_per_message(),
+            catalog_replay_depth_max: rows.catalog_replay_depth_max,
         };
+        // SAFETY: the caller's struct is writable for its `struct_size`, which holds `written`
+        // bytes, and the struct is words alone: every byte of `facts` is a field's.
+        core::ptr::copy_nonoverlapping(
+            (&facts as *const zext_runtime_facts_t).cast::<u8>(),
+            out.cast::<u8>(),
+            written,
+        );
         Z_OK
     })
 }
@@ -453,17 +503,34 @@ mod tests {
             offset_of!(zext_runtime_facts_t, e2e_supervised_streams),
             2 * word
         );
-        assert_eq!(size_of::<zext_runtime_facts_t>(), 3 * word);
+        assert_eq!(offset_of!(zext_runtime_facts_t, e2e_sender_slots), 3 * word);
+        assert_eq!(
+            offset_of!(zext_runtime_facts_t, instance_key_fields),
+            4 * word
+        );
+        assert_eq!(
+            offset_of!(zext_runtime_facts_t, instances_per_message),
+            5 * word
+        );
+        assert_eq!(
+            offset_of!(zext_runtime_facts_t, catalog_replay_depth_max),
+            6 * word
+        );
+        assert_eq!(size_of::<zext_runtime_facts_t>(), 7 * word);
     }
 
     /// The runtime's facts are refused, with nothing written, for no struct and for one smaller
-    /// than this version's.
+    /// than the struct of minor version 6.
     #[test]
     fn the_runtime_facts_are_refused_for_a_struct_this_version_does_not_fill() {
         let blank = zext_runtime_facts_t {
-            struct_size: 4,
+            struct_size: RUNTIME_FACTS_BEFORE_KEYERS - 1,
             message_catalog_entries: 7,
             e2e_supervised_streams: 7,
+            e2e_sender_slots: 7,
+            instance_key_fields: 7,
+            instances_per_message: 7,
+            catalog_replay_depth_max: 7,
         };
         let mut facts = blank;
         // SAFETY: a local the door may write, and a null pointer.
@@ -477,29 +544,98 @@ mod tests {
         assert_eq!(facts, blank);
     }
 
-    /// The facts are the rows the process lends its machines.
+    /// The facts are the rows the process lends its machines, every row of this version.
     #[test]
     fn the_runtime_facts_are_the_rows_the_process_lends() {
         let mut facts = zext_runtime_facts_t {
             struct_size: size_of::<zext_runtime_facts_t>(),
             message_catalog_entries: 0,
             e2e_supervised_streams: 0,
+            e2e_sender_slots: 0,
+            instance_key_fields: 0,
+            instances_per_message: 0,
+            catalog_replay_depth_max: 0,
         };
         // SAFETY: a local the door may write.
         assert_eq!(unsafe { zext_interface_runtime_facts(&mut facts) }, Z_OK);
         let rows = wz_session_core::process_limits::snapshot::held();
         assert_eq!(
-            (
-                facts.struct_size,
-                facts.message_catalog_entries,
-                facts.e2e_supervised_streams
-            ),
-            (
-                size_of::<zext_runtime_facts_t>(),
-                rows.message_catalog_entries,
-                rows.e2e_supervised_streams
-            )
+            facts,
+            zext_runtime_facts_t {
+                struct_size: size_of::<zext_runtime_facts_t>(),
+                message_catalog_entries: rows.message_catalog_entries,
+                e2e_supervised_streams: rows.e2e_supervised_streams,
+                e2e_sender_slots: rows.e2e_sender_slots(),
+                instance_key_fields: rows.instance_key_fields(),
+                instances_per_message: rows.instances_per_message(),
+                catalog_replay_depth_max: rows.catalog_replay_depth_max,
+            }
         );
+    }
+
+    /// A caller compiled with the struct of minor version 7 is answered every row of it, and the
+    /// catalog's replay depth, which its struct does not hold, is not written. Turned red by a door
+    /// that writes this version's whole struct into one of minor version 7, or answers it as one of
+    /// minor version 6.
+    #[test]
+    fn a_struct_of_minor_version_seven_is_answered_without_the_catalogs_depth() {
+        let mut facts = zext_runtime_facts_t {
+            struct_size: RUNTIME_FACTS_BEFORE_CATALOG_DEPTH,
+            message_catalog_entries: 0,
+            e2e_supervised_streams: 0,
+            e2e_sender_slots: 0,
+            instance_key_fields: 0,
+            instances_per_message: 0,
+            catalog_replay_depth_max: 7,
+        };
+        // SAFETY: a local the door may write, larger than the bytes its size states.
+        assert_eq!(unsafe { zext_interface_runtime_facts(&mut facts) }, Z_OK);
+        let rows = wz_session_core::process_limits::snapshot::held();
+        assert_eq!(
+            facts,
+            zext_runtime_facts_t {
+                struct_size: RUNTIME_FACTS_BEFORE_CATALOG_DEPTH,
+                message_catalog_entries: rows.message_catalog_entries,
+                e2e_supervised_streams: rows.e2e_supervised_streams,
+                e2e_sender_slots: rows.e2e_sender_slots(),
+                instance_key_fields: rows.instance_key_fields(),
+                instances_per_message: rows.instances_per_message(),
+                catalog_replay_depth_max: 7,
+            }
+        );
+        assert_eq!(RUNTIME_FACTS_BEFORE_CATALOG_DEPTH, 6 * size_of::<usize>());
+    }
+
+    /// A caller compiled with the struct of minor version 6 is answered its two rows, and the
+    /// bytes past them, which its struct does not hold, are not written. Turned red by a door that
+    /// writes this version's whole struct into a smaller one, or refuses it.
+    #[test]
+    fn a_struct_of_minor_version_six_is_answered_its_rows_alone() {
+        let mut facts = zext_runtime_facts_t {
+            struct_size: RUNTIME_FACTS_BEFORE_KEYERS,
+            message_catalog_entries: 0,
+            e2e_supervised_streams: 0,
+            e2e_sender_slots: 7,
+            instance_key_fields: 7,
+            instances_per_message: 7,
+            catalog_replay_depth_max: 7,
+        };
+        // SAFETY: a local the door may write, larger than the bytes its size states.
+        assert_eq!(unsafe { zext_interface_runtime_facts(&mut facts) }, Z_OK);
+        let rows = wz_session_core::process_limits::snapshot::held();
+        assert_eq!(
+            facts,
+            zext_runtime_facts_t {
+                struct_size: RUNTIME_FACTS_BEFORE_KEYERS,
+                message_catalog_entries: rows.message_catalog_entries,
+                e2e_supervised_streams: rows.e2e_supervised_streams,
+                e2e_sender_slots: 7,
+                instance_key_fields: 7,
+                instances_per_message: 7,
+                catalog_replay_depth_max: 7,
+            }
+        );
+        assert_eq!(RUNTIME_FACTS_BEFORE_KEYERS, 3 * size_of::<usize>());
     }
 
     #[test]

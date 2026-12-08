@@ -530,6 +530,10 @@ fn every_value_the_doors_allocate_has_the_core_s_layout() {
         struct_size,
         message_catalog_entries,
         e2e_supervised_streams,
+        e2e_sender_slots,
+        instance_key_fields,
+        instances_per_message,
+        catalog_replay_depth_max,
     );
 }
 

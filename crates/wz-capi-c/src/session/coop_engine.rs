@@ -5625,6 +5625,17 @@ mod tests {
         };
         use crate::timestamp::{z_timestamp_new, z_timestamp_ntp64_time, z_timestamp_t};
 
+        // The registry is the process's instruments', which the first config opens.
+        {
+            use crate::abi::z_owned_config_t;
+            use crate::config::{z_config_default, z_config_drop};
+            let mut config = std::mem::MaybeUninit::<z_owned_config_t>::uninit();
+            // SAFETY: `config` is writable; made, it is dropped once.
+            unsafe {
+                assert_eq!(z_config_default(config.as_mut_ptr()), Z_OK);
+                z_config_drop(config.as_mut_ptr().cast());
+            }
+        }
         let mut handle = u32::MAX;
         // SAFETY: a function safe to call from any thread, no context, a writable handle.
         assert_eq!(

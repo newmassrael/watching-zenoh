@@ -13,7 +13,12 @@
 /// The rows the process's runtime lends each machine a door makes, as the core reports them
 /// (`zext_interface_runtime_facts`), for the door that makes one: from then on the process's
 /// limits are taken.
-#[cfg(any(feature = "e2e-supervision", feature = "message-catalog"))]
+#[cfg(any(
+    feature = "e2e-supervision",
+    feature = "message-catalog",
+    feature = "e2e-sender-demux",
+    feature = "instance-key"
+))]
 pub(crate) fn runtime_facts(
 ) -> Result<crate::ext_interface::zext_runtime_facts_t, crate::result::ZResult> {
     use crate::ext_interface::{zext_interface_runtime_facts, zext_runtime_facts_t};
