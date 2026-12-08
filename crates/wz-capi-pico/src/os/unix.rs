@@ -799,10 +799,10 @@ mod c_number {
     }
 
     /// Runs `read` with this thread's numeric locale one whose radix is `,`, and gives back what it
-    /// returned: `None` where the host has no such locale installed. A test of a reader that must
-    /// not follow the locale a program set.
+    /// returned. A test of a reader that must not follow the locale a program set; a host with no
+    /// such locale installed fails it, since a test that reads nothing judges nothing.
     #[cfg(all(test, any(target_os = "linux", target_vendor = "apple")))]
-    pub(crate) fn in_comma_locale<R>(read: impl FnOnce() -> R) -> Option<R> {
+    pub(crate) fn in_comma_locale<R>(read: impl FnOnce() -> R) -> R {
         let comma = [
             c"de_DE.UTF-8",
             c"de_DE.utf8",
@@ -816,7 +816,11 @@ mod c_number {
             // SAFETY: `name` is a NUL-terminated string and a null base takes the rest from C.
             unsafe { libc::newlocale(libc::LC_NUMERIC_MASK, name.as_ptr(), core::ptr::null_mut()) }
         })
-        .find(|locale| !locale.is_null())?;
+        .find(|locale| !locale.is_null())
+        .expect(
+            "a locale whose radix is `,` is installed: on Debian or Ubuntu, `sudo localedef -i \
+             de_DE -f UTF-8 de_DE.UTF-8` makes one from the `locales` package's sources",
+        );
         // SAFETY: `comma` is a live locale; the thread's locale is set back before it is freed.
         let before = unsafe { libc::uselocale(comma) };
         // SAFETY: a NUL-terminated literal and no end.
@@ -831,7 +835,7 @@ mod c_number {
             plain, 1.0,
             "the comma locale is this thread's while the reader runs"
         );
-        Some(read)
+        read
     }
 }
 #[cfg(all(

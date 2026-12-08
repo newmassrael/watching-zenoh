@@ -857,10 +857,10 @@ mod c_number {
     }
 
     /// Runs `read` with this thread's numeric locale German's, whose radix is `,`, and gives back
-    /// what it returned: `None` where the runtime refuses the locale. A test of a reader that must
-    /// not follow the locale a program set.
+    /// what it returned. A test of a reader that must not follow the locale a program set; a
+    /// runtime that refuses the locale fails it, since a test that reads nothing judges nothing.
     #[cfg(test)]
-    pub(crate) fn in_comma_locale<R>(read: impl FnOnce() -> R) -> Option<R> {
+    pub(crate) fn in_comma_locale<R>(read: impl FnOnce() -> R) -> R {
         /// `_ENABLE_PER_THREAD_LOCALE`: a `setlocale` after it sets this thread's locale alone.
         const PER_THREAD: core::ffi::c_int = 1;
         // SAFETY: plain calls of the runtime with its own constants and NUL-terminated names.
@@ -869,7 +869,7 @@ mod c_number {
         if unsafe { crt_setlocale(LC_NUMERIC, c"de-DE".as_ptr()) }.is_null() {
             // SAFETY: as above.
             unsafe { crt_configthreadlocale(kept) };
-            return None;
+            panic!("the C runtime refused the de-DE locale, which every Windows has");
         }
         // SAFETY: a NUL-terminated literal and no end.
         let plain = unsafe { crt_strtod(c"1.5".as_ptr(), core::ptr::null_mut()) };
@@ -883,7 +883,7 @@ mod c_number {
             plain, 1.0,
             "the comma locale is this thread's while the reader runs"
         );
-        Some(read)
+        read
     }
 }
 #[cfg(all(test, feature = "advanced"))]
