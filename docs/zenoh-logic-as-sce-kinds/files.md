@@ -1071,6 +1071,7 @@ directory) is excluded as `test` with that reason.
 | `crates/wz-session-core/src/bounded.rs` | S3 | |
 | `crates/wz-session-core/src/bounded/placed_rows.rs` | S3 | |
 | `crates/wz-session-core/src/bounded/placed_text.rs` | S3 | |
+| `crates/wz-session-core/src/built_tables.rs` | excluded: test | The tables a test makes of its build's policy, reached only by `#[cfg(test)] mod built_tables` (`lib.rs:261`). |
 | `crates/wz-session-core/src/byte_cells.rs` | S3 | |
 | `crates/wz-session-core/src/byte_log.rs` | S3 | |
 | `crates/wz-session-core/src/callbacks.rs` | S2 | |
